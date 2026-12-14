@@ -39,12 +39,30 @@ _ANCILLARY_ANY_RE = re.compile(
 
 _SUBPROJECT_CODE_RE = re.compile(r"(?:^|[-_/])(XM\d{1,6})(?:$|[-_/])")
 ALPHANUM_LOT_CODE_RE = re.compile(
-    r"(?<![A-Za-z0-9])([A-Z]{2,8}(?:-[A-Z0-9]{1,8}){1,3}-?(?:SG|TJ|JL|BD|JD|LM|QL|SD|FZ|JA|ZB|GC)[0-9]{1,3}[A-Z]?"
-    r"|(?:SG|TJ|JL|BD|JD|LM|QL|SD)-?[0-9]{1,3}[A-Z]?)(?![A-Za-z0-9])"
+    r"(?<![A-Za-z0-9])([A-Z]{2,8}(?:-[A-Z0-9]{1,8}){1,3}-?(?:SG|TJ|JL|BD|JD|LM|QL|SD|FZ|JA|ZB|GC|ZCB|EPC)[0-9]{1,3}[A-Z]?"
+    r"|(?:SG|TJ|JL|BD|JD|LM|QL|SD|ZCB|EPC)-?[0-9]{1,3}[A-Z]?)(?![A-Za-z0-9])"
 )
 _LOT_SUFFIX_RE = re.compile(
-    r"(?:-(?:0?[1-9]|[1-9]\d|(?:SG|TJ|JL|BD|JD|LM|QL|SD|FZ|JA|ZB|GC)0?\d{1,3}[A-Z]?|B0?\d{1,2}|标段\d{1,3})|/(?:0?[1-9]|[1-9]\d)|第?[一二三四五六七八九十\d]{1,3}标[段包]?)$"
+    r"(?:-(?:0?[1-9]|[1-9]\d|(?:SG|TJ|JL|BD|JD|LM|QL|SD|FZ|JA|ZB|GC|ZCB|EPC)0?\d{1,3}[A-Z]?|B0?\d{1,2}|标段\d{1,3})|/(?:0?[1-9]|[1-9]\d)|第?[一二三四五六七八九十\d]{1,3}标[段包]?)$"
 )
+_FOOTNOTE_LOT_PREFIX_RE = re.compile(
+    r"^(?:(?:注|备注|附注|说明|特别说明|温馨提示|提示|友情提示|注\s*[一二三四五六七八九十\d])\s*[：:、.．,，]|[*※★●▲]\s*(?:注|说明|备注|上述|以上|本表))"
+)
+_FOOTNOTE_LOT_BODY_RE = re.compile(r"上述.{0,24}预估量|仅供参考|以实际.{0,12}为准")
+
+
+def is_footnote_or_junk_lot_key(raw: object) -> bool:
+    """Return True when a parsed lot_key/heading is a table footnote or sentence rather than a real lot."""
+    if not isinstance(raw, str):
+        return True
+    s = re.sub(r"\s+", " ", raw).strip()
+    if not s:
+        return True
+    if _FOOTNOTE_LOT_PREFIX_RE.match(s) or _FOOTNOTE_LOT_BODY_RE.search(s):
+        return True
+    if len(s) > 40 and re.search(r"[，,。；;]", s):
+        return True
+    return False
 _COMPOUND_TAIL_SPLIT_RE = re.compile(r"[-—–_]+")
 _WRAP_CHARS_RE = re.compile(r"^[《〈「『\[【(\"'\s]+|[》〉」』\]】)\"'\s]+$")
 _DASH_UNIFY_RE = re.compile(r"[—–－―‐]+")

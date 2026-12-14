@@ -12,7 +12,6 @@ from datetime import date
 
 from miaoqia.acquisition.api.handlers import (DetailFetch, DetailRef, FetchRequest, FetchResponse, ListPage,
                                               OffsetPage, SourceBlocked, Window)
-from miaoqia.sdk.canon import region_display_name
 from miaoqia.sdk.normalize import decode_html_bytes
 
 from . import html_text, json_body
@@ -27,30 +26,13 @@ CAPTCHA, REFINE = 829, 804
 RESULT_CAP = 1000
 DETAIL_METADATA_ONLY = "national_detail_metadata_only"
 _PROVINCE_CODE_RE = re.compile(r"^[1-6]\d0000$")
-_MYAREA_ID_RE = re.compile(r"\bvar\s+myareaId\s*=\s*['\"](\d{6})['\"]")
-_BODY_CLOSE_RE = re.compile(r"</body\s*>", re.IGNORECASE)
 _EMPTY_DETAIL_STUB_RE = re.compile(r"^(?:无公告内容|暂无公告内容|暂无内容|无内容|公示内容|公告内容|原文链接地址|\s)+$")
 log = logging.getLogger(__name__)
 
 
 def national_ggzy_html(raw: bytes) -> str:
-    """Decode national-public-resources detail HTML and surface authoritative non-central myareaId when present."""
-    html_str = decode_html_bytes(raw)
-    if "信息来源地区：" in html_str or "信息来源地区:" in html_str:
-        return html_str
-    m = _MYAREA_ID_RE.search(html_str)
-    if not m:
-        return html_str
-    area_id = m.group(1)
-    if area_id in ("000000", "100000"):
-        return html_str
-    label = region_display_name(area_id)
-    if not label:
-        return html_str
-    tag = f"<p>信息来源地区：{label}</p>"
-    if _BODY_CLOSE_RE.search(html_str):
-        return _BODY_CLOSE_RE.sub(lambda _: f"{tag}</body>", html_str, count=1)
-    return html_str + tag
+    """Decode national-public-resources detail HTML without injecting static myareaId boilerplate."""
+    return decode_html_bytes(raw)
 
 
 class NationalPublicResources:

@@ -878,6 +878,12 @@ func (f *publicFactFields) effectiveRegionCode() string {
 	if f.DecisionBrief != nil {
 		hints.Brief = f.DecisionBrief.Summary
 	}
+	hints.ProjectCode = f.ProjectCode.Value
+	hints.NoticeCode = f.NoticeCode.Value
+	hints.ApprovalCode = f.ApprovalCode.Value
+	if f.NoticeTemporal != nil {
+		hints.SourceKey = f.NoticeTemporal.SourceKey.Or("")
+	}
 	f.cachedRegionVal = canon.EffectiveRegionCodeWithHints(f.Region.Code, "", f.RightsTags, hints)
 	f.cachedRegionOK = true
 	return f.cachedRegionVal
@@ -925,7 +931,7 @@ var (
 	worksConstructionExempt    = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|设计[及、与+]施工(?:$|[^图])|勘察设计施工|采购施工`)
 	epcTailServiceRe           = regexp.MustCompile(`(?:EPC|EPCO|工程总承包|施工总承包|施工招标|施工标段|建筑安装|设计施工)[^。]{0,64}(?:监理|全过程(?:工程)?咨询|工程咨询|造价咨询|招标代理|代理|工程检测|试验检测|质量检测|第三方检测|基坑监测|变形监测|监测|测绘|图审|施工图审查|项目管理|代建|造价审核|结算审核|跟踪审计|审计|运营维护|运维|维保|维护|养护|安全评估|评估|鉴定|勘察|设计|环评|水保)`)
 	epcTailDisqualifyAfterRe   = regexp.MustCompile(`^(?:总承包|施工)`)
-	pureMaterialGoodsProcRe    = regexp.MustCompile(`(?:材料|物资|设备|货物|块石|砂石|石料|碎石|混凝土|水泥|钢筋|钢材|管材|电缆|沥青|构件|管片|商品混凝土|苗木|管件|建材|钢结构构件|预制构件|机电设备|消防设备|照明灯具).{0,12}(?:框架)?(?:采购|招标|供应|供货)`)
+	pureMaterialGoodsProcRe    = regexp.MustCompile(`(?:材料|物资|设备|货物|块石|砂石|石料|碎石|混凝土|水泥|钢筋|钢材|管材|电缆材料|电缆|沥青|构件|管片|商品混凝土|苗木|管件|建材|钢结构构件|预制构件|机电设备|消防设备|照明灯具|柴油|汽油|燃油|润滑油|燃料油|工程桩|管桩|钢绞线|桥梁支座|伸缩缝).{0,12}(?:框架)?(?:采购|招标|供应|供货)`)
 	worksMaterialExemptRe      = regexp.MustCompile(`施工|安装工程|总承包|EPC|EPCO|劳务分包|土建|房建|装修|修缮|改造工程|维修工程|零星工程|绿化工程|拆除工程|含[^）)]{0,8}(?:设备|材料|物资)`)
 	civilWorksSafeguardRe      = regexp.MustCompile(`施工|工程总承包|施工总承包|EPC|EPCO|土建|房建|建筑工程|改扩建|迁建|机电工程|安装工程|机房建设|装修|修缮|管网|道路|桥梁|隧道|水利`)
 	jointWorksSupRe            = regexp.MustCompile(`施工[及、与]监理`)

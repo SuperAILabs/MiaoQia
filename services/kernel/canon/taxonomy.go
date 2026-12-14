@@ -473,7 +473,7 @@ func hasMedicalSpecMaskCue(text string) bool {
 }
 
 var (
-	taxAgencyAboutPrefixRe = regexp.MustCompile(`^[^。；;，,\n]{2,48}?(?:招标代理|工程咨询|造价咨询|项目管理|设备招标|工程招标|招标|咨询|代理|建设工程(?:咨询|项目管理|监理|招标)?)(?:有限)?(?:责任)?公司(?:[（(][^）)]{1,12}[）)])?(?:受[^。；;，,\n]{1,30}?委托)?关于`)
+	taxAgencyAboutPrefixRe = regexp.MustCompile(`^[^。；;，,\n]{2,48}?(?:招标代理|工程咨询|造价咨询|项目管理|设备招标|工程招标|招投标|招标|咨询|代理|建设工程(?:咨询|项目管理|监理|招标)?)(?:有限)?(?:责任)?公司(?:[（(][^）)]{1,12}[）)])?(?:受[^。；;，,\n]{1,30}?委托)?关于`)
 	itWorksAllowRe         = regexp.MustCompile(`数据中心|智算|算力|信息化|软件|智慧校园|智慧医院|智慧城市|智慧政务|智慧园区|智慧交通|弱电|智能化|机房建设|机房工程`)
 	itExplicitSoftHWRe     = regexp.MustCompile(`软件|系统开发|算力设备|服务器|GPU|超节点|集群设备|信息化平台|数据平台|云平台|网络设备|网络安全|等保|信创`)
 	itCivilHardRe          = regexp.MustCompile(`土建|房建|主体工程|机电安装`)

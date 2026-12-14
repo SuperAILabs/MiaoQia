@@ -2418,8 +2418,16 @@ def test_wave18c_reextract_legacy_snapshots_with_snapshot_ids_and_national_adapt
         "</body></html>"
     )
     raw = html.encode("utf-8")
+    stale_html = (
+        "<html><head><title>某某设备采购中标结果公告</title></head>"
+        "<body><h1>某某设备采购中标结果公告</h1>"
+        "<p>采购人：某机构  中标金额：120万元</p>"
+        "<script>var myareaId = '140000';</script>"
+        "<p>信息来源地区：山西省</p>"
+        "</body></html>"
+    )
     stale_doc = html_to_document(
-        html, "snp_" + "0" * 26, "https://www.ggzy.gov.cn/information/html/a/140000/1", pipeline_version="doc.html@1.0.0"
+        stale_html, "snp_" + "0" * 26, "https://www.ggzy.gov.cn/information/deal/html/a/610726/1", pipeline_version="doc.html@1.0.0"
     )
     pub_date = date(2026, 12, 1)
     first = _ingest(
@@ -2432,7 +2440,7 @@ def test_wave18c_reextract_legacy_snapshots_with_snapshot_ids_and_national_adapt
             raw=raw,
             rights_tags=("public:national-public-resources",),
             observed_at=datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc),
-            source_url="https://www.ggzy.gov.cn/information/html/a/140000/1",
+            source_url="https://www.ggzy.gov.cn/information/deal/html/a/610726/1",
             published_on=pub_date,
             normalized=stale_doc,
         ),
@@ -2472,7 +2480,7 @@ def test_wave18c_reextract_legacy_snapshots_with_snapshot_ids_and_national_adapt
             {"s": latest_sid},
         ).scalar_one()
         fact = rev[0]
-        assert fact["location"]["code"] == "140000"
+        assert fact["location"]["code"] == "610700"
         ev_id = fact["location"]["prov"]["evidence_ref"]
         assert ev_id.startswith("ev_")
         stored_refs = set(conn.execute(text("SELECT id FROM evd_evidence_refs WHERE snapshot_id = :s"), {"s": latest_sid}).scalars().all())

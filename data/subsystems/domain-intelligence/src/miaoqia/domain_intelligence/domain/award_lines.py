@@ -24,6 +24,7 @@ from .notice_projection import (
     _is_budget_mismatch_tiny_amount,
     _is_implausible_small_facility_amount,
     _is_implausible_tiny_unit_rate,
+    _owner_brands_exact_or_branch,
     _positive_decimal,
     _safe_org_names,
     _text_value,
@@ -39,6 +40,7 @@ _USCC_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$"
 _HEADER_OR_EXPERT_NOISE_RE = re.compile(
     r"^(?:(?:评标|评审)?专家\s*\d+|招标人代表\s*\d+|综合评估得分|综合评标得分|职务|岗位|姓名|投标人名称|中标人名称|中标候选人名称)$"
 )
+_MAINTENANCE_SVC_RE = re.compile(r"维保|维修保养|维护保养|保修服务|运维服务")
 _EXPLICIT_LOT1_NAME_RE = re.compile(
     r"(?:^|[\s(\[（【\-—_:：])(?:第?\s*0*[1一Ⅰ]\s*(?:标段|标包|分包|包件|标项|包)|(?:标段|标包|分包|包件|标项|包)\s*0*[1一ⅠA](?![0-9A-Za-z]))"
 )
@@ -617,16 +619,18 @@ def extract_award_lines(
         elif unpriced_entries and notice_award_cny is not None and notice_award_cny > priced_sum:
             equal_entry_shares = _split_dec(notice_award_cny - priced_sum, len(unpriced_entries))
 
-        has_any_per_winner_brands = any(
-            bool(
-                _extract_items_brands(
-                    [it for it in (br_cand.get("awarded_items") or ()) if isinstance(it, dict)],
-                    is_medical=is_medical,
-                    is_awarded=True,
-                )
-            )
-            for _, _, _, _, br_cand, _, _, _ in winning_entries
-        )
+        lot_winner_counts: dict[int, int] = {}
+        lot_name_counts: dict[str, int] = {}
+        lots_by_idx: dict[int, dict] = {}
+        for idx_l, lot_obj in enumerate(lots):
+            if isinstance(lot_obj, dict):
+                lots_by_idx[idx_l] = lot_obj
+                ln = _text_value(lot_obj.get("name")) or ""
+                if ln:
+                    lot_name_counts[ln] = lot_name_counts.get(ln, 0) + 1
+        for l_idx, *_rest in winning_entries:
+            lot_winner_counts[l_idx] = lot_winner_counts.get(l_idx, 0) + 1
+        is_maintenance_notice = bool(_MAINTENANCE_SVC_RE.search(title or ""))
 
         for lot_idx, lkey, lot_name, br_idx, br, members, br_price, br_price_ev in winning_entries:
             k_size = len(members)
@@ -647,13 +651,34 @@ def extract_award_lines(
                     use_explicit_items = items_sum <= MAX_CNY_AMOUNT
 
             own_br_brands = _extract_items_brands(aw_items, is_medical=is_medical, is_awarded=True)
-            if len(winning_entries) > 1 and has_any_per_winner_brands:
-                br_brands = own_br_brands
+            if len(winning_entries) > 1:
+                oem_br_brands: list[str] = []
+                if not is_maintenance_notice:
+                    for b_cand in _owner_brands_exact_or_branch(br.get("bidder"), allow_branch_strip=False):
+                        if b_cand not in oem_br_brands:
+                            oem_br_brands.append(b_cand)
+                    for cm in br.get("consortium_members") or ():
+                        for b_cand in _owner_brands_exact_or_branch(cm, allow_branch_strip=False):
+                            if b_cand not in oem_br_brands:
+                                oem_br_brands.append(b_cand)
+                lot_brands: list[str] = []
+                if lot_winner_counts.get(lot_idx, 0) == 1:
+                    lot_obj = lots_by_idx.get(lot_idx) or {}
+                    lot_items = [it for it in (lot_obj.get("items") or ()) if isinstance(it, dict)]
+                    lot_brands.extend(_extract_items_brands(lot_items, is_medical=is_medical, is_awarded=False))
+                    if lot_name and lot_name_counts.get(lot_name, 0) == 1:
+                        for b_cand in _canon.extract_brands_from_text(lot_name, strong_only=True, is_medical=is_medical):
+                            if b_cand not in lot_brands:
+                                lot_brands.append(b_cand)
+                br_brands = list(dict.fromkeys([*own_br_brands, *oem_br_brands, *lot_brands]))
             else:
                 br_brands = own_br_brands or notice_brands
             first_aw_name = _text_value(aw_items[0].get("name")) if aw_items else None
             first_aw_model = (_text_value(aw_items[0].get("model")) or _text_value(aw_items[0].get("spec"))) if aw_items else None
             br_brand_ev = _item_brand_ev(aw_items[0], is_awarded=True) if aw_items else None
+            if br_brand_ev is None and br_brands and len(winning_entries) > 1:
+                lot_obj = lots_by_idx.get(lot_idx) or {}
+                br_brand_ev = _valid_ev_ref(lot_obj.get("name")) or _valid_ev_ref(br.get("bidder")) or title_ev_fallback
 
             if use_explicit_items:
                 shares = _split_dec(items_sum, k_size)
@@ -1119,7 +1144,6 @@ def extract_award_brand_lines(
     winners_by_brand: dict[str, set[str]] = {}
     winners_by_lot: dict[str, set[str]] = {}
     brands_by_lot: dict[str, set[str]] = {}
-    has_per_outcome_brands = False
     for r in outcomes:
         woid = r.get("winner_org_id")
         rk = str(r.get("lot_key_norm") or "")
@@ -1128,10 +1152,8 @@ def extract_award_brand_lines(
             if rk:
                 winners_by_lot.setdefault(rk, set()).add(woid)
         for rb in r.get("brands") or ():
-            if isinstance(rb, str) and rb:
-                has_per_outcome_brands = True
-                if isinstance(woid, str) and woid:
-                    winners_by_brand.setdefault(rb, set()).add(woid)
+            if isinstance(rb, str) and rb and isinstance(woid, str) and woid:
+                winners_by_brand.setdefault(rb, set()).add(woid)
     for lot in lots:
         lk_i = _effective_lot_key_for_notice(
             lot.get("lot_key"),
@@ -1159,7 +1181,7 @@ def extract_award_brand_lines(
         if multi_winner:
             if b in winners_by_brand:
                 row_winner_org_ids = sorted(winners_by_brand[b])
-            elif not has_per_outcome_brands:
+            else:
                 matching_lots = [
                     lk_m
                     for lk_m, bs in brands_by_lot.items()
@@ -1170,8 +1192,6 @@ def extract_award_brand_lines(
                     if len(matching_lots) == 1
                     else []
                 )
-            else:
-                row_winner_org_ids = []
         else:
             row_winner_org_ids = winner_org_ids
         brand_rows.append({

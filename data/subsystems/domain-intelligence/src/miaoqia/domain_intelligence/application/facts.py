@@ -94,7 +94,12 @@ class Materializer:
                     from .clusters import cluster_notice
                     from .projects import aggregate_notice
 
-                    cluster_notice(conn, full, source_id=revision.source_id)
+                    fact_with_sk = (
+                        {**full, "source_key": revision.source_key}
+                        if getattr(revision, "source_key", None)
+                        else full
+                    )
+                    cluster_notice(conn, fact_with_sk, source_id=revision.source_id, source_key=revision.source_key)
                     aggregate_notice(conn, revision, full)
                     if conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None:
                         pid = conn.execute(
@@ -102,11 +107,18 @@ class Materializer:
                             {"fid": full["id"]},
                         ).scalar_one_or_none()
                         if pid:
-                            cluster_notice(conn, full, source_id=revision.source_id, project_id=pid)
+                            cluster_notice(
+                                conn,
+                                fact_with_sk,
+                                source_id=revision.source_id,
+                                source_key=revision.source_key,
+                                project_id=pid,
+                            )
                     sync_award_lines_for_notice(
                         conn,
-                        full,
+                        fact_with_sk,
                         source_id=revision.source_id,
+                        source_key=revision.source_key,
                         portal_published_on=getattr(revision, "published_on", None),
                     )
                 published.append(full)
@@ -187,6 +199,7 @@ def write_version(conn, revision, fact, *, fact_id, version, prev, object_type, 
             conn,
             full,
             source_id=source_id,
+            source_key=source_key,
             portal_published_on=getattr(revision, "published_on", None),
         )
     if not defer_closure:

@@ -248,7 +248,7 @@ def refresh_current_notices(
         with database.tx() as conn:
             rows = conn.execute(
                 text(f"""
-                    SELECT f.id, f.source_id, v.content
+                    SELECT f.id, f.source_id, f.source_key, v.content
                     FROM dom_facts f
                     JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
                     {cat_join}
@@ -264,7 +264,7 @@ def refresh_current_notices(
             if not rows:
                 break
             for row in rows:
-                upsert_proc_notice_current(conn, row.content, source_id=row.source_id, force=True)
+                upsert_proc_notice_current(conn, row.content, source_id=row.source_id, source_key=row.source_key, force=True)
                 updated += 1
         scanned += len(rows)
         cursor = rows[-1].id

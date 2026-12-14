@@ -745,7 +745,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.25"
+    assert ex.version == "0.2.26"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -784,7 +784,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.25"
+    assert ex.version == "0.2.26"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -2351,5 +2351,55 @@ def test_w19_ws2_dedup_header_code_total_price_and_sanitize_lot_name():
     """
     fact_hdr, _ = _run(Document(prod_html(html_hdr, "snp_" + "Y" * 26)))
     assert fact_hdr.get("project_code", {}).get("value") != "项目名称"
+
+
+def test_wave20_zcb_lot_keys_multi_lot_candidates_and_distinct_price_no_fold():
+    from miaoqia.sdk.testing import html_to_document as prod_html
+
+    # 1. Alphanumeric ZCB lot keys + distinct lot partitioning across candidate tables (never fold across lots or distinct prices!)
+    html = """
+    <h1>某高铁站房施工总承包中标候选人公示</h1>
+    <p>一、第ZCB1标段：站前广场总承包</p>
+    <table>
+      <tr><th>名次</th><th>中标候选人名称</th><th>投标报价（万元）</th></tr>
+      <tr><td>第一名</td><td>中铁七局集团有限公司</td><td>12000</td></tr>
+      <tr><td>第二名</td><td>中铁十二局集团有限公司</td><td>12500</td></tr>
+    </table>
+    <p>二、第ZCB2标段：配套管网总承包</p>
+    <table>
+      <tr><th>名次</th><th>中标候选人名称</th><th>投标报价（万元）</th></tr>
+      <tr><td>第一名</td><td>中建三局集团有限公司</td><td>8000</td></tr>
+      <tr><td>第二名</td><td>中建八局集团有限公司</td><td>8300</td></tr>
+    </table>
+    """
+    fact, _ = _run(Document(prod_html(html, "snp_" + "Z" * 26)))
+    assert [l["lot_key"] for l in fact["lots"]] == ["ZCB1", "ZCB2"]
+    assert [br["bidder"]["name_raw"] for br in fact["lots"][0]["bid_results"]] == [
+        "中铁七局集团有限公司",
+        "中铁十二局集团有限公司",
+    ]
+    assert [br["bidder"]["name_raw"] for br in fact["lots"][1]["bid_results"]] == [
+        "中建三局集团有限公司",
+        "中建八局集团有限公司",
+    ]
+
+    # 2. Same rank with distinct non-null prices in the same lot must NOT fold even if consortium_members present
+    ex = ResultNoticeExtractor()
+    folded = ex._fold_same_rank_candidate_consortiums([
+        {
+            "stage": "candidate",
+            "rank": 1,
+            "bidder": {"name_raw": "甲公司"},
+            "consortium_members": [{"name_raw": "乙公司"}],
+            "price": {"value": "1000", "currency": "CNY"},
+        },
+        {
+            "stage": "candidate",
+            "rank": 1,
+            "bidder": {"name_raw": "丙公司"},
+            "price": {"value": "1200", "currency": "CNY"},
+        },
+    ])
+    assert len(folded) == 2
 
 

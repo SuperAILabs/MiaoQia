@@ -28,6 +28,11 @@
       "BrandLookupMatch": {
         "additionalProperties": false,
         "properties": {
+          "award_notice_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "brand": {
             "maxLength": 128,
             "minLength": 1,

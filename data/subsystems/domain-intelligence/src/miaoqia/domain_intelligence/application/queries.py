@@ -1307,10 +1307,12 @@ class Queries:
                     SELECT * FROM unnest(CAST(:ids AS text[]), CAST(:vers AS integer[]))
                         AS t(notice_id, notice_version)
                 )
-                SELECT c.fact_id, c.published_at, c.published_at_source, c.published_at_estimated, c.first_observed_at
+                SELECT c.fact_id, c.published_at, c.published_at_source, c.published_at_estimated, c.first_observed_at,
+                       f.source_key
                 FROM targets t
                 JOIN dom_proc_notices_current c
                   ON c.fact_id = t.notice_id AND c.current_version = t.notice_version
+                LEFT JOIN dom_facts f ON f.id = c.fact_id
                 WHERE c.published_at_source IN ('notice_body', 'portal_list', 'observed_fallback')
             """),
             {"ids": [f["id"] for f in notices], "vers": [f["version"] for f in notices]},
@@ -1319,7 +1321,9 @@ class Queries:
     @staticmethod
     def _format_notice_temporals(rows: list) -> dict[str, dict]:
         out: dict[str, dict] = {}
-        for fact_id, pub_at, pub_src, pub_est, first_obs in rows:
+        for row in rows:
+            fact_id, pub_at, pub_src, pub_est, first_obs = row[:5]
+            src_key = row[5] if len(row) > 5 else None
             if not isinstance(pub_src, str):
                 continue
             entry: dict = {
@@ -1330,6 +1334,8 @@ class Queries:
                 entry["published_at"] = pub_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
             if isinstance(first_obs, datetime):
                 entry["first_observed_at"] = first_obs.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            if isinstance(src_key, str) and src_key:
+                entry["source_key"] = src_key
             out[fact_id] = entry
         return out
 

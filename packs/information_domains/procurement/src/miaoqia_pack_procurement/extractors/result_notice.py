@@ -34,7 +34,7 @@ from miaoqia.sdk.canon import (
     load_bundle,
 )
 from miaoqia.sdk.document import Span, TextUnit
-from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
+from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE, is_footnote_or_junk_lot_key
 from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import parse_money
 
@@ -56,6 +56,7 @@ from ._common import (
     is_buyer_header_noise,
     is_unit_rate_price,
     iter_labeled,
+    resolve_fallback_location,
 )
 from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, classify_title_text, primary_title
 
@@ -92,7 +93,7 @@ CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, 
 LOT_HEAD = re.compile(
     r"^(?:[一二三四五六七八九十]+[、.．]\s*|[（(][一二三四五六七八九十\d]+[）)]\s*)?"
     r"(?:"
-    r"第\s*([一二三四五六七八九十\d]+)\s*(?:采购包|包件|标段|标包|分包|包)"
+    r"第\s*([一二三四五六七八九十\d]+|[A-Za-z]{1,6}[-_]?\d{1,3}[A-Za-z]?)\s*(?:采购包|包件|标段|标包|分包|包|标)"
     r"|(?:采购包|包件|标段|标包|分包|包)\s*([一二三四五六七八九十\dA-Za-z]+)"
     r"|([一二三四五六七八九十]+)\s*(?:采购包|包件|标段|标包|分包|包)"
     r")(?:\s*([：:（(].*))?$"
@@ -153,7 +154,7 @@ CONSORTIUM = re.compile(r"中标供应商([^，,。]{4,60})[，,]\s*联合体成
 MONEY_PAREN = re.compile(r"^([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*[（(](亿元|万元|元)[）)]$")
 UNITS = {"元": Decimal(1), "万元": Decimal(10000), "亿元": Decimal(100000000)}
 _LOT_KEY_STRIP_RE = re.compile(
-    r"^(?:第\s*)?([一二三四五六七八九十]+|[0-9]+|[A-Za-z])(?:\s*(?:标段|标包|分包|包件|标项|包))?$"
+    r"^(?:第\s*)?([一二三四五六七八九十]+|[0-9]+|[A-Za-z]|[A-Za-z]{1,6}[-_]?\d{1,3}[A-Za-z]?)(?:\s*(?:标段|标包|分包|包件|标项|包|标))?$"
     r"|^(?:标段|标包|分包|包件|标项|包)\s*(?:[（(]([一二三四五六七八九十]+|[0-9]+|[A-Za-z])[）)]|([一二三四五六七八九十]+|[0-9]+|[A-Za-z]))$"
 )
 _LOT_HEADER_WORDS = (
@@ -220,6 +221,8 @@ def _lot_key(raw: str) -> str:
     s = re.sub(r"\s+", "", raw or "").rstrip("：:")
     if not s:
         return "1"
+    if (am := ALPHANUM_LOT_CODE_RE.fullmatch(s.upper() if s.isascii() else s)):
+        return am.group(1)
     m = _LOT_KEY_STRIP_RE.fullmatch(s)
     if m:
         tok = next((g for g in m.groups() if g), s)
@@ -232,7 +235,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.25"
+    version = "0.2.26"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -314,9 +317,16 @@ class ResultNoticeExtractor:
             loc_span = find_buyer_region_span(doc, buyer_span)
         if loc_span is None:
             loc_span = find_source_area_region_span(doc)
-        if loc_span is not None:
-            if (loc := ctx.region(loc_span)) is not None:
-                fact["location"] = loc
+        if (
+            loc := resolve_fallback_location(
+                doc,
+                ctx,
+                loc_span=loc_span,
+                project_code_span=code,
+                title_span=title,
+            )
+        ) is not None:
+            fact["location"] = loc
         published = extract_published_at(doc, ctx)
         if published is not None:
             fact["published_at"] = published
@@ -533,6 +543,13 @@ class ResultNoticeExtractor:
                 continue
             group = [results[i] for i in idxs]
             if not (all("price" not in g for g in group) or any(g.get("consortium_members") for g in group)):
+                continue
+            prices = {
+                (g.get("price") or {}).get("value")
+                for g in group
+                if isinstance(g.get("price"), dict) and (g.get("price") or {}).get("value") is not None
+            }
+            if len(prices) > 1:
                 continue
             lead = results[idxs[0]]
             lead_name = ((lead.get("bidder") or {}).get("name_raw") or "").strip()
@@ -1623,10 +1640,20 @@ class ResultNoticeExtractor:
         return [lot for lot in lots.values() if lot["bid_results"]]
 
     # ---------- 中标候选人 ----------
+    @staticmethod
+    def _scan_block_lot_heading(block: dict, current_lot: str) -> str:
+        for _, line in _iter_lines_with_offsets(block.get("text", "")):
+            if (lh := _match_lot_heading(line)) is not None and not is_footnote_or_junk_lot_key(lh[0]):
+                current_lot = lh[0]
+        return current_lot
+
     def _candidates(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
         """候选人表：首列为“名次/中标候选人名称/投标报价”等行标签，其后各列为第一名、第二名……"""
+        lots_map: dict[str, dict] = {}
+        current_lot = "1"
         for b in doc.blocks:
             if b["kind"] != "table":
+                current_lot = self._scan_block_lot_heading(b, current_lot)
                 continue
             if _preceding_block_matches_skip_banner(doc, b["index"]):
                 continue
@@ -1634,7 +1661,14 @@ class ResultNoticeExtractor:
             if not grid:
                 continue
             unique_row0 = {s.text.strip() for s in grid[0] if s is not None and s.text.strip()}
-            if len(unique_row0) == 1 and _CANDIDATE_SKIP_BANNER_RE.search(next(iter(unique_row0))):
+            table_lot = current_lot
+            if len(unique_row0) == 1:
+                row0_txt = next(iter(unique_row0))
+                if _CANDIDATE_SKIP_BANNER_RE.search(row0_txt):
+                    continue
+                if (lh := _match_lot_heading(row0_txt)) is not None and not is_footnote_or_junk_lot_key(lh[0]):
+                    table_lot = lh[0]
+            if is_footnote_or_junk_lot_key(table_lot):
                 continue
             compact_row0 = [re.sub(r"\s+", "", s.text) if s else "" for s in grid[0]]
             if _is_non_candidate_table_header(compact_row0):
@@ -1759,13 +1793,20 @@ class ResultNoticeExtractor:
                     raw = grid[rank_row][c].text.replace("第", "").replace("名", "").replace("中标", "").replace("成交", "").replace("候选人", "").strip()
                     rank = _parse_rank(raw, rank)
                 created = self._append_cell_org_results(
-                    ctx, "1", "candidate", results, org_spans, raw_cell.text,
+                    ctx, table_lot, "candidate", results, org_spans, raw_cell.text,
                     rank=rank, force_consortium=True,
                 )
                 if price_row is not None and (p := grid[price_row][c]) is not None:
                     self._attach_candidate_price(ctx, created[0], p, default_unit=unit, header=price_hdr)
             if results:
-                return [{"lot_key": "1", "bid_results": results}]
+                lot_obj = lots_map.setdefault(table_lot, {"lot_key": table_lot, "bid_results": []})
+                lot_obj["bid_results"].extend(results)
+        if lots_map:
+            return [
+                {**lot_obj, "bid_results": self._fold_same_rank_candidate_consortiums(lot_obj["bid_results"])}
+                for lot_obj in lots_map.values()
+                if lot_obj["bid_results"]
+            ]
         if (row_lots := self._candidate_row_tables(doc, ctx)):
             return row_lots
         if (kv_lots := self._candidate_kv_tables(doc, ctx)):
@@ -1774,8 +1815,12 @@ class ResultNoticeExtractor:
 
     def _candidate_row_tables(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
         """标准行表头候选人表：首行含“候选人名称/中标候选人/投标人名称”列，其后各行为候选人。"""
+        lots_map: dict[str, dict] = {}
+        rank_by_lot: dict[str, int] = {}
+        current_lot = "1"
         for b in doc.blocks:
             if b["kind"] != "table":
+                current_lot = self._scan_block_lot_heading(b, current_lot)
                 continue
             if _preceding_block_matches_skip_banner(doc, b["index"]):
                 continue
@@ -1783,10 +1828,14 @@ class ResultNoticeExtractor:
             if len(grid) < 2:
                 continue
             unique_row0 = {s.text.strip() for s in grid[0] if s is not None and s.text.strip()}
+            table_lot = current_lot
             header_idx = 0
             if len(unique_row0) == 1:
-                if _CANDIDATE_SKIP_BANNER_RE.search(next(iter(unique_row0))):
+                row0_txt = next(iter(unique_row0))
+                if _CANDIDATE_SKIP_BANNER_RE.search(row0_txt):
                     continue
+                if (lh := _match_lot_heading(row0_txt)) is not None and not is_footnote_or_junk_lot_key(lh[0]):
+                    table_lot = lh[0]
                 if len(grid) >= 3:
                     row1_hdr = [s.text if s else "" for s in grid[1]]
                     if any(_is_candidate_name_header(h) for h in row1_hdr):
@@ -1809,6 +1858,7 @@ class ResultNoticeExtractor:
                 for r_cells in grid[header_idx + 1 : min(header_idx + 6, len(grid))]
             ):
                 continue
+            lot_col, lot_name_col = _detect_lot_cols(header)
             rank_col = next((i for i, h in enumerate(header) if _is_rank_header(h)), None)
             price_col = next((i for i, h in enumerate(header) if _is_candidate_price_header(h)), None)
             uscc_col = next(
@@ -1828,25 +1878,29 @@ class ResultNoticeExtractor:
             if price_col is not None:
                 ph = header[price_col]
                 unit = "亿元" if "亿元" in ph else ("万元" if "万元" in ph else ("元" if "元" in ph else None))
-            results: list[dict] = []
-            row_rank = 0
+            row_current_lot = table_lot
+            table_has_results = False
             for r, row in enumerate(grid[header_idx + 1 :], start=header_idx + 1):
                 if len(row) >= 3 and _row_is_single_merged_banner(row):
-                    if results:
+                    banner_txt = next((s.text.strip() for s in row if s is not None and s.text.strip()), "")
+                    if (lh := _match_lot_heading(banner_txt)) is not None and not is_footnote_or_junk_lot_key(lh[0]):
+                        row_current_lot = lh[0]
+                        continue
+                    if table_has_results:
                         break
                     continue
                 compact_row = [re.sub(r"\s+", "", c.text) if c else "" for c in row]
                 if _is_non_candidate_table_header(compact_row):
-                    if results:
+                    if table_has_results:
                         break
                     continue
-                if _is_candidate_stop_row(row, name_col) and (results or _row_is_single_merged_banner(row)):
+                if _is_candidate_stop_row(row, name_col) and (table_has_results or _row_is_single_merged_banner(row)):
                     break
                 if rank_col is not None and rank_col < len(row) and (rcell := row[rank_col]) is not None and rcell.row == r:
                     raw_r_orig = re.sub(r"\s+", "", rcell.text)
                     raw_r_clean = rcell.text.replace("第", "").replace("名", "").strip()
                     if raw_r_orig and _parse_rank(raw_r_clean, -1) == -1:
-                        if _CANDIDATE_TABLE_STOP_RE.match(raw_r_orig) and results:
+                        if _CANDIDATE_TABLE_STOP_RE.match(raw_r_orig) and table_has_results:
                             break
                         if _CANDIDATE_TABLE_STOP_RE.match(raw_r_orig) or re.fullmatch(r"[\u4e00-\u9fa5]{2,12}", raw_r_orig):
                             continue
@@ -1862,6 +1916,13 @@ class ResultNoticeExtractor:
                     and (row[price_col].row, row[price_col].col) == (raw_cell.row, raw_cell.col)
                 ):
                     continue
+                row_lkey = row_current_lot
+                if lot_col is not None and lot_col < len(row) and (lcell := row[lot_col]) is not None and lcell.text.strip():
+                    if is_footnote_or_junk_lot_key(lcell.text):
+                        continue
+                    row_lkey = _lot_key(lcell.text)
+                if is_footnote_or_junk_lot_key(row_lkey):
+                    continue
                 org_spans = [
                     s
                     for s in clean_org_spans_from_cell(raw_cell, max_bytes=MAX_ORG_NAME_BYTES)
@@ -1872,13 +1933,25 @@ class ResultNoticeExtractor:
                 ]
                 if not org_spans:
                     continue
-                row_rank += 1
+                lot_obj = lots_map.setdefault(row_lkey, {"lot_key": row_lkey, "bid_results": []})
+                if (
+                    "name" not in lot_obj
+                    and lot_name_col is not None
+                    and lot_name_col < len(row)
+                    and (lncell := row[lot_name_col]) is not None
+                ):
+                    lt = sanitize_lot_name(lncell.text)
+                    if lt and len(lt) >= 2 and not lt.isdigit() and not is_footnote_or_junk_lot_key(lt):
+                        lot_obj["name"] = ctx.text(lncell)
+                row_rank = rank_by_lot.get(row_lkey, 0) + 1
+                rank_by_lot[row_lkey] = row_rank
                 rank = row_rank
                 if rank_col is not None and row[rank_col] is not None:
                     raw_r = row[rank_col].text.replace("第", "").replace("名", "").strip()
                     rank = _parse_rank(raw_r, rank)
+                lot_results = lot_obj["bid_results"]
                 created = self._append_cell_org_results(
-                    ctx, "1", "candidate", results, org_spans, raw_cell.text,
+                    ctx, row_lkey, "candidate", lot_results, org_spans, raw_cell.text,
                     rank=rank, force_consortium=True,
                 )
                 first_res = created[0]
@@ -1897,15 +1970,20 @@ class ResultNoticeExtractor:
                     first_res["bidder"]["uscc_prov"] = ctx.prov(u_sp, 0.95)
                 if price_col is not None and (p := row[price_col]) is not None:
                     self._attach_candidate_price(ctx, first_res, p, default_unit=unit, header=header[price_col])
-            if results:
-                return [{"lot_key": "1", "bid_results": self._fold_same_rank_candidate_consortiums(results)}]
-        return []
+                table_has_results = True
+        return [
+            {**lot_obj, "bid_results": self._fold_same_rank_candidate_consortiums(lot_obj["bid_results"])}
+            for lot_obj in lots_map.values()
+            if lot_obj["bid_results"]
+        ]
 
     def _candidate_kv_tables(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
         """键值对表单形态的候选人表：如 第一中标候选人 | X / 投标报价 | Y。"""
-        results: list[dict] = []
+        lots_map: dict[str, dict] = {}
+        current_lot = "1"
         for b in doc.blocks:
             if b["kind"] != "table":
+                current_lot = self._scan_block_lot_heading(b, current_lot)
                 continue
             if _preceding_block_matches_skip_banner(doc, b["index"]):
                 continue
@@ -1914,6 +1992,11 @@ class ResultNoticeExtractor:
                 continue
             if _is_non_candidate_table_header([re.sub(r"\s+", "", c.text) if c else "" for c in grid[0]]):
                 continue
+            table_lot = current_lot
+            unique_row0 = {s.text.strip() for s in grid[0] if s is not None and s.text.strip()}
+            if len(unique_row0) == 1:
+                if (lh := _match_lot_heading(next(iter(unique_row0)))) is not None and not is_footnote_or_junk_lot_key(lh[0]):
+                    table_lot = lh[0]
             pending_result: dict | None = None
             for r, row in enumerate(grid):
                 for c, cell in enumerate(row):
@@ -1922,10 +2005,19 @@ class ResultNoticeExtractor:
                     label = _clean_kv_label(cell.text)
                     if not label:
                         continue
+                    if _KV_LOT_LABEL_RE.fullmatch(label):
+                        val = _next_row_value(row, c, cell)
+                        if val is not None and val.text.strip() and not is_footnote_or_junk_lot_key(val.text):
+                            table_lot = _lot_key(val.text)
+                            pending_result = None
+                        continue
                     if _CANDIDATE_TABLE_STOP_RE.match(label):
                         pending_result = None
                         continue
                     if (cm := KV_CANDIDATE_LABEL.fullmatch(label)):
+                        if is_footnote_or_junk_lot_key(table_lot):
+                            pending_result = None
+                            continue
                         val = _next_row_value(row, c, cell)
                         if val is not None and _clean_kv_label(val.text) in _CANDIDATE_SUB_LABELS:
                             val = _next_row_value(row, val.col, val)
@@ -1939,11 +2031,12 @@ class ResultNoticeExtractor:
                         if not org_spans:
                             pending_result = None
                             continue
+                        lot_results = lots_map.setdefault(table_lot, {"lot_key": table_lot, "bid_results": []})["bid_results"]
                         raw_r = cm.group(1) or cm.group(2) or ""
-                        slot_rank = len({r["rank"] for r in results}) + 1
+                        slot_rank = len({res_item["rank"] for res_item in lot_results}) + 1
                         rank = _parse_rank(raw_r, slot_rank)
                         created = self._append_cell_org_results(
-                            ctx, "1", "candidate", results, org_spans, val.text,
+                            ctx, table_lot, "candidate", lot_results, org_spans, val.text,
                             rank=rank, force_consortium=True,
                         )
                         pending_result = created[0] if created else None
@@ -1965,15 +2058,21 @@ class ResultNoticeExtractor:
                                 u_sp = Span(code, val.block, val.char_start + um.start(), val.char_start + um.end(), row=val.row, col=val.col)
                                 pending_result["bidder"]["uscc"] = code
                                 pending_result["bidder"]["uscc_prov"] = ctx.prov(u_sp, 0.95)
-        return [{"lot_key": "1", "bid_results": self._fold_same_rank_candidate_consortiums(results)}] if results else []
+        return [
+            {**lot_obj, "bid_results": self._fold_same_rank_candidate_consortiums(lot_obj["bid_results"])}
+            for lot_obj in lots_map.values()
+            if lot_obj["bid_results"]
+        ]
 
     def _candidate_paragraphs(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
         """段落形态的候选人公示：第一成交候选供应商：X / 分行编号块 / 内联候选人句子。"""
-        results: list[dict] = []
+        lots_map: dict[str, dict] = {}
+        current_lot = "1"
         pending_result: dict | None = None
         pending_rank: int | None = None
 
         def _add_candidate(
+            lot_key: str,
             unit: TextUnit,
             rank: int,
             val_start: int,
@@ -1981,6 +2080,8 @@ class ResultNoticeExtractor:
             *,
             require_org_or_uscc: bool = False,
         ) -> dict | None:
+            if is_footnote_or_junk_lot_key(lot_key):
+                return None
             uscc_span: Span | None = None
             if (uscc_m := CANDIDATE_USCC.search(unit.text, val_start, val_end)):
                 uscc_span = unit.span(uscc_m.start(1), uscc_m.end(1))
@@ -2005,12 +2106,13 @@ class ResultNoticeExtractor:
             valid_inline_uscc = uscc_span is not None and is_plausible_uscc(uscc_span.text)
             if require_org_or_uscc and not (has_real_org_suffix(name_span.text) or valid_inline_uscc):
                 return None
-            result = self._result(ctx, "1", "candidate", name_span, len(results), attach_uscc=(uscc_span is None))
+            lot_results = lots_map.setdefault(lot_key, {"lot_key": lot_key, "bid_results": []})["bid_results"]
+            result = self._result(ctx, lot_key, "candidate", name_span, len(lot_results), attach_uscc=(uscc_span is None))
             result["rank"] = rank
             if "uscc" not in result["bidder"] and valid_inline_uscc and uscc_span is not None:
                 result["bidder"]["uscc"] = uscc_span.text
                 result["bidder"]["uscc_prov"] = ctx.prov(uscc_span, 0.95)
-            results.append(result)
+            lot_results.append(result)
             return result
 
         for b in doc.blocks:
@@ -2021,22 +2123,31 @@ class ResultNoticeExtractor:
             offset = 0
             for raw_line in text.splitlines(keepends=True):
                 line = raw_line.rstrip("\r\n")
+                if (lh := _match_lot_heading(line)) is not None and not is_footnote_or_junk_lot_key(lh[0]):
+                    if lh[0] != current_lot:
+                        current_lot = lh[0]
+                        pending_result = None
+                        pending_rank = None
+                    offset += len(raw_line)
+                    continue
+                lot_results = lots_map.get(current_lot, {}).get("bid_results", [])
                 if (m := CANDIDATE_LINE.match(line)) and not re.search(
                     r"[，,；;]\s*(?:投标报价|响应报价|投标价格|报价|得分|评分|工期|质量|第\s*[一二三四五六七八九十\d]+\s*(?:名)?\s*(?:中标|成交)?(?:候选人|候选供应商))",
                     m.group(2),
                 ):
-                    rank = _parse_rank(m.group(1), len(results) + 1)
-                    pending_result = _add_candidate(unit, rank, offset + m.start(2), offset + m.end(2))
+                    rank = _parse_rank(m.group(1), len(lot_results) + 1)
+                    pending_result = _add_candidate(current_lot, unit, rank, offset + m.start(2), offset + m.end(2))
                     pending_rank = None
                 elif (hm := _CANDIDATE_BLOCK_HEAD_RE.match(line)):
-                    pending_rank = _parse_rank(hm.group(1), len(results) + 1)
+                    pending_rank = _parse_rank(hm.group(1), len(lot_results) + 1)
                     pending_result = None
                 elif pending_rank is not None and (om := _CANDIDATE_BLOCK_ORG_RE.match(line)):
-                    pending_result = _add_candidate(unit, pending_rank, offset + om.start(1), offset + om.end(1))
+                    pending_result = _add_candidate(current_lot, unit, pending_rank, offset + om.start(1), offset + om.end(1))
                     pending_rank = None
                 elif pending_rank is not None and (nm := _CANDIDATE_BLOCK_NUMBERED_ORG_RE.match(line)):
                     # e.g. "（1）南京模幻天空航空科技有限公司（信用代码：91320192558870822J）"
                     built = _add_candidate(
+                        current_lot,
                         unit,
                         pending_rank,
                         offset + nm.start(1),
@@ -2058,15 +2169,33 @@ class ResultNoticeExtractor:
                         self._attach_candidate_price(ctx, pending_result, price_span, header=line)
                 offset += len(raw_line)
 
-        if not results:
+        if not lots_map:
+            current_lot = "1"
             for b in doc.blocks:
                 if b["kind"] == "table":
                     continue
                 text = b.get("text", "")
                 unit = TextUnit(text, b["index"])
-                for im in _CANDIDATE_INLINE_RE.finditer(text):
-                    rank = _parse_rank(im.group(1), len(results) + 1)
-                    res = _add_candidate(unit, rank, im.start(2), im.end(2))
+                last_pos = 0
+                for offset_base, line in _iter_lines_with_offsets(text):
+                    if (lh := _match_lot_heading(line)) is not None and not is_footnote_or_junk_lot_key(lh[0]):
+                        for im in _CANDIDATE_INLINE_RE.finditer(text, last_pos, offset_base):
+                            rank = _parse_rank(im.group(1), len(lots_map.get(current_lot, {}).get("bid_results", [])) + 1)
+                            res = _add_candidate(current_lot, unit, rank, im.start(2), im.end(2))
+                            if res is not None:
+                                tail = text[im.end(2) : min(len(text), im.end(2) + 60)]
+                                if (pm := _CANDIDATE_INLINE_PRICE_RE.match(tail)):
+                                    ps = im.end(2) + pm.start(1)
+                                    pe = im.end(2) + pm.end(1)
+                                    is_unit = is_unit_rate_price(tail, end_pos=pm.end(1), header=pm.group(0))
+                                    self._attach_candidate_price(
+                                        ctx, res, unit.span(ps, pe), header=pm.group(0), force_unit=is_unit,
+                                    )
+                        current_lot = lh[0]
+                        last_pos = offset_base + len(line)
+                for im in _CANDIDATE_INLINE_RE.finditer(text, last_pos):
+                    rank = _parse_rank(im.group(1), len(lots_map.get(current_lot, {}).get("bid_results", [])) + 1)
+                    res = _add_candidate(current_lot, unit, rank, im.start(2), im.end(2))
                     if res is None:
                         continue
                     tail = text[im.end(2) : min(len(text), im.end(2) + 60)]
@@ -2081,18 +2210,23 @@ class ResultNoticeExtractor:
                             header=pm.group(0),
                             force_unit=is_unit,
                         )
-        if not results:
+        if not lots_map:
             # Explicit unranked single-candidate heading line (e.g. "七、中标候选人：福建玖大建设工程有限公司 ，资质为：...").
+            current_lot = "1"
             for b in doc.blocks:
                 if b["kind"] == "table":
                     continue
                 text = b.get("text", "")
                 unit = TextUnit(text, b["index"])
                 for offset_base, line in _iter_lines_with_offsets(text):
+                    if (lh := _match_lot_heading(line)) is not None and not is_footnote_or_junk_lot_key(lh[0]):
+                        current_lot = lh[0]
+                        continue
                     if (sm := re.match(r"^\s*(?:[一二三四五六七八九十\d]+[、.．]\s*)?(?:中标|成交)候选(?:人|供应商)(?:名称)?\s*[：:]\s*([^，,；;。\n]{3,80})", line)):
                         res = _add_candidate(
+                            current_lot,
                             unit,
-                            len(results) + 1,
+                            len(lots_map.get(current_lot, {}).get("bid_results", [])) + 1,
                             offset_base + sm.start(1),
                             offset_base + sm.end(1),
                             require_org_or_uscc=True,
@@ -2101,7 +2235,11 @@ class ResultNoticeExtractor:
                             p_sp = unit.span(offset_base + pm.start(1), offset_base + pm.end(1))
                             self._attach_candidate_price(ctx, res, p_sp, header=line)
 
-        return [{"lot_key": "1", "bid_results": self._fold_same_rank_candidate_consortiums(results)}] if results else []
+        return [
+            {**lot_obj, "bid_results": self._fold_same_rank_candidate_consortiums(lot_obj["bid_results"])}
+            for lot_obj in lots_map.values()
+            if lot_obj["bid_results"]
+        ]
 
 
 _CANDIDATE_SUB_LABELS = frozenset({

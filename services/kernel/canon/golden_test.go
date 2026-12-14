@@ -816,3 +816,37 @@ func TestWave18CTaxonomyRegionDisplayAndOrgHygiene(t *testing.T) {
 		t.Errorf("two-pass explicit IT+security keeps both got %v", got)
 	}
 }
+
+func TestWave20RegionProjectCodeSourceKeyAndSpacedBrands(t *testing.T) {
+	if got := ResolveRegionFromProjectCode("E33112720260001001"); got != "331127" {
+		t.Fatalf("ResolveRegionFromProjectCode = %q, want 331127", got)
+	}
+	if got := ResolveRegionFromSourceKey("national-public-resources", "notice:00610123456789abcdef01"); got != "610000" {
+		t.Fatalf("ResolveRegionFromSourceKey = %q, want 610000", got)
+	}
+	if got := ResolveRegionFromSourceKey("national-public-resources", "notice:00670123456789abcdef01"); got != "" {
+		t.Fatalf("ResolveRegionFromSourceKey 0067 = %q, want empty", got)
+	}
+	if got := EffectiveRegionCodeWithHints("330200", "", nil, RegionHints{
+		LocationRaw: "宁波市",
+		Title:       "宁波中冠工程管理咨询有限公司关于景宁县人民医院设备采购公告",
+	}); got != "331127" {
+		t.Fatalf("agency prefix self-heal = %q, want 331127", got)
+	}
+	if got := EffectiveRegionCodeWithHints("140000", "national-public-resources", nil, RegionHints{
+		SourceKey:   "notice:00610123456789abcdef01",
+		ProjectCode: "E61070020260001001",
+		Title:       "某基础设施建设项目",
+	}); got != "610700" {
+		t.Fatalf("national source_key + pcode = %q, want 610700", got)
+	}
+	if got := EffectiveRegionCodeWithHints("140000", "national-public-resources", nil, RegionHints{
+		SourceKey: "notice:00110123456789abcdef01",
+		Title:     "朝阳区某市政道路维修项目",
+	}); got != "110105" {
+		t.Fatalf("beijing chaoyang disambig = %q, want 110105", got)
+	}
+	if cls := ClassifyBrand("卡尔史 托斯", true); cls.Canonical != "卡尔史托斯" || cls.Tier != "A" {
+		t.Fatalf("spaced CJK brand classify = %+v, want 卡尔史托斯 Tier A", cls)
+	}
+}

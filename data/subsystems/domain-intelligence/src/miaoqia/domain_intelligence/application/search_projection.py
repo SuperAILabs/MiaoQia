@@ -57,7 +57,7 @@ EVENT_SOURCES = {
 MAX_BATCH = 32
 _FACT_ID = re.compile(r"(ntc|pp)_[0-9A-HJKMNP-TV-Z]{26}")
 _CURRENT = """
-SELECT f.id, f.object_type, f.current_version, v.content
+SELECT f.id, f.object_type, f.current_version, f.source_key, v.content
 FROM dom_facts f JOIN dom_fact_versions v ON (v.fact_id,v.version) = (f.id,f.current_version)
 """
 _TYPES = tuple(KINDS)
@@ -141,7 +141,7 @@ def _wrapped(fact, field, key="value"):
     return fact.get(field, {}).get(key)
 
 
-def _chunk_metadata(fact, *, current_notice: dict | None = None):
+def _chunk_metadata(fact, *, current_notice: dict | None = None, source_key: str | None = None):
     """Minimal metadata matching contracts/apis/data-api/openapi.yaml NoticeChunkReadMetadata."""
     fields = {}
     identifiers = [fact["id"]]
@@ -152,7 +152,7 @@ def _chunk_metadata(fact, *, current_notice: dict | None = None):
     for key, value in (
         ("title", _wrapped(fact, "title")),
         ("notice_type", fact.get("notice_type")),
-        ("region", effective_region_code(fact)),
+        ("region", effective_region_code(fact, source_key=source_key)),
     ):
         if value:
             fields[key] = value
@@ -189,8 +189,8 @@ def _chunk_metadata(fact, *, current_notice: dict | None = None):
     return fields
 
 
-def _metadata(fact, *, current_notice: dict | None = None):
-    fields = _chunk_metadata(fact, current_notice=current_notice)
+def _metadata(fact, *, current_notice: dict | None = None, source_key: str | None = None):
+    fields = _chunk_metadata(fact, current_notice=current_notice, source_key=source_key)
     pub_source = fields.pop("_published_at_source", None)
     pub_est = fields.pop("_published_at_estimated", None)
     if isinstance(pub_source, str) and pub_source:
@@ -841,9 +841,12 @@ class Projection:
         )
         facts_in_page = []
         kinds_in_page = []
+        source_keys_by_fid: dict[str, str] = {}
         for row in rows:
             fact = row["content"]
             fact_id, version = row["id"], row["current_version"]
+            if row.get("source_key"):
+                source_keys_by_fid[fact_id] = str(row["source_key"])
             if fact["id"] != fact_id or fact["version"] != version or fact["info_domain"] != DOMAIN:
                 raise ProjectionUnavailable("fixed fact identity mismatch")
             kind = _kind(row["object_type"], fact_id)
@@ -1258,6 +1261,7 @@ class Projection:
             projected, upsert_item = self._build_mutation_bundle(
                 fact, kind, sources, live, deadline,
                 old=old,
+                source_key=source_keys_by_fid.get(fid),
                 current_notice=cur_notice,
                 proj_meta=proj_meta,
                 cluster_state=cluster_state,
@@ -1315,6 +1319,7 @@ class Projection:
         deadline,
         *,
         old,
+        source_key=None,
         current_notice=None,
         proj_meta=None,
         cluster_state=None,
@@ -1330,7 +1335,7 @@ class Projection:
         }
         if live:
             mutation["source_ids"] = sorted(sources)
-            mutation.update(_metadata(fact, current_notice=current_notice))
+            mutation.update(_metadata(fact, current_notice=current_notice, source_key=source_key))
             if kind == "notice":
                 mutation["project_group_key"] = fact_id
                 if proj_meta:
@@ -1444,7 +1449,7 @@ class Projection:
                 raise ProjectionUnavailable("approved notice chunk snapshot unavailable")
             texts = tuple(span.text for span in document.spans)
         chunk_slots = max(old["chunk_slots"] if old else 0, len(texts))
-        chunk_meta = _chunk_metadata(fact, current_notice=current_notice) if (live and texts) else None
+        chunk_meta = _chunk_metadata(fact, current_notice=current_notice, source_key=source_key) if (live and texts) else None
         chunk_mutations = []
         for ordinal in range(chunk_slots):
             piece = {"ref": {**mutation["ref"], "kind": "chunk", "id": f"{fact_id}~{ordinal:02d}"},

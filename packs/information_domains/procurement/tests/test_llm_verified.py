@@ -2533,3 +2533,46 @@ def test_e2_2_disqualification_precision_and_art22_preservation():
     assert _is_disqualification_reason("乙公司未填报任何业绩，资格文件不合格") is True
     assert _is_disqualification_reason("未提供不分包声明") is True  # ntc_01M99TNVH7YCGCMTNPYTKA2YC1
     assert _is_disqualification_reason("中标候选人不符合资格要求，资格审查不通过") is True
+
+
+def test_wave20_junk_project_code_merge_footnote_lot_and_distinct_price_guard():
+    from miaoqia_pack_procurement.extractors.llm_verified import (
+        _fold_same_rank_candidate_consortiums_facts,
+        _is_junk_project_code_merge,
+        _merge_expanded_tender_lots,
+    )
+
+    for junk in ("项目名称", "标段名称", "资质能力条件", "中标单位", "单位名称", "无"):
+        assert _is_junk_project_code_merge({"value": junk}) is True
+    assert _is_junk_project_code_merge({"value": "E11010520260001"}) is False
+
+    # Footnote lot_key must be rejected cleanly before merging expanded tender lots
+    placeholder = [{"lot_key": "1"}]
+    merged = _merge_expanded_tender_lots(
+        placeholder,
+        [
+            {"lot_key": "1", "name": {"value": "包1：设备"}},
+            {"lot_key": "注：上述数量为预估量，仅供参考", "name": {"value": "说明"}},
+        ],
+        "tender",
+        "tender",
+    )
+    assert merged is None
+
+    # Distinct non-null prices never fold
+    kept = _fold_same_rank_candidate_consortiums_facts([
+        {
+            "stage": "candidate",
+            "rank": 1,
+            "bidder": {"name_raw": "甲公司"},
+            "consortium_members": [{"name_raw": "乙公司"}],
+            "price": {"value": "1000", "currency": "CNY"},
+        },
+        {
+            "stage": "candidate",
+            "rank": 1,
+            "bidder": {"name_raw": "丙公司"},
+            "price": {"value": "1100", "currency": "CNY"},
+        },
+    ])
+    assert len(kept) == 2

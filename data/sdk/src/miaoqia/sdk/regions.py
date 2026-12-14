@@ -13,6 +13,7 @@ from .canon.regions import (
     is_central_soe_hq,
     resolve_region,
 )
+from .canon.taxonomy import strip_agency_about_prefix
 from .document import Document, SEP, Span, TextUnit, _ATTACHMENT_DEFER_RE, _trim
 
 _REGIONS = load_bundle()["regions"]
@@ -175,11 +176,40 @@ def _sub_span_match(doc: Document, span: Span) -> Span | None:
     return sub if doc.quote(sub.locator()) == sub.text else None
 
 
+def _title_sub_span_match(doc: Document, title_span: Span) -> Span | None:
+    if title_span.block_end is not None or not title_span.text:
+        return None
+    core = strip_agency_about_prefix(title_span.text)
+    prefix_off = 0
+    search_text = title_span.text
+    if core and core != title_span.text:
+        idx = title_span.text.find(core)
+        if idx > 0:
+            prefix_off = idx
+            search_text = core
+    matched = find_region_match_span(search_text)
+    if matched is None and prefix_off > 0:
+        prefix_off = 0
+        matched = find_region_match_span(title_span.text)
+    if matched is None:
+        return None
+    _, start_off, end_off = matched
+    sub = Span(
+        text=title_span.text[prefix_off + start_off:prefix_off + end_off],
+        block=title_span.block,
+        char_start=title_span.char_start + prefix_off + start_off,
+        char_end=title_span.char_start + prefix_off + end_off,
+        row=title_span.row,
+        col=title_span.col,
+    )
+    return sub if doc.quote(sub.locator()) == sub.text else None
+
+
 def find_title_region_span(doc: Document, title_span: Span | None) -> Span | None:
     """Resolve a verbatim region sub-span strictly inside an already-verified notice title Span."""
     if title_span is None:
         return None
-    return _sub_span_match(doc, title_span)
+    return _title_sub_span_match(doc, title_span)
 
 
 def find_buyer_region_span(doc: Document, buyer_span: Span | None) -> Span | None:
@@ -218,7 +248,7 @@ def find_region_span(
         return None
     if doc.blocks and doc.blocks[0].get("kind") != "table" and doc.blocks[0].get("text"):
         title_span = doc.block_span(0)
-        if (found := _sub_span_match(doc, title_span)) is not None:
+        if (found := _title_sub_span_match(doc, title_span)) is not None:
             return found
     if buyer_span is not None:
         if (found := _sub_span_match(doc, buyer_span)) is not None:

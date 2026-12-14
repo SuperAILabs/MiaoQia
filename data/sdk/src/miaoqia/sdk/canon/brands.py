@@ -51,9 +51,9 @@ def _is_ascii_alnum(ch: str) -> bool:
 
 
 def _clean_brand_surface(raw: str, *, pai_exempt: frozenset[str]) -> str:
-    cleaned = " ".join(to_halfwidth_ascii(raw).split()).strip()
+    cleaned = strip_cjk_inner_spaces(raw)
     if len(cleaned) >= 3 and cleaned.endswith("牌") and not cleaned.endswith("品牌") and cleaned not in pai_exempt:
-        cleaned = " ".join(cleaned[:-1].split()).strip()
+        cleaned = strip_cjk_inner_spaces(cleaned[:-1])
     return cleaned
 
 
@@ -92,13 +92,13 @@ def _compiled() -> _CompiledBrands:
                 seen_out.add(a)
                 ordered_unique.append(a)
         aliases_by_can[canonical] = tuple(ordered_unique)
-        can_folded = " ".join(to_halfwidth_ascii(canonical).split()).lower()
+        can_folded = strip_cjk_inner_spaces(canonical).lower()
         tier_a_exact[can_folded] = canonical
         for a in aliases:
-            folded = " ".join(to_halfwidth_ascii(a).split()).lower()
+            folded = strip_cjk_inner_spaces(a).lower()
             tier_a_exact[folded] = canonical
         for ma in med_ctx:
-            folded = " ".join(to_halfwidth_ascii(ma).split()).lower()
+            folded = strip_cjk_inner_spaces(ma).lower()
             tier_a_medical_exact[folded] = canonical
         specs.append(
             _BrandPatternSpec(
@@ -112,7 +112,7 @@ def _compiled() -> _CompiledBrands:
         )
 
     noise_folded = frozenset(
-        " ".join(to_halfwidth_ascii(x).split()).lower() for x in cfg["tier_b_noise_exact"]
+        strip_cjk_inner_spaces(x).lower() for x in cfg["tier_b_noise_exact"]
     )
     policy = cfg["tier_c_policy"]
     _CACHE = _CompiledBrands(
@@ -203,7 +203,7 @@ def extract_brands_from_text(text: str, *, strong_only: bool = False, is_medical
     if not isinstance(text, str) or not text:
         return []
     c = _compiled()
-    norm_text = to_halfwidth_ascii(text)
+    norm_text = strip_cjk_inner_spaces(text)
     out: list[str] = []
     seen: set[str] = set()
     for spec in c.specs:

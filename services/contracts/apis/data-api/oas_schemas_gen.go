@@ -1335,13 +1335,14 @@ func (s *BidResultPageItemsItemSubject) SetPartID(val string) {
 
 // Ref: #/components/schemas/BrandLookupMatch
 type BrandLookupMatch struct {
-	Brand          string      `json:"brand"`
-	MatchedAlias   OptString   `json:"matched_alias"`
-	NoticeCount    int64       `json:"notice_count"`
-	LatestAt       OptDateTime `json:"latest_at"`
-	SampleNoticeID OptString   `json:"sample_notice_id"`
-	Categories     []string    `json:"categories"`
-	RightsTags     []string    `json:"rights_tags"`
+	Brand            string      `json:"brand"`
+	MatchedAlias     OptString   `json:"matched_alias"`
+	NoticeCount      int64       `json:"notice_count"`
+	AwardNoticeCount OptInt64    `json:"award_notice_count"`
+	LatestAt         OptDateTime `json:"latest_at"`
+	SampleNoticeID   OptString   `json:"sample_notice_id"`
+	Categories       []string    `json:"categories"`
+	RightsTags       []string    `json:"rights_tags"`
 }
 
 // GetBrand returns the value of Brand.
@@ -1357,6 +1358,11 @@ func (s *BrandLookupMatch) GetMatchedAlias() OptString {
 // GetNoticeCount returns the value of NoticeCount.
 func (s *BrandLookupMatch) GetNoticeCount() int64 {
 	return s.NoticeCount
+}
+
+// GetAwardNoticeCount returns the value of AwardNoticeCount.
+func (s *BrandLookupMatch) GetAwardNoticeCount() OptInt64 {
+	return s.AwardNoticeCount
 }
 
 // GetLatestAt returns the value of LatestAt.
@@ -1392,6 +1398,11 @@ func (s *BrandLookupMatch) SetMatchedAlias(val OptString) {
 // SetNoticeCount sets the value of NoticeCount.
 func (s *BrandLookupMatch) SetNoticeCount(val int64) {
 	s.NoticeCount = val
+}
+
+// SetAwardNoticeCount sets the value of AwardNoticeCount.
+func (s *BrandLookupMatch) SetAwardNoticeCount(val OptInt64) {
+	s.AwardNoticeCount = val
 }
 
 // SetLatestAt sets the value of LatestAt.
@@ -2168,6 +2179,7 @@ type FactNoticeTemporal struct {
 	PublishedAtSource    FactNoticeTemporalPublishedAtSource `json:"published_at_source"`
 	PublishedAtEstimated bool                                `json:"published_at_estimated"`
 	FirstObservedAt      OptDateTime                         `json:"first_observed_at"`
+	SourceKey            OptString                           `json:"source_key"`
 }
 
 // GetPublishedAt returns the value of PublishedAt.
@@ -2190,6 +2202,11 @@ func (s *FactNoticeTemporal) GetFirstObservedAt() OptDateTime {
 	return s.FirstObservedAt
 }
 
+// GetSourceKey returns the value of SourceKey.
+func (s *FactNoticeTemporal) GetSourceKey() OptString {
+	return s.SourceKey
+}
+
 // SetPublishedAt sets the value of PublishedAt.
 func (s *FactNoticeTemporal) SetPublishedAt(val OptDateTime) {
 	s.PublishedAt = val
@@ -2208,6 +2225,11 @@ func (s *FactNoticeTemporal) SetPublishedAtEstimated(val bool) {
 // SetFirstObservedAt sets the value of FirstObservedAt.
 func (s *FactNoticeTemporal) SetFirstObservedAt(val OptDateTime) {
 	s.FirstObservedAt = val
+}
+
+// SetSourceKey sets the value of SourceKey.
+func (s *FactNoticeTemporal) SetSourceKey(val OptString) {
+	s.SourceKey = val
 }
 
 type FactNoticeTemporalPublishedAtSource string

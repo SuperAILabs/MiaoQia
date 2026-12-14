@@ -55,12 +55,13 @@ func (s *Basis) SetPinned(val []PinnedItem) {
 
 // Ref: #/components/schemas/BrandLookupMatch
 type BrandLookupMatch struct {
-	Brand          string      `json:"brand"`
-	MatchedAlias   OptString   `json:"matched_alias"`
-	NoticeCount    int64       `json:"notice_count"`
-	LatestAt       OptDateTime `json:"latest_at"`
-	SampleNoticeID OptString   `json:"sample_notice_id"`
-	Categories     []string    `json:"categories"`
+	Brand            string      `json:"brand"`
+	MatchedAlias     OptString   `json:"matched_alias"`
+	NoticeCount      int64       `json:"notice_count"`
+	AwardNoticeCount OptInt64    `json:"award_notice_count"`
+	LatestAt         OptDateTime `json:"latest_at"`
+	SampleNoticeID   OptString   `json:"sample_notice_id"`
+	Categories       []string    `json:"categories"`
 }
 
 // GetBrand returns the value of Brand.
@@ -76,6 +77,11 @@ func (s *BrandLookupMatch) GetMatchedAlias() OptString {
 // GetNoticeCount returns the value of NoticeCount.
 func (s *BrandLookupMatch) GetNoticeCount() int64 {
 	return s.NoticeCount
+}
+
+// GetAwardNoticeCount returns the value of AwardNoticeCount.
+func (s *BrandLookupMatch) GetAwardNoticeCount() OptInt64 {
+	return s.AwardNoticeCount
 }
 
 // GetLatestAt returns the value of LatestAt.
@@ -106,6 +112,11 @@ func (s *BrandLookupMatch) SetMatchedAlias(val OptString) {
 // SetNoticeCount sets the value of NoticeCount.
 func (s *BrandLookupMatch) SetNoticeCount(val int64) {
 	s.NoticeCount = val
+}
+
+// SetAwardNoticeCount sets the value of AwardNoticeCount.
+func (s *BrandLookupMatch) SetAwardNoticeCount(val OptInt64) {
+	s.AwardNoticeCount = val
 }
 
 // SetLatestAt sets the value of LatestAt.

@@ -1445,3 +1445,90 @@ def test_real_pg_b23_epc_sublot_disambiguation_and_recompute_b23_clusters(pg_fac
                 assert repaired_abl == 6
     finally:
         app_db.close()
+
+
+def test_wave20_multi_winner_brand_isolation_and_maintenance_guard():
+    from miaoqia.domain_intelligence.domain.award_lines import extract_award_brand_lines, extract_award_lines
+
+    fact = {
+        "id": "ntc_01M9TESTMULTIWNNR00000000001",
+        "version": 1,
+        "notice_type": "award",
+        "rights_tags": ["public:test-source"],
+        "observed_at": "2026-12-10T01:00:00Z",
+        "recorded_at": "2026-12-10T01:00:00Z",
+        "published_at": {"value": "2026-12-10T00:00:00Z"},
+        "title": {"value": "某三甲医院医疗设备多包采购中标结果公告"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+        "buyer": {"name_raw": "某三甲医院"},
+        "lots": [
+            {
+                "lot_key": "1",
+                "name": {"value": "包1：监护仪"},
+                "items": [{"name": {"value": "多参数监护仪"}, "brand": {"value": "迈瑞"}}],
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "经销商甲有限公司"},
+                        "awarded_items": [{"name": {"value": "多参数监护仪"}, "brand": {"value": "迈瑞"}}],
+                    }
+                ],
+            },
+            {
+                "lot_key": "2",
+                "name": {"value": "包2：无品牌通用设备"},
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "经销商乙有限公司"},
+                    }
+                ],
+            },
+            {
+                "lot_key": "3",
+                "name": {"value": "包3：原厂投标标段"},
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "上海联影医疗科技股份有限公司"},
+                    }
+                ],
+            },
+        ],
+    }
+
+    lines = extract_award_lines(fact, source_id="test-source", cluster_id="pcl_test")
+    by_lot = {r["lot_key_norm"]: r for r in lines}
+    assert by_lot["1"]["brands"] == ["迈瑞"]
+    assert by_lot["2"]["brands"] == []
+    assert by_lot["2"]["brand_evidence_ref"] is None
+    assert by_lot["3"]["brands"] == ["联影"]
+
+    blines = extract_award_brand_lines(fact, source_id="test-source", cluster_id="pcl_test", outcome_rows=lines)
+    by_brand = {r["brand"]: r for r in blines}
+    assert len(by_brand["迈瑞"]["winner_org_ids"]) == 1
+    assert len(by_brand["联影"]["winner_org_ids"]) == 1
+    assert by_brand["迈瑞"]["winner_org_ids"] != by_brand["联影"]["winner_org_ids"]
+
+    maint_fact = {
+        **fact,
+        "id": "ntc_01M9TESTMAINT000000000000002",
+        "title": {"value": "某医院联影CT维保服务多包采购中标公告"},
+        "lots": [
+            {
+                "lot_key": "1",
+                "name": {"value": "包1：CT维保"},
+                "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "上海联影医疗科技股份有限公司"}}],
+            },
+            {
+                "lot_key": "2",
+                "name": {"value": "包2：超声维保"},
+                "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "深圳开立生物医疗科技股份有限公司"}}],
+            },
+        ],
+    }
+    mlines = extract_award_lines(maint_fact, source_id="test-source", cluster_id="pcl_test2")
+    assert all(r["brands"] == [] and r["brand_evidence_ref"] is None for r in mlines)

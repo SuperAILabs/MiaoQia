@@ -391,7 +391,7 @@ def derive_project_effective_deadlines(stage: str | None, members: list[dict] | 
 SOURCE_FALLBACK_REGION: dict[str, str] = dict(_canon.load_bundle()["regions"]["source_fallback_regions"])
 
 
-def effective_region_code(fact: dict, *, source_id: str | None = None) -> str | None:
+def effective_region_code(fact: dict, *, source_id: str | None = None, source_key: str | None = None) -> str | None:
     """Resolve authoritative GB/T 2260 region code with single-province/city portal cross-check and fallback."""
     location = fact.get("location")
     raw_code = location.get("code") if isinstance(location, dict) else None
@@ -422,6 +422,10 @@ def effective_region_code(fact: dict, *, source_id: str | None = None) -> str | 
         condition_locations=tuple(cond_locs),
         title=_text_value(fact.get("title")),
         brief=brief.get("summary") if isinstance(brief.get("summary"), str) else None,
+        project_code=_text_value(fact.get("project_code")),
+        notice_code=_text_value(fact.get("notice_code")),
+        approval_code=_text_value(fact.get("approval_code")),
+        source_key=source_key if isinstance(source_key, str) and source_key else (fact.get("source_key") if isinstance(fact.get("source_key"), str) else None),
     )
 
 
@@ -1265,11 +1269,14 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     for lot in fact.get("lots") or []:
         if not isinstance(lot, dict):
             continue
-        for list_k in ("bid_results", "winners"):
-            for br in lot.get(list_k) or []:
-                if isinstance(br, dict) and (br.get("is_winner") is True or list_k == "winners"):
-                    for parent in _owner_brands_exact_or_branch(br.get("bidder"), allow_branch_strip=False):
-                        _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+        for br in lot.get("bid_results") or []:
+            if isinstance(br, dict) and (br.get("is_winner") is True or (br.get("stage") == "award" and br.get("is_winner") is not False)):
+                for parent in _owner_brands_exact_or_branch(br.get("bidder"), allow_branch_strip=False):
+                    _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
+        for br in lot.get("winners") or []:
+            if isinstance(br, dict) and br.get("is_winner") is not False:
+                for parent in _owner_brands_exact_or_branch(br.get("bidder"), allow_branch_strip=False):
+                    _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     for cleaned_c in canon_specs:
         _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, cleaned_c)
     # Wave 16C: search_keywords and decision_brief remain searchable via query.text and NEVER enter brands.

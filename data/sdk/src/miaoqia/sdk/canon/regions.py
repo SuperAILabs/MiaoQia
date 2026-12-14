@@ -5,6 +5,19 @@ from dataclasses import dataclass
 import re
 
 from .bundle import load_bundle
+from .taxonomy import strip_agency_about_prefix
+
+_PROJECT_CODE_REGION_RES = (
+    re.compile(r"^[Ee]([1-6]\d{5})[0-9A-Za-z]{8,}"),
+    re.compile(r"^([1-6]\d{5})-202\d-"),
+)
+_NATIONAL_SOURCE_KEY_REGION_RE = re.compile(r"^notice:00([1-6]\d)[0-9a-fA-F]{16,}$")
+_BEIJING_DISAMBIG_DISTRICTS = (
+    ("朝阳区", "110105"),
+    ("东城区", "110101"),
+    ("西城区", "110102"),
+    ("通州区", "110112"),
+)
 
 
 @dataclass(frozen=True)
@@ -120,6 +133,15 @@ def find_region_match_span(text: str) -> tuple[str, int, int] | None:
         return last_host
     if m := _first_non_road_match(c, c.county_re, text):
         return c.counties[m.group(0)], m.start(), m.end()
+    if "北京" in text:
+        for dist_name, dist_code in _BEIJING_DISAMBIG_DISTRICTS:
+            idx = text.find(dist_name)
+            if idx >= 0:
+                return dist_code, idx, idx + len(dist_name)
+    elif "长春" in text or "吉林" in text:
+        idx = text.find("朝阳区")
+        if idx >= 0:
+            return "220104", idx, idx + len("朝阳区")
     if m := _first_non_road_match(c, c.city_re, text):
         return c.cities[m.group(0)], m.start(), m.end()
     if m := _first_non_road_match(c, c.province_re, text):
@@ -310,17 +332,9 @@ def source_default_region(source_id: str | None) -> str | None:
     return _compiled().source_default_regions.get(source_id.strip())
 
 
-def resolve_region_from_uscc(uscc: str | None) -> str | None:
-    """Resolve GB/T 2260 region code from positions 3..8 of a valid 18-char Chinese USCC."""
-    if not isinstance(uscc, str):
-        return None
-    cleaned = uscc.strip().upper()
-    if len(cleaned) != 18:
-        return None
-    code6 = cleaned[2:8]
+def _normalize_code6_hierarchy(c: _CompiledRegions, code6: str) -> str | None:
     if not is_six_digits(code6):
         return None
-    c = _compiled()
     if code6 in c.code_to_name:
         return code6
     pref = code6[:4] + "00"
@@ -330,6 +344,80 @@ def resolve_region_from_uscc(uscc: str | None) -> str | None:
     if prov in c.code_to_name:
         return prov
     return None
+
+
+def normalize_region_code6(code6: str | None) -> str | None:
+    """Validate and normalize a 6-digit GB/T 2260 code against canonical code_to_name hierarchy."""
+    if not isinstance(code6, str):
+        return None
+    return _normalize_code6_hierarchy(_compiled(), code6.strip())
+
+
+def resolve_region_from_uscc(uscc: str | None) -> str | None:
+    """Resolve GB/T 2260 region code from positions 3..8 of a valid 18-char Chinese USCC."""
+    if not isinstance(uscc, str):
+        return None
+    cleaned = uscc.strip().upper()
+    if len(cleaned) != 18:
+        return None
+    return _normalize_code6_hierarchy(_compiled(), cleaned[2:8])
+
+
+def resolve_region_from_project_code(code: str | None) -> str | None:
+    """Resolve GB/T 2260 region code embedded in structured engineering/approval project codes."""
+    if not isinstance(code, str):
+        return None
+    cleaned = code.strip()
+    if not cleaned:
+        return None
+    c = _compiled()
+    for pat in _PROJECT_CODE_REGION_RES:
+        m = pat.match(cleaned)
+        if m:
+            resolved = _normalize_code6_hierarchy(c, m.group(1))
+            if resolved:
+                return resolved
+    return None
+
+
+def resolve_region_from_source_key(source_id: str | None, source_key: str | None) -> str | None:
+    """Resolve provincial GB/T 2260 region code from national-public-resources source_key (rejects 0067 central SOEs)."""
+    if not isinstance(source_id, str) or source_id.strip() != "national-public-resources":
+        return None
+    if not isinstance(source_key, str):
+        return None
+    m = _NATIONAL_SOURCE_KEY_REGION_RE.match(source_key.strip())
+    if not m:
+        return None
+    prov = m.group(1) + "0000"
+    return prov if prov in _compiled().code_to_name else None
+
+
+def _refine_province_district(code: str, texts: tuple[str | None, ...]) -> str:
+    if not is_six_digits(code) or not code.endswith("00"):
+        return code
+    prov2 = code[:2]
+    if prov2 == "11":
+        for txt in texts:
+            if not isinstance(txt, str) or not txt:
+                continue
+            for dist_name, dist_code in _BEIJING_DISAMBIG_DISTRICTS:
+                if dist_name in txt:
+                    return dist_code
+    elif prov2 == "22":
+        for txt in texts:
+            if not isinstance(txt, str) or not txt:
+                continue
+            if "朝阳区" in txt and "北京" not in txt:
+                return "220104"
+    return code
+
+
+def _clean_region_hint(text: str | None) -> str | None:
+    if not isinstance(text, str) or not text.strip():
+        return None
+    res = resolve_region(text)
+    return None if res == "100000" else res
 
 
 def effective_region_code(
@@ -345,8 +433,12 @@ def effective_region_code(
     condition_locations: tuple[str, ...] | list[str] = (),
     title: str | None = None,
     brief: str | None = None,
+    project_code: str | None = None,
+    notice_code: str | None = None,
+    approval_code: str | None = None,
+    source_key: str | None = None,
 ) -> str | None:
-    """Resolve authoritative GB/T 2260 region code with single-portal cross-check, text/USCC hints, and central defaults."""
+    """Resolve authoritative GB/T 2260 region code with single-portal cross-check, text/code/source_key hints, and central defaults."""
     sole_source = source_id.strip() if isinstance(source_id, str) and source_id.strip() else ""
     pub_sources: list[str] = []
     if not sole_source and rights_tags:
@@ -362,30 +454,53 @@ def effective_region_code(
         fb_set = {fb for fb in (source_fallback_region(s) for s in pub_sources) if fb}
         if len(fb_set) == 1:
             fallback = next(iter(fb_set))
+    sk_prov = resolve_region_from_source_key(sole_source, source_key)
+
+    raw_title = title if isinstance(title, str) else ""
+    title_core = strip_agency_about_prefix(raw_title) if raw_title.strip() else ""
+    agency_prefix_code: str | None = None
+    if title_core and title_core != raw_title.strip():
+        pos = raw_title.find(title_core)
+        if pos > 0:
+            ap = resolve_region(raw_title[:pos])
+            if ap and ap != "100000":
+                agency_prefix_code = ap
+
+    pcode_region = (
+        resolve_region_from_project_code(project_code)
+        or resolve_region_from_project_code(notice_code)
+        or resolve_region_from_project_code(approval_code)
+    )
+    refine_texts: tuple[str | None, ...] = (
+        location_raw,
+        *condition_locations,
+        buyer_name,
+        project_owner_name,
+        title_core,
+    )
+
     code = raw_code.strip() if isinstance(raw_code, str) else ""
     if code:
         if fallback and is_six_digits(code) and is_six_digits(fallback) and code[:2] != fallback[:2]:
-            return fallback
+            return _refine_province_district(fallback, refine_texts)
+        if sk_prov and is_six_digits(code) and is_six_digits(sk_prov) and code[:2] != sk_prov[:2]:
+            code = sk_prov
         if is_six_digits(code):
-            loc_code = resolve_region(location_raw or "") if location_raw else None
-            if loc_code == "100000":
-                loc_code = None
-            title_code = resolve_region(title or "")
-            if title_code == "100000":
-                title_code = None
-            buyer_code = resolve_region(buyer_name or "") if (buyer_name and not is_central_soe_hq(buyer_name)) else None
-            if buyer_code == "100000":
-                buyer_code = None
+            loc_code = _clean_region_hint(location_raw)
+            title_code = _clean_region_hint(title_core)
+            buyer_code = (
+                _clean_region_hint(buyer_name)
+                if (buyer_name and not is_central_soe_hq(buyer_name))
+                else None
+            )
             owner_code = (
-                resolve_region(project_owner_name or "")
+                _clean_region_hint(project_owner_name)
                 if (project_owner_name and not is_central_soe_hq(project_owner_name))
                 else None
             )
-            if owner_code == "100000":
-                owner_code = None
             if is_six_digits(loc_code) and loc_code[:2] == code[:2] and not loc_code.endswith("0000") and loc_code[:4] != code[:4]:
-                return loc_code
-            if not fallback and is_six_digits(title_code) and title_code[:2] != code[:2]:
+                return _refine_province_district(loc_code, refine_texts)
+            if not fallback and not sk_prov and is_six_digits(title_code) and title_code[:2] != code[:2]:
                 code_corroborated = (
                     (is_six_digits(buyer_code) and buyer_code[:2] == code[:2])
                     or (is_six_digits(owner_code) and owner_code[:2] == code[:2])
@@ -397,8 +512,9 @@ def effective_region_code(
                         and not buyer_code.endswith("0000")
                         and title_code.endswith("0000")
                     ):
-                        return buyer_code
-                    return title_code
+                        return _refine_province_district(buyer_code, refine_texts)
+                    return _refine_province_district(title_code, refine_texts)
+            agency_contaminated = is_six_digits(agency_prefix_code) and agency_prefix_code[:4] == code[:4]
             if (
                 is_six_digits(title_code)
                 and title_code[:2] == code[:2]
@@ -406,20 +522,52 @@ def effective_region_code(
                 and title_code[:4] != code[:4]
             ):
                 pref_corroborated = (
-                    (is_six_digits(loc_code) and loc_code[:4] == code[:4])
-                    or (is_six_digits(buyer_code) and buyer_code[:4] == code[:4])
-                    or (is_six_digits(owner_code) and owner_code[:4] == code[:4])
+                    (not code.endswith("0000") and not agency_contaminated and is_six_digits(loc_code) and loc_code[:4] == code[:4])
+                    or (is_six_digits(buyer_code) and not buyer_code.endswith("0000") and buyer_code[:4] == code[:4])
+                    or (is_six_digits(owner_code) and not owner_code.endswith("0000") and owner_code[:4] == code[:4])
                 )
-                if not pref_corroborated:
-                    return title_code
-        return code
+                if agency_contaminated or not pref_corroborated:
+                    return _refine_province_district(title_code, refine_texts)
+            if agency_contaminated or (sk_prov and code == sk_prov):
+                for same_prov in (
+                    loc_code,
+                    pcode_region,
+                    title_code,
+                    buyer_code,
+                    owner_code,
+                ):
+                    if (
+                        is_six_digits(same_prov)
+                        and same_prov[:2] == code[:2]
+                        and not same_prov.endswith("0000")
+                        and (same_prov[:4] != code[:4] or code.endswith("0000"))
+                    ):
+                        return _refine_province_district(same_prov, refine_texts)
+        return _refine_province_district(code, refine_texts)
+
     if fallback:
-        return fallback
+        return _refine_province_district(fallback, refine_texts)
+
+    if sk_prov:
+        sk_candidates: list[str | None] = [location_raw, *condition_locations, buyer_name, project_owner_name, title_core, brief]
+        for txt in sk_candidates:
+            resolved = _clean_region_hint(txt)
+            if resolved and resolved[:2] == sk_prov[:2] and not resolved.endswith("0000"):
+                return _refine_province_district(resolved, refine_texts)
+        if pcode_region and pcode_region[:2] == sk_prov[:2] and not pcode_region.endswith("0000"):
+            return _refine_province_district(pcode_region, refine_texts)
+        for uscc_val, org_nm in ((buyer_uscc, buyer_name), (project_owner_uscc, project_owner_name)):
+            if uscc_val and not is_central_soe_hq(org_nm or ""):
+                uc = resolve_region_from_uscc(uscc_val)
+                if uc and uc[:2] == sk_prov[:2] and not uc.endswith("0000"):
+                    return _refine_province_district(uc, refine_texts)
+        return _refine_province_district(sk_prov, refine_texts)
+
     central_hit: str | None = None
     candidates: list[tuple[bool, str | None]] = [(True, location_raw)]
     for cloc in condition_locations:
         candidates.append((True, cloc))
-    candidates.extend(((True, buyer_name), (True, project_owner_name), (False, title), (False, brief)))
+    candidates.extend(((True, buyer_name), (True, project_owner_name), (False, title_core), (False, brief)))
     for is_structured, candidate_text in candidates:
         if not isinstance(candidate_text, str) or not candidate_text.strip():
             continue
@@ -429,17 +577,19 @@ def effective_region_code(
             if is_structured and central_hit is None:
                 central_hit = "100000"
         elif resolved:
-            return resolved
+            return _refine_province_district(resolved, refine_texts)
+    if pcode_region:
+        return _refine_province_district(pcode_region, refine_texts)
     if central_hit is None and (is_central_soe_hq(buyer_name or "") or is_central_soe_hq(project_owner_name or "")):
         central_hit = "100000"
     if buyer_uscc and not is_central_soe_hq(buyer_name or ""):
         uscc_code = resolve_region_from_uscc(buyer_uscc)
         if uscc_code:
-            return uscc_code
+            return _refine_province_district(uscc_code, refine_texts)
     if project_owner_uscc and not is_central_soe_hq(project_owner_name or ""):
         uscc_code = resolve_region_from_uscc(project_owner_uscc)
         if uscc_code:
-            return uscc_code
+            return _refine_province_district(uscc_code, refine_texts)
     if central_hit:
         return central_hit
     return source_default_region(sole_source)

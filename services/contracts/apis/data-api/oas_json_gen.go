@@ -3291,6 +3291,12 @@ func (s *BrandLookupMatch) encodeFields(e *jx.Encoder) {
 		e.Int64(s.NoticeCount)
 	}
 	{
+		if s.AwardNoticeCount.Set {
+			e.FieldStart("award_notice_count")
+			s.AwardNoticeCount.Encode(e)
+		}
+	}
+	{
 		if s.LatestAt.Set {
 			e.FieldStart("latest_at")
 			s.LatestAt.Encode(e, json.EncodeDateTime)
@@ -3322,14 +3328,15 @@ func (s *BrandLookupMatch) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfBrandLookupMatch = [7]string{
+var jsonFieldsNameOfBrandLookupMatch = [8]string{
 	0: "brand",
 	1: "matched_alias",
 	2: "notice_count",
-	3: "latest_at",
-	4: "sample_notice_id",
-	5: "categories",
-	6: "rights_tags",
+	3: "award_notice_count",
+	4: "latest_at",
+	5: "sample_notice_id",
+	6: "categories",
+	7: "rights_tags",
 }
 
 // Decode decodes BrandLookupMatch from json.
@@ -3375,6 +3382,16 @@ func (s *BrandLookupMatch) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"notice_count\"")
 			}
+		case "award_notice_count":
+			if err := func() error {
+				s.AwardNoticeCount.Reset()
+				if err := s.AwardNoticeCount.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"award_notice_count\"")
+			}
 		case "latest_at":
 			if err := func() error {
 				s.LatestAt.Reset()
@@ -3415,7 +3432,7 @@ func (s *BrandLookupMatch) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"categories\"")
 			}
 		case "rights_tags":
-			requiredBitSet[0] |= 1 << 6
+			requiredBitSet[0] |= 1 << 7
 			if err := func() error {
 				s.RightsTags = make([]string, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -3444,7 +3461,7 @@ func (s *BrandLookupMatch) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b01000101,
+		0b10000101,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -5667,13 +5684,20 @@ func (s *FactNoticeTemporal) encodeFields(e *jx.Encoder) {
 			s.FirstObservedAt.Encode(e, json.EncodeDateTime)
 		}
 	}
+	{
+		if s.SourceKey.Set {
+			e.FieldStart("source_key")
+			s.SourceKey.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfFactNoticeTemporal = [4]string{
+var jsonFieldsNameOfFactNoticeTemporal = [5]string{
 	0: "published_at",
 	1: "published_at_source",
 	2: "published_at_estimated",
 	3: "first_observed_at",
+	4: "source_key",
 }
 
 // Decode decodes FactNoticeTemporal from json.
@@ -5726,6 +5750,16 @@ func (s *FactNoticeTemporal) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"first_observed_at\"")
+			}
+		case "source_key":
+			if err := func() error {
+				s.SourceKey.Reset()
+				if err := s.SourceKey.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"source_key\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)

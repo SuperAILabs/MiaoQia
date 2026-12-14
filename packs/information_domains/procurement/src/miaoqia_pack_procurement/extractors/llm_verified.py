@@ -33,7 +33,7 @@ from miaoqia.sdk import (
     verify_quote_span,
     verify_quote_span_lenient,
 )
-from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
+from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE, is_footnote_or_junk_lot_key
 from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import UNITS as MONEY_UNITS, parse_money
 
@@ -46,12 +46,14 @@ from ._common import (
     UNIT_RATE_INLINE_RE,
     UNIT_RATE_SUFFIX_RE,
     UNIT_RATE_PREFIX_RE,
+    _HEADER_CODE_NOISE_RE,
     has_strong_body_termination,
     is_bare_generic_org_suffix,
     is_blocked_medical_title,
     is_blocked_security_or_it_title,
     is_junk_org_name,
     normalize_procurement_category,
+    resolve_fallback_location,
     sanitize_lot_name,
 )
 from miaoqia.sdk.canon import (
@@ -638,6 +640,13 @@ def _fold_same_rank_candidate_consortiums_facts(bid_results: list[dict]) -> list
             continue
         group = [bid_results[i] for i in idxs]
         if not (all("price" not in g for g in group) or any(g.get("consortium_members") for g in group)):
+            continue
+        prices = {
+            (g.get("price") or {}).get("value")
+            for g in group
+            if isinstance(g.get("price"), dict) and (g.get("price") or {}).get("value") is not None
+        }
+        if len(prices) > 1:
             continue
         lead = bid_results[idxs[0]]
         lead_name = ((lead.get("bidder") or {}).get("name_raw") or "").strip()
@@ -1850,16 +1859,32 @@ def verify_model_extraction(
             if isinstance(base_title_raw, str) and base_title_raw.strip()
             else None
         )
+        base_code_raw = (
+            ((fact.get("project_code") or {}).get("value"))
+            or (((base_fact or {}).get("project_code") or {}).get("value"))
+        )
+        pcode_loc_span = (
+            verify_quote_span(doc, base_code_raw)
+            if isinstance(base_code_raw, str) and base_code_raw.strip()
+            else None
+        )
         fallback_span = (
             find_region_span(doc, buyer_span=buyer_loc_span, allow_title_or_buyer=not enrichment_mode)
             or find_title_region_span(doc, title_loc_span)
             or find_buyer_region_span(doc, buyer_loc_span)
             or find_source_area_region_span(doc)
         )
-        if fallback_span is not None:
-            fallback_loc = staged.region(fallback_span, confidence=confidence, method="model")
-            if fallback_loc is not None:
-                fact["location"] = fallback_loc
+        fallback_loc = resolve_fallback_location(
+            doc,
+            staged,
+            loc_span=fallback_span,
+            project_code_span=pcode_loc_span,
+            title_span=title_loc_span,
+            confidence=confidence,
+            method="model",
+        )
+        if fallback_loc is not None:
+            fact["location"] = fallback_loc
 
     proc_cat = candidate.get("procurement_category")
     if isinstance(proc_cat, str) and proc_cat in VALID_PROCUREMENT_CATEGORIES:
@@ -2050,7 +2075,11 @@ def verify_model_extraction(
             if not isinstance(raw_lot, dict):
                 continue
             raw_key = raw_lot.get("lot_key")
+            if isinstance(raw_key, str) and raw_key.strip() and is_footnote_or_junk_lot_key(raw_key):
+                continue
             lot_key = str(raw_key).strip() if raw_key is not None and str(raw_key).strip() else str(lot_idx + 1)
+            if is_footnote_or_junk_lot_key(lot_key):
+                continue
             if lot_key in seen_lot_keys:
                 continue
             seen_lot_keys.add(lot_key)
@@ -2342,7 +2371,9 @@ def _is_junk_project_code_merge(val: object) -> bool:
     if not isinstance(raw, str):
         return True
     s = raw.strip()
-    if not s or s.lower() in _JUNK_PROJECT_CODES_MERGE:
+    if not s or s.lower() in _JUNK_PROJECT_CODES_MERGE or _HEADER_CODE_NOISE_RE.fullmatch(re.sub(r"\s+", "", s)):
+        return True
+    if not re.search(r"[A-Za-z0-9]", s):
         return True
     return len(re.sub(r"[^A-Za-z0-9\u4e00-\u9fff]", "", s)) < 4
 
@@ -2394,7 +2425,7 @@ def _merge_expanded_tender_lots(
         if not isinstance(raw_key, str) or not raw_key.strip():
             continue
         lkey = raw_key.strip()
-        if lkey in seen_keys:
+        if is_footnote_or_junk_lot_key(lkey) or lkey in seen_keys:
             continue
         seen_keys.add(lkey)
         lot_copy = copy.deepcopy(raw_lot)
@@ -3251,6 +3282,8 @@ def extract_model_only_overlay(
         if not isinstance(lot, dict) or not isinstance(lot.get("lot_key"), str) or not lot["lot_key"].strip():
             continue
         lkey = lot["lot_key"]
+        if is_footnote_or_junk_lot_key(lkey):
+            continue
         ol: dict = {"lot_key": lkey}
         lot_title = (lot.get("name") or {}).get("value") if isinstance(lot.get("name"), dict) else ""
         for lf in ("name", "budget", "max_price", "bid_bond", "document_fee"):

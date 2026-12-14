@@ -290,6 +290,7 @@ def sync_award_lines_for_notice(
     fact: dict,
     *,
     source_id: str,
+    source_key: str | None = None,
     cluster_id: str | None = None,
     project_id: str | None = None,
     project_stage: str | None = None,
@@ -357,8 +358,9 @@ def sync_award_lines_for_notice(
     lock_cids = sorted(prev_clusters | {eff_cluster_id})
     _advisory_lock_clusters(conn, lock_cids)
 
+    fact_in = {**fact, "source_key": source_key} if (source_key and "source_key" not in fact) else fact
     lines = extract_award_lines(
-        fact,
+        fact_in,
         source_id=source_id,
         cluster_id=eff_cluster_id,
         project_id=eff_project_id,
@@ -376,7 +378,7 @@ def sync_award_lines_for_notice(
     brand_lines_written = 0
     if _award_brand_lines_table_ready(conn):
         brand_rows = extract_award_brand_lines(
-            fact,
+            fact_in,
             source_id=source_id,
             cluster_id=eff_cluster_id,
             project_id=eff_project_id,
@@ -473,7 +475,7 @@ def backfill_award_lines(
                     break
                 rows = conn.execute(
                     text(f"""
-                        SELECT c.fact_id, c.source_id, c.project_id, c.project_stage,
+                        SELECT c.fact_id, c.source_id, df.source_key, c.project_id, c.project_stage,
                                c.published_at, c.first_observed_at,
                                {cluster_cols},
                                dv.content
@@ -490,7 +492,7 @@ def backfill_award_lines(
             else:
                 rows = conn.execute(
                     text(f"""
-                        SELECT c.fact_id, c.source_id, c.project_id, c.project_stage,
+                        SELECT c.fact_id, c.source_id, df.source_key, c.project_id, c.project_stage,
                                c.published_at, c.first_observed_at,
                                {cluster_cols},
                                dv.content
@@ -519,6 +521,7 @@ def backfill_award_lines(
                             conn,
                             r["content"],
                             source_id=str(r["source_id"]),
+                            source_key=str(r["source_key"]) if r.get("source_key") else None,
                             cluster_id=str(r["cluster_id"]) if r["cluster_id"] else None,
                             project_id=r["project_id"],
                             project_stage=r["project_stage"],

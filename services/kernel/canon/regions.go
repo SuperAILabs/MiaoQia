@@ -10,6 +10,21 @@ import (
 	contractcanon "github.com/superailabs/miaoqia/services/contracts/canon"
 )
 
+var (
+	regProjectCodeERe      = regexp.MustCompile(`^[Ee]([1-6]\d{5})[0-9A-Za-z]{8,}`)
+	regProjectCodeHyRe     = regexp.MustCompile(`^([1-6]\d{5})-202\d-`)
+	regNationalSourceKeyRe = regexp.MustCompile(`^notice:00([1-6]\d)[0-9a-fA-F]{16,}$`)
+	beijingDisambigDists   = []struct {
+		name string
+		code string
+	}{
+		{"朝阳区", "110105"},
+		{"东城区", "110101"},
+		{"西城区", "110102"},
+		{"通州区", "110112"},
+	}
+)
+
 type regionLiteralMatcher struct {
 	keys     map[string]string
 	maxRunes map[rune]int
@@ -288,6 +303,17 @@ func FindRegionMatchSpan(text string) (string, int, int, bool) {
 	if s, e, ok := firstNonRoadMatch(regCountyMatcher, text); ok {
 		return regCounties[text[s:e]], s, e, true
 	}
+	if strings.Contains(text, "北京") {
+		for _, item := range beijingDisambigDists {
+			if idx := strings.Index(text, item.name); idx >= 0 {
+				return item.code, idx, idx + len(item.name), true
+			}
+		}
+	} else if strings.Contains(text, "长春") || strings.Contains(text, "吉林") {
+		if idx := strings.Index(text, "朝阳区"); idx >= 0 {
+			return "220104", idx, idx + len("朝阳区"), true
+		}
+	}
 	if s, e, ok := firstNonRoadMatch(regCityMatcher, text); ok {
 		return regCities[text[s:e]], s, e, true
 	}
@@ -559,14 +585,7 @@ func SourceDefaultRegion(sourceID string) string {
 	return regSourceDefault[strings.TrimSpace(sourceID)]
 }
 
-// ResolveRegionFromUSCC resolves a GB/T 2260 region code from positions 3..8 of a valid 18-char Chinese USCC.
-func ResolveRegionFromUSCC(uscc string) string {
-	ensureInit()
-	cleaned := strings.ToUpper(strings.TrimSpace(uscc))
-	if len(cleaned) != 18 {
-		return ""
-	}
-	code6 := cleaned[2:8]
+func normalizeCode6Hierarchy(code6 string) string {
 	if !IsSixDigits(code6) {
 		return ""
 	}
@@ -584,7 +603,91 @@ func ResolveRegionFromUSCC(uscc string) string {
 	return ""
 }
 
-// RegionHints carries optional document text/USCC hints used when raw location code is missing on multi-region portals.
+// ResolveRegionFromUSCC resolves a GB/T 2260 region code from positions 3..8 of a valid 18-char Chinese USCC.
+func ResolveRegionFromUSCC(uscc string) string {
+	ensureInit()
+	cleaned := strings.ToUpper(strings.TrimSpace(uscc))
+	if len(cleaned) != 18 {
+		return ""
+	}
+	return normalizeCode6Hierarchy(cleaned[2:8])
+}
+
+// ResolveRegionFromProjectCode resolves a GB/T 2260 region code embedded in structured project codes.
+func ResolveRegionFromProjectCode(code string) string {
+	ensureInit()
+	cleaned := strings.TrimSpace(code)
+	if cleaned == "" {
+		return ""
+	}
+	for _, re := range []*regexp.Regexp{regProjectCodeERe, regProjectCodeHyRe} {
+		if m := re.FindStringSubmatch(cleaned); len(m) >= 2 {
+			if resolved := normalizeCode6Hierarchy(m[1]); resolved != "" {
+				return resolved
+			}
+		}
+	}
+	return ""
+}
+
+// ResolveRegionFromSourceKey resolves provincial GB/T 2260 region code from national-public-resources source_key.
+func ResolveRegionFromSourceKey(sourceID, sourceKey string) string {
+	ensureInit()
+	if strings.TrimSpace(sourceID) != "national-public-resources" {
+		return ""
+	}
+	m := regNationalSourceKeyRe.FindStringSubmatch(strings.TrimSpace(sourceKey))
+	if len(m) < 2 {
+		return ""
+	}
+	prov := m[1] + "0000"
+	if _, ok := regCodeToName[prov]; ok {
+		return prov
+	}
+	return ""
+}
+
+func refineProvinceDistrict(code string, texts []string) string {
+	if !IsSixDigits(code) || !strings.HasSuffix(code, "00") {
+		return code
+	}
+	prov2 := code[:2]
+	if prov2 == "11" {
+		for _, txt := range texts {
+			if txt == "" {
+				continue
+			}
+			for _, item := range beijingDisambigDists {
+				if strings.Contains(txt, item.name) {
+					return item.code
+				}
+			}
+		}
+	} else if prov2 == "22" {
+		for _, txt := range texts {
+			if txt == "" {
+				continue
+			}
+			if strings.Contains(txt, "朝阳区") && !strings.Contains(txt, "北京") {
+				return "220104"
+			}
+		}
+	}
+	return code
+}
+
+func cleanRegionHint(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	res := ResolveRegion(text)
+	if res == "100000" {
+		return ""
+	}
+	return res
+}
+
+// RegionHints carries optional document text/USCC/code hints used when raw location code is missing or incomplete.
 type RegionHints struct {
 	LocationRaw        string
 	ConditionLocations []string
@@ -594,9 +697,13 @@ type RegionHints struct {
 	ProjectOwnerUSCC   string
 	Title              string
 	Brief              string
+	ProjectCode        string
+	NoticeCode         string
+	ApprovalCode       string
+	SourceKey          string
 }
 
-// EffectiveRegionCodeWithHints resolves the authoritative GB/T 2260 region code with single-portal cross-check, text/USCC hints, and central defaults.
+// EffectiveRegionCodeWithHints resolves the authoritative GB/T 2260 region code with single-portal cross-check, text/code/source_key hints, and central defaults.
 func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string, hints RegionHints) string {
 	ensureInit()
 	soleSource := strings.TrimSpace(sourceID)
@@ -631,30 +738,51 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 			fallback = agreed
 		}
 	}
+	skProv := ResolveRegionFromSourceKey(soleSource, hints.SourceKey)
+
+	titleCore := ""
+	if strings.TrimSpace(hints.Title) != "" {
+		titleCore = StripAgencyAboutPrefix(hints.Title)
+	}
+	agencyPrefixCode := ""
+	if titleCore != "" && titleCore != strings.TrimSpace(hints.Title) {
+		if pos := strings.Index(hints.Title, titleCore); pos > 0 {
+			if ap := ResolveRegion(hints.Title[:pos]); ap != "" && ap != "100000" {
+				agencyPrefixCode = ap
+			}
+		}
+	}
+
+	pcodeRegion := ResolveRegionFromProjectCode(hints.ProjectCode)
+	if pcodeRegion == "" {
+		pcodeRegion = ResolveRegionFromProjectCode(hints.NoticeCode)
+	}
+	if pcodeRegion == "" {
+		pcodeRegion = ResolveRegionFromProjectCode(hints.ApprovalCode)
+	}
+
+	refineTexts := make([]string, 0, 4+len(hints.ConditionLocations))
+	refineTexts = append(refineTexts, hints.LocationRaw)
+	refineTexts = append(refineTexts, hints.ConditionLocations...)
+	refineTexts = append(refineTexts, hints.BuyerName, hints.ProjectOwnerName, titleCore)
+
 	if code := strings.TrimSpace(rawCode); code != "" {
 		if fallback != "" && IsSixDigits(code) && IsSixDigits(fallback) && code[:2] != fallback[:2] {
-			return fallback
+			return refineProvinceDistrict(fallback, refineTexts)
+		}
+		if skProv != "" && IsSixDigits(code) && IsSixDigits(skProv) && code[:2] != skProv[:2] {
+			code = skProv
 		}
 		if IsSixDigits(code) {
-			locCode := ""
-			if strings.TrimSpace(hints.LocationRaw) != "" {
-				if lc := ResolveRegion(hints.LocationRaw); lc != "100000" {
-					locCode = lc
-				}
-			}
-			titleCode := ResolveRegion(hints.Title)
-			if titleCode == "100000" {
-				titleCode = ""
-			}
+			locCode := cleanRegionHint(hints.LocationRaw)
+			titleCode := cleanRegionHint(titleCore)
 			buyerComputed := false
 			buyerCode := ""
 			getBuyerCode := func() string {
 				if !buyerComputed {
 					buyerComputed = true
 					if strings.TrimSpace(hints.BuyerName) != "" && !IsCentralSOEHQ(hints.BuyerName) {
-						if bc := ResolveRegion(hints.BuyerName); bc != "100000" {
-							buyerCode = bc
-						}
+						buyerCode = cleanRegionHint(hints.BuyerName)
 					}
 				}
 				return buyerCode
@@ -665,17 +793,15 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 				if !ownerComputed {
 					ownerComputed = true
 					if strings.TrimSpace(hints.ProjectOwnerName) != "" && !IsCentralSOEHQ(hints.ProjectOwnerName) {
-						if oc := ResolveRegion(hints.ProjectOwnerName); oc != "100000" {
-							ownerCode = oc
-						}
+						ownerCode = cleanRegionHint(hints.ProjectOwnerName)
 					}
 				}
 				return ownerCode
 			}
 			if IsSixDigits(locCode) && locCode[:2] == code[:2] && !strings.HasSuffix(locCode, "0000") && locCode[:4] != code[:4] {
-				return locCode
+				return refineProvinceDistrict(locCode, refineTexts)
 			}
-			if fallback == "" && IsSixDigits(titleCode) && titleCode[:2] != code[:2] {
+			if fallback == "" && skProv == "" && IsSixDigits(titleCode) && titleCode[:2] != code[:2] {
 				bc := getBuyerCode()
 				oc := getOwnerCode()
 				codeCorroborated := (IsSixDigits(bc) && bc[:2] == code[:2]) ||
@@ -683,24 +809,55 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 				if !codeCorroborated {
 					if IsSixDigits(bc) && bc[:2] == titleCode[:2] &&
 						!strings.HasSuffix(bc, "0000") && strings.HasSuffix(titleCode, "0000") {
-						return bc
+						return refineProvinceDistrict(bc, refineTexts)
 					}
-					return titleCode
+					return refineProvinceDistrict(titleCode, refineTexts)
 				}
 			}
+			agencyContaminated := IsSixDigits(agencyPrefixCode) && agencyPrefixCode[:4] == code[:4]
 			if IsSixDigits(titleCode) && titleCode[:2] == code[:2] && !strings.HasSuffix(titleCode, "0000") && titleCode[:4] != code[:4] {
-				prefCorroborated := (IsSixDigits(locCode) && locCode[:4] == code[:4]) ||
-					(IsSixDigits(getBuyerCode()) && getBuyerCode()[:4] == code[:4]) ||
-					(IsSixDigits(getOwnerCode()) && getOwnerCode()[:4] == code[:4])
-				if !prefCorroborated {
-					return titleCode
+				prefCorroborated := (!strings.HasSuffix(code, "0000") && !agencyContaminated && IsSixDigits(locCode) && locCode[:4] == code[:4]) ||
+					(IsSixDigits(getBuyerCode()) && !strings.HasSuffix(getBuyerCode(), "0000") && getBuyerCode()[:4] == code[:4]) ||
+					(IsSixDigits(getOwnerCode()) && !strings.HasSuffix(getOwnerCode(), "0000") && getOwnerCode()[:4] == code[:4])
+				if agencyContaminated || !prefCorroborated {
+					return refineProvinceDistrict(titleCode, refineTexts)
+				}
+			}
+			if agencyContaminated || (skProv != "" && code == skProv) {
+				for _, sameProv := range []string{locCode, pcodeRegion, titleCode, getBuyerCode(), getOwnerCode()} {
+					if IsSixDigits(sameProv) && sameProv[:2] == code[:2] && !strings.HasSuffix(sameProv, "0000") &&
+						(sameProv[:4] != code[:4] || strings.HasSuffix(code, "0000")) {
+						return refineProvinceDistrict(sameProv, refineTexts)
+					}
 				}
 			}
 		}
-		return code
+		return refineProvinceDistrict(code, refineTexts)
 	}
 	if fallback != "" {
-		return fallback
+		return refineProvinceDistrict(fallback, refineTexts)
+	}
+	if skProv != "" {
+		skCandidates := make([]string, 0, 5+len(hints.ConditionLocations))
+		skCandidates = append(skCandidates, hints.LocationRaw)
+		skCandidates = append(skCandidates, hints.ConditionLocations...)
+		skCandidates = append(skCandidates, hints.BuyerName, hints.ProjectOwnerName, titleCore, hints.Brief)
+		for _, txt := range skCandidates {
+			if resolved := cleanRegionHint(txt); resolved != "" && resolved[:2] == skProv[:2] && !strings.HasSuffix(resolved, "0000") {
+				return refineProvinceDistrict(resolved, refineTexts)
+			}
+		}
+		if pcodeRegion != "" && pcodeRegion[:2] == skProv[:2] && !strings.HasSuffix(pcodeRegion, "0000") {
+			return refineProvinceDistrict(pcodeRegion, refineTexts)
+		}
+		for _, pair := range [2][2]string{{hints.BuyerUSCC, hints.BuyerName}, {hints.ProjectOwnerUSCC, hints.ProjectOwnerName}} {
+			if pair[0] != "" && !IsCentralSOEHQ(pair[1]) {
+				if uc := ResolveRegionFromUSCC(pair[0]); uc != "" && uc[:2] == skProv[:2] && !strings.HasSuffix(uc, "0000") {
+					return refineProvinceDistrict(uc, refineTexts)
+				}
+			}
+		}
+		return refineProvinceDistrict(skProv, refineTexts)
 	}
 	centralHit := ""
 	type candidateSpec struct {
@@ -715,7 +872,7 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 	candidates = append(candidates,
 		candidateSpec{true, hints.BuyerName},
 		candidateSpec{true, hints.ProjectOwnerName},
-		candidateSpec{false, hints.Title},
+		candidateSpec{false, titleCore},
 		candidateSpec{false, hints.Brief},
 	)
 	for _, c := range candidates {
@@ -729,20 +886,23 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 				centralHit = "100000"
 			}
 		} else if resolved != "" {
-			return resolved
+			return refineProvinceDistrict(resolved, refineTexts)
 		}
+	}
+	if pcodeRegion != "" {
+		return refineProvinceDistrict(pcodeRegion, refineTexts)
 	}
 	if centralHit == "" && (IsCentralSOEHQ(hints.BuyerName) || IsCentralSOEHQ(hints.ProjectOwnerName)) {
 		centralHit = "100000"
 	}
 	if hints.BuyerUSCC != "" && !IsCentralSOEHQ(hints.BuyerName) {
 		if usccCode := ResolveRegionFromUSCC(hints.BuyerUSCC); usccCode != "" {
-			return usccCode
+			return refineProvinceDistrict(usccCode, refineTexts)
 		}
 	}
 	if hints.ProjectOwnerUSCC != "" && !IsCentralSOEHQ(hints.ProjectOwnerName) {
 		if usccCode := ResolveRegionFromUSCC(hints.ProjectOwnerUSCC); usccCode != "" {
-			return usccCode
+			return refineProvinceDistrict(usccCode, refineTexts)
 		}
 	}
 	if centralHit != "" {

@@ -1072,3 +1072,24 @@ def test_e2_4_amendment_changes_and_summary_real_dom():
     assert TerminationNoticeExtractor().applies(d5, {}) is True
     r5, _ = _run_and_validate(TerminationNoticeExtractor(), d5)
     assert r5.facts[0]["notice_type"] == "termination"
+
+
+def test_wave20_tender_footnote_lot_rejection_no_orphan_evidence():
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    ex = TenderNoticeExtractor()
+    assert ex.version == "0.5.16"
+    doc = _doc(
+        "<h1>某医院医疗设备采购招标公告</h1>"
+        "<p>采购人：某医院</p>"
+        "<table>"
+        "  <tr><th>包号</th><th>标段名称</th><th>预算金额（万元）</th></tr>"
+        "  <tr><td>1</td><td>超声诊断仪采购</td><td>150</td></tr>"
+        "  <tr><td colspan='3'>注：上述采购数量为预估量，仅供参考，以实际供货为准。</td></tr>"
+        "</table>"
+    )
+    res, ctx = _run_and_validate(ex, doc)
+    fact = res.facts[0]
+    assert [l["lot_key"] for l in fact["lots"]] == ["1"]
+    assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}

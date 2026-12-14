@@ -374,6 +374,7 @@ def cluster_notice(
     fact: dict,
     *,
     source_id: str,
+    source_key: str | None = None,
     project_id: str | None = None,
     effective_pub_at: datetime | None = None,
     published_at_source: str = "observed_fallback",
@@ -440,10 +441,11 @@ def cluster_notice(
             if cur_row["published_at_source"]:
                 published_at_source = cur_row["published_at_source"]
 
-    buyer = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
+    fact_in = {**fact, "source_key": source_key} if (source_key and "source_key" not in fact) else fact
+    buyer = fact_in.get("buyer") if isinstance(fact_in.get("buyer"), dict) else {}
     norm_buyer = normalize_buyer_equiv_name(buyer.get("name_raw"))
     rec_probe = build_canonical_key_record(
-        fact,
+        fact_in,
         source_id=source_id,
         effective_pub_at=effective_pub_at,
         published_at_source=published_at_source,
@@ -456,7 +458,7 @@ def cluster_notice(
         inferred_uscc = resolve_buyer_uscc(conn, norm_name=norm_buyer, province_prefix=rec_probe["province_prefix"])
         if inferred_uscc:
             rec = build_canonical_key_record(
-                fact,
+                fact_in,
                 source_id=source_id,
                 buyer_uscc_override=inferred_uscc,
                 effective_pub_at=effective_pub_at,
@@ -1557,7 +1559,7 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
                 _advisory_lock_keys(conn, "pcl:", [cid])
                 member_rows = conn.execute(
                     text("""
-                        SELECT f.id, f.source_id, v.content,
+                        SELECT f.id, f.source_id, f.source_key, v.content,
                                cur.project_id, cur.published_at, cur.published_at_source
                         FROM dom_project_cluster_members m
                         JOIN dom_facts f ON f.id = m.fact_id
@@ -1591,6 +1593,7 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
                         conn,
                         r.content,
                         source_id=r.source_id,
+                        source_key=r.source_key,
                         project_id=r.project_id,
                         effective_pub_at=r.published_at,
                         published_at_source=r.published_at_source or "observed_fallback",
@@ -1760,7 +1763,7 @@ def backfill_clusters(
         conn.execute(text("SET LOCAL work_mem = '16MB'"))
         rows = conn.execute(
             text("""
-                SELECT f.id, f.source_id, v.content,
+                SELECT f.id, f.source_id, f.source_key, v.content,
                        cur.project_id, cur.published_at, cur.published_at_source
                 FROM dom_facts f
                 JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
@@ -1782,6 +1785,7 @@ def backfill_clusters(
                 conn,
                 r.content,
                 source_id=r.source_id,
+                source_key=r.source_key,
                 project_id=r.project_id,
                 effective_pub_at=r.published_at,
                 published_at_source=r.published_at_source or "observed_fallback",

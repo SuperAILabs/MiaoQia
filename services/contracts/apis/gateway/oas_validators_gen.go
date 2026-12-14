@@ -149,6 +149,34 @@ func (s *BrandLookupMatch) Validate() error {
 		})
 	}
 	if err := func() error {
+		if value, ok := s.AwardNoticeCount.Get(); ok {
+			if err := func() error {
+				if err := (validate.Int{
+					MinSet:        true,
+					Min:           0,
+					MaxSet:        false,
+					Max:           0,
+					MinExclusive:  false,
+					MaxExclusive:  false,
+					MultipleOfSet: false,
+					MultipleOf:    0,
+					Pattern:       nil,
+				}).Validate(int64(value)); err != nil {
+					return errors.Wrap(err, "int")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "award_notice_count",
+			Error: err,
+		})
+	}
+	if err := func() error {
 		if value, ok := s.SampleNoticeID.Get(); ok {
 			if err := func() error {
 				if err := (validate.String{

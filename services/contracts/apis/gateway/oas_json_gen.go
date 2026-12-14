@@ -177,6 +177,12 @@ func (s *BrandLookupMatch) encodeFields(e *jx.Encoder) {
 		e.Int64(s.NoticeCount)
 	}
 	{
+		if s.AwardNoticeCount.Set {
+			e.FieldStart("award_notice_count")
+			s.AwardNoticeCount.Encode(e)
+		}
+	}
+	{
 		if s.LatestAt.Set {
 			e.FieldStart("latest_at")
 			s.LatestAt.Encode(e, json.EncodeDateTime)
@@ -200,13 +206,14 @@ func (s *BrandLookupMatch) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfBrandLookupMatch = [6]string{
+var jsonFieldsNameOfBrandLookupMatch = [7]string{
 	0: "brand",
 	1: "matched_alias",
 	2: "notice_count",
-	3: "latest_at",
-	4: "sample_notice_id",
-	5: "categories",
+	3: "award_notice_count",
+	4: "latest_at",
+	5: "sample_notice_id",
+	6: "categories",
 }
 
 // Decode decodes BrandLookupMatch from json.
@@ -251,6 +258,16 @@ func (s *BrandLookupMatch) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"notice_count\"")
+			}
+		case "award_notice_count":
+			if err := func() error {
+				s.AwardNoticeCount.Reset()
+				if err := s.AwardNoticeCount.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"award_notice_count\"")
 			}
 		case "latest_at":
 			if err := func() error {

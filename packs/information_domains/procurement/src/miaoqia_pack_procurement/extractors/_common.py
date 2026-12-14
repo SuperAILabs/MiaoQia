@@ -25,6 +25,8 @@ from miaoqia.sdk.canon import (
     is_pure_guard_notice as is_blocked_security_or_it_title,
     load_bundle,
     normalize_procurement_category,
+    normalize_region_code6,
+    resolve_region_from_project_code,
     strip_glued_meta_tail,
 )
 from miaoqia.sdk.document import Span, TextUnit
@@ -1302,6 +1304,34 @@ def extract_procurement_category(
     return normalize_procurement_category(raw_cat, title_text, subject_categories)
 
 
+_NATIONAL_URL_AREA_RE = re.compile(r"/information/(?:deal/)?html/[ab]/([1-6]\d{5})(?:/|\b|[?#.])")
+
+
+def resolve_fallback_location(
+    doc: Document,
+    ctx: ExtractionContext,
+    *,
+    loc_span: Span | None,
+    project_code_span: Span | None,
+    title_span: Span | None,
+    confidence: float = 0.9,
+    method: str = "rule",
+) -> dict | None:
+    """Resolve notice location from verbatim span, structured project_code, or source_url fallback."""
+    if loc_span is not None:
+        if (loc := ctx.region(loc_span, confidence=confidence, method=method)) is not None:
+            return loc
+    if project_code_span is not None and project_code_span.text:
+        if code := resolve_region_from_project_code(project_code_span.text):
+            return {"code": code, "prov": ctx.prov(project_code_span, confidence=min(confidence, 0.85), method=method)}
+    src_url = doc.data.get("source_url") if isinstance(doc.data, dict) else None
+    if isinstance(src_url, str) and title_span is not None:
+        if m := _NATIONAL_URL_AREA_RE.search(src_url):
+            if code := normalize_region_code6(m.group(1)):
+                return {"code": code, "prov": ctx.prov(title_span, confidence=min(confidence, 0.75), method=method)}
+    return None
+
+
 def attach_procurement_category(
     doc: Document,
     fact: dict,
@@ -1349,8 +1379,15 @@ def attach_common_metadata(
         loc_span = find_buyer_region_span(doc, buyer_span)
     if loc_span is None:
         loc_span = find_source_area_region_span(doc)
-    if loc_span is not None:
-        if (loc := ctx.region(loc_span)) is not None:
-            fact["location"] = loc
+    if (
+        loc := resolve_fallback_location(
+            doc,
+            ctx,
+            loc_span=loc_span,
+            project_code_span=code,
+            title_span=title_span,
+        )
+    ) is not None:
+        fact["location"] = loc
     if (published := extract_published_at(doc, ctx, extra_labels=extra_published_labels)) is not None:
         fact["published_at"] = published

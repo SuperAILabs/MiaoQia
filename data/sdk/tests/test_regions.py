@@ -211,3 +211,51 @@ def test_find_region_span_priority_and_verbatim_provenance():
     doc_multi = Document(html_to_document(html_multi_lbl, SNP))
     multi_sp = find_region_span(doc_multi)
     assert multi_sp is not None and multi_sp.text == "烟台市" and doc_multi.quote(multi_sp.locator()) == "烟台市"
+
+
+def test_wave20_project_code_source_key_chaoyang_and_agency_prefix_region():
+    from miaoqia.sdk import find_title_region_span
+    from miaoqia.sdk.canon import (
+        effective_region_code,
+        resolve_region_from_project_code,
+        resolve_region_from_source_key,
+    )
+
+    assert resolve_region_from_project_code("E33112720260001001") == "331127"
+    assert resolve_region_from_project_code("331127-2026-0001") == "331127"
+    assert resolve_region_from_source_key("national-public-resources", "notice:00610123456789abcdef01") == "610000"
+    assert resolve_region_from_source_key("national-public-resources", "notice:00670123456789abcdef01") is None
+    assert resolve_region_from_source_key("ccgp", "notice:00610123456789abcdef01") is None
+
+    # Agency prefix must be stripped with exact verbatim offset in find_title_region_span
+    html_ag = "<h1>宁波中冠工程管理咨询有限公司关于景宁县人民医院设备采购公告</h1>"
+    doc_ag = Document(html_to_document(html_ag, SNP))
+    title_sp = doc_ag.block_span(0)
+    sp_ag = find_title_region_span(doc_ag, title_sp)
+    assert sp_ag is not None and sp_ag.text == "景宁县" and doc_ag.quote(sp_ag.locator()) == "景宁县"
+    assert effective_region_code(
+        "330200",
+        location_raw="宁波市",
+        title="宁波中冠工程管理咨询有限公司关于景宁县人民医院设备采购公告",
+    ) == "331127"
+
+    # National source_key prevents stale 140000 while refining Beijing/Jilin Chaoyang & same-province pcode
+    assert effective_region_code(
+        "140000",
+        source_id="national-public-resources",
+        source_key="notice:00610123456789abcdef01",
+        project_code="E61070020260001001",
+        title="某基础设施建设项目",
+    ) == "610700"
+    assert effective_region_code(
+        "140000",
+        source_id="national-public-resources",
+        source_key="notice:00110123456789abcdef01",
+        title="朝阳区某市政道路维修项目",
+    ) == "110105"
+    assert effective_region_code(
+        None,
+        source_id="national-public-resources",
+        source_key="notice:00220123456789abcdef01",
+        title="长春市某局关于朝阳区老旧小区改造项目",
+    ) == "220104"

@@ -23,7 +23,7 @@ from miaoqia.sdk.canon import (
     is_tender_disqualification_block,
 )
 from miaoqia.sdk.document import Span, TextUnit
-from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
+from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE, is_footnote_or_junk_lot_key
 from miaoqia.sdk.zh import parse_money, parse_multi_lot_money
 
 from ._common import (
@@ -43,6 +43,7 @@ from ._common import (
     is_unit_rate_price,
     iter_labeled,
     parse_multi_lot_money_cny_with_unit,
+    resolve_fallback_location,
     sanitize_lot_name,
     valid_code,
 )
@@ -121,7 +122,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.15"
+    version = "0.5.16"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -249,9 +250,16 @@ class TenderNoticeExtractor:
             loc_span = find_buyer_region_span(doc, buyer_span)
         if loc_span is None:
             loc_span = find_source_area_region_span(doc)
-        if loc_span is not None:
-            if (loc := ctx.region(loc_span)) is not None:
-                fact["location"] = loc
+        if (
+            loc := resolve_fallback_location(
+                doc,
+                ctx,
+                loc_span=loc_span,
+                project_code_span=code_span if self._valid_code(code_span) else None,
+                title_span=title,
+            )
+        ) is not None:
+            fact["location"] = loc
         published = extract_published_at(doc, ctx)
         if published is not None:
             fact["published_at"] = published
@@ -785,7 +793,16 @@ class TenderNoticeExtractor:
                                 footer_mp_cell = (mc, mm[0], mm[1], m_unit)
                     continue
 
+                if raw_key.strip() and is_footnote_or_junk_lot_key(raw_key):
+                    continue
+                if first.strip() and is_footnote_or_junk_lot_key(first) and (
+                    not raw_key.strip()
+                    or len({(c.row, c.col) for c in row if c is not None}) == 1
+                ):
+                    continue
                 key = _normalize_tender_lot_key(raw_key) if raw_key.strip() else "1"
+                if is_footnote_or_junk_lot_key(key):
+                    continue
                 lot = lots.setdefault(key, {"lot_key": key, "items": []})
                 if key not in table_lot_keys:
                     table_lot_keys.append(key)

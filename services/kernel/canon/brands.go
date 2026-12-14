@@ -47,10 +47,10 @@ var (
 )
 
 func cleanBrandSurface(raw string) string {
-	cleaned := strings.Join(strings.Fields(ToHalfwidthASCII(raw)), " ")
+	cleaned := StripCJKInnerSpaces(raw)
 	if utf8.RuneCountInString(cleaned) >= 3 && strings.HasSuffix(cleaned, "牌") &&
 		!strings.HasSuffix(cleaned, "品牌") && !brandPaiExempt[cleaned] {
-		cleaned = strings.Join(strings.Fields(strings.TrimSuffix(cleaned, "牌")), " ")
+		cleaned = StripCJKInnerSpaces(strings.TrimSuffix(cleaned, "牌"))
 	}
 	return cleaned
 }
@@ -123,16 +123,16 @@ func initBrands(b *contractcanon.Bundle) {
 			}
 		}
 		brandTierAAliasesByCan[item.Canonical] = ordered
-		canFolded := strings.ToLower(strings.Join(strings.Fields(ToHalfwidthASCII(item.Canonical)), " "))
+		canFolded := strings.ToLower(StripCJKInnerSpaces(item.Canonical))
 		brandTierAExact[canFolded] = item.Canonical
 
 		for _, a := range item.Aliases {
-			folded := strings.ToLower(strings.Join(strings.Fields(ToHalfwidthASCII(a)), " "))
+			folded := strings.ToLower(StripCJKInnerSpaces(a))
 			brandTierAExact[folded] = item.Canonical
 		}
 		medCtx := item.ContextAliases["medical"]
 		for _, ma := range medCtx {
-			folded := strings.ToLower(strings.Join(strings.Fields(ToHalfwidthASCII(ma)), " "))
+			folded := strings.ToLower(StripCJKInnerSpaces(ma))
 			brandTierAMedicalExact[folded] = item.Canonical
 		}
 		excludes := make([]*regexp.Regexp, len(item.ExcludePatterns))
@@ -150,7 +150,7 @@ func initBrands(b *contractcanon.Bundle) {
 
 	brandNoiseExactFolded = make(map[string]bool, len(cfg.TierBNoiseExact))
 	for _, x := range cfg.TierBNoiseExact {
-		folded := strings.ToLower(strings.Join(strings.Fields(ToHalfwidthASCII(x)), " "))
+		folded := strings.ToLower(StripCJKInnerSpaces(x))
 		brandNoiseExactFolded[folded] = true
 	}
 	brandNoiseSubstrings = make([]string, len(cfg.TierBNoiseSubstrings))
@@ -273,7 +273,7 @@ func ExtractBrandsFromText(text string, strongOnly, isMedical bool) []string {
 	if text == "" {
 		return nil
 	}
-	normText := ToHalfwidthASCII(text)
+	normText := StripCJKInnerSpaces(text)
 	normLow := strings.ToLower(normText)
 	var out []string
 	seen := make(map[string]bool)

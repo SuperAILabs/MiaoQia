@@ -656,6 +656,7 @@ fixtures:
     brand: 迈瑞
     matched_alias: Mindray
     notice_count: 12
+    award_notice_count: 8
     latest_at: '2026-11-20T00:00:00Z'
     sample_notice_id: ntc_01JA8ZXXXXXXXXXXXXXXXXXXX1
     categories: [medical_equipment]
@@ -664,6 +665,12 @@ fixtures:
   - name: 品牌命中计数须大于0
     valid: false
     patch: [{op: replace, path: /notice_count, value: 0}]
+  - name: 品牌中标计数允许为0
+    valid: true
+    patch: [{op: replace, path: /award_notice_count, value: 0}]
+  - name: 品牌中标计数拒绝负数
+    valid: false
+    patch: [{op: replace, path: /award_notice_count, value: -1}]
 - schema: OrganizationLookupRead
   base:
     items:

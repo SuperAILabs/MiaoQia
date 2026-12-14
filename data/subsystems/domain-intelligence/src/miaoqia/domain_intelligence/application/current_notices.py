@@ -14,13 +14,15 @@ def upsert_proc_notice_current(
     fact: dict,
     *,
     source_id: str,
+    source_key: str | None = None,
     portal_published_on: object = None,
     first_observed_at: datetime | None = None,
     force: bool = False,
 ) -> None:
     """Atomically upsert the typed current-state projection for an INF-PROC tendering.notice."""
+    fact_in = {**fact, "source_key": source_key} if (source_key and "source_key" not in fact) else fact
     projected = extract_notice_current(
-        fact,
+        fact_in,
         source_id=source_id,
         portal_published_on=portal_published_on,
         first_observed_at=first_observed_at,

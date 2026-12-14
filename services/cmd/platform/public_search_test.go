@@ -4482,3 +4482,22 @@ func TestPublicDiscoveryFieldsMatchesFullMarshalUnmarshal(t *testing.T) {
 	}
 }
 
+func TestWave20PublicSearchRegionSourceKeyAndWorksMaterialParity(t *testing.T) {
+	fields := publicFactFields{
+		RightsTags:  []string{"public:national-public-resources"},
+		Region:      contracts.Region{Code: "140000"},
+		Title:       contracts.Text{Value: "某某道路建设工程"},
+		ProjectCode: contracts.Text{Value: "E61070020260001001"},
+		NoticeTemporal: &dataapi.FactNoticeTemporal{
+			PublishedAtSource: dataapi.FactNoticeTemporalPublishedAtSourceNoticeBody,
+			SourceKey:         dataapi.NewOptString("notice:00610123456789abcdef01"),
+		},
+	}
+	if got := fields.effectiveRegionCode(); got != "610700" {
+		t.Fatalf("effectiveRegionCode with NoticeTemporal.SourceKey + ProjectCode = %q, want 610700", got)
+	}
+	if got := normalizeProcurementCategory("", "某高速柴油材料框架采购招标公告", []string{"vehicles_fuel"}); got != "goods" {
+		t.Fatalf("pure material goods diesel procurement got %q, want goods", got)
+	}
+}
+

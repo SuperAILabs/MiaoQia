@@ -1007,6 +1007,10 @@ components:
           type: integer
           format: int64
           minimum: 1
+        award_notice_count:
+          type: integer
+          format: int64
+          minimum: 0
         latest_at:
           type: string
           format: date-time

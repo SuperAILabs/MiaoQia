@@ -228,24 +228,36 @@ def test_tender_full_title_matching(title, tender):
 
 
 def test_wave18c_national_ggzy_html_myarea_fallback_and_precedence():
-    from miaoqia.sdk import ExtractionContext
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia.sdk.testing import html_to_document
     from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
     from miaoqia_pack_procurement.sources.national_ggzy import national_ggzy_html
 
     rendered = national_ggzy_html(
         b"<html><body><h1>\xe6\x9f\x90\xe6\x9f\x90\xe9\xa1\xb9\xe7\x9b\xae\xe4\xb8\xad\xe6\xa0\x87\xe7\xbb\x93\xe6\x9e\x9c\xe5\x85\xac\xe5\x91\x8a</h1><script>var myareaId = '140000';</script></body></html>"
     )
-    assert "信息来源地区：山西省" in rendered
-
-    for skip_code in ("000000", "100000", "670000"):
-        out = national_ggzy_html(f"<html><body><h1>测试中标结果公告</h1><script>var myareaId = '{skip_code}';</script></body></html>".encode("utf-8"))
-        assert "信息来源地区：" not in out
+    assert "信息来源地区：" not in rendered
 
     ex = ResultNoticeExtractor()
-    doc_fallback = _doc(rendered)
-    (fact_fb,) = ex.extract(doc_fallback, ExtractionContext(doc_fallback, f"{ex.id}@{ex.version}")).facts
-    assert fact_fb["location"]["code"] == "140000"
-    assert fact_fb["location"]["prov"]["evidence_ref"].startswith("ev_")
+    doc_fb = _doc(rendered)
+    (fact_fb,) = ex.extract(doc_fb, ExtractionContext(doc_fb, f"{ex.id}@{ex.version}")).facts
+    assert "location" not in fact_fb
+
+    doc_url = Document(
+        html_to_document(rendered, "snp_" + "0" * 26, "https://www.ggzy.gov.cn/information/deal/html/a/610726/1")
+    )
+    (fact_url,) = ex.extract(doc_url, ExtractionContext(doc_url, f"{ex.id}@{ex.version}")).facts
+    assert fact_url["location"]["code"] == "610700"
+    assert "name_raw" not in fact_url["location"]
+    assert fact_url["location"]["prov"]["evidence_ref"].startswith("ev_")
+
+    doc_pcode = _doc(
+        "<html><body><h1>某某项目中标结果公告</h1><p>项目编号：E33112720260001001</p></body></html>"
+    )
+    (fact_pcode,) = ex.extract(doc_pcode, ExtractionContext(doc_pcode, f"{ex.id}@{ex.version}")).facts
+    assert fact_pcode["location"]["code"] == "331127"
+    assert "name_raw" not in fact_pcode["location"]
+    assert fact_pcode["location"]["prov"]["evidence_ref"].startswith("ev_")
 
     doc_live = _doc(national_ggzy_html((FIXTURES / "national_detail_body.html").read_bytes()))
     (fact_live,) = ex.extract(doc_live, ExtractionContext(doc_live, f"{ex.id}@{ex.version}")).facts

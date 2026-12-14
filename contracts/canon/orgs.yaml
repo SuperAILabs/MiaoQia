@@ -317,8 +317,66 @@ canonical_org_aliases:
     aliases: [中国中铁股份有限公司, 中国中铁]
   - canonical: 中铁四局集团有限公司
     aliases: [中铁四局集团有限公司, 中铁四局]
+  - canonical: 中铁一局集团有限公司
+    aliases: [中铁一局集团有限公司, 中铁一局]
+  - canonical: 中铁二局集团有限公司
+    aliases: [中铁二局集团有限公司, 中铁二局]
+  - canonical: 中铁三局集团有限公司
+    aliases: [中铁三局集团有限公司, 中铁三局]
+  - canonical: 中铁五局集团有限公司
+    aliases: [中铁五局集团有限公司, 中铁五局]
+  - canonical: 中铁六局集团有限公司
+    aliases: [中铁六局集团有限公司, 中铁六局]
+  - canonical: 中铁七局集团有限公司
+    aliases: [中铁七局集团有限公司, 中铁七局]
+  - canonical: 中铁八局集团有限公司
+    aliases: [中铁八局集团有限公司, 中铁八局]
+  - canonical: 中铁九局集团有限公司
+    aliases: [中铁九局集团有限公司, 中铁九局]
+  - canonical: 中铁十局集团有限公司
+    aliases: [中铁十局集团有限公司, 中铁十局]
+  - canonical: 中铁大桥局集团有限公司
+    aliases: [中铁大桥局集团有限公司, 中铁大桥局]
+  - canonical: 中铁隧道局集团有限公司
+    aliases: [中铁隧道局集团有限公司, 中铁隧道局]
+  - canonical: 中铁电气化局集团有限公司
+    aliases: [中铁电气化局集团有限公司, 中铁电气化局]
   - canonical: 中国铁建股份有限公司
     aliases: [中国铁建股份有限公司, 中国铁建, 中铁建]
+  - canonical: 中铁十一局集团有限公司
+    aliases: [中铁十一局集团有限公司, 中铁十一局]
+  - canonical: 中铁十二局集团有限公司
+    aliases: [中铁十二局集团有限公司, 中铁十二局]
+  - canonical: 中铁十三局集团有限公司
+    aliases: [中铁十三局集团有限公司, 中铁十三局]
+  - canonical: 中铁十四局集团有限公司
+    aliases: [中铁十四局集团有限公司, 中铁十四局]
+  - canonical: 中铁十五局集团有限公司
+    aliases: [中铁十五局集团有限公司, 中铁十五局]
+  - canonical: 中铁十六局集团有限公司
+    aliases: [中铁十六局集团有限公司, 中铁十六局]
+  - canonical: 中铁十七局集团有限公司
+    aliases: [中铁十七局集团有限公司, 中铁十七局]
+  - canonical: 中铁十八局集团有限公司
+    aliases: [中铁十八局集团有限公司, 中铁十八局]
+  - canonical: 中铁十九局集团有限公司
+    aliases: [中铁十九局集团有限公司, 中铁十九局]
+  - canonical: 中铁二十局集团有限公司
+    aliases: [中铁二十局集团有限公司, 中铁二十局]
+  - canonical: 中铁二十一局集团有限公司
+    aliases: [中铁二十一局集团有限公司, 中铁二十一局]
+  - canonical: 中铁二十二局集团有限公司
+    aliases: [中铁二十二局集团有限公司, 中铁二十二局]
+  - canonical: 中铁二十三局集团有限公司
+    aliases: [中铁二十三局集团有限公司, 中铁二十三局]
+  - canonical: 中铁二十四局集团有限公司
+    aliases: [中铁二十四局集团有限公司, 中铁二十四局]
+  - canonical: 中铁二十五局集团有限公司
+    aliases: [中铁二十五局集团有限公司, 中铁二十五局]
+  - canonical: 中铁建设集团有限公司
+    aliases: [中铁建设集团有限公司, 中铁建设]
+  - canonical: 中铁城建集团有限公司
+    aliases: [中铁城建集团有限公司, 中铁城建]
   - canonical: 中国交通建设股份有限公司
     aliases: [中国交通建设股份有限公司, 中国交建, 中交建, 中交]
   - canonical: 中国电力建设集团有限公司
@@ -404,7 +462,7 @@ canonical_org_aliases:
   - canonical: 浙江大学医学院附属第二医院
     aliases: [浙江大学医学院附属第二医院, 浙大二院, 浙医二院, 浙二医院]
   - canonical: 浙江大学医学院附属第一医院
-    aliases: [浙江大学医学院附属第一医院, 浙大一院, 浙医一院, 浙一医院]
+    aliases: [浙江大学医学院附属第一医院, 浙大一院, 浙医一院, 浙一医院, 浙江省第一医院]
   - canonical: 浙江大学医学院附属邵逸夫医院
     aliases: [浙江大学医学院附属邵逸夫医院, 邵逸夫医院]
   - canonical: 复旦大学附属华山医院
