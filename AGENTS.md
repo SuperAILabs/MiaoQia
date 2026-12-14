@@ -8,8 +8,8 @@
   - Use `text.format` with `type="json_schema"`, `strict=True`, `additionalProperties=False`, and all keys listed in `required` (or pass a Pydantic `BaseModel` via `text_format=...` in the Python SDK).
   - Use `instructions` (system prompt), `input` (user content), and `store=False` for stateless extraction/cleaning jobs.
   - Read token metering from `usage.input_tokens`, `usage.output_tokens`, and `usage.output_tokens_details.reasoning_tokens`.
-- **Relay / Model Notes (`orbit.paiart.com` & `gpt-6-luna`)**:
-  - Default primary model for cost-effective data cleaning/enrichment: `gpt-6-luna` via `POST /v1/responses`.
+- **Relay / Model Notes (`orbit.paiart.com` & `gpt-6.1-terra`)**:
+  - Default primary model for cost-effective data cleaning/enrichment: `gpt-6.1-terra` via `POST /v1/responses`.
   - Required request pattern verified empirically on `orbit.paiart.com/v1/responses`:
     - `reasoning={"effort": "medium"}` (supported values: `none | low | medium | high | xhigh | max`; `minimal` is rejected with HTTP 400).
     - `text.format={"type": "json_schema", "strict": True, ...}` (do **NOT** use `type="json_object"` on `/v1/responses` on this relay — it triggers origin HTTP 502).

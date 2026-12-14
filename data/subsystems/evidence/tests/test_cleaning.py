@@ -95,7 +95,7 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
             "id": "resp_clean_1",
             "object": "response",
             "created_at": 1700000000,
-            "model": "gpt-6-luna",
+            "model": "gpt-6.1-terra",
             "status": "completed",
             "output": [{
                 "id": "msg_1",
@@ -198,7 +198,7 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
     try:
         base = f"http://127.0.0.1:{server.server_port}/v1"
         proposer = OpenAICompatibleProposer(
-            base_url=base, api_key="test-key", model="gpt-6-luna",
+            base_url=base, api_key="test-key", model="gpt-6.1-terra",
             timeout_seconds=10.0, reasoning_effort="medium",
             max_retries=1, retry_backoff_seconds=0.0, min_interval_seconds=0.0,
         )
@@ -248,15 +248,20 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
     monkeypatch.setenv("MIAOQIA_LLM_CLEAN_ENABLED", "true")
     monkeypatch.setenv("MIAOQIA_LLM_CLEAN_BASE_URL", "https://relay.example.invalid/v1")
     monkeypatch.setenv("MIAOQIA_LLM_CLEAN_API_KEY", "dummy")
-    monkeypatch.setenv("MIAOQIA_LLM_CLEAN_MODEL", "gpt-6-luna")
+    monkeypatch.setenv("MIAOQIA_LLM_CLEAN_MODEL", "gpt-6.1-terra")
     monkeypatch.setenv("MIAOQIA_LLM_CLEAN_REASONING_EFFORT", "medium")
     monkeypatch.setenv("MIAOQIA_LLM_CLEAN_TIMEOUT_SECONDS", "60")
     built = build_cleaner_proposer_from_env()
     assert built is not None
     assert built.endpoint == "https://relay.example.invalid/v1/responses"
-    assert built.model == "gpt-6-luna"
+    assert built.model == "gpt-6.1-terra"
     assert built.reasoning_effort == "medium"
     assert built.timeout_seconds == 60.0
+
+    monkeypatch.delenv("MIAOQIA_LLM_CLEAN_MODEL", raising=False)
+    default_built = build_cleaner_proposer_from_env()
+    assert default_built is not None
+    assert default_built.model == "gpt-6.1-terra"
 
 
 def test_stage_a_reextract_legacy_snapshots(cleaning_env):
@@ -400,7 +405,7 @@ def test_stage_b_llm_cleaning_end_to_end_and_materialization(cleaning_env, pg_fa
     retry_fail = {"once": True}
 
     class StubProposer:
-        model = "gpt-6-luna"
+        model = "gpt-6.1-terra"
 
         def propose_with_usage(self, doc: Document) -> ProposalOutcome:
             heading = doc.blocks[0]["text"]
@@ -634,7 +639,7 @@ def test_clean_preserves_required_attachment_pending_and_records_persist_error(c
     calls: list[str] = []
 
     class StubProposer:
-        model = "gpt-6-luna"
+        model = "gpt-6.1-terra"
 
         def propose_with_usage(self, doc: Document) -> ProposalOutcome:
             heading = doc.blocks[0]["text"]
@@ -767,7 +772,7 @@ def test_stage_0_reextract_rule_upgrades_and_daily_token_budget(cleaning_env):
         OpenAICompatibleProposer(
             base_url="https://relay.example.invalid/v1",
             api_key="k",
-            model="gpt-6-luna",
+            model="gpt-6.1-terra",
             reasoning_effort="minimal",
         )
 
@@ -827,7 +832,7 @@ def test_reextract_rule_upgrades_not_starved_by_newer_unmatched_and_is_procureme
 
     # Also verify is_procurement_notice=False classifies noise snapshots as non_procurement.
     class NoiseProposer:
-        model = "gpt-6-luna"
+        model = "gpt-6.1-terra"
 
         def propose_with_usage(self, doc: Document) -> ProposalOutcome:
             return ProposalOutcome(
@@ -901,7 +906,7 @@ def test_concurrent_workers_and_distributed_leases(cleaning_env):
     max_in_flight = 0
 
     class ConcurrentProposer:
-        model = "gpt-6-luna"
+        model = "gpt-6.1-terra"
 
         def propose_with_usage(self, doc: Document) -> ProposalOutcome:
             nonlocal in_flight, max_in_flight
@@ -1005,7 +1010,7 @@ def test_concurrent_workers_and_distributed_leases(cleaning_env):
     lease_called: list[str] = []
 
     class SimpleLeaseProposer:
-        model = "gpt-6-luna"
+        model = "gpt-6.1-terra"
 
         def propose_with_usage(self, doc: Document) -> ProposalOutcome:
             lease_called.append(doc.snapshot_ref)
@@ -1138,7 +1143,7 @@ def test_cleaning_lease_edge_cases_and_no_clobber(cleaning_env, monkeypatch):
     tx_depth_during_llm: list[int] = []
 
     class HeavyBudgetProposer:
-        model = "gpt-6-luna"
+        model = "gpt-6.1-terra"
 
         def propose_with_usage(self, doc: Document) -> ProposalOutcome:
             tx_depth_during_llm.append(getattr(tx_depth, "n", 0))
@@ -1257,7 +1262,7 @@ def test_priority4_enriches_sparse_metadata_on_rule_complete_tender(cleaning_env
     assert len(snap.revisions) == 1
 
     class EnrichProposer:
-        model = "gpt-6-luna"
+        model = "gpt-6.1-terra"
 
         def propose_with_usage(self, doc: Document) -> ProposalOutcome:
             return ProposalOutcome(
@@ -1343,7 +1348,7 @@ def test_slice2b_priority5_audit_diff_and_dev_prod_mode(cleaning_env, monkeypatc
     assert len(snap.revisions) == 1
 
     class TieredProposer:
-        model = "gpt-6-luna"
+        model = "gpt-6.1-terra"
 
         def propose_with_usage(self, doc: Document) -> ProposalOutcome:
             return ProposalOutcome(
@@ -1671,7 +1676,7 @@ def test_slice4b_priority0_fast_lane_adaptive_effort_and_validation_label(cleani
                 "id": "resp_effort",
                 "object": "response",
                 "created_at": 1700000000,
-                "model": "gpt-6-luna",
+                "model": "gpt-6.1-terra",
                 "status": "completed",
                 "output": [{
                     "id": "msg_1",
@@ -1701,7 +1706,7 @@ def test_slice4b_priority0_fast_lane_adaptive_effort_and_validation_label(cleani
         proposer = OpenAICompatibleProposer(
             base_url=f"http://127.0.0.1:{srv.server_port}/v1",
             api_key="test-key",
-            model="gpt-6-luna",
+            model="gpt-6.1-terra",
             timeout_seconds=10.0,
             reasoning_effort="auto",
             max_retries=0,
@@ -1793,7 +1798,7 @@ def test_llm_proposer_validation_error_bounded_retry_and_sanitized_logs(caplog):
         "id": "resp_val_ok",
         "object": "response",
         "created_at": 1700000000,
-        "model": "gpt-6-luna",
+        "model": "gpt-6.1-terra",
         "status": "completed",
         "output": [{
             "id": "msg_1",
@@ -1815,7 +1820,7 @@ def test_llm_proposer_validation_error_bounded_retry_and_sanitized_logs(caplog):
                     "id": "resp_val_ok",
                     "object": "response",
                     "created_at": 1700000000,
-                    "model": "gpt-6-luna",
+                    "model": "gpt-6.1-terra",
                     "status": "completed",
                     "output": [{
                         "id": "msg_bad",
@@ -1856,7 +1861,7 @@ def test_llm_proposer_validation_error_bounded_retry_and_sanitized_logs(caplog):
         proposer = OpenAICompatibleProposer(
             base_url=f"http://127.0.0.1:{srv.server_port}/v1",
             api_key="secret-api-key",
-            model="gpt-6-luna",
+            model="gpt-6.1-terra",
             timeout_seconds=10.0,
             reasoning_effort="low",
             max_retries=4,

@@ -903,4 +903,4 @@ def build_proposer_from_env() -> OpenAIResponsesProposer | None:
 
 def build_cleaner_proposer_from_env() -> OpenAIResponsesProposer | None:
     """Build standalone cleaning OpenAIResponsesProposer from MIAOQIA_LLM_CLEAN_* env vars."""
-    return _build_from_prefix("MIAOQIA_LLM_CLEAN", default_timeout=60.0, default_model="gpt-6-luna")
+    return _build_from_prefix("MIAOQIA_LLM_CLEAN", default_timeout=60.0, default_model="gpt-6.1-terra")

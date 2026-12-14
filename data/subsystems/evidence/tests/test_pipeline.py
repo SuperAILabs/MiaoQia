@@ -649,7 +649,7 @@ def test_docx_ingest_and_second_stage_llm_fallback_only_runs_when_primary_misses
             "id": "resp_test_1",
             "object": "response",
             "created_at": 1700000000,
-            "model": "gpt-6-luna",
+            "model": "gpt-6.1-terra",
             "status": "completed",
             "output": [{
                 "id": "msg_1",
@@ -727,7 +727,7 @@ def test_docx_ingest_and_second_stage_llm_fallback_only_runs_when_primary_misses
         sample_doc = Document(html_to_document("<h1>T</h1><p>正文</p>", "snp_" + "0" * 26))
         assert "[block 0 heading] T" in _render_blocks(sample_doc)
         ok_prop = OpenAICompatibleProposer(
-            base_url=f"http://127.0.0.1:{port}/v1", api_key="sk-test", model="gpt-6-luna",
+            base_url=f"http://127.0.0.1:{port}/v1", api_key="sk-test", model="gpt-6.1-terra",
             max_retries=0, min_interval_seconds=0.0,
         )
         got = ok_prop(sample_doc)
@@ -744,7 +744,7 @@ def test_docx_ingest_and_second_stage_llm_fallback_only_runs_when_primary_misses
 
     monkeypatch.setenv("MIAOQIA_LLM_VERIFY_ENABLED", "true")
     monkeypatch.setenv("MIAOQIA_LLM_VERIFY_BASE_URL", "https://api.example.invalid/v1")
-    monkeypatch.setenv("MIAOQIA_LLM_VERIFY_MODEL", "gpt-6-luna")
+    monkeypatch.setenv("MIAOQIA_LLM_VERIFY_MODEL", "gpt-6.1-terra")
     monkeypatch.setenv("MIAOQIA_LLM_VERIFY_API_KEY", "sk-test")
     prop = build_proposer_from_env()
     assert isinstance(prop, OpenAICompatibleProposer) and prop.endpoint == "https://api.example.invalid/v1/responses"

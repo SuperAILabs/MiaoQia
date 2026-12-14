@@ -13,7 +13,7 @@
   MIAOQIA_LLM_CLEAN_ENABLED             启用 --clean-llm（true/1/yes）
   MIAOQIA_LLM_CLEAN_BASE_URL            OpenAI Responses API 地址（如 https://relay.example.invalid/v1）
   MIAOQIA_LLM_CLEAN_API_KEY             API Key
-  MIAOQIA_LLM_CLEAN_MODEL               模型名（默认 gpt-6-luna）
+  MIAOQIA_LLM_CLEAN_MODEL               模型名（默认 gpt-6.1-terra）
   MIAOQIA_LLM_CLEAN_MODE                运行模式：dev（控制预算抽样）或 prod（全量正式清洗）
   MIAOQIA_LLM_CLEAN_REASONING_EFFORT    推理档位（默认 medium）
   MIAOQIA_LLM_CLEAN_TIMEOUT_SECONDS     单次请求超时秒数（默认 60）
