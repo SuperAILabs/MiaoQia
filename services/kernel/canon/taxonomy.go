@@ -496,6 +496,7 @@ var (
 		"vehicles_fuel":                 true,
 		"building_materials":            true,
 		"property_service":              true,
+		"security_weak_current":         true,
 	}
 )
 
@@ -526,51 +527,66 @@ func MatchesPositiveSubject(code, text string) bool {
 	return matchesPositiveSubject(spec, text)
 }
 
-func isAllowedITCategory(code, title, stripped, procCat string, titleCats *[]string) bool {
-	if isSpecBlockedTitle(code, title, "") {
+func isAllowedSecurityCategory(title, stripped, procCat string) bool {
+	if isSpecBlockedTitle("security_weak_current", title, "") {
 		return false
 	}
-	spec, hasSpec := taxSpecByCode[code]
+	spec, hasSpec := taxSpecByCode["security_weak_current"]
 	if procCat == "works" {
 		if civilEPCNonITRe.MatchString(stripped) {
-			if !(code == "it_software" && itExplicitSoftHWRe.MatchString(stripped) && !itCivilHardRe.MatchString(stripped)) {
-				return false
-			}
-		}
-		if code == "it_software" {
-			masked := stripped
-			if hasSpec {
-				for _, mr := range spec.maskRes {
-					if mr.MatchString(masked) {
-						masked = mr.ReplaceAllStringFunc(masked, func(m string) string {
-							return strings.Repeat(" ", utf8.RuneCountInString(m))
-						})
-					}
-				}
-			}
-			return itWorksAllowRe.MatchString(masked)
+			return false
 		}
 		return hasSpec && matchesPositiveSubject(spec, stripped)
 	}
-	if code == "it_software" && civilEPCNonITRe.MatchString(stripped) && !itExplicitSoftHWRe.MatchString(stripped) {
+	if stripped != "" && (!hasSpec || !matchesPositiveSubject(spec, stripped)) {
 		return false
 	}
-	if code == "security_weak_current" {
-		if stripped != "" && (!hasSpec || !matchesPositiveSubject(spec, stripped)) {
-			return false
+	return true
+}
+
+func isAllowedITSoftwareCategory(title, stripped, procCat string, survivingOther []string, titleCats *[]string) bool {
+	if isSpecBlockedTitle("it_software", title, "") {
+		return false
+	}
+	spec, hasSpec := taxSpecByCode["it_software"]
+	if procCat == "works" {
+		if civilEPCNonITRe.MatchString(stripped) {
+			if !(itExplicitSoftHWRe.MatchString(stripped) && !itCivilHardRe.MatchString(stripped)) {
+				return false
+			}
 		}
-		return true
+		masked := stripped
+		if hasSpec {
+			for _, mr := range spec.maskRes {
+				if mr.MatchString(masked) {
+					masked = mr.ReplaceAllStringFunc(masked, func(m string) string {
+						return strings.Repeat(" ", utf8.RuneCountInString(m))
+					})
+				}
+			}
+		}
+		return itWorksAllowRe.MatchString(masked)
+	}
+	if civilEPCNonITRe.MatchString(stripped) && !itExplicitSoftHWRe.MatchString(stripped) {
+		return false
 	}
 	if !hasSpec || !matchesPositiveSubject(spec, stripped) {
 		if (hasMedicalSpecMaskCue(stripped) || hasMedicalSpecMaskCue(title)) && (IsBlockedMedicalTitle(title, "") || IsBlockedMedicalTitle(stripped, "")) {
 			return false
 		}
-		if *titleCats == nil {
-			*titleCats = ClassifyTitleSubjectCategories(stripped)
-		}
-		for _, tc := range *titleCats {
-			if nonITPrimaryTitleCats[tc] {
-				return false
+		if stripped != "" {
+			for _, sc := range survivingOther {
+				if nonITPrimaryTitleCats[sc] {
+					return false
+				}
+			}
+			if *titleCats == nil {
+				*titleCats = ClassifyTitleSubjectCategories(stripped)
+			}
+			for _, tc := range *titleCats {
+				if nonITPrimaryTitleCats[tc] {
+					return false
+				}
 			}
 		}
 	}
@@ -638,9 +654,11 @@ func IsCategoryAllowedForNotice(code, title, procCat string) bool {
 		if stripped != strings.TrimSpace(title) && !MatchesPositiveSubject("consulting_design", stripped) {
 			return false
 		}
-	case "it_software", "security_weak_current":
+	case "it_software":
 		var cachedTitleCats []string
-		return isAllowedITCategory(code, title, stripped, procCat, &cachedTitleCats)
+		return isAllowedITSoftwareCategory(title, stripped, procCat, nil, &cachedTitleCats)
+	case "security_weak_current":
+		return isAllowedSecurityCategory(title, stripped, procCat)
 	case "medical_equipment":
 		if IsBlockedMedicalTitle(title, "") || procCat == "works" || procCat == "services" {
 			return false
@@ -662,21 +680,23 @@ func FilterBlockedCategories(categories []string, title string) []string {
 	return FilterBlockedCategoriesWithProcCat(categories, title, "")
 }
 
-// FilterBlockedCategoriesWithProcCat filters out blocked categories using title guards and normalized procurement_category.
+// FilterBlockedCategoriesWithProcCat filters out blocked categories using two-pass title guards and normalized procurement_category.
 func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat string) []string {
 	ensureInit()
 	stripped := StripAgencyAboutPrefix(title)
 	rawTrimmed := strings.TrimSpace(title)
-	var cachedTitleCats []string
-	var out []string
+	// Pass 1: filter non-IT categories first so Pass 2 sees surviving primary non-IT categories.
+	var pass1 []string
+	var survivingOther []string
+	hasIT := false
 	for _, c := range categories {
 		switch c {
 		case "consulting_design":
 			if stripped != rawTrimmed && !MatchesPositiveSubject("consulting_design", stripped) {
 				continue
 			}
-		case "it_software", "security_weak_current":
-			if !isAllowedITCategory(c, title, stripped, procCat, &cachedTitleCats) {
+		case "security_weak_current":
+			if !isAllowedSecurityCategory(title, stripped, procCat) {
 				continue
 			}
 		case "medical_equipment":
@@ -691,8 +711,26 @@ func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat stri
 			if IsBlockedOfficeSuppliesTitle(title) {
 				continue
 			}
+		case "it_software":
+			hasIT = true
 		}
-		out = append(out, c)
+		pass1 = append(pass1, c)
+		if c != "it_software" {
+			survivingOther = append(survivingOther, c)
+		}
+	}
+	if !hasIT {
+		return pass1
+	}
+	var cachedTitleCats []string
+	if isAllowedITSoftwareCategory(title, stripped, procCat, survivingOther, &cachedTitleCats) {
+		return pass1
+	}
+	var out []string
+	for _, c := range pass1 {
+		if c != "it_software" {
+			out = append(out, c)
+		}
 	}
 	return out
 }

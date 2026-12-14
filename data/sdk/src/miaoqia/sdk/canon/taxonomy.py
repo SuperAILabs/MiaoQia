@@ -379,6 +379,7 @@ _NON_IT_PRIMARY_TITLE_CATS = frozenset({
     "vehicles_fuel",
     "building_materials",
     "property_service",
+    "security_weak_current",
 })
 _IT_WORKS_ALLOW_RE = re.compile(
     r"数据中心|智算|算力|信息化|软件|智慧校园|智慧医院|智慧城市|智慧政务|智慧园区|智慧交通|弱电|智能化|机房建设|机房工程"
@@ -402,81 +403,95 @@ def strip_agency_about_prefix(title: str | None) -> str:
     return stripped or t
 
 
+def _is_allowed_security_category(title: str, t_work: str, procurement_category: str | None) -> bool:
+    if is_blocked_security_weak_current_title(title):
+        return False
+    spec = _compiled().spec_by_code.get("security_weak_current")
+    if procurement_category == "works":
+        if _CIVIL_EPC_NON_IT_RE.search(t_work):
+            return False
+        return spec is not None and _matches_positive(spec, t_work)
+    if t_work and (spec is None or not _matches_positive(spec, t_work)):
+        return False
+    return True
+
+
+def _is_allowed_it_software_category(
+    title: str,
+    t_work: str,
+    procurement_category: str | None,
+    surviving_other: list[str] | tuple[str, ...],
+) -> bool:
+    if is_blocked_it_software_title(title):
+        return False
+    spec = _compiled().spec_by_code.get("it_software")
+    if procurement_category == "works":
+        if _CIVIL_EPC_NON_IT_RE.search(t_work):
+            if not (_IT_EXPLICIT_SOFT_HW_RE.search(t_work) and not _IT_CIVIL_HARD_RE.search(t_work)):
+                return False
+        t_masked = t_work
+        if spec is not None and spec.mask_res:
+            for mr in spec.mask_res:
+                t_masked = mr.sub(lambda m: " " * len(m.group(0)), t_masked)
+        return bool(_IT_WORKS_ALLOW_RE.search(t_masked))
+    if _CIVIL_EPC_NON_IT_RE.search(t_work) and not _IT_EXPLICIT_SOFT_HW_RE.search(t_work):
+        return False
+    if spec is None or not _matches_positive(spec, t_work):
+        med_spec = _compiled().spec_by_code.get("medical_equipment")
+        if (
+            med_spec is not None
+            and (
+                any(r.search(t_work) for r in med_spec.mask_res)
+                or any(r.search(title) for r in med_spec.mask_res)
+                or _matches_positive(med_spec, t_work)
+                or _matches_positive(med_spec, title)
+            )
+            and (is_blocked_medical_title(title) or is_blocked_medical_title(t_work))
+        ):
+            return False
+        if t_work:
+            if any(c in _NON_IT_PRIMARY_TITLE_CATS for c in surviving_other):
+                return False
+            if any(c in _NON_IT_PRIMARY_TITLE_CATS for c in classify_title_subject_categories(t_work)):
+                return False
+    return True
+
+
 def filter_blocked_categories(
     categories: list[str] | tuple[str, ...],
     title: str | None,
     *,
     procurement_category: str | None = None,
 ) -> list[str]:
-    out = list(categories)
     t = title or ""
     t_work = strip_agency_about_prefix(t)
-    if t_work != t and "consulting_design" in out:
-        cs_spec = _compiled().spec_by_code.get("consulting_design")
-        if cs_spec is None or not _matches_positive(cs_spec, t_work):
-            out = [c for c in out if c != "consulting_design"]
-    title_cats: list[str] | None = None
-    for code in ("it_software", "security_weak_current"):
-        if code not in out:
-            continue
-        if code == "it_software" and is_blocked_it_software_title(t):
-            out = [c for c in out if c != code]
-            continue
-        if code == "security_weak_current" and is_blocked_security_weak_current_title(t):
-            out = [c for c in out if c != code]
-            continue
-        spec = _compiled().spec_by_code.get(code)
-        if procurement_category == "works":
-            if _CIVIL_EPC_NON_IT_RE.search(t_work):
-                if not (
-                    code == "it_software"
-                    and _IT_EXPLICIT_SOFT_HW_RE.search(t_work)
-                    and not _IT_CIVIL_HARD_RE.search(t_work)
-                ):
-                    out = [c for c in out if c != code]
+    # Pass 1: filter non-IT categories first so Pass 2 sees surviving primary non-IT categories.
+    out: list[str] = []
+    for c in categories:
+        if c == "consulting_design":
+            if t_work != t:
+                cs_spec = _compiled().spec_by_code.get("consulting_design")
+                if cs_spec is None or not _matches_positive(cs_spec, t_work):
                     continue
-            if code == "it_software":
-                t_masked = t_work
-                if spec is not None and spec.mask_res:
-                    for mr in spec.mask_res:
-                        t_masked = mr.sub(lambda m: " " * len(m.group(0)), t_masked)
-                if not _IT_WORKS_ALLOW_RE.search(t_masked):
-                    out = [c for c in out if c != code]
-                    continue
-            if code == "security_weak_current" and (spec is None or not _matches_positive(spec, t_work)):
-                out = [c for c in out if c != code]
+        elif c == "security_weak_current":
+            if not _is_allowed_security_category(t, t_work, procurement_category):
                 continue
-        elif code == "it_software" and _CIVIL_EPC_NON_IT_RE.search(t_work) and not _IT_EXPLICIT_SOFT_HW_RE.search(t_work):
-            out = [c for c in out if c != code]
-            continue
-        elif code == "security_weak_current":
-            if t_work and (spec is None or not _matches_positive(spec, t_work)):
-                out = [c for c in out if c != code]
+        elif c == "medical_equipment":
+            if is_blocked_medical_title(t) or procurement_category in ("works", "services"):
                 continue
-        elif spec is None or not _matches_positive(spec, t_work):
-            med_spec = _compiled().spec_by_code.get("medical_equipment")
-            if (
-                med_spec is not None
-                and (
-                    any(r.search(t_work) for r in med_spec.mask_res)
-                    or any(r.search(t) for r in med_spec.mask_res)
-                    or _matches_positive(med_spec, t_work)
-                    or _matches_positive(med_spec, t)
-                )
-                and (is_blocked_medical_title(t) or is_blocked_medical_title(t_work))
-            ):
-                out = [c for c in out if c != code]
+        elif c == "medical_consumables":
+            if is_blocked_medical_consumables_title(t) or procurement_category in ("works", "services"):
                 continue
-            if title_cats is None:
-                title_cats = classify_title_subject_categories(t_work)
-            if any(c in _NON_IT_PRIMARY_TITLE_CATS for c in title_cats):
-                out = [c for c in out if c != code]
-    if is_blocked_medical_title(t) or procurement_category in ("works", "services"):
-        out = [c for c in out if c != "medical_equipment"]
-    if is_blocked_medical_consumables_title(t) or procurement_category in ("works", "services"):
-        out = [c for c in out if c != "medical_consumables"]
-    if is_blocked_office_supplies_title(t):
-        out = [c for c in out if c != "office_supplies"]
+        elif c == "office_supplies":
+            if is_blocked_office_supplies_title(t):
+                continue
+        out.append(c)
+
+    # Pass 2: filter it_software with visibility into surviving non-IT primary categories.
+    if "it_software" in out:
+        surviving_other = [c for c in out if c != "it_software"]
+        if not _is_allowed_it_software_category(t, t_work, procurement_category, surviving_other):
+            out = [c for c in out if c != "it_software"]
     return out
 
 

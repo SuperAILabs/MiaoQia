@@ -2358,44 +2358,10 @@ func isBlockedOfficeSuppliesNotice(title string) bool {
 }
 
 func (f publicFactFields) hasCategory(code string) bool {
-	if !canon.IsCategoryAllowedForNotice(code, f.Title.Value, f.effectiveProcurementCategory()) {
-		return false
-	}
-	for _, sc := range f.SubjectCategories {
-		if strings.TrimSpace(sc.Category.Code) == code {
-			return true
-		}
-	}
-	for _, lot := range f.Lots {
-		for _, item := range lot.Items {
-			for _, cat := range item.Categories {
-				if strings.TrimSpace(cat.Code) == code {
-					return true
-				}
-			}
-		}
-		for _, brList := range [][]publicBidResultFields{lot.BidResults, lot.Winners} {
-			for _, br := range brList {
-				for _, aitem := range br.AwardedItems {
-					for _, cat := range aitem.Categories {
-						if strings.TrimSpace(cat.Code) == code {
-							return true
-						}
-					}
-				}
-			}
-		}
-	}
-	if f.Contract != nil {
-		for _, citem := range f.Contract.Items {
-			for _, cat := range citem.Categories {
-				if strings.TrimSpace(cat.Code) == code {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return slices.Contains(
+		canon.FilterBlockedCategoriesWithProcCat(f.rawCategoryCodes(), f.Title.Value, f.effectiveProcurementCategory()),
+		code,
+	)
 }
 
 func (f publicFactFields) hasAnyCategory(codes []string) bool {

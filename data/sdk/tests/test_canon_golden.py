@@ -730,3 +730,24 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
         "中移（杭州）信息技术有限公司2026年至2028年智能终端中试产线设备采购项目_招标公告",
         procurement_category="goods",
     ) == ["industrial_equipment"]
+    # Two-pass surviving non-IT primary pruning parity
+    assert canon.filter_blocked_categories(
+        ["security_weak_current", "it_software"],
+        "河南省开封监狱安防设施提升项目",
+        procurement_category="goods",
+    ) == ["security_weak_current"]
+    assert canon.filter_blocked_categories(
+        ["office_supplies", "it_software"],
+        "关于台式整机的框架协议合同公告",
+        procurement_category="goods",
+    ) == ["office_supplies"]
+    assert canon.filter_blocked_categories(
+        ["medical_equipment", "it_software"],
+        "山西省民政厅机关竞争性磋商养老护理员培训结果公告",
+        procurement_category="goods",
+    ) == ["it_software"]
+    assert canon.filter_blocked_categories(
+        ["security_weak_current", "it_software"],
+        "智慧医院弱电系统集成与HIS/OA系统定制开发、等保运维服务",
+        procurement_category="services",
+    ) == ["security_weak_current", "it_software"]

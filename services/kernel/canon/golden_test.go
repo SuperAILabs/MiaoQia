@@ -786,4 +786,33 @@ func TestWave18CTaxonomyRegionDisplayAndOrgHygiene(t *testing.T) {
 	); !slices.Equal(got, []string{"industrial_equipment"}) {
 		t.Errorf("corporate IT buyer mask + pilot line got %v, want [industrial_equipment]", got)
 	}
+	// Two-pass surviving non-IT primary pruning parity
+	if got := FilterBlockedCategoriesWithProcCat(
+		[]string{"security_weak_current", "it_software"},
+		"河南省开封监狱安防设施提升项目",
+		"goods",
+	); !slices.Equal(got, []string{"security_weak_current"}) {
+		t.Errorf("two-pass security primary pruning got %v, want [security_weak_current]", got)
+	}
+	if got := FilterBlockedCategoriesWithProcCat(
+		[]string{"office_supplies", "it_software"},
+		"关于台式整机的框架协议合同公告",
+		"goods",
+	); !slices.Equal(got, []string{"office_supplies"}) {
+		t.Errorf("two-pass office_supplies primary pruning got %v, want [office_supplies]", got)
+	}
+	if got := FilterBlockedCategoriesWithProcCat(
+		[]string{"medical_equipment", "it_software"},
+		"山西省民政厅机关竞争性磋商养老护理员培训结果公告",
+		"goods",
+	); !slices.Equal(got, []string{"it_software"}) {
+		t.Errorf("two-pass blocked medical preserves it_software got %v, want [it_software]", got)
+	}
+	if got := FilterBlockedCategoriesWithProcCat(
+		[]string{"security_weak_current", "it_software"},
+		"智慧医院弱电系统集成与HIS/OA系统定制开发、等保运维服务",
+		"services",
+	); !slices.Equal(got, []string{"security_weak_current", "it_software"}) {
+		t.Errorf("two-pass explicit IT+security keeps both got %v", got)
+	}
 }

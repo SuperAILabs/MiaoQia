@@ -499,3 +499,12 @@ taxonomy:
   - {id: tx_113, op: classify_title, title: "安徽铁塔阜阳市分公司2026年临泉县某单位5G专网覆盖服务项目比选公告", expected: []}
   - {id: tx_114, op: classify_title, title: "河南中烟网络及数据安全设备维保升级服务项目招标公告", expected: ["it_software"]}
   - {id: tx_115, op: classify_title, title: "新疆医科大学第五附属医院电力维修耗材采购项目（二次）中标结果公告", expected: []}
+  - {id: tx_116, op: classify_title, title: "中国电信宁夏公司2026年数据中心机房消防维保项目公开询比公告", expected: []}
+  - {id: tx_117, op: classify_title, title: "中国电信安徽公司2026年-2027年市场部头条系广告宣传服务项目询比公告", expected: []}
+  - {id: tx_118, op: classify_title, title: "筠连县特色产业智慧灌溉一体化建设项目监理招标公告", expected: ["water_conservancy_agriculture", "consulting_design"]}
+  - {id: tx_119, op: classify_title, title: "浙江传媒学院融创（产教融合）基地装修、建筑智能化工程（室外泛光照明）中标候选人公示", expected: []}
+  - {id: tx_120, op: classify_title, title: "铁塔能源有限公司福建分公司2026年龙岩机房智能运维及监控服务项目比选公告", expected: []}
+  - {id: tx_121, op: classify_title, title: "江西明台项目咨询管理有限公司关于江西省交通监控指挥中心江西省交通运输厅应急指挥大厅与移动应急指挥平台硬件运行维护服务项目公开招标公告", expected: []}
+  - {id: tx_122, op: classify_title, title: "贵州电网有限责任公司服务类2026年网络安全专业电力监控系统网络安全渗透测试服务公开招标招标公告", expected: ["it_software", "electrical_power"]}
+  - {id: tx_123, op: classify_title, title: "重庆市市场监督管理局态势感知平台升级改造服务项目中标结果公告", expected: ["it_software"]}
+  - {id: tx_124, op: classify_title, title: "中国电信集团有限公司内蒙古分公司2026年云网操作系统采控中心建设研发工程招标公告", expected: ["it_software"]}
