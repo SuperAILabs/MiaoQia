@@ -1675,9 +1675,18 @@ func TestCommit3BGroupByNoneAndCollapsedProjectCountFacets(t *testing.T) {
 	if err != nil || projPage.Facets == nil || len(projPage.Facets.Regions) != 1 || projPage.Facets.Regions[0].Count != 2 {
 		t.Fatalf("expected project_count=2 on collapsed facet, got %+v err=%v", projPage.Facets, err)
 	}
-	if !strings.Contains(capturedBodies[0], `"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":40000}}`) ||
-		!strings.Contains(capturedBodies[0], `"collect_mode":"breadth_first"`) {
-		t.Fatalf("expected breadth_first facet with precision_threshold=40000 in collapsed DSL: %s", capturedBodies[0])
+	for _, want := range []string{
+		`"notice_types":{"aggs":{"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":40000}}}`,
+		`"procurement_categories":{"aggs":{"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":40000}}}`,
+		`"project_stages":{"aggs":{"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":40000}}}`,
+		`"categories":{"aggs":{"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":20000}}}`,
+		`"regions":{"aggs":{"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":12000}}}`,
+		`"semantic_tags":{"aggs":{"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":6000}}}`,
+		`"collect_mode":"breadth_first"`,
+	} {
+		if !strings.Contains(capturedBodies[0], want) {
+			t.Fatalf("expected collapsed facet DSL %s in: %s", want, capturedBodies[0])
+		}
 	}
 
 	// 2. Explicit group_by='none' uncollapsed search omits collapse and uses doc_count.
@@ -1999,6 +2008,70 @@ func TestP2_8_OpenSearchDSLUmbrellaOrgPrefixExclude(t *testing.T) {
 		}
 		if strings.Contains(sCRCC, `"中铁四局"`) {
 			t.Fatalf("expected %q DSL not to include 中铁四局: %s", crccQ, sCRCC)
+		}
+	}
+}
+
+func TestFacetPrecisionThresholdBounds(t *testing.T) {
+	cases := []struct {
+		name string
+		q    api.PublicQuery
+		want map[string]int
+	}{
+		{
+			name: "unfiltered",
+			q:    api.PublicQuery{Kind: api.PublicNotice},
+			want: map[string]int{
+				"notice_type":          40000,
+				"procurement_category": 40000,
+				"project_stage":        40000,
+				"categories":           20000,
+				"region":               12000,
+				"semantic_tags.raw":    6000,
+			},
+		},
+		{
+			name: "single_category",
+			q:    api.PublicQuery{Kind: api.PublicNotice, Category: "medical_equipment"},
+			want: map[string]int{
+				"notice_type":          20000,
+				"procurement_category": 20000,
+				"project_stage":        20000,
+				"categories":           20000,
+				"region":               12000,
+				"semantic_tags.raw":    6000,
+			},
+		},
+		{
+			name: "narrow_text",
+			q:    api.PublicQuery{Kind: api.PublicNotice, Text: "服务器"},
+			want: map[string]int{
+				"notice_type":          12000,
+				"procurement_category": 12000,
+				"project_stage":        12000,
+				"categories":           12000,
+				"region":               12000,
+				"semantic_tags.raw":    6000,
+			},
+		},
+		{
+			name: "narrow_region",
+			q:    api.PublicQuery{Kind: api.PublicNotice, Region: "330000"},
+			want: map[string]int{
+				"notice_type":          12000,
+				"procurement_category": 12000,
+				"project_stage":        12000,
+				"categories":           12000,
+				"region":               12000,
+				"semantic_tags.raw":    6000,
+			},
+		},
+	}
+	for _, tc := range cases {
+		for field, expected := range tc.want {
+			if got := facetPrecisionThreshold(tc.q, field); got != expected {
+				t.Fatalf("%s field %s precision threshold = %d, want %d", tc.name, field, got, expected)
+			}
 		}
 	}
 }

@@ -28,8 +28,12 @@ const (
 	minPublicAuthChunk          = 8
 	maxPublicAmountCNY          = 1e15
 	maxPublicFilterItems        = 32
-	maxCollapseWindow             = 10000
-	publicFacetPrecisionThreshold = 40000
+	maxCollapseWindow            = 10000
+	publicFacetPrecisionMax      = 40000
+	publicFacetPrecisionCategory = 20000
+	publicFacetPrecisionRegion   = 12000
+	publicFacetPrecisionTag      = 6000
+	publicFacetPrecisionNarrow   = 12000
 )
 
 func validPublicGroupBy(groupBy api.PublicGroupBy) bool {
@@ -373,6 +377,31 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	return query
 }
 
+// facetPrecisionThreshold returns an exact-count cardinality ceiling matched
+// to each facet's cardinality and active query narrowing so the 512MB OpenSearch
+// heap avoids unnecessary 40k HLL++ tables while preserving exact <40k counts.
+func facetPrecisionThreshold(q api.PublicQuery, field string) int {
+	base := publicFacetPrecisionMax
+	switch field {
+	case "categories":
+		base = publicFacetPrecisionCategory
+	case "region":
+		base = publicFacetPrecisionRegion
+	case "semantic_tags.raw":
+		base = publicFacetPrecisionTag
+	}
+	if q.ProjectID != "" || q.Identifier != "" || q.Text != "" ||
+		len(q.KeywordsAny) > 0 || len(q.KeywordsAll) > 0 || len(q.TitleKeywords) > 0 ||
+		q.Buyer != "" || q.Winner != "" || q.Candidate != "" || q.Brand != "" ||
+		q.Agency != "" || q.ProjectOwner != "" || q.SingleSourceSupplier != "" ||
+		q.Region != "" || len(q.Regions) == 1 {
+		base = min(base, publicFacetPrecisionNarrow)
+	} else if q.Category != "" || len(q.Categories) == 1 {
+		base = min(base, publicFacetPrecisionCategory)
+	}
+	return base
+}
+
 // The OpenSearch hit allows only ref to be read from _source.
 func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, groupBy api.PublicGroupBy, anchoredAt time.Time, after []json.RawMessage, from int, pageSize int, allowedSources ...[]string) (publicFindResult, error) {
 	if groupBy == api.PublicGroupByProject && (from < 0 || from >= maxCollapseWindow) {
@@ -417,7 +446,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			return map[string]any{
 				"terms": termsSpec,
 				"aggs": map[string]any{
-					"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": publicFacetPrecisionThreshold}},
+					"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": facetPrecisionThreshold(q, field)}},
 				},
 			}
 		}
