@@ -683,7 +683,7 @@ func splitParentheticalConsortium(cleaned string) ([]string, bool) {
 	if !HasExplicitConsortiumCue(cleaned) &&
 		orgPublicInstitutionEndRe.MatchString(outer) &&
 		!orgCorpEntityEndRe.MatchString(outer) &&
-		(len(cleanInners) >= 2 || !strings.HasSuffix(outer, "医院") || (!strings.HasSuffix(cleanInners[0], "医院") && !strings.HasSuffix(cleanInners[0], "总院") && !strings.HasSuffix(cleanInners[0], "分院"))) {
+		(len(cleanInners) >= 2 || !(strings.HasSuffix(outer, "医院") && strings.HasSuffix(cleanInners[0], "总院"))) {
 		allPub := true
 		for _, p := range cleanInners {
 			if !orgPublicInstitutionEndRe.MatchString(p) || orgCorpEntityEndRe.MatchString(p) {

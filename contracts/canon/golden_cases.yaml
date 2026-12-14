@@ -381,6 +381,7 @@ org_clean:
   - {id: oc_187, op: split_consortium, raw: "中铁十一局集团有限公司昆明长水国际机场改扩建工程机场综合运行大楼及信息中心(AOC/ITC)施工总承包项目经理部", expected: ["中铁十一局集团有限公司昆明长水国际机场改扩建工程机场综合运行大楼及信息中心(AOC/ITC)施工总承包项目经理部"]}
   - {id: oc_188, op: split_consortium, raw: "福建省泉州市第一建设有限公司(公和设计集团有限公司)", expected: ["福建省泉州市第一建设有限公司", "公和设计集团有限公司"]}
   - {id: oc_189, op: split_consortium, raw: "中建三局集团有限公司(中仁正和工程设计集团有限公司)", expected: ["中建三局集团有限公司", "中仁正和工程设计集团有限公司"]}
+  - {id: oc_190, op: split_consortium, raw: "某市中心医院(某医科大学附属中心医院)", expected: ["某市中心医院(某医科大学附属中心医院)"]}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}

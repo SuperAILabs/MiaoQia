@@ -665,8 +665,7 @@ def _split_parenthetical_consortium(cleaned: str) -> list[str] | None:
         and not c.corp_entity_end_re.search(outer)
         and (
             len(clean_inners) >= 2
-            or (outer.endswith("医院") and not clean_inners[0].endswith(("医院", "总院", "分院")))
-            or not outer.endswith("医院")
+            or not (outer.endswith("医院") and clean_inners[0].endswith("总院"))
         )
         and all(
             c.public_institution_end_re.search(p) and not c.corp_entity_end_re.search(p)
