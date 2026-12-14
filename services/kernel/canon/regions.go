@@ -10,6 +10,80 @@ import (
 	contractcanon "github.com/superailabs/miaoqia/services/contracts/canon"
 )
 
+type regionLiteralMatcher struct {
+	keys     map[string]string
+	maxRunes map[rune]int
+	minRunes map[rune]int
+}
+
+func newRegionLiteralMatcher(keys map[string]string) regionLiteralMatcher {
+	m := regionLiteralMatcher{
+		keys:     keys,
+		maxRunes: make(map[rune]int, 512),
+		minRunes: make(map[rune]int, 512),
+	}
+	for k := range keys {
+		first, _ := utf8.DecodeRuneInString(k)
+		if first == utf8.RuneError && len(k) == 0 {
+			continue
+		}
+		rc := utf8.RuneCountInString(k)
+		if rc > m.maxRunes[first] {
+			m.maxRunes[first] = rc
+		}
+		if prev, ok := m.minRunes[first]; !ok || rc < prev {
+			m.minRunes[first] = rc
+		}
+	}
+	return m
+}
+
+// findAllMatches returns leftmost-longest non-overlapping [startByte, endByte] spans,
+// identical to buildAltRegex(keys).FindAllStringIndex(text, -1).
+func (m regionLiteralMatcher) findAllMatches(text string) [][2]int {
+	if len(text) == 0 || len(m.keys) == 0 {
+		return nil
+	}
+	// Stack-friendly buffer for byte offsets at rune boundaries.
+	var bytePosBuf [128]int
+	bytePos := bytePosBuf[:0]
+	for idx := range text {
+		bytePos = append(bytePos, idx)
+	}
+	bytePos = append(bytePos, len(text))
+	totalRunes := len(bytePos) - 1
+	var out [][2]int
+	ri := 0
+	for ri < totalRunes {
+		first, _ := utf8.DecodeRuneInString(text[bytePos[ri]:])
+		maxR, ok := m.maxRunes[first]
+		if !ok {
+			ri++
+			continue
+		}
+		minR := m.minRunes[first]
+		if ri+minR > totalRunes {
+			ri++
+			continue
+		}
+		hi := min(totalRunes-ri, maxR)
+		matched := false
+		for length := hi; length >= minR; length-- {
+			cand := text[bytePos[ri]:bytePos[ri+length]]
+			if _, exists := m.keys[cand]; exists {
+				out = append(out, [2]int{bytePos[ri], bytePos[ri+length]})
+				ri += length
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			ri++
+		}
+	}
+	return out
+}
+
 var (
 	regExtractCodes     map[string]string
 	regNameToCode       map[string]string
@@ -22,9 +96,13 @@ var (
 	regSourceDefault    map[string]string
 	regAdminSuffixes    []string
 	regPrefixBoundary   map[rune]bool
+	regCountyMatcher    regionLiteralMatcher
+	regCityMatcher      regionLiteralMatcher
+	regProvinceMatcher  regionLiteralMatcher
 	regCountyRe         *regexp.Regexp
 	regCityRe           *regexp.Regexp
 	regProvinceRe       *regexp.Regexp
+	regCobrandPrefixRe  *regexp.Regexp
 	regCobrandHostRe       *regexp.Regexp
 	regRoadSuffixRe        *regexp.Regexp
 	regDirLandmarkSuffixRe *regexp.Regexp
@@ -81,6 +159,9 @@ func initRegions(b *contractcanon.Bundle) {
 		}
 	}
 
+	regCountyMatcher = newRegionLiteralMatcher(r.Counties)
+	regCityMatcher = newRegionLiteralMatcher(r.Cities)
+	regProvinceMatcher = newRegionLiteralMatcher(r.Provinces)
 	regCountyRe = buildAltRegex(r.Counties)
 	regCityRe = buildAltRegex(r.Cities)
 	regProvinceRe = buildAltRegex(r.Provinces)
@@ -102,6 +183,7 @@ func initRegions(b *contractcanon.Bundle) {
 	}
 	regionAny := strings.Join(quoted, "|")
 
+	regCobrandPrefixRe = regexp.MustCompile(r.CobrandPrefixPat)
 	regCobrandHostRe = regexp.MustCompile(r.CobrandPrefixPat + "(" + regionAny + ")" + r.CobrandSuffixPat)
 	regRoadSuffixRe = regexp.MustCompile(r.RoadLandmarkSuffixPat)
 	regDirLandmarkSuffixRe = regexp.MustCompile(r.DirectionalLandmarkSuffixPat)
@@ -140,8 +222,8 @@ func startsWithAdminSuffix(tail string) bool {
 	return false
 }
 
-func firstNonRoadMatch(re *regexp.Regexp, text string) (int, int, bool) {
-	locs := re.FindAllStringIndex(text, -1)
+func firstNonRoadMatch(matcher regionLiteralMatcher, text string) (int, int, bool) {
+	locs := matcher.findAllMatches(text)
 	for _, loc := range locs {
 		start, end := loc[0], loc[1]
 		key := text[start:end]
@@ -178,36 +260,38 @@ func FindRegionMatchSpan(text string) (string, int, int, bool) {
 	if text == "" {
 		return "", 0, 0, false
 	}
-	pos := 0
 	var lastCode string
 	var lastStart, lastEnd int
 	hasLast := false
-	for pos < len(text) {
-		loc := regCobrandHostRe.FindStringSubmatchIndex(text[pos:])
-		if loc == nil {
-			break
+	if regCobrandPrefixRe.MatchString(text) {
+		pos := 0
+		for pos < len(text) {
+			loc := regCobrandHostRe.FindStringSubmatchIndex(text[pos:])
+			if loc == nil {
+				break
+			}
+			key := text[pos+loc[2] : pos+loc[3]]
+			lastCode = regExtractCodes[key]
+			lastStart = pos + loc[2]
+			lastEnd = pos + loc[3]
+			hasLast = true
+			_, w := utf8.DecodeRuneInString(text[pos+loc[0]:])
+			if w <= 0 {
+				w = 1
+			}
+			pos += loc[0] + w
 		}
-		key := text[pos+loc[2] : pos+loc[3]]
-		lastCode = regExtractCodes[key]
-		lastStart = pos + loc[2]
-		lastEnd = pos + loc[3]
-		hasLast = true
-		_, w := utf8.DecodeRuneInString(text[pos+loc[0]:])
-		if w <= 0 {
-			w = 1
-		}
-		pos += loc[0] + w
 	}
 	if hasLast {
 		return lastCode, lastStart, lastEnd, true
 	}
-	if s, e, ok := firstNonRoadMatch(regCountyRe, text); ok {
+	if s, e, ok := firstNonRoadMatch(regCountyMatcher, text); ok {
 		return regCounties[text[s:e]], s, e, true
 	}
-	if s, e, ok := firstNonRoadMatch(regCityRe, text); ok {
+	if s, e, ok := firstNonRoadMatch(regCityMatcher, text); ok {
 		return regCities[text[s:e]], s, e, true
 	}
-	if s, e, ok := firstNonRoadMatch(regProvinceRe, text); ok {
+	if s, e, ok := firstNonRoadMatch(regProvinceMatcher, text); ok {
 		return regProvinces[text[s:e]], s, e, true
 	}
 	if loc := regCentralMinOrHQRe.FindStringIndex(text); loc != nil {
@@ -562,36 +646,52 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 			if titleCode == "100000" {
 				titleCode = ""
 			}
+			buyerComputed := false
 			buyerCode := ""
-			if strings.TrimSpace(hints.BuyerName) != "" && !IsCentralSOEHQ(hints.BuyerName) {
-				if bc := ResolveRegion(hints.BuyerName); bc != "100000" {
-					buyerCode = bc
+			getBuyerCode := func() string {
+				if !buyerComputed {
+					buyerComputed = true
+					if strings.TrimSpace(hints.BuyerName) != "" && !IsCentralSOEHQ(hints.BuyerName) {
+						if bc := ResolveRegion(hints.BuyerName); bc != "100000" {
+							buyerCode = bc
+						}
+					}
 				}
+				return buyerCode
 			}
+			ownerComputed := false
 			ownerCode := ""
-			if strings.TrimSpace(hints.ProjectOwnerName) != "" && !IsCentralSOEHQ(hints.ProjectOwnerName) {
-				if oc := ResolveRegion(hints.ProjectOwnerName); oc != "100000" {
-					ownerCode = oc
+			getOwnerCode := func() string {
+				if !ownerComputed {
+					ownerComputed = true
+					if strings.TrimSpace(hints.ProjectOwnerName) != "" && !IsCentralSOEHQ(hints.ProjectOwnerName) {
+						if oc := ResolveRegion(hints.ProjectOwnerName); oc != "100000" {
+							ownerCode = oc
+						}
+					}
 				}
+				return ownerCode
 			}
 			if IsSixDigits(locCode) && locCode[:2] == code[:2] && !strings.HasSuffix(locCode, "0000") && locCode[:4] != code[:4] {
 				return locCode
 			}
 			if fallback == "" && IsSixDigits(titleCode) && titleCode[:2] != code[:2] {
-				codeCorroborated := (IsSixDigits(buyerCode) && buyerCode[:2] == code[:2]) ||
-					(IsSixDigits(ownerCode) && ownerCode[:2] == code[:2])
+				bc := getBuyerCode()
+				oc := getOwnerCode()
+				codeCorroborated := (IsSixDigits(bc) && bc[:2] == code[:2]) ||
+					(IsSixDigits(oc) && oc[:2] == code[:2])
 				if !codeCorroborated {
-					if IsSixDigits(buyerCode) && buyerCode[:2] == titleCode[:2] &&
-						!strings.HasSuffix(buyerCode, "0000") && strings.HasSuffix(titleCode, "0000") {
-						return buyerCode
+					if IsSixDigits(bc) && bc[:2] == titleCode[:2] &&
+						!strings.HasSuffix(bc, "0000") && strings.HasSuffix(titleCode, "0000") {
+						return bc
 					}
 					return titleCode
 				}
 			}
 			if IsSixDigits(titleCode) && titleCode[:2] == code[:2] && !strings.HasSuffix(titleCode, "0000") && titleCode[:4] != code[:4] {
 				prefCorroborated := (IsSixDigits(locCode) && locCode[:4] == code[:4]) ||
-					(IsSixDigits(buyerCode) && buyerCode[:4] == code[:4]) ||
-					(IsSixDigits(ownerCode) && ownerCode[:4] == code[:4])
+					(IsSixDigits(getBuyerCode()) && getBuyerCode()[:4] == code[:4]) ||
+					(IsSixDigits(getOwnerCode()) && getOwnerCode()[:4] == code[:4])
 				if !prefCorroborated {
 					return titleCode
 				}

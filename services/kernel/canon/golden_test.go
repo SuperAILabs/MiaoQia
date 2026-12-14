@@ -3,6 +3,7 @@ package canon
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"testing"
 
@@ -716,5 +717,36 @@ func TestWave18CTaxonomyRegionDisplayAndOrgHygiene(t *testing.T) {
 	}
 	if got := ExpandOrgAliases("中铁"); !slices.Equal(got, []string{"中铁"}) {
 		t.Errorf("ExpandOrgAliases(\"中铁\") = %v, want [中铁]", got)
+	}
+
+	// Verify literal region matchers match the corresponding regexes identically.
+	for _, sample := range []string{
+		"广东省深圳市南山区人民政府",
+		"安徽省合肥市高新区望江西路",
+		"江苏省苏州市工业园区苏州大道东",
+		"北京市海淀区中关村软件园",
+		"新疆维吾尔自治区吐鲁番市托克逊县",
+		"浙江省杭州市余杭区和龙市",
+	} {
+		for _, pair := range []struct {
+			name string
+			m    regionLiteralMatcher
+			re   *regexp.Regexp
+		}{
+			{"county", regCountyMatcher, regCountyRe},
+			{"city", regCityMatcher, regCityRe},
+			{"province", regProvinceMatcher, regProvinceRe},
+		} {
+			gotM := pair.m.findAllMatches(sample)
+			wantRaw := pair.re.FindAllStringIndex(sample, -1)
+			if len(gotM) != len(wantRaw) {
+				t.Fatalf("%s(%q) match len=%d != regex len=%d", pair.name, sample, len(gotM), len(wantRaw))
+			}
+			for i := range gotM {
+				if gotM[i][0] != wantRaw[i][0] || gotM[i][1] != wantRaw[i][1] {
+					t.Fatalf("%s(%q)[%d] = %v, want %v", pair.name, sample, i, gotM[i], wantRaw[i])
+				}
+			}
+		}
 	}
 }

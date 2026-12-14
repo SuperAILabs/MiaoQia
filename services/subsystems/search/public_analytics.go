@@ -737,12 +737,10 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 	}
 
 	var totalProjects int64
-	if useStageScope && ag.StageScope.TotalProjects != nil {
-		if ag.StageScope.TotalProjects.Value > 0 {
-			totalProjects = ag.StageScope.TotalProjects.Value
-		}
-	} else if ag.TotalProjects != nil && ag.TotalProjects.Value > 0 {
+	if ag.TotalProjects != nil && ag.TotalProjects.Value > 0 {
 		totalProjects = ag.TotalProjects.Value
+	} else if useStageScope && ag.StageScope.TotalProjects != nil && ag.StageScope.TotalProjects.Value > 0 {
+		totalProjects = ag.StageScope.TotalProjects.Value
 	}
 	if totalProjects > totalNotices {
 		totalProjects = totalNotices

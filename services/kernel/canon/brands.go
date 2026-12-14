@@ -16,12 +16,18 @@ type BrandClassification struct {
 	Raw       string
 }
 
+type compiledBrandAlias struct {
+	low       string
+	needLeft  bool
+	needRight bool
+}
+
 type compiledBrandSpec struct {
 	canonical             string
-	aliases               []string
-	strongAliases         []string
+	aliases               []compiledBrandAlias
+	strongAliases         []compiledBrandAlias
 	excludeRes            []*regexp.Regexp
-	medicalContextAliases []string
+	medicalContextAliases []compiledBrandAlias
 }
 
 var (
@@ -57,6 +63,23 @@ func sortAliasesLongestFirst(in []string) []string {
 		}
 		return strings.Compare(a, b)
 	})
+	return out
+}
+
+func compileBrandAliases(in []string) []compiledBrandAlias {
+	sorted := sortAliasesLongestFirst(in)
+	out := make([]compiledBrandAlias, 0, len(sorted))
+	for _, a := range sorted {
+		if a == "" {
+			continue
+		}
+		low := strings.ToLower(a)
+		out = append(out, compiledBrandAlias{
+			low:       low,
+			needLeft:  isASCIIAlnum(low[0]),
+			needRight: isASCIIAlnum(low[len(low)-1]),
+		})
+	}
 	return out
 }
 
@@ -118,10 +141,10 @@ func initBrands(b *contractcanon.Bundle) {
 		}
 		brandSpecs = append(brandSpecs, compiledBrandSpec{
 			canonical:             item.Canonical,
-			aliases:               sortAliasesLongestFirst(item.Aliases),
-			strongAliases:         sortAliasesLongestFirst(item.StrongTextAliases),
+			aliases:               compileBrandAliases(item.Aliases),
+			strongAliases:         compileBrandAliases(item.StrongTextAliases),
 			excludeRes:            excludes,
-			medicalContextAliases: sortAliasesLongestFirst(medCtx),
+			medicalContextAliases: compileBrandAliases(medCtx),
 		})
 	}
 
@@ -210,9 +233,19 @@ func aliasMatchesWithBoundaries(hay, hayLow, alias string) bool {
 		return false
 	}
 	aliasLow := strings.ToLower(alias)
-	needLeft := isASCIIAlnum(aliasLow[0])
-	needRight := isASCIIAlnum(aliasLow[len(aliasLow)-1])
+	return compiledAliasMatchesWithBoundaries(hayLow, compiledBrandAlias{
+		low:       aliasLow,
+		needLeft:  isASCIIAlnum(aliasLow[0]),
+		needRight: isASCIIAlnum(aliasLow[len(aliasLow)-1]),
+	})
+}
+
+func compiledAliasMatchesWithBoundaries(hayLow string, alias compiledBrandAlias) bool {
+	aliasLow := alias.low
 	alen := len(aliasLow)
+	if alen == 0 || alen > len(hayLow) {
+		return false
+	}
 	pos := 0
 	for pos <= len(hayLow)-alen {
 		rel := strings.Index(hayLow[pos:], aliasLow)
@@ -220,8 +253,8 @@ func aliasMatchesWithBoundaries(hay, hayLow, alias string) bool {
 			return false
 		}
 		idx := pos + rel
-		okLeft := !needLeft || idx == 0 || !isASCIIAlnum(hayLow[idx-1])
-		okRight := !needRight || idx+alen == len(hayLow) || !isASCIIAlnum(hayLow[idx+alen])
+		okLeft := !alias.needLeft || idx == 0 || !isASCIIAlnum(hayLow[idx-1])
+		okRight := !alias.needRight || idx+alen == len(hayLow) || !isASCIIAlnum(hayLow[idx+alen])
 		if okLeft && okRight {
 			return true
 		}
@@ -241,38 +274,48 @@ func ExtractBrandsFromText(text string, strongOnly, isMedical bool) []string {
 		return nil
 	}
 	normText := ToHalfwidthASCII(text)
+	normLow := strings.ToLower(normText)
 	var out []string
 	seen := make(map[string]bool)
-	for _, spec := range brandSpecs {
-		hay := normText
-		for _, exRe := range spec.excludeRes {
-			if exRe.MatchString(hay) {
-				hay = exRe.ReplaceAllStringFunc(hay, func(m string) string {
-					return strings.Repeat(" ", utf8.RuneCountInString(m))
-				})
-			}
-		}
-		hayLow := strings.ToLower(hay)
+	matchAny := func(hayLow string, spec compiledBrandSpec) bool {
 		candidates := spec.aliases
 		if strongOnly {
 			candidates = spec.strongAliases
 		}
-		matched := false
 		for _, alias := range candidates {
-			if aliasMatchesWithBoundaries(hay, hayLow, alias) {
-				matched = true
-				break
+			if compiledAliasMatchesWithBoundaries(hayLow, alias) {
+				return true
 			}
 		}
-		if !matched && isMedical && len(spec.medicalContextAliases) > 0 {
+		if isMedical {
 			for _, alias := range spec.medicalContextAliases {
-				if aliasMatchesWithBoundaries(hay, hayLow, alias) {
-					matched = true
-					break
+				if compiledAliasMatchesWithBoundaries(hayLow, alias) {
+					return true
 				}
 			}
 		}
-		if matched && !seen[spec.canonical] {
+		return false
+	}
+	for _, spec := range brandSpecs {
+		if !matchAny(normLow, spec) {
+			continue
+		}
+		if len(spec.excludeRes) > 0 {
+			hay := normText
+			excludedChanged := false
+			for _, exRe := range spec.excludeRes {
+				if exRe.MatchString(hay) {
+					excludedChanged = true
+					hay = exRe.ReplaceAllStringFunc(hay, func(m string) string {
+						return strings.Repeat(" ", utf8.RuneCountInString(m))
+					})
+				}
+			}
+			if excludedChanged && !matchAny(strings.ToLower(hay), spec) {
+				continue
+			}
+		}
+		if !seen[spec.canonical] {
 			seen[spec.canonical] = true
 			out = append(out, spec.canonical)
 		}

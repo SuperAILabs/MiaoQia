@@ -1850,3 +1850,109 @@ def test_r22_r5_inv07_slice_parity_and_strict_all_stress_resources(gate_dbs, mon
             assert full_fail["stress_test"]["verdict"] == "FAIL"
     finally:
         dom_db.close()
+
+
+def test_inv09_unavailable_section_is_gw_error_and_linux_rss_fallback(monkeypatch, tmp_path):
+    """Unavailable section responses are recorded as gateway_errors, not suppressed budgets; RSS helper resolves systemd & /proc."""
+    from miaoqia.kernel import db as kdb
+    import miaoqia.runtime_data.invariant_gate as ig
+
+    # 1. Mock INV-09 where /v1/objects/pp_.../sections/summary returns status=unavailable
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            return
+
+        def do_POST(self):  # noqa: N802
+            n = int(self.headers.get("Content-Length") or "0")
+            _ = self.rfile.read(n) if n else b""
+            body = json.dumps({
+                "hits": [{
+                    "ref": {"id": "ntc_01JXYZ00000000000000000001", "version": "1"},
+                    "summary": {"project_id": "pp_01JXYZ00000000000000000001", "budget_cny": 1000000.0},
+                }],
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):  # noqa: N802
+            if self.path.startswith("/v1/notices/"):
+                payload = {"id": "ntc_01JXYZ00000000000000000001", "lots": [], "budget": {"value": "1000000", "currency": "CNY"}}
+            elif self.path.endswith("/sections/summary"):
+                payload = {"status": "unavailable", "reason_code": "public_data_unavailable", "items": []}
+            elif self.path.endswith("/sections/lots"):
+                payload = {"status": "unavailable", "reason_code": "public_data_unavailable", "items": []}
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            raw = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    class _FakeDom:
+        @staticmethod
+        def tx():
+            raise AssertionError("tx should not be needed when no award_lines")
+
+    # Quick subprocess mock test for _resolve_linux_service_rss_mb
+    monkeypatch.setattr(ig.sys, "platform", "linux")
+    fake_proc = tmp_path / "proc"
+    p_dir = fake_proc / "4321"
+    p_dir.mkdir(parents=True)
+    (p_dir / "cmdline").write_bytes(b"/opt/miaoqia-data-plane/current/venv/bin/data-api\x00--role\x00data-api\x00")
+    (p_dir / "status").write_text("Name:\tdata-api\nVmRSS:\t  131072 kB\n", encoding="utf-8")
+
+    monkeypatch.setattr(ig.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "0\n"})())
+    real_path = ig.Path
+
+    def _patched_path(p):
+        if p == "/proc":
+            return fake_proc
+        if str(p) == "/proc/4321/status":
+            return p_dir / "status"
+        return real_path(p)
+
+    monkeypatch.setattr(ig, "Path", _patched_path)
+    assert ig._resolve_linux_service_rss_mb() == 128.0
+    monkeypatch.setattr(ig, "Path", real_path)
+
+    # Verify INV-09 records status=unavailable in gateway_errors (not search_vs_dossier_budget_suppressed)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thr = threading.Thread(target=srv.serve_forever, daemon=True)
+    thr.start()
+    try:
+        url = f"http://{srv.server_address[0]}:{srv.server_address[1]}"
+        fake_db = kdb.Database.__new__(kdb.Database)
+
+        class _RO:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            @staticmethod
+            def execute(_sql, _params=None):
+                return type("R", (), {"scalar_one": staticmethod(lambda: None), "all": staticmethod(lambda: [])})()
+
+        fake_db.tx = lambda: _RO()
+        res9 = ig.check_inv09_extreme_values(
+            fake_db,
+            excluded_sources=set(),
+            gateway_url=url,
+            bearer="tok",
+            slices=(("global", {}),),
+        )
+        assert res9["status"] == "FAIL"
+        assert res9["metrics"]["gateway_errors_count"] >= 1
+        assert res9["metrics"]["violations_count"] == 0
+        assert "status=unavailable" in res9["samples"]["gateway_errors"][0]
+    finally:
+        srv.shutdown()
+        srv.server_close()

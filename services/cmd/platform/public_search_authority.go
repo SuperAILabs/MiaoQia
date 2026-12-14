@@ -170,7 +170,7 @@ func (a publicSearchAuthority) AuthorizePublicSearchDetailed(ctx context.Context
 									return searchapi.PublicHit{}
 								}
 								if fields.matchesQueryFilters(query, s.ref) {
-									return buildNoticeHitForQuery(s.ref, fields, query)
+									return buildNoticeHitForQuery(s.ref, &fields, query)
 								}
 								return searchapi.PublicHit{}
 							}()
@@ -198,35 +198,49 @@ func (a publicSearchAuthority) AuthorizePublicSearchDetailed(ctx context.Context
 					clustersByID[fid] = nc
 				}
 			}
-			for _, s := range factSlots {
-				if hits[s.idx].Ref.ID != "" {
-					continue
-				}
-				fact, found := byID[s.ref.ID]
-				if !found || fact.Version != s.ver {
-					rightsDeniedOrStale.Store(true)
-					continue
-				}
-				fields, err := publicDiscoveryFields(fact)
-				if err != nil {
-					cancel(err)
-					return
-				}
-				if link, ok := linksByID[s.ref.ID]; ok {
-					fields.ProjectLink = &link
-				}
-				if nt, ok := temporalsByID[s.ref.ID]; ok {
-					fields.NoticeTemporal = &nt
-				}
-				if nc, ok := clustersByID[s.ref.ID]; ok {
-					fields.NoticeCluster = &nc
-				}
-				if !fields.isAuthorizedForPublicSearch(s.ref, a.discovery) {
-					rightsDeniedOrStale.Store(true)
-					continue
-				}
-				if fields.matchesQueryFilters(query, s.ref) {
-					hits[s.idx] = buildNoticeHitForQuery(s.ref, fields, query)
+			factResults := make([]searchapi.PublicHit, len(factSlots))
+			factWorkers := min(4, len(factSlots))
+			var factWG sync.WaitGroup
+			for wOff := range factWorkers {
+				factWG.Go(func() {
+					for i := wOff; i < len(factSlots) && work.Err() == nil; i += factWorkers {
+						s := factSlots[i]
+						if hits[s.idx].Ref.ID != "" {
+							continue
+						}
+						fact, found := byID[s.ref.ID]
+						if !found || fact.Version != s.ver {
+							rightsDeniedOrStale.Store(true)
+							continue
+						}
+						fields, err := publicDiscoveryFields(fact)
+						if err != nil {
+							cancel(err)
+							return
+						}
+						if link, ok := linksByID[s.ref.ID]; ok {
+							fields.ProjectLink = &link
+						}
+						if nt, ok := temporalsByID[s.ref.ID]; ok {
+							fields.NoticeTemporal = &nt
+						}
+						if nc, ok := clustersByID[s.ref.ID]; ok {
+							fields.NoticeCluster = &nc
+						}
+						if !fields.isAuthorizedForPublicSearch(s.ref, a.discovery) {
+							rightsDeniedOrStale.Store(true)
+							continue
+						}
+						if fields.matchesQueryFilters(query, s.ref) {
+							factResults[i] = buildNoticeHitForQuery(s.ref, &fields, query)
+						}
+					}
+				})
+			}
+			factWG.Wait()
+			for i, s := range factSlots {
+				if hits[s.idx].Ref.ID == "" && factResults[i].Ref.ID != "" {
+					hits[s.idx] = factResults[i]
 				}
 			}
 		})
@@ -352,7 +366,7 @@ func (a publicSearchAuthority) confirmRef(ctx context.Context, q searchapi.Publi
 	if fact, ok := publicFactRequest(ref); ok {
 		fields, allowed, err := a.confirmCandidate(ctx, q, ref, fact)
 		if allowed && err == nil {
-			return buildNoticeHitForQuery(ref, fields, q), nil
+			return buildNoticeHitForQuery(ref, &fields, q), nil
 		}
 		return empty, err
 	}
@@ -724,6 +738,18 @@ type publicFactFields struct {
 	ProjectLink    *dataapi.FactProjectLink    `json:"-"`
 	NoticeTemporal *dataapi.FactNoticeTemporal `json:"-"`
 	NoticeCluster  *dataapi.FactNoticeCluster  `json:"-"`
+
+	cachedRegionOK   bool
+	cachedRegionVal  string
+	cachedProcCatOK  bool
+	cachedProcCatVal string
+	cachedWinnersOK  bool
+	cachedWinNames   []string
+	cachedWinUSCCs   []string
+	cachedCatsOK     bool
+	cachedCatsVal    []string
+	cachedBrandsOK   bool
+	cachedBrandsVal  []string
 }
 
 func publicDiscoveryFields(fact dataapi.Fact) (publicFactFields, error) {
@@ -752,7 +778,10 @@ func effectiveRegionCodeFromRaw(raw string, rightsTags []string) string {
 	return canon.EffectiveRegionCode(raw, "", rightsTags)
 }
 
-func (f publicFactFields) effectiveRegionCode() string {
+func (f *publicFactFields) effectiveRegionCode() string {
+	if f.cachedRegionOK {
+		return f.cachedRegionVal
+	}
 	var hints canon.RegionHints
 	if f.Region.NameRaw != nil {
 		hints.LocationRaw = *f.Region.NameRaw
@@ -779,7 +808,9 @@ func (f publicFactFields) effectiveRegionCode() string {
 	if f.DecisionBrief != nil {
 		hints.Brief = f.DecisionBrief.Summary
 	}
-	return canon.EffectiveRegionCodeWithHints(f.Region.Code, "", f.RightsTags, hints)
+	f.cachedRegionVal = canon.EffectiveRegionCodeWithHints(f.Region.Code, "", f.RightsTags, hints)
+	f.cachedRegionOK = true
+	return f.cachedRegionVal
 }
 
 func regionMatches(factCode, queryCode string) bool {
@@ -1354,7 +1385,10 @@ func (f publicFactFields) winnerConsortiumMatches(winnerQuery, consortiumRole st
 	return false
 }
 
-func (f publicFactFields) winners() (names []string, usccs []string) {
+func (f *publicFactFields) winners() (names []string, usccs []string) {
+	if f.cachedWinnersOK {
+		return f.cachedWinNames, f.cachedWinUSCCs
+	}
 	for _, lot := range f.Lots {
 		for _, br := range lot.BidResults {
 			if (br.Stage == "award" && br.ResultKind != "framework_shortlist" && (br.IsWinner == nil || *br.IsWinner)) || (br.IsWinner != nil && *br.IsWinner) {
@@ -1375,6 +1409,9 @@ func (f publicFactFields) winners() (names []string, usccs []string) {
 			usccs = append(usccs, u)
 		}
 	}
+	f.cachedWinNames = names
+	f.cachedWinUSCCs = usccs
+	f.cachedWinnersOK = true
 	return names, usccs
 }
 
@@ -2186,7 +2223,10 @@ func (f publicFactFields) effectiveMethod() string {
 	return ""
 }
 
-func (f publicFactFields) effectiveProcurementCategory() string {
+func (f *publicFactFields) effectiveProcurementCategory() string {
+	if f.cachedProcCatOK {
+		return f.cachedProcCatVal
+	}
 	raw := strings.TrimSpace(f.ProcurementCategory)
 	if raw == "" {
 		var distinct string
@@ -2204,7 +2244,9 @@ func (f publicFactFields) effectiveProcurementCategory() string {
 		}
 		raw = distinct
 	}
-	return normalizeProcurementCategory(raw, f.Title.Value, f.rawCategoryCodes())
+	f.cachedProcCatVal = normalizeProcurementCategory(raw, f.Title.Value, f.rawCategoryCodes())
+	f.cachedProcCatOK = true
+	return f.cachedProcCatVal
 }
 
 func (f publicFactFields) effectiveAuthorizationRequired() (bool, bool) {
@@ -2615,12 +2657,15 @@ func ownerBrandsExactOrBranch(org *publicOrgField, allowBranchStrip bool) []stri
 	return out
 }
 
-func (f publicFactFields) brands() []string {
+func (f *publicFactFields) brands() []string {
+	if f.cachedBrandsOK {
+		return f.cachedBrandsVal
+	}
 	var out []string
 	var itemNames []string
 	var itemModels []string
 	isMedical := f.hasCategory("medical_equipment") || f.hasCategory("medical_consumables")
-	orgMaskNames := collectBrandMaskOrgs(f)
+	orgMaskNames := collectBrandMaskOrgs(*f)
 	if t := strings.TrimSpace(maskOrgNamesForBrands(f.Title.Value, orgMaskNames)); t != "" {
 		out = append(out, canon.ExtractBrandsFromText(t, true, isMedical)...)
 	}
@@ -2706,9 +2751,13 @@ func (f publicFactFields) brands() []string {
 				filtered = append(filtered, b)
 			}
 		}
-		return filtered
+		f.cachedBrandsVal = filtered
+		f.cachedBrandsOK = true
+		return f.cachedBrandsVal
 	}
-	return deduped
+	f.cachedBrandsVal = deduped
+	f.cachedBrandsOK = true
+	return f.cachedBrandsVal
 }
 
 func (f publicFactFields) requirements() []string {
@@ -2958,9 +3007,14 @@ func (f publicFactFields) rawCategoryCodes() []string {
 	return canon.FilterBlockedCategories(raw, f.Title.Value)
 }
 
-func (f publicFactFields) categoryCodes() []string {
+func (f *publicFactFields) categoryCodes() []string {
+	if f.cachedCatsOK {
+		return f.cachedCatsVal
+	}
 	filtered := canon.FilterBlockedCategoriesWithProcCat(f.rawCategoryCodes(), f.Title.Value, f.effectiveProcurementCategory())
-	return uniqueCappedStrings(filtered, 8, 128)
+	f.cachedCatsVal = uniqueCappedStrings(filtered, 8, 128)
+	f.cachedCatsOK = true
+	return f.cachedCatsVal
 }
 
 func deriveITSubcategoryTags(title string, itemNames, categories []string, procurementCategory string) []string {
@@ -3111,10 +3165,10 @@ func orgQueryNeedles(raw string) []string {
 }
 
 func buildNoticeHit(ref searchapi.PublicRef, f publicFactFields) searchapi.PublicHit {
-	return buildNoticeHitForQuery(ref, f, searchapi.PublicQuery{})
+	return buildNoticeHitForQuery(ref, &f, searchapi.PublicQuery{})
 }
 
-func buildNoticeHitForQuery(ref searchapi.PublicRef, f publicFactFields, query searchapi.PublicQuery) searchapi.PublicHit {
+func buildNoticeHitForQuery(ref searchapi.PublicRef, f *publicFactFields, query searchapi.PublicQuery) searchapi.PublicHit {
 	hit := searchapi.PublicHit{
 		Ref:   ref,
 		Title: strings.TrimSpace(f.Title.Value),
@@ -3561,11 +3615,11 @@ func (f publicFactFields) isAuthorizedForPublicSearch(ref searchapi.PublicRef, d
 	return true
 }
 
-func (f publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicRef, discovery map[string]bool) bool {
+func (f *publicFactFields) matches(q searchapi.PublicQuery, ref searchapi.PublicRef, discovery map[string]bool) bool {
 	return f.isAuthorizedForPublicSearch(ref, discovery) && f.matchesQueryFilters(q, ref)
 }
 
-func (f publicFactFields) matchesQueryFilters(q searchapi.PublicQuery, ref searchapi.PublicRef) bool {
+func (f *publicFactFields) matchesQueryFilters(q searchapi.PublicQuery, ref searchapi.PublicRef) bool {
 	if (q.Kind != "" && q.Kind != ref.Kind) || (q.Domain != "" && q.Domain != ref.Domain) {
 		return false
 	}
@@ -3734,6 +3788,10 @@ func (f publicFactFields) matchesQueryFilters(q searchapi.PublicQuery, ref searc
 			(q.DocObtainBefore != nil && !ddl.Before(*q.DocObtainBefore)) {
 			return false
 		}
+	}
+	hasKeywordOrText := len(q.TitleKeywords) > 0 || len(q.KeywordsAny) > 0 || len(q.KeywordsAll) > 0 || len(q.ExcludeKeywords) > 0 || q.Text != ""
+	if !hasKeywordOrText {
+		return true
 	}
 	fBrands := f.brands()
 	searchable := f.searchableTexts(ref.ID, winnerNames, winnerUSCCs)

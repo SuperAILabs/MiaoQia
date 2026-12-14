@@ -837,3 +837,64 @@ func TestNestedWinnerAggSumsAttributedAwardNotBudgetFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyticsTotalProjectsMatchesRootGroupByUniverse(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-test-"+generation, "mq-public-test-current"
+	activation := generation + ":1795068000000"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/_alias/"):
+			publicAliasFixture(t, w, physical, alias, activation)
+		case strings.HasSuffix(r.URL.Path, "/_search"):
+			putPublicJSON(t, w, map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]int{"total": 1, "successful": 1, "skipped": 0, "failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 28000, "relation": "eq"},
+					"hits":  []map[string]any{{"_source": map[string]any{"ref": publicNoticeRef("ntc_01JXYZ00000000000000000001")}}},
+				},
+				"aggregations": map[string]any{
+					"total_projects": map[string]any{"value": 23085},
+					"stage_scope": map[string]any{
+						"doc_count":      26978,
+						"total_projects": map[string]any{"value": 22956},
+					},
+					"dedup_scope": map[string]any{
+						"doc_count": 20000,
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	index, err := NewPublicOpenSearch(srv.URL, "test", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyzer, err := NewPublicAnalyzer(index, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		out := make([]api.PublicHit, 0, len(refs))
+		for _, r := range refs {
+			out = append(out, api.PublicHit{Ref: r})
+		}
+		return out, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(context.Background(), publicUser())
+	resp, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query:     api.PublicQuery{ProcurementCategory: "works"},
+		DedupMode: api.PublicDedupModeStage,
+	})
+	if err != nil {
+		t.Fatalf("Analyze failed: %v", err)
+	}
+	if resp.TotalNotices != 26978 || resp.TotalProjects != 23085 {
+		t.Fatalf("expected TotalNotices=26978 TotalProjects=23085 (root group_by parity), got notices=%d projects=%d", resp.TotalNotices, resp.TotalProjects)
+	}
+}

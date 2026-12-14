@@ -2377,6 +2377,16 @@ def check_inv09_extreme_values(
                 if st_pl != 200 or not isinstance(pl_body, dict):
                     gw_errors.append(f"GET /v1/objects/{pp_id}/sections/lots HTTP {st_pl}")
                     continue
+                if ps_body.get("status") == "unavailable":
+                    gw_errors.append(
+                        f"GET /v1/objects/{pp_id}/sections/summary status=unavailable reason={ps_body.get('reason_code')}"
+                    )
+                    continue
+                if pl_body.get("status") == "unavailable":
+                    gw_errors.append(
+                        f"GET /v1/objects/{pp_id}/sections/lots status=unavailable reason={pl_body.get('reason_code')}"
+                    )
+                    continue
                 sum_item = (ps_body.get("items") or [{}])[0] if (ps_body.get("items") or []) else {}
                 pp_cache[pp_id] = (sum_item if isinstance(sum_item, dict) else {}, list(pl_body.get("items") or []))
             sum_item, dossier_lots = pp_cache[pp_id]
@@ -2419,24 +2429,26 @@ def check_inv09_extreme_values(
     }
 
 
-def _resolve_linux_service_rss_mb(service_name: str = "miaoqia-data-api.service") -> float | None:
-    """Return RSS (MiB) of a systemd service or mq-data API process on Linux, else None."""
+def _resolve_linux_service_rss_mb(service_names: tuple[str, ...] = ("miaoqia-dev-data@data-api.service", "miaoqia-data-api.service")) -> float | None:
+    """Return RSS (MiB) of a systemd service or data-api process on Linux, else None."""
     if not sys.platform.startswith("linux"):
         return None
     pid: int | None = None
-    try:
-        res = subprocess.run(
-            ["systemctl", "show", "-p", "MainPID", "--value", service_name],
-            capture_output=True,
-            text=True,
-            timeout=1.0,
-            check=False,
-        )
-        txt = res.stdout.strip()
-        if txt.isdigit() and int(txt) > 0:
-            pid = int(txt)
-    except Exception:  # noqa: BLE001
-        pid = None
+    for service_name in service_names:
+        try:
+            res = subprocess.run(
+                ["systemctl", "show", "-p", "MainPID", "--value", service_name],
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+            )
+            txt = res.stdout.strip()
+            if txt.isdigit() and int(txt) > 0:
+                pid = int(txt)
+                break
+        except Exception:  # noqa: BLE001
+            pid = None
 
     if pid is None:
         proc_dir = Path("/proc")
@@ -2448,7 +2460,9 @@ def _resolve_linux_service_rss_mb(service_name: str = "miaoqia-data-api.service"
                     cmd = (p / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore")
                 except OSError:
                     continue
-                if "mq-data" in cmd and ("api" in cmd or "serve-read" in cmd):
+                if ("mq-data" in cmd and ("api" in cmd or "serve-read" in cmd)) or (
+                    "--role data-api" in cmd or "--role=data-api" in cmd
+                ):
                     pid = int(p.name)
                     break
 
@@ -2575,6 +2589,7 @@ def run_stress_gate(
     total_requests: int = 80,
     max_search_p95_ms: float = 1000.0,
     max_project_ms: float = 500.0,
+    require_resource_peaks: bool = False,
 ) -> dict[str, Any]:
     """P0 #3/#4: 4-concurrent x 80-request heavy mixed Gateway stress gate with resource peak sampling."""
     ssl_ctx = build_ssl_context(gateway_ca)
@@ -2705,6 +2720,13 @@ def run_stress_gate(
         and lp_p95 <= max_project_ms
         and pp_p95 <= max_project_ms
     )
+    if require_resource_peaks and sys.platform.startswith("linux"):
+        if resource_peaks.get("data_api_peak_rss_mb") is None:
+            passed = False
+            errors.append("resource_peaks.data_api_peak_rss_mb is None")
+        if opensearch_url and resource_peaks.get("opensearch_heap_peak_mb") is None:
+            passed = False
+            errors.append("resource_peaks.opensearch_heap_peak_mb is None")
     return {
         "verdict": "PASS" if passed else "FAIL",
         "workers": workers,
@@ -2862,6 +2884,7 @@ def run_invariant_gate(
                     total_requests=stress_requests,
                     max_search_p95_ms=stress_max_search_p95_ms,
                     max_project_ms=stress_max_project_ms,
+                    require_resource_peaks=strict_all,
                 )
     finally:
         for d in (dom_db, evd_db, ent_db, acq_db, search_db, public_search_db):
@@ -2967,6 +2990,7 @@ def main(argv: list[str] | None = None) -> int:
                 total_requests=args.stress_requests,
                 max_search_p95_ms=args.stress_max_search_p95_ms,
                 max_project_ms=args.stress_max_project_ms,
+                require_resource_peaks=True,
             )
         finally:
             if stress_dom_db is not None:

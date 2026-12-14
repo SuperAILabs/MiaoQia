@@ -583,6 +583,42 @@ def _split_clean_part(raw: str) -> str:
     return _clean_org_surface(s)
 
 
+def _paren_depths_at(text: str) -> list[int]:
+    """Return paren depth BEFORE each character index in text."""
+    depths: list[int] = []
+    depth = 0
+    for ch in text:
+        depths.append(depth)
+        if ch in ("(", "（"):
+            depth += 1
+        elif ch in (")", "）") and depth > 0:
+            depth -= 1
+    return depths
+
+
+def _split_top_level(text: str, pattern: re.Pattern[str], *, require_entity_before_conj: bool = False) -> list[str]:
+    """Split text on pattern matches at paren depth 0, guarding conjunctive words like 和/与/及."""
+    c = _compiled()
+    depths = _paren_depths_at(text)
+    parts: list[str] = []
+    last = 0
+    for m in pattern.finditer(text):
+        start, end = m.span()
+        if start == end:
+            continue
+        if depths[start] != 0:
+            continue
+        sep = m.group(0)
+        if require_entity_before_conj and any(conj in sep for conj in ("和", "与", "及")):
+            seg_before = text[last:start].strip()
+            if not seg_before or not c.entity_end_re.search(seg_before):
+                continue
+        parts.append(text[last:start])
+        last = end
+    parts.append(text[last:])
+    return parts
+
+
 def _split_parenthetical_consortium(cleaned: str) -> list[str] | None:
     if len(cleaned) < 10 or cleaned[-1] not in (")", "）"):
         return None
@@ -607,7 +643,7 @@ def _split_parenthetical_consortium(cleaned: str) -> list[str] | None:
         return None
     if len(outer) < 4 or not c.entity_end_re.search(outer) or is_junk_org(outer):
         return None
-    raw_inners = c.org_suffix_split_re.split(inner_raw) if c.org_suffix_split_re.search(inner_raw) else [inner_raw]
+    raw_inners = _split_top_level(inner_raw, c.org_suffix_split_re, require_entity_before_conj=True)
     clean_inners = [_split_clean_part(p) for p in raw_inners if p.strip()]
     if not clean_inners:
         return None
@@ -623,13 +659,21 @@ def _split_parenthetical_consortium(cleaned: str) -> list[str] | None:
         only = clean_inners[0]
         if only.endswith(("分公司", "办事处", "项目部", "营业部", "支行", "分行", "分院", "分中心", "管理处", "指挥部")):
             return None
-        if (
-            c.public_institution_end_re.search(outer)
-            and c.public_institution_end_re.search(only)
-            and not c.corp_entity_end_re.search(outer)
-            and not c.corp_entity_end_re.search(only)
-        ):
-            return None
+    if (
+        not has_explicit_consortium_cue(cleaned)
+        and c.public_institution_end_re.search(outer)
+        and not c.corp_entity_end_re.search(outer)
+        and (
+            len(clean_inners) >= 2
+            or (outer.endswith("医院") and not clean_inners[0].endswith(("医院", "总院", "分院")))
+            or not outer.endswith("医院")
+        )
+        and all(
+            c.public_institution_end_re.search(p) and not c.corp_entity_end_re.search(p)
+            for p in clean_inners
+        )
+    ):
+        return None
     out: list[str] = []
     for cand in (outer, *clean_inners):
         if cand and cand not in out:
@@ -673,7 +717,11 @@ def split_consortium_orgs(raw: str | None) -> list[str]:
             for split_re in (c.org_punct_split_re, c.org_suffix_split_re, c.org_dash_split_re):
                 if split_re.search(cleaned):
                     end_re = c.dash_split_entity_end_re if split_re is c.org_dash_split_re else c.entity_end_re
-                    sub_parts = split_re.split(cleaned)
+                    sub_parts = _split_top_level(
+                        cleaned,
+                        split_re,
+                        require_entity_before_conj=(split_re is c.org_suffix_split_re),
+                    )
                     clean_subs = [_split_clean_part(sp) for sp in sub_parts if sp.strip()]
                     if len(clean_subs) > 1 and all(
                         len(sc) >= 4 and end_re.search(sc) and not is_junk_org(sc)

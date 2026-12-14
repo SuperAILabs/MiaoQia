@@ -2031,6 +2031,7 @@ func TestPublicSearchAuthorityWave4AParity(t *testing.T) {
 		t.Fatalf("expected fallback Region=420000 RegionName=湖北省, got %q / %q", fbHit.Summary.Region, fbHit.Summary.RegionName)
 	}
 	fbFact.Region.Code = "420100"
+	fbFact.cachedRegionOK = false
 	fbExplicitHit := buildNoticeHit(ref, fbFact)
 	if fbExplicitHit.Summary.Region != "420100" {
 		t.Fatalf("expected explicit location 420100 to override fallback, got %q", fbExplicitHit.Summary.Region)
@@ -2966,13 +2967,13 @@ func TestWave10AProjectionHygieneBrandsAndLosingBidderGuard(t *testing.T) {
 			t.Fatalf("expected %q works -> services, got %q", negTitle, got)
 		}
 	}
-	if got := (publicFactFields{
+	if got := (&publicFactFields{
 		RightsTags: []string{"public:crccep-bidding-mat"},
 		Title:      contracts.Text{Value: "某集团2026年第63批招标招标公告"},
 	}).effectiveRegionCode(); got != "100000" {
 		t.Fatalf("expected central SOE portal default -> 100000, got %q", got)
 	}
-	if got := (publicFactFields{
+	if got := (&publicFactFields{
 		RightsTags: []string{"public:national-public-resources"},
 		Title:      contracts.Text{Value: "福清核电5、6号机组设备日常维护外委项目中标候选人公示"},
 	}).effectiveRegionCode(); got != "350181" {
@@ -3721,7 +3722,7 @@ func TestWave17C1WinnerHoistCap10AndSplitBuyerMatching(t *testing.T) {
 	if len(baseHit.Summary.Winners) != 10 {
 		t.Fatalf("expected 10 capped winners, got %d (%v)", len(baseHit.Summary.Winners), baseHit.Summary.Winners)
 	}
-	aliasHoistHit := buildNoticeHitForQuery(ref, f, searchapi.PublicQuery{Winner: "中建三局", Buyer: "成都天投地产开发有限公司"})
+	aliasHoistHit := buildNoticeHitForQuery(ref, &f, searchapi.PublicQuery{Winner: "中建三局", Buyer: "成都天投地产开发有限公司"})
 	if len(aliasHoistHit.Summary.Winners) != 10 || aliasHoistHit.Summary.Winners[0] != "中国建筑第三工程局有限公司" {
 		t.Fatalf("expected 11th winner hoisted to index 0 via alias 中建三局, got %v", aliasHoistHit.Summary.Winners)
 	}

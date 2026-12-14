@@ -581,6 +581,42 @@ func splitCleanPart(raw string) string {
 	return cleanOrgSurface(s)
 }
 
+func splitTopLevel(text string, re *regexp.Regexp, requireEntityBeforeConj bool) []string {
+	depths := make([]int, len(text))
+	depth := 0
+	for idx, r := range text {
+		depths[idx] = depth
+		if r == '(' || r == '（' {
+			depth++
+		} else if (r == ')' || r == '）') && depth > 0 {
+			depth--
+		}
+	}
+	locs := re.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return []string{text}
+	}
+	parts := make([]string, 0, len(locs)+1)
+	last := 0
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		if start == end || depths[start] != 0 {
+			continue
+		}
+		sep := text[start:end]
+		if requireEntityBeforeConj && strings.ContainsAny(sep, "和与及") {
+			segBefore := strings.TrimSpace(text[last:start])
+			if segBefore == "" || !orgEntityEndRe.MatchString(segBefore) {
+				continue
+			}
+		}
+		parts = append(parts, text[last:start])
+		last = end
+	}
+	parts = append(parts, text[last:])
+	return parts
+}
+
 func splitParentheticalConsortium(cleaned string) ([]string, bool) {
 	runes := []rune(cleaned)
 	n := len(runes)
@@ -621,10 +657,7 @@ func splitParentheticalConsortium(cleaned string) ([]string, bool) {
 	if utf8.RuneCountInString(outer) < 4 || !orgEntityEndRe.MatchString(outer) || isJunkOrgSurface(outer) {
 		return nil, false
 	}
-	rawInners := []string{inner}
-	if orgSuffixSplitRe.MatchString(inner) {
-		rawInners = orgSuffixSplitRe.Split(inner, -1)
-	}
+	rawInners := splitTopLevel(inner, orgSuffixSplitRe, true)
 	var cleanInners []string
 	for _, seg := range rawInners {
 		if strings.TrimSpace(seg) == "" {
@@ -646,10 +679,19 @@ func splitParentheticalConsortium(cleaned string) ([]string, bool) {
 				return nil, false
 			}
 		}
-		if orgPublicInstitutionEndRe.MatchString(outer) &&
-			orgPublicInstitutionEndRe.MatchString(only) &&
-			!orgCorpEntityEndRe.MatchString(outer) &&
-			!orgCorpEntityEndRe.MatchString(only) {
+	}
+	if !HasExplicitConsortiumCue(cleaned) &&
+		orgPublicInstitutionEndRe.MatchString(outer) &&
+		!orgCorpEntityEndRe.MatchString(outer) &&
+		(len(cleanInners) >= 2 || !strings.HasSuffix(outer, "医院") || (!strings.HasSuffix(cleanInners[0], "医院") && !strings.HasSuffix(cleanInners[0], "总院") && !strings.HasSuffix(cleanInners[0], "分院"))) {
+		allPub := true
+		for _, p := range cleanInners {
+			if !orgPublicInstitutionEndRe.MatchString(p) || orgCorpEntityEndRe.MatchString(p) {
+				allPub = false
+				break
+			}
+		}
+		if allPub {
 			return nil, false
 		}
 	}
@@ -710,7 +752,7 @@ func SplitConsortiumOrgs(raw string) []string {
 				if splitRe == orgDashSplitRe {
 					endRe = orgDashSplitEntityEndRe
 				}
-				subParts := splitRe.Split(cleaned, -1)
+				subParts := splitTopLevel(cleaned, splitRe, splitRe == orgSuffixSplitRe)
 				var cleanSubs []string
 				validMulti := true
 				nonEmpty := 0

@@ -372,6 +372,15 @@ org_clean:
   - {id: oc_178, raw: "西充县农业农村局(代建", exp_clean: "西充县农业农村局", exp_key: "西充县农业农村局", exp_junk: false}
   - {id: oc_179, raw: "某某公司(", exp_clean: "某某公司", exp_key: "某某公司", exp_junk: false}
   - {id: oc_180, raw: "中国移动通信集团(广东）有限公司", exp_clean: "中国移动通信集团(广东)有限公司", exp_key: "中国移动通信集团(广东)有限公司", exp_junk: false}
+  - {id: oc_181, raw: "（1）单位名称：【成都同飞科技有限责任公司】", exp_clean: "成都同飞科技有限责任公司", exp_key: "成都同飞科技有限责任公司", exp_junk: false}
+  - {id: oc_182, raw: "（1）单位名称：【汗青数据咨询有限公司】", exp_clean: "汗青数据咨询有限公司", exp_key: "汗青数据咨询有限公司", exp_junk: false}
+  - {id: oc_183, op: split_consortium, raw: "阜阳恒升新能源集团(太和)有限公司", expected: ["阜阳恒升新能源集团(太和)有限公司"]}
+  - {id: oc_184, op: split_consortium, raw: "和龙市特色产业发展促进中心(和龙市人参产业发展促进中心)", expected: ["和龙市特色产业发展促进中心(和龙市人参产业发展促进中心)"]}
+  - {id: oc_185, op: split_consortium, raw: "上海市崇明区卫生健康委员会(上海市崇明区中医药发展办公室、上海市崇明区疾病预防控制局)", expected: ["上海市崇明区卫生健康委员会(上海市崇明区中医药发展办公室、上海市崇明区疾病预防控制局)"]}
+  - {id: oc_186, op: split_consortium, raw: "中共常山县委宣传部(常山县人民政府新闻办公室、常山县新闻出版局)", expected: ["中共常山县委宣传部(常山县人民政府新闻办公室、常山县新闻出版局)"]}
+  - {id: oc_187, op: split_consortium, raw: "中铁十一局集团有限公司昆明长水国际机场改扩建工程机场综合运行大楼及信息中心(AOC/ITC)施工总承包项目经理部", expected: ["中铁十一局集团有限公司昆明长水国际机场改扩建工程机场综合运行大楼及信息中心(AOC/ITC)施工总承包项目经理部"]}
+  - {id: oc_188, op: split_consortium, raw: "福建省泉州市第一建设有限公司(公和设计集团有限公司)", expected: ["福建省泉州市第一建设有限公司", "公和设计集团有限公司"]}
+  - {id: oc_189, op: split_consortium, raw: "中建三局集团有限公司(中仁正和工程设计集团有限公司)", expected: ["中建三局集团有限公司", "中仁正和工程设计集团有限公司"]}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}
