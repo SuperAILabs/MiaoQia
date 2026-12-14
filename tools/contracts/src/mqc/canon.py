@@ -214,6 +214,14 @@ def compile_canon_bundle(repo: Repo) -> dict:
             }
             for x in (orgs_doc.get("canonical_write_prefix_aliases") or ())
         ],
+        "umbrella_org_query_aliases": [
+            {
+                "triggers": [str(t) for t in (x.get("triggers") or ())],
+                "expands_to": [str(e) for e in (x.get("expands_to") or ())],
+                "excludes": [str(ex) for ex in (x.get("excludes") or ())],
+            }
+            for x in (orgs_doc.get("umbrella_org_query_aliases") or ())
+        ],
     }
 
     def _compile_enum_group(entries: list[dict]) -> dict:

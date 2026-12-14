@@ -1977,3 +1977,28 @@ func TestMilestoneB2ConsortiumRoleQueryAndValidation(t *testing.T) {
 		t.Fatalf("role-only consortium query missing nested winner_entries filter: %s", sOnly)
 	}
 }
+
+func TestP2_8_OpenSearchDSLUmbrellaOrgPrefixExclude(t *testing.T) {
+	ztDSL, _ := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Winner: "中铁"}, false))
+	sZT := string(ztDSL)
+	if !strings.Contains(sZT, "中国中铁股份有限公司") || !strings.Contains(sZT, "中国铁建股份有限公司") {
+		t.Fatalf("expected broad '中铁' DSL to include both CREC and CRCC: %s", sZT)
+	}
+
+	crecDSL, _ := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Winner: "中国中铁"}, false))
+	sCREC := string(crecDSL)
+	if !strings.Contains(sCREC, "中铁建工") || strings.Contains(sCREC, "中铁十一局") || strings.Contains(sCREC, `"中国铁建"`) {
+		t.Fatalf("expected '中国中铁' DSL to include CREC bureaus and exclude CRCC: %s", sCREC)
+	}
+
+	for _, crccQ := range []string{"中国铁建", "中铁建"} {
+		crccDSL, _ := json.Marshal(buildPublicBoolQuery(api.PublicQuery{Winner: crccQ}, false))
+		sCRCC := string(crccDSL)
+		if !strings.Contains(sCRCC, "中铁十一局") || !strings.Contains(sCRCC, `"must_not":[{"match_phrase":{"winners":"中铁建工"}}]`) {
+			t.Fatalf("expected %q DSL to guard 中铁建 branch with must_not 中铁建工: %s", crccQ, sCRCC)
+		}
+		if strings.Contains(sCRCC, `"中铁四局"`) {
+			t.Fatalf("expected %q DSL not to include 中铁四局: %s", crccQ, sCRCC)
+		}
+	}
+}

@@ -2417,6 +2417,191 @@ def test_w19_online_same_source_cluster_adoption_and_rights_guard(plane):
     assert priv_pid != pub_pid
 
 
+def test_r22_r5_prepare_facts_batch_bundle_cluster_and_link_rights_isolation(plane):
+    """Real PG: prepare_facts_batch_bundle + resolve_facts_batch_extras never leak denied cluster/project sources."""
+    import json
+    from miaoqia import evidence
+    from miaoqia.domain_intelligence.application import read_transport
+    from miaoqia.kernel import ids
+
+    replay(plane[0], plane[2], [CORPUS / "official-building-tender-20261026", CORPUS / "official-award-20261014"])
+    revs = [
+        plane[3].extractions.revision(e["data"]["revision_ref"])
+        for e in _events(plane[0], "evidence.extraction.revised.v1")
+    ]
+    tender, award = revs[0], revs[1]
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+    src_a, src_b = tender.source_id, award.source_id
+    assert src_a != src_b
+
+    t_fact = copy.deepcopy(tender.facts[0])
+    t_fact["classification"] = "public"
+    t_fact["rights_tags"] = [f"public:{src_a}"]
+    t_fact["project_code"] = {"value": "R22-ISO-2026-001", "prov": prov}
+    t_fact["buyer"] = {"name_raw": "杭州市财政局", "prov": prov}
+    t_fact["title"] = {"value": "杭州市政务云平台采购项目招标公告", "prov": prov}
+    t_fact["published_at"] = {"value": "2026-11-01T08:00:00Z", "precision": "second", "prov": prov}
+    t_rev = dataclasses.replace(
+        tender, id=ids.new("exr"), source_key="r22-iso-a",
+        rights_tags=(f"public:{src_a}",), facts=(t_fact,),
+    )
+    (ntc_a,) = _materialize(plane, t_rev)
+
+    a_prov = copy.deepcopy(award.facts[0]["title"]["prov"])
+    a_fact = copy.deepcopy(award.facts[0])
+    a_fact["classification"] = "public"
+    a_fact["rights_tags"] = [f"public:{src_b}"]
+    a_fact["project_code"] = {"value": "R22-ISO-2026-001", "prov": a_prov}
+    a_fact["buyer"] = {"name_raw": "杭州市财政局", "prov": a_prov}
+    a_fact["title"] = {"value": "杭州市政务云平台采购项目中标公告", "prov": a_prov}
+    a_fact["published_at"] = {"value": "2026-11-10T08:00:00Z", "precision": "second", "prov": a_prov}
+    a_fact["lots"] = [{
+        "lot_key": "1",
+        "name": {"value": "标段一", "prov": a_prov},
+        "bid_results": [{
+            "id": ids.new("bdr"),
+            "stage": "award",
+            "is_winner": True,
+            "price_kind": "total",
+            "price": {"value": "888888", "currency": "CNY", "prov": a_prov},
+            "bidder": {"name_raw": "测试中标泄漏公司", "prov": a_prov},
+        }],
+    }]
+    a_rev = dataclasses.replace(
+        award, id=ids.new("exr"), source_key="r22-iso-b",
+        rights_tags=(f"public:{src_b}",), facts=(a_fact,),
+    )
+    (ntc_b,) = _materialize(plane, a_rev)
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        existing_cid = conn.execute(
+            text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = :fid"),
+            {"fid": ntc_a["id"]},
+        ).scalar_one_or_none()
+        cid = existing_cid or f"pcl_{ids.new('prj')[4:]}"
+        if existing_cid is None:
+            conn.execute(
+                text("""
+                    INSERT INTO dom_project_clusters (cluster_id, scope, member_count, rep_fact_id, cluster_stage)
+                    VALUES (:cid, 'main', 2, :rep, 'award')
+                    ON CONFLICT (cluster_id) DO NOTHING
+                """),
+                {"cid": cid, "rep": ntc_b["id"]},
+            )
+        for member_ntc, sid in ((ntc_a, src_a), (ntc_b, src_b)):
+            conn.execute(
+                text("""
+                    INSERT INTO dom_project_cluster_members (
+                        cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup
+                    ) VALUES (:cid, :fid, :sid, 1, 'code_buyer', 1.0, false)
+                    ON CONFLICT (fact_id) DO UPDATE SET cluster_id = EXCLUDED.cluster_id
+                """),
+                {"cid": cid, "fid": member_ntc["id"], "sid": sid},
+            )
+
+    query = domain_intelligence.queries(plane[1], provenance=evidence.source_requirements(plane[0]))
+
+    def _admit(denied: set[str]):
+        def admit(operation, inputs, deadline):
+            for g in inputs:
+                sid = g["source_id"] if isinstance(g, dict) else g.source_id
+                if sid in denied:
+                    raise PermissionError(f"denied {sid}")
+            return lambda remaining: None
+        return admit
+
+    ctx = reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")
+    req_body = {"basis": {"view": "current", "recorded_cutoff": None}, "items": [{"fact_id": ntc_a["id"], "version": 1}]}
+
+    # 1. src_b denied -> neither project_links nor notice_clusters may leak src_b stage/ids/amounts
+    _, fn_deny = read_transport.routes(
+        query, plane[3], admit=_admit({src_b}), evidence_groups=lambda ref, deadline: (),
+    )["/internal/v1/data/get-facts-batch"]
+    with reqctx.use(ctx):
+        res_deny = fn_deny(req_body, time.monotonic() + 10.0)
+    serialized = json.dumps(res_deny.payload, ensure_ascii=False)
+    assert [it["id"] for it in res_deny.payload["items"]] == [ntc_a["id"]]
+    assert ntc_b["id"] not in serialized
+    assert "awarded" not in serialized
+    assert "888888" not in serialized
+    assert "测试中标泄漏公司" not in serialized
+    assert res_deny.payload["project_links"][ntc_a["id"]]["stage"] == "announced"
+    assert res_deny.payload["project_links"][ntc_a["id"]]["notice_count"] == 1
+    assert res_deny.payload["notice_clusters"][ntc_a["id"]]["cluster_stage"] == "announced"
+    assert res_deny.payload["notice_clusters"][ntc_a["id"]]["member_count"] == 1
+
+    # 2. Both sources admitted -> cluster summary promotes to awarded with member_count=2
+    _, fn_allow = read_transport.routes(
+        query, plane[3], admit=_admit(set()), evidence_groups=lambda ref, deadline: (),
+    )["/internal/v1/data/get-facts-batch"]
+    with reqctx.use(ctx):
+        res_allow = fn_allow(req_body, time.monotonic() + 10.0)
+    assert res_allow.payload["notice_clusters"][ntc_a["id"]]["cluster_stage"] == "awarded"
+    assert res_allow.payload["notice_clusters"][ntc_a["id"]]["member_count"] == 2
+
+
+def test_r22_r5_approval_code_row_deleted_when_removed(plane):
+    """Real PG (P2 #9): dom_project_approval_codes row is deleted when a new project version drops approval_code."""
+    from miaoqia.kernel import ids
+
+    tender, _ = _revisions(plane)
+    src_id = tender.source_id
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+    f1 = copy.deepcopy(tender.facts[0])
+    f1["classification"] = "public"
+    f1["rights_tags"] = [f"public:{src_id}"]
+    f1["project_code"] = {"value": "R22-AC-001", "prov": prov}
+    f1["buyer"] = {"name_raw": "杭州市财政局", "prov": prov}
+    f1["title"] = {"value": "杭州审批码清理测试项目", "prov": prov}
+    f1["approval_code"] = {"value": "2501-330100-04-01-123456", "prov": prov}
+    rev1 = dataclasses.replace(
+        tender, id=ids.new("exr"), source_id=src_id, source_key="r22-ac-001",
+        rights_tags=(f"public:{src_id}",), facts=(f1,),
+    )
+    (ntc1,) = _materialize(plane, rev1)
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        pid = conn.execute(
+            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
+            {"fid": ntc1["id"]},
+        ).scalar_one()
+        proj_content = conn.execute(
+            text("""
+                SELECT v.content
+                FROM dom_facts f
+                JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                WHERE f.id = :pid
+            """),
+            {"pid": pid},
+        ).scalar_one_or_none()
+        row_v1 = conn.execute(
+            text("SELECT approval_code FROM public.dom_project_approval_codes WHERE project_id = :pid"),
+            {"pid": pid},
+        ).scalar_one_or_none()
+    assert ntc1.get("approval_code", {}).get("value") == "2501-330100-04-01-123456"
+    assert (proj_content or {}).get("approval_code", {}).get("value") == "2501-330100-04-01-123456"
+    assert row_v1 == "2501-330100-04-01-123456"
+
+    f2 = copy.deepcopy(f1)
+    f2.pop("approval_code", None)
+    rev2 = dataclasses.replace(
+        rev1,
+        id=ids.new("exr"),
+        extractor="proc.llm-cleaner@0.8.0",
+        snapshot_seq=(rev1.snapshot_seq or 0) + 1,
+        facts=(f2,),
+    )
+    _materialize(plane, rev2)
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        row_v2 = conn.execute(
+            text("SELECT approval_code FROM public.dom_project_approval_codes WHERE project_id = :pid"),
+            {"pid": pid},
+        ).scalar_one_or_none()
+    assert row_v2 is None
+
+
+
 
 
 

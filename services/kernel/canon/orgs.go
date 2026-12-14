@@ -30,8 +30,17 @@ var (
 	orgClauseRe             *regexp.Regexp
 	orgProseRe              *regexp.Regexp
 	orgEntityEndRe          *regexp.Regexp
-	orgWinnerSplitRe        *regexp.Regexp
-	orgWinnerPrefixRe       *regexp.Regexp
+	orgWinnerSplitRe          *regexp.Regexp
+	orgWinnerPrefixRe         *regexp.Regexp
+	orgRolePrefixStripRe      *regexp.Regexp
+	orgOuterContractRoleRe    *regexp.Regexp
+	orgSuffixAnchoredKVRe     *regexp.Regexp
+	orgColonRateTailRe        *regexp.Regexp
+	orgScoreTailRe            *regexp.Regexp
+	orgJointProseGuardRe      *regexp.Regexp
+	orgDirtyCircledOrKVRe     *regexp.Regexp
+	orgHospitalDualPlaqueRe   *regexp.Regexp
+	orgHospitalCampusEndRe    *regexp.Regexp
 	orgConsortiumTailGlueRe   *regexp.Regexp
 	orgCreditSuffixRe         *regexp.Regexp
 	orgGluedBracketNoteTailRe *regexp.Regexp
@@ -54,27 +63,23 @@ var (
 	orgUnwrapCueRe          = regexp.MustCompile(`(?:联合体|牵头|成员|联系人|电话|地址|信用代码|报价|金额|标段)`)
 	orgNewlineSplitRe       = regexp.MustCompile(`\r?\n`)
 	orgAliasGroupsByKey     map[string][]string
+	orgUmbrellaQueryByKey   map[string]orgUmbrellaQueryEntry
 	orgWriteAliasMap        map[string]string
 	orgWritePrefixRules     []orgPrefixAliasRule
 	orgRegionExactNames     map[string]bool
 	orgRegionPrefixes       []string
 	orgBareGeoZoneEndRe     = regexp.MustCompile(`(?:湖|山|河|江|海|湾|岛|港|镇|区|县|市|洲|城|园|谷|岭|坡|坝|桥|路|街|道|片区|新区|开发区|高新区|经开区|示范区|合作区|自贸区|度假区|风景名胜区|风景区|旅游区)$`)
 	orgValidShortPublicRe   = regexp.MustCompile(`(?:[一二三四五六七八九十\d]+中|附中|附小|实小|职高|技校|幼|党校|体校|卫校|农校|商校|军区|战区|武警|海关|边检|海事|消防|公安|法院|检察院|纪委|监委|人大|政协|党委|市委|区委|县委|省委|团委|妇联|残联|科协|文联|侨联|工商联|总工会|红十字|社保|医保|公积金)$`)
-	orgRolePrefixStripRe    = regexp.MustCompile(`^\s*(?:[①②③④⑤⑥⑦⑧⑨⑩]\s*|\d+[、.．]\s*)?(?:合同(?:签约)?主体|采购(?:人|单位)(?:名称)?|招标(?:人|单位)(?:名称)?|投标人(?:名称)?|中标(?:人|单位)名称|成交(?:人|单位)名称|供应商名称|招标代理机构(?:名称)?|采购代理机构(?:名称)?|代理机构(?:名称)?|建设单位(?:名称)?|项目业主(?:名称)?)\s*[：:]\s*`)
-	orgOuterContractRoleRe  = regexp.MustCompile(`^\s*[（(]\s*(?:合同(?:签约)?主体|采购(?:人|单位)|招标(?:人|单位)|招标代理机构|采购代理机构)\s*[：:]\s*([^()（）]{2,}?)\s*[）)]\s*$`)
-	orgParensKVTailRe       = regexp.MustCompile(`\s*[（(]\s*(?:合同(?:签约)?主体|成交价|中标价|投标报价|报价|金额|(?:评标|评审)(?:综合|总)?得分|(?:综合|总)得分|费率部分|下浮率?|让利|税率)\s*[：:][^()（）]*(?:[）)]|$)`)
-	orgColonRateTailRe      = regexp.MustCompile(`[:：]\s*(?:费率部分|让利|下浮率?|折扣|(?:评标|评审)(?:综合|总)?得分|(?:综合|总)得分|投标总价|中标价|成交价).*$`)
-	orgSuffixAnchoredKVRe   = regexp.MustCompile(`^(.{2,}?(?:公司|集团|企业|厂|院|校|学|局|厅|部|委|办|处|科|所|站|中心|馆|队|社|会|行|政府|街道|镇|乡|村|社区|学院|大学|中学|小学|银行|事务所|医院|分公司|支行|分行|营业部|分中心|管理处|项目部)(?:[（(][^（()）]{1,24}[）)])?(?:本级|机关)?[】\]]?)(?:\s*\d+[、.．]\s*|\s+|[、，,;；]+)?(?:招标代理机构|采购代理机构|代理机构|建设地点|综合监管部门|监管部门|证明材料|第二名称|曾用名|简称|又名|(?:评标|评审)(?:综合|总)?得分|(?:综合|总)得分|与评审有关的时间)\s*[：:].*$`)
-	orgScoreTailRe          = regexp.MustCompile(`^(.{2,}?(?:公司|集团|企业|厂|院|校|学|局|厅|部|委|办|处|科|所|站|中心|馆|队|社|会|行|政府|街道|镇|乡|村|社区|学院|大学|中学|小学|银行|事务所|医院|分公司|支行|分行|营业部|分中心|管理处|项目部)(?:[（(][^（()）]{1,24}[）)])?(?:本级|机关)?[】\]]?)(?:\s*[,，、；;]?\s*|\s+)(?:评标|评审|综合|技术|商务)?得分\s*[:：=]?\s*\d.*$`)
-	orgUnclosedParenKVRe    = regexp.MustCompile(`^(.{2,}?(?:公司|集团|企业|厂|院|校|学|局|厅|部|委|办|处|科|所|站|中心|馆|队|社|会|行|政府|街道|镇|乡|村|社区|学院|大学|中学|小学|银行|事务所|医院|分公司|支行|分行|营业部|分中心|管理处|项目部)(?:[（(][^（()）]{1,24}[）)])?(?:本级|机关)?)\s*[（(]\s*(?:合同(?:签约)?主体|成交价|中标价|投标报价|报价|金额|(?:评标|评审)(?:综合|总)?得分|(?:综合|总)得分|费率|下浮|让利|地址|电话|联系人|信用代码|统一社会).*$`)
-	orgDirtyCircledOrKVRe   = regexp.MustCompile(`^[①②③④⑤⑥⑦⑧⑨⑩]|[:：=]|(?:评标|评审|综合|技术|商务)?得分\s*\d`)
-	orgHospitalDualPlaqueRe = regexp.MustCompile(`^(.{2,}医院)[（(]([^()（）]{2,})[）)]$`)
-	orgHospitalCampusEndRe  = regexp.MustCompile(`(?:院区|分院|东院|西院|南院|北院|总部|新区|门诊部?)$`)
 )
 
 type orgPrefixAliasRule struct {
 	canonicalPrefix string
 	aliasPrefixes   []string
+}
+
+type orgUmbrellaQueryEntry struct {
+	expandsTo []string
+	excludes  []string
 }
 
 // ToHalfwidthASCII converts fullwidth ASCII variants (FF01..FF5E) and ideographic spaces (3000) to ASCII.
@@ -159,6 +164,15 @@ func initOrgs(b *contractcanon.Bundle) {
 	orgEntityEndRe = regexp.MustCompile(p["entity_end_pattern"])
 	orgWinnerSplitRe = regexp.MustCompile(p["winner_split_pattern"])
 	orgWinnerPrefixRe = regexp.MustCompile(p["winner_prefix_pattern"])
+	orgRolePrefixStripRe = regexp.MustCompile(p["role_prefix_strip_pattern"])
+	orgOuterContractRoleRe = regexp.MustCompile(p["outer_contract_role_pattern"])
+	orgSuffixAnchoredKVRe = regexp.MustCompile(p["suffix_anchored_kv_pattern"])
+	orgColonRateTailRe = regexp.MustCompile(p["colon_rate_tail_pattern"])
+	orgScoreTailRe = regexp.MustCompile(p["score_tail_pattern"])
+	orgJointProseGuardRe = regexp.MustCompile(p["joint_prose_guard_pattern"])
+	orgDirtyCircledOrKVRe = regexp.MustCompile(p["dirty_circled_or_kv_pattern"])
+	orgHospitalDualPlaqueRe = regexp.MustCompile(p["hospital_dual_plaque_pattern"])
+	orgHospitalCampusEndRe = regexp.MustCompile(p["hospital_campus_end_pattern"])
 	orgConsortiumTailGlueRe = regexp.MustCompile(p["consortium_tail_glue_pattern"])
 	orgCreditSuffixRe = regexp.MustCompile(p["credit_suffix_pattern"])
 	orgGluedBracketNoteTailRe = regexp.MustCompile(p["glued_bracket_note_tail_pattern"])
@@ -191,6 +205,30 @@ func initOrgs(b *contractcanon.Bundle) {
 			k := strings.ToLower(StripCJKInnerSpaces(a))
 			if k != "" {
 				orgAliasGroupsByKey[k] = group
+			}
+		}
+	}
+	orgUmbrellaQueryByKey = make(map[string]orgUmbrellaQueryEntry, len(cfg.UmbrellaOrgQueryAliases)*3)
+	for _, entry := range cfg.UmbrellaOrgQueryAliases {
+		expList := make([]string, 0, len(entry.ExpandsTo))
+		for _, e := range entry.ExpandsTo {
+			if s := StripCJKInnerSpaces(e); s != "" && !slices.Contains(expList, s) {
+				expList = append(expList, s)
+			}
+		}
+		excList := make([]string, 0, len(entry.Excludes))
+		for _, ex := range entry.Excludes {
+			if s := StripCJKInnerSpaces(ex); s != "" && !slices.Contains(excList, s) {
+				excList = append(excList, s)
+			}
+		}
+		if len(expList) == 0 {
+			continue
+		}
+		spec := orgUmbrellaQueryEntry{expandsTo: expList, excludes: excList}
+		for _, trig := range entry.Triggers {
+			if tk := strings.ToLower(StripCJKInnerSpaces(trig)); tk != "" {
+				orgUmbrellaQueryByKey[tk] = spec
 			}
 		}
 	}
@@ -317,11 +355,12 @@ func cleanOrgSurface(raw string) string {
 		cleaned = strings.TrimSpace(orgRolePrefixStripRe.ReplaceAllString(cleaned, ""))
 		cleaned = strings.TrimSpace(orgWinnerPrefixRe.ReplaceAllString(cleaned, ""))
 		cleaned = strings.TrimSpace(orgGluedClauseRe.ReplaceAllString(cleaned, ""))
-		cleaned = strings.TrimSpace(orgSuffixAnchoredKVRe.ReplaceAllString(cleaned, "$1"))
-		cleaned = strings.TrimSpace(orgScoreTailRe.ReplaceAllString(cleaned, "$1"))
-		cleaned = strings.TrimSpace(orgUnclosedParenKVRe.ReplaceAllString(cleaned, "$1"))
 		cleaned = strings.TrimSpace(orgGluedUnspacedMetaTailRe.ReplaceAllString(cleaned, "$1"))
 		cleaned = strings.TrimSpace(orgGluedUnspacedPhoneTailRe.ReplaceAllString(cleaned, "$1"))
+		if !orgJointProseGuardRe.MatchString(cleaned) {
+			cleaned = strings.TrimSpace(orgSuffixAnchoredKVRe.ReplaceAllString(cleaned, "$1"))
+		}
+		cleaned = strings.TrimSpace(orgScoreTailRe.ReplaceAllString(cleaned, "$1"))
 		if orgGluedPhoneRe.MatchString(cleaned) {
 			if loc := orgEntityAnchorRe.FindStringIndex(cleaned); loc != nil {
 				_, w := utf8.DecodeLastRuneInString(cleaned[:loc[1]])
@@ -334,9 +373,6 @@ func cleanOrgSurface(raw string) string {
 		cleaned = strings.TrimSpace(orgGluedBracketNoteTailRe.ReplaceAllString(cleaned, ""))
 		if pStripped := strings.TrimSpace(orgGluedPriceScoreTailRe.ReplaceAllString(cleaned, "")); utf8.RuneCountInString(pStripped) >= 4 {
 			cleaned = pStripped
-		}
-		if pTail := strings.TrimSpace(orgParensKVTailRe.ReplaceAllString(cleaned, "")); utf8.RuneCountInString(pTail) >= 2 {
-			cleaned = pTail
 		}
 		if cTail := strings.TrimSpace(orgColonRateTailRe.ReplaceAllString(cleaned, "")); utf8.RuneCountInString(cTail) >= 2 {
 			cleaned = cTail
@@ -729,4 +765,18 @@ func ExpandOrgAliases(raw string) []string {
 		return out
 	}
 	return []string{surface}
+}
+
+// ExpandOrgQuery expands an organization query term unidirectionally (umbrella group or curated aliases) and returns excludes.
+func ExpandOrgQuery(raw string) ([]string, []string) {
+	ensureInit()
+	surface := StripCJKInnerSpaces(raw)
+	if surface == "" {
+		return nil, nil
+	}
+	key := strings.ToLower(surface)
+	if entry, ok := orgUmbrellaQueryByKey[key]; ok {
+		return append([]string(nil), entry.expandsTo...), append([]string(nil), entry.excludes...)
+	}
+	return ExpandOrgAliases(raw), nil
 }

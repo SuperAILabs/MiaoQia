@@ -150,8 +150,8 @@ def test_deadline_transaction_sets_local_timeouts_and_read_only(database):
 
 def test_pool_size_for_tiers_and_overrides(monkeypatch):
     monkeypatch.delenv("MIAOQIA_DB_MAX_CONNS", raising=False)
-    assert db.pool_size_for("acquisition") == (12, 6)
-    assert db.pool_size_for("entity-graph") == (8, 4)
+    assert db.pool_size_for("acquisition") == (6, 2)
+    assert db.pool_size_for("entity-graph") == (4, 2)
     assert db.pool_size_for("other") == (5, 2)
     monkeypatch.setenv("MIAOQIA_DB_MAX_CONNS", "4")
     assert db.pool_size_for("acquisition") == (2, 2)

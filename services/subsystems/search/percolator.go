@@ -1363,7 +1363,7 @@ func evalWatchTextExpr(node *TextExprNode, corpus, brands []string) bool {
 
 func matchExpandedTextTerm(corpus, brands []string, term string) bool {
 	trimmedLow := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(term)))
-	aliases, isBrand := PositiveTextAliases(term)
+	aliases, excludes, isBrand := PositiveTextQuery(term)
 	for _, alias := range aliases {
 		if isBrand && anyEqualFold(brands, alias) {
 			return true
@@ -1372,7 +1372,11 @@ func matchExpandedTextTerm(corpus, brands []string, term string) bool {
 		if !isLiteral && IsAmbiguousShortASCIIAlias(alias) {
 			continue
 		}
-		if containsTerm(corpus, alias) {
+		targetCorpus := corpus
+		if apEx := AliasPrefixExcludes(alias, excludes); len(apEx) > 0 {
+			targetCorpus = MaskExcludedSubstrings(corpus, apEx)
+		}
+		if containsTerm(targetCorpus, alias) {
 			return true
 		}
 	}
@@ -1381,13 +1385,18 @@ func matchExpandedTextTerm(corpus, brands []string, term string) bool {
 
 func matchExpandedTitleTerm(title, kw string) bool {
 	trimmedLow := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(kw)))
-	aliases, _ := PositiveTextAliases(kw)
+	aliases, excludes, _ := PositiveTextQuery(kw)
+	titleParts := []string{title}
 	for _, alias := range aliases {
 		isLiteral := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(alias))) == trimmedLow
 		if !isLiteral && IsAmbiguousShortASCIIAlias(alias) {
 			continue
 		}
-		if containsTerm([]string{title}, alias) {
+		targetParts := titleParts
+		if apEx := AliasPrefixExcludes(alias, excludes); len(apEx) > 0 {
+			targetParts = MaskExcludedSubstrings(titleParts, apEx)
+		}
+		if containsTerm(targetParts, alias) {
 			return true
 		}
 	}
@@ -1430,8 +1439,13 @@ func matchExpandedBrandFilter(brands []string, want string) bool {
 
 func anyExpandedOrgMatches(candidates, wants []string) bool {
 	for _, want := range wants {
-		for _, alias := range ExpandOrgFilterAliases(want) {
-			if containsTerm(candidates, alias) {
+		aliases, excludes := ExpandOrgFilterQuery(want)
+		for _, alias := range aliases {
+			target := candidates
+			if apEx := AliasPrefixExcludes(alias, excludes); len(apEx) > 0 {
+				target = MaskExcludedSubstrings(candidates, apEx)
+			}
+			if containsTerm(target, alias) {
 				return true
 			}
 		}

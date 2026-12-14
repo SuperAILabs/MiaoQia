@@ -13,7 +13,7 @@ from miaoqia.evidence.api import Unbound
 from miaoqia.evidence.api.chunks import MAX_NOTICE_CHUNKS
 from miaoqia.kernel import reqctx
 from miaoqia.kernel.internal_http import INTERACTIVE, SERVICE_PURPOSES, PreparedResponse, Problem, closed
-from miaoqia.sdk.canon import brand_owner_orgs, classify_brand, expand_org_aliases, extract_brands_from_text, owner_brands_for_org, strip_cjk_inner_spaces
+from miaoqia.sdk.canon import brand_owner_orgs, classify_brand, expand_org_aliases, expand_org_query, extract_brands_from_text, owner_brands_for_org, strip_cjk_inner_spaces
 
 from ..api import Basis
 
@@ -691,38 +691,13 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             elif prior != ver:
                 raise ValueError("conflicting versions for fact_id in batch")
 
-        bundled_temps: dict[str, dict] | None = None
-        bundled_extra_sources: set[str] | None = None
-        has_pl_sources = hasattr(facts, "project_link_sources_batch")
-        has_cluster_sibs = (
-            hasattr(facts, "cluster_sibling_sources_batch")
-            and hasattr(facts, "notice_clusters_batch")
-        )
-        if hasattr(facts, "prepare_facts_batch_bundle"):
-            try:
-                loaded, bundle_sibs, bundle_pls, bundled_temps = facts.prepare_facts_batch_bundle(
-                    pairs_req, deadline=deadline,
-                )
-            except (ValueError, TypeError):
-                raise Problem(503) from None
-            bundled_extra_sources = bundle_sibs | bundle_pls
-        elif hasattr(facts, "prepare_read_batch"):
-            try:
-                loaded = facts.prepare_read_batch(pairs_req, deadline=deadline)
-            except (ValueError, TypeError):
-                raise Problem(503) from None
-        else:
-            loaded = []
-            for fid, ver in pairs_req:
-                try:
-                    value, groups = facts.prepare_read(
-                        lambda query, _fid=fid: query.get_fact(_fid, basis, deadline=deadline),
-                        deadline=deadline,
-                    )
-                except (ValueError, TypeError):
-                    raise Problem(503) from None
-                if value is not None and value.fact.get("version") == ver:
-                    loaded.append((value.fact, groups))
+        try:
+            loaded, bundle_sibs, bundle_pls, bundled_temps = facts.prepare_facts_batch_bundle(
+                pairs_req, deadline=deadline,
+            )
+        except (ValueError, TypeError):
+            raise Problem(503) from None
+        bundled_extra_sources = bundle_sibs | bundle_pls
 
         # Deduplicate distinct source groups and admit every source upfront (fails closed on any denied source).
         unique_groups: list[dict] = []
@@ -744,8 +719,10 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         ]
 
         loaded_facts = [fact for fact, _ in loaded]
-        verified_sources: set[str] | None = None
-        if loaded and (bundled_extra_sources is not None or has_pl_sources or has_cluster_sibs):
+        notice_temporals: dict[str, dict] = bundled_temps
+        project_links: dict[str, dict] = {}
+        notice_clusters: dict[str, dict] = {}
+        if loaded:
             admitted_public_sources = {
                 g["source_id"]
                 for g in unique_groups
@@ -754,21 +731,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             verified_sources = set(admitted_public_sources)
             if requested_approved is not None:
                 verified_sources &= requested_approved
-            if bundled_extra_sources is not None:
-                extra_candidate_sources = set(bundled_extra_sources)
-            else:
-                extra_candidate_sources = set()
-                if has_cluster_sibs:
-                    try:
-                        extra_candidate_sources.update(facts.cluster_sibling_sources_batch(loaded_facts, deadline=deadline))
-                    except (ValueError, TypeError):
-                        raise Problem(503) from None
-                if has_pl_sources:
-                    try:
-                        extra_candidate_sources.update(facts.project_link_sources_batch(loaded_facts, deadline=deadline))
-                    except (ValueError, TypeError):
-                        raise Problem(503) from None
-            candidate_extra = extra_candidate_sources - admitted_public_sources
+            candidate_extra = set(bundled_extra_sources) - admitted_public_sources
             if requested_approved is not None:
                 candidate_extra &= requested_approved
             if candidate_extra:
@@ -778,50 +741,16 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 confirmations.extend(extra_confirms)
                 verified_sources.update(sid for sid, ok in extra_admit_map.items() if ok)
 
-        project_links: dict[str, dict] = {}
-        notice_temporals: dict[str, dict] = bundled_temps if bundled_temps is not None else {}
-        notice_clusters: dict[str, dict] = {}
-        if loaded and bundled_temps is None and hasattr(facts, "notice_temporals_batch"):
-            try:
-                notice_temporals = facts.notice_temporals_batch(loaded_facts, deadline=deadline)
-            except (ValueError, TypeError):
-                raise Problem(503) from None
-
-        need_clusters = bool(loaded and has_cluster_sibs and verified_sources is not None)
-        need_pl = bool(loaded and hasattr(facts, "project_links_batch"))
-        if loaded and hasattr(facts, "resolve_facts_batch_extras") and verified_sources is not None:
             try:
                 project_links, notice_clusters = facts.resolve_facts_batch_extras(
                     loaded_facts,
                     approved_sources=frozenset(verified_sources),
-                    need_project_links=need_pl,
-                    need_clusters=need_clusters,
+                    need_project_links=True,
+                    need_clusters=True,
                     deadline=deadline,
                 )
             except (ValueError, TypeError):
                 raise Problem(503) from None
-        else:
-            if need_pl:
-                try:
-                    if has_pl_sources and verified_sources is not None:
-                        project_links = facts.project_links_batch(
-                            loaded_facts,
-                            approved_sources=frozenset(verified_sources),
-                            deadline=deadline,
-                        )
-                    else:
-                        project_links = facts.project_links_batch(loaded_facts, deadline=deadline)
-                except (ValueError, TypeError):
-                    raise Problem(503) from None
-            if need_clusters:
-                try:
-                    notice_clusters = facts.notice_clusters_batch(
-                        loaded_facts,
-                        approved_sources=frozenset(verified_sources),
-                        deadline=deadline,
-                    )
-                except (ValueError, TypeError):
-                    raise Problem(503) from None
 
         def confirm_all(remaining_deadline):
             _run_confirmations(confirmations, remaining_deadline)
@@ -1654,7 +1583,8 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         lookup_prefixes_list: list[str] = []
         lookup_prefixes_seen: set[str] = set()
         for raw_term in search_terms:
-            for exp in [raw_term, *expand_org_aliases(raw_term)]:
+            q_terms, _q_excludes = expand_org_query(raw_term)
+            for exp in [raw_term, *q_terms]:
                 low = strip_cjk_inner_spaces(exp).lower()
                 if low:
                     lookup_exact_lower.add(low)
@@ -1678,7 +1608,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                             if len(low) >= 2 and (not low.isascii() or len(low) > 2) and low not in lookup_prefixes_seen:
                                 lookup_prefixes_seen.add(low)
                                 lookup_prefixes_list.append(low)
-        lookup_prefixes_lower = tuple(lookup_prefixes_list[:12])
+        lookup_prefixes_lower = tuple(lookup_prefixes_list[:32])
 
         prepared_candidates: list[tuple] = []
         seen_org_ids: set[str] = set()

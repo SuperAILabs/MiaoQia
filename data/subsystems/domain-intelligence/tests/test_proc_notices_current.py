@@ -867,7 +867,7 @@ def test_wave15h_repair_fact_money_fields_and_queries_roundtrip(pg_factory):
             got = reader.get_fact(fact["id"], Basis("current"))
             assert got is not None
             assert got.fact["lots"][0]["bid_results"][0]["price"]["value"] == "925047800"
-            batch = reader.prepare_read_batch([(fact["id"], 1)])
+            batch, _, _, _ = reader.prepare_facts_batch_bundle([(fact["id"], 1)])
             assert len(batch) == 1
             assert batch[0][0]["lots"][0]["bid_results"][0]["price"]["value"] == "925047800"
     finally:

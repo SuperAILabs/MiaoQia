@@ -14,7 +14,9 @@ import json
 from pathlib import Path
 import re
 import ssl
+import subprocess
 import sys
+import threading
 import time
 from typing import Any
 
@@ -54,6 +56,34 @@ _DELIVERY_CLAUSE_LOT_RE = re.compile(
 _DIRTY_ORG_KV_RE = re.compile(
     r"(?:[:：=]|(?:评标|评审|综合|技术|商务)?得分\s*[:：=]?\s*\d|(?:资质等级|质量标准|投标总价|中标价格?|成交价格?|招标代理机构|采购代理机构)\s*[:：=(])"
 )
+_FALSE_EMPTY_EXPLICIT_HEADER_RE = re.compile(
+    r"^(?:开户银行|开户行|银行账号|账号|户名|收款人|评标委员会|评审委员会|磋商小组|谈判小组|询价小组|地址|电话|联系方式|邮箱|联系人|邮编)\s*[:：=]"
+)
+_FALSE_EMPTY_COMMITTEE_RE = re.compile(r".*(?:评标|评审|专家)?委员会(?:成员)?$")
+_FALSE_EMPTY_REAL_ORG_RE = re.compile(
+    r"(?:有限公司|有限责任公司|股份有限公司|研究院|设计院|研究所|医院|大学|学院|中学|小学|幼儿园|学校|"
+    r"工程局|事务所|合作社|卫生院|疾控中心|血站|法院|检察院|公安局|财政局|教育局|卫健委|水务局|"
+    r"交通局|住建局|管理局|集团|政府|分行|支行|委员会)"
+)
+_GLOBAL_HLL_EXACT_THRESHOLD = 40_000
+_PROJECT_PARITY_SLICES: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("award", {"kind": "notice", "notice_type": "award"}),
+    ("works", {"kind": "notice", "procurement_category": "works"}),
+    ("it_software", {"kind": "notice", "category": "it_software"}),
+    ("medical_equipment", {"kind": "notice", "category": "medical_equipment"}),
+)
+
+
+def _is_false_emptied_real_org(raw: str) -> bool:
+    """Return True if a non-junk org string with a real org suffix was cleaned to empty string."""
+    s = raw.strip()
+    if not s or _FALSE_EMPTY_EXPLICIT_HEADER_RE.match(s) or _FALSE_EMPTY_COMMITTEE_RE.fullmatch(s):
+        return False
+    if clean_org_name(s) != "":
+        return False
+    if is_junk_procurement_org(s):
+        return False
+    return bool(_FALSE_EMPTY_REAL_ORG_RE.search(s))
 _MULTI_LOT_CLAUSE_RE = re.compile(
     r"(?:标段|分包|标包|包件|标项|包)\s*(?:[一二三四五六七八九十]+|[0-9]{1,2}(?=[^\d.]))\s*[:：]?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(亿元|万元|元)?"
 )
@@ -587,6 +617,9 @@ def check_inv04_canon_and_org_dossiers(
     bad_os_orgs: list[dict[str, str]] = []
     bad_os_orgs_total = 0
     os_orgs_checked = 0
+    emptied_real_orgs: list[dict[str, str]] = []
+    emptied_real_orgs_total = 0
+    emptied_real_orgs_checked = 0
 
     with dom_db.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
@@ -662,6 +695,43 @@ def check_inv04_canon_and_org_dossiers(
                             bad_al_orgs_total += 1
                             if len(bad_al_orgs) < 20:
                                 bad_al_orgs.append({"fact_id": str(fid), "role": role, "raw": nm, "cleaned": cn})
+        raw_stream = conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
+            text(f"""
+                SELECT c.fact_id, v.content
+                FROM dom_proc_notices_current c
+                JOIN dom_facts f ON f.id = c.fact_id
+                JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                WHERE {filt_sql}
+            """),
+            filt_params,
+        )
+        for fid, content in raw_stream:
+            if not isinstance(content, dict):
+                continue
+            org_slots: list[tuple[str, Any]] = [("buyer", content.get("buyer"))]
+            for lot in content.get("lots") or ():
+                if not isinstance(lot, dict):
+                    continue
+                for br in lot.get("bid_results") or ():
+                    if isinstance(br, dict):
+                        org_slots.append(("bidder", br.get("bidder")))
+                for win in lot.get("winners") or ():
+                    if isinstance(win, dict):
+                        org_slots.append(("bidder", win.get("bidder")))
+            contract = content.get("contract")
+            if isinstance(contract, dict):
+                org_slots.append(("supplier", contract.get("supplier")))
+            for role, org_obj in org_slots:
+                if not isinstance(org_obj, dict):
+                    continue
+                raw_name = org_obj.get("name_raw")
+                if not isinstance(raw_name, str) or not raw_name.strip():
+                    continue
+                emptied_real_orgs_checked += 1
+                if _is_false_emptied_real_org(raw_name):
+                    emptied_real_orgs_total += 1
+                    if len(emptied_real_orgs) < 20:
+                        emptied_real_orgs.append({"fact_id": str(fid), "role": role, "raw": raw_name.strip()})
 
     top_candidates: list[str] = []
     null_public_org_id = 0
@@ -1057,6 +1127,7 @@ def check_inv04_canon_and_org_dossiers(
         and not bad_al_orgs
         and not bad_nc_orgs
         and not bad_os_orgs
+        and emptied_real_orgs_total == 0
         and null_public_org_id == 0
         and consortium_org_profiles == 0
         and stale_mentions_count == 0
@@ -1067,7 +1138,7 @@ def check_inv04_canon_and_org_dossiers(
     )
     return {
         "id": "INV-04",
-        "severity": "P0" if (all_errors or bad_al_orgs or bad_nc_orgs or bad_os_orgs) else "P1",
+        "severity": "P0" if (all_errors or bad_al_orgs or bad_nc_orgs or bad_os_orgs or emptied_real_orgs_total > 0) else "P1",
         "status": "PASS" if passed else "FAIL",
         "metrics": {
             "top_buyers_checked": len(top_buyers),
@@ -1077,6 +1148,8 @@ def check_inv04_canon_and_org_dossiers(
             "al_orgs_checked": al_orgs_checked,
             "nc_orgs_checked": nc_orgs_checked,
             "os_orgs_checked": os_orgs_checked,
+            "emptied_real_orgs_checked": emptied_real_orgs_checked,
+            "emptied_real_orgs_total": emptied_real_orgs_total,
             "stale_mentions_count": stale_mentions_count,
             "top_brands_checked": brand_hygiene["checked"],
             "bad_buyers_count": len(bad_buyers),
@@ -1103,6 +1176,7 @@ def check_inv04_canon_and_org_dossiers(
             "bad_al_orgs": bad_al_orgs[:10],
             "bad_nc_orgs": bad_nc_orgs[:10],
             "bad_os_orgs": bad_os_orgs[:10],
+            "emptied_real_orgs": emptied_real_orgs[:20],
             "brand_hygiene": brand_hygiene,
             "gateway_errors": all_errors,
         },
@@ -1333,6 +1407,11 @@ def check_inv07_parity_replay_and_smoke(
     failures: list[str] = []
     award_lines_active_notices: int | None = None
     award_lines_orphan_clusters: int | None = None
+    pg_active_count = 0
+    pg_deduped_count = 0
+    pg_stage_deduped_count = 0
+    pg_effective_content_dups = 0
+    global_pg_distinct_clusters = 0
     with dom_db.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
         has_clusters = _safe_table_exists(conn, "public.dom_project_cluster_members")
@@ -1380,6 +1459,7 @@ def check_inv07_parity_replay_and_smoke(
                         SELECT
                             c.fact_id,
                             c.source_id,
+                            c.project_id,
                             m.cluster_id,
                             COALESCE(m.is_content_dup, false) AS is_content_dup,
                             c.notice_type,
@@ -1401,6 +1481,10 @@ def check_inv07_parity_replay_and_smoke(
                         LEFT JOIN cluster_counts cc ON cc.cluster_id = a.cluster_id
                         WHERE a.cluster_id IS NULL OR COALESCE(cc.cnt, 1) = 1
                     ),
+                    distinct_clusters AS (
+                        SELECT count(DISTINCT COALESCE(cluster_id, project_id, fact_id))::bigint AS cnt
+                        FROM active
+                    ),
                     multi_clusters AS (
                         SELECT cluster_id
                         FROM cluster_counts
@@ -1410,6 +1494,7 @@ def check_inv07_parity_replay_and_smoke(
                         'summary' AS row_kind,
                         (SELECT count(*) FROM active)::bigint AS pg_active,
                         (SELECT cnt FROM singleton_stage)::bigint AS singleton_stage_cnt,
+                        (SELECT cnt FROM distinct_clusters)::bigint AS global_pg_distinct_clusters,
                         {al_cols_summary}
                         NULL::text AS cluster_id,
                         NULL::text AS fact_id,
@@ -1434,6 +1519,7 @@ def check_inv07_parity_replay_and_smoke(
                         'member' AS row_kind,
                         NULL::bigint AS pg_active,
                         NULL::bigint AS singleton_stage_cnt,
+                        NULL::bigint AS global_pg_distinct_clusters,
                         NULL::bigint AS al_total,
                         NULL::bigint AS al_active_ntc,
                         NULL::bigint AS al_orphan_cl,
@@ -1475,6 +1561,7 @@ def check_inv07_parity_replay_and_smoke(
                 if sr["row_kind"] == "summary":
                     pg_active_count = int(sr["pg_active"] or 0)
                     singleton_stage_cnt = int(sr["singleton_stage_cnt"] or 0)
+                    global_pg_distinct_clusters = int(sr["global_pg_distinct_clusters"] or 0)
                     total_al = int(sr["al_total"] or 0)
                     if has_al and total_al > 0:
                         award_lines_active_notices = int(sr["al_active_ntc"] or 0)
@@ -1521,6 +1608,7 @@ def check_inv07_parity_replay_and_smoke(
                         )
                         SELECT
                             (SELECT count(*) FROM dom_proc_notices_current c WHERE {filt_sql})::bigint AS pg_active,
+                            (SELECT count(DISTINCT COALESCE(c.project_id, c.fact_id)) FROM dom_proc_notices_current c WHERE {filt_sql})::bigint AS distinct_clusters,
                             (SELECT count(*) FROM dom_award_lines)::bigint AS al_total,
                             (SELECT count(DISTINCT fact_id) FROM active_al)::bigint AS al_active_ntc,
                             (SELECT count(*) FROM orphan_cl)::bigint AS al_orphan_cl,
@@ -1529,21 +1617,25 @@ def check_inv07_parity_replay_and_smoke(
                     merged_params,
                 ).one()
                 pg_active_count = int(no_cl_row[0] or 0)
-                if int(no_cl_row[1] or 0) > 0:
-                    award_lines_active_notices = int(no_cl_row[2] or 0)
-                    award_lines_orphan_clusters = int(no_cl_row[3] or 0)
-                    pg_stage_deduped_count = int(no_cl_row[4] or 0)
+                global_pg_distinct_clusters = int(no_cl_row[1] or 0)
+                if int(no_cl_row[2] or 0) > 0:
+                    award_lines_active_notices = int(no_cl_row[3] or 0)
+                    award_lines_orphan_clusters = int(no_cl_row[4] or 0)
+                    pg_stage_deduped_count = int(no_cl_row[5] or 0)
                 else:
                     pg_stage_deduped_count = pg_active_count
             else:
-                pg_active_count = int(
-                    conn.execute(
-                        text(f"SELECT count(*) FROM dom_proc_notices_current c WHERE {filt_sql}"),
-                        filt_params,
-                    ).scalar_one()
-                )
+                no_cl_counts = conn.execute(
+                    text(
+                        f"SELECT count(*)::bigint, count(DISTINCT COALESCE(c.project_id, c.fact_id))::bigint "
+                        f"FROM dom_proc_notices_current c WHERE {filt_sql}"
+                    ),
+                    filt_params,
+                ).one()
+                pg_active_count = int(no_cl_counts[0] or 0)
+                global_pg_distinct_clusters = int(no_cl_counts[1] or 0)
             pg_effective_content_dups = 0
-            if not has_al or int(no_cl_row[1] or 0) == 0:
+            if not has_al or int(no_cl_row[2] or 0) == 0:
                 pg_stage_deduped_count = pg_active_count
 
         if award_lines_active_notices is not None and award_lines_active_notices != pg_active_count:
@@ -1655,6 +1747,9 @@ def check_inv07_parity_replay_and_smoke(
 
     cross_checked = 0
     null_total_hits = 0
+    global_analytics_total_projects: int | None = None
+    global_project_drift_pct: float | None = None
+    project_parity_slices: dict[str, dict[str, Any]] = {}
     if gateway_url and bearer:
         headers = {"Authorization": f"Bearer {bearer}"}
         st_an, an_body = http_json(
@@ -1671,6 +1766,65 @@ def check_inv07_parity_replay_and_smoke(
             if abs(gw_stage_deduped_count - pg_stage_deduped_count) > max_parity_drift:
                 failures.append(
                     f"PG stage_deduped ({pg_stage_deduped_count}) != Gateway analytics auto ({gw_stage_deduped_count})"
+                )
+            if an_body.get("total_projects") is not None:
+                global_analytics_total_projects = int(an_body["total_projects"])
+                if global_pg_distinct_clusters > 0:
+                    diff_gp = abs(global_analytics_total_projects - global_pg_distinct_clusters)
+                    global_project_drift_pct = round(diff_gp / global_pg_distinct_clusters * 100.0, 2)
+                    if global_pg_distinct_clusters <= _GLOBAL_HLL_EXACT_THRESHOLD:
+                        if diff_gp > max_parity_drift:
+                            failures.append(
+                                f"global analytics total_projects ({global_analytics_total_projects}) != "
+                                f"PG distinct_clusters ({global_pg_distinct_clusters}) below {_GLOBAL_HLL_EXACT_THRESHOLD} threshold"
+                            )
+                    elif global_project_drift_pct > 2.0:
+                        failures.append(
+                            f"global analytics total_projects ({global_analytics_total_projects}) drifted "
+                            f"{global_project_drift_pct}% from PG distinct_clusters ({global_pg_distinct_clusters})"
+                        )
+
+        for slice_name, slice_q in _PROJECT_PARITY_SLICES:
+            st_ps, ps_body = http_json(
+                "POST",
+                f"{gateway_url.rstrip('/')}/v1/search",
+                payload={"group_by": "project", "query": slice_q, "page_size": 1},
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
+            st_pa, pa_body = http_json(
+                "POST",
+                f"{gateway_url.rstrip('/')}/v1/search/analytics",
+                payload={"query": slice_q, "top_n": 1},
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
+            if st_ps != 200 or not isinstance(ps_body, dict) or ps_body.get("total_hits") is None:
+                failures.append(f"project parity slice {slice_name} search(group_by=project) HTTP {st_ps}")
+                continue
+            if st_pa != 200 or not isinstance(pa_body, dict) or pa_body.get("total_projects") is None:
+                failures.append(f"project parity slice {slice_name} analytics HTTP {st_pa}")
+                continue
+            sh = int(ps_body["total_hits"])
+            ap = int(pa_body["total_projects"])
+            exact_mode = ap < _GLOBAL_HLL_EXACT_THRESHOLD
+            diff_val = sh - ap
+            project_parity_slices[slice_name] = {
+                "search_total_hits": sh,
+                "analytics_total_projects": ap,
+                "exact_mode": exact_mode,
+                "diff": diff_val,
+            }
+            if exact_mode:
+                if sh != ap:
+                    failures.append(
+                        f"project parity slice {slice_name} (<{_GLOBAL_HLL_EXACT_THRESHOLD}): "
+                        f"search(group_by=project).total_hits ({sh}) != analytics.total_projects ({ap})"
+                    )
+            elif ap > 0 and (abs(diff_val) / ap) > 0.02:
+                failures.append(
+                    f"project parity slice {slice_name} (>={_GLOBAL_HLL_EXACT_THRESHOLD}): "
+                    f"drift {abs(diff_val) / ap * 100.0:.2f}% exceeds 2%"
                 )
 
         st_an_raw, an_raw_body = http_json(
@@ -1864,6 +2018,11 @@ def check_inv07_parity_replay_and_smoke(
             "opensearch_stage_rep_notices": os_stage_rep_count,
             "gateway_active_notices": gw_active_count,
             "gateway_stage_deduped_notices": gw_stage_deduped_count,
+            "global_pg_distinct_clusters": global_pg_distinct_clusters,
+            "global_analytics_total_projects": global_analytics_total_projects,
+            "global_hll_precision_threshold": _GLOBAL_HLL_EXACT_THRESHOLD,
+            "global_project_drift_pct": global_project_drift_pct,
+            "project_parity_slices": project_parity_slices,
             "replay_conflicts": replay_conflicts,
             "historical_replay_conflicts": historical_replay_conflicts,
             "replay_gaps": replay_gaps,
@@ -2260,17 +2419,164 @@ def check_inv09_extreme_values(
     }
 
 
+def _resolve_linux_service_rss_mb(service_name: str = "miaoqia-data-api.service") -> float | None:
+    """Return RSS (MiB) of a systemd service or mq-data API process on Linux, else None."""
+    if not sys.platform.startswith("linux"):
+        return None
+    pid: int | None = None
+    try:
+        res = subprocess.run(
+            ["systemctl", "show", "-p", "MainPID", "--value", service_name],
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+            check=False,
+        )
+        txt = res.stdout.strip()
+        if txt.isdigit() and int(txt) > 0:
+            pid = int(txt)
+    except Exception:  # noqa: BLE001
+        pid = None
+
+    if pid is None:
+        proc_dir = Path("/proc")
+        if proc_dir.is_dir():
+            for p in proc_dir.iterdir():
+                if not p.name.isdigit():
+                    continue
+                try:
+                    cmd = (p / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore")
+                except OSError:
+                    continue
+                if "mq-data" in cmd and ("api" in cmd or "serve-read" in cmd):
+                    pid = int(p.name)
+                    break
+
+    if pid is None:
+        return None
+    try:
+        status_text = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    for line in status_text.splitlines():
+        if line.startswith("VmRSS:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                return round(int(parts[1]) / 1024.0, 2)
+    return None
+
+
+def _read_linux_meminfo_mb() -> tuple[float | None, float | None]:
+    """Return (MemAvailable_MiB, SwapFree_MiB) from /proc/meminfo on Linux, else (None, None)."""
+    meminfo = Path("/proc/meminfo")
+    if not sys.platform.startswith("linux") or not meminfo.is_file():
+        return None, None
+    avail_kb: int | None = None
+    swap_kb: int | None = None
+    try:
+        for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("MemAvailable:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    avail_kb = int(parts[1])
+            elif line.startswith("SwapFree:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    swap_kb = int(parts[1])
+    except OSError:
+        return None, None
+    return (
+        round(avail_kb / 1024.0, 2) if avail_kb is not None else None,
+        round(swap_kb / 1024.0, 2) if swap_kb is not None else None,
+    )
+
+
+def _sample_stress_resources(
+    *,
+    dom_db=None,
+    opensearch_url: str | None = None,
+    opensearch_ssl: ssl.SSLContext | None = None,
+) -> dict[str, Any]:
+    snap: dict[str, Any] = {}
+    if dom_db is not None:
+        try:
+            with reqctx.use(reqctx.service("mq-invariant-gate")), dom_db.tx() as conn:
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                row = conn.execute(
+                    text("SELECT count(*)::int, current_setting('max_connections')::int FROM pg_stat_activity")
+                ).one()
+                snap["pg_connections"] = int(row[0])
+                snap["pg_max_connections"] = int(row[1])
+        except Exception:  # noqa: BLE001
+            pass
+
+    rss_mb = _resolve_linux_service_rss_mb()
+    if rss_mb is not None:
+        snap["data_api_rss_mb"] = rss_mb
+
+    if opensearch_url:
+        try:
+            st_jvm, jvm_body = http_json(
+                "GET",
+                f"{opensearch_url.rstrip('/')}/_nodes/stats/jvm",
+                timeout=2.0,
+                ssl_context=opensearch_ssl,
+            )
+            if st_jvm == 200 and isinstance(jvm_body, dict):
+                nodes = jvm_body.get("nodes") or {}
+                heap_used_max = 0.0
+                heap_pct_max = 0.0
+                old_used_max = 0.0
+                old_pct_max = 0.0
+                found = False
+                for node in nodes.values():
+                    if not isinstance(node, dict):
+                        continue
+                    jvm = node.get("jvm") or {}
+                    mem = jvm.get("mem") or {}
+                    pools = mem.get("pools") or {}
+                    old = pools.get("old") or {}
+                    hu = float(mem.get("heap_used_in_bytes") or 0) / (1024.0 * 1024.0)
+                    hp = float(mem.get("heap_used_percent") or 0)
+                    ou = float(old.get("used_in_bytes") or 0) / (1024.0 * 1024.0)
+                    omax = float(old.get("max_in_bytes") or 0) / (1024.0 * 1024.0)
+                    op = (ou / omax * 100.0) if omax > 0 else 0.0
+                    found = True
+                    heap_used_max = max(heap_used_max, hu)
+                    heap_pct_max = max(heap_pct_max, hp)
+                    old_used_max = max(old_used_max, ou)
+                    old_pct_max = max(old_pct_max, op)
+                if found:
+                    snap["opensearch_heap_mb"] = round(heap_used_max, 2)
+                    snap["opensearch_heap_pct"] = round(heap_pct_max, 2)
+                    snap["opensearch_oldgen_mb"] = round(old_used_max, 2)
+                    snap["opensearch_oldgen_pct"] = round(old_pct_max, 2)
+        except Exception:  # noqa: BLE001
+            pass
+
+    avail_mb, swap_mb = _read_linux_meminfo_mb()
+    if avail_mb is not None:
+        snap["mem_available_mb"] = avail_mb
+    if swap_mb is not None:
+        snap["swap_free_mb"] = swap_mb
+    return snap
+
+
 def run_stress_gate(
     *,
     gateway_url: str,
     bearer_token: str,
     gateway_ca: str | None = None,
+    dom_db=None,
+    opensearch_url: str | None = None,
+    opensearch_ssl: ssl.SSLContext | None = None,
+    sample_interval_s: float = 0.25,
     workers: int = 4,
     total_requests: int = 80,
     max_search_p95_ms: float = 1000.0,
     max_project_ms: float = 500.0,
 ) -> dict[str, Any]:
-    """P0 #3: 4-concurrent x 80-request heavy mixed Gateway stress gate (0 x 503, search p95 < 1000ms)."""
+    """P0 #3/#4: 4-concurrent x 80-request heavy mixed Gateway stress gate with resource peak sampling."""
     ssl_ctx = build_ssl_context(gateway_ca)
     headers = {"Authorization": f"Bearer {bearer_token}"}
     base = gateway_url.rstrip("/")
@@ -2309,6 +2615,28 @@ def run_stress_gate(
         err = None if 200 <= st < 300 else f"{method} {path} HTTP {st}"
         return op_kind, st, ms, wid, err
 
+    samples: list[dict[str, Any]] = []
+    samples_lock = threading.Lock()
+    stop_evt = threading.Event()
+
+    def _record_sample() -> None:
+        s = _sample_stress_resources(
+            dom_db=dom_db,
+            opensearch_url=opensearch_url,
+            opensearch_ssl=opensearch_ssl,
+        )
+        if s:
+            with samples_lock:
+                samples.append(s)
+
+    def _sampler_loop() -> None:
+        while not stop_evt.wait(sample_interval_s):
+            _record_sample()
+
+    _record_sample()
+    sampler_thread = threading.Thread(target=_sampler_loop, name="stress-resource-sampler", daemon=True)
+    sampler_thread.start()
+
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futs = [pool.submit(_run_one, (i, op)) for i, op in enumerate(tasks)]
@@ -2321,6 +2649,9 @@ def run_stress_gate(
                 if err and len(errors) < 30:
                     errors.append(err)
     finally:
+        stop_evt.set()
+        sampler_thread.join(timeout=2.0)
+        _record_sample()
         for wid in created_watches:
             http_json("DELETE", f"{base}/v1/search/watches/{wid}", headers=headers, ssl_context=ssl_ctx)
 
@@ -2339,6 +2670,27 @@ def run_stress_gate(
         svals = sorted(vals)
         k = min(len(svals) - 1, max(0, int((len(svals) - 1) * p)))
         return round(svals[k], 2)
+
+    def _max_metric(key: str) -> float | int | None:
+        vals = [s[key] for s in samples if key in s and s[key] is not None]
+        return max(vals) if vals else None
+
+    def _min_metric(key: str) -> float | int | None:
+        vals = [s[key] for s in samples if key in s and s[key] is not None]
+        return min(vals) if vals else None
+
+    resource_peaks = {
+        "samples_collected": len(samples),
+        "pg_peak_connections": _max_metric("pg_connections"),
+        "pg_max_connections": _max_metric("pg_max_connections"),
+        "data_api_peak_rss_mb": _max_metric("data_api_rss_mb"),
+        "opensearch_heap_peak_mb": _max_metric("opensearch_heap_mb"),
+        "opensearch_heap_peak_pct": _max_metric("opensearch_heap_pct"),
+        "opensearch_oldgen_peak_mb": _max_metric("opensearch_oldgen_mb"),
+        "opensearch_oldgen_peak_pct": _max_metric("opensearch_oldgen_pct"),
+        "host_min_mem_available_mb": _min_metric("mem_available_mb"),
+        "host_min_swap_free_mb": _min_metric("swap_free_mb"),
+    }
 
     search_p50 = _pct(latencies_by_op["search"], 0.50)
     search_p95 = _pct(latencies_by_op["search"], 0.95)
@@ -2367,6 +2719,7 @@ def run_stress_gate(
         "lookup_p95_ms": _pct(latencies_by_op["lookup"], 0.95),
         "watch_p95_ms": _pct(latencies_by_op["watch"], 0.95),
         "watch_smoke_residue": smoke_residue,
+        "resource_peaks": resource_peaks,
         "errors": errors,
     }
 
@@ -2399,8 +2752,13 @@ def run_invariant_gate(
     require_clusters: bool = False,
     strict_all: bool = False,
     include_extreme_values: bool | None = None,
+    include_stress: bool | None = None,
+    stress_workers: int = 4,
+    stress_requests: int = 80,
+    stress_max_search_p95_ms: float = 1000.0,
+    stress_max_project_ms: float = 500.0,
 ) -> dict[str, Any]:
-    """Run INV-01..INV-08 (plus INV-09 extreme-value gate when enabled) and return a structured scorecard dict."""
+    """Run INV-01..INV-08 (plus INV-09 & stress gate when enabled) and return a structured scorecard dict."""
     dom_db = open_pg_database(dom_dsn)
     evd_db = open_pg_database(evd_dsn)
     ent_db = open_pg_database(ent_dsn) if ent_dsn else None
@@ -2490,27 +2848,47 @@ def run_invariant_gate(
                         gateway_ssl=gateway_ssl,
                     )
                 )
+            stress_report: dict[str, Any] | None = None
+            should_run_stress = include_stress if include_stress is not None else strict_all
+            if should_run_stress and gateway_url and bearer_token:
+                stress_report = run_stress_gate(
+                    gateway_url=gateway_url,
+                    bearer_token=bearer_token,
+                    gateway_ca=gateway_ca,
+                    dom_db=dom_db,
+                    opensearch_url=opensearch_url,
+                    opensearch_ssl=opensearch_ssl,
+                    workers=stress_workers,
+                    total_requests=stress_requests,
+                    max_search_p95_ms=stress_max_search_p95_ms,
+                    max_project_ms=stress_max_project_ms,
+                )
     finally:
         for d in (dom_db, evd_db, ent_db, acq_db, search_db, public_search_db):
             if d is not None:
                 d.close()
 
     failed = [r["id"] for r in results if r["status"] == "FAIL"]
+    if stress_report is not None and stress_report.get("verdict") != "PASS":
+        failed.append("STRESS-TEST")
     skipped = [r["id"] for r in results if r["status"] == "SKIP"]
-    if strict_all and (not opensearch_url or not gateway_url or not bearer_token or skipped):
+    if strict_all and (not opensearch_url or not gateway_url or not bearer_token or skipped or stress_report is None):
         verdict = "FAIL"
     elif failed:
         verdict = "FAIL"
     else:
         verdict = "PASS"
 
-    return {
+    out: dict[str, Any] = {
         "verdict": verdict,
         "peak_rss_mb": peak_rss_mb(),
         "failed_invariants": failed,
         "skipped_invariants": skipped,
         "invariants": results,
     }
+    if stress_report is not None:
+        out["stress_test"] = stress_report
+    return out
 
 
 def render_markdown(report: dict[str, Any]) -> str:
@@ -2575,15 +2953,24 @@ def main(argv: list[str] | None = None) -> int:
         if not args.gateway_url or not bearer:
             print("--gateway-url and --bearer-token/--bearer-file are required for --stress-test", file=sys.stderr)
             return 2
-        rep = run_stress_gate(
-            gateway_url=args.gateway_url,
-            bearer_token=bearer,
-            gateway_ca=args.gateway_ca,
-            workers=args.stress_workers,
-            total_requests=args.stress_requests,
-            max_search_p95_ms=args.stress_max_search_p95_ms,
-            max_project_ms=args.stress_max_project_ms,
-        )
+        stress_dom_db = open_pg_database(args.dom_dsn) if args.dom_dsn else None
+        stress_os_ssl = build_ssl_context(args.opensearch_ca, args.opensearch_cert, args.opensearch_key)
+        try:
+            rep = run_stress_gate(
+                gateway_url=args.gateway_url,
+                bearer_token=bearer,
+                gateway_ca=args.gateway_ca,
+                dom_db=stress_dom_db,
+                opensearch_url=args.opensearch_url,
+                opensearch_ssl=stress_os_ssl,
+                workers=args.stress_workers,
+                total_requests=args.stress_requests,
+                max_search_p95_ms=args.stress_max_search_p95_ms,
+                max_project_ms=args.stress_max_project_ms,
+            )
+        finally:
+            if stress_dom_db is not None:
+                stress_dom_db.close()
         rendered = json.dumps(rep, ensure_ascii=False, indent=2)
         if args.json_out:
             args.json_out.parent.mkdir(parents=True, exist_ok=True)
@@ -2622,6 +3009,10 @@ def main(argv: list[str] | None = None) -> int:
             require_clusters=args.require_clusters,
             strict_all=args.strict_all,
             include_extreme_values=True if args.extreme_values else None,
+            stress_workers=args.stress_workers,
+            stress_requests=args.stress_requests,
+            stress_max_search_p95_ms=args.stress_max_search_p95_ms,
+            stress_max_project_ms=args.stress_max_project_ms,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"mq-invariant-gate failed: {exc}", file=sys.stderr)

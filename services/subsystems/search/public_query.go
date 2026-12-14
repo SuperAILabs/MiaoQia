@@ -223,8 +223,8 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	if len(q.TitleKeywords) > 0 {
 		should := make([]any, 0, len(q.TitleKeywords))
 		for _, kw := range q.TitleKeywords {
-			aliases, _ := PositiveTextAliases(kw)
-			if len(aliases) <= 1 {
+			aliases, excludes, _ := PositiveTextQuery(kw)
+			if len(aliases) <= 1 && len(excludes) == 0 {
 				should = append(should, map[string]any{"match_phrase": map[string]any{
 					"title": map[string]any{"query": kw},
 				}})
@@ -235,9 +235,10 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 				if strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(alias))) != kwLow && IsAmbiguousShortASCIIAlias(alias) {
 					continue
 				}
-				should = append(should, map[string]any{"match_phrase": map[string]any{
+				clause := map[string]any{"match_phrase": map[string]any{
 					"title": map[string]any{"query": alias},
-				}})
+				}}
+				should = append(should, wrapAliasWithPrefixExcludes(clause, alias, excludes, []string{"title"}))
 			}
 		}
 		if len(should) > 0 {
@@ -255,17 +256,18 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 		}
 	}
 	if q.Buyer != "" {
-		buyerAliases := ExpandOrgFilterAliases(q.Buyer)
-		if len(buyerAliases) <= 1 {
+		buyerAliases, buyerExcludes := ExpandOrgFilterQuery(q.Buyer)
+		if len(buyerAliases) <= 1 && len(buyerExcludes) == 0 {
 			must = append(must, map[string]any{"match": map[string]any{
 				"buyer": map[string]any{"query": q.Buyer, "operator": "and"},
 			}})
 		} else {
 			should := make([]any, 0, len(buyerAliases))
 			for _, ba := range buyerAliases {
-				should = append(should, map[string]any{"match": map[string]any{
+				clause := map[string]any{"match": map[string]any{
 					"buyer": map[string]any{"query": ba, "operator": "and"},
-				}})
+				}}
+				should = append(should, wrapAliasWithPrefixExcludes(clause, ba, buyerExcludes, []string{"buyer"}))
 			}
 			must = append(must, map[string]any{"bool": map[string]any{
 				"should":               should,
@@ -299,12 +301,13 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 		nestedFilter := []any{term("winner_entries.consortium_role", q.ConsortiumRole)}
 		nestedBool := map[string]any{"filter": nestedFilter}
 		if q.Winner != "" {
-			winnerAliases := ExpandOrgFilterAliases(q.Winner)
+			winnerAliases, winnerExcludes := ExpandOrgFilterQuery(q.Winner)
 			should := make([]any, 0, len(winnerAliases))
 			for _, wa := range winnerAliases {
-				should = append(should, map[string]any{"match": map[string]any{
+				clause := map[string]any{"match": map[string]any{
 					"winner_entries.winner_name": map[string]any{"query": wa, "operator": "and"},
-				}})
+				}}
+				should = append(should, wrapAliasWithPrefixExcludes(clause, wa, winnerExcludes, []string{"winner_entries.winner_name"}))
 			}
 			nestedBool["must"] = map[string]any{"bool": map[string]any{
 				"should":               should,
@@ -316,12 +319,11 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 			"query": map[string]any{"bool": nestedBool},
 		}})
 	} else if q.Winner != "" {
-		winnerAliases := ExpandOrgFilterAliases(q.Winner)
+		winnerAliases, winnerExcludes := ExpandOrgFilterQuery(q.Winner)
 		should := make([]any, 0, len(winnerAliases))
 		for _, wa := range winnerAliases {
-			should = append(should,
-				map[string]any{"match": map[string]any{"winners": map[string]any{"query": wa, "operator": "and"}}},
-			)
+			clause := map[string]any{"match": map[string]any{"winners": map[string]any{"query": wa, "operator": "and"}}}
+			should = append(should, wrapAliasWithPrefixExcludes(clause, wa, winnerExcludes, []string{"winners"}))
 		}
 		must = append(must, map[string]any{"bool": map[string]any{
 			"should":               should,
@@ -329,12 +331,11 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 		}})
 	}
 	if q.Candidate != "" {
-		candidateAliases := ExpandOrgFilterAliases(q.Candidate)
+		candidateAliases, candidateExcludes := ExpandOrgFilterQuery(q.Candidate)
 		should := make([]any, 0, len(candidateAliases))
 		for _, ca := range candidateAliases {
-			should = append(should,
-				map[string]any{"match": map[string]any{"candidates": map[string]any{"query": ca, "operator": "and"}}},
-			)
+			clause := map[string]any{"match": map[string]any{"candidates": map[string]any{"query": ca, "operator": "and"}}}
+			should = append(should, wrapAliasWithPrefixExcludes(clause, ca, candidateExcludes, []string{"candidates"}))
 		}
 		must = append(must, map[string]any{"bool": map[string]any{
 			"should":               should,
@@ -623,11 +624,34 @@ var keywordMatchFields = []string{
 	"buyer", "winners", "candidates", "scopes", "item_specs", "text",
 }
 
+func wrapAliasWithPrefixExcludes(clause map[string]any, alias string, excludes []string, fields []string) any {
+	apEx := AliasPrefixExcludes(alias, excludes)
+	if len(apEx) == 0 {
+		return clause
+	}
+	mustNot := make([]any, 0, len(apEx))
+	for _, ex := range apEx {
+		if len(fields) == 1 {
+			mustNot = append(mustNot, map[string]any{"match_phrase": map[string]any{fields[0]: ex}})
+		} else {
+			mustNot = append(mustNot, map[string]any{"multi_match": map[string]any{
+				"query":  ex,
+				"fields": fields,
+				"type":   "phrase",
+			}})
+		}
+	}
+	return map[string]any{"bool": map[string]any{
+		"must":     clause,
+		"must_not": mustNot,
+	}}
+}
+
 // keywordMatchClause treats each positive keyword/phrase atomically with bidirectional brand/org
 // alias expansion so queries like "Mindray" or "中建三局" match canonicalized notices and vice versa.
 func keywordMatchClause(kw string) map[string]any {
-	aliases, isBrand := PositiveTextAliases(kw)
-	if len(aliases) <= 1 {
+	aliases, excludes, isBrand := PositiveTextQuery(kw)
+	if len(aliases) <= 1 && len(excludes) == 0 {
 		return keywordMatchClauseRaw(kw)
 	}
 	kwLow := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(kw)))
@@ -639,15 +663,16 @@ func keywordMatchClause(kw string) map[string]any {
 		if strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(alias))) != kwLow && IsAmbiguousShortASCIIAlias(alias) {
 			continue
 		}
+		mm := map[string]any{"multi_match": map[string]any{
+			"query":       alias,
+			"fields":      keywordMatchFields,
+			"type":        "phrase",
+			"tie_breaker": 0.3,
+		}}
 		should = append(should,
-			termCaseInsensitiveBoost("search_keywords.raw", alias, 3.5),
-			termCaseInsensitiveBoost("semantic_tags.raw", alias, 2.5),
-			map[string]any{"multi_match": map[string]any{
-				"query":       alias,
-				"fields":      keywordMatchFields,
-				"type":        "phrase",
-				"tie_breaker": 0.3,
-			}},
+			wrapAliasWithPrefixExcludes(termCaseInsensitiveBoost("search_keywords.raw", alias, 3.5), alias, excludes, []string{"search_keywords.raw"}),
+			wrapAliasWithPrefixExcludes(termCaseInsensitiveBoost("semantic_tags.raw", alias, 2.5), alias, excludes, []string{"semantic_tags.raw"}),
+			wrapAliasWithPrefixExcludes(mm, alias, excludes, keywordMatchFields),
 		)
 	}
 	if len(strings.Fields(kw)) == 1 {
@@ -1271,8 +1296,8 @@ func buildSingleTextClauseRaw(clause string) any {
 }
 
 func buildSingleTextClause(clause string) any {
-	aliases, isBrand := PositiveTextAliases(clause)
-	if len(aliases) <= 1 {
+	aliases, excludes, isBrand := PositiveTextQuery(clause)
+	if len(aliases) <= 1 && len(excludes) == 0 {
 		return buildSingleTextClauseRaw(clause)
 	}
 	clauseLow := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(clause)))
@@ -1284,11 +1309,12 @@ func buildSingleTextClause(clause string) any {
 		if strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(alias))) != clauseLow && IsAmbiguousShortASCIIAlias(alias) {
 			continue
 		}
-		should = append(should, map[string]any{"multi_match": map[string]any{
+		mm := map[string]any{"multi_match": map[string]any{
 			"query":  alias,
 			"fields": textSearchFields,
 			"type":   "phrase",
-		}})
+		}}
+		should = append(should, wrapAliasWithPrefixExcludes(mm, alias, excludes, textSearchFields))
 	}
 	if fields := strings.Fields(clause); len(fields) == 1 {
 		should = append(should, termCaseInsensitive("identifiers", fields[0]))

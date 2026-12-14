@@ -253,14 +253,15 @@ func IsAmbiguousShortASCIIAlias(s string) bool {
 	return true
 }
 
-// ExpandOrgFilterAliases expands an organization filter term into unique surface/canonical/alias forms.
-func ExpandOrgFilterAliases(raw string) []string {
+// ExpandOrgFilterQuery expands an organization filter term into unique surface/canonical/alias forms
+// plus prefix-overlap excludes for unidirectional umbrella group queries.
+func ExpandOrgFilterQuery(raw string) (aliases []string, excludes []string) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return nil
+		return nil, nil
 	}
-	out := make([]string, 0, 4)
-	seen := make(map[string]bool, 4)
+	aliases = make([]string, 0, 8)
+	seen := make(map[string]bool, 8)
 	add := func(v string) {
 		v = strings.TrimSpace(v)
 		if v == "" {
@@ -269,23 +270,30 @@ func ExpandOrgFilterAliases(raw string) []string {
 		low := strings.ToLower(canon.ToHalfwidthASCII(v))
 		if !seen[low] {
 			seen[low] = true
-			out = append(out, v)
+			aliases = append(aliases, v)
 		}
 	}
 	add(trimmed)
 	add(canon.ToHalfwidthASCII(trimmed))
-	for _, a := range canon.ExpandOrgAliases(trimmed) {
+	qAliases, qExcludes := canon.ExpandOrgQuery(trimmed)
+	for _, a := range qAliases {
 		add(a)
 	}
-	return out
+	return aliases, qExcludes
 }
 
-// PositiveTextAliases returns unique brand/org alias expansions for a positive search term/keyword.
-// Returns isBrand=true when the input is a known Tier A brand or brand alias, plus the expanded slice.
-func PositiveTextAliases(raw string) (aliases []string, isBrand bool) {
+// ExpandOrgFilterAliases expands an organization filter term into unique surface/canonical/alias forms.
+func ExpandOrgFilterAliases(raw string) []string {
+	aliases, _ := ExpandOrgFilterQuery(raw)
+	return aliases
+}
+
+// PositiveTextQuery returns unique brand/org alias expansions for a positive search term/keyword
+// along with prefix-overlap excludes and Tier A brand flag.
+func PositiveTextQuery(raw string) (aliases []string, excludes []string, isBrand bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return nil, false
+		return nil, nil, false
 	}
 	seen := make(map[string]bool, 8)
 	add := func(v string) {
@@ -309,13 +317,66 @@ func PositiveTextAliases(raw string) (aliases []string, isBrand bool) {
 			add(a)
 		}
 	}
-	oAliases := canon.ExpandOrgAliases(trimmed)
-	if len(oAliases) > 1 {
+	oAliases, oExcludes := canon.ExpandOrgQuery(trimmed)
+	if len(oAliases) > 1 || len(oExcludes) > 0 {
 		for _, a := range oAliases {
 			add(a)
 		}
+		excludes = oExcludes
 	}
+	return aliases, excludes, isBrand
+}
+
+// PositiveTextAliases returns unique brand/org alias expansions for a positive search term/keyword.
+// Returns isBrand=true when the input is a known Tier A brand or brand alias, plus the expanded slice.
+func PositiveTextAliases(raw string) (aliases []string, isBrand bool) {
+	aliases, _, isBrand = PositiveTextQuery(raw)
 	return aliases, isBrand
+}
+
+// AliasPrefixExcludes returns excluded substrings that have alias as a prefix (e.g. alias="中铁建", exclude="中铁建工").
+func AliasPrefixExcludes(alias string, excludes []string) []string {
+	if len(excludes) == 0 {
+		return nil
+	}
+	aLow := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(alias)))
+	if aLow == "" {
+		return nil
+	}
+	var out []string
+	for _, ex := range excludes {
+		exLow := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(ex)))
+		if exLow != "" && exLow != aLow && strings.HasPrefix(exLow, aLow) {
+			out = append(out, ex)
+		}
+	}
+	return out
+}
+
+// MaskExcludedSubstrings replaces excluded substrings in normalized halfwidth lowercase copies of parts
+// before matching an overlapping prefix alias such as "中铁建" against "中铁建工".
+func MaskExcludedSubstrings(parts []string, excludes []string) []string {
+	if len(excludes) == 0 || len(parts) == 0 {
+		return parts
+	}
+	normEx := make([]string, 0, len(excludes))
+	for _, ex := range excludes {
+		if e := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(ex))); e != "" {
+			normEx = append(normEx, e)
+		}
+	}
+	if len(normEx) == 0 {
+		return parts
+	}
+	out := make([]string, len(parts))
+	for i, part := range parts {
+		low := strings.ToLower(canon.ToHalfwidthASCII(part))
+		for _, ex := range normEx {
+			low = strings.ReplaceAll(low, ex, " ")
+		}
+		out[i] = low
+	}
+	return out
 }
 
 // NormalizeMethodsSlice expands macro-method aliases ("询比") and canonicalizes methods.

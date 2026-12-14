@@ -1535,6 +1535,34 @@ def test_w19_soe_holding_lookup_expands_bureau_subsidiaries_real_pg(ent_db):
     assert "苏州中铁超市管理有限公司" not in hits
 
 
+def test_p2_8_zhongtie_umbrella_and_crec_crcc_isolation_real_pg(ent_db):
+    """Real PG (P2 #8): '中铁' hits CREC+CRCC, '中国中铁' & '中国铁建/中铁建' remain strictly isolated."""
+    database, _ = ent_db
+    crec_orgs = ["中国中铁股份有限公司", "中铁四局集团有限公司", "中铁建工集团有限公司"]
+    crcc_orgs = ["中国铁建股份有限公司", "中铁十一局集团有限公司", "中铁建设集团有限公司", "中铁第一勘察设计院集团有限公司"]
+    with reqctx.use(WRITER), database.tx() as conn:
+        for idx, org_name in enumerate([*crec_orgs, *crcc_orgs]):
+            fact = _notice_base(notice_type="award", observed_at=f"2026-12-1{idx % 9}T04:00:00Z")
+            fact["buyer"] = _org(org_name)
+            harvest_procurement_notice(conn, fact, source_id="zhejiang-zfcg")
+
+    reader = OrganizationProfileReader(database)
+    with reqctx.use(WRITER):
+        hits_all = {p.display_name for p, _ in reader.lookup_profiles(query="中铁", limit=20)}
+        hits_crec = {p.display_name for p, _ in reader.lookup_profiles(query="中国中铁", limit=20)}
+        hits_crcc = {p.display_name for p, _ in reader.lookup_profiles(query="中国铁建", limit=20)}
+        hits_crcc_short = {p.display_name for p, _ in reader.lookup_profiles(query="中铁建", limit=20)}
+
+    assert set(crec_orgs + crcc_orgs) <= hits_all
+    assert set(crec_orgs) <= hits_crec
+    assert not (set(crcc_orgs) & hits_crec), hits_crec
+    assert set(crcc_orgs) <= hits_crcc
+    assert not (set(crec_orgs) & hits_crcc), hits_crcc
+    assert set(crcc_orgs) <= hits_crcc_short
+    assert "中铁建工集团有限公司" not in hits_crcc_short
+    assert not (set(crec_orgs) & hits_crcc_short), hits_crcc_short
+
+
 
 
 

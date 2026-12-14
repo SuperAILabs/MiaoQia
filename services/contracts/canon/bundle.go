@@ -83,16 +83,24 @@ type OrgPrefixAliasSpec struct {
 	AliasPrefixes   []string `json:"alias_prefixes"`
 }
 
+// UmbrellaOrgQuerySpec defines unidirectional query-time expansion for an umbrella org/group trigger.
+type UmbrellaOrgQuerySpec struct {
+	Triggers  []string `json:"triggers"`
+	ExpandsTo []string `json:"expands_to"`
+	Excludes  []string `json:"excludes"`
+}
+
 // OrgsBundle holds organization cleaning patterns, junk headers, and canonical aliases.
 type OrgsBundle struct {
-	ParenthesisStyle           string               `json:"parenthesis_style"`
-	JunkHeaders                []string             `json:"junk_headers"`
-	BareGenericSuffixes        []string             `json:"bare_generic_suffixes"`
-	NonOrgLegalFormSuffixes    []string             `json:"non_org_legal_form_suffixes"`
-	Patterns                   map[string]string    `json:"patterns"`
-	CanonicalOrgAliases        []OrgAliasSpec       `json:"canonical_org_aliases"`
-	CanonicalWriteAliases      []OrgAliasSpec       `json:"canonical_write_aliases"`
-	CanonicalWritePrefixAliases []OrgPrefixAliasSpec `json:"canonical_write_prefix_aliases"`
+	ParenthesisStyle            string                 `json:"parenthesis_style"`
+	JunkHeaders                 []string               `json:"junk_headers"`
+	BareGenericSuffixes         []string               `json:"bare_generic_suffixes"`
+	NonOrgLegalFormSuffixes     []string               `json:"non_org_legal_form_suffixes"`
+	Patterns                    map[string]string      `json:"patterns"`
+	CanonicalOrgAliases         []OrgAliasSpec         `json:"canonical_org_aliases"`
+	CanonicalWriteAliases       []OrgAliasSpec         `json:"canonical_write_aliases"`
+	CanonicalWritePrefixAliases []OrgPrefixAliasSpec   `json:"canonical_write_prefix_aliases"`
+	UmbrellaOrgQueryAliases     []UmbrellaOrgQuerySpec `json:"umbrella_org_query_aliases"`
 }
 
 // EnumGroup maps canonical codes to display labels and aliases.

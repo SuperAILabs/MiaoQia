@@ -54,8 +54,10 @@ type orgCleanCase struct {
 	ExpClean    string   `yaml:"exp_clean"`
 	ExpKey      string   `yaml:"exp_key"`
 	ExpJunk     bool     `yaml:"exp_junk"`
-	Expected    []string `yaml:"expected"`
-	ExpContains []string `yaml:"exp_contains"`
+	Expected       []string `yaml:"expected"`
+	ExpContains    []string `yaml:"exp_contains"`
+	ExpNotContains []string `yaml:"exp_not_contains"`
+	ExpExcludes    []string `yaml:"exp_excludes"`
 }
 
 type taxonomyCase struct {
@@ -194,6 +196,21 @@ func TestGoldenSuiteParity(t *testing.T) {
 				if !slices.Contains(got, wanted) {
 					t.Errorf("%s: ExpandOrgAliases(%q) = %v missing %q", c.ID, c.Raw, got, wanted)
 				}
+			}
+		case "expand_org_query":
+			got, gotEx := ExpandOrgQuery(c.Raw)
+			for _, wanted := range c.ExpContains {
+				if !slices.Contains(got, wanted) {
+					t.Errorf("%s: ExpandOrgQuery(%q) = %v missing %q", c.ID, c.Raw, got, wanted)
+				}
+			}
+			for _, forbidden := range c.ExpNotContains {
+				if slices.Contains(got, forbidden) {
+					t.Errorf("%s: ExpandOrgQuery(%q) = %v unexpectedly contains %q", c.ID, c.Raw, got, forbidden)
+				}
+			}
+			if !slices.Equal(gotEx, c.ExpExcludes) {
+				t.Errorf("%s: ExpandOrgQuery(%q) excludes = %v, want %v", c.ID, c.Raw, gotEx, c.ExpExcludes)
 			}
 		default:
 			t.Fatalf("unknown org_clean op %q", op)
@@ -690,5 +707,14 @@ func TestWave18CTaxonomyRegionDisplayAndOrgHygiene(t *testing.T) {
 	}
 	if got := DeriveITSubcategoryTags("某厅2026年WPS正版软件采购项目", nil, []string{"it_software"}, "goods"); !slices.Contains(got, "IT-商用成品软件") {
 		t.Errorf("DeriveITSubcategoryTags missing IT-商用成品软件: %v", got)
+	}
+	// P2 #8 unidirectional umbrella org query isolation
+	for _, forbidden := range []string{"中铁", "中国铁建股份有限公司", "中铁十一局"} {
+		if slices.Contains(ExpandOrgAliases("中国中铁"), forbidden) {
+			t.Errorf("ExpandOrgAliases(\"中国中铁\") must not contain %q", forbidden)
+		}
+	}
+	if got := ExpandOrgAliases("中铁"); !slices.Equal(got, []string{"中铁"}) {
+		t.Errorf("ExpandOrgAliases(\"中铁\") = %v, want [中铁]", got)
 	}
 }

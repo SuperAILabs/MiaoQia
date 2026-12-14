@@ -12,6 +12,7 @@ from miaoqia.sdk.canon import (
     clean_org_name,
     effective_region_code,
     expand_org_aliases,
+    expand_org_query,
     extract_brands_from_text,
     is_junk_org,
     map_evaluation_method,
@@ -100,6 +101,13 @@ def test_golden_org_clean():
             got = expand_org_aliases(case["raw"])
             for wanted in case["exp_contains"]:
                 assert wanted in got, (case["id"], wanted, got)
+        elif op == "expand_org_query":
+            got, got_ex = expand_org_query(case["raw"])
+            for wanted in case.get("exp_contains", ()):
+                assert wanted in got, (case["id"], wanted, got)
+            for forbidden in case.get("exp_not_contains", ()):
+                assert forbidden not in got, (case["id"], forbidden, got)
+            assert got_ex == list(case.get("exp_excludes", ())), (case["id"], got_ex)
         else:
             raise AssertionError(f"unknown op: {op}")
 
@@ -691,3 +699,8 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
     assert "IT-商用成品软件" in canon.derive_it_subcategory_tags(
         "某厅2026年WPS正版软件及达梦数据库采购项目", [], ["it_software"], "goods"
     )
+    # P2 #8 unidirectional umbrella org query isolation
+    assert "中铁" not in canon.expand_org_aliases("中国中铁")
+    assert "中国铁建股份有限公司" not in canon.expand_org_aliases("中国中铁")
+    assert "中铁" not in canon.expand_org_aliases("中国中铁股份有限公司")
+    assert canon.expand_org_aliases("中铁") == ["中铁"]

@@ -1341,8 +1341,13 @@ func (f publicFactFields) winnerConsortiumMatches(winnerQuery, consortiumRole st
 	if winnerQuery == "" {
 		return true
 	}
-	for _, alias := range search.ExpandOrgFilterAliases(winnerQuery) {
-		if tokensMatchAny(roleNames, alias) {
+	aliases, excludes := search.ExpandOrgFilterQuery(winnerQuery)
+	for _, alias := range aliases {
+		target := roleNames
+		if apEx := search.AliasPrefixExcludes(alias, excludes); len(apEx) > 0 {
+			target = search.MaskExcludedSubstrings(roleNames, apEx)
+		}
+		if tokensMatchAny(target, alias) {
 			return true
 		}
 	}
@@ -1514,7 +1519,7 @@ func evalAuthorityTextExpr(node *search.TextExprNode, negated bool, baseFields, 
 			return tokensMatchAny(fields, node.Value)
 		}
 		valLow := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(node.Value)))
-		aliases, isBrand := search.PositiveTextAliases(node.Value)
+		aliases, excludes, isBrand := search.PositiveTextQuery(node.Value)
 		for _, alias := range aliases {
 			if isBrand && exactBrandSliceContains(brandFields, alias) {
 				return true
@@ -1523,7 +1528,11 @@ func evalAuthorityTextExpr(node *search.TextExprNode, negated bool, baseFields, 
 			if !isLiteral && search.IsAmbiguousShortASCIIAlias(alias) {
 				continue
 			}
-			if tokensMatchAny(fields, alias) {
+			targetFields := fields
+			if apEx := search.AliasPrefixExcludes(alias, excludes); len(apEx) > 0 {
+				targetFields = search.MaskExcludedSubstrings(fields, apEx)
+			}
+			if tokensMatchAny(targetFields, alias) {
 				return true
 			}
 		}
@@ -1533,7 +1542,7 @@ func evalAuthorityTextExpr(node *search.TextExprNode, negated bool, baseFields, 
 			return phraseMatchesAny(baseFields, node.Value)
 		}
 		valLow := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(node.Value)))
-		aliases, isBrand := search.PositiveTextAliases(node.Value)
+		aliases, excludes, isBrand := search.PositiveTextQuery(node.Value)
 		for _, alias := range aliases {
 			if isBrand && exactBrandSliceContains(brandFields, alias) {
 				return true
@@ -1542,7 +1551,11 @@ func evalAuthorityTextExpr(node *search.TextExprNode, negated bool, baseFields, 
 			if !isLiteral && search.IsAmbiguousShortASCIIAlias(alias) {
 				continue
 			}
-			if phraseMatchesAny(baseFields, alias) {
+			targetFields := baseFields
+			if apEx := search.AliasPrefixExcludes(alias, excludes); len(apEx) > 0 {
+				targetFields = search.MaskExcludedSubstrings(baseFields, apEx)
+			}
+			if phraseMatchesAny(targetFields, alias) {
 				return true
 			}
 		}
@@ -1632,7 +1645,7 @@ func phraseMatchesAny(fields []string, phrase string) bool {
 
 func matchExpandedPositiveKeyword(fields, brandFields []string, kw string) bool {
 	kwLow := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(kw)))
-	aliases, isBrand := search.PositiveTextAliases(kw)
+	aliases, excludes, isBrand := search.PositiveTextQuery(kw)
 	for _, alias := range aliases {
 		if isBrand && exactBrandSliceContains(brandFields, alias) {
 			return true
@@ -1641,7 +1654,11 @@ func matchExpandedPositiveKeyword(fields, brandFields []string, kw string) bool 
 		if !isLiteral && search.IsAmbiguousShortASCIIAlias(alias) {
 			continue
 		}
-		if phraseMatchesAny(fields, alias) {
+		targetFields := fields
+		if apEx := search.AliasPrefixExcludes(alias, excludes); len(apEx) > 0 {
+			targetFields = search.MaskExcludedSubstrings(fields, apEx)
+		}
+		if phraseMatchesAny(targetFields, alias) {
 			return true
 		}
 	}
@@ -1650,13 +1667,17 @@ func matchExpandedPositiveKeyword(fields, brandFields []string, kw string) bool 
 
 func matchExpandedTitleKeyword(titleFields []string, kw string) bool {
 	kwLow := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(kw)))
-	aliases, _ := search.PositiveTextAliases(kw)
+	aliases, excludes, _ := search.PositiveTextQuery(kw)
 	for _, alias := range aliases {
 		isLiteral := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(alias))) == kwLow
 		if !isLiteral && search.IsAmbiguousShortASCIIAlias(alias) {
 			continue
 		}
-		if phraseMatchesAny(titleFields, alias) {
+		targetFields := titleFields
+		if apEx := search.AliasPrefixExcludes(alias, excludes); len(apEx) > 0 {
+			targetFields = search.MaskExcludedSubstrings(titleFields, apEx)
+		}
+		if phraseMatchesAny(targetFields, alias) {
 			return true
 		}
 	}
@@ -3499,8 +3520,13 @@ func orgNameMatches(org *publicOrgField, needle string) bool {
 	if len(names) == 0 {
 		return false
 	}
-	for _, alias := range search.ExpandOrgFilterAliases(needle) {
-		if tokensMatchAny(names, alias) {
+	aliases, excludes := search.ExpandOrgFilterQuery(needle)
+	for _, alias := range aliases {
+		target := names
+		if apEx := search.AliasPrefixExcludes(alias, excludes); len(apEx) > 0 {
+			target = search.MaskExcludedSubstrings(names, apEx)
+		}
+		if tokensMatchAny(target, alias) {
 			return true
 		}
 	}
@@ -3610,8 +3636,13 @@ func (f publicFactFields) matchesQueryFilters(q searchapi.PublicQuery, ref searc
 		}
 	} else if q.Winner != "" {
 		winnerMatched := false
-		for _, alias := range search.ExpandOrgFilterAliases(q.Winner) {
-			if tokensMatchAny(winnerNames, alias) {
+		wAliases, wExcludes := search.ExpandOrgFilterQuery(q.Winner)
+		for _, alias := range wAliases {
+			target := winnerNames
+			if apEx := search.AliasPrefixExcludes(alias, wExcludes); len(apEx) > 0 {
+				target = search.MaskExcludedSubstrings(winnerNames, apEx)
+			}
+			if tokensMatchAny(target, alias) {
 				winnerMatched = true
 				break
 			}
@@ -3623,8 +3654,13 @@ func (f publicFactFields) matchesQueryFilters(q searchapi.PublicQuery, ref searc
 	if q.Candidate != "" {
 		cands := f.candidates()
 		candMatched := false
-		for _, alias := range search.ExpandOrgFilterAliases(q.Candidate) {
-			if tokensMatchAny(cands, alias) {
+		cAliases, cExcludes := search.ExpandOrgFilterQuery(q.Candidate)
+		for _, alias := range cAliases {
+			target := cands
+			if apEx := search.AliasPrefixExcludes(alias, cExcludes); len(apEx) > 0 {
+				target = search.MaskExcludedSubstrings(cands, apEx)
+			}
+			if tokensMatchAny(target, alias) {
 				candMatched = true
 				break
 			}

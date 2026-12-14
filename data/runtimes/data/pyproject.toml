@@ -18,6 +18,7 @@ mq-source-admit = "miaoqia.runtime_data.source_admit:main"
 mq-golden-bench = "miaoqia.runtime_data.golden_bench:main"
 mq-search-build = "miaoqia.runtime_data.search_build:main"
 mq-version-compact = "miaoqia.runtime_data.version_compact:main"
+mq-category-precision-eval = "miaoqia.runtime_data.category_precision_eval:main"
 
 [tool.uv.sources]
 miaoqia-kernel = { workspace = true }

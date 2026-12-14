@@ -8,7 +8,7 @@ from sqlalchemy import Connection
 
 from miaoqia.domain_intelligence import api as domain_api
 from miaoqia.kernel import reqctx
-from miaoqia.sdk.canon import brand_owner_orgs, classify_brand, expand_org_aliases, extract_brands_from_text
+from miaoqia.sdk.canon import brand_owner_orgs, classify_brand, expand_org_aliases, expand_org_query, extract_brands_from_text
 
 from .canonical_aliases import record_unverified_brand_candidates
 from ..domain.canonical_aliases import normalize_alias_key
@@ -290,10 +290,10 @@ class OrganizationProfileReader:
         r"^(?:医疗|生物|科技|电子|技术|仪器|器械|软件|信息|系统|设备|股份|有限|集团|中国|公司|控股|投资"
         r"|国际|贸易|经贸|诊断|检验|健康|医药|药业|生命|智能|数字|研发|研究|实业|发展|服务|工程"
         r"|北京|上海|深圳|广州|南京|成都|武汉|杭州|西安|合肥|苏州|香港|华东|华南|华北|华中|西南|西北|东北"
-        r"|[一二三四五六七八九十百0-9]|局|建|大|隧|电|港|航|交|能|水|城|路|桥|物|装|机|化|科|工|海|国|铁"
+        r"|[一二三四五六七八九十百0-9]|第|高新|局|建|大|隧|电|港|航|交|能|水|城|路|桥|物|装|机|化|科|工|海|国|铁"
         r"|分|子|总|[（(])"
     )
-    _SOE_TWO_CHAR_PREFIX_STEMS = frozenset({"中铁", "中建", "中交"})
+    _SOE_TWO_CHAR_PREFIX_STEMS = frozenset({"中建", "中交"})
 
     @classmethod
     def _filter_lookup_candidates(
@@ -303,6 +303,8 @@ class OrganizationProfileReader:
         prefix_names: tuple[str, ...],
         contains_queries: tuple[str, ...],
         profiles: list[PublicOrgProfile],
+        *,
+        query_excludes: tuple[str, ...] = (),
     ) -> list[PublicOrgProfile]:
         if not profiles:
             return []
@@ -317,11 +319,29 @@ class OrganizationProfileReader:
         short_cjk_terms = [
             t for t in (*exact_names, *prefix_names, *contains_queries) if t and len(t) == 2 and not t.isascii()
         ]
+        norm_excludes = [normalize_org_name(ex) for ex in query_excludes if normalize_org_name(ex)]
         out: list[PublicOrgProfile] = []
         for p in profiles:
             p_norm = p.name_norm or normalize_org_name(p.display_name)
-            p_low = p_norm.lower()
+            p_check = p_norm
+            if norm_excludes and any(ex in p_check for ex in norm_excludes):
+                for ex in norm_excludes:
+                    p_check = p_check.replace(ex, " ")
+            p_low = p_check.lower()
             if hospital_intent and not cls._MEDICAL_PROFILE_CUE_RE.search(p_norm or p.display_name):
+                continue
+            if norm_excludes and not (
+                p_low in exact_lower
+                or any(lt in p_low for lt in long_terms)
+                or (
+                    short_cjk_terms
+                    and any(
+                        not (after := p_check[idx + len(stem):]) or cls._TWO_CHAR_STEM_BOUNDARY_RE.match(after)
+                        for stem in short_cjk_terms
+                        if (idx := p_check.find(stem)) != -1
+                    )
+                )
+            ):
                 continue
             if p_low in exact_lower or any(lt in p_low for lt in long_terms):
                 out.append(p)
@@ -330,8 +350,8 @@ class OrganizationProfileReader:
                 matched_boundary = False
                 for stem in short_cjk_terms:
                     start = 0
-                    while (idx := p_norm.find(stem, start)) != -1:
-                        after = p_norm[idx + len(stem):]
+                    while (idx := p_check.find(stem, start)) != -1:
+                        after = p_check[idx + len(stem):]
                         if not after or cls._TWO_CHAR_STEM_BOUNDARY_RE.match(after):
                             matched_boundary = True
                             break
@@ -344,13 +364,16 @@ class OrganizationProfileReader:
         return out
 
     @classmethod
-    def _expand_lookup_terms(cls, conn, surface: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-        """Collect normalized exact aliases, prefix boosts, and <=8 safe contains patterns across canon and DB."""
+    def _expand_lookup_terms(
+        cls, conn, surface: str
+    ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+        """Collect normalized exact aliases, prefix boosts, <=32 safe contains patterns, and query excludes."""
         exact_set: dict[str, None] = {}
         prefix_list: list[str] = []
         prefix_seen: set[str] = set()
         contains_list: list[str] = []
         contains_seen: set[str] = set()
+        excludes_seen: dict[str, None] = {}
         surface_norm = normalize_org_name(surface)
         surface_geo_tags = (
             tuple(g for g in cls._HOSPITAL_GEO_PREFIXES if g in surface_norm)
@@ -373,25 +396,30 @@ class OrganizationProfileReader:
                 exact_set[nv.upper()] = None
             if len(surface_norm) >= 4 and not nv.isascii() and len(nv) <= 2 and nv != surface_norm:
                 if nv in cls._SOE_TWO_CHAR_PREFIX_STEMS:
-                    if nv not in prefix_seen and len(prefix_list) < 8:
+                    if nv not in prefix_seen and len(prefix_list) < 32:
                         prefix_seen.add(nv)
                         prefix_list.append(nv)
-                    if nv not in contains_seen and len(contains_list) < 8:
+                    if nv not in contains_seen and len(contains_list) < 32:
                         contains_seen.add(nv)
                         contains_list.append(nv)
                 return
             if cls._usable_contains_term(nv):
-                if as_prefix and nv not in prefix_seen and len(prefix_list) < 8:
+                if as_prefix and nv not in prefix_seen and len(prefix_list) < 32:
                     prefix_seen.add(nv)
                     prefix_list.append(nv)
-                if nv not in contains_seen and len(contains_list) < 8:
+                if nv not in contains_seen and len(contains_list) < 32:
                     contains_seen.add(nv)
                     contains_list.append(nv)
 
-        def _add_with_org_aliases(raw: str, *, expand_sub_contains: bool = True) -> None:
-            expanded = expand_org_aliases(raw)
+        def _add_with_org_aliases(raw: str, *, expand_sub_contains: bool = True, use_umbrella: bool = False) -> None:
+            if use_umbrella:
+                expanded, q_ex = expand_org_query(raw)
+                for ex in q_ex:
+                    excludes_seen[ex] = None
+            else:
+                expanded = expand_org_aliases(raw)
             if expanded:
-                # Curated canonical full name goes first so it never gets crowded out of [:8] slices.
+                # Curated canonical full name goes first so it never gets crowded out of slices.
                 _add(expanded[0], as_prefix=True)
             _add(raw, as_prefix=True)
             for item in expanded:
@@ -401,7 +429,7 @@ class OrganizationProfileReader:
                         continue
                 _add(item, as_prefix=(expand_sub_contains or len(item) >= 6))
 
-        _add_with_org_aliases(surface)
+        _add_with_org_aliases(surface, use_umbrella=True)
         canon_brands: list[str] = []
         for is_med in (True, False):
             bcls = classify_brand(surface, is_medical=is_med)
@@ -426,7 +454,7 @@ class OrganizationProfileReader:
             for db_alias in store.list_org_aliases(conn, name_norm=ak):
                 _add(db_alias, as_prefix=True)
 
-        return tuple(exact_set.keys()), tuple(prefix_list), tuple(contains_list)
+        return tuple(exact_set.keys()), tuple(prefix_list), tuple(contains_list), tuple(excludes_seen.keys())
 
     def lookup_profiles(
         self,
@@ -448,7 +476,9 @@ class OrganizationProfileReader:
         fetch_limit = max(limit * 3, 30)
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(store.text("SET TRANSACTION READ ONLY"))
-            exact_names, prefix_names, contains_queries = self._expand_lookup_terms(conn, surface) if use_surface else ((), (), ())
+            exact_names, prefix_names, contains_queries, query_excludes = (
+                self._expand_lookup_terms(conn, surface) if use_surface else ((), (), (), ())
+            )
             profiles = store.lookup_profiles(
                 conn,
                 uscc=clean_uscc,
@@ -459,7 +489,12 @@ class OrganizationProfileReader:
             )
             if use_surface and clean_uscc is None:
                 profiles = self._filter_lookup_candidates(
-                    surface, exact_names, prefix_names, contains_queries, profiles
+                    surface,
+                    exact_names,
+                    prefix_names,
+                    contains_queries,
+                    profiles,
+                    query_excludes=query_excludes,
                 )
             if not profiles:
                 return []
@@ -487,7 +522,9 @@ class OrganizationProfileReader:
         fetch_limit = max(limit * 3, 40)
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(store.text("SET TRANSACTION READ ONLY"))
-            exact_names, prefix_names, contains_queries = self._expand_lookup_terms(conn, surface) if use_surface else ((), (), ())
+            exact_names, prefix_names, contains_queries, query_excludes = (
+                self._expand_lookup_terms(conn, surface) if use_surface else ((), (), (), ())
+            )
             profiles = store.lookup_profiles(
                 conn,
                 uscc=clean_uscc,
@@ -498,7 +535,12 @@ class OrganizationProfileReader:
             )
             if use_surface and clean_uscc is None:
                 profiles = self._filter_lookup_candidates(
-                    surface, exact_names, prefix_names, contains_queries, profiles
+                    surface,
+                    exact_names,
+                    prefix_names,
+                    contains_queries,
+                    profiles,
+                    query_excludes=query_excludes,
                 )
             if not profiles:
                 return [], {}

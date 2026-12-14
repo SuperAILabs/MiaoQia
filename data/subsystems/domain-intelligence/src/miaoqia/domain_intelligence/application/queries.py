@@ -387,7 +387,6 @@ class Queries:
         self._has_cluster_tables = False
         self._has_res_table = False
         self._has_req_table = False
-        self._has_approval_codes_table = False
 
     def _detect_read_tables(self, conn) -> tuple[bool, bool]:
         if not self._has_cur_table:
@@ -399,15 +398,13 @@ class Queries:
             )
         return self._has_cur_table, self._has_cluster_tables
 
-    def _detect_opt_tables(self, conn) -> tuple[bool, bool, bool, bool, bool]:
+    def _detect_opt_tables(self, conn) -> tuple[bool, bool, bool, bool]:
         has_cur, has_clusters = self._detect_read_tables(conn)
         if not self._has_res_table:
             self._has_res_table = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
         if not self._has_req_table:
             self._has_req_table = conn.execute(text("SELECT to_regclass('public.dom_version_requirements')")).scalar_one() is not None
-        if not self._has_approval_codes_table:
-            self._has_approval_codes_table = conn.execute(text("SELECT to_regclass('public.dom_project_approval_codes')")).scalar_one() is not None
-        return has_cur, has_clusters, self._has_res_table, self._has_req_table, self._has_approval_codes_table
+        return has_cur, has_clusters, self._has_res_table, self._has_req_table
 
     def _require_access(self):
         context = reqctx.current()
@@ -509,7 +506,7 @@ class Queries:
 
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            has_cur, has_clusters, _, has_req, has_ac = self._detect_opt_tables(conn)
+            has_cur, has_clusters, _, has_req = self._detect_opt_tables(conn)
             if not has_req:
                 return []
             member_ids = list(
@@ -673,55 +670,33 @@ class Queries:
                             candidates.setdefault(cpid, ("same_cluster", row["cand_scope"] or "main"))
 
             if len(approval_code) >= 10:
-                if has_ac:
-                    if cutoff is None:
-                        ac_sql = """
-                            SELECT pac.project_id AS cand_pid, v.content AS content
-                            FROM public.dom_project_approval_codes pac
-                            JOIN dom_facts df ON df.id = pac.project_id
-                            JOIN dom_fact_versions v ON v.fact_id = df.id AND v.version = df.current_version
-                            WHERE pac.approval_code = :ac
-                              AND pac.project_id <> :pid
-                            LIMIT 24
-                        """
-                    else:
-                        ac_sql = """
-                            SELECT pac.project_id AS cand_pid, selected.content AS content
-                            FROM public.dom_project_approval_codes pac
-                            JOIN LATERAL (
-                                SELECT v.content
-                                FROM dom_fact_versions v
-                                WHERE v.fact_id = pac.project_id
-                                  AND v.recorded_at <= :cutoff
-                                ORDER BY v.version DESC
-                                LIMIT 1
-                            ) selected ON true
-                            WHERE pac.approval_code = :ac
-                              AND pac.project_id <> :pid
-                            LIMIT 24
-                        """
-                    ac_rows = conn.execute(text(ac_sql), {"pid": pid, "ac": approval_code, "cutoff": cutoff}).mappings().all()
+                if cutoff is None:
+                    ac_sql = """
+                        SELECT pac.project_id AS cand_pid, v.content AS content
+                        FROM public.dom_project_approval_codes pac
+                        JOIN dom_facts df ON df.id = pac.project_id
+                        JOIN dom_fact_versions v ON v.fact_id = df.id AND v.version = df.current_version
+                        WHERE pac.approval_code = :ac
+                          AND pac.project_id <> :pid
+                        LIMIT 24
+                    """
                 else:
-                    ac_rows = conn.execute(
-                        text("""
-                            SELECT df.id AS cand_pid, selected.content AS content
-                            FROM dom_facts df
-                            JOIN LATERAL (
-                                SELECT v.content
-                                FROM dom_fact_versions v
-                                WHERE v.fact_id = df.id
-                                  AND (CAST(:cutoff AS timestamptz) IS NULL OR v.recorded_at <= :cutoff)
-                                ORDER BY v.version DESC
-                                LIMIT 1
-                            ) selected ON true
-                            WHERE df.info_domain = 'INF-PROC'
-                              AND df.object_type = 'tendering.procurement_project'
-                              AND df.id <> :pid
-                              AND selected.content->'approval_code'->>'value' = :ac
-                            LIMIT 24
-                        """),
-                        {"pid": pid, "ac": approval_code, "cutoff": cutoff},
-                    ).mappings().all()
+                    ac_sql = """
+                        SELECT pac.project_id AS cand_pid, selected.content AS content
+                        FROM public.dom_project_approval_codes pac
+                        JOIN LATERAL (
+                            SELECT v.content
+                            FROM dom_fact_versions v
+                            WHERE v.fact_id = pac.project_id
+                              AND v.recorded_at <= :cutoff
+                            ORDER BY v.version DESC
+                            LIMIT 1
+                        ) selected ON true
+                        WHERE pac.approval_code = :ac
+                          AND pac.project_id <> :pid
+                        LIMIT 24
+                    """
+                ac_rows = conn.execute(text(ac_sql), {"pid": pid, "ac": approval_code, "cutoff": cutoff}).mappings().all()
                 for row in ac_rows:
                     cpid = row["cand_pid"]
                     cobj = row["content"]
@@ -933,7 +908,7 @@ class Queries:
         matched = [by_id[fid] for fid in ordered_ids if fid in by_id]
         if not matched:
             return [], {}
-        _, _, _, has_req, _ = self._detect_opt_tables(conn)
+        _, _, _, has_req = self._detect_opt_tables(conn)
         if not has_req:
             raise Unbound("fact closure schema unavailable")
         req_rows = conn.execute(
@@ -973,23 +948,6 @@ class Queries:
             out.append((repair_fact_money_fields(fact), groups))
         return out
 
-    def prepare_read_batch(self, items: list[tuple[str, int]], *, deadline=None) -> list[tuple[dict, list[dict]]]:
-        """Load matching current fact versions in one SQL roundtrip and resolve fixed-version source closures."""
-        from miaoqia.evidence.api.provenance import ProvenanceIntegrityError
-
-        context = reqctx.current()
-        context.validate()
-        if not context.purpose or self.provenance is None:
-            raise ProvenanceIntegrityError("unbound source requirements reader")
-        if not items:
-            return []
-        with self.database.tx(deadline=deadline) as conn:
-            conn.execute(text("SET TRANSACTION READ ONLY"))
-            matched, req_by_key = self._load_batch_closures_conn(conn, items)
-        if not matched:
-            return []
-        return self._resolve_batch_closures(matched, req_by_key, deadline=deadline)
-
     def prepare_facts_batch_bundle(
         self, items: list[tuple[str, int]], *, deadline=None
     ) -> tuple[list[tuple[dict, list[dict]]], set[str], set[str], dict[str, dict]]:
@@ -1017,7 +975,7 @@ class Queries:
         """Resolve latest confirmed/fallback ProcurementProject content rows for a batch of notice facts."""
         notice_ids = [f["id"] for f in notices]
         notice_versions = [f["version"] for f in notices]
-        has_curr, has_clusters, has_res, _, _ = self._detect_opt_tables(conn)
+        has_curr, has_clusters, has_res, _ = self._detect_opt_tables(conn)
         res_expr = (
             "(SELECT r.project_id FROM dom_notice_link_resolutions r "
             "WHERE r.notice_id = t.notice_id AND r.notice_version = t.notice_version "
@@ -1365,16 +1323,6 @@ class Queries:
         ).scalars().all()
         return {s for s in rows if isinstance(s, str) and s}
 
-    def cluster_sibling_sources_batch(self, items: list[dict], *, deadline=None) -> set[str]:
-        """Return distinct source_ids appearing in clusters of the given public notice facts."""
-        context = reqctx.current()
-        context.validate()
-        if not context.purpose:
-            raise PermissionError("缺少用途")
-        with self.database.tx(deadline=deadline) as conn:
-            conn.execute(text("SET TRANSACTION READ ONLY"))
-            return self._cluster_sibling_sources_conn(conn, items)
-
     def _notice_clusters_rows_conn(self, conn, notice_ids: list[str]) -> list:
         _, has_clusters = self._detect_read_tables(conn)
         if not has_clusters:
@@ -1499,34 +1447,6 @@ class Queries:
             else {}
         )
         return project_links, clusters
-
-    def notice_clusters_batch(
-        self,
-        items: list[dict],
-        *,
-        approved_sources: frozenset[str],
-        deadline=None,
-    ) -> dict[str, dict]:
-        """Resolve rights-verified persistent cluster summaries for public notice facts."""
-        context = reqctx.current()
-        context.validate()
-        if not context.purpose:
-            raise PermissionError("缺少用途")
-        notices = [
-            f
-            for f in items
-            if isinstance(f, dict)
-            and f.get("classification") == "public"
-            and isinstance(f.get("id"), str)
-            and f["id"].startswith("ntc_")
-        ]
-        if not notices:
-            return {}
-        notice_ids = [f["id"] for f in notices]
-        with self.database.tx(deadline=deadline) as conn:
-            conn.execute(text("SET TRANSACTION READ ONLY"))
-            cluster_rows = self._notice_clusters_rows_conn(conn, notice_ids)
-        return self._build_notice_clusters(notice_ids, cluster_rows, approved_sources)
 
     def notice_temporal_for_fact(self, fact: dict, *, deadline=None) -> dict | None:
         if not isinstance(fact, dict) or not isinstance(fact.get("id"), str):

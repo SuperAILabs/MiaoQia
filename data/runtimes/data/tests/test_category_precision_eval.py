@@ -1,0 +1,243 @@
+"""Tests for mq-category-precision-eval (Responses API gpt-6.1-terra, deterministic sampling, metrics)."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import pytest
+
+from miaoqia.runtime_data import category_precision_eval as cpe
+
+
+def test_load_explicit_env_file_and_effort_validation(tmp_path, monkeypatch):
+    monkeypatch.delenv("LLM_CLEANER_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_CLEANER_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_CLEANER_MODEL", raising=False)
+
+    env_file = tmp_path / "llm.env"
+    env_file.write_text(
+        '# comment\nLLM_CLEANER_API_KEY="sk-test-123"\nexport LLM_CLEANER_BASE_URL=https://orbit.paiart.com/v1/\n',
+        encoding="utf-8",
+    )
+    key, url, model, effort = cpe.resolve_llm_config(llm_env_file=env_file)
+    assert key == "sk-test-123"
+    assert url == "https://orbit.paiart.com/v1"
+    assert model == "gpt-6.1-terra"
+    assert effort == "medium"
+
+    with pytest.raises(ValueError, match="minimal"):
+        cpe.resolve_llm_config(llm_env_file=env_file, reasoning_effort="minimal")
+    with pytest.raises(FileNotFoundError):
+        cpe.resolve_llm_config(llm_env_file=tmp_path / "missing.env")
+
+
+def test_evaluate_single_notice_retries_transient_sse_overloaded(monkeypatch):
+    monkeypatch.setattr(cpe.time, "sleep", lambda _s: None)
+    calls: list[dict] = []
+
+    class _FakeStream:
+        def __init__(self, attempt: int):
+            self._attempt = attempt
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def __iter__(self):
+            if self._attempt == 0:
+                yield SimpleNamespace(type="error", error=SimpleNamespace(code="server_is_overloaded", message="busy"))
+            else:
+                yield SimpleNamespace(type="response.completed")
+
+        def get_final_response(self):
+            return SimpleNamespace(
+                output_parsed=cpe.CategoryEvalJudgement(
+                    verdict="FP",
+                    suggested_category="property_service",
+                    rationale="保洁与安保外包服务，不属于安防弱电工程",
+                ),
+                usage=SimpleNamespace(
+                    input_tokens=120,
+                    output_tokens=30,
+                    output_tokens_details=SimpleNamespace(reasoning_tokens=12),
+                ),
+            )
+
+    class _FakeClient:
+        def __init__(self):
+            self.responses = self
+
+        def stream(self, **kwargs):
+            calls.append(kwargs)
+            return _FakeStream(len(calls) - 1)
+
+    sample = cpe.SampleNotice(
+        fact_id="ntc_01TEST00000000000000000001",
+        category="security_weak_current",
+        title="某园区保洁及保安服务采购项目",
+        notice_type="tender",
+        procurement_category="services",
+        buyer_name="某机关事务管理局",
+        source_id="src-test",
+        subject_categories=("security_weak_current",),
+        budget_cny="500000",
+        award_amount_cny=None,
+    )
+    out = cpe.evaluate_single_notice(
+        _FakeClient(),
+        sample,
+        model="gpt-6.1-terra",
+        reasoning_effort="medium",
+        max_retries=3,
+    )
+    assert len(calls) == 2
+    assert calls[0]["model"] == "gpt-6.1-terra"
+    assert calls[0]["reasoning"] == {"effort": "medium"}
+    assert calls[0]["store"] is False
+    assert calls[0]["text_format"] is cpe.CategoryEvalJudgement
+    assert out["status"] == "ok"
+    assert out["verdict"] == "FP"
+    assert out["usage"] == {"input_tokens": 120, "output_tokens": 30, "reasoning_tokens": 12}
+
+
+def test_run_category_precision_eval_sampling_metrics_and_audit_subset(monkeypatch, tmp_path):
+    env_file = tmp_path / "llm.env"
+    env_file.write_text("LLM_CLEANER_API_KEY=sk-test\nLLM_CLEANER_BASE_URL=https://orbit.paiart.com/v1\n", encoding="utf-8")
+
+    fake_rows_by_cat = {
+        "medical_equipment": [
+            (
+                f"ntc_MED{i:023d}",
+                "某医院全自动生化分析仪采购项目" if i < 4 else "某医院空调维修保养服务项目",
+                "tender",
+                "goods" if i < 4 else "services",
+                "某市人民医院",
+                "src-a",
+                ["medical_equipment"],
+                "1200000",
+                None,
+            )
+            for i in range(6)
+        ],
+        "it_software": [
+            (
+                f"ntc_ITS{i:023d}",
+                "某市政务云平台软件开发项目" if i < 5 else "某高校电子期刊数据库采购项目",
+                "tender",
+                "services",
+                "某政务服务局",
+                "src-b",
+                ["it_software"],
+                "800000",
+                None,
+            )
+            for i in range(6)
+        ],
+    }
+
+    class _FakeConn:
+        def execute(self, stmt, params=None):
+            sql = str(stmt)
+            if "SET TRANSACTION READ ONLY" in sql:
+                return SimpleNamespace(all=lambda: [])
+            cat = (params or {})["cat"]
+            lim = (params or {})["lim"]
+            return SimpleNamespace(all=lambda: fake_rows_by_cat.get(cat, [])[:lim])
+
+    class _FakeDB:
+        def __init__(self):
+            self.closed = False
+
+        @contextmanager
+        def tx(self):
+            assert not self.closed
+            yield _FakeConn()
+
+        def close(self):
+            self.closed = True
+
+    dbs: list[_FakeDB] = []
+
+    def _open_fake(_dsn):
+        d = _FakeDB()
+        dbs.append(d)
+        return d
+
+    monkeypatch.setattr(cpe, "open_pg_database", _open_fake)
+
+    class _FakeStreamClient:
+        def __init__(self):
+            self.responses = self
+
+        def stream(self, **kwargs):
+            assert dbs[-1].closed  # LLM call must happen strictly outside open DB tx/connection
+            txt = kwargs["input"]
+            is_fp = ("空调维修保养服务项目" in txt) or ("电子期刊数据库采购项目" in txt)
+            judgement = cpe.CategoryEvalJudgement(
+                verdict="FP" if is_fp else "TP",
+                suggested_category="other_service" if is_fp else "medical_equipment",
+                rationale="测试判定",
+            )
+
+            class _Ctx:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+                def __iter__(self):
+                    return iter((SimpleNamespace(type="response.completed"),))
+
+                def get_final_response(self):
+                    return SimpleNamespace(
+                        output_parsed=judgement,
+                        usage=SimpleNamespace(
+                            input_tokens=10,
+                            output_tokens=5,
+                            output_tokens_details=SimpleNamespace(reasoning_tokens=2),
+                        ),
+                    )
+
+            return _Ctx()
+
+    rep = cpe.run_category_precision_eval(
+        dom_dsn="postgresql://readonly@127.0.0.1:5432/dom",
+        llm_env_file=env_file,
+        categories=("medical_equipment", "it_software"),
+        per_category=6,
+        audit_per_category=3,
+        seed=20261214,
+        packs_dir=tmp_path / "no-packs",
+        workers=2,
+        client_factory=_FakeStreamClient,
+    )
+    assert rep["overall"]["sampled"] == 12
+    assert rep["overall"]["tp"] == 9
+    assert rep["overall"]["fp"] == 3
+    assert rep["overall"]["errors"] == 0
+    assert rep["overall"]["precision"] == 0.75
+    assert rep["usage"] == {"input_tokens": 120, "output_tokens": 60, "reasoning_tokens": 24}
+    assert len(rep["categories"]["medical_equipment"]["audit_subset"]) == 3
+    assert len(rep["categories"]["medical_equipment"]["fp_samples"]) == 2
+    assert len(rep["categories"]["it_software"]["fp_samples"]) == 1
+
+    # Audit subset selection must be deterministic for the same seed
+    rep2 = cpe.run_category_precision_eval(
+        dom_dsn="postgresql://readonly@127.0.0.1:5432/dom",
+        llm_env_file=env_file,
+        categories=("medical_equipment", "it_software"),
+        per_category=6,
+        audit_per_category=3,
+        seed=20261214,
+        packs_dir=tmp_path / "no-packs",
+        workers=2,
+        client_factory=_FakeStreamClient,
+    )
+    assert [x["fact_id"] for x in rep["categories"]["medical_equipment"]["audit_subset"]] == [
+        x["fact_id"] for x in rep2["categories"]["medical_equipment"]["audit_subset"]
+    ]

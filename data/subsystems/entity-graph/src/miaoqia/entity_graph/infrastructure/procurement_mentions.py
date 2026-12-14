@@ -373,7 +373,7 @@ def lookup_profiles(
     clean_prefixes = [
         p for p in dict.fromkeys(prefix_names)
         if p and len(p) >= 2 and (not p.isascii() or len(p) > 2)
-    ][:8]
+    ][:32]
     raw_contains: list[str] = []
     if contains_query:
         raw_contains.append(contains_query)
@@ -383,7 +383,7 @@ def lookup_profiles(
     clean_contains = [
         cq for cq in raw_contains
         if cq and len(cq) >= 2 and (not cq.isascii() or len(cq) > 2)
-    ][:8]
+    ][:32]
     if uscc is None and not clean_exact and not clean_contains:
         return []
 
@@ -396,6 +396,7 @@ def lookup_profiles(
     if clean_exact:
         indexed_clauses.append("name_norm = ANY(:exact_names)")
     if clean_contains:
+        cjk_like_pats: list[str] = []
         indexed_like_parts: list[str] = []
         short_cjk_terms: list[str] = []
         short_like_parts: list[str] = []
@@ -403,14 +404,19 @@ def lookup_profiles(
             pkey = f"like_pat_{idx}"
             if len(term) >= 3:
                 # >=3-char LIKE/ILIKE uses ent_public_org_profiles_name_norm_trgm GIN index.
-                op = "ILIKE" if _has_ascii_alpha(term) else "LIKE"
-                indexed_like_parts.append(f"name_norm {op} :{pkey} ESCAPE '\\'")
-                params[pkey] = f"%{_escape_like(term)}%"
+                if _has_ascii_alpha(term):
+                    indexed_like_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
+                    params[pkey] = f"%{_escape_like(term)}%"
+                else:
+                    cjk_like_pats.append(f"%{_escape_like(term)}%")
             elif _has_ascii_alpha(term):
                 short_like_parts.append(f"name_norm ILIKE :{pkey} ESCAPE '\\'")
                 params[pkey] = f"%{_escape_like(term)}%"
             else:
                 short_cjk_terms.append(term)
+        if cjk_like_pats:
+            indexed_like_parts.append("name_norm LIKE ANY(CAST(:cjk_like_pats AS text[]))")
+            params["cjk_like_pats"] = cjk_like_pats
         if indexed_like_parts:
             indexed_clauses.append("(" + " OR ".join(indexed_like_parts) + ")")
         if short_cjk_terms:

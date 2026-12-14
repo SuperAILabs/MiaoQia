@@ -351,6 +351,22 @@ org_clean:
   - {id: oc_157, raw: "浙江大学医学院附属第一医院(之江院区)", exp_clean: "浙江大学医学院附属第一医院(之江院区)", exp_key: "浙江大学医学院附属第一医院(之江院区)", exp_junk: false}
   - {id: oc_158, raw: "南京鼓楼医院(南京大学医学院附属鼓楼医院)", exp_clean: "南京鼓楼医院", exp_key: "南京鼓楼医院", exp_junk: false}
   - {id: oc_159, raw: "青海嘉洋建设工程有限公司(评审总得分:93.16分,综合排序第一)", exp_clean: "青海嘉洋建设工程有限公司", exp_key: "青海嘉洋建设工程有限公司", exp_junk: false}
+  - {id: oc_160, raw: "泰山电建集团有限公司的项目负责人：孟铁成", exp_clean: "泰山电建集团有限公司", exp_key: "泰山电建集团有限公司", exp_junk: false}
+  - {id: oc_161, raw: "温州老年病医院有限公司提出异议的渠道和方式：书面提出", exp_clean: "温州老年病医院有限公司", exp_key: "温州老年病医院有限公司", exp_junk: false}
+  - {id: oc_162, raw: "洮南市广裕达汽车修配厂投标折扣：91%", exp_clean: "洮南市广裕达汽车修配厂", exp_key: "洮南市广裕达汽车修配厂", exp_junk: false}
+  - {id: oc_163, raw: "贵州中交德余高速公路有限公司；④证明材料：《营业执照》", exp_clean: "贵州中交德余高速公路有限公司", exp_key: "贵州中交德余高速公路有限公司", exp_junk: false}
+  - {id: oc_164, raw: "某某建设有限公司 质量标准:合格", exp_clean: "某某建设有限公司", exp_key: "某某建设有限公司", exp_junk: false}
+  - {id: oc_165, raw: "某某建筑有限公司,工期:90日历天", exp_clean: "某某建筑有限公司", exp_key: "某某建筑有限公司", exp_junk: false}
+  - {id: oc_166, raw: "包件 4：苏州仕泰得智能科技有限公司", exp_clean: "苏州仕泰得智能科技有限公司", exp_key: "苏州仕泰得智能科技有限公司", exp_junk: false}
+  - {id: oc_167, raw: "一标段：宁夏众冠时越商贸有限公司", exp_clean: "宁夏众冠时越商贸有限公司", exp_key: "宁夏众冠时越商贸有限公司", exp_junk: false}
+  - {id: oc_168, raw: "西充县农业农村局（代建单位：西充县安汉产业投资集团有限公司）", exp_clean: "西充县农业农村局", exp_key: "西充县农业农村局", exp_junk: false}
+  - {id: oc_169, raw: "贵州贵安产业投资有限公司、发包人：贵州贵安新区开发投资有限公司", exp_clean: "贵州贵安产业投资有限公司", exp_key: "贵州贵安产业投资有限公司", exp_junk: false}
+  - {id: oc_170, raw: "开户银行：中国工商银行", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_171, op: expand_org_query, raw: "中铁", exp_contains: ["中铁", "中国中铁股份有限公司", "中国中铁", "中国铁建股份有限公司", "中国铁建"], exp_not_contains: [], exp_excludes: []}
+  - {id: oc_172, op: expand_org_query, raw: "中国中铁", exp_contains: ["中国中铁股份有限公司", "中国中铁", "中铁一局", "中铁四局", "中铁建工", "中铁大桥局", "中铁隧道局"], exp_not_contains: ["中铁", "中国铁建股份有限公司", "中国铁建", "中铁建", "中铁十一局", "中铁建设", "中铁城建"], exp_excludes: []}
+  - {id: oc_173, op: expand_org_query, raw: "中国铁建", exp_contains: ["中国铁建股份有限公司", "中国铁建", "中铁建", "中铁十一局", "中铁二十五局", "中铁建设", "中铁城建", "中铁第一勘察设计院"], exp_not_contains: ["中铁", "中国中铁股份有限公司", "中国中铁", "中铁一局", "中铁四局", "中铁建工"], exp_excludes: ["中铁建工"]}
+  - {id: oc_174, op: expand_org_query, raw: "中铁建", exp_contains: ["中国铁建股份有限公司", "中国铁建", "中铁建", "中铁十一局", "中铁二十五局", "中铁建设", "中铁城建"], exp_not_contains: ["中铁", "中国中铁股份有限公司", "中国中铁", "中铁一局", "中铁四局", "中铁建工"], exp_excludes: ["中铁建工"]}
+  - {id: oc_175, raw: "辽宁能源煤电产业股份有限公司隔绝式化学氧自救器联系人:杨晓莹电话:13591672818招标代理机构:辽宁省能源产业控股集团集采中心有限公司", exp_clean: "辽宁能源煤电产业股份有限公司", exp_key: "辽宁能源煤电产业股份有限公司", exp_junk: false}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}

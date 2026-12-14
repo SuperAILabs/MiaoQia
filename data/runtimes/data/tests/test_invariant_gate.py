@@ -145,6 +145,12 @@ class _MockServer:
                 elif self.path.startswith("/v1/evidence/"):
                     evid = self.path.split("/")[-1]
                     self._send(200, {"evidence_id": evid, "source": {"url": "https://example.gov.cn/n/1"}})
+                elif self.path == "/_nodes/stats/jvm":
+                    self._send(200, {"nodes": {"n1": {"jvm": {"mem": {
+                        "heap_used_in_bytes": 268435456,
+                        "heap_used_percent": 52,
+                        "pools": {"old": {"used_in_bytes": 134217728, "max_in_bytes": 335544320}},
+                    }}}}})
                 else:
                     self._send(404, {"code": "not_found"})
 
@@ -176,8 +182,14 @@ class _MockServer:
                             buckets = [{"key": b, "doc_count": 3} for b in s["brands"]]
                             self._send(200, {"aggregations": {"top_brands": {"buckets": buckets}}})
                 elif self.path == "/v1/search/analytics":
+                    q = body.get("query") or {}
+                    tp_val = s.get("analytics_total_projects", 1)
+                    if "notice_type" in q or "procurement_category" in q or "category" in q:
+                        skey = q.get("notice_type") or q.get("procurement_category") or q.get("category")
+                        tp_val = (s.get("slice_analytics_projects") or {}).get(skey, tp_val)
                     self._send(200, {
                         "total_notices": s["active_count"],
+                        "total_projects": tp_val,
                         "top_buyers": [{"value": s["buyer"], "notice_count": 1, "project_count": 1, "amount_sum_cny": 0}],
                         "top_winners": [{"value": s["winner"], "notice_count": 1, "project_count": 1, "amount_sum_cny": 100000}],
                         "top_candidates": [],
@@ -185,7 +197,15 @@ class _MockServer:
                     })
                 elif self.path == "/v1/search":
                     q = body.get("query") or {}
-                    if body.get("sort") == "published_desc":
+                    if body.get("group_by") == "project":
+                        skey = q.get("notice_type") or q.get("procurement_category") or q.get("category") or "global"
+                        th_val = (s.get("slice_group_project_hits") or {}).get(skey, 1)
+                        self._send(200, {
+                            "total_hits": th_val,
+                            "facets": s.get("search_facets", {"regions": []}),
+                            "hits": [],
+                        })
+                    elif body.get("sort") == "published_desc":
                         self._send(200, {"total_hits": 2, "hits": s["sort_hits"]})
                     elif q.get("sme_reserved") is False:
                         self._send(200, {"total_hits": 1, "hits": s["sme_false_hits"]})
@@ -777,7 +797,7 @@ def test_inv07_scopes_conflicts_to_active_generation_and_allows_page2_null_total
             n = int(self.headers.get("Content-Length") or "0")
             body = json.loads(self.rfile.read(n).decode()) if n else {}
             if self.path == "/v1/search/analytics":
-                out = {"total_notices": 1}
+                out = {"total_notices": 1, "total_projects": 1}
             elif self.path == "/v1/search":
                 q = body.get("query") or {}
                 if q.get("sme_reserved") is False:
@@ -1037,9 +1057,15 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
                     n = int(self.headers.get("Content-Length") or "0")
                     body = json.loads(self.rfile.read(n).decode()) if n else {}
                     if self.path == "/v1/search/analytics":
-                        out = {"total_notices": analytics_raw_total if body.get("dedup_mode") == "raw" else analytics_auto_total}
+                        out = {
+                            "total_notices": analytics_raw_total if body.get("dedup_mode") == "raw" else analytics_auto_total,
+                            "total_projects": 2,
+                        }
                     elif self.path == "/v1/search":
-                        out = {"total_hits": 2, "hits": [{"ref": {"kind": "notice", "id": seeded["f_id"]}, "summary": {"sme_reserved": False}}]}
+                        if body.get("group_by") == "project":
+                            out = {"total_hits": 2, "hits": []}
+                        else:
+                            out = {"total_hits": 2, "hits": [{"ref": {"kind": "notice", "id": seeded["f_id"]}, "summary": {"sme_reserved": False}}]}
                     elif self.path == "/v1/search/watches":
                         raw = json.dumps({"id": "swt_dup", "query": {}}).encode()
                         self.send_response(201)
@@ -1287,6 +1313,8 @@ def test_wave18a_inv07_multilot_and_inv04_analytics_guard(gate_dbs):
             bf_res = backfill_award_lines(dom_db, excluded_sources=frozenset())
             assert bf_res["error_count"] == 0, bf_res
 
+        mock_mode = {"bad_analytics": False}
+
         class ParityAndBadAnalyticsMock(BaseHTTPRequestHandler):
             def log_message(self, fmt, *args):  # noqa: ARG002
                 return
@@ -1310,10 +1338,13 @@ def test_wave18a_inv07_multilot_and_inv04_analytics_guard(gate_dbs):
                 n = int(self.headers.get("Content-Length") or "0")
                 body = json.loads(self.rfile.read(n).decode()) if n else {}
                 if self.path == "/v1/search/analytics":
-                    # Intentionally return total_projects > total_notices so INV-04 catches it!
-                    out = {"total_notices": 3, "total_projects": 4, "top_buyers": [], "top_winners": [], "top_candidates": [], "top_brands": []}
+                    tp = 4 if mock_mode["bad_analytics"] else 2
+                    out = {"total_notices": 3, "total_projects": tp, "top_buyers": [], "top_winners": [], "top_candidates": [], "top_brands": []}
                 elif self.path == "/v1/search":
-                    out = {"total_hits": 3, "hits": [{"ref": {"kind": "notice", "id": seeded["f_id"]}, "summary": {"sme_reserved": False}}]}
+                    if body.get("group_by") == "project":
+                        out = {"total_hits": 2, "hits": []}
+                    else:
+                        out = {"total_hits": 3, "hits": [{"ref": {"kind": "notice", "id": seeded["f_id"]}, "summary": {"sme_reserved": False}}]}
                 elif self.path == "/v1/search/watches":
                     raw = json.dumps({"id": "swt_m", "query": {}}).encode()
                     self.send_response(201)
@@ -1358,6 +1389,7 @@ def test_wave18a_inv07_multilot_and_inv04_analytics_guard(gate_dbs):
                 )
                 assert inv07["status"] == "PASS", inv07
                 assert inv07["metrics"]["pg_stage_deduped_notices"] == 3
+                mock_mode["bad_analytics"] = True
                 inv04 = check_inv04_canon_and_org_dossiers(
                     dom_db, None, excluded_sources=set(), opensearch_url=url, gateway_url=url, bearer="tok",
                 )
@@ -1648,5 +1680,170 @@ def test_wave19_inv04_full_scan_inv09_extreme_values_and_stress_gate(gate_dbs):
                 sr = run_stress_gate(gateway_url=srv.url, bearer_token="tok", workers=2, total_requests=16)
                 assert sr["verdict"] == "PASS", sr
                 assert sr["http_503_count"] == 0 and sr["watch_smoke_residue"] == 0
+    finally:
+        dom_db.close()
+
+
+def test_r22_r5_inv04_emptied_real_orgs_and_bank_header_allowlist(gate_dbs):
+    """P0 #1: INV-04 flags false-emptied real orgs as P0 FAIL while allowing legitimate bank headers."""
+    from miaoqia.kernel import db as kdb
+    import miaoqia.runtime_data.invariant_gate as ig
+    from miaoqia.runtime_data.invariant_gate import _is_false_emptied_real_org, check_inv04_canon_and_org_dossiers
+
+    assert _is_false_emptied_real_org("开户银行：中国工商银行") is False
+    assert _is_false_emptied_real_org("评标委员会：张三、李四") is False
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = kdb.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        with psycopg.connect(gate_dbs["dom"]) as dc:
+            row = dc.execute(
+                "SELECT content, value_hash, snapshot_ref FROM dom_fact_versions WHERE fact_id = %s AND version = 1",
+                (seeded["f_id"],),
+            ).fetchone()
+            base_content, snp_ref = dict(row[0]), row[2]
+            f_bank = ids.new("ntc")
+            content_bank = dict(base_content, id=f_bank, contract={"supplier": {"name_raw": "开户银行：中国工商银行"}})
+            dc.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'kbank', 0, 1)",
+                (f_bank,),
+            )
+            dc.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, now(), now())",
+                (f_bank, json.dumps(content_bank, ensure_ascii=False), "sha256:" + "1" * 64, snp_ref, ids.new("exr")),
+            )
+            dc.execute(
+                "INSERT INTO dom_proc_notices_current("
+                "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                ") VALUES (%s, 1, 'shenzhen-ggzy', 'contract', 'goods', '银行头测试合同', '深圳市南山区财政局', '440305', now(), now(), now(), now(), 'notice_body', false)",
+                (f_bank,),
+            )
+            dc.commit()
+
+        with reqctx.use(reqctx.service("test-inv04-empty")):
+            r_ok = check_inv04_canon_and_org_dossiers(dom_db, None, excluded_sources=set())
+            assert r_ok["metrics"]["emptied_real_orgs_total"] == 0
+            assert r_ok["status"] == "PASS"
+
+            f_bad = ids.new("ntc")
+            content_bad = dict(base_content, id=f_bad, contract={"supplier": {"name_raw": "虚假清空科技有限公司"}})
+            with psycopg.connect(gate_dbs["dom"]) as dc:
+                dc.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'kbadempty', 0, 1)",
+                    (f_bad,),
+                )
+                dc.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, now(), now())",
+                    (f_bad, json.dumps(content_bad, ensure_ascii=False), "sha256:" + "2" * 64, snp_ref, ids.new("exr")),
+                )
+                dc.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 1, 'shenzhen-ggzy', 'contract', 'goods', '空公司测试合同', '深圳市南山区财政局', '440305', now(), now(), now(), now(), 'notice_body', false)",
+                    (f_bad,),
+                )
+                dc.commit()
+
+            orig_clean = ig.clean_org_name
+            try:
+                ig.clean_org_name = lambda raw: "" if "虚假清空科技" in raw else orig_clean(raw)
+                r_bad = check_inv04_canon_and_org_dossiers(dom_db, None, excluded_sources=set())
+                assert r_bad["status"] == "FAIL"
+                assert r_bad["severity"] == "P0"
+                assert r_bad["metrics"]["emptied_real_orgs_total"] == 1
+            finally:
+                ig.clean_org_name = orig_clean
+    finally:
+        dom_db.close()
+
+
+def test_r22_r5_inv07_slice_parity_and_strict_all_stress_resources(gate_dbs, monkeypatch):
+    """P0 #4, P1 #6, P1 #7: stress resource_peaks, strict_all auto-stress FAIL propagation, INV-07 <40k slice parity."""
+    from miaoqia.kernel import db as kdb
+    import miaoqia.runtime_data.invariant_gate as ig
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = kdb.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        # 1. INV-07 < 40k slice mismatch -> FAIL
+        seeded["state"]["slice_analytics_projects"] = {"award": 100}
+        seeded["state"]["slice_group_project_hits"] = {"award": 105}
+        with reqctx.use(reqctx.service("test-inv07-slice")), _MockServer(seeded["state"]) as srv:
+            r7_bad = check_inv07_parity_replay_and_smoke(
+                dom_db,
+                excluded_sources=set(),
+                opensearch_url=srv.url,
+                gateway_url=srv.url,
+                bearer="tok",
+                cross_surface_samples=5,
+            )
+            assert r7_bad["status"] == "FAIL"
+            assert any("award" in f for f in r7_bad["failures"])
+
+            # 2. Match exact slices -> PASS + HLL threshold metric present
+            seeded["state"]["slice_group_project_hits"] = {"award": 100}
+            r7_ok = check_inv07_parity_replay_and_smoke(
+                dom_db,
+                excluded_sources=set(),
+                opensearch_url=srv.url,
+                gateway_url=srv.url,
+                bearer="tok",
+                cross_surface_samples=5,
+            )
+            assert r7_ok["status"] == "PASS", r7_ok["failures"]
+            assert r7_ok["metrics"]["global_hll_precision_threshold"] == 40_000
+            assert r7_ok["metrics"]["project_parity_slices"]["award"] == {
+                "search_total_hits": 100,
+                "analytics_total_projects": 100,
+                "exact_mode": True,
+                "diff": 0,
+            }
+
+            # 3. run_stress_gate collects PG + OpenSearch JVM resource_peaks
+            sr = ig.run_stress_gate(
+                gateway_url=srv.url,
+                bearer_token="tok",
+                dom_db=dom_db,
+                opensearch_url=srv.url,
+                workers=2,
+                total_requests=8,
+            )
+            assert sr["verdict"] == "PASS"
+            peaks = sr["resource_peaks"]
+            assert peaks["samples_collected"] >= 1
+            assert peaks["pg_peak_connections"] >= 1
+            assert peaks["pg_max_connections"] >= 1
+            assert peaks["opensearch_heap_peak_mb"] == 256.0
+            assert peaks["opensearch_heap_peak_pct"] == 52.0
+            assert peaks["opensearch_oldgen_peak_mb"] == 128.0
+            assert "data_api_peak_rss_mb" in peaks
+            assert "host_min_mem_available_mb" in peaks
+            assert "host_min_swap_free_mb" in peaks
+
+            # 4. strict_all=True runs stress_test automatically and fails overall verdict if stress fails
+            monkeypatch.setattr(
+                ig,
+                "run_stress_gate",
+                lambda **_kw: {"verdict": "FAIL", "http_503_count": 2, "resource_peaks": {}},
+            )
+            full_fail = ig.run_invariant_gate(
+                dom_dsn=gate_dbs["dom"],
+                evd_dsn=gate_dbs["evd"],
+                ent_dsn=gate_dbs["ent"],
+                opensearch_url=srv.url,
+                gateway_url=srv.url,
+                bearer_token="tok",
+                strict_all=True,
+                cross_surface_samples=5,
+            )
+            assert full_fail["verdict"] == "FAIL"
+            assert "STRESS-TEST" in full_fail["failed_invariants"]
+            assert full_fail["stress_test"]["verdict"] == "FAIL"
     finally:
         dom_db.close()

@@ -291,7 +291,7 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
     allow_reuse_address = True
-    request_queue_size = 128
+    request_queue_size = 32
 
     def __init__(
         self, address, tls: TLS, delegations, identity, routes, *, timeout=5.0, certificate_services=None,
@@ -328,7 +328,7 @@ class Server(ThreadingHTTPServer):
         )
         self.timeout_budget = timeout
         self.max_response_body = max_response_body
-        self.slots = threading.BoundedSemaphore(96)
+        self.slots = threading.BoundedSemaphore(32)
         super().__init__(address, Handler)
 
     def get_request(self):

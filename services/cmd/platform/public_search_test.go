@@ -4317,3 +4317,71 @@ func TestW19WS2AndWS3AuthorityFixes(t *testing.T) {
 
 func ptrBool(v bool) *bool { return &v }
 
+func TestP2_8_CREC_CRCC_UmbrellaOrgIsolation(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	disc := map[string]bool{"public:test": true}
+	makeAward := func(winners ...string) publicFactFields {
+		brs := make([]publicBidResultFields, 0, len(winners))
+		for _, w := range winners {
+			isW := true
+			brs = append(brs, publicBidResultFields{
+				Stage:    "award",
+				IsWinner: &isW,
+				Bidder:   &publicOrgField{NameRaw: w},
+			})
+		}
+		return publicFactFields{
+			Classification: contracts.PublicFactMetaClassificationPublic,
+			Domain:         "INF-PROC",
+			NoticeType:     "award",
+			RightsTags:     []string{"public:test"},
+			Title:          contracts.Text{Value: "某铁路工程项目中标公告"},
+			Lots:           []publicLotFields{{BidResults: brs}},
+		}
+	}
+
+	docs := map[string]publicFactFields{
+		"crec_hq":       makeAward("中国中铁股份有限公司"),
+		"crec_4":        makeAward("中铁四局集团有限公司"),
+		"crec_jiangong": makeAward("中铁建工集团有限公司"),
+		"crcc_hq":       makeAward("中国铁建股份有限公司"),
+		"crcc_11":       makeAward("中铁十一局集团有限公司"),
+		"crcc_jianshe":  makeAward("中铁建设集团有限公司"),
+		"jv_cross":      makeAward("中铁十一局集团有限公司", "中铁建工集团有限公司"),
+	}
+
+	checkWinnerAndText := func(qTerm string, wantMatch map[string]bool) {
+		t.Helper()
+		for name, doc := range docs {
+			want := wantMatch[name]
+			if got := doc.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Winner: qTerm}, ref, disc); got != want {
+				t.Errorf("Winner=%q on %s: got %v, want %v", qTerm, name, got, want)
+			}
+			if got := doc.matches(searchapi.PublicQuery{Kind: searchapi.PublicNotice, Text: qTerm}, ref, disc); got != want {
+				t.Errorf("Text=%q on %s: got %v, want %v", qTerm, name, got, want)
+			}
+		}
+	}
+
+	// 1. Broad "中铁" covers both CREC & CRCC + all bureaus
+	checkWinnerAndText("中铁", map[string]bool{
+		"crec_hq": true, "crec_4": true, "crec_jiangong": true,
+		"crcc_hq": true, "crcc_11": true, "crcc_jianshe": true,
+		"jv_cross": true,
+	})
+	// 2. "中国中铁" matches CREC & CREC bureaus only, never CRCC bureaus
+	checkWinnerAndText("中国中铁", map[string]bool{
+		"crec_hq": true, "crec_4": true, "crec_jiangong": true,
+		"crcc_hq": false, "crcc_11": false, "crcc_jianshe": false,
+		"jv_cross": true,
+	})
+	// 3. "中国铁建" & "中铁建" match CRCC & CRCC bureaus (and JV containing 中铁十一局), NEVER solo 中铁建工
+	for _, crccQ := range []string{"中国铁建", "中铁建"} {
+		checkWinnerAndText(crccQ, map[string]bool{
+			"crec_hq": false, "crec_4": false, "crec_jiangong": false,
+			"crcc_hq": true, "crcc_11": true, "crcc_jianshe": true,
+			"jv_cross": true,
+		})
+	}
+}
+

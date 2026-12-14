@@ -418,8 +418,8 @@ func buildPhraseTextClauseRaw(phrase string) any {
 }
 
 func buildPhraseTextClause(phrase string) any {
-	aliases, isBrand := PositiveTextAliases(phrase)
-	if len(aliases) <= 1 {
+	aliases, excludes, isBrand := PositiveTextQuery(phrase)
+	if len(aliases) <= 1 && len(excludes) == 0 {
 		return buildPhraseTextClauseRaw(phrase)
 	}
 	phraseLow := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(phrase)))
@@ -431,11 +431,12 @@ func buildPhraseTextClause(phrase string) any {
 		if strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(alias))) != phraseLow && IsAmbiguousShortASCIIAlias(alias) {
 			continue
 		}
-		should = append(should, map[string]any{"multi_match": map[string]any{
+		mm := map[string]any{"multi_match": map[string]any{
 			"query":  alias,
 			"fields": textSearchFields,
 			"type":   "phrase",
-		}})
+		}}
+		should = append(should, wrapAliasWithPrefixExcludes(mm, alias, excludes, textSearchFields))
 	}
 	should = append(should, termCaseInsensitive("identifiers", phrase))
 	return map[string]any{"bool": map[string]any{

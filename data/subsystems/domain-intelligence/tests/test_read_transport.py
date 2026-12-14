@@ -24,6 +24,21 @@ class Facts:
     def prepare_read(self, select, *, deadline):
         return select(self), INPUTS
 
+    def prepare_facts_batch_bundle(self, items, *, deadline=None):
+        loaded = [({"id": fid, "version": ver}, INPUTS) for fid, ver in items if ver == 2]
+        return loaded, set(), set(), {}
+
+    def resolve_facts_batch_extras(
+        self,
+        items,
+        *,
+        approved_sources=frozenset(),
+        need_project_links=True,
+        need_clusters=True,
+        deadline=None,
+    ):
+        return {}, {}
+
     def get_fact(self, fact_id, basis, *, version=None, deadline=None):
         self.calls.append(("get", fact_id, basis, version))
         return FactRead(basis, {"id": fact_id, "version": version or 2})
@@ -284,15 +299,21 @@ def test_missing_display_rejects_an_allowed_evidence_decision(monkeypatch):
 
 def test_get_facts_batch_attaches_optional_project_links():
     class BatchFacts(Facts):
-        def prepare_read_batch(self, items, *, deadline=None):
-            return [({"id": fid, "version": ver}, INPUTS) for fid, ver in items]
-
-        def project_links_batch(self, items, *, deadline=None):
-            return {
+        def resolve_facts_batch_extras(
+            self,
+            items,
+            *,
+            approved_sources=frozenset(),
+            need_project_links=True,
+            need_clusters=True,
+            deadline=None,
+        ):
+            links = {
                 f["id"]: {"project_id": "pp_00000000000000000000000001", "stage": "awarded", "notice_count": 3}
                 for f in items
                 if f["id"].startswith("ntc_")
             }
+            return links, {}
 
     facts, evidence = BatchFacts(), Evidence()
     admit = lambda op, inputs, deadline: (lambda remaining: None)
@@ -348,20 +369,19 @@ def test_get_fact_and_batch_attach_notice_temporals():
                 "first_observed_at": "2026-11-18T08:00:00Z",
             }
 
-        def prepare_read_batch(self, items, *, deadline=None):
-            return [({"id": fid, "version": ver}, INPUTS) for fid, ver in items]
-
-        def notice_temporals_batch(self, items, *, deadline=None):
-            return {
+        def prepare_facts_batch_bundle(self, items, *, deadline=None):
+            loaded = [({"id": fid, "version": ver}, INPUTS) for fid, ver in items]
+            temporals = {
                 f["id"]: {
                     "published_at": "2026-11-17T16:00:00Z",
                     "published_at_source": "portal_list",
                     "published_at_estimated": False,
                     "first_observed_at": "2026-11-18T08:00:00Z",
                 }
-                for f in items
+                for f, _ in loaded
                 if f["id"].startswith("ntc_")
             }
+            return loaded, set(), set(), temporals
 
     facts, evidence = TemporalFacts(), Evidence()
     admit = lambda op, inputs, deadline: (lambda remaining: None)
@@ -2855,9 +2875,6 @@ def test_wave17e_cross_portal_project_link_admission_in_get_fact_and_batch():
         def prepare_read(self, select, *, deadline=None):
             return FactRead(Basis("current"), {"id": "ntc_00000000000000000000000001", "version": 1, "rights_tags": ["public:portal-a"]}), (GROUP,)
 
-        def prepare_read_batch(self, items, *, deadline=None):
-            return [({"id": fid, "version": ver, "rights_tags": ["public:portal-a"]}, [{"source_id": "portal-a", "tags": ["public:portal-a"]}]) for fid, ver in items]
-
         def project_link_sources_batch(self, items, *, deadline=None):
             return {"portal-a", "portal-b"}
 
@@ -2868,6 +2885,30 @@ def test_wave17e_cross_portal_project_link_admission_in_get_fact_and_batch():
                 f["id"]: {"project_id": "pp_00000000000000000000000002", "stage": "awarded", "notice_count": 2}
                 for f in items
             }
+
+        def prepare_facts_batch_bundle(self, items, *, deadline=None):
+            loaded = [
+                ({"id": fid, "version": ver, "rights_tags": ["public:portal-a"]}, [{"source_id": "portal-a", "tags": ["public:portal-a"]}])
+                for fid, ver in items
+            ]
+            return loaded, set(), {"portal-a", "portal-b"}, {}
+
+        def resolve_facts_batch_extras(
+            self,
+            items,
+            *,
+            approved_sources=frozenset(),
+            need_project_links=True,
+            need_clusters=True,
+            deadline=None,
+        ):
+            if "portal-b" not in approved_sources:
+                return {}, {}
+            links = {
+                f["id"]: {"project_id": "pp_00000000000000000000000002", "stage": "awarded", "notice_count": 2}
+                for f in items
+            }
+            return links, {}
 
     confirmed_sids: list[str] = []
 

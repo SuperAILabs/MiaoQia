@@ -4044,18 +4044,22 @@ def _write_project(conn, revision, notice, project_id, members, prev, source_id,
             requirements.put(conn, project, closure)
         ac_val = (body.get("approval_code") or {}).get("value") if isinstance(body.get("approval_code"), dict) else None
         if isinstance(ac_val, str) and len(ac_val.strip()) >= 10:
-            if conn.execute(text("SELECT to_regclass('public.dom_project_approval_codes') IS NOT NULL")).scalar_one():
-                conn.execute(
-                    text("""
-                        INSERT INTO public.dom_project_approval_codes (project_id, approval_code)
-                        VALUES (:pid, :ac)
-                        ON CONFLICT (project_id) DO UPDATE
-                        SET approval_code = EXCLUDED.approval_code,
-                            recorded_at = now()
-                        WHERE dom_project_approval_codes.approval_code IS DISTINCT FROM EXCLUDED.approval_code
-                    """),
-                    {"pid": project_id, "ac": ac_val.strip()},
-                )
+            conn.execute(
+                text("""
+                    INSERT INTO public.dom_project_approval_codes (project_id, approval_code)
+                    VALUES (:pid, :ac)
+                    ON CONFLICT (project_id) DO UPDATE
+                    SET approval_code = EXCLUDED.approval_code,
+                        recorded_at = now()
+                    WHERE dom_project_approval_codes.approval_code IS DISTINCT FROM EXCLUDED.approval_code
+                """),
+                {"pid": project_id, "ac": ac_val.strip()},
+            )
+        else:
+            conn.execute(
+                text("DELETE FROM public.dom_project_approval_codes WHERE project_id = :pid"),
+                {"pid": project_id},
+            )
     return project
 
 
