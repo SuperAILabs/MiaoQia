@@ -31,7 +31,6 @@ from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
 from ..domain.clustering import _STAGE_BUCKET_BY_TYPE, _extract_orig_ref_hints, _extract_sequence_batch_token
 from ..domain.notice_projection import (
-    _DISQUALIFICATION_REASON_RE,
     _EPC_TAIL_SERVICE_RE,
     _JOINT_WORKS_SUP_RE,
     _LOT1_OR_UNIT_RAW_RE,
@@ -935,7 +934,9 @@ def _merge_lot_member_fields(
     if isinstance(l.get("ending"), dict):
         entry["ending"] = l["ending"]
     is_med_member = any(
-        isinstance(sc, dict) and isinstance(sc.get("category"), dict) and sc["category"].get("code") == "medical_equipment"
+        isinstance(sc, dict)
+        and isinstance(sc.get("category"), dict)
+        and sc["category"].get("code") in ("medical_equipment", "medical_consumables")
         for sc in (m.get("subject_categories") or ())
     )
     for br in l.get("bid_results") or ():

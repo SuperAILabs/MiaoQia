@@ -380,7 +380,7 @@ def extract_award_lines(
         agency_name = ag_clean or None
     proc_cat = proj.get("procurement_category")
     categories = list(proj.get("categories") or ())
-    is_medical = "medical_equipment" in categories
+    is_medical = "medical_equipment" in categories or "medical_consumables" in categories
     notice_brands = list(proj.get("brands") or ())
     rights_tags = list(fact.get("rights_tags") or (f"public:{source_id}",))
     eff_project_stage = project_stage or proj.get("project_stage") or derive_fallback_project_stage(fact) or None
@@ -1044,7 +1044,7 @@ def extract_award_brand_lines(
         lot_name=first_name,
     )
     categories = list(proj.get("categories") or ())
-    is_medical = "medical_equipment" in categories
+    is_medical = "medical_equipment" in categories or "medical_consumables" in categories
     budget_cny = proj.get("budget_cny")
     max_price_cny = _derive_max_price_cny(fact)
     award_cny = proj.get("award_amount_cny")

@@ -711,6 +711,47 @@ def _release_lease(
     )
 
 
+def _acquire_reextract_lock_and_check_rule_rev(
+    conn: Connection,
+    *,
+    snapshot_id: str,
+    cleaner_version: str,
+    owner_id: str | None,
+    verify_base_rev: bool,
+    expected_base_rev_id: str | None,
+) -> bool:
+    locked = conn.execute(
+        text("SELECT pg_try_advisory_xact_lock(hashtext('evd:reextract'), hashtext(:s))"),
+        {"s": snapshot_id},
+    ).scalar_one()
+    if not locked:
+        log.warning("clean persist skipped due to concurrent reextract lock snapshot=%s", snapshot_id)
+        if owner_id is not None:
+            _release_lease(conn, snapshot_id=snapshot_id, cleaner_version=cleaner_version, owner_id=owner_id)
+        return False
+    if verify_base_rev:
+        latest_rule_rev = conn.execute(
+            text("""
+                SELECT id FROM evd_extraction_revisions
+                WHERE snapshot_id = :s AND extractor NOT LIKE 'proc.llm-cleaner@%'
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+            """),
+            {"s": snapshot_id},
+        ).scalar_one_or_none()
+        if latest_rule_rev != expected_base_rev_id:
+            log.warning(
+                "clean persist skipped due to drifted rule revision snapshot=%s expected=%s actual=%s",
+                snapshot_id,
+                expected_base_rev_id,
+                latest_rule_rev,
+            )
+            if owner_id is not None:
+                _release_lease(conn, snapshot_id=snapshot_id, cleaner_version=cleaner_version, owner_id=owner_id)
+            return False
+    return True
+
+
 def _record_cleaning_run(
     conn: Connection,
     *,
@@ -729,7 +770,18 @@ def _record_cleaning_run(
     rule_llm_diff: dict[str, Any] | None = None,
     verification_stats: dict[str, Any] | None = None,
     owner_id: str | None = None,
-) -> None:
+    verify_base_rev: bool = False,
+    expected_base_rev_id: str | None = None,
+) -> bool:
+    if verify_base_rev and not _acquire_reextract_lock_and_check_rule_rev(
+        conn,
+        snapshot_id=snapshot_id,
+        cleaner_version=cleaner_version,
+        owner_id=owner_id,
+        verify_base_rev=True,
+        expected_base_rev_id=expected_base_rev_id,
+    ):
+        return False
     conn.execute(
         text("""
             INSERT INTO evd_cleaning_runs (
@@ -777,6 +829,7 @@ def _record_cleaning_run(
     )
     if owner_id is not None:
         _release_lease(conn, snapshot_id=snapshot_id, cleaner_version=cleaner_version, owner_id=owner_id)
+    return True
 
 
 def _persist_non_procurement_supersession(
@@ -875,7 +928,19 @@ def _persist_cleaned_revision(
     verification_stats: dict[str, Any] | None = None,
     owner_id: str | None = None,
     created_at: datetime | None = None,
+    verify_base_rev: bool = False,
+    expected_base_rev_id: str | None = None,
 ) -> str | None:
+    if not _acquire_reextract_lock_and_check_rule_rev(
+        conn,
+        snapshot_id=snapshot_id,
+        cleaner_version=cleaner_version,
+        owner_id=owner_id,
+        verify_base_rev=verify_base_rev,
+        expected_base_rev_id=expected_base_rev_id,
+    ):
+        return None
+
     existing = conn.execute(
         text("SELECT id FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
         {"s": snapshot_id, "e": cleaner_version},
@@ -1474,7 +1539,7 @@ def _process_candidate(
 
         if not result.facts:
             with database.tx() as conn:
-                _record_cleaning_run(
+                recorded = _record_cleaning_run(
                     conn,
                     snapshot_id=snap_id,
                     cleaner_version=cleaner_version,
@@ -1486,8 +1551,10 @@ def _process_candidate(
                     reasoning_tokens=outcome.reasoning_tokens,
                     latency_ms=outcome.latency_ms,
                     owner_id=owner_id,
+                    verify_base_rev=True,
+                    expected_base_rev_id=rule_rev_id,
                 )
-            return _ItemOutcome(status="unchanged", **usage_kwargs)
+            return _ItemOutcome(status=("unchanged" if recorded else "skipped"), **usage_kwargs)
 
         rule_llm_diff = (
             cleaner.diff(base_fact, result.facts[0], raw_candidate=outcome.candidate)
@@ -1519,7 +1586,7 @@ def _process_candidate(
             )
             if not fields_added:
                 with database.tx() as conn:
-                    _record_cleaning_run(
+                    recorded = _record_cleaning_run(
                         conn,
                         snapshot_id=snap_id,
                         cleaner_version=cleaner_version,
@@ -1533,13 +1600,15 @@ def _process_candidate(
                         rule_llm_diff=rule_llm_diff,
                         verification_stats=tier_stats,
                         owner_id=owner_id,
+                        verify_base_rev=True,
+                        expected_base_rev_id=rule_rev_id,
                     )
-                return _ItemOutcome(status="unchanged", **usage_kwargs)
+                return _ItemOutcome(status=("unchanged" if recorded else "skipped"), **usage_kwargs)
             rev_warnings = list((final_fact.get("quality") or {}).get("warnings") or [])
 
         if not cleaner.is_complete(final_fact):
             with database.tx() as conn:
-                _record_cleaning_run(
+                recorded = _record_cleaning_run(
                     conn,
                     snapshot_id=snap_id,
                     cleaner_version=cleaner_version,
@@ -1554,8 +1623,10 @@ def _process_candidate(
                     rule_llm_diff=rule_llm_diff,
                     verification_stats=tier_stats,
                     owner_id=owner_id,
+                    verify_base_rev=True,
+                    expected_base_rev_id=rule_rev_id,
                 )
-            return _ItemOutcome(status="unchanged", **usage_kwargs)
+            return _ItemOutcome(status=("unchanged" if recorded else "skipped"), **usage_kwargs)
 
         if any(part.required and part.status == "pending" for part in attachments):
             if not any(isinstance(w, dict) and w.get("code") == "REQUIRED_ATTACHMENT_PENDING" for w in rev_warnings):
@@ -1567,7 +1638,7 @@ def _process_candidate(
         q_status = quality_status(errors, rev_warnings, [final_fact])
         if errors or q_status == "suspect":
             with database.tx() as conn:
-                _record_cleaning_run(
+                recorded = _record_cleaning_run(
                     conn,
                     snapshot_id=snap_id,
                     cleaner_version=cleaner_version,
@@ -1582,8 +1653,10 @@ def _process_candidate(
                     rule_llm_diff=rule_llm_diff,
                     verification_stats=tier_stats,
                     owner_id=owner_id,
+                    verify_base_rev=True,
+                    expected_base_rev_id=rule_rev_id,
                 )
-            return _ItemOutcome(status="error", **usage_kwargs)
+            return _ItemOutcome(status=("error" if recorded else "skipped"), **usage_kwargs)
 
         # 5. Persist revision + evidence refs + outbox event + cleaning run atomically (releasing lease).
         token = otel_context.attach(tracing.context_from(root_traceparent()))
@@ -1607,6 +1680,8 @@ def _process_candidate(
                     rule_llm_diff=rule_llm_diff,
                     verification_stats=tier_stats,
                     owner_id=owner_id,
+                    verify_base_rev=True,
+                    expected_base_rev_id=rule_rev_id,
                 )
             if new_rev is None:
                 return _ItemOutcome(status="skipped", **usage_kwargs)

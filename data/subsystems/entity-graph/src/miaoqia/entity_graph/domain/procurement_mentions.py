@@ -247,7 +247,8 @@ def extract_tier_c_brand_candidates(fact: dict) -> list[BrandCandidateObservatio
                     for cat in item.get("categories") or []:
                         if isinstance(cat, dict) and isinstance(cat.get("code"), str) and cat["code"].strip():
                             raw_cats.append(cat["code"].strip())
-    is_medical = "medical_equipment" in filter_blocked_categories(raw_cats, title)
+    filtered_cats = filter_blocked_categories(raw_cats, title)
+    is_medical = "medical_equipment" in filtered_cats or "medical_consumables" in filtered_cats
 
     raw_brand_values: list[str] = []
     for lot in fact.get("lots") or []:

@@ -284,7 +284,7 @@ def _check_canon_and_guards(sample_name: str, idx: int, got: dict, doc: Document
                 failures.append(
                     f"  {sample_name}#{idx} canon/procurement_category：期望 {checks['procurement_category']!r}，实际 {got_pcat!r}"
                 )
-        is_med = "medical_equipment" in subj_codes
+        is_med = "medical_equipment" in subj_codes or "medical_consumables" in subj_codes
         if "brands_exact" in checks or "brands_forbidden" in checks:
             full_text = "\n".join(u.text for u in doc.units())
             got_brands = extract_brands_from_text(full_text, strong_only=False, is_medical=is_med)

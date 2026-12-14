@@ -3461,7 +3461,7 @@ def test_e2_3_it_subcategory_tags_and_e2_2_eligibility_precision():
         "在“信用中国”网站查询，无被列入失信被执行人及其他不符合《中华人民共和国政府采购法》第二十二条规定条件的信用记录"
     ) is False
     assert is_disqualification_reason_text("须提供类似业绩合同，未提供者不得分") is False
-    assert is_disqualification_reason_text("资格审查不通过，未提供不分包声明") is True
+    assert is_disqualification_reason_text("资格审查不通过，未提供不分包声明") is True  # ntc_01M99TNVH7YCGCMTNPYTKA2YC1
 
     # IT subcategories
     assert "IT-商用成品软件" in derive_it_subcategory_tags("某单位WPS正版办公软件及达梦数据库采购项目", [], ["it_software"], "goods")
@@ -3481,7 +3481,7 @@ def test_e2_3_it_subcategory_tags_and_e2_2_eligibility_precision():
         "lots": [{
             "requirements": [
                 {"kind": "credit", "text": {"value": "无被列入失信被执行人及其他不符合《中华人民共和国政府采购法》第二十二条规定条件的信用记录"}},
-                {"kind": "qualification", "text": {"value": "资格审查不通过，未提供不分包声明"}},
+                {"kind": "qualification", "text": {"value": "资格审查不通过，未提供不分包声明"}},  # ntc_01M99TNVH7YCGCMTNPYTKA2YC1
             ],
         }],
     })
@@ -3494,6 +3494,18 @@ def test_e2_3_it_subcategory_tags_and_e2_2_eligibility_precision():
         "无被列入失信被执行人及其他不符合《中华人民共和国政府采购法》第二十二条规定条件的信用记录",
     ]
 
-
+    cons_meta = extract_search_metadata_fields({
+        "id": "ntc_01M89W00000000000000000098",
+        "notice_type": "tender",
+        "procurement_category": "goods",
+        "title": {"value": "某医院一次性医用耗材及体外诊断试剂采购项目"},
+        "subject_categories": [{"category": {"code": "medical_consumables"}}],
+        "lots": [{
+            "lot_key": "1",
+            "items": [{"name": {"value": "检验试剂"}, "brand_required": {"value": "迈瑞医疗"}}],
+        }],
+    })
+    assert cons_meta["categories"] == ["medical_consumables"]
+    assert cons_meta["brands"] == ["迈瑞"]
 
 

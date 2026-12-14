@@ -2507,5 +2507,5 @@ def test_e2_2_disqualification_precision_and_art22_preservation():
         "提供加盖业主单位公章的工作经验证明材料，证明材料缺项或未提供的不得分。"
     ) is False
     assert _is_disqualification_reason("乙公司未填报任何业绩，资格文件不合格") is True
-    assert _is_disqualification_reason("未提供不分包声明") is True
+    assert _is_disqualification_reason("未提供不分包声明") is True  # ntc_01M99TNVH7YCGCMTNPYTKA2YC1
     assert _is_disqualification_reason("中标候选人不符合资格要求，资格审查不通过") is True

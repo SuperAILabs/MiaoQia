@@ -97,7 +97,7 @@ class BenchRecord:
 
 def _domain_bucket(pcat: str | None, categories: list[str] | tuple[str, ...]) -> str:
     cats = set(categories or ())
-    if "medical_equipment" in cats:
+    if "medical_equipment" in cats or "medical_consumables" in cats:
         return "medical_equipment"
     if "it_software" in cats or "security_weak_current" in cats:
         return "it_security"

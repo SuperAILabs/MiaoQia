@@ -658,4 +658,37 @@ func TestWave18CTaxonomyRegionDisplayAndOrgHygiene(t *testing.T) {
 			t.Errorf("ExpandOrgAliases(%q) missing %q in %v", pair[0], pair[1], got)
 		}
 	}
+
+	if got := ClassifyTitleSubjectCategories("某医院一次性医用耗材及体外诊断试剂采购项目"); !slices.Equal(got, []string{"medical_consumables"}) {
+		t.Errorf("ClassifyTitleSubjectCategories consumables = %v, want [medical_consumables]", got)
+	}
+	if !IsBlockedMedicalConsumablesTitle("某医院医用耗材SPD供应链管理服务项目", "") {
+		t.Errorf("expected SPD logistics service to be blocked for medical_consumables")
+	}
+	if !IsBlockedMedicalTitle("重庆医科大学超声医学工程国家重点实验室采购实验专用设备一批(CQS26A05416)中标（成交）结果公告", "") {
+		t.Errorf("expected 超声医学工程国家重点实验室实验专用设备 to be blocked for medical_equipment")
+	}
+	if got := ClassifyTitleSubjectCategories("重庆医科大学超声医学工程国家重点实验室采购实验专用设备一批(CQS26A05416)中标（成交）结果公告"); len(got) != 0 {
+		t.Errorf("ClassifyTitleSubjectCategories 超声医学工程实验室 = %v, want []", got)
+	}
+	for in, want := range map[string]string{
+		"合肥某医疗科技有限公司中标价格：1280000元":       "合肥某医疗科技有限公司",
+		"安徽某生物科技有限公司,拟中标价：880000.00元":  "安徽某生物科技有限公司",
+		"某某公司 综合得分：92.5":                  "某某公司",
+		"某某公司评标得分91.2":                   "某某公司",
+		"某某有限公司】联系人：张三":                 "某某有限公司",
+	} {
+		if got := CleanOrgName(in); got != want {
+			t.Errorf("CleanOrgName(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if !IsDisqualificationReasonText("资格审查不通过，未提供不分包声明") {
+		t.Errorf("expected disqualification reason to return true")
+	}
+	if IsDisqualificationReasonText("须提供类似业绩合同，未提供者不得分") {
+		t.Errorf("expected prospective scoring rule not to be treated as disqualification")
+	}
+	if got := DeriveITSubcategoryTags("某厅2026年WPS正版软件采购项目", nil, []string{"it_software"}, "goods"); !slices.Contains(got, "IT-商用成品软件") {
+		t.Errorf("DeriveITSubcategoryTags missing IT-商用成品软件: %v", got)
+	}
 }

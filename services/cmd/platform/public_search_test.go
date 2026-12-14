@@ -4216,4 +4216,19 @@ func TestE23NormalizeProcurementCategoryAndITSubcategoryTagsParity(t *testing.T)
 	if got := fNonIT.semanticTags(); len(got) != 0 {
 		t.Fatalf("expected no IT subcategory tags on non-IT fact, got %v", got)
 	}
+
+	var fConsumables publicFactFields
+	_ = json.Unmarshal([]byte(`{
+		"notice_type":"tender",
+		"procurement_category":"goods",
+		"title":{"value":"某医院一次性医用耗材及体外诊断试剂采购项目"},
+		"subject_categories":[{"category":{"code":"medical_consumables"}}],
+		"lots":[{"lot_key":"1","items":[{"name":{"value":"检验试剂"},"brand_required":{"value":"迈瑞"}}]}]
+	}`), &fConsumables)
+	if !fConsumables.hasCategory("medical_consumables") {
+		t.Fatalf("expected medical_consumables category on consumables notice")
+	}
+	if got := fConsumables.brands(); !slices.Equal(got, []string{"迈瑞"}) {
+		t.Fatalf("expected medical brand extraction parity for medical_consumables, got %v", got)
+	}
 }

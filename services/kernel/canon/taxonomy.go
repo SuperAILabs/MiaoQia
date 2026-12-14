@@ -31,6 +31,12 @@ var (
 	taxSubjectAliases        map[string]string
 	taxSubjectSpecs          []compiledSubjectSpec
 	taxSpecByCode            map[string]compiledSubjectSpec
+	taxDisqReasonRe          *regexp.Regexp
+	taxDisqHardCues          []string
+	taxDisqProspectiveCues   []string
+	taxITEligibleCats        map[string]bool
+	taxITCOTSDevBlockCues    []string
+	taxITTags                []contractcanon.ITSubcategoryTagSpec
 )
 
 func buildCIMap(in map[string]string) map[string]string {
@@ -86,6 +92,20 @@ func initTaxonomy(b *contractcanon.Bundle) {
 		taxSubjectSpecs = append(taxSubjectSpecs, cs)
 		taxSpecByCode[cs.code] = cs
 	}
+
+	taxDisqReasonRe = nil
+	if t.DisqualificationRules.ReasonPattern != "" {
+		taxDisqReasonRe = regexp.MustCompile(t.DisqualificationRules.ReasonPattern)
+	}
+	taxDisqHardCues = t.DisqualificationRules.HardCues
+	taxDisqProspectiveCues = t.DisqualificationRules.ProspectiveCues
+
+	taxITEligibleCats = make(map[string]bool, len(t.ITSubcategoryRules.EligibleCategories))
+	for _, c := range t.ITSubcategoryRules.EligibleCategories {
+		taxITEligibleCats[c] = true
+	}
+	taxITCOTSDevBlockCues = t.ITSubcategoryRules.COTSDevBlockCues
+	taxITTags = t.ITSubcategoryRules.Tags
 }
 
 func mapScalar(raw string, table map[string]string) string {
@@ -395,6 +415,7 @@ var (
 	civilEPCNonITRe        = regexp.MustCompile(`(?:高速公路|公路|市政道路|道路|桥梁|隧道|住宅|安置房|保障房|小区|产业园|工业园|厂房|水库|海堤|海塘|河道|航道|热力|供热|植物园|生态园|农业基地|科普基地|数据中心|智算中心|算力中心|云计算中心|大数据中心|学校|校区|校园|学院|大学|医院|场馆|大楼|大厦|园区|片区|基础设施|配套工程|土建|房建|机电安装).{0,48}(?:EPC|EPCO|工程总承包|施工总承包|总承包|施工|土建|机电安装|养护)|(?:学校|中学|小学|学院|大学|医院|校区).{0,12}(?:迁建|整体搬迁|新建校区)`)
 	nonITPrimaryTitleCats  = map[string]bool{
 		"medical_equipment":             true,
+		"medical_consumables":           true,
 		"consulting_design":             true,
 		"financial_legal_admin":         true,
 		"industrial_equipment":          true,
@@ -475,6 +496,58 @@ func isAllowedITCategory(code, title, stripped, procCat string, titleCats *[]str
 	return true
 }
 
+// IsBlockedMedicalConsumablesTitle detects notices disqualified from standalone medical_consumables (SPD/industrial/office/bundled equipment).
+func IsBlockedMedicalConsumablesTitle(title, quote string) bool {
+	ensureInit()
+	if title == "" {
+		return false
+	}
+	spec, ok := taxSpecByCode["medical_consumables"]
+	if !ok {
+		return false
+	}
+	for _, r := range spec.uncondNegRes {
+		if r.MatchString(title) {
+			return true
+		}
+	}
+	if len(spec.negRes) > 0 {
+		negHit := false
+		for _, r := range spec.negRes {
+			if r.MatchString(title) {
+				negHit = true
+				break
+			}
+		}
+		if negHit {
+			if spec.negOverride == nil || (!spec.negOverride.MatchString(title) && (quote == "" || !spec.negOverride.MatchString(quote))) {
+				return true
+			}
+		}
+	}
+	if matchesPositiveSubject(spec, title) {
+		return false
+	}
+	if quote != "" && matchesPositiveSubject(spec, quote) {
+		qUncond := false
+		for _, r := range spec.uncondNegRes {
+			if r.MatchString(quote) {
+				qUncond = true
+				break
+			}
+		}
+		if !qUncond {
+			return false
+		}
+	}
+	for _, r := range spec.secNegRes {
+		if r.MatchString(title) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsCategoryAllowedForNotice reports whether category code survives all title/prefix/procurement_category guards.
 func IsCategoryAllowedForNotice(code, title, procCat string) bool {
 	ensureInit()
@@ -489,6 +562,10 @@ func IsCategoryAllowedForNotice(code, title, procCat string) bool {
 		return isAllowedITCategory(code, title, stripped, procCat, &cachedTitleCats)
 	case "medical_equipment":
 		if IsBlockedMedicalTitle(title, "") || procCat == "works" || procCat == "services" {
+			return false
+		}
+	case "medical_consumables":
+		if IsBlockedMedicalConsumablesTitle(title, "") || procCat == "works" || procCat == "services" {
 			return false
 		}
 	case "office_supplies":
@@ -525,6 +602,10 @@ func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat stri
 			if IsBlockedMedicalTitle(title, "") || procCat == "works" || procCat == "services" {
 				continue
 			}
+		case "medical_consumables":
+			if IsBlockedMedicalConsumablesTitle(title, "") || procCat == "works" || procCat == "services" {
+				continue
+			}
 		case "office_supplies":
 			if IsBlockedOfficeSuppliesTitle(title) {
 				continue
@@ -550,6 +631,9 @@ func ClassifyTitleSubjectCategories(title string) []string {
 		if spec.code == "medical_equipment" && IsBlockedMedicalTitle(text, "") {
 			continue
 		}
+		if spec.code == "medical_consumables" && IsBlockedMedicalConsumablesTitle(text, "") {
+			continue
+		}
 		if (spec.code == "security_weak_current" || spec.code == "it_software") && IsPureGuardNotice(text, "") {
 			continue
 		}
@@ -562,4 +646,79 @@ func ClassifyTitleSubjectCategories(title string) []string {
 		}
 	}
 	return codes
+}
+
+// IsDisqualificationReasonText reports whether raw describes bidder disqualification rather than prospective eligibility.
+func IsDisqualificationReasonText(raw string) bool {
+	ensureInit()
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	for _, k := range taxDisqHardCues {
+		if strings.Contains(trimmed, k) {
+			return true
+		}
+	}
+	if taxDisqReasonRe == nil || !taxDisqReasonRe.MatchString(trimmed) {
+		return false
+	}
+	for _, k := range taxDisqProspectiveCues {
+		if strings.Contains(trimmed, k) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsAnyCanonSubstr(s string, subs []string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsAnyCanonASCIIToken(hay, hayLow string, toks []string) bool {
+	for _, tok := range toks {
+		if aliasMatchesWithBoundaries(hay, hayLow, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// DeriveITSubcategoryTags derives deterministic IT subcategory tags from canonical canon_bundle rules.
+func DeriveITSubcategoryTags(title string, itemNames, categories []string, procurementCategory string) []string {
+	ensureInit()
+	eligible := false
+	for _, c := range categories {
+		if taxITEligibleCats[c] {
+			eligible = true
+			break
+		}
+	}
+	if !eligible {
+		return nil
+	}
+	nItems := min(len(itemNames), 8)
+	hayRaw := strings.TrimSpace(strings.TrimSpace(title) + " " + strings.Join(itemNames[:nItems], " "))
+	if hayRaw == "" {
+		return nil
+	}
+	hayLow := strings.ToLower(hayRaw)
+	hasDevCue := containsAnyCanonSubstr(hayRaw, taxITCOTSDevBlockCues)
+	var tags []string
+	for _, spec := range taxITTags {
+		matched := containsAnyCanonSubstr(hayLow, spec.Cues) || containsAnyCanonASCIIToken(hayRaw, hayLow, spec.ASCIITokens)
+		if spec.BlockOnDevCue {
+			if (matched && !hasDevCue) || (spec.GoodsSoftwareFallback && procurementCategory == "goods" && strings.Contains(hayRaw, "软件") && !hasDevCue) {
+				tags = append(tags, spec.Tag)
+			}
+		} else if matched {
+			tags = append(tags, spec.Tag)
+		}
+	}
+	return tags
 }

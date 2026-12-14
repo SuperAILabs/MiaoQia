@@ -17,7 +17,11 @@ def main(argv=None) -> int:
     parser.add_argument("--batch-size", type=int, default=200, help="Keyset batch size (1..500)")
     parser.add_argument("--limit", type=int, default=0, help="Max notices to scan (0 = all)")
     parser.add_argument("--after", default="", help="Resume keyset after ntc_ id")
-    parser.add_argument("--dry-run", action="store_true", help="Simulate in rolled-back transaction and emit Top-20 clusters")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Simulate in a single rolled-back transaction that holds row locks (MUST ONLY be run while data-consumer is paused) and emit Top-20 clusters",
+    )
     parser.add_argument(
         "--split-conflicts",
         action="store_true",

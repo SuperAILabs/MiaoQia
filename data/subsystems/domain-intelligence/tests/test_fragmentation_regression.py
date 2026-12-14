@@ -32,6 +32,11 @@ _WRAPPER_META_KEYS = frozenset({
 
 CASES: tuple[dict, ...] = (
     {
+        # Production truth ledger (4 notices):
+        #   1) ntc_01M85FW0D8A2817TD4E3W69H5R (招标): 预算 1,450,750,000.00 CNY (14.5075亿元)
+        #   2) ntc_01M83SZCN1QF5GRW59N61P82B6 (安徽公共资源交易 候选人公示) & 镜像 ntc_01M9D4CKWPZH6AA414M2H8MXGF (全国公共资源平台)
+        #   3) ntc_01M86CHFFE6S0G6N5J8Z09RA94 (中标结果): 安徽慧儒、中基基固、十一科技、江西中检 4 家联合体成员共 4 行 active rows,
+        #      中标总额 = 1,400,188,700.00 CNY (按联合体按比例分摊后之和), 有效预算 = 1,450,750,000.00 CNY.
         "group": "qianshan_main_epc",
         "expected_notices": 4,
         "expected_active_award_sum": Decimal("1400188700.00"),
@@ -40,6 +45,10 @@ CASES: tuple[dict, ...] = (
         "uscc": "91340824MA2T8X410K",
     },
     {
+        # Production truth ledger (3 notices, kept as a separate cluster from qianshan_main_epc):
+        #   1) ntc_01M83SZ8TJV6BF788G8EWXQNZQ (监理招标): 最高限价 3,070,000.00 CNY
+        #   2) ntc_01M8XNDFHG1YP019BGR1ZPJMA2 (监理候选人公示)
+        #   3) ntc_01M9AN2MKD25Q28301ENNQHEFE (监理中标结果): 六安市建工建设监理有限公司 独立中标 1 行 active row = 2,080,000.00 CNY.
         "group": "qianshan_supervision",
         "expected_notices": 3,
         "expected_active_award_sum": Decimal("2080000.00"),
@@ -48,6 +57,12 @@ CASES: tuple[dict, ...] = (
         "uscc": "91340824MA2T8X410K",
     },
     {
+        # Production truth ledger (3 notices, Highway BOT Concession / 特许经营项目):
+        #   1) ntc_01M83T423BC4QRQHN06RJAK75K (招标): 估算总投资 7,983,000,000.00 CNY (79.83亿元)
+        #   2) ntc_01M8RGN78TWGJ5ZHM07WVD7YS2 (候选人): 最高限价 7,982,705,400.00 CNY
+        #   3) ntc_01M97VGACTFJTYZKHEJDDTVEZM (中标结果): 安徽省交通控股集团有限公司牵头 6 家联合体中标，
+        #      标的为 BOT 特许经营收费期而非人民币总价合同额（winner.price = None），故 6 个联合体成员各占 1 行
+        #      active award row 且 expected_active_award_sum == 0，项目金额锚定招标估算总投资 7,983,000,000.00 CNY.
         "group": "huoqiu_jinzhai_expressway",
         "expected_notices": 3,
         "expected_active_award_sum": Decimal("0"),

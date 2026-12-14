@@ -44,6 +44,31 @@ class _CompiledSubjectSpec:
 
 
 @dataclass(frozen=True)
+class _CompiledDisqualificationRules:
+    reason_re: re.Pattern[str] | None
+    hard_cues: tuple[str, ...]
+    soft_cues: tuple[str, ...]
+    prospective_cues: tuple[str, ...]
+    stop_headings: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _CompiledITTagSpec:
+    tag: str
+    block_on_dev_cue: bool
+    goods_software_fallback: bool
+    cues: tuple[str, ...]
+    ascii_tokens: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _CompiledITSubcategoryRules:
+    eligible_categories: frozenset[str]
+    cots_dev_block_cues: tuple[str, ...]
+    tags: tuple[_CompiledITTagSpec, ...]
+
+
+@dataclass(frozen=True)
 class _CompiledTaxonomy:
     notice_types: dict[str, str]
     procurement_categories: dict[str, str]
@@ -55,6 +80,8 @@ class _CompiledTaxonomy:
     subject_aliases: dict[str, str]
     subject_specs: tuple[_CompiledSubjectSpec, ...]
     spec_by_code: dict[str, _CompiledSubjectSpec]
+    disqualification: _CompiledDisqualificationRules
+    it_subcategories: _CompiledITSubcategoryRules
 
 
 _CACHE: _CompiledTaxonomy | None = None
@@ -90,6 +117,31 @@ def _compiled() -> _CompiledTaxonomy:
         specs.append(spec)
         by_code[spec.code] = spec
 
+    disq_raw = tax.get("disqualification_rules") or {}
+    disq_pat = str(disq_raw.get("reason_pattern") or "")
+    disqualification = _CompiledDisqualificationRules(
+        reason_re=(re.compile(disq_pat) if disq_pat else None),
+        hard_cues=tuple(str(x) for x in (disq_raw.get("hard_cues") or ())),
+        soft_cues=tuple(str(x) for x in (disq_raw.get("soft_cues") or ())),
+        prospective_cues=tuple(str(x) for x in (disq_raw.get("prospective_cues") or ())),
+        stop_headings=tuple(str(x) for x in (disq_raw.get("stop_headings") or ())),
+    )
+    it_raw = tax.get("it_subcategory_rules") or {}
+    it_subcategories = _CompiledITSubcategoryRules(
+        eligible_categories=frozenset(str(x) for x in (it_raw.get("eligible_categories") or ())),
+        cots_dev_block_cues=tuple(str(x) for x in (it_raw.get("cots_dev_block_cues") or ())),
+        tags=tuple(
+            _CompiledITTagSpec(
+                tag=str(item["tag"]),
+                block_on_dev_cue=bool(item.get("block_on_dev_cue", False)),
+                goods_software_fallback=bool(item.get("goods_software_fallback", False)),
+                cues=tuple(str(c) for c in (item.get("cues") or ())),
+                ascii_tokens=tuple(str(a) for a in (item.get("ascii_tokens") or ())),
+            )
+            for item in (it_raw.get("tags") or ())
+        ),
+    )
+
     _CACHE = _CompiledTaxonomy(
         notice_types=_build_ci_map(tax["notice_types"]["aliases"]),
         procurement_categories=_build_ci_map(tax["procurement_categories"]["aliases"]),
@@ -101,6 +153,8 @@ def _compiled() -> _CompiledTaxonomy:
         subject_aliases=_build_ci_map(tax["subject_categories"]["aliases"]),
         subject_specs=tuple(specs),
         spec_by_code=by_code,
+        disqualification=disqualification,
+        it_subcategories=it_subcategories,
     )
     return _CACHE
 
@@ -241,6 +295,26 @@ def is_blocked_medical_title(title: str | None, quote: str = "") -> bool:
     return any(p.search(t) for p in spec.sec_neg_res)
 
 
+def is_blocked_medical_consumables_title(title: str | None, quote: str = "") -> bool:
+    """Return True when title/quote is disqualified from standalone medical_consumables (SPD/industrial/office/bundled equipment)."""
+    t = title or ""
+    if not t:
+        return False
+    spec = _compiled().spec_by_code.get("medical_consumables")
+    if spec is None:
+        return False
+    if any(p.search(t) for p in spec.uncond_neg_res):
+        return True
+    if spec.neg_res and any(p.search(t) for p in spec.neg_res):
+        if spec.neg_override_re is None or not (spec.neg_override_re.search(t) or (quote and spec.neg_override_re.search(quote))):
+            return True
+    if _matches_positive(spec, t):
+        return False
+    if quote and _matches_positive(spec, quote) and not any(p.search(quote) for p in spec.uncond_neg_res):
+        return False
+    return any(p.search(t) for p in spec.sec_neg_res)
+
+
 def _is_it_or_sec_uncond_blocked(title: str) -> bool:
     t = title or ""
     if not t:
@@ -286,6 +360,7 @@ def is_blocked_office_supplies_title(title: str | None, quote: str = "") -> bool
 
 _NON_IT_PRIMARY_TITLE_CATS = frozenset({
     "medical_equipment",
+    "medical_consumables",
     "consulting_design",
     "financial_legal_admin",
     "industrial_equipment",
@@ -383,6 +458,8 @@ def filter_blocked_categories(
                     out = [c for c in out if c != code]
     if is_blocked_medical_title(t) or procurement_category in ("works", "services"):
         out = [c for c in out if c != "medical_equipment"]
+    if is_blocked_medical_consumables_title(t) or procurement_category in ("works", "services"):
+        out = [c for c in out if c != "medical_consumables"]
     if is_blocked_office_supplies_title(t):
         out = [c for c in out if c != "office_supplies"]
     return out
@@ -397,6 +474,8 @@ def classify_title_subject_categories(title: str | None) -> list[str]:
         if not _matches_positive(spec, text):
             continue
         if spec.code == "medical_equipment" and is_blocked_medical_title(text):
+            continue
+        if spec.code == "medical_consumables" and is_blocked_medical_consumables_title(text):
             continue
         if spec.code in ("security_weak_current", "it_software") and is_pure_guard_notice(text):
             continue
@@ -503,8 +582,70 @@ _INSTITUTIONAL_BUYER_SUFFIX_RE = re.compile(
     r"|(?:EPC|EPCO|工程|施工)总承包项目部"
 )
 _GOODS_SUBJECT_CATS = frozenset({
-    "medical_equipment", "industrial_equipment", "building_materials", "office_supplies", "food_catering", "vehicles_fuel",
+    "medical_equipment", "medical_consumables", "industrial_equipment", "building_materials", "office_supplies", "food_catering", "vehicles_fuel",
 })
+
+
+def is_disqualification_reason_text(value: object) -> bool:
+    """Return True if value describes a bidder disqualification/rejection rationale rather than prospective eligibility."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    s = value.strip()
+    rules = _compiled().disqualification
+    if any(k in s for k in rules.hard_cues):
+        return True
+    if rules.reason_re is None or not rules.reason_re.search(s):
+        return False
+    return not any(k in s for k in rules.prospective_cues)
+
+
+def is_tender_disqualification_block(value: object) -> bool:
+    """Return True if a tender requirement block represents a disqualification clause rather than prospective eligibility."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    s = value.strip()
+    rules = _compiled().disqualification
+    if any(k in s for k in rules.hard_cues):
+        return True
+    return any(k in s for k in rules.soft_cues) and not any(k in s for k in rules.prospective_cues)
+
+
+def disqualification_stop_headings() -> tuple[str, ...]:
+    """Return section heading markers that terminate tender qualification block scans."""
+    return _compiled().disqualification.stop_headings
+
+
+def derive_it_subcategory_tags(
+    title: str,
+    item_names: list[str] | tuple[str, ...] = (),
+    categories: list[str] | tuple[str, ...] = (),
+    procurement_category: str | None = None,
+) -> list[str]:
+    """Derive deterministic IT subcategory tags from canonical canon_bundle rules."""
+    rules = _compiled().it_subcategories
+    if not any(c in rules.eligible_categories for c in categories):
+        return []
+    hay_raw = f"{title or ''} {' '.join(item_names[:8])}".strip()
+    if not hay_raw:
+        return []
+    hay_low = hay_raw.lower()
+    has_dev_cue = any(k in hay_raw for k in rules.cots_dev_block_cues)
+    tags: list[str] = []
+    for spec in rules.tags:
+        matched = any(k in hay_low for k in spec.cues) or any(
+            _token_matches_with_boundaries(hay_raw, hay_low, tok) for tok in spec.ascii_tokens
+        )
+        if spec.block_on_dev_cue:
+            if (matched and not has_dev_cue) or (
+                spec.goods_software_fallback
+                and procurement_category == "goods"
+                and "软件" in hay_raw
+                and not has_dev_cue
+            ):
+                tags.append(spec.tag)
+        elif matched:
+            tags.append(spec.tag)
+    return tags
 
 
 def is_pure_ancillary_title(title: str) -> bool:

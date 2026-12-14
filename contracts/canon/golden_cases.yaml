@@ -323,6 +323,14 @@ org_clean:
   - {id: oc_132, raw: "技术标", exp_clean: "", exp_key: "", exp_junk: true}
   - {id: oc_133, raw: "评标总价（万元）", exp_clean: "", exp_key: "", exp_junk: true}
   - {id: oc_134, raw: "通过初评的投标人数量不足，招标失败", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_135, raw: "新疆新易线缆有限公司,拟中标价:10489380.46元", exp_clean: "新疆新易线缆有限公司", exp_key: "新疆新易线缆有限公司", exp_junk: false}
+  - {id: oc_136, raw: "新疆新易线缆有限公司拟中标价:10489380.46元", exp_clean: "新疆新易线缆有限公司", exp_key: "新疆新易线缆有限公司", exp_junk: false}
+  - {id: oc_137, raw: "合肥德智航创科技有限公司，最终报价：813000.00元", exp_clean: "合肥德智航创科技有限公司", exp_key: "合肥德智航创科技有限公司", exp_junk: false}
+  - {id: oc_138, raw: "西安翔迅科技有限责任公司,投标总报价:100元", exp_clean: "西安翔迅科技有限责任公司", exp_key: "西安翔迅科技有限责任公司", exp_junk: false}
+  - {id: oc_139, raw: "西安同凯电子科技有限责任公司,三年期运维含税报价85458元,税率6%", exp_clean: "西安同凯电子科技有限责任公司", exp_key: "西安同凯电子科技有限责任公司", exp_junk: false}
+  - {id: oc_140, raw: "【某科技有限公司】,统一社会信用代码：91340100123456789A", exp_clean: "某科技有限公司", exp_key: "某科技有限公司", exp_junk: false}
+  - {id: oc_141, raw: "山东普泽健康产业集团有限公司 中标价格：7266415元", exp_clean: "山东普泽健康产业集团有限公司", exp_key: "山东普泽健康产业集团有限公司", exp_junk: false}
+  - {id: oc_142, raw: "河南酬安建设工程有限公司中标价:4988982元", exp_clean: "河南酬安建设工程有限公司", exp_key: "河南酬安建设工程有限公司", exp_junk: false}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}
@@ -396,8 +404,8 @@ taxonomy:
   - {id: tx_069, op: classify_title, title: "某项目EPC总承包工程监理招标公告", expected: ["consulting_design"]}
   - {id: tx_070, op: classify_title, title: "上海科技大学硬X射线自由电子激光装置-束配和波荡器大功率电源的合同公告", expected: []}
   - {id: tx_071, op: classify_title, title: "某大学化学化工学院400MHz核磁共振波谱仪采购项目", expected: ["education_research"]}
-  - {id: tx_072, op: classify_title, title: "某市人民医院常用医用耗材一批采购项目", expected: []}
-  - {id: tx_073, op: classify_title, title: "某人民医院国产医用试剂（第十三批）采购项目", expected: []}
+  - {id: tx_072, op: classify_title, title: "某市人民医院常用医用耗材一批采购项目", expected: ["medical_consumables"]}
+  - {id: tx_073, op: classify_title, title: "某人民医院国产医用试剂（第十三批）采购项目", expected: ["medical_consumables"]}
   - {id: tx_074, op: classify_title, title: "某医院4K关节镜手术系统及配套耗材采购项目", expected: ["medical_equipment"]}
   - {id: tx_075, op: classify_title, title: "某省人民医院检验设备及配套试剂采购项目", expected: ["medical_equipment"]}
   - {id: tx_076, op: classify_title, title: "某医学科学院附属医院串联质谱仪采购项目", expected: ["medical_equipment", "education_research"]}
@@ -408,3 +416,8 @@ taxonomy:
   - {id: tx_081, op: classify_title, title: "某大学2027年图书馆数据库资源采购项目-ACS等6个数据库", expected: []}
   - {id: tx_082, op: classify_title, title: "四川农业大学2027年电子资源数据库服务项目", expected: []}
   - {id: tx_083, op: classify_title, title: "罗田县第一中学迁建智慧校园建设项目招标公告", expected: []}
+  - {id: tx_084, op: subject_category, raw: "医用耗材", expected: "medical_consumables"}
+  - {id: tx_085, op: subject_category, raw: "体外诊断试剂", expected: "medical_consumables"}
+  - {id: tx_086, op: classify_title, title: "某单位办公耗材及打印纸采购项目", expected: ["office_supplies"]}
+  - {id: tx_087, op: classify_title, title: "某医院吻合器及一次性手术耗材采购项目", expected: ["medical_consumables"]}
+  - {id: tx_088, op: classify_title, title: "重庆医科大学超声医学工程国家重点实验室采购实验专用设备一批(CQS26A05416)中标（成交）结果公告", expected: []} # ntc_01M9DWBC3VFDZTM49JCH3VQW32

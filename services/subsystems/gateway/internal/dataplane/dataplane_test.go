@@ -2472,7 +2472,7 @@ func TestE22DisqualificationVsArt22Precision(t *testing.T) {
 	}
 	for _, disq := range []string{
 		"资格审查不合格",
-		"未提供不分包声明",
+		"未提供不分包声明", // ntc_01M99TNVH7YCGCMTNPYTKA2YC1
 		"某投标人因不满足招标文件要求被否决",
 	} {
 		if !isDisqualificationReasonText(disq) {

@@ -122,6 +122,31 @@ type SubjectCategoriesGroup struct {
 	Specs   []SubjectCategorySpec `json:"specs"`
 }
 
+// DisqualificationRules holds canonical bidder disqualification vs prospective eligibility patterns and cues.
+type DisqualificationRules struct {
+	ReasonPattern   string   `json:"reason_pattern"`
+	HardCues        []string `json:"hard_cues"`
+	SoftCues        []string `json:"soft_cues"`
+	ProspectiveCues []string `json:"prospective_cues"`
+	StopHeadings    []string `json:"stop_headings"`
+}
+
+// ITSubcategoryTagSpec describes one IT/security subcategory tag derivation rule.
+type ITSubcategoryTagSpec struct {
+	Tag                   string   `json:"tag"`
+	BlockOnDevCue         bool     `json:"block_on_dev_cue"`
+	GoodsSoftwareFallback bool     `json:"goods_software_fallback"`
+	Cues                  []string `json:"cues"`
+	ASCIITokens           []string `json:"ascii_tokens"`
+}
+
+// ITSubcategoryRules holds deterministic IT subcategory semantic tag rules.
+type ITSubcategoryRules struct {
+	EligibleCategories []string               `json:"eligible_categories"`
+	COTSDevBlockCues   []string               `json:"cots_dev_block_cues"`
+	Tags               []ITSubcategoryTagSpec `json:"tags"`
+}
+
 // TaxonomyBundle holds all canonical procurement enum mappings and subject classifiers.
 type TaxonomyBundle struct {
 	NoticeTypes           EnumGroup              `json:"notice_types"`
@@ -132,6 +157,8 @@ type TaxonomyBundle struct {
 	EvaluationMethods     EnumGroup              `json:"evaluation_methods"`
 	ProjectStages         EnumGroup              `json:"project_stages"`
 	SubjectCategories     SubjectCategoriesGroup `json:"subject_categories"`
+	DisqualificationRules DisqualificationRules  `json:"disqualification_rules"`
+	ITSubcategoryRules    ITSubcategoryRules     `json:"it_subcategory_rules"`
 }
 
 var (

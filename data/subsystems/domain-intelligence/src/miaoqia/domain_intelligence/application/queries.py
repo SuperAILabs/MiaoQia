@@ -113,7 +113,9 @@ def _extract_brand_sample_evidence_ref(fact: dict, brand: str) -> str | None:
     if not isinstance(fact, dict):
         return None
     is_med = any(
-        isinstance(sc, dict) and isinstance(sc.get("category"), dict) and sc["category"].get("code") == "medical_equipment"
+        isinstance(sc, dict)
+        and isinstance(sc.get("category"), dict)
+        and sc["category"].get("code") in ("medical_equipment", "medical_consumables")
         for sc in (fact.get("subject_categories") or ())
     )
     lots = fact.get("lots") if isinstance(fact.get("lots"), list) else []
@@ -331,7 +333,7 @@ def _build_full_org_mention_item(row, *, recorded_cutoff: datetime | None) -> di
         _record_org_uscc_ev(fact.get(top_org_key), uscc_ev_refs)
     if isinstance(fact.get("contract"), dict):
         _record_org_uscc_ev(fact["contract"].get("supplier"), uscc_ev_refs)
-    is_medical = "medical_equipment" in (extracted.get("categories") or ())
+    is_medical = any(c in ("medical_equipment", "medical_consumables") for c in (extracted.get("categories") or ()))
     br_meta, notice_winner_count = _collect_bid_results_meta(
         fact.get("lots"), is_medical=is_medical, include_rich=True, uscc_ev_refs=uscc_ev_refs,
     )

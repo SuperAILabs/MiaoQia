@@ -256,7 +256,7 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
              and not fact.get("ending") and not fact.get("result_details_pending")
              and not any(lot.get("ending") for lot in fact.get("lots", [])) else None)
     units = []
-    is_med = "medical_equipment" in subject_cats
+    is_med = "medical_equipment" in subject_cats or "medical_consumables" in subject_cats
     for lot in fact.get("lots", []):
         for result in lot.get("bid_results", []):
             if notice_type == "award":
@@ -379,7 +379,7 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
 
     search_meta = extract_search_metadata_fields(fact)
     subject_cats = [c for c in (search_meta.get("categories") or []) if isinstance(c, str) and c]
-    is_medical = "medical_equipment" in subject_cats
+    is_medical = "medical_equipment" in subject_cats or "medical_consumables" in subject_cats
 
     published_at_raw = _safe_instant_dt(fact.get("published_at"))
     observed_at_raw = _safe_instant_dt(fact.get("observed_at"))
@@ -717,7 +717,7 @@ def notice_watch_units(fact: dict, project_context: dict | None = None) -> list[
     stage = _lifecycle_stage(fact)
     search_meta = extract_search_metadata_fields(fact)
     subject_cats = [c for c in (search_meta.get("categories") or []) if isinstance(c, str) and c]
-    is_medical = "medical_equipment" in subject_cats
+    is_medical = "medical_equipment" in subject_cats or "medical_consumables" in subject_cats
 
     project_id = None
     if isinstance(project_context, dict) and isinstance(project_context.get("id"), str) and _PP_ID_RE.match(project_context["id"]):

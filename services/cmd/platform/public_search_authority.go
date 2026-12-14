@@ -1874,6 +1874,7 @@ func (f publicFactFields) deriveCandidateRank1AmountCNY() (float64, bool) {
 
 var goodsSubjectCategories = map[string]bool{
 	"medical_equipment":    true,
+	"medical_consumables":  true,
 	"industrial_equipment": true,
 	"building_materials":   true,
 	"office_supplies":      true,
@@ -2398,7 +2399,7 @@ func (f publicFactFields) brands() []string {
 	var out []string
 	var itemNames []string
 	var itemModels []string
-	isMedical := f.hasCategory("medical_equipment")
+	isMedical := f.hasCategory("medical_equipment") || f.hasCategory("medical_consumables")
 	orgMaskNames := collectBrandMaskOrgs(f)
 	if t := strings.TrimSpace(maskOrgNamesForBrands(f.Title.Value, orgMaskNames)); t != "" {
 		out = append(out, canon.ExtractBrandsFromText(t, true, isMedical)...)
@@ -2736,110 +2737,8 @@ func (f publicFactFields) categoryCodes() []string {
 	return uniqueCappedStrings(filtered, 8, 128)
 }
 
-var (
-	itPackagedSWCues = []string{
-		"办公软件", "正版软件", "版式软件", "操作系统", "数据库软件", "杀毒软件", "防病毒软件",
-		"安全软件", "商业软件", "cad软件", "软件许可", "软件授权", "正版化", "达梦", "人大金仓",
-		"南大通用", "高斯数据库", "麒麟", "统信", "中间件", "虚拟化软件", "备份软件", "软件采购",
-	}
-	itPackagedSWASCII = []string{"wps", "ofd", "uos", "oracle", "vmware", "adobe", "microsoft", "matlab", "autocad"}
-	itCustomDevCues   = []string{
-		"软件开发", "定制开发", "系统开发", "应用开发", "平台开发", "研发服务", "升级改造",
-		"适配改造", "功能扩展", "信创改造", "管理系统", "信息系统", "管理平台", "服务平台",
-		"数据平台", "质控平台", "大模型", "智能体", "人工智能", "小程序", "电子病历",
-		"网站建设", "门户建设", "数据治理", "oa系统",
-	}
-	itCustomDevASCII = []string{"his", "pacs", "lis", "erp"}
-	itHardwareCues   = []string{
-		"服务器", "超融合", "交换机", "路由器", "负载均衡", "存储设备", "算力设备", "智算设备",
-		"集群设备", "超节点", "防火墙", "密码机", "堡垒机", "信创终端", "信创电脑",
-		"网络设备", "安全设备", "硬件设备", "硬件采购", "算力硬件", "全流量探针", "探针设备",
-		"光模块", "机柜",
-	}
-	itHardwareASCII = []string{"gpu", "ups", "roce"}
-	itSICues        = []string{
-		"系统集成", "信息系统集成", "集成服务", "弱电", "智能化", "机房建设", "数据中心",
-		"智慧校园", "智慧医院", "智慧政务", "智慧城市", "智慧园区", "智慧交通", "指挥中心",
-		"视频监控", "安防监控", "门禁系统", "一卡通", "拼接屏", "led显示屏",
-	}
-	itSecOpsCues = []string{
-		"等保", "等级保护", "密评", "密码测评", "网络安全", "信息安全", "攻防", "态势感知",
-		"安全服务", "运维", "运行维护", "维保", "代维", "云服务", "云算力", "算力租赁",
-		"云资源", "云主机", "云存储", "专线", "宽带接入",
-	}
-)
-
-func isASCIIAlnumByte(b byte) bool {
-	return b < 128 && ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9'))
-}
-
-func hasASCIITokenCI(hayLow, tok string) bool {
-	pos := 0
-	tlen := len(tok)
-	hlen := len(hayLow)
-	for pos <= hlen-tlen {
-		rel := strings.Index(hayLow[pos:], tok)
-		if rel < 0 {
-			return false
-		}
-		idx := pos + rel
-		leftOK := idx == 0 || !isASCIIAlnumByte(hayLow[idx-1])
-		rightOK := idx+tlen == hlen || !isASCIIAlnumByte(hayLow[idx+tlen])
-		if leftOK && rightOK {
-			return true
-		}
-		pos = idx + 1
-	}
-	return false
-}
-
-func containsAnySubstr(s string, subs []string) bool {
-	for _, sub := range subs {
-		if strings.Contains(s, sub) {
-			return true
-		}
-	}
-	return false
-}
-
-func containsAnyASCIIToken(hayLow string, toks []string) bool {
-	for _, tok := range toks {
-		if hasASCIITokenCI(hayLow, tok) {
-			return true
-		}
-	}
-	return false
-}
-
 func deriveITSubcategoryTags(title string, itemNames, categories []string, procurementCategory string) []string {
-	if !slices.Contains(categories, "it_software") && !slices.Contains(categories, "security_weak_current") {
-		return nil
-	}
-	nItems := min(len(itemNames), 8)
-	hayRaw := strings.TrimSpace(strings.TrimSpace(title) + " " + strings.Join(itemNames[:nItems], " "))
-	if hayRaw == "" {
-		return nil
-	}
-	hayLow := strings.ToLower(hayRaw)
-	var tags []string
-	hasDevCue := containsAnySubstr(hayRaw, []string{"软件开发", "定制开发", "系统开发", "平台开发"})
-	isCOTS := (containsAnySubstr(hayLow, itPackagedSWCues) || containsAnyASCIIToken(hayLow, itPackagedSWASCII)) && !hasDevCue
-	if isCOTS || (procurementCategory == "goods" && strings.Contains(hayRaw, "软件") && !hasDevCue) {
-		tags = append(tags, "IT-商用成品软件")
-	}
-	if containsAnySubstr(hayLow, itCustomDevCues) || containsAnyASCIIToken(hayLow, itCustomDevASCII) {
-		tags = append(tags, "IT-软件开发")
-	}
-	if containsAnySubstr(hayLow, itHardwareCues) || containsAnyASCIIToken(hayLow, itHardwareASCII) {
-		tags = append(tags, "IT-硬件算力网络")
-	}
-	if containsAnySubstr(hayLow, itSICues) {
-		tags = append(tags, "IT-系统集成与机房")
-	}
-	if containsAnySubstr(hayLow, itSecOpsCues) {
-		tags = append(tags, "IT-安全与运维")
-	}
-	return tags
+	return canon.DeriveITSubcategoryTags(title, itemNames, categories, procurementCategory)
 }
 
 func (f publicFactFields) uniqueItemNamesForTags() []string {
@@ -3604,7 +3503,7 @@ func (f publicFactFields) matchesQueryFilters(q searchapi.PublicQuery, ref searc
 }
 
 func (f publicFactFields) tierCItemBrandStrings() []string {
-	isMedical := f.hasCategory("medical_equipment")
+	isMedical := f.hasCategory("medical_equipment") || f.hasCategory("medical_consumables")
 	var out []string
 	collect := func(raw string) {
 		for _, part := range splitBrandsSafe(raw) {

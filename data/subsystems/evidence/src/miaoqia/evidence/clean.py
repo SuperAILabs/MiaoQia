@@ -16,7 +16,7 @@
   MIAOQIA_LLM_CLEAN_MODEL               模型名（默认 gpt-6.1-terra）
   MIAOQIA_LLM_CLEAN_MODE                运行模式：dev（控制预算抽样）或 prod（全量正式清洗）
   MIAOQIA_LLM_CLEAN_REASONING_EFFORT    推理档位（默认 medium）
-  MIAOQIA_LLM_CLEAN_TIMEOUT_SECONDS     单次请求超时秒数（默认 60）
+  MIAOQIA_LLM_CLEAN_TIMEOUT_SECONDS     单次请求超时秒数（默认 120）
   MIAOQIA_LLM_CLEAN_MAX_RETRIES         过载/限流重试次数（默认 3）
   MIAOQIA_LLM_CLEAN_PACING_SECONDS      请求间隔秒数（默认 1.2）
   MIAOQIA_LLM_CLEAN_WORKERS             并发清洗工作线程数（默认 4，范围 1..16）

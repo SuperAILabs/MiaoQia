@@ -249,6 +249,30 @@ def compile_canon_bundle(repo: Repo) -> dict:
             "secondary_negative_guards": [str(p) for p in (entry.get("secondary_negative_guards") or ())],
         })
 
+    disq_raw = tax_doc.get("disqualification_rules") or {}
+    disqualification_rules = {
+        "reason_pattern": str(disq_raw.get("reason_pattern") or ""),
+        "hard_cues": [str(x) for x in (disq_raw.get("hard_cues") or ())],
+        "soft_cues": [str(x) for x in (disq_raw.get("soft_cues") or ())],
+        "prospective_cues": [str(x) for x in (disq_raw.get("prospective_cues") or ())],
+        "stop_headings": [str(x) for x in (disq_raw.get("stop_headings") or ())],
+    }
+    it_sub_raw = tax_doc.get("it_subcategory_rules") or {}
+    it_subcategory_rules = {
+        "eligible_categories": [str(x) for x in (it_sub_raw.get("eligible_categories") or ())],
+        "cots_dev_block_cues": [str(x) for x in (it_sub_raw.get("cots_dev_block_cues") or ())],
+        "tags": [
+            {
+                "tag": str(item["tag"]),
+                "block_on_dev_cue": bool(item.get("block_on_dev_cue", False)),
+                "goods_software_fallback": bool(item.get("goods_software_fallback", False)),
+                "cues": [str(c) for c in (item.get("cues") or ())],
+                "ascii_tokens": [str(a) for a in (item.get("ascii_tokens") or ())],
+            }
+            for item in (it_sub_raw.get("tags") or ())
+        ],
+    }
+
     taxonomy_out = {
         "notice_types": _compile_enum_group(tax_doc.get("notice_types") or ()),
         "procurement_categories": _compile_enum_group(tax_doc.get("procurement_categories") or ()),
@@ -265,6 +289,8 @@ def compile_canon_bundle(repo: Repo) -> dict:
             "aliases": subj_aliases,
             "specs": subj_specs,
         },
+        "disqualification_rules": disqualification_rules,
+        "it_subcategory_rules": it_subcategory_rules,
     }
 
     return {
@@ -315,6 +341,9 @@ def _collect_regexes(regions_doc: dict, brands_doc: dict, orgs_doc: dict, tax_do
                 out.append({"where": f"taxonomy.yaml:{code}.{field}[{idx}]", "pattern": str(pat)})
         if spec.get("negative_override_cues"):
             out.append({"where": f"taxonomy.yaml:{code}.negative_override_cues", "pattern": str(spec["negative_override_cues"])})
+    disq_pat = (tax_doc.get("disqualification_rules") or {}).get("reason_pattern")
+    if disq_pat:
+        out.append({"where": "taxonomy.yaml:disqualification_rules.reason_pattern", "pattern": str(disq_pat)})
     return out
 
 
@@ -474,5 +503,22 @@ def check_canon(repo: Repo) -> Report:
         if target.exists() and target.read_bytes() != rendered:
             r.error(str(rel), "C5 编译产物 canon_bundle.json 与契约不一致，请运行 mqc generate 并提交")
 
-    r.note(f"规范别名词典检查：{len(regexes)} 条 RE2 正则，{total_golden} 条黄金用例，{len(bundle['brands']['tier_a_brands'])} 个 Tier A 品牌")
+    regex_branches = sum(item["pattern"].count("|") + 1 for item in regexes)
+    disq_doc = tax_doc.get("disqualification_rules") or {}
+    it_sub_doc = tax_doc.get("it_subcategory_rules") or {}
+    keyword_count = (
+        len(disq_doc.get("hard_cues") or ())
+        + len(disq_doc.get("soft_cues") or ())
+        + len(disq_doc.get("prospective_cues") or ())
+        + len(disq_doc.get("stop_headings") or ())
+        + len(it_sub_doc.get("cots_dev_block_cues") or ())
+        + sum(len(t.get("cues") or ()) + len(t.get("ascii_tokens") or ()) for t in (it_sub_doc.get("tags") or ()))
+        + len(noise_cfg.get("exact") or ())
+        + len(noise_cfg.get("substrings") or ())
+        + len(orgs_doc.get("junk_headers") or ())
+    )
+    r.note(
+        f"规范别名词典检查：{len(regexes)} 条 RE2 正则（{regex_branches} 分支），"
+        f"{keyword_count} 条规则关键词，{total_golden} 条黄金用例，{len(bundle['brands']['tier_a_brands'])} 个 Tier A 品牌"
+    )
     return r

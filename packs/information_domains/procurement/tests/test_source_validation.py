@@ -567,6 +567,7 @@ def test_collection_exit_reflects_deferred_report(
     spool_factory = Mock(return_value=spool)
     monkeypatch.setattr(fetch.ArchiveSpool, "configured", spool_factory)
     collector = Mock()
+    collector.clock.monotonic.return_value = 0.0
     collector.run.return_value = RunReport(NATIONAL, blocked=blocked, deferred=deferred)
     collector_factory = Mock(return_value=collector)
     monkeypatch.setattr(fetch, "Fetcher", collector_factory)

@@ -259,9 +259,11 @@ def test_proposer_with_usage_and_env_builder(monkeypatch):
     assert built.timeout_seconds == 60.0
 
     monkeypatch.delenv("MIAOQIA_LLM_CLEAN_MODEL", raising=False)
+    monkeypatch.delenv("MIAOQIA_LLM_CLEAN_TIMEOUT_SECONDS", raising=False)
     default_built = build_cleaner_proposer_from_env()
     assert default_built is not None
     assert default_built.model == "gpt-6.1-terra"
+    assert default_built.timeout_seconds == 120.0
 
 
 def test_stage_a_reextract_legacy_snapshots(cleaning_env):
@@ -2651,6 +2653,256 @@ def test_reextract_advisory_lock_skips_concurrently_locked_snapshot(cleaning_env
     # After unlock, reextract proceeds normally and writes new revision
     rul_ok = reextract_rule_upgrades(database, store, pipeline, snapshot_ids=[sid], only_if_changed=False, limit=10)
     assert rul_ok.scanned == 1 and rul_ok.reextracted == 1 and rul_ok.new_revisions == 1 and rul_ok.errors == 0 and rul_ok.skipped == 0
+
+
+def test_clean_snapshots_advisory_lock_and_drifted_rule_rev_guard(cleaning_env):
+    """P2 #9: clean_snapshots_with_llm skips on concurrent reextract advisory lock and aborts on drifted rule_rev_id."""
+    from miaoqia.evidence.application.cleaning import clean_snapshots_with_llm, reextract_rule_upgrades
+
+    database, store, pipeline, dsns = cleaning_env
+    obs_ts = datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc)
+    art = Artifact(
+        source_id="bfjsjt-tender",
+        source_key="k-clean-lock-drift",
+        media_type="text/html",
+        raw=(
+            "<html><body><h1>并发锁与规则漂移防护测试项目招标公告</h1>"
+            "<p>招标编号：AH-DRIFT-2026</p>"
+            "<p>需求单位：合肥市某医院</p>"
+            "<p>拟采购医用耗材及检验试剂一批，预算金额：120万元</p>"
+            "</body></html>"
+        ).encode("utf-8"),
+        rights_tags=("public-official-review",),
+        observed_at=obs_ts,
+        source_url="https://zb.bfjsjt.com/detail/clean-lock-drift",
+    )
+    snap = _ingest(database, pipeline, art)
+    sid = snap.snapshot_ref
+    with psycopg.connect(dsns["app"]) as ac:
+        orig_rev_id, cur_ext = ac.execute(
+            "SELECT id, extractor FROM evd_extraction_revisions WHERE snapshot_id = %s",
+            (sid,),
+        ).fetchone()
+    old_ext = cur_ext.split("@", 1)[0] + "@0.0.1-prev"
+    with psycopg.connect(dsns["owner"]) as oc:
+        oc.execute("ALTER TABLE evd_extraction_revisions DISABLE TRIGGER evd_extraction_revisions_immutable")
+        oc.execute("UPDATE evd_extraction_revisions SET extractor = %s WHERE id = %s", (old_ext, orig_rev_id))
+        oc.execute("ALTER TABLE evd_extraction_revisions ENABLE TRIGGER evd_extraction_revisions_immutable")
+        oc.commit()
+
+    drift_mode = {"trigger_reextract": False}
+
+    class StubProposer:
+        model = "gpt-6.1-terra"
+
+        def propose_with_usage(self, _doc):
+            if drift_mode["trigger_reextract"]:
+                drift_mode["trigger_reextract"] = False
+                rul = reextract_rule_upgrades(database, store, pipeline, snapshot_ids=[sid], only_if_changed=False, limit=10)
+                assert rul.new_revisions == 1
+            return ProposalOutcome(
+                candidate={
+                    "is_procurement_notice": True,
+                    "notice_type": "tender",
+                    "title_quote": "并发锁与规则漂移防护测试项目招标公告",
+                    "buyer_quote": "合肥市某医院",
+                    "budget_quote": "120万元",
+                    "decision_brief": {
+                        "summary": "合肥市某医院采购医用耗材及检验试剂一批，预算120万元。",
+                        "evidence_quote": "预算金额：120万元",
+                    },
+                },
+                status="ok",
+                model=self.model,
+                prompt_tokens=100,
+                completion_tokens=40,
+                latency_ms=150,
+            )
+
+    # (a) Concurrent advisory lock skips cleanly without writing stale LLM revision or stranding lease
+    with psycopg.connect(dsns["app"], autocommit=True) as locker:
+        locker.execute("SELECT pg_advisory_lock(hashtext('evd:reextract'), hashtext(%s))", (sid,))
+        try:
+            res_locked = clean_snapshots_with_llm(database, store, PACKS, StubProposer(), limit=10)
+            assert res_locked.scanned == 1
+            assert res_locked.cleaned == 0
+            assert res_locked.errors == 0
+            assert res_locked.skipped >= 1
+        finally:
+            locker.execute("SELECT pg_advisory_unlock(hashtext('evd:reextract'), hashtext(%s))", (sid,))
+
+    with psycopg.connect(dsns["app"]) as ac:
+        assert ac.execute("SELECT count(*) FROM evd_cleaning_leases WHERE snapshot_id = %s", (sid,)).fetchone()[0] == 0
+        assert ac.execute("SELECT count(*) FROM evd_extraction_revisions WHERE snapshot_id = %s", (sid,)).fetchone()[0] == 1
+
+    # (b) Concurrent rule_rev_id drift during LLM HTTP call aborts persist cleanly and releases lease
+    drift_mode["trigger_reextract"] = True
+    res_drift = clean_snapshots_with_llm(database, store, PACKS, StubProposer(), limit=10)
+    assert res_drift.scanned == 1
+    assert res_drift.cleaned == 0
+    assert res_drift.errors == 0
+    assert res_drift.skipped >= 1
+
+    with psycopg.connect(dsns["app"]) as ac:
+        assert ac.execute("SELECT count(*) FROM evd_cleaning_leases WHERE snapshot_id = %s", (sid,)).fetchone()[0] == 0
+        llm_cnt = ac.execute(
+            "SELECT count(*) FROM evd_extraction_revisions WHERE snapshot_id = %s AND extractor LIKE 'proc.llm-cleaner@%%'",
+            (sid,),
+        ).fetchone()[0]
+        assert llm_cnt == 0
+
+    # After drift stops, cleaning succeeds cleanly against the latest rule revision
+    res_ok = clean_snapshots_with_llm(database, store, PACKS, StubProposer(), limit=10)
+    assert res_ok.scanned == 1
+    assert res_ok.cleaned == 1
+    assert res_ok.errors == 0
+    assert res_ok.skipped == 0
+
+
+def test_clean_snapshots_incomplete_and_validation_failed_paths_respect_rule_rev_guard(cleaning_env, monkeypatch):
+    """Incomplete and suspect/validation-failed branches must not TypeError in _record_cleaning_run and must honor rule_rev_id drift."""
+    import dataclasses
+    from miaoqia.evidence.application.cleaning import clean_snapshots_with_llm, reextract_rule_upgrades
+    from miaoqia.evidence.extensions import packs as cleaning_packs
+
+    database, store, pipeline, dsns = cleaning_env
+    obs_ts = datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc)
+    orig_load_cleaner = cleaning_packs.load_llm_cleaner
+
+    def _incomplete_cleaner(packs_dir):
+        cleaner = orig_load_cleaner(packs_dir)
+        return dataclasses.replace(cleaner, is_complete=lambda _fact: False)
+
+    # 1. Incomplete path: both drifted rule_rev_id skip AND non-drifted incomplete_notice_fact record
+    art_inc = Artifact(
+        source_id="bfjsjt-tender",
+        source_key="k-inc-path",
+        media_type="text/html",
+        raw=(
+            "<html><body><h1>结构不完整分支测试项目招标公告</h1>"
+            "<p>招标编号：AH-INC-2026</p>"
+            "<p>需求单位：合肥市某医院</p>"
+            "<p>预算金额：80万元</p>"
+            "</body></html>"
+        ).encode("utf-8"),
+        rights_tags=("public-official-review",),
+        observed_at=obs_ts,
+        source_url="https://zb.bfjsjt.com/detail/inc-path",
+    )
+    snap_inc = _ingest(database, pipeline, art_inc)
+    sid_inc = snap_inc.snapshot_ref
+    with psycopg.connect(dsns["app"]) as ac:
+        inc_rev_id, inc_ext = ac.execute(
+            "SELECT id, extractor FROM evd_extraction_revisions WHERE snapshot_id = %s",
+            (sid_inc,),
+        ).fetchone()
+    with psycopg.connect(dsns["owner"]) as oc:
+        oc.execute("ALTER TABLE evd_extraction_revisions DISABLE TRIGGER evd_extraction_revisions_immutable")
+        oc.execute(
+            "UPDATE evd_extraction_revisions SET extractor = %s WHERE id = %s",
+            (inc_ext.split("@", 1)[0] + "@0.0.1-prev", inc_rev_id),
+        )
+        oc.execute("ALTER TABLE evd_extraction_revisions ENABLE TRIGGER evd_extraction_revisions_immutable")
+        oc.commit()
+
+    drift_inc = {"trigger": True}
+
+    class TenderBriefProposer:
+        model = "gpt-6.1-terra"
+
+        def propose_with_usage(self, doc):
+            if drift_inc["trigger"]:
+                drift_inc["trigger"] = False
+                rul = reextract_rule_upgrades(database, store, pipeline, snapshot_ids=[doc.snapshot_ref], only_if_changed=False, limit=10)
+                assert rul.new_revisions == 1
+            heading = doc.blocks[0]["text"]
+            return ProposalOutcome(
+                candidate={
+                    "is_procurement_notice": True,
+                    "notice_type": "tender",
+                    "title_quote": heading,
+                    "buyer_quote": "合肥市某医院",
+                    "budget_quote": "80万元",
+                    "decision_brief": {
+                        "summary": f"合肥市某医院发布{heading}，预算80万元。",
+                        "evidence_quote": "预算金额：80万元",
+                    },
+                },
+                status="ok",
+                model=self.model,
+                prompt_tokens=60,
+                completion_tokens=20,
+                latency_ms=80,
+            )
+
+    monkeypatch.setattr(cleaning_packs, "load_llm_cleaner", _incomplete_cleaner)
+    res_inc_drift = clean_snapshots_with_llm(database, store, PACKS, TenderBriefProposer(), limit=10)
+    assert res_inc_drift.scanned == 1
+    assert res_inc_drift.errors == 0
+    assert res_inc_drift.skipped == 1
+    with psycopg.connect(dsns["app"]) as ac:
+        assert ac.execute("SELECT count(*) FROM evd_cleaning_leases WHERE snapshot_id = %s", (sid_inc,)).fetchone()[0] == 0
+
+    res_inc_ok = clean_snapshots_with_llm(database, store, PACKS, TenderBriefProposer(), limit=10)
+    assert res_inc_ok.scanned == 1
+    assert res_inc_ok.errors == 0
+    assert res_inc_ok.unchanged == 1
+    with psycopg.connect(dsns["app"]) as ac:
+        assert ac.execute("SELECT status, error FROM evd_cleaning_runs WHERE snapshot_id = %s", (sid_inc,)).fetchone() == (
+            "unchanged",
+            "incomplete_notice_fact",
+        )
+
+    # 2. Validation-failed / suspect path: drifted skip AND non-drifted error record
+    monkeypatch.undo()
+    art_val = Artifact(
+        source_id="bfjsjt-tender",
+        source_key="k-val-path",
+        media_type="text/html",
+        raw=(
+            "<html><body><h1>校验失败路径测试项目招标公告</h1>"
+            "<p>招标编号：AH-VAL-2026</p>"
+            "<p>需求单位：合肥市某医院</p>"
+            "<p>预算金额：80万元</p>"
+            "</body></html>"
+        ).encode("utf-8"),
+        rights_tags=("public-official-review",),
+        observed_at=obs_ts,
+        source_url="https://zb.bfjsjt.com/detail/val-path",
+    )
+    snap_val = _ingest(database, pipeline, art_val)
+    sid_val = snap_val.snapshot_ref
+    with psycopg.connect(dsns["app"]) as ac:
+        val_rev_id, val_ext = ac.execute(
+            "SELECT id, extractor FROM evd_extraction_revisions WHERE snapshot_id = %s",
+            (sid_val,),
+        ).fetchone()
+    with psycopg.connect(dsns["owner"]) as oc:
+        oc.execute("ALTER TABLE evd_extraction_revisions DISABLE TRIGGER evd_extraction_revisions_immutable")
+        oc.execute(
+            "UPDATE evd_extraction_revisions SET extractor = %s WHERE id = %s",
+            (val_ext.split("@", 1)[0] + "@0.0.1-prev", val_rev_id),
+        )
+        oc.execute("ALTER TABLE evd_extraction_revisions ENABLE TRIGGER evd_extraction_revisions_immutable")
+        oc.commit()
+
+    monkeypatch.setattr("miaoqia.evidence.application.cleaning.quality_status", lambda *_a, **_kw: "suspect")
+    drift_inc["trigger"] = True
+    res_val_drift = clean_snapshots_with_llm(database, store, PACKS, TenderBriefProposer(), limit=10)
+    assert res_val_drift.scanned == 1
+    assert res_val_drift.errors == 0
+    assert res_val_drift.skipped == 1
+    with psycopg.connect(dsns["app"]) as ac:
+        assert ac.execute("SELECT count(*) FROM evd_cleaning_leases WHERE snapshot_id = %s", (sid_val,)).fetchone()[0] == 0
+
+    res_val = clean_snapshots_with_llm(database, store, PACKS, TenderBriefProposer(), limit=10)
+    assert res_val.scanned == 1
+    assert res_val.errors == 1
+    with psycopg.connect(dsns["app"]) as ac:
+        val_row = ac.execute("SELECT status, error FROM evd_cleaning_runs WHERE snapshot_id = %s", (sid_val,)).fetchone()
+        assert val_row is not None and val_row[0] == "error" and str(val_row[1]).startswith("validation_failed:")
+
+
 
 
 

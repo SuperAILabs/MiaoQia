@@ -16,7 +16,12 @@ from miaoqia.sdk import (
     find_source_area_region_span,
     find_title_region_span,
 )
-from miaoqia.sdk.canon import clean_org_name, is_junk_org
+from miaoqia.sdk.canon import (
+    clean_org_name,
+    disqualification_stop_headings,
+    is_junk_org,
+    is_tender_disqualification_block,
+)
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
 from miaoqia.sdk.zh import parse_money, parse_multi_lot_money
@@ -114,7 +119,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.13"
+    version = "0.5.14"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -524,27 +529,10 @@ class TenderNoticeExtractor:
 
     def _requirements(self, doc: Document, ctx: ExtractionContext, lot_key: str) -> list[dict]:
         """资格要求章节中的“（n）类别：要求”条目。"""
-        _disq_hard = (
-            "资格审查不通过", "资格审查不合格", "资格后审不通过", "资格后审不合格",
-            "初步评审不通过", "初步评审不合格", "形式评审不通过", "形式评审不合格",
-            "响应性评审不通过", "符合性审查不通过", "被否决", "否决其投标", "否决其响应",
-            "否决投标原因", "废标原因", "无效标", "作废标处理", "未通过审查",
-            "未填报任何业绩", "未提供不分包声明", "未提供管理人员",
-        )
-        _disq_soft = ("否决", "废标", "不通过", "不合格", "淘汰")
-        _prospective = (
-            "无被列入", "不存在被列入", "政府采购法》第二十二条", "政府采购法第二十二条",
-            "须提供", "应提供", "应当提供", "不得分", "加分",
-        )
-        _disq_stop_heads = ("否决投标", "废标条件", "废标情况", "无效标情形")
+        _disq_stop_heads = disqualification_stop_headings()
 
         def _is_disq(txt: str) -> bool:
-            s = (txt or "").strip()
-            if not s:
-                return False
-            if any(k in s for k in _disq_hard):
-                return True
-            return any(k in s for k in _disq_soft) and not any(k in s for k in _prospective)
+            return is_tender_disqualification_block(txt)
 
         start = next(
             (

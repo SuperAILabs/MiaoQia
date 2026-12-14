@@ -669,3 +669,25 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
     assert "四川路桥" in canon.expand_org_aliases("四川公路桥梁建设集团有限公司")
     assert "中铁建工集团有限公司" in canon.expand_org_aliases("中铁建工")
     assert "安徽建工集团股份有限公司" in canon.expand_org_aliases("安徽建工")
+
+    # Standalone medical_consumables vs medical_equipment & SPD/industrial guards
+    assert canon.classify_title_subject_categories("某医院一次性医用耗材及体外诊断试剂采购项目") == ["medical_consumables"]
+    assert canon.is_blocked_medical_consumables_title("某医院医用耗材SPD供应链管理服务项目") is True
+    assert canon.filter_blocked_categories(["medical_consumables"], "某医院医用耗材SPD供应链管理服务项目") == []
+    ntc_088_title = "重庆医科大学超声医学工程国家重点实验室采购实验专用设备一批(CQS26A05416)中标（成交）结果公告"
+    assert canon.classify_title_subject_categories(ntc_088_title) == []  # ntc_01M9DWBC3VFDZTM49JCH3VQW32
+    assert canon.filter_blocked_categories(["medical_equipment"], ntc_088_title) == []  # ntc_01M9DWBC3VFDZTM49JCH3VQW32
+
+    # P0 #1 glued price/score/brand-suffix hygiene + un-comma'd score retention
+    assert canon.clean_org_name("合肥某医疗科技有限公司中标价格：1280000元") == "合肥某医疗科技有限公司"
+    assert canon.clean_org_name("安徽某生物科技有限公司,拟中标价：880000.00元") == "安徽某生物科技有限公司"
+    assert canon.clean_org_name("某某公司 综合得分：92.5") == "某某公司"
+    assert canon.clean_org_name("某某公司评标得分91.2") == "某某公司"
+    assert canon.clean_org_name("某某有限公司】联系人：张三") == "某某有限公司"
+
+    # Disqualification rules & IT subcategory rules via canon SSOT
+    assert canon.is_disqualification_reason_text("资格审查不通过，未提供不分包声明") is True
+    assert canon.is_disqualification_reason_text("须提供类似业绩合同，未提供者不得分") is False
+    assert "IT-商用成品软件" in canon.derive_it_subcategory_tags(
+        "某厅2026年WPS正版软件及达梦数据库采购项目", [], ["it_software"], "goods"
+    )

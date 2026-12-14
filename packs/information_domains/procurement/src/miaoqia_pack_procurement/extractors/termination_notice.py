@@ -46,7 +46,7 @@ STOP_SECTION = re.compile(
 
 class TerminationNoticeExtractor:
     id = "proc.termination-notice"
-    version = "0.1.2"
+    version = "0.1.3"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
