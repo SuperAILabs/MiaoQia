@@ -704,3 +704,29 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
     assert "中国铁建股份有限公司" not in canon.expand_org_aliases("中国中铁")
     assert "中铁" not in canon.expand_org_aliases("中国中铁股份有限公司")
     assert canon.expand_org_aliases("中铁") == ["中铁"]
+
+    # Systemic security_weak_current vs it_software decoupling parity
+    assert canon.filter_blocked_categories(
+        ["it_software", "security_weak_current"],
+        "湖南移动2026年湖南省省级政务云扩容采购项目_招标公告",
+        procurement_category="goods",
+    ) == ["it_software"]
+    assert canon.filter_blocked_categories(
+        ["security_weak_current", "industrial_equipment"],
+        "2026年中国电信贵州公司互联网暴露面改造WAF和分光器设备采购二次--询比公告",
+        procurement_category="goods",
+    ) == ["industrial_equipment"]
+    assert canon.filter_blocked_categories(
+        ["it_software", "security_weak_current"],
+        "中电信数智科技有限公司无锡市政企客户数字化集成项目260900192标包一询比公告",
+        procurement_category="services",
+    ) == ["it_software"]
+    assert canon.filter_blocked_categories(
+        ["security_weak_current"],
+        "中国电信股份有限公司镇江分公司2026年扬中市曲棍球中心综合布线和监控建设项目询比公告",
+    ) == ["security_weak_current"]
+    assert canon.filter_blocked_categories(
+        ["it_software", "industrial_equipment"],
+        "中移（杭州）信息技术有限公司2026年至2028年智能终端中试产线设备采购项目_招标公告",
+        procurement_category="goods",
+    ) == ["industrial_equipment"]

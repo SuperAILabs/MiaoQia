@@ -56,8 +56,10 @@ from ._common import (
 )
 from miaoqia.sdk.canon import (
     classify_title_subject_categories as _classify_title_subject_categories,
+    is_blocked_it_software_title as _is_blocked_it_software_title,
     is_blocked_medical_consumables_title as _is_blocked_medical_consumables_title,
     is_blocked_office_supplies_title as _is_blocked_office_supplies_title,
+    is_blocked_security_weak_current_title as _is_blocked_security_weak_current_title,
     is_disqualification_reason_text as _is_disqualification_reason_text,
 )
 
@@ -921,9 +923,13 @@ def _verify_subject_categories(
             _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
                   "SPD服务、工业水处理药剂、办公耗材或主设备配套耗材类公告不归类为 medical_consumables")
             continue
-        if code in ("security_weak_current", "it_software") and is_blocked_security_or_it_title(safe_title, quote):
+        if code == "it_software" and _is_blocked_it_software_title(safe_title, quote):
             _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
-                  f"纯保安/秩序维护/后勤/押运/制服/消防检测/物业保洁/非IT主标类公告不归类为 {code}")
+                  "纯保安/秩序维护/后勤/消防维保/5G信号覆盖或非IT主标类公告不归类为 it_software")
+            continue
+        if code == "security_weak_current" and _is_blocked_security_weak_current_title(safe_title, quote):
+            _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
+                  "网络安全/纯软件云平台/消防灭火/警用枪弹装备或纯保安类公告不归类为物理安防弱电 security_weak_current")
             continue
         if code == "office_supplies" and _is_blocked_office_supplies_title(safe_title, quote):
             _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
@@ -2663,7 +2669,10 @@ def merge_verified_fact(
         if ec_code == "medical_consumables" and _is_blocked_medical_consumables_title(title_val or "", ex_quote):
             pruned_any_cat = True
             continue
-        if ec_code in ("security_weak_current", "it_software") and is_blocked_security_or_it_title(title_val or "", ex_quote):
+        if ec_code == "it_software" and _is_blocked_it_software_title(title_val or "", ex_quote):
+            pruned_any_cat = True
+            continue
+        if ec_code == "security_weak_current" and _is_blocked_security_weak_current_title(title_val or "", ex_quote):
             pruned_any_cat = True
             continue
         merged_cats.append(existing)
@@ -2723,7 +2732,9 @@ def merge_verified_fact(
                 continue
             if code_str == "medical_consumables" and _is_blocked_medical_consumables_title(title_val or "", quoted):
                 continue
-            if code_str in ("security_weak_current", "it_software") and is_blocked_security_or_it_title(title_val or "", quoted):
+            if code_str == "it_software" and _is_blocked_it_software_title(title_val or "", quoted):
+                continue
+            if code_str == "security_weak_current" and _is_blocked_security_weak_current_title(title_val or "", quoted):
                 continue
             if code_str == "office_supplies" and _is_blocked_office_supplies_title(title_val or "", quoted):
                 continue
@@ -3175,7 +3186,9 @@ def extract_model_only_overlay(
                     continue
                 if cat_code == "medical_consumables" and _is_blocked_medical_consumables_title(title_val):
                     continue
-                if cat_code in ("security_weak_current", "it_software") and is_blocked_security_or_it_title(title_val):
+                if cat_code == "it_software" and _is_blocked_it_software_title(title_val):
+                    continue
+                if cat_code == "security_weak_current" and _is_blocked_security_weak_current_title(title_val):
                     continue
             kept_list.append(copy.deepcopy(it))
         if kept_list:

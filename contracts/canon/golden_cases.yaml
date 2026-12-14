@@ -480,3 +480,22 @@ taxonomy:
   - {id: tx_094, op: classify_title, title: "某医院一次性使用内窥镜活体取样针等国产耗材采购项目", expected: ["medical_consumables"]}
   - {id: tx_095, op: classify_title, title: "某医院检测试剂耗材采购项目", expected: ["medical_consumables"]}
   - {id: tx_096, op: classify_title, title: "某医院血液透析类医用耗材采购项目", expected: ["medical_consumables"]}
+  - {id: tx_097, op: classify_title, title: "2026年中电信数智贵州公司国家基地项目系统软件等保测试及渗透测试和漏洞扫描服务采购", expected: ["it_software"]}
+  - {id: tx_098, op: classify_title, title: "中国电信股份有限公司攀枝花分公司2026年IDC机房新建气消系统采购项目成交候选人公示", expected: []}
+  - {id: tx_099, op: classify_title, title: "中国电信喀什分公司2026年一氧化碳报警设备采购项目-询比公告", expected: []}
+  - {id: tx_100, op: classify_title, title: "三明市公安局5G执法记录仪采购项目公开招标招标公告", expected: []}
+  - {id: tx_101, op: classify_title, title: "尼木县公安局警务站枪弹(柜)标准化采购项目成交结果公示", expected: []}
+  - {id: tx_102, op: classify_title, title: "中国电信桂林分公司2026年七星区政企客户综合布线技术服务采购项目询比公告", expected: []}
+  - {id: tx_103, op: classify_title, title: "中国电信股份有限公司镇江分公司2026年扬中市曲棍球中心综合布线和监控建设项目询比公告", expected: ["security_weak_current"]}
+  - {id: tx_104, op: classify_title, title: "中国铁塔股份有限公司广安市分公司2026年公安局285套天网升级改造设备采购项目", expected: ["security_weak_current"]}
+  - {id: tx_105, op: classify_title, title: "先进能源项目LOT78D闭路电视监控系统", expected: ["security_weak_current"]}
+  - {id: tx_106, op: classify_title, title: "中国铁塔股份有限公司三亚市分公司电子围栏技术服务项目失败公示", expected: ["security_weak_current"]}
+  - {id: tx_107, op: classify_title, title: "浙江省监狱管理局指挥中心设施设备升级改造项目合同公告", expected: ["security_weak_current"]}
+  - {id: tx_108, op: classify_title, title: "某调度及应急指挥中心一层装修项目招标公告", expected: []}
+  - {id: tx_109, op: classify_title, title: "中移（杭州）信息技术有限公司2026年至2028年智能终端中试产线设备采购项目_招标公告", expected: ["industrial_equipment"]}
+  - {id: tx_110, op: classify_title, title: "义务教育学校信息化暨中小学智能交互黑板设备采购项目废标公告", expected: ["education_research"]}
+  - {id: tx_111, op: classify_title, title: "清河中学教学信息化设备、食堂厨用具设备、空调设备采购项目招标公告", expected: ["education_research"]}
+  - {id: tx_112, op: classify_title, title: "中电信人工智能科技有限公司2026年高清音视频数据采购项目（第二次）", expected: []}
+  - {id: tx_113, op: classify_title, title: "安徽铁塔阜阳市分公司2026年临泉县某单位5G专网覆盖服务项目比选公告", expected: []}
+  - {id: tx_114, op: classify_title, title: "河南中烟网络及数据安全设备维保升级服务项目招标公告", expected: ["it_software"]}
+  - {id: tx_115, op: classify_title, title: "新疆医科大学第五附属医院电力维修耗材采购项目（二次）中标结果公告", expected: []}

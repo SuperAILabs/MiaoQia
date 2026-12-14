@@ -749,4 +749,41 @@ func TestWave18CTaxonomyRegionDisplayAndOrgHygiene(t *testing.T) {
 			}
 		}
 	}
+
+	// Systemic security_weak_current vs it_software decoupling parity
+	if got := FilterBlockedCategoriesWithProcCat(
+		[]string{"it_software", "security_weak_current"},
+		"湖南移动2026年湖南省省级政务云扩容采购项目_招标公告",
+		"goods",
+	); !slices.Equal(got, []string{"it_software"}) {
+		t.Errorf("cloud expansion decoupling got %v, want [it_software]", got)
+	}
+	if got := FilterBlockedCategoriesWithProcCat(
+		[]string{"security_weak_current", "industrial_equipment"},
+		"2026年中国电信贵州公司互联网暴露面改造WAF和分光器设备采购二次--询比公告",
+		"goods",
+	); !slices.Equal(got, []string{"industrial_equipment"}) {
+		t.Errorf("WAF decoupling got %v, want [industrial_equipment]", got)
+	}
+	if got := FilterBlockedCategoriesWithProcCat(
+		[]string{"it_software", "security_weak_current"},
+		"中电信数智科技有限公司无锡市政企客户数字化集成项目260900192标包一询比公告",
+		"services",
+	); !slices.Equal(got, []string{"it_software"}) {
+		t.Errorf("opaque IT without security cue got %v, want [it_software]", got)
+	}
+	if got := FilterBlockedCategoriesWithProcCat(
+		[]string{"security_weak_current"},
+		"中国电信股份有限公司镇江分公司2026年扬中市曲棍球中心综合布线和监控建设项目询比公告",
+		"",
+	); !slices.Equal(got, []string{"security_weak_current"}) {
+		t.Errorf("cabling + monitoring got %v, want [security_weak_current]", got)
+	}
+	if got := FilterBlockedCategoriesWithProcCat(
+		[]string{"it_software", "industrial_equipment"},
+		"中移（杭州）信息技术有限公司2026年至2028年智能终端中试产线设备采购项目_招标公告",
+		"goods",
+	); !slices.Equal(got, []string{"industrial_equipment"}) {
+		t.Errorf("corporate IT buyer mask + pilot line got %v, want [industrial_equipment]", got)
+	}
 }

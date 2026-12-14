@@ -198,11 +198,21 @@ class _MockServer:
                 elif self.path == "/v1/search":
                     q = body.get("query") or {}
                     if body.get("group_by") == "project":
+                        hits_map = s.get("slice_group_project_hits") or {}
                         skey = q.get("notice_type") or q.get("procurement_category") or q.get("category") or "global"
-                        th_val = (s.get("slice_group_project_hits") or {}).get(skey, 1)
+                        th_val = hits_map.get(skey, 1)
+                        default_facets = {
+                            "regions": [],
+                            "notice_types": [{"value": "award", "count": hits_map.get("award", 1)}],
+                            "procurement_categories": [{"value": "works", "count": hits_map.get("works", 1)}],
+                            "categories": [
+                                {"value": "it_software", "count": hits_map.get("it_software", 1)},
+                                {"value": "medical_equipment", "count": hits_map.get("medical_equipment", 1)},
+                            ],
+                        }
                         self._send(200, {
                             "total_hits": th_val,
-                            "facets": s.get("search_facets", {"regions": []}),
+                            "facets": s.get("search_facets", default_facets),
                             "hits": [],
                         })
                     elif body.get("sort") == "published_desc":
@@ -807,7 +817,18 @@ def test_inv07_scopes_conflicts_to_active_generation_and_allows_page2_null_total
                 elif body.get("page_size") == 50:
                     out = {"total_hits": 1, "hits": [{"ref": {"kind": "notice", "id": seeded["f_id"]}, "summary": {}}], "next_cursor": "p2"}
                 else:
-                    out = {"total_hits": 1, "hits": []}
+                    out = {
+                        "total_hits": 1,
+                        "facets": {
+                            "notice_types": [{"value": "award", "count": 1}],
+                            "procurement_categories": [{"value": "works", "count": 1}],
+                            "categories": [
+                                {"value": "it_software", "count": 1},
+                                {"value": "medical_equipment", "count": 1},
+                            ],
+                        },
+                        "hits": [],
+                    }
             elif self.path == "/v1/search/watches":
                 out = {"id": "swt_1", "name": body["name"], "query": body["query"]}
                 raw = json.dumps(out).encode()
@@ -1063,7 +1084,18 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
                         }
                     elif self.path == "/v1/search":
                         if body.get("group_by") == "project":
-                            out = {"total_hits": 2, "hits": []}
+                            out = {
+                                "total_hits": 2,
+                                "facets": {
+                                    "notice_types": [{"value": "award", "count": 2}],
+                                    "procurement_categories": [{"value": "works", "count": 2}],
+                                    "categories": [
+                                        {"value": "it_software", "count": 2},
+                                        {"value": "medical_equipment", "count": 2},
+                                    ],
+                                },
+                                "hits": [],
+                            }
                         else:
                             out = {"total_hits": 2, "hits": [{"ref": {"kind": "notice", "id": seeded["f_id"]}, "summary": {"sme_reserved": False}}]}
                     elif self.path == "/v1/search/watches":
@@ -1342,7 +1374,18 @@ def test_wave18a_inv07_multilot_and_inv04_analytics_guard(gate_dbs):
                     out = {"total_notices": 3, "total_projects": tp, "top_buyers": [], "top_winners": [], "top_candidates": [], "top_brands": []}
                 elif self.path == "/v1/search":
                     if body.get("group_by") == "project":
-                        out = {"total_hits": 2, "hits": []}
+                        out = {
+                            "total_hits": 2,
+                            "facets": {
+                                "notice_types": [{"value": "award", "count": 2}],
+                                "procurement_categories": [{"value": "works", "count": 2}],
+                                "categories": [
+                                    {"value": "it_software", "count": 2},
+                                    {"value": "medical_equipment", "count": 2},
+                                ],
+                            },
+                            "hits": [],
+                        }
                     else:
                         out = {"total_hits": 3, "hits": [{"ref": {"kind": "notice", "id": seeded["f_id"]}, "summary": {"sme_reserved": False}}]}
                 elif self.path == "/v1/search/watches":
@@ -1789,7 +1832,7 @@ def test_r22_r5_inv07_slice_parity_and_strict_all_stress_resources(gate_dbs, mon
             assert r7_bad["status"] == "FAIL"
             assert any("award" in f for f in r7_bad["failures"])
 
-            # 2. Match exact slices -> PASS + HLL threshold metric present
+            # 2. Match exact slices -> PASS + HLL threshold metric + unfiltered facet parity present
             seeded["state"]["slice_group_project_hits"] = {"award": 100}
             r7_ok = check_inv07_parity_replay_and_smoke(
                 dom_db,
@@ -1804,9 +1847,33 @@ def test_r22_r5_inv07_slice_parity_and_strict_all_stress_resources(gate_dbs, mon
             assert r7_ok["metrics"]["project_parity_slices"]["award"] == {
                 "search_total_hits": 100,
                 "analytics_total_projects": 100,
+                "unfiltered_facet_count": 100,
                 "exact_mode": True,
                 "diff": 0,
+                "facet_diff": 0,
             }
+
+            # 2b. Unfiltered facet count drift on <40k slice -> FAIL
+            seeded["state"]["search_facets"] = {
+                "regions": [],
+                "notice_types": [{"value": "award", "count": 107}],
+                "procurement_categories": [{"value": "works", "count": 1}],
+                "categories": [
+                    {"value": "it_software", "count": 1},
+                    {"value": "medical_equipment", "count": 1},
+                ],
+            }
+            r7_facet_bad = check_inv07_parity_replay_and_smoke(
+                dom_db,
+                excluded_sources=set(),
+                opensearch_url=srv.url,
+                gateway_url=srv.url,
+                bearer="tok",
+                cross_surface_samples=5,
+            )
+            assert r7_facet_bad["status"] == "FAIL"
+            assert any("unfiltered facet count (107)" in f for f in r7_facet_bad["failures"])
+            seeded["state"].pop("search_facets", None)
 
             # 3. run_stress_gate collects PG + OpenSearch JVM resource_peaks
             sr = ig.run_stress_gate(

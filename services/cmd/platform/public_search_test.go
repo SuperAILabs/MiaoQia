@@ -611,7 +611,7 @@ func TestPublicSearchAuthorityRichMetadataAndDecoder(t *testing.T) {
 		"classification": "public",
 		"info_domain": "INF-PROC",
 		"rights_tags": ["public:synthetic"],
-		"title": {"value": "衡阳市中心医院智慧医疗项目招标公告"},
+		"title": {"value": "衡阳市中心医院智慧医疗弱电系统招标公告"},
 		"notice_code": {"value": "HY-2026-001"},
 		"project_code": {"value": "PRJ-2026-888"},
 		"approval_code": {"value": "2601-430400-04-01-123456"},

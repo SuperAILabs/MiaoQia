@@ -2090,6 +2090,30 @@ def test_wave8a_guard_and_non_medical_category_suppression():
     })
     assert [sc["category"]["code"] for sc in gres.facts[0]["subject_categories"]] == ["property_service"]
 
+    # Decoupled cybersecurity & fire protection: cybersecurity keeps it_software and blocks security_weak_current;
+    # fire gas-extinguishing / police weapon cabinet blocks security_weak_current.
+    cyber_title = "2026年某基地系统软件等保测试及渗透测试和漏洞扫描服务采购"
+    cdoc = Document({
+        "document_version": "1.0",
+        "snapshot_ref": "snp_01JXYZ000000000000000000W9",
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [{"index": 0, "kind": "heading", "text": cyber_title}],
+    })
+    cctx = ExtractionContext(cdoc, "proc.llm-cleaner@0.8.0")
+    cres = verify_model_extraction(cdoc, cctx, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "procurement_category": "services",
+        "title_quote": cyber_title,
+        "lots": [{"lot_key": "1"}],
+        "subject_categories": [
+            {"code": "security_weak_current", "evidence_quote": cyber_title},
+            {"code": "it_software", "evidence_quote": cyber_title},
+        ],
+    })
+    assert [sc["category"]["code"] for sc in cres.facts[0]["subject_categories"]] == ["it_software"]
+
 
 def test_multi_lot_tender_expansion_and_anti_grafting():
     """Wave 9A: expand unconfirmed single placeholder lot into verified LLM lots, but block money grafting onto confirmed single lot."""

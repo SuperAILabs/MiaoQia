@@ -28,8 +28,8 @@ const (
 	minPublicAuthChunk          = 8
 	maxPublicAmountCNY          = 1e15
 	maxPublicFilterItems        = 32
-	maxCollapseWindow           = 10000
-	publicFacetPrecisionThreshold = 3000
+	maxCollapseWindow             = 10000
+	publicFacetPrecisionThreshold = 40000
 )
 
 func validPublicGroupBy(groupBy api.PublicGroupBy) bool {

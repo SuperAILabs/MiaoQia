@@ -371,34 +371,18 @@ func IsBlockedMedicalTitle(title, quote string) bool {
 	return false
 }
 
-func isITOrSecUncondBlocked(title string) bool {
+func isSpecBlockedTitle(code, title, quote string) bool {
 	if title == "" {
 		return false
 	}
-	for _, code := range []string{"security_weak_current", "it_software"} {
-		if spec, ok := taxSpecByCode[code]; ok {
-			for _, r := range spec.uncondNegRes {
-				if r.MatchString(title) {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// IsPureGuardNotice detects pure guard/escort/uniform/property or non-IT primary-subject titles.
-func IsPureGuardNotice(title, quote string) bool {
-	ensureInit()
-	if title == "" {
-		return false
-	}
-	if isITOrSecUncondBlocked(title) {
-		return true
-	}
-	spec, ok := taxSpecByCode["security_weak_current"]
+	spec, ok := taxSpecByCode[code]
 	if !ok {
 		return false
+	}
+	for _, r := range spec.uncondNegRes {
+		if r.MatchString(title) {
+			return true
+		}
 	}
 	negHit := false
 	for _, r := range spec.negRes {
@@ -416,6 +400,24 @@ func IsPureGuardNotice(title, quote string) bool {
 		}
 	}
 	return true
+}
+
+// IsBlockedITSoftwareTitle reports whether title/quote is disqualified from it_software.
+func IsBlockedITSoftwareTitle(title, quote string) bool {
+	ensureInit()
+	return isSpecBlockedTitle("it_software", title, quote)
+}
+
+// IsBlockedSecurityWeakCurrentTitle reports whether title/quote is disqualified from physical security_weak_current.
+func IsBlockedSecurityWeakCurrentTitle(title, quote string) bool {
+	ensureInit()
+	return isSpecBlockedTitle("security_weak_current", title, quote)
+}
+
+// IsPureGuardNotice detects pure guard/escort/uniform/property or non-IT primary-subject titles.
+func IsPureGuardNotice(title, quote string) bool {
+	ensureInit()
+	return isSpecBlockedTitle("it_software", title, quote) && isSpecBlockedTitle("security_weak_current", title, quote)
 }
 
 // IsBlockedOfficeSuppliesTitle detects titles disqualified from office_supplies (e.g. uniforms/construction).
@@ -525,7 +527,7 @@ func MatchesPositiveSubject(code, text string) bool {
 }
 
 func isAllowedITCategory(code, title, stripped, procCat string, titleCats *[]string) bool {
-	if IsPureGuardNotice(title, "") {
+	if isSpecBlockedTitle(code, title, "") {
 		return false
 	}
 	spec, hasSpec := taxSpecByCode[code]
@@ -552,6 +554,12 @@ func isAllowedITCategory(code, title, stripped, procCat string, titleCats *[]str
 	}
 	if code == "it_software" && civilEPCNonITRe.MatchString(stripped) && !itExplicitSoftHWRe.MatchString(stripped) {
 		return false
+	}
+	if code == "security_weak_current" {
+		if stripped != "" && (!hasSpec || !matchesPositiveSubject(spec, stripped)) {
+			return false
+		}
+		return true
 	}
 	if !hasSpec || !matchesPositiveSubject(spec, stripped) {
 		if (hasMedicalSpecMaskCue(stripped) || hasMedicalSpecMaskCue(title)) && (IsBlockedMedicalTitle(title, "") || IsBlockedMedicalTitle(stripped, "")) {
@@ -707,7 +715,10 @@ func ClassifyTitleSubjectCategories(title string) []string {
 		if spec.code == "medical_consumables" && IsBlockedMedicalConsumablesTitle(text, "") {
 			continue
 		}
-		if (spec.code == "security_weak_current" || spec.code == "it_software") && IsPureGuardNotice(text, "") {
+		if spec.code == "it_software" && IsBlockedITSoftwareTitle(text, "") {
+			continue
+		}
+		if spec.code == "security_weak_current" && IsBlockedSecurityWeakCurrentTitle(text, "") {
 			continue
 		}
 		if spec.code == "office_supplies" && IsBlockedOfficeSuppliesTitle(text) {

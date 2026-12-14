@@ -78,6 +78,12 @@ _PROJECT_PARITY_SLICES: tuple[tuple[str, dict[str, Any]], ...] = (
     ("it_software", {"kind": "notice", "category": "it_software"}),
     ("medical_equipment", {"kind": "notice", "category": "medical_equipment"}),
 )
+_SLICE_FACET_BUCKETS: dict[str, tuple[str, str]] = {
+    "award": ("notice_types", "award"),
+    "works": ("procurement_categories", "works"),
+    "it_software": ("categories", "it_software"),
+    "medical_equipment": ("categories", "medical_equipment"),
+}
 
 
 def _is_false_emptied_real_org(raw: str) -> bool:
@@ -1784,6 +1790,30 @@ def check_inv07_parity_replay_and_smoke(
                             f"{global_project_drift_pct}% from PG distinct_clusters ({global_pg_distinct_clusters})"
                         )
 
+        unfiltered_facets: dict[str, dict[str, int]] = {}
+        st_uf, uf_body = http_json(
+            "POST",
+            f"{gateway_url.rstrip('/')}/v1/search",
+            payload={"group_by": "project", "query": {"kind": "notice"}, "page_size": 1},
+            headers=headers,
+            ssl_context=gateway_ssl,
+        )
+        if st_uf != 200 or not isinstance(uf_body, dict) or not isinstance(uf_body.get("facets"), dict):
+            failures.append(f"unfiltered search(group_by=project) facets HTTP {st_uf}")
+        else:
+            for dim_name, buckets in uf_body["facets"].items():
+                if not isinstance(buckets, list):
+                    continue
+                dim_map: dict[str, int] = {}
+                for bucket in buckets:
+                    if not isinstance(bucket, dict):
+                        continue
+                    bval = bucket.get("value")
+                    bcnt = bucket.get("count")
+                    if isinstance(bval, str) and isinstance(bcnt, int):
+                        dim_map[bval] = bcnt
+                unfiltered_facets[dim_name] = dim_map
+
         for slice_name, slice_q in _PROJECT_PARITY_SLICES:
             st_ps, ps_body = http_json(
                 "POST",
@@ -1809,11 +1839,21 @@ def check_inv07_parity_replay_and_smoke(
             ap = int(pa_body["total_projects"])
             exact_mode = ap < _GLOBAL_HLL_EXACT_THRESHOLD
             diff_val = sh - ap
+            dim_key = _SLICE_FACET_BUCKETS.get(slice_name)
+            uf_cnt: int | None = None
+            facet_diff: int | None = None
+            if dim_key is not None and unfiltered_facets:
+                dim_name, bucket_key = dim_key
+                uf_cnt = (unfiltered_facets.get(dim_name) or {}).get(bucket_key)
+                if uf_cnt is not None:
+                    facet_diff = uf_cnt - sh
             project_parity_slices[slice_name] = {
                 "search_total_hits": sh,
                 "analytics_total_projects": ap,
+                "unfiltered_facet_count": uf_cnt,
                 "exact_mode": exact_mode,
                 "diff": diff_val,
+                "facet_diff": facet_diff,
             }
             if exact_mode:
                 if sh != ap:
@@ -1821,6 +1861,17 @@ def check_inv07_parity_replay_and_smoke(
                         f"project parity slice {slice_name} (<{_GLOBAL_HLL_EXACT_THRESHOLD}): "
                         f"search(group_by=project).total_hits ({sh}) != analytics.total_projects ({ap})"
                     )
+                if dim_key is not None and unfiltered_facets:
+                    if uf_cnt is None:
+                        failures.append(
+                            f"project parity slice {slice_name} (<{_GLOBAL_HLL_EXACT_THRESHOLD}): "
+                            f"missing unfiltered facet {dim_key[0]}[{dim_key[1]!r}]"
+                        )
+                    elif facet_diff != 0:
+                        failures.append(
+                            f"project parity slice {slice_name} (<{_GLOBAL_HLL_EXACT_THRESHOLD}): "
+                            f"unfiltered facet count ({uf_cnt}) != filtered search.total_hits ({sh})"
+                        )
             elif ap > 0 and (abs(diff_val) / ap) > 0.02:
                 failures.append(
                     f"project parity slice {slice_name} (>={_GLOBAL_HLL_EXACT_THRESHOLD}): "

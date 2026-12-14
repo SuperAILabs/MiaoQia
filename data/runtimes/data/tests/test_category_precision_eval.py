@@ -196,6 +196,10 @@ def test_run_category_precision_eval_sampling_metrics_and_audit_subset(monkeypat
                 ["medical_equipment"],
                 "1200000",
                 None,
+                {
+                    "decision_brief": {"value": "医院采购全自动生化分析仪及临床检验设备"},
+                    "lots": [{"scope": {"value": "检验科设备采购"}, "items": [{"name": {"value": "全自动生化分析仪"}}]}],
+                },
             )
             for i in range(6)
         ],
@@ -210,6 +214,10 @@ def test_run_category_precision_eval_sampling_metrics_and_audit_subset(monkeypat
                 ["it_software"],
                 "800000",
                 None,
+                {
+                    "decision_brief": {"value": "政务云平台及数据库软件定制开发服务"},
+                    "lots": [{"scope": {"value": "云平台软件系统开发"}, "items": [{"name": {"value": "应用软件系统"}}]}],
+                },
             )
             for i in range(6)
         ],
@@ -221,6 +229,7 @@ def test_run_category_precision_eval_sampling_metrics_and_audit_subset(monkeypat
             if "SET TRANSACTION READ ONLY" in sql:
                 return SimpleNamespace(all=lambda: [])
             assert "c.categories" in sql and "c.subject_categories" not in sql
+            assert "dom_fact_versions" in sql and "c.current_version" in sql
             cat = (params or {})["cat"]
             lim = (params or {})["lim"]
             return SimpleNamespace(all=lambda: fake_rows_by_cat.get(cat, [])[:lim])
@@ -253,6 +262,7 @@ def test_run_category_precision_eval_sampling_metrics_and_audit_subset(monkeypat
         def stream(self, **kwargs):
             assert dbs[-1].closed  # LLM call must happen strictly outside open DB tx/connection
             txt = kwargs["input"]
+            assert "decision_brief" in txt and "item_names" in txt and "lot_scopes" in txt
             is_fp = ("空调维修保养服务项目" in txt) or ("电子期刊数据库采购项目" in txt)
             judgement = cpe.CategoryEvalJudgement(
                 verdict="FP" if is_fp else "TP",
@@ -328,7 +338,7 @@ def test_sample_notices_real_pg_schema():
     from urllib.parse import urlsplit, urlunsplit
     import psycopg
     from miaoqia import domain_intelligence
-    from miaoqia.kernel import db
+    from miaoqia.kernel import db, ids
 
     admin = os.environ.get("MIAOQIA_TEST_PG")
     if not admin:
@@ -339,17 +349,52 @@ def test_sample_notices_real_pg_schema():
         c.execute(f"CREATE DATABASE {name} OWNER {name}_owner")
     u = urlsplit(admin)
     dom_dsn = urlunsplit((u.scheme, f"{name}_owner:pw@{u.hostname}:{u.port or 5432}", f"/{name}", u.query, ""))
+    ntc_id = ids.new("ntc")
+    snp_id = ids.new("snp")
+    exr_id = ids.new("exr")
     try:
         db.migrate(dom_dsn, domain_intelligence.MIGRATIONS)
         dom_db = db.Database(dom_dsn)
         try:
+            with psycopg.connect(dom_dsn) as c:
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'src-real', 'k-real', 0, 2)",
+                    (ntc_id,),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 2, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:src-real\"]'::jsonb, now(), now())",
+                    (
+                        ntc_id,
+                        '{"decision_brief":{"value":"实时监控系统建设集成"},'
+                        '"lots":[{"scope":{"value":"安装调试视频监控及门禁系统"},'
+                        '"items":[{"name":{"value":"高清监控摄像机"}}]}]}',
+                        "sha256:" + "a" * 64,
+                        snp_id,
+                        exr_id,
+                    ),
+                )
+                c.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                    "buyer_name, categories, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 2, 'src-real', 'tender', 'services', '某园区智能化项目', '某单位', ARRAY['security_weak_current'], now(), now(), now(), now(), 'notice_body', false)",
+                    (ntc_id,),
+                )
+                c.commit()
             sampled = cpe.sample_notices_for_categories(
                 dom_db,
-                categories=("medical_equipment", "it_software"),
+                categories=("security_weak_current", "it_software"),
                 per_category=5,
                 seed=20261214,
             )
-            assert sampled == {"medical_equipment": [], "it_software": []}
+            assert sampled["it_software"] == []
+            assert len(sampled["security_weak_current"]) == 1
+            got = sampled["security_weak_current"][0]
+            assert got.decision_brief == "实时监控系统建设集成"
+            assert got.item_names == ("高清监控摄像机",)
+            assert got.lot_scopes == ("安装调试视频监控及门禁系统",)
         finally:
             dom_db.close()
     finally:

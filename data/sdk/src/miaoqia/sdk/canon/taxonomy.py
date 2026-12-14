@@ -315,32 +315,35 @@ def is_blocked_medical_consumables_title(title: str | None, quote: str = "") -> 
     return any(p.search(t) for p in spec.sec_neg_res)
 
 
-def _is_it_or_sec_uncond_blocked(title: str) -> bool:
+def _is_spec_blocked_title(code: str, title: str | None, quote: str = "") -> bool:
     t = title or ""
     if not t:
         return False
-    for code in ("security_weak_current", "it_software"):
-        spec = _compiled().spec_by_code.get(code)
-        if spec is not None and any(p.search(t) for p in spec.uncond_neg_res):
-            return True
-    return False
-
-
-def is_pure_guard_notice(title: str | None, quote: str = "") -> bool:
-    t = title or ""
-    if not t:
-        return False
-    if _is_it_or_sec_uncond_blocked(t):
-        return True
-    spec = _compiled().spec_by_code.get("security_weak_current")
+    spec = _compiled().spec_by_code.get(code)
     if spec is None:
         return False
+    if any(p.search(t) for p in spec.uncond_neg_res):
+        return True
     if not any(p.search(t) for p in spec.neg_res):
         return False
     if spec.neg_override_re is not None:
         if spec.neg_override_re.search(t) or (quote and spec.neg_override_re.search(quote)):
             return False
     return True
+
+
+def is_blocked_it_software_title(title: str | None, quote: str = "") -> bool:
+    """Return True when title/quote is disqualified from it_software."""
+    return _is_spec_blocked_title("it_software", title, quote)
+
+
+def is_blocked_security_weak_current_title(title: str | None, quote: str = "") -> bool:
+    """Return True when title/quote is disqualified from physical security_weak_current."""
+    return _is_spec_blocked_title("security_weak_current", title, quote)
+
+
+def is_pure_guard_notice(title: str | None, quote: str = "") -> bool:
+    return is_blocked_it_software_title(title, quote) and is_blocked_security_weak_current_title(title, quote)
 
 
 def is_blocked_office_supplies_title(title: str | None, quote: str = "") -> bool:
@@ -412,55 +415,62 @@ def filter_blocked_categories(
         cs_spec = _compiled().spec_by_code.get("consulting_design")
         if cs_spec is None or not _matches_positive(cs_spec, t_work):
             out = [c for c in out if c != "consulting_design"]
-    if is_pure_guard_notice(t):
-        out = [c for c in out if c not in ("security_weak_current", "it_software")]
-    else:
-        title_cats: list[str] | None = None
-        for code in ("it_software", "security_weak_current"):
-            if code not in out:
-                continue
-            spec = _compiled().spec_by_code.get(code)
-            if procurement_category == "works":
-                if _CIVIL_EPC_NON_IT_RE.search(t_work):
-                    if not (
-                        code == "it_software"
-                        and _IT_EXPLICIT_SOFT_HW_RE.search(t_work)
-                        and not _IT_CIVIL_HARD_RE.search(t_work)
-                    ):
-                        out = [c for c in out if c != code]
-                        continue
-                if code == "it_software":
-                    t_masked = t_work
-                    if spec is not None and spec.mask_res:
-                        for mr in spec.mask_res:
-                            t_masked = mr.sub(lambda m: " " * len(m.group(0)), t_masked)
-                    if not _IT_WORKS_ALLOW_RE.search(t_masked):
-                        out = [c for c in out if c != code]
-                        continue
-                if code == "security_weak_current" and (spec is None or not _matches_positive(spec, t_work)):
-                    out = [c for c in out if c != code]
-                    continue
-            elif code == "it_software" and _CIVIL_EPC_NON_IT_RE.search(t_work) and not _IT_EXPLICIT_SOFT_HW_RE.search(t_work):
-                out = [c for c in out if c != code]
-                continue
-            elif spec is None or not _matches_positive(spec, t_work):
-                med_spec = _compiled().spec_by_code.get("medical_equipment")
-                if (
-                    med_spec is not None
-                    and (
-                        any(r.search(t_work) for r in med_spec.mask_res)
-                        or any(r.search(t) for r in med_spec.mask_res)
-                        or _matches_positive(med_spec, t_work)
-                        or _matches_positive(med_spec, t)
-                    )
-                    and (is_blocked_medical_title(t) or is_blocked_medical_title(t_work))
+    title_cats: list[str] | None = None
+    for code in ("it_software", "security_weak_current"):
+        if code not in out:
+            continue
+        if code == "it_software" and is_blocked_it_software_title(t):
+            out = [c for c in out if c != code]
+            continue
+        if code == "security_weak_current" and is_blocked_security_weak_current_title(t):
+            out = [c for c in out if c != code]
+            continue
+        spec = _compiled().spec_by_code.get(code)
+        if procurement_category == "works":
+            if _CIVIL_EPC_NON_IT_RE.search(t_work):
+                if not (
+                    code == "it_software"
+                    and _IT_EXPLICIT_SOFT_HW_RE.search(t_work)
+                    and not _IT_CIVIL_HARD_RE.search(t_work)
                 ):
                     out = [c for c in out if c != code]
                     continue
-                if title_cats is None:
-                    title_cats = classify_title_subject_categories(t_work)
-                if any(c in _NON_IT_PRIMARY_TITLE_CATS for c in title_cats):
+            if code == "it_software":
+                t_masked = t_work
+                if spec is not None and spec.mask_res:
+                    for mr in spec.mask_res:
+                        t_masked = mr.sub(lambda m: " " * len(m.group(0)), t_masked)
+                if not _IT_WORKS_ALLOW_RE.search(t_masked):
                     out = [c for c in out if c != code]
+                    continue
+            if code == "security_weak_current" and (spec is None or not _matches_positive(spec, t_work)):
+                out = [c for c in out if c != code]
+                continue
+        elif code == "it_software" and _CIVIL_EPC_NON_IT_RE.search(t_work) and not _IT_EXPLICIT_SOFT_HW_RE.search(t_work):
+            out = [c for c in out if c != code]
+            continue
+        elif code == "security_weak_current":
+            if t_work and (spec is None or not _matches_positive(spec, t_work)):
+                out = [c for c in out if c != code]
+                continue
+        elif spec is None or not _matches_positive(spec, t_work):
+            med_spec = _compiled().spec_by_code.get("medical_equipment")
+            if (
+                med_spec is not None
+                and (
+                    any(r.search(t_work) for r in med_spec.mask_res)
+                    or any(r.search(t) for r in med_spec.mask_res)
+                    or _matches_positive(med_spec, t_work)
+                    or _matches_positive(med_spec, t)
+                )
+                and (is_blocked_medical_title(t) or is_blocked_medical_title(t_work))
+            ):
+                out = [c for c in out if c != code]
+                continue
+            if title_cats is None:
+                title_cats = classify_title_subject_categories(t_work)
+            if any(c in _NON_IT_PRIMARY_TITLE_CATS for c in title_cats):
+                out = [c for c in out if c != code]
     if is_blocked_medical_title(t) or procurement_category in ("works", "services"):
         out = [c for c in out if c != "medical_equipment"]
     if is_blocked_medical_consumables_title(t) or procurement_category in ("works", "services"):
@@ -482,7 +492,9 @@ def classify_title_subject_categories(title: str | None) -> list[str]:
             continue
         if spec.code == "medical_consumables" and is_blocked_medical_consumables_title(text):
             continue
-        if spec.code in ("security_weak_current", "it_software") and is_pure_guard_notice(text):
+        if spec.code == "it_software" and is_blocked_it_software_title(text):
+            continue
+        if spec.code == "security_weak_current" and is_blocked_security_weak_current_title(text):
             continue
         if spec.code == "office_supplies" and is_blocked_office_supplies_title(text):
             continue

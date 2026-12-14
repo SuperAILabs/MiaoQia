@@ -222,6 +222,7 @@ def refresh_current_notices(
     batch_size: int = 500,
     limit: int = 0,
     after: str = "",
+    categories: list[str] | tuple[str, ...] | None = None,
 ) -> dict:
     """Re-project existing dom_proc_notices_current rows from current dom_fact_versions zero-token."""
     if not 1 <= batch_size <= 2000:
@@ -230,26 +231,35 @@ def refresh_current_notices(
         raise ValueError("limit must be >= 0")
     if after and not re.fullmatch(r"ntc_[0-9A-HJKMNP-TV-Z]{26}", after):
         raise ValueError("after must be a valid ntc_ id")
+    norm_cats = [str(c).strip() for c in (categories or ()) if str(c).strip()]
 
     scanned = 0
     updated = 0
     cursor = after
 
+    cat_join = "JOIN dom_proc_notices_current c ON c.fact_id = f.id" if norm_cats else ""
+    cat_where = "AND c.categories && CAST(:categories AS text[])" if norm_cats else ""
+
     while limit == 0 or scanned < limit:
         fetch = batch_size if limit == 0 else min(batch_size, limit - scanned)
+        params: dict[str, object] = {"after": cursor, "lim": fetch}
+        if norm_cats:
+            params["categories"] = norm_cats
         with database.tx() as conn:
             rows = conn.execute(
-                text("""
+                text(f"""
                     SELECT f.id, f.source_id, v.content
                     FROM dom_facts f
                     JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                    {cat_join}
                     WHERE f.info_domain = 'INF-PROC'
                       AND f.object_type = 'tendering.notice'
                       AND f.id COLLATE "C" > :after
+                      {cat_where}
                     ORDER BY f.id COLLATE "C"
                     LIMIT :lim
                 """),
-                {"after": cursor, "lim": fetch},
+                params,
             ).all()
             if not rows:
                 break

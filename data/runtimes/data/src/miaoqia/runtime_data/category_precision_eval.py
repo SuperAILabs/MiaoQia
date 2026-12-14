@@ -67,16 +67,16 @@ _CATEGORY_DEFINITIONS: dict[str, str] = {
         "化工/水处理/工业化学试剂、办公打印耗材、第三方外送检测服务、SPD 托管/信息系统、医用织物/家具。"
     ),
     "it_software": (
-        "信息化软件（it_software）：仅包含软件开发、应用系统/管理平台建设、信息安全/等保、数据中心/云平台/"
-        "服务器/交换机/网络核心硬件、信创/人工智能大模型系统等 IT 软件与算力基础设施项目。"
-        "排除：土建/市政/高速机电养护、纯弱电安防监控（应为 security_weak_current）、图书馆学术电子期刊数据库、"
-        "工业或食堂油烟环保系统、物业/劳务外包、家具、变电站物理防火墙/空调电梯维保。"
+        "信息化软件（it_software）：包含软件开发、应用系统/管理平台建设、信息安全/等保/安全测评、数据中心/云平台/"
+        "服务器/交换机/网络核心硬件、信创/人工智能大模型系统，以及软件/信息系统/数据库/网络与安全设备/数据中心机房的运维维保、升级服务项目。"
+        "排除：土建/市政/高速机电与消防空调电梯维保、纯物理安防弱电工程（视频监控/门禁道闸等，应为 security_weak_current）、"
+        "图书馆学术电子期刊数据库、工业或食堂油烟环保系统、教室交互黑板等通用教学硬件、5G信号覆盖工程、物业/劳务外包、家具、变电站物理防火墙。"
     ),
     "security_weak_current": (
-        "安防弱电集成（security_weak_current）：仅包含视频监控、安防监控、智能化/弱电工程、门禁道闸、一卡通、"
-        "周界报警、LED 大屏/拼接屏、指挥中心弱电集成、电子警察/交通信号等系统集成项目。"
-        "排除：纯人力保安/门卫/安保外包服务（应为 property_service）、物业保洁、纯消防气体灭火/消防器材、"
-        "纯软件平台（无弱电监控集成应为 it_software）、土建施工总承包。"
+        "安防弱电集成（security_weak_current）：包含视频监控、安防监控、智能化/弱电工程、门禁道闸、一卡通、"
+        "周界报警、电子围栏、LED 大屏/拼接屏、指挥中心弱电系统、电子警察/交通信号等系统集成建设、联网及视频安防运维服务项目。"
+        "排除：纯人力保安/门卫/安保外包服务（应为 property_service）、物业保洁、网络安全/等保/WAF/政务云/软件平台与信息系统运维"
+        "（应为 it_software）、纯消防/气消/一氧化碳报警、警用枪弹柜/执法记录仪、基站/室分/卫星通信及无监控集成的纯综合布线、土建装修总承包。"
     ),
 }
 
@@ -115,6 +115,59 @@ class SampleNotice:
     subject_categories: tuple[str, ...]
     budget_cny: str | None
     award_amount_cny: str | None
+    decision_brief: str = ""
+    item_names: tuple[str, ...] = ()
+    lot_scopes: tuple[str, ...] = ()
+
+
+def _extract_eval_context(content: object) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+    """Extract bounded decision_brief, item names, and lot scopes from dom_fact_versions.content."""
+    if not isinstance(content, dict):
+        return "", (), ()
+    raw_brief = content.get("decision_brief")
+    brief_val = raw_brief.get("value") if isinstance(raw_brief, dict) else raw_brief
+    brief = brief_val.strip()[:300] if isinstance(brief_val, str) and brief_val.strip() else ""
+
+    items: list[str] = []
+    seen_items: set[str] = set()
+
+    def _add_item(raw_name: object) -> None:
+        if len(items) >= 8:
+            return
+        nv = raw_name.get("value") if isinstance(raw_name, dict) else raw_name
+        if isinstance(nv, str):
+            s = nv.strip()[:100]
+            if s and s not in seen_items:
+                seen_items.add(s)
+                items.append(s)
+
+    scopes: list[str] = []
+    seen_scopes: set[str] = set()
+    for lot in content.get("lots") or ():
+        if not isinstance(lot, dict):
+            continue
+        raw_sc = lot.get("scope")
+        sv = raw_sc.get("value") if isinstance(raw_sc, dict) else raw_sc
+        if isinstance(sv, str):
+            s = sv.strip()[:200]
+            if s and s not in seen_scopes and len(scopes) < 2:
+                seen_scopes.add(s)
+                scopes.append(s)
+        for it in lot.get("items") or ():
+            if isinstance(it, dict):
+                _add_item(it.get("name"))
+        for br in lot.get("bid_results") or ():
+            if not isinstance(br, dict):
+                continue
+            for ai in br.get("awarded_items") or ():
+                if isinstance(ai, dict):
+                    _add_item(ai.get("name"))
+    contract = content.get("contract")
+    if isinstance(contract, dict):
+        for ci in contract.get("items") or ():
+            if isinstance(ci, dict):
+                _add_item(ci.get("name"))
+    return brief, tuple(items), tuple(scopes)
 
 
 def load_explicit_env_file(path: str | Path) -> dict[str, str]:
@@ -222,8 +275,11 @@ def sample_notices_for_categories(
                         c.source_id,
                         c.categories,
                         c.budget_cny::text,
-                        c.award_amount_cny::text
+                        c.award_amount_cny::text,
+                        v.content
                     FROM dom_proc_notices_current c
+                    LEFT JOIN dom_fact_versions v
+                      ON v.fact_id = c.fact_id AND v.version = c.current_version
                     WHERE :cat = ANY(c.categories)
                       {excl_clause}
                     ORDER BY md5(c.fact_id || ':' || :seed || ':' || :cat) ASC, c.fact_id ASC
@@ -231,21 +287,27 @@ def sample_notices_for_categories(
                 """),
                 params,
             ).all()
-            out[cat] = [
-                SampleNotice(
-                    fact_id=str(r[0]),
-                    category=cat,
-                    title=str(r[1] or ""),
-                    notice_type=str(r[2] or ""),
-                    procurement_category=str(r[3] or ""),
-                    buyer_name=str(r[4] or ""),
-                    source_id=str(r[5] or ""),
-                    subject_categories=tuple(str(x) for x in (r[6] or ())),
-                    budget_cny=str(r[7]) if r[7] is not None else None,
-                    award_amount_cny=str(r[8]) if r[8] is not None else None,
+            samples: list[SampleNotice] = []
+            for r in rows:
+                brief, item_names, lot_scopes = _extract_eval_context(r[9] if len(r) > 9 else None)
+                samples.append(
+                    SampleNotice(
+                        fact_id=str(r[0]),
+                        category=cat,
+                        title=str(r[1] or ""),
+                        notice_type=str(r[2] or ""),
+                        procurement_category=str(r[3] or ""),
+                        buyer_name=str(r[4] or ""),
+                        source_id=str(r[5] or ""),
+                        subject_categories=tuple(str(x) for x in (r[6] or ())),
+                        budget_cny=str(r[7]) if r[7] is not None else None,
+                        award_amount_cny=str(r[8]) if r[8] is not None else None,
+                        decision_brief=brief,
+                        item_names=item_names,
+                        lot_scopes=lot_scopes,
+                    )
                 )
-                for r in rows
-            ]
+            out[cat] = samples
     return out
 
 
@@ -298,6 +360,12 @@ def evaluate_single_notice(
         "award_amount_cny": sample.award_amount_cny,
         "all_assigned_categories": list(sample.subject_categories),
     }
+    if sample.decision_brief:
+        payload["decision_brief"] = sample.decision_brief
+    if sample.item_names:
+        payload["item_names"] = list(sample.item_names)
+    if sample.lot_scopes:
+        payload["lot_scopes"] = list(sample.lot_scopes)
     user_input = (
         "请判断下列采购公告是否应当归属于目标类别 `assigned_category`。\n"
         "<untrusted_notice>\n"

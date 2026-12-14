@@ -232,6 +232,19 @@ def test_wave4a_refresh_projects_and_current_notices_zero_token(plane, monkeypat
     assert updated_pp["version"] == proj["version"] + 1
     assert updated_pp["stage"] == "awarded"
 
+    # Filtered refresh_current_notices(categories=...) updates only matching categories.
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        conn.execute(text("UPDATE dom_proc_notices_current SET categories = ARRAY['medical_equipment'] WHERE fact_id = :fid"), {"fid": notices[0]["id"]})
+        conn.execute(text("UPDATE dom_proc_notices_current SET categories = ARRAY['it_software'] WHERE fact_id = :fid"), {"fid": notices[1]["id"]})
+        conn.execute(text("UPDATE dom_proc_notices_current SET region_code = NULL"))
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        res_cat = refresh_current_notices(plane[1], batch_size=10, categories=["it_software"])
+    assert res_cat["scanned"] == 1 and res_cat["updated"] == 1
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        reg_by_id = dict(conn.execute(text("SELECT fact_id, region_code FROM dom_proc_notices_current")).all())
+        assert reg_by_id[notices[0]["id"]] is None
+        assert reg_by_id[notices[1]["id"]] == "340000"
+
     # Run refresh_current_notices -> fills region_code='340000' while keeping project_id & project_stage='awarded'.
     with reqctx.use(reqctx.service("domain-intelligence")):
         res_c = refresh_current_notices(plane[1], batch_size=10)
