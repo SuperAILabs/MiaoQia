@@ -259,9 +259,10 @@ type savedWatchHit struct {
 	BuyerName            string    `json:"buyer_name,omitempty"`
 	WinnerName           string    `json:"winner_name,omitempty"`
 	AmountCNY            *int64    `json:"amount_cny,omitempty"`
-	DecisionBrief        string    `json:"decision_brief,omitempty"`
-	ProcurementProjectID string    `json:"procurement_project_id,omitempty"`
-	MatchedAt            time.Time `json:"matched_at"`
+	DecisionBrief        string     `json:"decision_brief,omitempty"`
+	ProcurementProjectID string     `json:"procurement_project_id,omitempty"`
+	DeadlineAt           *time.Time `json:"deadline_at,omitempty"`
+	MatchedAt            time.Time  `json:"matched_at"`
 }
 
 type savedWatchHitPage struct {
@@ -417,7 +418,7 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 	if q.Categories, err = normalizeFilterList("categories", q.Categories); err != nil {
 		return savedWatchQuery{}, err
 	}
-	q.Categories = MapSliceAliases(q.Categories, SubjectCategoryAliases)
+	_, q.Categories, _ = NormalizeCategoriesSlice("", q.Categories)
 	for _, cat := range q.Categories {
 		if SubjectCategoryCodeLabels[cat] == "" {
 			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("categories 包含不支持的枚举值 %q", cat)}
@@ -426,7 +427,7 @@ func normalizeSavedWatchQuery(q savedWatchQuery) (savedWatchQuery, error) {
 	if q.ExcludeCategories, err = normalizeFilterList("exclude_categories", q.ExcludeCategories); err != nil {
 		return savedWatchQuery{}, err
 	}
-	q.ExcludeCategories = MapSliceAliases(q.ExcludeCategories, SubjectCategoryAliases)
+	_, q.ExcludeCategories, _ = NormalizeCategoriesSlice("", q.ExcludeCategories)
 	for _, cat := range q.ExcludeCategories {
 		if SubjectCategoryCodeLabels[cat] == "" {
 			return savedWatchQuery{}, &watchError{Status: http.StatusBadRequest, Code: "invalid_watch_filter", Detail: fmt.Sprintf("exclude_categories 包含不支持的枚举值 %q", cat)}
@@ -1308,12 +1309,12 @@ func (s *savedWatchService) backfillWatchHits(ctx context.Context, rc reqctx.Con
 			if _, err := tx.Exec(ctx, `INSERT INTO sea_watch_hits (
 	id, tenant_id, watch_id, fact_id, fact_version,
 	fact_type, notice_type, title, region, buyer_name, winner_name,
-	amount_cny, decision_brief, procurement_project_id, matched_at, status, updated_at
+	amount_cny, decision_brief, procurement_project_id, deadline_at, matched_at, status, updated_at
 )
 SELECT
 	$1, $2, $3, $4, $5,
 	$6, $7, $8, $9, $10, $11,
-	$12, $13, $14, $15, 'active', now()
+	$12, $13, $14, $15, $16, 'active', now()
 WHERE EXISTS (
 	SELECT 1 FROM sea_saved_watches
 	WHERE id = $3 AND tenant_id = $2 AND status = 'active'
@@ -1321,7 +1322,7 @@ WHERE EXISTS (
 ON CONFLICT (watch_id, fact_id) DO NOTHING`,
 				ids.New("swh"), rc.Tenant, watchID, hit.FactID, hit.FactVersion,
 				hit.FactType, hit.NoticeType, hit.Title, hit.Region, hit.BuyerName, hit.WinnerName,
-				hit.AmountCNY, hit.DecisionBrief, ppID, matchedAt); err != nil {
+				hit.AmountCNY, hit.DecisionBrief, ppID, hit.DeadlineAt, matchedAt); err != nil {
 				return err
 			}
 		}
@@ -1424,7 +1425,7 @@ func (s *savedWatchService) ListHits(ctx context.Context, watchID string, limit 
 		args = append(args, limit+1)
 		sqlQuery := `SELECT id, watch_id, fact_id, fact_version, fact_type, notice_type,
 	title, region, buyer_name, winner_name, amount_cny, decision_brief,
-	COALESCE(procurement_project_id, ''), matched_at
+	COALESCE(procurement_project_id, ''), deadline_at, matched_at
 FROM sea_watch_hits
 WHERE ` + strings.Join(conds, " AND ") + `
 ORDER BY matched_at DESC, id DESC
@@ -1440,9 +1441,13 @@ LIMIT $` + strconv.Itoa(len(args))
 			if err := rows.Scan(
 				&h.ID, &h.WatchID, &h.FactID, &h.FactVersion, &h.FactType, &h.NoticeType,
 				&h.Title, &h.Region, &h.BuyerName, &h.WinnerName, &h.AmountCNY, &h.DecisionBrief,
-				&h.ProcurementProjectID, &h.MatchedAt,
+				&h.ProcurementProjectID, &h.DeadlineAt, &h.MatchedAt,
 			); err != nil {
 				return err
+			}
+			if h.DeadlineAt != nil {
+				t := h.DeadlineAt.UTC()
+				h.DeadlineAt = &t
 			}
 			h.MatchedAt = h.MatchedAt.UTC()
 			page.Hits = append(page.Hits, h)

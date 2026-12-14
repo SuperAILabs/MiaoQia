@@ -272,12 +272,14 @@ canonical_write_prefix_aliases:
     alias_prefixes: [贵州电网公司]
   - canonical_prefix: 海南电网有限责任公司
     alias_prefixes: [海南电网公司]
+  - canonical_prefix: 中国建筑第一工程局有限公司
+    alias_prefixes: ["中国建筑一局(集团)有限公司", "中国建筑一局（集团）有限公司"]
 
 # Curated high-frequency central SOE, EPC engineering bureau, and top hospital aliases
 # used for bidirectional query/analytics alias expansion (`ExpandOrgAliases` / `expand_org_aliases`).
 canonical_org_aliases:
   - canonical: 中国建筑集团有限公司
-    aliases: [中国建筑集团有限公司, 中国建筑, 中建集团, CSCEC]
+    aliases: [中国建筑集团有限公司, 中国建筑, 中建集团, 中建, CSCEC]
   - canonical: 中国建筑第一工程局有限公司
     aliases: [中国建筑第一工程局有限公司, 中建一局, "中国建筑一局(集团)有限公司", "中国建筑一局（集团）有限公司"]
   - canonical: 中国建筑第二工程局有限公司
@@ -295,13 +297,13 @@ canonical_org_aliases:
   - canonical: 中国建筑第八工程局有限公司
     aliases: [中国建筑第八工程局有限公司, 中建八局]
   - canonical: 中国中铁股份有限公司
-    aliases: [中国中铁股份有限公司, 中国中铁]
+    aliases: [中国中铁股份有限公司, 中国中铁, 中铁]
   - canonical: 中铁四局集团有限公司
     aliases: [中铁四局集团有限公司, 中铁四局]
   - canonical: 中国铁建股份有限公司
     aliases: [中国铁建股份有限公司, 中国铁建, 中铁建]
   - canonical: 中国交通建设股份有限公司
-    aliases: [中国交通建设股份有限公司, 中国交建, 中交建]
+    aliases: [中国交通建设股份有限公司, 中国交建, 中交建, 中交]
   - canonical: 中国电力建设集团有限公司
     aliases: [中国电力建设集团有限公司, 中国电建, 中电建]
   - canonical: 中国能源建设集团有限公司
@@ -365,7 +367,9 @@ canonical_org_aliases:
   - canonical: 上海联影医疗科技股份有限公司
     aliases: [上海联影医疗科技股份有限公司, 联影医疗, 上海联影, 联影, UIH]
   - canonical: 西门子医疗系统有限公司
-    aliases: [西门子医疗系统有限公司, 西门子医疗, "西门子(中国)有限公司", 西门子, Siemens]
+    aliases: [西门子医疗系统有限公司, 西门子医疗, Siemens Healthineers]
+  - canonical: "西门子(中国)有限公司"
+    aliases: ["西门子(中国)有限公司", 西门子, Siemens]
   - canonical: 东软医疗系统股份有限公司
     aliases: [东软医疗系统股份有限公司, 东软医疗]
   - canonical: "飞利浦(中国)投资有限公司"

@@ -80,9 +80,14 @@ func normalizePublicQuery(q searchapi.PublicQuery) (searchapi.PublicQuery, strin
 		conflictDetail = fmt.Sprintf("query.procurement_category (%q) 与 query.procurement_categories 采购大类无交集", q.ProcurementCategory)
 	}
 
-	q.Category = search.MapScalarAlias(q.Category, search.SubjectCategoryAliases)
-	q.Categories = search.MapSliceAliases(q.Categories, search.SubjectCategoryAliases)
-	q.ExcludeCategories = search.MapSliceAliases(q.ExcludeCategories, search.SubjectCategoryAliases)
+	var catConflict string
+	q.Category, q.Categories, catConflict = search.NormalizeCategoriesSlice(q.Category, q.Categories)
+	if len(q.ExcludeCategories) > 0 {
+		_, q.ExcludeCategories, _ = search.NormalizeCategoriesSlice("", q.ExcludeCategories)
+	}
+	if conflictDetail == "" {
+		conflictDetail = catConflict
+	}
 	if conflictDetail == "" && q.Category != "" && slices.Contains(q.ExcludeCategories, q.Category) {
 		conflictDetail = fmt.Sprintf("query.category (%q) 与 query.exclude_categories 冲突", q.Category)
 	}

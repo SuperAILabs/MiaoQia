@@ -1,6 +1,6 @@
 import pytest
 
-from miaoqia.sdk.zh import parse_datetime, parse_money
+from miaoqia.sdk.zh import parse_datetime, parse_money, parse_multi_lot_money_cny
 
 
 @pytest.mark.parametrize("text,want", [
@@ -86,3 +86,10 @@ def test_parse_datetime_range_tails():
     assert parse_datetime("2026年4月1日起至4月8日 17:00", pick_last=True)[:2] == ("2026-04-08T09:00:00Z", "minute")
     assert parse_datetime("2026-04-01至04-08", pick_last=True)[:2] == ("2026-04-07T16:00:00Z", "day")
     assert parse_datetime("2026.04.01-04.08", pick_last=True)[:2] == ("2026-04-07T16:00:00Z", "day")
+
+
+def test_parse_multi_lot_no_delimiter_before_amount():
+    from decimal import Decimal
+
+    raw = "标段一1362.192789万元，标段二1077.723772万元"
+    assert parse_multi_lot_money_cny(raw) == Decimal("24399165.61")

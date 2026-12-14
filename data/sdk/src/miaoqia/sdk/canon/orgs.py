@@ -309,17 +309,49 @@ def _trim_unbalanced_brackets(text: str) -> str:
     return s.strip()
 
 
-def _clean_org_surface(raw: str) -> str:
+_ROLE_PREFIX_STRIP_RE = re.compile(
+    r"^\s*(?:[①②③④⑤⑥⑦⑧⑨⑩]\s*|\d+[、.．]\s*)?(?:合同(?:签约)?主体|采购(?:人|单位)(?:名称)?|招标(?:人|单位)(?:名称)?|投标人(?:名称)?|中标(?:人|单位)名称|成交(?:人|单位)名称|供应商名称|招标代理机构(?:名称)?|采购代理机构(?:名称)?|代理机构(?:名称)?|建设单位(?:名称)?|项目业主(?:名称)?)\s*[：:]\s*"
+)
+_OUTER_CONTRACT_ROLE_RE = re.compile(
+    r"^\s*[（(]\s*(?:合同(?:签约)?主体|采购(?:人|单位)|招标(?:人|单位)|招标代理机构|采购代理机构)\s*[：:]\s*([^()（）]{2,}?)\s*[）)]\s*$"
+)
+_PARENS_KV_TAIL_RE = re.compile(
+    r"\s*[（(]\s*(?:合同(?:签约)?主体|成交价|中标价|投标报价|报价|金额|(?:评标|评审)(?:综合|总)?得分|(?:综合|总)得分|费率部分|下浮率?|让利|税率)\s*[：:][^()（）]*(?:[）)]|$)"
+)
+_COLON_RATE_TAIL_RE = re.compile(
+    r"[:：]\s*(?:费率部分|让利|下浮率?|折扣|(?:评标|评审)(?:综合|总)?得分|(?:综合|总)得分|投标总价|中标价|成交价).*$"
+)
+_SUFFIX_ANCHORED_KV_RE = re.compile(
+    r"^(.{2,}?(?:公司|集团|企业|厂|院|校|学|局|厅|部|委|办|处|科|所|站|中心|馆|队|社|会|行|政府|街道|镇|乡|村|社区|学院|大学|中学|小学|银行|事务所|医院|分公司|支行|分行|营业部|分中心|管理处|项目部)(?:[（(][^（()）]{1,24}[）)])?(?:本级|机关)?[】\]]?)(?:\s*\d+[、.．]\s*|\s+|[、，,;；]+)?(?:招标代理机构|采购代理机构|代理机构|建设地点|综合监管部门|监管部门|证明材料|第二名称|曾用名|简称|又名|(?:评标|评审)(?:综合|总)?得分|(?:综合|总)得分|与评审有关的时间)\s*[：:].*$"
+)
+_SCORE_TAIL_RE = re.compile(
+    r"^(.{2,}?(?:公司|集团|企业|厂|院|校|学|局|厅|部|委|办|处|科|所|站|中心|馆|队|社|会|行|政府|街道|镇|乡|村|社区|学院|大学|中学|小学|银行|事务所|医院|分公司|支行|分行|营业部|分中心|管理处|项目部)(?:[（(][^（()）]{1,24}[）)])?(?:本级|机关)?[】\]]?)(?:\s*[,，、；;]?\s*|\s+)(?:评标|评审|综合|技术|商务)?得分\s*[:：=]?\s*\d.*$"
+)
+_UNCLOSED_PAREN_KV_RE = re.compile(
+    r"^(.{2,}?(?:公司|集团|企业|厂|院|校|学|局|厅|部|委|办|处|科|所|站|中心|馆|队|社|会|行|政府|街道|镇|乡|村|社区|学院|大学|中学|小学|银行|事务所|医院|分公司|支行|分行|营业部|分中心|管理处|项目部)(?:[（(][^（()）]{1,24}[）)])?(?:本级|机关)?)\s*[（(]\s*(?:合同(?:签约)?主体|成交价|中标价|投标报价|报价|金额|(?:评标|评审)(?:综合|总)?得分|(?:综合|总)得分|费率|下浮|让利|地址|电话|联系人|信用代码|统一社会).*$"
+)
+_DIRTY_CIRCLED_OR_KV_RE = re.compile(r"^[①②③④⑤⑥⑦⑧⑨⑩]|[:：=]|(?:评标|评审|综合|技术|商务)?得分\s*\d")
+_HOSPITAL_DUAL_PLAQUE_RE = re.compile(r"^(.{2,}医院)[（(]([^()（）]{2,})[）)]$")
+_HOSPITAL_CAMPUS_SUFFIX_RE = re.compile(r"(?:院区|分院|东院|西院|南院|北院|总部|新区|门诊部?)$")
+
+
+def clean_org_surface(raw: str, *, normalize_inner_spaces: bool = True) -> str:
     c = _compiled()
     cleaned = raw
     for _ in range(3):
         prev = cleaned
         cleaned = cleaned.strip().lstrip(">＞·•:：、，,;；/／ ").rstrip("、，,;；/／:： ")
         cleaned = c.eseal_re.sub("", cleaned)
+        if m := _OUTER_CONTRACT_ROLE_RE.match(cleaned):
+            cleaned = m.group(1).strip()
         cleaned = c.glued_meta_tail_re.sub("", cleaned).strip()
         cleaned = _trim_unbalanced_brackets(cleaned)
+        cleaned = _ROLE_PREFIX_STRIP_RE.sub("", cleaned).strip()
         cleaned = c.winner_prefix_re.sub("", cleaned).strip()
         cleaned = c.glued_clause_re.sub("", cleaned).strip()
+        cleaned = _SUFFIX_ANCHORED_KV_RE.sub(r"\1", cleaned).strip()
+        cleaned = _SCORE_TAIL_RE.sub(r"\1", cleaned).strip()
+        cleaned = _UNCLOSED_PAREN_KV_RE.sub(r"\1", cleaned).strip()
         cleaned = c.glued_unspaced_meta_tail_re.sub(r"\1", cleaned).strip()
         cleaned = c.glued_unspaced_phone_tail_re.sub(r"\1", cleaned).strip()
         if c.glued_phone_re.search(cleaned):
@@ -329,6 +361,12 @@ def _clean_org_surface(raw: str) -> str:
         p_stripped = c.glued_price_score_tail_re.sub("", cleaned).strip()
         if len(p_stripped) >= 4:
             cleaned = p_stripped
+        p_tail = _PARENS_KV_TAIL_RE.sub("", cleaned).strip()
+        if len(p_tail) >= 2:
+            cleaned = p_tail
+        c_tail = _COLON_RATE_TAIL_RE.sub("", cleaned).strip()
+        if len(c_tail) >= 2:
+            cleaned = c_tail
         cleaned = c.seal_suffix_re.sub("", cleaned).strip()
         u_stripped = c.bare_uscc_suffix_re.sub("", cleaned).strip()
         if u_stripped:
@@ -341,10 +379,14 @@ def _clean_org_surface(raw: str) -> str:
         cleaned = c.bid_for_project_suffix_re.sub("", cleaned).strip()
         cleaned = c.consortium_tail_glue_re.sub("", cleaned).strip()
         cleaned = _trim_unbalanced_brackets(cleaned).lstrip(">＞·•:：、，,;；/／ ").rstrip("、，,;；/／:： ")
-        cleaned = strip_cjk_inner_spaces(cleaned)
+        if normalize_inner_spaces:
+            cleaned = strip_cjk_inner_spaces(cleaned)
         if cleaned == prev:
             break
     return cleaned
+
+
+_clean_org_surface = clean_org_surface
 
 
 _UNWRAP_PUNCT_RE = re.compile(r"[。；;！？：:]")
@@ -378,6 +420,8 @@ def is_junk_org(raw: str | None) -> bool:
     cleaned = _clean_org_surface(unwrapped)
     c = _compiled()
     if len(cleaned) < 2 or len(cleaned.encode("utf-8")) > MAX_ORG_NAME_BYTES:
+        return True
+    if _DIRTY_CIRCLED_OR_KV_RE.search(cleaned):
         return True
     if c.invalid_re.search(cleaned) or c.clause_re.search(cleaned) or c.prose_re.search(cleaned):
         return True
@@ -438,6 +482,13 @@ def clean_org_name(raw: str | None) -> str:
     if not cleaned or is_junk_org(cleaned):
         return ""
     c = _compiled()
+    if m := _HOSPITAL_DUAL_PLAQUE_RE.match(cleaned):
+        head, inner = m.group(1).strip(), m.group(2).strip()
+        if not _HOSPITAL_CAMPUS_SUFFIX_RE.search(inner):
+            g_head = c.alias_groups_by_key.get(head.lower())
+            g_inner = c.alias_groups_by_key.get(inner.lower())
+            if g_head and g_inner and g_head[0] == g_inner[0]:
+                cleaned = g_head[0]
     mapped = c.write_alias_map.get(cleaned.lower())
     if mapped:
         return mapped

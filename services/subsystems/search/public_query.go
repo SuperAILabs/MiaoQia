@@ -149,7 +149,7 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 		{"procurement_category", q.ProcurementCategory}, {"categories", q.Category},
 		{"method", q.Method}, {"trading_system", q.TradingSystem},
 		{"project_id", q.ProjectID}, {"project_stage", q.ProjectStage},
-		{"evaluation_methods", q.EvaluationMethod}, {"semantic_tags.raw", q.Tag},
+		{"evaluation_methods", q.EvaluationMethod}, {"semantic_tags.raw", MapScalarAlias(q.Tag, nil)},
 	} {
 		if field.value != "" {
 			filters = append(filters, term(field.name, field.value))
@@ -158,6 +158,7 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	if q.Identifier != "" {
 		filters = append(filters, termCaseInsensitive("identifiers", q.Identifier))
 	}
+	tagList := MapSliceAliases(q.Tags, nil)
 	for _, list := range []struct {
 		name   string
 		values []string
@@ -166,7 +167,7 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 		{"procurement_category", q.ProcurementCategories}, {"categories", q.Categories},
 		{"method", q.Methods}, {"trading_system", q.TradingSystems},
 		{"project_stage", q.ProjectStages},
-		{"evaluation_methods", q.EvaluationMethods}, {"semantic_tags.raw", q.Tags},
+		{"evaluation_methods", q.EvaluationMethods}, {"semantic_tags.raw", tagList},
 	} {
 		if len(list.values) != 0 {
 			filters = append(filters, terms(list.name, list.values))
@@ -411,7 +412,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			return map[string]any{
 				"terms": termsSpec,
 				"aggs": map[string]any{
-					"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 1000}},
+					"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 40000}},
 				},
 			}
 		}
@@ -424,7 +425,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			"semantic_tags":          facetTerms("semantic_tags.raw", 20),
 		}
 		if groupBy == api.PublicGroupByProject {
-			aggs["project_groups"] = map[string]any{"cardinality": map[string]any{"field": "project_group_key"}}
+			aggs["project_groups"] = map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 40000}}
 		}
 		request["aggs"] = aggs
 	}

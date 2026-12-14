@@ -365,6 +365,21 @@ _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _PLACEHOLDER_LOT_NAME_RE = re.compile(
     r"^(?:默认(?:标[包段])?|标[包段]?\s*[1一]|第[1一]标[包段]?|包\s*[1一]|分包\s*[1一]|本项目|全部|无|/|—|-)$"
 )
+_JUNK_LOT_NAME_PREFIX_RE = re.compile(r"^[□■☑✓√¨£￡]")
+_JUNK_LOT_NAME_CLAUSE_RE = re.compile(
+    r"^(?:允许进口|不允许进口|不接受进口|接受进口|是否允许进口|专门面向|非专门面向|是否专门面向|中标(?:人|供应商)|成交供应商|投标人)"
+    r"|(?:严格按合同约定|按招标文件要求|响应招标文件|详见(?:招标|采购|磋商|谈判)?文件|详见附件|未提供不分包声明)"
+)
+
+
+def _is_valid_lot_name(val: str) -> bool:
+    s = val.strip()
+    return bool(
+        s
+        and not _PLACEHOLDER_LOT_NAME_RE.fullmatch(s)
+        and not _JUNK_LOT_NAME_PREFIX_RE.match(s)
+        and not _JUNK_LOT_NAME_CLAUSE_RE.search(s)
+    )
 _LOT_TOKEN_MAP = {
     "一": "1", "Ⅰ": "1", "二": "2", "Ⅱ": "2", "三": "3", "Ⅲ": "3",
     "四": "4", "Ⅳ": "4", "五": "5", "Ⅴ": "5", "六": "6", "Ⅵ": "6",
@@ -866,7 +881,7 @@ def _merge_lot_member_fields(
     """Merge a member notice lot's descriptive fields, deadlines, and bid results into an aggregated lot entry."""
     touching.append(m)
     m_lots = [x for x in (m.get("lots") or ()) if isinstance(x, dict)]
-    if isinstance(l.get("name"), dict) and ((l["name"].get("value") or "").strip()) and not _PLACEHOLDER_LOT_NAME_RE.fullmatch(l["name"]["value"].strip()):
+    if isinstance(l.get("name"), dict) and _is_valid_lot_name(l["name"].get("value") or ""):
         if "name" not in entry or m.get("notice_type") == "amendment":
             entry["name"] = l["name"]
     elif "name" not in entry and isinstance(m.get("title"), dict) and (m["title"].get("value") or "").strip():
@@ -3363,9 +3378,24 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     prev_code = ((prev.get("project_code") or {}).get("value") or "").strip()
                     new_code = ((notice.get("project_code") or {}).get("value") or "").strip()
                     conflicting_code = bool(prev_code and new_code and prev_code != new_code)
-                    is_llm_clean = str(getattr(revision, "extractor", "")).startswith("proc.llm-cleaner@")
-                    if stage_diff or (is_llm_clean and not conflicting_code):
-                        project = _write_project(conn, revision, notice, prior_pid, members, prev, proj_row.source_id, proj_row.source_key)
+                    cur_ext = str(getattr(revision, "extractor", "") or "")
+                    is_llm_clean = cur_ext.startswith("proc.llm-cleaner@")
+                    old_member = next((m for m in members if m.get("id") == notice["id"]), None)
+                    old_ext = ""
+                    if isinstance(old_member, dict):
+                        for fld in ("title", "buyer", "budget", "award_amount"):
+                            v = old_member.get(fld)
+                            if isinstance(v, dict) and isinstance((v.get("prov") or {}).get("extractor"), str):
+                                old_ext = v["prov"]["extractor"]
+                                break
+                    is_rule_upgrade = (
+                        "@" in cur_ext
+                        and "@" in old_ext
+                        and cur_ext.split("@", 1)[0] == old_ext.split("@", 1)[0]
+                        and cur_ext != old_ext
+                    )
+                    if stage_diff or (not conflicting_code and (is_llm_clean or is_rule_upgrade)):
+                        project = _write_project(conn, revision, notice, prior_pid, updated_members, prev, proj_row.source_id, proj_row.source_key)
                         active_project = project or prev
                         project_id = prior_pid
                         identity, status = None, "confirmed"
@@ -3426,13 +3456,16 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
             notice_scope = classify_project_scope(title_val)
             raw_code_val = ((notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value") or "").strip()
             code_norm_n, code_base_norm_n, sub_tok_n, is_he_n = normalize_project_code(raw_code_val)
+            has_ck = _cluster_tables_ready(conn)
+            use_ck = bool(
+                has_ck
+                and notice.get("classification") == "public"
+                and sorted(notice.get("rights_tags") or ()) == [f"public:{revision.source_id}"]
+            )
+            if use_ck:
+                for same_pid in resolve_same_source_cluster_siblings(conn, revision.source_id, notice, same_source=True):
+                    adopt_candidates.append((same_pid, "tier2_same_source_cluster_sibling"))
             if is_he_n and code_norm_n:
-                has_ck = _cluster_tables_ready(conn)
-                use_ck = bool(
-                    has_ck
-                    and notice.get("classification") == "public"
-                    and sorted(notice.get("rights_tags") or ()) == [f"public:{revision.source_id}"]
-                )
                 if use_ck:
                     he_rows = conn.execute(
                         text("""
@@ -4009,6 +4042,20 @@ def _write_project(conn, revision, notice, project_id, members, prev, source_id,
             pass  # Legacy members stay local-only until explicit, proven backfill.
         else:
             requirements.put(conn, project, closure)
+        ac_val = (body.get("approval_code") or {}).get("value") if isinstance(body.get("approval_code"), dict) else None
+        if isinstance(ac_val, str) and len(ac_val.strip()) >= 10:
+            if conn.execute(text("SELECT to_regclass('public.dom_project_approval_codes') IS NOT NULL")).scalar_one():
+                conn.execute(
+                    text("""
+                        INSERT INTO public.dom_project_approval_codes (project_id, approval_code)
+                        VALUES (:pid, :ac)
+                        ON CONFLICT (project_id) DO UPDATE
+                        SET approval_code = EXCLUDED.approval_code,
+                            recorded_at = now()
+                        WHERE dom_project_approval_codes.approval_code IS DISTINCT FROM EXCLUDED.approval_code
+                    """),
+                    {"pid": project_id, "ac": ac_val.strip()},
+                )
     return project
 
 

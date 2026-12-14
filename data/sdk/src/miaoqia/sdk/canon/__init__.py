@@ -15,6 +15,7 @@ from .bundle import load_bundle
 from .orgs import (
     MAX_ORG_NAME_BYTES,
     clean_org_name,
+    clean_org_surface,
     expand_org_aliases,
     has_explicit_consortium_cue,
     has_real_org_suffix,
@@ -76,6 +77,7 @@ __all__ = [
     "classify_brand",
     "classify_title_subject_categories",
     "clean_org_name",
+    "clean_org_surface",
     "derive_it_subcategory_tags",
     "disqualification_stop_headings",
     "effective_region_code",

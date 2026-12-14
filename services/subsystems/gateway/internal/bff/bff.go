@@ -658,6 +658,11 @@ func (s *Service) GetSection(ctx context.Context, objectID, section, viewName, s
 	if err != nil {
 		return nil, err
 	}
+	if preparer, ok := s.Public.(interface {
+		PrepareSectionCache(context.Context, string) context.Context
+	}); ok {
+		ctx = preparer.PrepareSectionCache(ctx, section)
+	}
 	obj, err := s.resolve(ctx, objectID, v.basis)
 	if err != nil {
 		return nil, err

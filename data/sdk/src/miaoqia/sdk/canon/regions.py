@@ -83,12 +83,14 @@ def is_six_digits(value: str) -> bool:
 def _first_non_road_match(c: _CompiledRegions, pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
     for m in pattern.finditer(text):
         key = m.group(0)
-        if not key.endswith(c.admin_unit_suffixes) and c.road_landmark_suffix_re.match(text[m.end():]):
-            continue
+        tail = text[m.end():]
+        if not key.endswith(c.admin_unit_suffixes):
+            if tail.startswith(c.admin_unit_suffixes) or c.road_landmark_suffix_re.match(tail):
+                continue
         if (
             not key.endswith(c.admin_unit_suffixes)
             and key[-1] in ("东", "西", "南", "北")
-            and c.directional_landmark_suffix_re.match(text[m.end():])
+            and c.directional_landmark_suffix_re.match(tail)
         ):
             continue
         if len(key) == 2 and key[-1] in ("县", "区", "市") and m.start() > 0:

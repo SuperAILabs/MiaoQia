@@ -1514,5 +1514,27 @@ def test_ent_0007_text_bigrams_gin_edge_cases_and_explain(ent_db):
         assert "迈瑞医疗国际有限公司" in mr_hits
 
 
+def test_w19_soe_holding_lookup_expands_bureau_subsidiaries_real_pg(ent_db):
+    """Wave 19 WS-4: querying 中国中铁 finds 中铁四局集团有限公司 / 中铁建工集团有限公司 via 2-char SOE stem expansion without noise."""
+    database, _ = ent_db
+    with reqctx.use(WRITER), database.tx() as conn:
+        for idx, org_name in enumerate([
+            "中铁四局集团有限公司",
+            "中铁建工集团有限公司",
+            "苏州中铁超市管理有限公司",
+        ]):
+            fact = _notice_base(notice_type="award", observed_at=f"2026-12-1{idx}T04:00:00Z")
+            fact["buyer"] = _org(org_name)
+            harvest_procurement_notice(conn, fact, source_id="zhejiang-zfcg")
+
+    reader = OrganizationProfileReader(database)
+    with reqctx.use(WRITER):
+        hits = [p.display_name for p, _ in reader.lookup_profiles(query="中国中铁", limit=10)]
+    assert "中铁四局集团有限公司" in hits
+    assert "中铁建工集团有限公司" in hits
+    assert "苏州中铁超市管理有限公司" not in hits
+
+
+
 
 

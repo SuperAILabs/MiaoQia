@@ -169,6 +169,10 @@ paths:
         in: query
         required: false
         schema: {type: integer, minimum: 1, maximum: 50}
+      - name: page_size
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 50}
       - name: cursor
         in: query
         required: false
@@ -620,6 +624,8 @@ components:
         amount_cny: *watchAmountCny
         decision_brief: {type: string, maxLength: 1536}
         procurement_project_id: {type: string, pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
+        notice_id: {type: string, minLength: 1, maxLength: 128}
+        deadline_at: *instant
         matched_at: *instant
     SavedSearchWatchHitPage:
       type: object

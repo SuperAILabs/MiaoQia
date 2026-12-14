@@ -713,15 +713,19 @@ func (p *percolator) RecordSavedWatchHits(ctx context.Context, fact api.Fact, ma
 			if ppIDPattern.MatchString(candidatePP) {
 				ppID = &candidatePP
 			}
+			var deadlineAt *time.Time
+			if ts, ok := unitDeadlineAt(unit); ok {
+				deadlineAt = &ts
+			}
 			if _, err := tx.Exec(ctx, `INSERT INTO sea_watch_hits (
 	id, tenant_id, watch_id, fact_id, fact_version,
 	fact_type, notice_type, title, region, buyer_name, winner_name,
-	amount_cny, decision_brief, procurement_project_id, matched_at, status, updated_at
+	amount_cny, decision_brief, procurement_project_id, deadline_at, matched_at, status, updated_at
 )
 SELECT
 	$1, $2, $3, $4, $5,
 	$6, $7, $8, $9, $10, $11,
-	$12, $13, $14, now(), 'active', now()
+	$12, $13, $14, $15, now(), 'active', now()
 WHERE EXISTS (
 	SELECT 1 FROM sea_saved_watches
 	WHERE id = $3 AND tenant_id = $2 AND status = 'active'
@@ -737,13 +741,14 @@ ON CONFLICT (watch_id, fact_id) DO UPDATE SET
 	amount_cny = EXCLUDED.amount_cny,
 	decision_brief = EXCLUDED.decision_brief,
 	procurement_project_id = EXCLUDED.procurement_project_id,
+	deadline_at = COALESCE(EXCLUDED.deadline_at, sea_watch_hits.deadline_at),
 	status = 'active',
 	matched_at = CASE WHEN sea_watch_hits.status = 'retracted' THEN EXCLUDED.matched_at ELSE sea_watch_hits.matched_at END,
 	updated_at = now()
 WHERE sea_watch_hits.fact_version <= EXCLUDED.fact_version`,
 				ids.New("swh"), rc.Tenant, m.WatchID, factID, fact.Version,
 				factType, noticeType, title, region, buyerName, winnerName,
-				amountCNY, decisionBrief, ppID); err != nil {
+				amountCNY, decisionBrief, ppID, deadlineAt); err != nil {
 				return err
 			}
 		}

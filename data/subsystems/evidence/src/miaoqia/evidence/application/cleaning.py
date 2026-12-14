@@ -441,7 +441,10 @@ def reextract_rule_upgrades(
                                   OR EXISTS (
                                       SELECT 1 FROM evd_extraction_revisions r_nt
                                       WHERE r_nt.snapshot_id = l.id
-                                        AND r_nt.extractor NOT LIKE 'proc.llm-cleaner@%'
+                                        AND (
+                                            r_nt.extractor NOT LIKE 'proc.llm-cleaner@%'
+                                            OR :include_unmatched
+                                        )
                                         AND (r_nt.facts->0->>'notice_type') = ANY(CAST(:ntypes AS text[]))
                                   )
                                   OR (

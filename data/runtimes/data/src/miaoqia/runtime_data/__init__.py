@@ -54,7 +54,7 @@ def modules() -> list[runtime.Module]:
 
 
 # Seconds; well below the listener's per-request budget (internal_http.Server timeout, at most 5).
-POOL_TIMEOUT = 1.0
+POOL_TIMEOUT = 0.5
 
 
 def _tls():

@@ -429,9 +429,14 @@ def filter_blocked_categories(
                     ):
                         out = [c for c in out if c != code]
                         continue
-                if code == "it_software" and not _IT_WORKS_ALLOW_RE.search(t_work):
-                    out = [c for c in out if c != code]
-                    continue
+                if code == "it_software":
+                    t_masked = t_work
+                    if spec is not None and spec.mask_res:
+                        for mr in spec.mask_res:
+                            t_masked = mr.sub(lambda m: " " * len(m.group(0)), t_masked)
+                    if not _IT_WORKS_ALLOW_RE.search(t_masked):
+                        out = [c for c in out if c != code]
+                        continue
                 if code == "security_weak_current" and (spec is None or not _matches_positive(spec, t_work)):
                     out = [c for c in out if c != code]
                     continue

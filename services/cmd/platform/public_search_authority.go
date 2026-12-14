@@ -802,6 +802,17 @@ var (
 	wanyuanTypoPattern         = regexp.MustCompile(`\d{7,}(?:\.\d+)?\s*万元`)
 	emallSmallOrderRe          = regexp.MustCompile(`网上超市|电子卖场|政采云超市|徽采云|竞价超市|定点直购`)
 	unitRatePrefixRe           = regexp.MustCompile(`(?:(?:综合单价|固定单价|控制单价|单价|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])`)
+	explicitTotalPriceLabelRe  = regexp.MustCompile(`(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]`)
+	junkLotNamePrefixRe        = regexp.MustCompile(`^[□■☑✓√¨£￡]`)
+	junkLotNameClauseRe        = regexp.MustCompile(`^(?:允许进口|不允许进口|不接受进口|接受进口|是否允许进口|专门面向|非专门面向|是否专门面向|中标(?:人|供应商)|成交供应商|投标人)|(?:严格按合同约定|按招标文件要求|响应招标文件|详见(?:招标|采购|磋商|谈判)?文件|详见附件|未提供不分包声明)`)
+	subprojectCodeRe           = regexp.MustCompile(`(?:^|[-_/])(XM[0-9]{1,6})(?:$|[-_/])`)
+	alphanumLotCodeRe          = regexp.MustCompile(`(?:^|[^A-Za-z0-9])([A-Z]{2,8}(?:-[A-Z0-9]{1,8}){1,3}-?(?:SG|TJ|JL|BD|JD|LM|QL|SD|FZ|JA|ZB|GC)[0-9]{1,3}[A-Z]?|(?:SG|TJ|JL|BD|JD|LM|QL|SD)-?[0-9]{1,3}[A-Z]?)(?:$|[^A-Za-z0-9])`)
+	lotSegPat1Re               = regexp.MustCompile(`第\s*([一二三四五六七八九十0-9]+)\s*(?:标段|标包|分包|包件|标项|包)`)
+	lotSegPat2Re               = regexp.MustCompile(`(?:^|[^总承打包A-Za-z0-9])(?:标段|标包|分包|包件|标项|包)\s*([0-9A-Za-z一二三四五六七八九十]+)`)
+	lotSegPat3Re               = regexp.MustCompile(`[（(]\s*([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段?|包)\s*[）)]`)
+	lotSegPat4Re               = regexp.MustCompile(`(?:^|[^一二三四五六七八九十0-9A-Za-z总承打_-])([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包|包)`)
+	lotPhaseRe                 = regexp.MustCompile(`(?:第\s*)?([一二三四五六七八九十0-9]+)期`)
+	subLotExplicitTitleRe      = regexp.MustCompile(`第.{1,4}[标包段]|(?:标段|分包|标包)[一二三四五六七八九十0-9A-Za-z]+|[一二三四五六七八九十0-9]+标段`)
 	unitRateInlineRe           = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\p{Han}])`)
 	totalInvestRawRe           = regexp.MustCompile(`总投资|概算总投资`)
 	constructionAgencyRe       = regexp.MustCompile(`建设工程(?:咨询|项目管理|管理|监理|招标代理|代理|有限公司|有限责任公司|集团|公司|事务所|中心)`)
@@ -820,7 +831,7 @@ var (
 	resultAmendTitleRe         = regexp.MustCompile(`(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告`)
 	lot1OrUnitRawRe            = regexp.MustCompile(`^\s*(?:标包|包|标段|分包|第)\s*[1一]|单价`)
 	multiLotLeadStripRe        = regexp.MustCompile(`^(?:(?:预算金额|最高限价|招标控制价|控制价|采购预算)\s*[：:]\s*)?(?:人民币|RMB|约)?\s*`)
-	multiLotMarkerRe           = regexp.MustCompile(`(?:第\s*[一二三四五六七八九十百0-9A-Za-z]+\s*(?:标段|分包|标包|包件|标项|包)|[一二三四五六七八九十0-9]+\s*(?:标段|分包|标包|包件|标项|包)|(?:标段|分包|标包|包件|标项|包)\s*[一二三四五六七八九十0-9A-Za-z]+)`)
+	multiLotMarkerRe           = regexp.MustCompile(`(?:第\s*(?:[一二三四五六七八九十百]+|[A-Za-z]+[0-9]{0,2}|[0-9]{1,2})\s*(?:标段|分包|标包|包件|标项|包)|(?:[一二三四五六七八九十]+|[0-9]{1,2})\s*(?:标段|分包|标包|包件|标项|包)|(?:标段|分包|标包|包件|标项|包)\s*(?:[一二三四五六七八九十]+|[A-Za-z]+[0-9]{0,2}|[0-9]{1,2}))`)
 	multiLotAmountRe           = regexp.MustCompile(`(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))`)
 	multiLotUnitRateAfterRe    = regexp.MustCompile(`(?i)^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)`)
 	worksInferTitleRe          = regexp.MustCompile(`施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|施工工程|设计[及、与+]施工(?:$|[^图])|建筑安装|土建工程|房建工程|市政工程|道路工程|桥梁工程|水利工程|改扩建工程|新建工程|建设工程|改造工程|修缮工程|加固工程|装修工程|装饰装修|管网工程|高标准农田建设|工程施工|(?:运动场|操场|体育馆|教学楼|办公楼|宿舍楼|厂房|仓库|基础设施)建设|提升工程|治理工程|整治工程|修复工程|除险加固|雨污分流|生态修复|基坑支护|土石方工程|绿化工程|景观工程|照明工程|消防工程|机电工程|安装工程|排水工程|给排水工程|供水工程|污水处理工程|防洪工程|电力工程|变电工程|输变电工程|暖通工程|弱电工程|智能化工程|幕墙工程|钢结构工程|桩基工程|农田建设|老旧小区|配套基础设施|基础设施改造|基础设施升级|拆迁重建|(?:用房|房屋|建筑|屋面|外墙|道路|桥梁|管网|校舍|教学楼|办公楼|宿舍楼|食堂)维修|维修改造|局部更新改造|无障碍设施(?:提升|改造)|装修改造|智能化改造|保护提升|改造提升|压缩中转站|和美乡村|周转房改造|公寓改造|燃气管网|室外配套工程|零星工程|改造更新工程|施工总价承包|提升改造|配套提升|美化工程|实验室改造|项目施工|扩容工程|完善工程|水毁修复|配套工程|水泵房采购安装|排污口整治|配电深化工程|菜田建设|保障性租赁住房|预舾装工场`)
@@ -1006,7 +1017,8 @@ func parseCNYRatForField(m *publicMoneyField, allowMultiLot bool) (*big.Rat, boo
 			return nil, false
 		}
 	}
-	if unitRatePrefixRe.MatchString(m.Raw) || unitRateInlineRe.MatchString(m.Raw) {
+	hasExplicitTotal := explicitTotalPriceLabelRe.MatchString(m.Raw)
+	if (unitRatePrefixRe.MatchString(m.Raw) && !hasExplicitTotal) || (!hasExplicitTotal && unitRateInlineRe.MatchString(m.Raw)) {
 		return nil, false
 	}
 	if r.Cmp(minWanyuanTypoCNYRat) >= 0 && strings.Contains(m.Raw, "万元") && wanyuanTypoPattern.MatchString(m.Raw) {
@@ -1122,10 +1134,29 @@ func (f publicFactFields) deriveAwardCNY() (float64, bool) {
 		total := new(big.Rat)
 		winners := 0
 		for _, lot := range f.Lots {
+			seenLotW := make(map[string]bool)
 			for _, br := range lot.BidResults {
 				if br.Stage == "award" && br.ResultKind != "framework_shortlist" && (br.IsWinner == nil || *br.IsWinner) {
 					if br.Price == nil && br.Bidder != nil && isJunkOrgName(br.Bidder.NameRaw) {
 						continue
+					}
+					if br.Bidder != nil {
+						braw := strings.TrimSpace(br.Bidder.NameRaw)
+						bnorm := strings.ToLower(strings.TrimSpace(canon.CleanOrgName(braw)))
+						if bnorm == "" {
+							bnorm = strings.ToLower(braw)
+						}
+						pval := ""
+						if br.Price != nil {
+							pval = strings.TrimSpace(br.Price.Value)
+						}
+						if bnorm != "" {
+							dk := bnorm + "\x00" + pval
+							if seenLotW[dk] {
+								continue
+							}
+							seenLotW[dk] = true
+						}
 					}
 					if br.PriceKind != "total" {
 						return 0, false
@@ -1700,6 +1731,133 @@ func (f publicFactFields) deriveLotSumCNY(top *publicMoneyField, lotGetter func(
 	return quantizeCNYRat(total)
 }
 
+var lotTokenMap = map[string]string{
+	"一": "1", "Ⅰ": "1", "二": "2", "Ⅱ": "2", "三": "3", "Ⅲ": "3",
+	"四": "4", "Ⅳ": "4", "五": "5", "Ⅴ": "5", "六": "6", "Ⅵ": "6",
+	"七": "7", "Ⅶ": "7", "八": "8", "Ⅷ": "8", "九": "9", "Ⅸ": "9",
+	"十": "10", "Ⅹ": "10",
+}
+
+func normalizeLotToken(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if v, ok := lotTokenMap[s]; ok {
+		return v
+	}
+	if s != "" && strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }) == -1 {
+		if n, err := strconv.Atoi(s); err == nil {
+			return strconv.Itoa(n)
+		}
+	}
+	runes := []rune(s)
+	if len(runes) >= 2 && runes[0] == '十' {
+		tail := string(runes[1:])
+		if len(runes) == 2 {
+			if mapped, ok := lotTokenMap[tail]; ok {
+				return "1" + mapped
+			}
+		}
+		return "1" + tail
+	}
+	if len(runes) == 2 && runes[1] == '十' {
+		if mapped, ok := lotTokenMap[string(runes[0])]; ok {
+			return mapped + "0"
+		}
+	}
+	return s
+}
+
+func scanGroup1WithLookaround(s string, re *regexp.Regexp, checkPrevForbidden string, checkPrevAlnum bool, checkSuffix string, checkNextForbidden string) []string {
+	var hits []string
+	offset := 0
+	for offset < len(s) {
+		loc := re.FindStringSubmatchIndex(s[offset:])
+		if loc == nil {
+			break
+		}
+		g1Start := offset + loc[2]
+		g1End := offset + loc[3]
+		matchEnd := offset + loc[1]
+		accepted := true
+		if offset > 0 && loc[2] == 0 {
+			rPrev, _ := utf8.DecodeLastRuneInString(s[:offset])
+			if checkPrevAlnum && ((rPrev >= 'A' && rPrev <= 'Z') || (rPrev >= 'a' && rPrev <= 'z') || (rPrev >= '0' && rPrev <= '9')) {
+				accepted = false
+			}
+			if accepted && checkPrevForbidden != "" && strings.ContainsRune(checkPrevForbidden, rPrev) {
+				accepted = false
+			}
+		}
+		if accepted && checkNextForbidden != "" && matchEnd < len(s) {
+			if checkSuffix == "" || strings.HasSuffix(s[:matchEnd], checkSuffix) {
+				rNext, _ := utf8.DecodeRuneInString(s[matchEnd:])
+				if strings.ContainsRune(checkNextForbidden, rNext) {
+					accepted = false
+				}
+			}
+		}
+		if accepted && g1End > g1Start {
+			hits = append(hits, s[g1Start:g1End])
+		}
+		next := g1End
+		if !accepted || next <= offset {
+			_, w := utf8.DecodeRuneInString(s[offset+loc[0]:])
+			if w <= 0 {
+				break
+			}
+			next = offset + loc[0] + w
+		}
+		offset = next
+	}
+	return hits
+}
+
+func hasSubprojectOrLotToken(pcode, title string) bool {
+	if pcode != "" && subprojectCodeRe.MatchString(pcode) {
+		return true
+	}
+	t := strings.ToUpper(canon.ToHalfwidthASCII(title))
+	if t != "" && subprojectCodeRe.MatchString(t) {
+		return true
+	}
+	if t != "" {
+		codeUpper := strings.ToUpper(canon.ToHalfwidthASCII(pcode))
+		alnumHits := make(map[string]struct{})
+		for _, m := range scanGroup1WithLookaround(t, alphanumLotCodeRe, "", true, "", "") {
+			if codeUpper != "" && m == codeUpper {
+				continue
+			}
+			alnumHits[m] = struct{}{}
+		}
+		if len(alnumHits) == 1 {
+			return true
+		}
+	}
+	segHits := make(map[string]struct{})
+	for _, spec := range []struct {
+		re            *regexp.Regexp
+		prevForbidden string
+		checkSuffix   string
+		nextForbidden string
+	}{
+		{lotSegPat1Re, "", "", ""},
+		{lotSegPat2Re, "总承打包0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", "", ""},
+		{lotSegPat3Re, "", "", ""},
+		{lotSegPat4Re, "一二三四五六七八九十0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz总承打_-", "包", "装括含退换修服务期"},
+	} {
+		for _, m := range scanGroup1WithLookaround(title, spec.re, spec.prevForbidden, false, spec.checkSuffix, spec.nextForbidden) {
+			segHits[normalizeLotToken(m)] = struct{}{}
+		}
+	}
+	if len(segHits) == 1 {
+		return true
+	}
+	phaseHits := make(map[string]struct{})
+	for _, m := range scanGroup1WithLookaround(title, lotPhaseRe, "", false, "", "限满货刊") {
+		phaseHits[normalizeLotToken(m)] = struct{}{}
+	}
+	return len(phaseHits) == 1
+}
+
 func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
 	b, ok := f.deriveLotSumRat(f.Budget, true, func(l publicLotFields) *publicMoneyField { return l.Budget })
 	if !ok || b.Cmp(thousandCNYRat) < 0 {
@@ -1713,6 +1871,12 @@ func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
 			}
 		}
 	}
+	rawBudgetText := ""
+	if f.Budget != nil {
+		rawBudgetText = f.Budget.Raw
+	} else if len(f.Lots) == 1 && f.Lots[0].Budget != nil {
+		rawBudgetText = f.Lots[0].Budget.Raw
+	}
 	mp, hasMP := f.deriveLotSumRat(f.MaxPrice, true, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
 	var mpPtr *big.Rat
 	if hasMP {
@@ -1721,6 +1885,13 @@ func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
 	if isImplausibleServiceBudgetRat(b, f.Title.Value, mpPtr) || isImplausibleSmallFacilityAmountRat(b, f.Title.Value) {
 		return 0, false
 	}
+	pcode := strings.TrimSpace(f.ProjectCode.Value)
+	if pcode == "" {
+		pcode = strings.TrimSpace(f.NoticeCode.Value)
+	}
+	isSubLotNotice := hasSubprojectOrLotToken(pcode, f.Title.Value) ||
+		(f.Lots != nil && len(f.Lots) <= 1 && subLotExplicitTitleRe.MatchString(f.Title.Value))
+	fiveHundredMRat := big.NewRat(500_000_000, 1)
 	if hasMP && mp.Cmp(tenThousandCNYRat) >= 0 {
 		mpRaw := ""
 		if f.MaxPrice != nil {
@@ -1729,12 +1900,28 @@ func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
 			mpRaw = f.Lots[0].MaxPrice.Raw
 		}
 		if !lot1OrUnitRawRe.MatchString(mpRaw) {
+			if totalInvestRawRe.MatchString(rawBudgetText) {
+				twentyOverTwentyOne := new(big.Rat).SetFrac64(21, 20)
+				if b.Cmp(new(big.Rat).Mul(mp, twentyOverTwentyOne)) > 0 {
+					return 0, false
+				}
+			}
 			if pureAncillary && b.Cmp(new(big.Rat).Mul(mp, twoRat)) >= 0 {
 				return 0, false
 			}
 			if len(f.Lots) <= 1 && b.Cmp(new(big.Rat).Mul(mp, tenRat)) >= 0 {
 				return 0, false
 			}
+		}
+	} else if isSubLotNotice && totalInvestRawRe.MatchString(rawBudgetText) {
+		return 0, false
+	} else if isSubLotNotice && b.Cmp(fiveHundredMRat) >= 0 {
+		rawPC := f.ProcurementCategory
+		if rawPC == "" && len(f.Lots) == 1 {
+			rawPC = f.Lots[0].ProcurementCategory
+		}
+		if rawPC == "works" {
+			return 0, false
 		}
 	}
 	if len(f.Lots) <= 1 {
@@ -2000,7 +2187,16 @@ func (f publicFactFields) effectiveProcurementCategory() string {
 }
 
 func (f publicFactFields) effectiveAuthorizationRequired() (bool, bool) {
+	hasAny := false
+	hasFalse := false
 	for _, lot := range f.Lots {
+		if lot.AuthorizationRequired != nil {
+			hasAny = true
+			if *lot.AuthorizationRequired {
+				return true, true
+			}
+			hasFalse = true
+		}
 		for _, req := range lot.Requirements {
 			if req.Kind == "authorization" {
 				t := strings.TrimSpace(req.Text.Value)
@@ -2010,7 +2206,10 @@ func (f publicFactFields) effectiveAuthorizationRequired() (bool, bool) {
 			}
 		}
 	}
-	return f.lotBoolFlag(func(l publicLotFields) *bool { return l.AuthorizationRequired })
+	if hasAny && hasFalse {
+		return false, true
+	}
+	return false, false
 }
 
 func isPureGuardNotice(title string) bool {
@@ -2495,7 +2694,7 @@ func (f publicFactFields) requirements() []string {
 	var out []string
 	for _, lot := range f.Lots {
 		for _, req := range lot.Requirements {
-			if t := strings.TrimSpace(req.Text.Value); t != "" {
+			if t := strings.TrimSpace(req.Text.Value); t != "" && !canon.IsDisqualificationReasonText(t) {
 				out = append(out, t)
 			}
 			if g := strings.TrimSpace(req.GradeRequired.Value); g != "" {
@@ -2514,6 +2713,9 @@ var negatedSMEMarkers = []string{
 	"未专门面向",
 	"非面向中小企业",
 	"不面向中小企业",
+	"不适用",
+	"不宜专门面向",
+	"不适宜专门面向",
 	"是否专门面向中小企业：否",
 	"是否专门面向中小企业:否",
 	"专门面向中小企业：否",
@@ -2548,6 +2750,9 @@ var (
 func cleanSMEPolicy(s string) string {
 	cleaned := strings.TrimSpace(s)
 	if cleaned == "" {
+		return ""
+	}
+	if (strings.ContainsRune(cleaned, '□') || strings.ContainsRune(cleaned, '\uf06f')) && !smeHasCheckedRe.MatchString(cleaned) && !strings.ContainsRune(cleaned, '￡') {
 		return ""
 	}
 	if smeHasCheckedRe.MatchString(cleaned) && smeHasUncheckedRe.MatchString(cleaned) {
@@ -3196,7 +3401,7 @@ func (f publicFactFields) searchableTexts(refID string, winnerNames []string, wi
 
 	var lotNames, itemNames, scopes, itemSpecs, flexTexts []string
 	for _, lot := range f.Lots {
-		if n := strings.TrimSpace(lot.Name.Value); n != "" {
+		if n := strings.TrimSpace(lot.Name.Value); n != "" && !junkLotNamePrefixRe.MatchString(n) && !junkLotNameClauseRe.MatchString(n) {
 			lotNames = append(lotNames, n)
 		}
 		for _, item := range lot.Items {

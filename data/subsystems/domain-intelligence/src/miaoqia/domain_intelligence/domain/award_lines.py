@@ -503,6 +503,48 @@ def extract_award_lines(
                 lot_name=lot_name,
             )
             lot_entries: list[tuple[int, dict, list[tuple[str, str | None, str | None, bool]], Decimal | None, str | None]] = []
+            seen_lot_winners: dict[tuple[str, str], int] = {}
+
+            def _item_sig(it: dict) -> tuple[str, str, str, str]:
+                tp = it.get("total_price")
+                up = it.get("unit_price")
+                price_raw = (tp.get("raw") if isinstance(tp, dict) else None) or (
+                    up.get("raw") if isinstance(up, dict) else None
+                )
+                return (
+                    _text_value(it.get("name")) or "",
+                    _text_value(it.get("brand")) or "",
+                    _text_value(it.get("model")) or "",
+                    str(price_raw or (_explicit_item_price_cny(it)[0] or "")),
+                )
+
+            def _record_lot_entry(
+                raw_idx: int,
+                raw_entry: dict,
+                members: list[tuple[str, str | None, str | None, bool]],
+            ) -> None:
+                br_price = _bid_entry_total_cny(raw_entry, title, allow_emall=True, min_amount=works_floor)
+                br_price_ev = _valid_ev_ref(raw_entry.get("price")) if br_price is not None else None
+                dedup_k = (
+                    (_canon.clean_org_name(members[0][0]) or members[0][0]).strip().lower(),
+                    str(br_price or ""),
+                )
+                existing_pos = seen_lot_winners.get(dedup_k)
+                if existing_pos is not None:
+                    new_items = [it for it in (raw_entry.get("awarded_items") or ()) if isinstance(it, dict)]
+                    if new_items:
+                        k_idx, k_entry, k_members, k_price, k_ev = lot_entries[existing_pos]
+                        old_items = [it for it in (k_entry.get("awarded_items") or ()) if isinstance(it, dict)]
+                        seen_sigs = {_item_sig(it) for it in old_items}
+                        extra_items = [it for it in new_items if _item_sig(it) not in seen_sigs]
+                        if extra_items:
+                            merged_entry = dict(k_entry)
+                            merged_entry["awarded_items"] = old_items + extra_items
+                            lot_entries[existing_pos] = (k_idx, merged_entry, k_members, k_price, k_ev)
+                    return
+                seen_lot_winners[dedup_k] = len(lot_entries)
+                lot_entries.append((raw_idx, raw_entry, members, br_price, br_price_ev))
+
             br_list = list(lot.get("bid_results") or ())
             for br_idx, br in enumerate(br_list):
                 if not isinstance(br, dict):
@@ -515,9 +557,7 @@ def extract_award_lines(
                 members = _collect_br_members(br)
                 if not members:
                     continue
-                br_price = _bid_entry_total_cny(br, title, allow_emall=True, min_amount=works_floor)
-                br_price_ev = _valid_ev_ref(br.get("price")) if br_price is not None else None
-                lot_entries.append((br_idx, br, members, br_price, br_price_ev))
+                _record_lot_entry(br_idx, br, members)
             w_offset = len(br_list)
             for w_idx, w_entry in enumerate(lot.get("winners") or ()):
                 if not isinstance(w_entry, dict) or w_entry.get("result_kind") == "framework_shortlist":
@@ -525,9 +565,7 @@ def extract_award_lines(
                 members = _collect_br_members(w_entry)
                 if not members:
                     continue
-                br_price = _bid_entry_total_cny(w_entry, title, allow_emall=True, min_amount=works_floor)
-                br_price_ev = _valid_ev_ref(w_entry.get("price")) if br_price is not None else None
-                lot_entries.append((w_offset + w_idx, w_entry, members, br_price, br_price_ev))
+                _record_lot_entry(w_offset + w_idx, w_entry, members)
 
             if len(lot_entries) == 1 and lot_entries[0][3] is None:
                 lot_aw = _cny_decimal(lot.get("award_amount"), allow_multi_lot=True)
@@ -1079,18 +1117,35 @@ def extract_award_brand_lines(
     buyer_org_id = _safe_org_id(proj.get("buyer_name"), _clean_uscc(proj.get("buyer_uscc")))
     all_winner_org_ids: set[str] = set()
     winners_by_brand: dict[str, set[str]] = {}
+    winners_by_lot: dict[str, set[str]] = {}
+    brands_by_lot: dict[str, set[str]] = {}
     has_per_outcome_brands = False
     for r in outcomes:
         woid = r.get("winner_org_id")
-        if not isinstance(woid, str) or not woid:
-            continue
-        all_winner_org_ids.add(woid)
+        rk = str(r.get("lot_key_norm") or "")
+        if isinstance(woid, str) and woid:
+            all_winner_org_ids.add(woid)
+            if rk:
+                winners_by_lot.setdefault(rk, set()).add(woid)
         for rb in r.get("brands") or ():
             if isinstance(rb, str) and rb:
                 has_per_outcome_brands = True
-                winners_by_brand.setdefault(rb, set()).add(woid)
+                if isinstance(woid, str) and woid:
+                    winners_by_brand.setdefault(rb, set()).add(woid)
+    for lot in lots:
+        lk_i = _effective_lot_key_for_notice(
+            lot.get("lot_key"),
+            total_lots=max(len(lots), 1),
+            title=title,
+            project_code=project_code,
+            lot_name=_text_value(lot.get("name")),
+        )
+        for item_obj in lot.get("items") or ():
+            if isinstance(item_obj, dict):
+                for lb in _extract_items_brands([item_obj], is_medical=is_medical, is_awarded=False):
+                    brands_by_lot.setdefault(lk_i, set()).add(lb)
     winner_org_ids = sorted(all_winner_org_ids)
-    isolate_winners_per_brand = len(all_winner_org_ids) > 1 and has_per_outcome_brands
+    multi_winner = len(all_winner_org_ids) > 1
     pub_at = published_at_override if isinstance(published_at_override, datetime) else proj["published_at"]
     obs_at = proj["observed_at"]
     rights_tags = list(fact.get("rights_tags") or (f"public:{source_id}",))
@@ -1101,9 +1156,24 @@ def extract_award_brand_lines(
     brand_rows: list[dict] = []
     for ent in entries:
         b = str(ent["brand"])
-        row_winner_org_ids = (
-            sorted(winners_by_brand.get(b, ())) if isolate_winners_per_brand else winner_org_ids
-        )
+        if multi_winner:
+            if b in winners_by_brand:
+                row_winner_org_ids = sorted(winners_by_brand[b])
+            elif not has_per_outcome_brands:
+                matching_lots = [
+                    lk_m
+                    for lk_m, bs in brands_by_lot.items()
+                    if b in bs and len(winners_by_lot.get(lk_m, ())) == 1
+                ]
+                row_winner_org_ids = (
+                    sorted({w for lk_m in matching_lots for w in winners_by_lot[lk_m]})
+                    if len(matching_lots) == 1
+                    else []
+                )
+            else:
+                row_winner_org_ids = []
+        else:
+            row_winner_org_ids = winner_org_ids
         brand_rows.append({
             "line_id": award_brand_line_id_for(fact_id, lkey, b),
             "fact_id": fact_id,

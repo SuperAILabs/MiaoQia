@@ -39,10 +39,25 @@ _WANYUAN_TYPO_RE = re.compile(r"\d{7,}(?:\.\d+)?\s*万元")
 _UNIT_RATE_PREFIX_RE = re.compile(
     r"(?:(?:综合单价|固定单价|控制单价|单价|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])"
 )
+_EXPLICIT_TOTAL_PRICE_RE = re.compile(r"(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]")
 _UNIT_RATE_INLINE_RE = re.compile(
     r"(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\u4e00-\u9fff])",
     re.IGNORECASE,
 )
+_JUNK_LOT_NAME_PREFIX_RE = re.compile(r"^[□■☑✓√¨£￡]")
+_JUNK_LOT_NAME_CLAUSE_RE = re.compile(
+    r"^(?:允许进口|不允许进口|不接受进口|接受进口|是否允许进口|专门面向|非专门面向|是否专门面向|中标(?:人|供应商)|成交供应商|投标人)"
+    r"|(?:严格按合同约定|按招标文件要求|响应招标文件|详见(?:招标|采购|磋商|谈判)?文件|详见附件|未提供不分包声明)"
+)
+
+
+def _clean_lot_name(raw: str | None) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s or _JUNK_LOT_NAME_PREFIX_RE.match(s) or _JUNK_LOT_NAME_CLAUSE_RE.search(s):
+        return None
+    return s
 _TOTAL_INVEST_RAW_RE = re.compile(r"总投资|概算总投资")
 _RESULT_AMEND_TITLE_RE = re.compile(r"(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告")
 _LOT1_OR_UNIT_RAW_RE = re.compile(r"^\s*(?:标包|包|标段|分包|第)\s*[1一]|单价")
@@ -66,6 +81,9 @@ _NEGATED_SME_MARKERS = (
     "未专门面向",
     "非面向中小企业",
     "不面向中小企业",
+    "不适用",
+    "不宜专门面向",
+    "不适宜专门面向",
     "是否专门面向中小企业：否",
     "是否专门面向中小企业:否",
     "专门面向中小企业：否",
@@ -109,6 +127,8 @@ def _clean_sme_policy(value: str | None) -> str | None:
         return None
     cleaned = value.strip()
     if not cleaned:
+        return None
+    if ("□" in cleaned or "" in cleaned) and not _SME_HAS_CHECKED_RE.search(cleaned) and "￡" not in cleaned:
         return None
     if _SME_HAS_CHECKED_RE.search(cleaned) and _SME_HAS_UNCHECKED_RE.search(cleaned):
         cleaned = _SME_UNCHECKED_CLAUSE_RE.sub(" ", cleaned)
@@ -688,20 +708,38 @@ def _derive_budget_cny(fact: dict) -> Decimal | None:
             or val >= lb * Decimal("10")
         ):
             val = lb
+    raw_b = fact.get("budget")
+    if raw_b is None and isinstance(lots, list) and len(lots) == 1 and isinstance(lots[0], dict):
+        raw_b = lots[0].get("budget")
+    raw_b_text = _raw_money_text(raw_b)
     max_price = _derive_lot_sum_cny(fact, "max_price")
     if _is_implausible_service_budget(val, title, max_price) or _is_implausible_small_facility_amount(val, title):
         return None
+    pcode = _text_value(fact.get("project_code")) or _text_value(fact.get("notice_code")) or ""
+    is_sub_lot_notice = extract_subproject_or_lot_token(pcode, title) is not None or (
+        isinstance(lots, list)
+        and len(lots) <= 1
+        and bool(re.search(r"第.{1,4}[标包段]|(?:标段|分包|标包)[一二三四五六七八九十0-9A-Za-z]+|[一二三四五六七八九十\d]+标段", title))
+    )
     if max_price is not None and max_price >= Decimal("10000"):
         raw_mp = fact.get("max_price")
-        if raw_mp is None and isinstance(fact.get("lots"), list) and len(fact["lots"]) == 1 and isinstance(fact["lots"][0], dict):
-            raw_mp = fact["lots"][0].get("max_price")
+        if raw_mp is None and isinstance(lots, list) and len(lots) == 1 and isinstance(lots[0], dict):
+            raw_mp = lots[0].get("max_price")
         if not _LOT1_OR_UNIT_RAW_RE.search(_raw_money_text(raw_mp)):
+            if _TOTAL_INVEST_RAW_RE.search(raw_b_text) and val > max_price * Decimal("1.05"):
+                return None
             if _is_pure_ancillary_title(title) and val >= max_price * Decimal("2"):
                 return None
-            lots = fact.get("lots")
             if (not isinstance(lots, list) or len(lots) <= 1) and val >= max_price * Decimal("10"):
                 return None
-    lots = fact.get("lots")
+    elif is_sub_lot_notice and _TOTAL_INVEST_RAW_RE.search(raw_b_text):
+        return None
+    elif is_sub_lot_notice and val >= Decimal("500000000"):
+        raw_pc = fact.get("procurement_category") or (
+            lots[0].get("procurement_category") if isinstance(lots, list) and len(lots) == 1 and isinstance(lots[0], dict) else None
+        )
+        if raw_pc == "works":
+            return None
     if not isinstance(lots, list) or len(lots) <= 1:
         aw = _derive_award_amount_cny(fact)
         if aw is not None and aw >= Decimal("10000") and val >= aw * Decimal("50"):
@@ -1046,7 +1084,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     for lot in fact.get("lots") or []:
         if not isinstance(lot, dict):
             continue
-        _add_bounded_unique(lot_names, seen_lot_names, lot_names_bytes, _text_value(lot.get("name")))
+        _add_bounded_unique(lot_names, seen_lot_names, lot_names_bytes, _clean_lot_name(_text_value(lot.get("name"))))
         lcat = lot.get("procurement_category")
         if isinstance(lcat, str) and lcat.strip():
             lot_proc_categories.add(lcat.strip())
@@ -1515,7 +1553,8 @@ def _cny_decimal(obj: object, *, allow_multi_lot: bool = False) -> Decimal | Non
     ):
         return None
     if isinstance(raw_text, str):
-        if _UNIT_RATE_PREFIX_RE.search(raw_text) or _UNIT_RATE_INLINE_RE.search(raw_text):
+        has_explicit_total = bool(_EXPLICIT_TOTAL_PRICE_RE.search(raw_text))
+        if (_UNIT_RATE_PREFIX_RE.search(raw_text) and not has_explicit_total) or (not has_explicit_total and _UNIT_RATE_INLINE_RE.search(raw_text)):
             return None
         if val >= Decimal("10000000000") and "万元" in raw_text and _WANYUAN_TYPO_RE.search(raw_text):
             return None
@@ -1568,6 +1607,7 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
     for lot in fact.get("lots") or []:
         if not isinstance(lot, dict):
             continue
+        seen_lot_w: set[tuple[str, str]] = set()
         for br in lot.get("bid_results") or []:
             if not isinstance(br, dict):
                 continue
@@ -1578,6 +1618,14 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
             ):
                 if br.get("price") is None and _is_junk_org_name((br.get("bidder") or {}).get("name_raw")):
                     continue
+                braw = ((br.get("bidder") or {}).get("name_raw") or "").strip()
+                bnorm = (_canon.clean_org_name(braw) or braw).strip().lower()
+                pval = str((br.get("price") or {}).get("value") or "") if isinstance(br.get("price"), dict) else ""
+                if bnorm:
+                    dk = (bnorm, pval)
+                    if dk in seen_lot_w:
+                        continue
+                    seen_lot_w.add(dk)
                 winners.append(br)
     if not winners:
         return None

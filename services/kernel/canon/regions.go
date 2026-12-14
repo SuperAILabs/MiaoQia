@@ -131,16 +131,28 @@ func endsWithAdminSuffix(key string) bool {
 	return false
 }
 
+func startsWithAdminSuffix(tail string) bool {
+	for _, suf := range regAdminSuffixes {
+		if strings.HasPrefix(tail, suf) {
+			return true
+		}
+	}
+	return false
+}
+
 func firstNonRoadMatch(re *regexp.Regexp, text string) (int, int, bool) {
 	locs := re.FindAllStringIndex(text, -1)
 	for _, loc := range locs {
 		start, end := loc[0], loc[1]
 		key := text[start:end]
-		if !endsWithAdminSuffix(key) && regRoadSuffixRe.MatchString(text[end:]) {
-			continue
+		tail := text[end:]
+		if !endsWithAdminSuffix(key) {
+			if startsWithAdminSuffix(tail) || regRoadSuffixRe.MatchString(tail) {
+				continue
+			}
 		}
 		runes := []rune(key)
-		if !endsWithAdminSuffix(key) && len(runes) > 0 && (runes[len(runes)-1] == '东' || runes[len(runes)-1] == '西' || runes[len(runes)-1] == '南' || runes[len(runes)-1] == '北') && regDirLandmarkSuffixRe.MatchString(text[end:]) {
+		if !endsWithAdminSuffix(key) && len(runes) > 0 && (runes[len(runes)-1] == '东' || runes[len(runes)-1] == '西' || runes[len(runes)-1] == '南' || runes[len(runes)-1] == '北') && regDirLandmarkSuffixRe.MatchString(tail) {
 			continue
 		}
 		if len(runes) == 2 && (runes[1] == '县' || runes[1] == '区' || runes[1] == '市') && start > 0 {

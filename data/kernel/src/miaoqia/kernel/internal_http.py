@@ -56,6 +56,24 @@ def _interrupt(connection):
         pass
 
 
+def _validate_response(value, depth=0):
+    if depth > 12:
+        raise ValueError("JSON too deep")
+    if isinstance(value, dict):
+        next_depth = depth + 1
+        has_non_str = False
+        for k, child in value.items():
+            if type(k) is not str:
+                has_non_str = True
+            _validate_response(child, next_depth)
+        if has_non_str and len({k if isinstance(k, str) else json.dumps(k) for k in value}) != len(value):
+            raise ValueError("duplicate JSON key")
+    elif isinstance(value, (list, tuple)):
+        next_depth = depth + 1
+        for child in value:
+            _validate_response(child, next_depth)
+
+
 def peer(cert, allowed):
     uris = [v for k, v in cert.get("subjectAltName", ()) if k == "URI"]
     if (
@@ -273,7 +291,7 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
     allow_reuse_address = True
-    request_queue_size = 32
+    request_queue_size = 128
 
     def __init__(
         self, address, tls: TLS, delegations, identity, routes, *, timeout=5.0, certificate_services=None,
@@ -310,7 +328,7 @@ class Server(ThreadingHTTPServer):
         )
         self.timeout_budget = timeout
         self.max_response_body = max_response_body
-        self.slots = threading.BoundedSemaphore(32)
+        self.slots = threading.BoundedSemaphore(96)
         super().__init__(address, Handler)
 
     def get_request(self):
@@ -425,14 +443,13 @@ class Handler(BaseHTTPRequestHandler):
                 "status": status,
                 **({"code": code} if code is not None else {}),
             }
-        # Serialize and validate exactly once before any header.  Re-parse with
-        # the strict codec to reject NaN, duplicate keys, and excessive depth.
+        # Serialize and validate depth/key uniqueness without double-parsing megabyte responses.
         try:
             max_resp = self.server.max_response_body
+            _validate_response(result)
             raw = json.dumps(result, separators=(",", ":"), allow_nan=False).encode()
             if len(raw) > max_resp:
                 raise Problem(413)
-            loads(raw, max_body=max_resp)
             if status == 200 and finalizer is not None:
                 if context is None:
                     raise Problem(503)

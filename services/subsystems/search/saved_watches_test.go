@@ -905,8 +905,8 @@ func TestWave18A6bSavedWatchSynchronousBackfill(t *testing.T) {
 }
 
 func TestMilestoneB2WatchBackfillParallelAndTimeout(t *testing.T) {
-	if defaultWatchBackfillTimeout != 5*time.Second {
-		t.Fatalf("expected defaultWatchBackfillTimeout=5s, got %s", defaultWatchBackfillTimeout)
+	if defaultWatchBackfillTimeout != 8*time.Second {
+		t.Fatalf("expected defaultWatchBackfillTimeout=8s, got %s", defaultWatchBackfillTimeout)
 	}
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

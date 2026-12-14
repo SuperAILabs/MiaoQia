@@ -25,6 +25,7 @@ var (
 	taxProcurementCategories map[string]string
 	taxMethods               map[string]string
 	taxMultiMethods          map[string][]string
+	taxMultiCategories       map[string][]string
 	taxTradingSystems        map[string]string
 	taxEvaluationMethods     map[string]string
 	taxProjectStages         map[string]string
@@ -67,6 +68,7 @@ func initTaxonomy(b *contractcanon.Bundle) {
 	taxProcurementCategories = buildCIMap(t.ProcurementCategories.Aliases)
 	taxMethods = buildCIMap(t.Methods.Aliases)
 	taxMultiMethods = t.MultiMethodAliases
+	taxMultiCategories = t.MultiCategoryAliases
 	taxTradingSystems = buildCIMap(t.TradingSystems.Aliases)
 	taxEvaluationMethods = buildCIMap(t.EvaluationMethods.Aliases)
 	taxProjectStages = buildCIMap(t.ProjectStages.Aliases)
@@ -212,6 +214,67 @@ func NormalizeMethodsSlice(single string, list []string) (string, []string, stri
 		}
 		if len(intersected) == 0 {
 			return "", nil, fmt.Sprintf("query.method (%q) 与 query.methods 采购方式无交集", trimmedSingle)
+		}
+		return "", intersected, ""
+	}
+	return normSingle, out, ""
+}
+
+// NormalizeCategoriesSlice expands macro-category aliases ("医疗", "医疗卫生") and canonicalizes subject categories.
+func NormalizeCategoriesSlice(single string, list []string) (string, []string, string) {
+	ensureInit()
+	trimmedSingle := strings.TrimSpace(single)
+	expandedSingle, isMultiSingle := taxMultiCategories[trimmedSingle]
+	normSingle := ""
+	if !isMultiSingle {
+		normSingle = MapSubjectCategory(single)
+	}
+	if len(list) == 0 {
+		if isMultiSingle {
+			return "", append([]string(nil), expandedSingle...), ""
+		}
+		return normSingle, nil, ""
+	}
+	seen := make(map[string]bool, len(list)+2)
+	out := make([]string, 0, len(list)+2)
+	hasEmpty := false
+	appendUnique := func(v string) {
+		if v == "" {
+			hasEmpty = true
+			out = append(out, "")
+			return
+		}
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	for _, item := range list {
+		trimmed := strings.TrimSpace(item)
+		if expanded, ok := taxMultiCategories[trimmed]; ok {
+			for _, c := range expanded {
+				appendUnique(c)
+			}
+			continue
+		}
+		appendUnique(MapSubjectCategory(item))
+	}
+	if isMultiSingle {
+		if hasEmpty {
+			return "", out, ""
+		}
+		allowed := make(map[string]bool, len(expandedSingle))
+		for _, c := range expandedSingle {
+			allowed[c] = true
+		}
+		var intersected []string
+		for _, c := range out {
+			if allowed[c] {
+				intersected = append(intersected, c)
+			}
+		}
+		if len(intersected) == 0 {
+			return "", nil, fmt.Sprintf("query.category (%q) 与 query.categories 标的品类无交集", trimmedSingle)
 		}
 		return "", intersected, ""
 	}
@@ -473,7 +536,17 @@ func isAllowedITCategory(code, title, stripped, procCat string, titleCats *[]str
 			}
 		}
 		if code == "it_software" {
-			return itWorksAllowRe.MatchString(stripped)
+			masked := stripped
+			if hasSpec {
+				for _, mr := range spec.maskRes {
+					if mr.MatchString(masked) {
+						masked = mr.ReplaceAllStringFunc(masked, func(m string) string {
+							return strings.Repeat(" ", utf8.RuneCountInString(m))
+						})
+					}
+				}
+			}
+			return itWorksAllowRe.MatchString(masked)
 		}
 		return hasSpec && matchesPositiveSubject(spec, stripped)
 	}

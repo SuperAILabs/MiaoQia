@@ -24,6 +24,7 @@ var (
 	SubjectCategoryAliases        = map[string]string{}
 	MethodAliases                 = map[string]string{}
 	MultiMethodAliases            = map[string][]string{}
+	MultiCategoryAliases          = map[string][]string{}
 	TradingSystemAliases          = map[string]string{}
 	EvaluationMethodAliases       = map[string]string{}
 	ProjectStageAliases           = map[string]string{}
@@ -74,6 +75,9 @@ func init() {
 	}
 	for k, v := range t.MultiMethodAliases {
 		MultiMethodAliases[k] = append([]string(nil), v...)
+	}
+	for k, v := range t.MultiCategoryAliases {
+		MultiCategoryAliases[k] = append([]string(nil), v...)
 	}
 	copyStringMap(TradingSystemAliases, t.TradingSystems.Aliases)
 	for code := range t.TradingSystems.Labels {
@@ -317,6 +321,11 @@ func PositiveTextAliases(raw string) (aliases []string, isBrand bool) {
 // NormalizeMethodsSlice expands macro-method aliases ("询比") and canonicalizes methods.
 func NormalizeMethodsSlice(single string, list []string) (string, []string, string) {
 	return canon.NormalizeMethodsSlice(single, list)
+}
+
+// NormalizeCategoriesSlice expands macro-category aliases ("医疗", "医疗卫生") and canonicalizes subject categories.
+func NormalizeCategoriesSlice(single string, list []string) (string, []string, string) {
+	return canon.NormalizeCategoriesSlice(single, list)
 }
 
 // NormalizeRegionsSlice normalizes search region filters (including macro-regions,

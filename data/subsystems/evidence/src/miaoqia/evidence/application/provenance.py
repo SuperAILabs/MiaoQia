@@ -93,14 +93,15 @@ class Provenance:
         """Resolve exact immutable reference handles each time; no positive cache."""
         closure = Closure.parse(closure.dto())
         groups = list(closure.sources)
-        with self.database.tx(deadline=deadline) as conn:
-            for ref in closure.references:
-                row = conn.execute(text("SELECT b.*,r.content_hash AS actual_hash,r.rights_tags AS actual_tags FROM evd_provenance.bindings b LEFT JOIN evd_reference_data r USING(name,version) WHERE b.name=:n AND b.version=:v"), {"n": ref.name, "v": ref.version}).mappings().one_or_none()
-                if row is None:
-                    raise Unbound("reference unbound")
-                if row["source_kind"] != "reference" or row["content_hash"] != ref.content_hash or tuple(sorted(row["rights_tags"])) != ref.tags or row["actual_hash"] != ref.content_hash or row["actual_tags"] is None or tuple(sorted(row["actual_tags"])) != ref.tags:
-                    raise ProvenanceIntegrityError("reference binding mismatch")
-                groups.append(SourceInput(row["source_id"], ref.tags))
+        if closure.references:
+            with self.database.tx(deadline=deadline) as conn:
+                for ref in closure.references:
+                    row = conn.execute(text("SELECT b.*,r.content_hash AS actual_hash,r.rights_tags AS actual_tags FROM evd_provenance.bindings b LEFT JOIN evd_reference_data r USING(name,version) WHERE b.name=:n AND b.version=:v"), {"n": ref.name, "v": ref.version}).mappings().one_or_none()
+                    if row is None:
+                        raise Unbound("reference unbound")
+                    if row["source_kind"] != "reference" or row["content_hash"] != ref.content_hash or tuple(sorted(row["rights_tags"])) != ref.tags or row["actual_hash"] != ref.content_hash or row["actual_tags"] is None or tuple(sorted(row["actual_tags"])) != ref.tags:
+                        raise ProvenanceIntegrityError("reference binding mismatch")
+                    groups.append(SourceInput(row["source_id"], ref.tags))
         groups = tuple(sorted(set(groups), key=lambda s: (s.source_id, s.tags)))
         try:
             # Wire representability is deliberately checked ONLY at structured authorization.

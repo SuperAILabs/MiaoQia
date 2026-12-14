@@ -187,10 +187,11 @@ func decodeGetSavedSearchWatchParams(args [1]string, argsEscaped bool, r *http.R
 
 // ListSavedSearchWatchHitsParams is parameters of listSavedSearchWatchHits operation.
 type ListSavedSearchWatchHitsParams struct {
-	WatchID string
-	Limit   OptInt      `json:",omitempty,omitzero"`
-	Cursor  OptString   `json:",omitempty,omitzero"`
-	Since   OptDateTime `json:",omitempty,omitzero"`
+	WatchID  string
+	Limit    OptInt      `json:",omitempty,omitzero"`
+	PageSize OptInt      `json:",omitempty,omitzero"`
+	Cursor   OptString   `json:",omitempty,omitzero"`
+	Since    OptDateTime `json:",omitempty,omitzero"`
 }
 
 func unpackListSavedSearchWatchHitsParams(packed middleware.Parameters) (params ListSavedSearchWatchHitsParams) {
@@ -208,6 +209,15 @@ func unpackListSavedSearchWatchHitsParams(packed middleware.Parameters) (params 
 		}
 		if v, ok := packed[key]; ok {
 			params.Limit = v.(OptInt)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "page_size",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.PageSize = v.(OptInt)
 		}
 	}
 	{
@@ -360,6 +370,72 @@ func decodeListSavedSearchWatchHitsParams(args [1]string, argsEscaped bool, r *h
 	}(); err != nil {
 		return params, &ogenerrors.DecodeParamError{
 			Name: "limit",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode query: page_size.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "page_size",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotPageSizeVal int
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToInt(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotPageSizeVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.PageSize.SetTo(paramsDotPageSizeVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.PageSize.Get(); ok {
+					if err := func() error {
+						if err := (validate.Int{
+							MinSet:        true,
+							Min:           1,
+							MaxSet:        true,
+							Max:           50,
+							MinExclusive:  false,
+							MaxExclusive:  false,
+							MultipleOfSet: false,
+							MultipleOf:    0,
+							Pattern:       nil,
+						}).Validate(int64(value)); err != nil {
+							return errors.Wrap(err, "int")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "page_size",
 			In:   "query",
 			Err:  err,
 		}

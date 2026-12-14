@@ -52,6 +52,7 @@ from ._common import (
     is_blocked_security_or_it_title,
     is_junk_org_name,
     normalize_procurement_category,
+    sanitize_lot_name,
 )
 from miaoqia.sdk.canon import (
     classify_title_subject_categories as _classify_title_subject_categories,
@@ -1047,6 +1048,9 @@ def _verify_lot_deadlines(
 
 
 _SME_PREFIX_STRIP_CHARS = "￡£R■□☑√✓●◆▪·þ¨▇ \t　"
+_SME_HAS_UNCHECKED_ONLY_RE = re.compile(r"[□]")
+_SME_HAS_CHECKED_BOX_RE = re.compile(r"[■☑✓√þ￡]|(?:^|[\s：:，,])R(?=(?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利))")
+_SME_NEG_WINDOW_RE = re.compile(r"(?:非|不|未|不是|不属于|不适宜|不宜)$")
 _SME_TITLE_SUFFIX_RE = re.compile(r"(?:项目|公告|公示)[。；，,！!]*$")
 _SME_POLICY_CUE_RE = re.compile(r"专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函")
 _UNIT_PRICE_TRAILING_RE = UNIT_RATE_SUFFIX_RE
@@ -1350,7 +1354,10 @@ def _verify_lot_conditions(
             sme_q, sme_hb = _unwrap_quote(raw_val, _hint_block(raw_cond, field_name))
             if sme_q is None:
                 continue
-            cleaned_sme = sme_q.lstrip(_SME_PREFIX_STRIP_CHARS)
+            raw_s = sme_q.strip()
+            if _SME_HAS_UNCHECKED_ONLY_RE.search(raw_s) and not _SME_HAS_CHECKED_BOX_RE.search(raw_s):
+                continue
+            cleaned_sme = raw_s.lstrip(_SME_PREFIX_STRIP_CHARS)
             if not cleaned_sme or _is_title_leak_sme(cleaned_sme):
                 if cleaned_sme:
                     _warn(warnings, "UNVERIFIED_MODEL_SME_POLICY", f"{lot_path}/conditions/{field_name}",
@@ -1398,7 +1405,7 @@ _AMENDMENT_TITLE_RE = re.compile(r"(?:更正|变更|延期|补充|修正)公告"
 _CLARIFICATION_TITLE_RE = re.compile(r"(?:澄清|答疑)公告")
 _TERMINATION_OR_FAILURE_TITLE_RE = re.compile(r"(?:终止|废标|流标)")
 _OEM_AUTH_POSITIVE_RE = re.compile(
-    r"(?:原厂|制造商|生产厂家|生产商|厂商|品牌)(?:[^。；\n]{0,18})(?:授权|质保承诺|售后服务承诺|保修承诺)"
+    r"(?:原厂|制造商|生产厂家|生产厂商|生产企业|生产商|厂商|品牌|产品|代理商|经销|总代理)(?:[^。；\n]{0,18})(?:授权书?|授权函|质保承诺|售后服务承诺|保修承诺)"
     r"|品牌授权|产品授权|经销授权|代理授权"
 )
 _SOE_ORG_TITLE_RE = re.compile(
@@ -1492,6 +1499,12 @@ def _verify_semantic_tags(
         if span is None:
             _warn(warnings, "UNVERIFIED_MODEL_SEMANTIC_TAG", path, f"语义标签 {tag!r} 无法在原文锚定：{ev_quote!r}")
             continue
+        if tag == "专门面向中小企业":
+            unit_txt = doc.blocks[span.block].get("text", "") if 0 <= span.block < len(doc.blocks) else ""
+            pre_ctx = unit_txt[max(0, span.char_start - 10) : span.char_start]
+            if _SME_NEG_WINDOW_RE.search(pre_ctx) or any(m in (span.text or "") for m in ("非专门", "不专门", "未专门", "不是专门", "不属于专门")):
+                _warn(warnings, "UNVERIFIED_MODEL_SEMANTIC_TAG", path, f"语义标签 {tag!r} 位于否定语境中，已跳过")
+                continue
         seen.add(tag)
         out.append({"tag": tag, "prov": ctx.prov(span, confidence, method="model")})
     return out
@@ -2043,7 +2056,10 @@ def verify_model_extraction(
                 doc, staged, raw_lot.get("name_quote"), _hint_block(raw_lot, "name"),
                 f"{lot_path}/name", confidence, warnings,
             )) is not None:
-                lot_obj["name"] = lot_name
+                if sanitize_lot_name(lot_name.get("value")) is not None:
+                    lot_obj["name"] = lot_name
+                else:
+                    lot_name = None
 
             lot_cat = raw_lot.get("procurement_category")
             norm_lot_cat = normalize_procurement_category(

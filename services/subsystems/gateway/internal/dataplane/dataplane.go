@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
@@ -135,6 +136,42 @@ func truncateRunes(s string, maxRunes int) string {
 		count++
 	}
 	return s
+}
+
+type sectionFactCache struct {
+	needRelated bool
+	mu          sync.Mutex
+	byKey       map[string]*fact
+}
+
+type sectionFactCacheKey struct{}
+
+// PrepareSectionCache installs a per-request cache on ctx so GetSection avoids duplicate GetFact calls between Resolve and Section.
+func (PublicData) PrepareSectionCache(ctx context.Context, section string) context.Context {
+	return context.WithValue(ctx, sectionFactCacheKey{}, &sectionFactCache{
+		needRelated: section == "parent_projects",
+		byKey:       make(map[string]*fact, 1),
+	})
+}
+
+func sectionCacheFrom(ctx context.Context) *sectionFactCache {
+	c, _ := ctx.Value(sectionFactCacheKey{}).(*sectionFactCache)
+	return c
+}
+
+func sectionCacheKey(id string, b api.Basis) string {
+	cutoff := int64(0)
+	if !b.RecordedCutoff.IsZero() {
+		cutoff = b.RecordedCutoff.UTC().UnixNano()
+	}
+	var pinnedPart strings.Builder
+	for _, p := range b.Pinned {
+		pinnedPart.WriteByte(';')
+		pinnedPart.WriteString(p.ID)
+		pinnedPart.WriteByte('=')
+		pinnedPart.WriteString(strconv.FormatInt(p.Version, 10))
+	}
+	return fmt.Sprintf("%s\x00%s\x00%d%s", id, b.View, cutoff, pinnedPart.String())
 }
 
 // PublicData 实现 api.PublicData。
@@ -453,6 +490,135 @@ func (p PublicData) projectWithRelated(ctx context.Context, id string, b api.Bas
 	return p.projectFact(ctx, id, b, true)
 }
 
+func (p PublicData) projectCached(ctx context.Context, id string, b api.Basis, includeRelated bool) (*fact, error) {
+	if cache := sectionCacheFrom(ctx); cache != nil {
+		key := sectionCacheKey(id, b)
+		cache.mu.Lock()
+		cached := cache.byKey[key]
+		cache.mu.Unlock()
+		if cached != nil && (!includeRelated || cache.needRelated) {
+			return cached, nil
+		}
+		needRel := includeRelated || cache.needRelated
+		f, err := p.projectFact(ctx, id, b, needRel)
+		if err != nil {
+			return nil, err
+		}
+		cache.mu.Lock()
+		cache.byKey[key] = f
+		cache.mu.Unlock()
+		return f, nil
+	}
+	return p.projectFact(ctx, id, b, includeRelated)
+}
+
+func (p PublicData) readBatchNoticeFacts(ctx context.Context, refs []noticeRef, basis dataread.Basis) (map[string]*fact, error) {
+	if len(refs) == 0 {
+		return map[string]*fact{}, nil
+	}
+	batchReader, hasBatch := p.Data.(dataread.BatchFactReader)
+	if !hasBatch || basis.View != "current" || len(refs) == 1 {
+		out := make(map[string]*fact, len(refs))
+		for _, r := range refs {
+			if _, ok := out[r.ID]; ok {
+				continue
+			}
+			n, err := p.read(ctx, r.ID, basis, &r.Version)
+			if err != nil {
+				if errors.Is(err, api.ErrNotFound) {
+					return nil, fmt.Errorf("%w：公告 %s 版本 %d 读不到", errInvalid, r.ID, r.Version)
+				}
+				return nil, err
+			}
+			if n.meta.InfoDomain != procDomain {
+				return nil, fmt.Errorf("%w：公告信息领域", errInvalid)
+			}
+			out[r.ID] = n
+		}
+		return out, nil
+	}
+
+	reqBasis := dataapi.Basis{View: dataapi.BasisViewCurrent}
+	reqBasis.RecordedCutoff.SetToNull()
+	out := make(map[string]*fact, len(refs))
+	for start := 0; start < len(refs); start += 64 {
+		end := min(start+64, len(refs))
+		chunk := refs[start:end]
+		items := make([]dataapi.FactBatchItem, 0, len(chunk))
+		wantVer := make(map[string]int, len(chunk))
+		for _, r := range chunk {
+			if _, dup := wantVer[r.ID]; dup {
+				continue
+			}
+			wantVer[r.ID] = r.Version
+			items = append(items, dataapi.FactBatchItem{FactID: r.ID, Version: int64(r.Version)})
+		}
+		resp, err := batchReader.ReadFactsBatch(ctx, dataapi.FactBatchRequest{Basis: reqBasis, Items: items})
+		if err != nil {
+			return nil, err
+		}
+		if resp == nil {
+			return nil, api.ErrNotFound
+		}
+		respLinks, _ := resp.ProjectLinks.Get()
+		respTemps, _ := resp.NoticeTemporals.Get()
+		for i := range resp.Items {
+			rawBytes, err := resp.Items[i].MarshalJSON()
+			if err != nil {
+				return nil, fmt.Errorf("%w：%v", errInvalid, err)
+			}
+			var meta factMeta
+			if err := json.Unmarshal(rawBytes, &meta); err != nil {
+				return nil, fmt.Errorf("%w：%v", errInvalid, err)
+			}
+			var raw map[string]any
+			if err := json.Unmarshal(rawBytes, &raw); err != nil {
+				return nil, fmt.Errorf("%w：%v", errInvalid, err)
+			}
+			expectedVer, wanted := wantVer[meta.ID]
+			if !wanted || meta.Version != expectedVer {
+				return nil, fmt.Errorf("%w：事实标识或版本", errInvalid)
+			}
+			if meta.InfoDomain != procDomain {
+				return nil, fmt.Errorf("%w：公告信息领域", errInvalid)
+			}
+			at, err := time.Parse(time.RFC3339Nano, meta.RecordedAt)
+			if err != nil {
+				return nil, fmt.Errorf("%w：记录时间", errInvalid)
+			}
+			var pl *wireProjectLink
+			if link, ok := respLinks[meta.ID]; ok {
+				pl = &wireProjectLink{
+					ProjectID:   link.ProjectID,
+					Stage:       link.Stage,
+					NoticeCount: link.NoticeCount,
+				}
+			}
+			var nt *wireNoticeTemporal
+			if temp, ok := respTemps[meta.ID]; ok {
+				wnt := &wireNoticeTemporal{
+					PublishedAtSource:    string(temp.PublishedAtSource),
+					PublishedAtEstimated: temp.PublishedAtEstimated,
+				}
+				if pub, ok := temp.PublishedAt.Get(); ok {
+					wnt.PublishedAt = pub.UTC().Format(time.RFC3339Nano)
+				}
+				if obs, ok := temp.FirstObservedAt.Get(); ok {
+					wnt.FirstObservedAt = obs.UTC().Format(time.RFC3339Nano)
+				}
+				nt = wnt
+			}
+			out[meta.ID] = &fact{meta: meta, raw: raw, at: at, projectLink: pl, temporal: nt}
+		}
+		for _, r := range chunk {
+			if _, ok := out[r.ID]; !ok {
+				return nil, fmt.Errorf("%w：公告 %s 版本 %d 读不到", errInvalid, r.ID, r.Version)
+			}
+		}
+	}
+	return out, nil
+}
+
 // Resolve 实现 api.PublicData。
 func (p PublicData) Resolve(ctx context.Context, id string, b api.Basis) (*api.Object, error) {
 	if strings.HasPrefix(id, "org_") {
@@ -461,7 +627,11 @@ func (p PublicData) Resolve(ctx context.Context, id string, b api.Basis) (*api.O
 		}
 		return p.resolveOrganization(ctx, id, b)
 	}
-	f, err := p.project(ctx, id, b)
+	needRelated := false
+	if cache := sectionCacheFrom(ctx); cache != nil {
+		needRelated = cache.needRelated
+	}
+	f, err := p.projectCached(ctx, id, b, needRelated)
 	if err != nil {
 		return nil, err
 	}
@@ -646,7 +816,7 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 	}
 	out := &api.SectionData{Basis: req.Basis, TimeAxis: "recorded", Items: []map[string]any{}}
 	if req.Section == "parent_projects" {
-		f, err := p.projectWithRelated(ctx, req.Object.ID, req.Basis)
+		f, err := p.projectCached(ctx, req.Object.ID, req.Basis, true)
 		if err != nil {
 			return nil, err
 		}
@@ -715,7 +885,7 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 		out.Status, out.Items, out.NextCursor = "ok", items, next
 		return out, nil
 	}
-	f, err := p.project(ctx, req.Object.ID, req.Basis)
+	f, err := p.projectCached(ctx, req.Object.ID, req.Basis, false)
 	if err != nil {
 		return nil, err
 	}
@@ -941,11 +1111,13 @@ func sumSameCurrencyMoney(items []map[string]any) (map[string]any, bool) {
 var (
 	dpSMENegatedMarkers = []string{
 		"非专门面向", "不属于专门面向", "不专门面向", "不是专门面向", "未专门面向",
-		"非面向中小企业", "不面向中小企业", "是否专门面向中小企业：否", "是否专门面向中小企业:否",
-		"专门面向中小企业：否", "专门面向中小企业:否", "是否专门面向中小企业采购：否",
-		"是否专门面向中小企业采购:否", "专门面向中小企业采购：否", "专门面向中小企业采购:否",
+		"非面向中小企业", "不面向中小企业", "不适用", "不宜专门面向", "不适宜专门面向",
+		"是否专门面向中小企业：否", "是否专门面向中小企业:否", "专门面向中小企业：否", "专门面向中小企业:否",
+		"是否专门面向中小企业采购：否", "是否专门面向中小企业采购:否", "专门面向中小企业采购：否", "专门面向中小企业采购:否",
 		"是否专门面向中小企业采购项目：否", "是否专门面向中小企业采购项目:否",
 	}
+	dpJunkLotNamePrefixRe   = regexp.MustCompile(`^[□■☑✓√¨£￡]`)
+	dpJunkLotNameClauseRe   = regexp.MustCompile(`^(?:允许进口|不允许进口|不接受进口|接受进口|是否允许进口|专门面向|非专门面向|是否专门面向|中标(?:人|供应商)|成交供应商|投标人)|(?:严格按合同约定|按招标文件要求|响应招标文件|详见(?:招标|采购|磋商|谈判)?文件|详见附件|未提供不分包声明)`)
 	dpSMENonReservedMarkers = []string{
 		"预留采购份额或价格折扣", "或价格折扣", "价格评审优惠", "评审价格扣除", "享受价格扣除",
 	}
@@ -964,12 +1136,9 @@ var (
 	dpRebidTitleRe          = regexp.MustCompile(`二次|三次|第[二三四五2-9]次|重新招标|重招|再次`)
 	emptyEligibilityStubRe  = regexp.MustCompile(`^(?:[（(]\s*\d+\s*[）)]\s*)?[^：:\n]{1,24}[：:]\s*[/／;；。、,，\-—_无暂无略详见附件\s]*$`)
 	emptyEligibilityPuncRe  = regexp.MustCompile(`^[/／;；。、,，\-—_无暂无略\s]*$`)
-	dpMedicalCategorySet    = map[string]bool{
+	dpMedicalCategorySet = map[string]bool{
 		"medical_equipment":   true,
 		"medical_consumables": true,
-		"medical_consumable":  true,
-		"medical_device":      true,
-		"laboratory_testing":  true,
 	}
 	dpBranchOrgSuffixRe = regexp.MustCompile(`(公司|集团|院|所)(?:[（(]?[\p{Han}A-Za-z0-9]{1,10}[）)]?)?(?:分公司|办事处|营业部|代表处)$`)
 	tlTitleStripRe      = regexp.MustCompile(`[\s\p{P}\p{S}]+`)
@@ -2130,6 +2299,9 @@ func dpCleanSMEPolicy(s string) string {
 	if cleaned == "" {
 		return ""
 	}
+	if (strings.ContainsRune(cleaned, '□') || strings.ContainsRune(cleaned, '\uf06f')) && !dpSMEHasCheckedRe.MatchString(cleaned) && !strings.ContainsRune(cleaned, '￡') {
+		return ""
+	}
 	if dpSMEHasCheckedRe.MatchString(cleaned) && dpSMEHasUncheckedRe.MatchString(cleaned) {
 		cleaned = dpSMEUncheckedClauseRe.ReplaceAllString(cleaned, " ")
 	}
@@ -2303,9 +2475,52 @@ func dpIntValue(v any) int {
 	}
 }
 
+func dpTextVal(v any) string {
+	if tx, ok := v.(map[string]any); ok {
+		if s, _ := tx["value"].(string); s != "" {
+			return s
+		}
+	} else if ts, ok := v.(string); ok {
+		return ts
+	}
+	return ""
+}
+
+func dpFilterLotRequirements(lot map[string]any) ([]any, bool) {
+	reqs, hasReqs := lot["requirements"].([]any)
+	if !hasReqs || len(reqs) == 0 {
+		return reqs, false
+	}
+	filtered := make([]any, 0, len(reqs))
+	changed := false
+	for _, rr := range reqs {
+		req, ok := rr.(map[string]any)
+		if !ok {
+			filtered = append(filtered, rr)
+			continue
+		}
+		if tv := strings.TrimSpace(dpTextVal(req["text"])); tv != "" && isDisqualificationReasonText(tv) {
+			changed = true
+			continue
+		}
+		filtered = append(filtered, rr)
+	}
+	if !changed {
+		return reqs, false
+	}
+	return filtered, true
+}
+
+func dpIsJunkLotName(name string) bool {
+	s := strings.TrimSpace(name)
+	return s != "" && (dpJunkLotNamePrefixRe.MatchString(s) || dpJunkLotNameClauseRe.MatchString(s))
+}
+
 func normalizeLotBidders(lot map[string]any) map[string]any {
 	rawW, hasW := lot["winners"].([]any)
 	rawC, hasC := lot["candidates"].([]any)
+	filteredReqs, reqsChanged := dpFilterLotRequirements(lot)
+	dropLotName := dpIsJunkLotName(dpTextVal(lot["name"]))
 	_, hasSME := lot["sme_reserved"]
 	var smeVal bool
 	var deriveSME bool
@@ -2318,17 +2533,25 @@ func normalizeLotBidders(lot map[string]any) map[string]any {
 			}
 		}
 	}
-	_, hasAuth := lot["authorization_required"]
+	rawAuth, hasAuth := lot["authorization_required"].(bool)
 	var authVal, deriveAuth bool
-	if !hasAuth {
-		authVal, deriveAuth = dpLotAuthRequired(lot)
+	if !hasAuth || !rawAuth {
+		if reqAuth, ok := dpLotAuthRequired(lot); ok && reqAuth {
+			authVal, deriveAuth = true, true
+		}
 	}
-	if !hasW && !hasC && !deriveSME && !deriveAuth {
+	if !hasW && !hasC && !deriveSME && !deriveAuth && !reqsChanged && !dropLotName {
 		return lot
 	}
 	copied := make(map[string]any, len(lot)+2)
 	for k, v := range lot {
 		copied[k] = v
+	}
+	if dropLotName {
+		delete(copied, "name")
+	}
+	if reqsChanged {
+		copied["requirements"] = filteredReqs
 	}
 	if hasW {
 		if expanded := appendExpandedBidders(nil, map[string]bool{}, rawW, false); len(expanded) > 0 {
@@ -2483,19 +2706,13 @@ func (p PublicData) readProjectMembersIfPresent(ctx context.Context, b api.Basis
 	if err != nil {
 		return nil, err
 	}
+	byID, err := p.readBatchNoticeFacts(ctx, refs, basis)
+	if err != nil {
+		return nil, err
+	}
 	members := make([]*fact, 0, len(refs))
 	for _, r := range refs {
-		n, err := p.read(ctx, r.ID, basis, &r.Version)
-		if err != nil {
-			if errors.Is(err, api.ErrNotFound) {
-				return nil, fmt.Errorf("%w：公告 %s 版本 %d 读不到", errInvalid, r.ID, r.Version)
-			}
-			return nil, err
-		}
-		if n.meta.InfoDomain != procDomain {
-			return nil, fmt.Errorf("%w：公告信息领域", errInvalid)
-		}
-		members = append(members, n)
+		members = append(members, byID[r.ID])
 	}
 	return members, nil
 }
@@ -3375,12 +3592,20 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 			}
 		}
 		if v, ok := lot["authorization_required"].(bool); ok {
-			if _, exists := entry["authorization_required"]; !exists {
-				entry["authorization_required"] = v
+			if v {
+				entry["authorization_required"] = true
+			} else if _, exists := entry["authorization_required"]; !exists {
+				if authReq, okReq := dpLotAuthRequired(lot); okReq && authReq {
+					entry["authorization_required"] = true
+				} else {
+					entry["authorization_required"] = false
+				}
 			}
 		} else if authReq, ok := dpLotAuthRequired(lot); ok {
-			if _, exists := entry["authorization_required"]; !exists {
-				entry["authorization_required"] = authReq
+			if authReq {
+				entry["authorization_required"] = true
+			} else if _, exists := entry["authorization_required"]; !exists {
+				entry["authorization_required"] = false
 			}
 		}
 		if v, ok := lot["bid_bond"].(map[string]any); ok {
@@ -3562,17 +3787,24 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 	lazyFirstPage := offset == 0 && !projectHasAggregator(f)
 	stoppedEarly := false
 
+	prefetched := map[string]*fact{}
+	batchOffset := 0
 	for i, r := range refs {
-		n, err := p.read(ctx, r.ID, basis, &r.Version)
-		if err != nil {
-			if errors.Is(err, api.ErrNotFound) {
-				return nil, fmt.Errorf("%w：公告 %s 版本 %d 读不到", errInvalid, r.ID, r.Version)
+		if i >= batchOffset {
+			chunkEnd := len(refs)
+			if lazyFirstPage {
+				chunkEnd = min(len(refs), i+max(limit+12, 24))
 			}
-			return nil, err
+			batchMap, err := p.readBatchNoticeFacts(ctx, refs[i:chunkEnd], basis)
+			if err != nil {
+				return nil, err
+			}
+			for k, v := range batchMap {
+				prefetched[k] = v
+			}
+			batchOffset = chunkEnd
 		}
-		if n.meta.InfoDomain != procDomain {
-			return nil, fmt.Errorf("%w：公告信息领域", errInvalid)
-		}
+		n := prefetched[r.ID]
 		loadedFacts = append(loadedFacts, n)
 		curSrc := factPublicSourceID(n)
 		if dk, ok := timelineDedupKey(n); ok {

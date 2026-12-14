@@ -190,6 +190,73 @@ func (f *fakeDataAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(payload)
 		return
 	}
+	if r.URL.Path == "/internal/v1/data/get-facts-batch" {
+		rc, err := reqctx.Decode(r.Header.Get(reqctx.Header))
+		if err != nil || rc.Principal.Kind != "user" || rc.Tenant == "" || rc.Purpose != "interactive" {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte(`{"title":"request rejected","status":403}`))
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.calls = append(f.calls, body)
+		f.contexts = append(f.contexts, rc)
+		basis := body["basis"].(map[string]any)
+		rawItems, _ := body["items"].([]any)
+		outItems := make([]any, 0, len(rawItems))
+		projectLinks := map[string]any{}
+		noticeTemporals := map[string]any{}
+		for _, entry := range rawItems {
+			m, _ := entry.(map[string]any)
+			id, _ := m["fact_id"].(string)
+			wantVer, _ := m["version"].(float64)
+			if f.deny[id] == rc.Tenant {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(403)
+				_, _ = w.Write([]byte(`{"title":"request rejected","status":403}`))
+				return
+			}
+			var chosen map[string]any
+			for _, v := range f.versions[id] {
+				if int(wantVer) == v["version"].(int) {
+					chosen = v
+					break
+				}
+			}
+			if chosen == nil {
+				continue
+			}
+			if f.tamper != nil {
+				single := deepCopy(map[string]any{"basis": basis, "fact": chosen})
+				subReq := map[string]any{"basis": basis, "fact_id": id, "version": wantVer}
+				f.tamper(subReq, single)
+				if single == nil || single["fact"] == nil {
+					continue
+				}
+				if tf, ok := single["fact"].(map[string]any); ok {
+					chosen = tf
+				}
+				if pl, ok := single["project_link"].(map[string]any); ok {
+					projectLinks[id] = pl
+				}
+				if nt, ok := single["notice_temporal"].(map[string]any); ok {
+					noticeTemporals[id] = nt
+				}
+			}
+			outItems = append(outItems, chosen)
+		}
+		resp := map[string]any{"basis": basis, "items": outItems}
+		if len(projectLinks) > 0 {
+			resp["project_links"] = projectLinks
+		}
+		if len(noticeTemporals) > 0 {
+			resp["notice_temporals"] = noticeTemporals
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
 	if r.URL.Path != "/internal/v1/data/get-fact" {
 		http.Error(w, "unexpected", 500)
 		return
@@ -258,6 +325,19 @@ func (f *fakeDataAPI) lastCall() map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls[len(f.calls)-1]
+}
+
+func batchCallHasItem(call map[string]any, factID string, version int) bool {
+	items, _ := call["items"].([]any)
+	for _, entry := range items {
+		m, _ := entry.(map[string]any)
+		fid, _ := m["fact_id"].(string)
+		ver, _ := m["version"].(float64)
+		if fid == factID && int(ver) == version {
+			return true
+		}
+	}
+	return false
 }
 
 func setup(t *testing.T) (*fakeDataAPI, PublicData) {
@@ -454,7 +534,7 @@ func TestSections(t *testing.T) {
 	if n.Items[0]["procurement_category"] != "works" || n.Items[0]["budget"] == nil || n.Items[0]["location"] == nil || n.Items[0]["decision_brief"] == nil {
 		t.Fatalf("notice_timeline 应透传丰富元字段：%+v", n.Items[0])
 	}
-	if c := f.lastCall(); c["fact_id"] != ntc2 || c["version"] != float64(1) {
+	if c := f.lastCall(); !batchCallHasItem(c, ntc2, 1) {
 		t.Fatalf("公告按聚合固定的版本读取：%v", c)
 	}
 	// signal_time：当时的聚合只有两条，之后加入一条
@@ -1551,8 +1631,8 @@ func TestWave14CParentProjectsBidScheduleEligibilityAndSummarySinglePass(t *test
 	if err != nil || sum.Status != "ok" || len(sum.Items) != 1 {
 		t.Fatalf("summary failed: %+v err=%v", sum, err)
 	}
-	if delta := f.callCount() - callsBefore; delta != 3 {
-		t.Fatalf("expected 3 get-fact calls (1 pp + 2 notices, single pass), got %d", delta)
+	if delta := f.callCount() - callsBefore; delta != 2 {
+		t.Fatalf("expected 2 RPC calls (1 pp + 1 batched notices, single pass), got %d", delta)
 	}
 	sItem := sum.Items[0]
 	if db, ok := sItem["decision_brief"].(map[string]any); !ok || db["summary"] == nil || db["funding_source"] == nil || db["amendment"] == nil {
@@ -2487,3 +2567,34 @@ func anyToStringSlice(raw any) []string {
 	}
 	return anyToStrings(raw)
 }
+
+func TestW19NormalizeLotBiddersParities(t *testing.T) {
+	lot := map[string]any{
+		"lot_key":                "1",
+		"name":                   map[string]any{"value": "□允许进口产品参与"},
+		"authorization_required": false,
+		"requirements": []any{
+			map[string]any{"kind": "qualification", "text": map[string]any{"value": "具备医疗器械经营许可证"}},
+			map[string]any{"kind": "qualification", "text": map[string]any{"value": "未提供不分包声明"}},
+			map[string]any{"kind": "authorization", "text": map[string]any{"value": "须提供原厂专项授权书"}},
+		},
+		"conditions": map[string]any{
+			"sme_policy": map[string]any{"value": "□专门面向中小企业"},
+		},
+	}
+	norm := normalizeLotBidders(lot)
+	if _, exists := norm["name"]; exists {
+		t.Fatalf("expected junk checkbox lot name dropped, got %+v", norm["name"])
+	}
+	if auth, ok := norm["authorization_required"].(bool); !ok || !auth {
+		t.Fatalf("expected authorization_required=true via authorization requirement, got %+v", norm["authorization_required"])
+	}
+	if _, hasSME := norm["sme_reserved"]; hasSME {
+		t.Fatalf("unchecked checkbox SME policy must not set sme_reserved, got %+v", norm["sme_reserved"])
+	}
+	reqs, _ := norm["requirements"].([]any)
+	if len(reqs) != 2 {
+		t.Fatalf("expected disqualification requirement stripped leaving 2 reqs, got %+v", reqs)
+	}
+}
+

@@ -129,12 +129,19 @@ class _MockServer:
                 elif self.path.startswith("/v1/objects/org_0000"):
                     self._send(404, {"code": "object_not_found"})
                 elif self.path.startswith("/v1/objects/") and "/sections/summary" in self.path:
-                    self._send(200, {"status": "ok"})
+                    pp_fallback = self.path.split("/")[3]
+                    self._send(200, {"status": "ok", "items": s.get("summary_items", [{"id": s.get("pp_id", pp_fallback), "budget": {"value": "2400000"}, "notice_count": 1}])})
                 elif self.path.startswith("/v1/objects/") and "/sections/lots" in self.path:
-                    self._send(200, {"status": "ok"})
+                    self._send(200, {"status": "ok", "items": s.get("lots_items", [])})
+                elif self.path.startswith("/v1/objects/") and "/sections/parent_projects" in self.path:
+                    self._send(200, {"status": "ok", "items": []})
+                elif self.path.startswith("/v1/objects/"):
+                    self._send(200, {"object_id": self.path.split("/")[-1], "status": "ok"})
                 elif self.path.startswith("/v1/notices/"):
                     nid = self.path.split("/")[-1]
-                    self._send(200, {"notice_id": nid, "version": 1})
+                    self._send(200, s.get("notice_details", {}).get(nid, {"notice_id": nid, "version": 1}))
+                elif self.path == "/v1/search/watches":
+                    self._send(200, {"items": list((s.get("watches") or {}).values())})
                 elif self.path.startswith("/v1/evidence/"):
                     evid = self.path.split("/")[-1]
                     self._send(200, {"evidence_id": evid, "source": {"url": "https://example.gov.cn/n/1"}})
@@ -148,7 +155,18 @@ class _MockServer:
                     self._send(200, {"count": s["active_count"]})
                 elif self.path.endswith("/_search"):
                     qstr = json.dumps(body, ensure_ascii=False)
-                    if "source_ids" in qstr:
+                    if "orgs" in (body.get("aggs") or {}):
+                        fld = body["aggs"]["orgs"]["composite"]["sources"][0]["org"]["terms"]["field"]
+                        os_orgs = s.get("os_org_composite") or {
+                            "buyer.raw": [s["buyer"]],
+                            "winners.raw": [s["winner"]],
+                        }
+                        vals = os_orgs.get(fld) or []
+                        if body["aggs"]["orgs"]["composite"].get("after"):
+                            vals = []
+                        buckets = [{"key": {"org": v}, "doc_count": 1} for v in vals]
+                        self._send(200, {"aggregations": {"orgs": {"buckets": buckets}}})
+                    elif "source_ids" in qstr:
                         buckets = [{"key": k, "doc_count": v} for k, v in (s.get("leaked_sources") or {}).items()]
                         self._send(200, {"aggregations": {"by_source": {"buckets": buckets}}})
                     else:
@@ -382,7 +400,8 @@ def test_invariant_gate_full_pass_and_cli_outputs(gate_dbs, tmp_path):
     assert rep["peak_rss_mb"] > 0
     assert rep["failed_invariants"] == []
     assert rep["skipped_invariants"] == []
-    assert [i["status"] for i in rep["invariants"]] == ["PASS"] * 8
+    assert [i["status"] for i in rep["invariants"]] == ["PASS"] * 9
+    assert [i["id"] for i in rep["invariants"]][-1] == "INV-09"
     assert "PASS" in md_out.read_text(encoding="utf-8")
 
 
@@ -1544,3 +1563,90 @@ def test_resolve_excluded_sources_merges_staged_and_revoked_from_any_cwd(gate_db
     monkeypatch.setenv("MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN", gate_dbs["dom"])
     rc = bf_cli_main(["--recompute-excluded-clusters", "--acq-dsn", gate_dbs["acq"], "--dry-run"])
     assert rc == 0
+
+
+def test_wave19_inv04_full_scan_inv09_extreme_values_and_stress_gate(gate_dbs):
+    from miaoqia.runtime_data.invariant_gate import check_inv09_extreme_values, run_stress_gate
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = db.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        with reqctx.use(reqctx.service("test-w19-gates")):
+            # 1. INV-04 full-table scan catches dirty orgs in dom_proc_notices_current, dom_award_lines, and OpenSearch
+            with _MockServer(seeded["state"]) as srv:
+                seeded["state"]["os_org_composite"] = {
+                    "buyer.raw": ["某某局"],
+                    "winners.raw": ["贵州智护医疗器械有限公司,评审得分:82.46分"],
+                }
+                r4_os = check_inv04_canon_and_org_dossiers(dom_db, None, excluded_sources=set(), opensearch_url=srv.url)
+                assert r4_os["status"] == "FAIL"
+                assert r4_os["metrics"]["bad_os_orgs_count"] == 1
+                seeded["state"]["os_org_composite"] = None
+
+            with psycopg.connect(gate_dbs["dom"]) as dc:
+                dc.execute("UPDATE dom_proc_notices_current SET buyer_name = '某医院招标地址:合肥市' WHERE fact_id = %s", (seeded["f_id"],))
+                dc.commit()
+            r4_nc = check_inv04_canon_and_org_dossiers(dom_db, None, excluded_sources=set())
+            assert r4_nc["status"] == "FAIL" and r4_nc["metrics"]["bad_nc_orgs_count"] == 1
+            with psycopg.connect(gate_dbs["dom"]) as dc:
+                dc.execute("UPDATE dom_proc_notices_current SET buyer_name = '深圳市南山区财政局' WHERE fact_id = %s", (seeded["f_id"],))
+                dc.commit()
+
+            # 2. INV-09 extreme-value gate catches all 4 classes (dup winner, inflation, header code/noisy lot, search vs dossier)
+            bad_ntc = seeded["f_id"]
+            seeded["state"]["search_hits"] = [
+                {
+                    "ref": {"id": bad_ntc},
+                    "summary": {"project_id": seeded["pp_id"], "budget_cny": 21860000000.0, "award_amount_cny": 3762500004.10, "primary_evidence_id": seeded["ev_win"]},
+                }
+            ]
+            seeded["state"]["summary_items"] = [{"id": seeded["pp_id"], "budget": None, "notice_count": 1}]
+            seeded["state"]["lots_items"] = [{"lot_key": "1", "budget": None}]
+            seeded["state"]["notice_details"] = {
+                bad_ntc: {
+                    "notice_id": bad_ntc,
+                    "project_code": {"value": "项目名称"},
+                    "max_price": {
+                        "raw": "标段一1362.192789万元，标段二1077.723772万元",
+                        "value": "1927890000",
+                    },
+                    "budget": {"value": "100000000"},
+                    "award_amount": {"value": "150000000"},
+                    "lots": [
+                        {
+                            "lot_key": "1",
+                            "name": {"value": "□允许进口产品参与"},
+                            "bid_results": [
+                                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "测试建工有限公司"}, "price": {"value": "1881250002.05"}},
+                                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "测试建工有限公司"}, "price": {"value": "1881250002.05"}},
+                            ],
+                        }
+                    ],
+                }
+            }
+            with _MockServer(seeded["state"]) as srv:
+                r9_bad = check_inv09_extreme_values(
+                    dom_db,
+                    excluded_sources=set(),
+                    gateway_url=srv.url,
+                    bearer="tok",
+                    slices=(("global", {}),),
+                )
+                assert r9_bad["status"] == "FAIL"
+                bd = r9_bad["metrics"]["violation_breakdown"]
+                for k in (
+                    "header_project_code",
+                    "noisy_lot_name",
+                    "duplicate_lot_winner",
+                    "multilot_parse_inflation",
+                    "award_exceeds_budget",
+                    "search_vs_dossier_budget_suppressed",
+                ):
+                    assert bd.get(k, 0) >= 1, (k, bd)
+
+                # 3. Stress gate passes on healthy mock and keeps watch residue = 0
+                sr = run_stress_gate(gateway_url=srv.url, bearer_token="tok", workers=2, total_requests=16)
+                assert sr["verdict"] == "PASS", sr
+                assert sr["http_503_count"] == 0 and sr["watch_smoke_residue"] == 0
+    finally:
+        dom_db.close()

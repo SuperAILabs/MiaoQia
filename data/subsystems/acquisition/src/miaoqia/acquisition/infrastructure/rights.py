@@ -28,7 +28,7 @@ class Registry:
         pool_size, max_overflow = db.pool_size_for(
             "acquisition", os.environ.get(runtime.env_key("acquisition", "DB_MAX_CONNS"), ""),
         )
-        self.database = db.Database(dsn, pool_size=pool_size, max_overflow=max_overflow)
+        self.database = db.Database(dsn, pool_size=pool_size, max_overflow=max_overflow, pool_timeout=0.5)
         # A reader that waited for a writer must see the newly committed epoch and rights.
         self.database.engine.update_execution_options(isolation_level="READ COMMITTED")
 
@@ -62,11 +62,12 @@ class Registry:
         self.database.close()
 
     @contextmanager
-    def snapshot(self):
+    def snapshot(self, *, deadline=None):
         # A shared transaction advisory lock orders authorization against operator mutation.
         # No caller receives a DB transaction/lock or acquisition credentials.
-        with self.database.tx() as c:
-            c.execute(text("SET LOCAL statement_timeout = '3000ms'"))
+        with self.database.tx(deadline=deadline) as c:
+            if deadline is None:
+                c.execute(text("SET LOCAL statement_timeout = '3000ms'"))
             c.execute(text("SELECT pg_advisory_xact_lock_shared(682039154)"))
             epoch = c.execute(
                 text("SELECT epoch FROM acq_rights.state WHERE singleton")

@@ -117,6 +117,74 @@ def test_extract_award_lines_solo_and_consortium_pro_rata():
     assert solo_rows[0]["pro_rata_amount_cny"] == Decimal("1200000")
     assert solo_rows[0]["winner_org_id"] == sdk_public_org_id_for("name:新华三技术有限公司")
 
+
+def test_extract_award_lines_same_lot_dedup_preserves_distinct_awarded_items():
+    ev_w = ids.new("ev")
+    fact_dup = _base_fact(
+        notice_type="award",
+        title="某医院医疗设备采购中标公告",
+        lots=[{
+            "lot_key": "第1标段",
+            "name": {"value": "第1标段"},
+            "bid_results": [
+                {
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "某医疗科技公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "awarded_items": [{"name": {"value": "超声诊断仪"}, "brand": {"value": "迈瑞"}, "model": {"value": "M9"}}],
+                },
+                {
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "某医疗科技公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "awarded_items": [{"name": {"value": "监护仪"}, "brand": {"value": "飞利浦"}, "model": {"value": "MX500"}}],
+                },
+            ],
+        }],
+    )
+    rows = extract_award_lines(fact_dup, source_id="shenzhen-ggzy", cluster_id="pcl_dup_items")
+    assert len(rows) == 1
+    assert rows[0]["effective_amount_cny"] == Decimal("1000000.00")
+    assert set(rows[0]["brands"]) == {"迈瑞", "飞利浦"}
+
+    # When both duplicate entries carry priced distinct items summing to the lot price,
+    # both items are preserved and split accurately without double-counting the lot total.
+    fact_priced = _base_fact(
+        notice_type="award",
+        title="某医院医疗设备采购中标公告",
+        lots=[{
+            "lot_key": "第1标段",
+            "name": {"value": "第1标段"},
+            "bid_results": [
+                {
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "某医疗科技公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "awarded_items": [{"name": {"value": "超声诊断仪"}, "brand": {"value": "迈瑞"}, "total_price": {"value": "600000", "currency": "CNY", "prov": {"evidence_ref": ev_w}}}],
+                },
+                {
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "某医疗科技公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "awarded_items": [{"name": {"value": "监护仪"}, "brand": {"value": "飞利浦"}, "total_price": {"value": "400000", "currency": "CNY", "prov": {"evidence_ref": ev_w}}}],
+                },
+            ],
+        }],
+    )
+    priced_rows = extract_award_lines(fact_priced, source_id="shenzhen-ggzy", cluster_id="pcl_dup_items_priced")
+    assert len(priced_rows) == 1
+    assert priced_rows[0]["allocation_method"] == "explicit_line_price"
+    assert priced_rows[0]["effective_amount_cny"] == Decimal("1000000.00")
+    assert set(priced_rows[0]["brands"]) == {"迈瑞", "飞利浦"}
+
     # 3-member consortium splitting 100000.00 -> 33333.34 (lead absorbing fen remainder) + 33333.33 + 33333.33
     fact_cons = _base_fact(
         notice_type="award",

@@ -118,9 +118,19 @@ func TestPublicSearchHandlerNormalizesAndReturnsActionable400Details(t *testing.
 		t.Fatalf("expected 200, got %d: %s", okResp.Code, okResp.Body.String())
 	}
 	if captured.Query.Region != "" || !slices.Equal(captured.Query.Regions, []string{"310000", "320000", "330000", "340000", "350000", "360000", "370000"}) ||
-		captured.Query.Category != "medical_equipment" || captured.Query.Method != "open_tender" ||
+		captured.Query.Category != "" || !slices.Equal(captured.Query.Categories, []string{"medical_equipment", "medical_consumables"}) ||
+		captured.Query.Method != "open_tender" ||
 		captured.Query.TradingSystem != "government_procurement" || captured.Query.EvaluationMethod != "comprehensive_scoring" {
 		t.Fatalf("unexpected captured normalized request: %+v", captured.Query)
+	}
+	if medSingle, cErr := normalizePublicQuery(searchapi.PublicQuery{Category: "医疗设备"}); cErr != "" || medSingle.Category != "medical_equipment" || len(medSingle.Categories) != 0 {
+		t.Fatalf("expected 医疗设备 -> single medical_equipment, got %+v err=%q", medSingle, cErr)
+	}
+	if medCons, cErr := normalizePublicQuery(searchapi.PublicQuery{Category: "检测试剂"}); cErr != "" || medCons.Category != "medical_consumables" || len(medCons.Categories) != 0 {
+		t.Fatalf("expected 检测试剂 -> single medical_consumables, got %+v err=%q", medCons, cErr)
+	}
+	if medMacro, cErr := normalizePublicQuery(searchapi.PublicQuery{Category: "医疗卫生"}); cErr != "" || medMacro.Category != "" || !slices.Equal(medMacro.Categories, []string{"medical_equipment", "medical_consumables"}) {
+		t.Fatalf("expected 医疗卫生 -> [medical_equipment medical_consumables], got %+v err=%q", medMacro, cErr)
 	}
 
 	// 2. Invalid requests return 400 with field-specific Problem.detail.

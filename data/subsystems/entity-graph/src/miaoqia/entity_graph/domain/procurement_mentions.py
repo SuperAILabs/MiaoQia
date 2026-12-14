@@ -366,7 +366,7 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
             return
 
         parts: list[str] = []
-        for raw_part in split_consortium_orgs(name_raw):
+        for raw_part in (split_consortium_orgs(name_raw) or [name_raw]):
             for sub in _sanitize_mention_org_names(raw_part):
                 for leaf in split_consortium_orgs(sub):
                     cleaned_leaf = clean_org_name(leaf)

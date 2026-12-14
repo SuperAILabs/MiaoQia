@@ -31,7 +31,7 @@ class Decisions:
         ).encode()
         return hmac.new(self.secret, body, hashlib.sha256).hexdigest()
 
-    def evaluate(self, request, *, confirm=False):
+    def evaluate(self, request, *, confirm=False, deadline=None):
         closed(
             request,
             {"operation", "inputs", "receipt"} if confirm else {"operation", "inputs"},
@@ -51,7 +51,7 @@ class Decisions:
         elif c.principal.kind != "user":
             raise PermissionError("interactive purpose requires a user principal")
         original = {"operation": operation, "inputs": [s.dto() for s in sources]}
-        with self.registry.snapshot() as snap:
+        with self.registry.snapshot(deadline=deadline) as snap:
             display, redistribute, allowed = "full_text", True, True
             revocations = snap.public_revocations(source.source_id for source in sources)
             selected = []
@@ -120,8 +120,8 @@ class Decisions:
                 result["receipt"] = receipt
             return result
 
-    def status(self):
-        with self.registry.snapshot():
+    def status(self, *, deadline=None):
+        with self.registry.snapshot(deadline=deadline):
             return {
                 "domain_service": "not_live",
                 "capability": "frozen_and_public_source_rights",

@@ -13,10 +13,10 @@ from sqlalchemy.engine import Engine
 from . import reqctx
 
 _POOL_TIERS: dict[str, tuple[int, int]] = {
-    "acquisition": (6, 2),
-    "evidence": (6, 2),
-    "domain-intelligence": (6, 2),
-    "entity-graph": (4, 2),
+    "acquisition": (12, 6),
+    "evidence": (8, 4),
+    "domain-intelligence": (12, 6),
+    "entity-graph": (8, 4),
 }
 
 

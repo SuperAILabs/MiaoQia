@@ -8280,12 +8280,24 @@ func (s *SavedSearchWatchHit) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.NoticeID.Set {
+			e.FieldStart("notice_id")
+			s.NoticeID.Encode(e)
+		}
+	}
+	{
+		if s.DeadlineAt.Set {
+			e.FieldStart("deadline_at")
+			s.DeadlineAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
 		e.FieldStart("matched_at")
 		json.EncodeDateTime(e, s.MatchedAt)
 	}
 }
 
-var jsonFieldsNameOfSavedSearchWatchHit = [14]string{
+var jsonFieldsNameOfSavedSearchWatchHit = [16]string{
 	0:  "id",
 	1:  "watch_id",
 	2:  "fact_id",
@@ -8299,7 +8311,9 @@ var jsonFieldsNameOfSavedSearchWatchHit = [14]string{
 	10: "amount_cny",
 	11: "decision_brief",
 	12: "procurement_project_id",
-	13: "matched_at",
+	13: "notice_id",
+	14: "deadline_at",
+	15: "matched_at",
 }
 
 // Decode decodes SavedSearchWatchHit from json.
@@ -8449,8 +8463,28 @@ func (s *SavedSearchWatchHit) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"procurement_project_id\"")
 			}
+		case "notice_id":
+			if err := func() error {
+				s.NoticeID.Reset()
+				if err := s.NoticeID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_id\"")
+			}
+		case "deadline_at":
+			if err := func() error {
+				s.DeadlineAt.Reset()
+				if err := s.DeadlineAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"deadline_at\"")
+			}
 		case "matched_at":
-			requiredBitSet[1] |= 1 << 5
+			requiredBitSet[1] |= 1 << 7
 			if err := func() error {
 				v, err := json.DecodeDateTime(d)
 				s.MatchedAt = v
@@ -8472,7 +8506,7 @@ func (s *SavedSearchWatchHit) Decode(d *jx.Decoder) error {
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
 		0b00001111,
-		0b00100000,
+		0b10000000,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

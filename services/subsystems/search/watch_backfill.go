@@ -24,9 +24,9 @@ import (
 )
 
 const (
-	defaultWatchBackfillTimeout  = 5 * time.Second
-	defaultWatchBackfillWindow   = 30 * 24 * time.Hour
-	defaultWatchBackfillPageSize = 50
+	defaultWatchBackfillTimeout  = 8 * time.Second
+	defaultWatchBackfillWindow   = 180 * 24 * time.Hour
+	defaultWatchBackfillPageSize = 25
 	maxWatchBackfillFanout       = 5
 	maxWatchBackfillRespBytes    = 4 << 20
 )
@@ -60,6 +60,7 @@ type WatchBackfillHit struct {
 	DecisionBrief        string
 	ProcurementProjectID string
 	PublishedAt          *time.Time
+	DeadlineAt           *time.Time
 }
 
 // WatchBackfiller synchronously seeds recent public matches into sea_watch_hits when a watch becomes active.
@@ -368,6 +369,7 @@ type publicSearchWireSummary struct {
 	Region             string   `json:"region"`
 	ProjectID          string   `json:"project_id"`
 	PublishedAt        string   `json:"published_at"`
+	DeadlineAt         string   `json:"deadline_at"`
 	BudgetCNY          *float64 `json:"budget_cny"`
 	MaxPriceCNY        *float64 `json:"max_price_cny"`
 	AwardAmount        *float64 `json:"award_amount_cny"`
@@ -571,6 +573,10 @@ func (b *httpWatchBackfiller) backfillSingle(ctx context.Context, authz string, 
 		if t, ok := parseWatchTime(summary.PublishedAt); ok {
 			pubAt = &t
 		}
+		var deadlineAt *time.Time
+		if t, ok := parseWatchTime(summary.DeadlineAt); ok {
+			deadlineAt = &t
+		}
 		ppID := strings.TrimSpace(summary.ProjectID)
 		if !ppIDPattern.MatchString(ppID) {
 			ppID = ""
@@ -588,6 +594,7 @@ func (b *httpWatchBackfiller) backfillSingle(ctx context.Context, authz string, 
 			DecisionBrief:        truncateRunes(strings.TrimSpace(summary.DecisionBrief), 1536),
 			ProcurementProjectID: ppID,
 			PublishedAt:          pubAt,
+			DeadlineAt:           deadlineAt,
 		})
 	}
 	return out, nil

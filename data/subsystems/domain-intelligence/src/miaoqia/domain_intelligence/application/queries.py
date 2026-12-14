@@ -385,6 +385,9 @@ class Queries:
         self._collect_requirements = None
         self._has_cur_table = False
         self._has_cluster_tables = False
+        self._has_res_table = False
+        self._has_req_table = False
+        self._has_approval_codes_table = False
 
     def _detect_read_tables(self, conn) -> tuple[bool, bool]:
         if not self._has_cur_table:
@@ -395,6 +398,16 @@ class Queries:
                 and conn.execute(text("SELECT to_regclass('public.dom_notice_canonical_keys')")).scalar_one() is not None
             )
         return self._has_cur_table, self._has_cluster_tables
+
+    def _detect_opt_tables(self, conn) -> tuple[bool, bool, bool, bool, bool]:
+        has_cur, has_clusters = self._detect_read_tables(conn)
+        if not self._has_res_table:
+            self._has_res_table = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
+        if not self._has_req_table:
+            self._has_req_table = conn.execute(text("SELECT to_regclass('public.dom_version_requirements')")).scalar_one() is not None
+        if not self._has_approval_codes_table:
+            self._has_approval_codes_table = conn.execute(text("SELECT to_regclass('public.dom_project_approval_codes')")).scalar_one() is not None
+        return has_cur, has_clusters, self._has_res_table, self._has_req_table, self._has_approval_codes_table
 
     def _require_access(self):
         context = reqctx.current()
@@ -496,7 +509,8 @@ class Queries:
 
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            if conn.execute(text("SELECT to_regclass('public.dom_version_requirements')")).scalar_one() is None:
+            has_cur, has_clusters, _, has_req, has_ac = self._detect_opt_tables(conn)
+            if not has_req:
                 return []
             member_ids = list(
                 conn.execute(
@@ -512,48 +526,56 @@ class Queries:
                 ] or list(project_fact.get("notice_ids") or ())
 
             if member_ids and conn.execute(text("SELECT to_regclass('public.dom_notice_canonical_keys')")).scalar_one() is not None:
-                has_cur = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
                 cur_join = "LEFT JOIN dom_proc_notices_current cur2 ON cur2.fact_id = k2.fact_id" if has_cur else ""
                 proj_expr = "COALESCE(k2.project_id, cur2.project_id)" if has_cur else "k2.project_id"
                 ck_rows = conn.execute(
                     text(f"""
+                        WITH seed AS (
+                            SELECT fact_id, scope, code_high_entropy, code_norm, code_base_norm,
+                                   buyer_equiv_key, core_title_norm, title_stem_len, subproject_token
+                            FROM dom_notice_canonical_keys
+                            WHERE fact_id = ANY(:mids)
+                        ),
+                        raw_matches AS (
+                            SELECT k2.fact_id, k2.project_id, s.scope AS src_scope, k2.scope AS cand_scope
+                            FROM seed s
+                            JOIN dom_notice_canonical_keys k2
+                              ON s.code_high_entropy AND k2.code_high_entropy
+                             AND s.code_norm IS NOT NULL AND k2.code_norm = s.code_norm
+                             AND k2.scope <> s.scope AND k2.fact_id <> s.fact_id
+                            UNION ALL
+                            SELECT k2.fact_id, k2.project_id, s.scope AS src_scope, k2.scope AS cand_scope
+                            FROM seed s
+                            JOIN dom_notice_canonical_keys k2
+                              ON s.code_high_entropy AND k2.code_high_entropy
+                             AND s.code_base_norm IS NOT NULL AND length(s.code_base_norm) >= 8
+                             AND k2.code_base_norm = s.code_base_norm
+                             AND k2.fact_id <> s.fact_id
+                             AND (s.scope <> k2.scope OR s.subproject_token IS DISTINCT FROM k2.subproject_token)
+                            UNION ALL
+                            SELECT k2.fact_id, k2.project_id, s.scope AS src_scope, k2.scope AS cand_scope
+                            FROM seed s
+                            JOIN dom_notice_canonical_keys k2
+                              ON s.buyer_equiv_key IS NOT NULL AND k2.buyer_equiv_key = s.buyer_equiv_key
+                             AND s.code_norm IS NOT NULL AND k2.code_norm = s.code_norm
+                             AND k2.scope <> s.scope AND k2.fact_id <> s.fact_id
+                            UNION ALL
+                            SELECT k2.fact_id, k2.project_id, s.scope AS src_scope, k2.scope AS cand_scope
+                            FROM seed s
+                            JOIN dom_notice_canonical_keys k2
+                              ON s.buyer_equiv_key IS NOT NULL AND k2.buyer_equiv_key = s.buyer_equiv_key
+                             AND s.title_stem_len >= 10 AND k2.title_stem_len >= 10
+                             AND s.core_title_norm IS NOT NULL AND k2.core_title_norm = s.core_title_norm
+                             AND k2.fact_id <> s.fact_id
+                             AND (s.scope <> k2.scope OR s.subproject_token IS DISTINCT FROM k2.subproject_token)
+                        )
                         SELECT DISTINCT
                             {proj_expr} AS cand_pid,
-                            k1.scope AS src_scope,
-                            k2.scope AS cand_scope
-                        FROM dom_notice_canonical_keys k1
-                        JOIN dom_notice_canonical_keys k2
-                          ON k2.fact_id <> k1.fact_id
-                         AND (
-                             (
-                                 k1.scope <> k2.scope
-                                 AND (
-                                     (k1.code_high_entropy AND k2.code_high_entropy AND k1.code_norm IS NOT NULL AND (
-                                         k1.code_norm = k2.code_norm
-                                         OR (k1.code_base_norm IS NOT NULL AND length(k1.code_base_norm) >= 8 AND k1.code_base_norm = k2.code_base_norm)
-                                     ))
-                                     OR (k1.buyer_equiv_key IS NOT NULL AND k1.buyer_equiv_key = k2.buyer_equiv_key
-                                         AND k1.code_norm IS NOT NULL AND k1.code_norm = k2.code_norm)
-                                     OR (k1.buyer_equiv_key IS NOT NULL AND k1.buyer_equiv_key = k2.buyer_equiv_key
-                                         AND k1.title_stem_len >= 10 AND k1.core_title_norm IS NOT NULL AND k1.core_title_norm = k2.core_title_norm)
-                                 )
-                             )
-                             OR (
-                                 k1.scope = k2.scope
-                                 AND k1.subproject_token IS DISTINCT FROM k2.subproject_token
-                                 AND (
-                                     (k1.code_high_entropy AND k2.code_high_entropy
-                                      AND k1.code_base_norm IS NOT NULL AND length(k1.code_base_norm) >= 8
-                                      AND k1.code_base_norm = k2.code_base_norm)
-                                     OR (k1.buyer_equiv_key IS NOT NULL AND k1.buyer_equiv_key = k2.buyer_equiv_key
-                                         AND k1.title_stem_len >= 10 AND k1.core_title_norm IS NOT NULL
-                                         AND k1.core_title_norm = k2.core_title_norm)
-                                 )
-                             )
-                         )
+                            k2.src_scope,
+                            k2.cand_scope
+                        FROM raw_matches k2
                         {cur_join}
-                        WHERE k1.fact_id = ANY(:mids)
-                          AND {proj_expr} IS NOT NULL
+                        WHERE {proj_expr} IS NOT NULL
                           AND {proj_expr} <> :pid
                         LIMIT 64
                     """),
@@ -578,7 +600,7 @@ class Queries:
                 # Scope-stripped cross-scope stem matching within same buyer, compatible province, and +-365d window
                 stem_rows = conn.execute(
                     text(f"""
-                        SELECT DISTINCT
+                        SELECT
                             {proj_expr} AS cand_pid,
                             k1.scope AS src_scope,
                             k2.scope AS cand_scope,
@@ -587,18 +609,20 @@ class Queries:
                         FROM dom_notice_canonical_keys k1
                         JOIN dom_notice_canonical_keys k2
                           ON k2.fact_id <> k1.fact_id
-                         AND k1.scope <> k2.scope
                          AND k1.buyer_equiv_key IS NOT NULL
-                         AND k1.buyer_equiv_key = k2.buyer_equiv_key
+                         AND k2.buyer_equiv_key = k1.buyer_equiv_key
+                         AND k2.scope <> k1.scope
                          AND (k1.province_prefix = '' OR k2.province_prefix = '' OR k1.province_prefix = k2.province_prefix)
                          AND k1.core_title_norm IS NOT NULL
                          AND k2.core_title_norm IS NOT NULL
-                         AND abs(extract(epoch FROM (k1.effective_pub_at - k2.effective_pub_at))) <= 365 * 86400
+                         AND k2.effective_pub_at BETWEEN k1.effective_pub_at - interval '365 days'
+                                                     AND k1.effective_pub_at + interval '365 days'
                         {cur_join}
                         WHERE k1.fact_id = ANY(:mids)
                           AND {proj_expr} IS NOT NULL
                           AND {proj_expr} <> :pid
-                        LIMIT 64
+                        ORDER BY k2.effective_pub_at DESC
+                        LIMIT 128
                     """),
                     {"mids": member_ids, "pid": pid},
                 ).mappings().all()
@@ -623,7 +647,7 @@ class Queries:
                             rel = "sibling_scope"
                         candidates.setdefault(cpid, (rel, c_scope))
 
-                if conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None:
+                if has_clusters:
                     cluster_rows = conn.execute(
                         text(f"""
                             SELECT DISTINCT
@@ -649,26 +673,55 @@ class Queries:
                             candidates.setdefault(cpid, ("same_cluster", row["cand_scope"] or "main"))
 
             if len(approval_code) >= 10:
-                ac_rows = conn.execute(
-                    text("""
-                        SELECT df.id AS cand_pid, selected.content AS content
-                        FROM dom_facts df
-                        JOIN LATERAL (
-                            SELECT v.content
-                            FROM dom_fact_versions v
-                            WHERE v.fact_id = df.id
-                              AND (CAST(:cutoff AS timestamptz) IS NULL OR v.recorded_at <= :cutoff)
-                            ORDER BY v.version DESC
-                            LIMIT 1
-                        ) selected ON true
-                        WHERE df.info_domain = 'INF-PROC'
-                          AND df.object_type = 'tendering.procurement_project'
-                          AND df.id <> :pid
-                          AND selected.content->'approval_code'->>'value' = :ac
-                        LIMIT 24
-                    """),
-                    {"pid": pid, "ac": approval_code, "cutoff": cutoff},
-                ).mappings().all()
+                if has_ac:
+                    if cutoff is None:
+                        ac_sql = """
+                            SELECT pac.project_id AS cand_pid, v.content AS content
+                            FROM public.dom_project_approval_codes pac
+                            JOIN dom_facts df ON df.id = pac.project_id
+                            JOIN dom_fact_versions v ON v.fact_id = df.id AND v.version = df.current_version
+                            WHERE pac.approval_code = :ac
+                              AND pac.project_id <> :pid
+                            LIMIT 24
+                        """
+                    else:
+                        ac_sql = """
+                            SELECT pac.project_id AS cand_pid, selected.content AS content
+                            FROM public.dom_project_approval_codes pac
+                            JOIN LATERAL (
+                                SELECT v.content
+                                FROM dom_fact_versions v
+                                WHERE v.fact_id = pac.project_id
+                                  AND v.recorded_at <= :cutoff
+                                ORDER BY v.version DESC
+                                LIMIT 1
+                            ) selected ON true
+                            WHERE pac.approval_code = :ac
+                              AND pac.project_id <> :pid
+                            LIMIT 24
+                        """
+                    ac_rows = conn.execute(text(ac_sql), {"pid": pid, "ac": approval_code, "cutoff": cutoff}).mappings().all()
+                else:
+                    ac_rows = conn.execute(
+                        text("""
+                            SELECT df.id AS cand_pid, selected.content AS content
+                            FROM dom_facts df
+                            JOIN LATERAL (
+                                SELECT v.content
+                                FROM dom_fact_versions v
+                                WHERE v.fact_id = df.id
+                                  AND (CAST(:cutoff AS timestamptz) IS NULL OR v.recorded_at <= :cutoff)
+                                ORDER BY v.version DESC
+                                LIMIT 1
+                            ) selected ON true
+                            WHERE df.info_domain = 'INF-PROC'
+                              AND df.object_type = 'tendering.procurement_project'
+                              AND df.id <> :pid
+                              AND selected.content->'approval_code'->>'value' = :ac
+                            LIMIT 24
+                        """),
+                        {"pid": pid, "ac": approval_code, "cutoff": cutoff},
+                    ).mappings().all()
                 for row in ac_rows:
                     cpid = row["cand_pid"]
                     cobj = row["content"]
@@ -703,6 +756,7 @@ class Queries:
                 """),
                 {"cids": cand_ids, "cutoff": cutoff},
             ).mappings().all()
+            eligible_cfacts: list[tuple[str, dict]] = []
             for row in fact_rows:
                 cpid = row["cand_pid"]
                 cfact = row["content"]
@@ -712,10 +766,17 @@ class Queries:
                     rec_str = cfact.get("recorded_at")
                     if not isinstance(rec_str, str) or datetime.fromisoformat(rec_str.replace("Z", "+00:00")) > cutoff:
                         continue
-                try:
-                    closure = requirements.read(conn, cfact)
-                except Unbound:
+                eligible_cfacts.append((cpid, cfact))
+            closures_by_key = requirements.read_batch(
+                conn, [cf for _, cf in eligible_cfacts], has_table=has_req,
+            )
+            for cpid, cfact in eligible_cfacts:
+                c_res = closures_by_key.get((cfact["id"], int(cfact["version"])))
+                if isinstance(c_res, Unbound) or c_res is None:
                     continue
+                if isinstance(c_res, Exception):
+                    raise c_res
+                closure = c_res
                 if not (closure.sources or closure.references):
                     continue
                 rel_type, c_scope = candidates[cpid]
@@ -848,16 +909,9 @@ class Queries:
             raise ProvenanceIntegrityError("nonempty read has no source proof")
         return value, [source.dto() for source in groups]
 
-    def prepare_read_batch(self, items: list[tuple[str, int]], *, deadline=None) -> list[tuple[dict, list[dict]]]:
-        """Load matching current fact versions in one SQL roundtrip and resolve fixed-version source closures."""
-        from miaoqia.evidence.api.provenance import Closure, ProvenanceIntegrityError, Unbound
+    def _load_batch_closures_conn(self, conn, items: list[tuple[str, int]]) -> tuple[list[dict], dict[tuple[str, int], dict]]:
+        from miaoqia.evidence.api.provenance import Unbound
 
-        context = reqctx.current()
-        context.validate()
-        if not context.purpose or self.provenance is None:
-            raise ProvenanceIntegrityError("unbound source requirements reader")
-        if not items:
-            return []
         wanted: dict[str, int] = {}
         ordered_ids: list[str] = []
         for fact_id, version in items:
@@ -868,31 +922,33 @@ class Queries:
             elif prior != version:
                 raise ValueError("conflicting versions requested in batch")
 
-        matched: list[dict] = []
-        req_by_key: dict[tuple[str, int], dict] = {}
-        with self.database.tx(deadline=deadline) as conn:
-            conn.execute(text("SET TRANSACTION READ ONLY"))
-            rows = conn.execute(
-                text("""SELECT f.id, v.version, v.content
-                        FROM dom_facts f
-                        JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
-                        WHERE f.id = ANY(:ids)"""),
-                {"ids": ordered_ids},
-            ).all()
-            by_id = {row[0]: row[2] for row in rows if row[1] == wanted.get(row[0])}
-            matched = [by_id[fid] for fid in ordered_ids if fid in by_id]
-            if not matched:
-                return []
-            if conn.execute(text("SELECT to_regclass('public.dom_version_requirements')")).scalar_one() is None:
-                raise Unbound("fact closure schema unavailable")
-            req_rows = conn.execute(
-                text("""SELECT r.fact_id, r.version, r.subject_hash, r.closure, r.proof_hash
-                        FROM dom_version_requirements r
-                        JOIN dom_facts f ON f.id = r.fact_id AND f.current_version = r.version
-                        WHERE f.id = ANY(:ids)"""),
-                {"ids": [f["id"] for f in matched]},
-            ).mappings().all()
-            req_by_key = {(r["fact_id"], r["version"]): dict(r) for r in req_rows}
+        rows = conn.execute(
+            text("""SELECT f.id, v.version, v.content
+                    FROM dom_facts f
+                    JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                    WHERE f.id = ANY(:ids)"""),
+            {"ids": ordered_ids},
+        ).all()
+        by_id = {row[0]: row[2] for row in rows if row[1] == wanted.get(row[0])}
+        matched = [by_id[fid] for fid in ordered_ids if fid in by_id]
+        if not matched:
+            return [], {}
+        _, _, _, has_req, _ = self._detect_opt_tables(conn)
+        if not has_req:
+            raise Unbound("fact closure schema unavailable")
+        req_rows = conn.execute(
+            text("""SELECT r.fact_id, r.version, r.subject_hash, r.closure, r.proof_hash
+                    FROM dom_version_requirements r
+                    JOIN dom_facts f ON f.id = r.fact_id AND f.current_version = r.version
+                    WHERE f.id = ANY(:ids)"""),
+            {"ids": [f["id"] for f in matched]},
+        ).mappings().all()
+        return matched, {(r["fact_id"], r["version"]): dict(r) for r in req_rows}
+
+    def _resolve_batch_closures(
+        self, matched: list[dict], req_by_key: dict[tuple[str, int], dict], *, deadline=None
+    ) -> list[tuple[dict, list[dict]]]:
+        from miaoqia.evidence.api.provenance import Closure, ProvenanceIntegrityError, Unbound
 
         resolved_by_closure: dict[tuple, list[dict]] = {}
         out: list[tuple[dict, list[dict]]] = []
@@ -917,13 +973,51 @@ class Queries:
             out.append((repair_fact_money_fields(fact), groups))
         return out
 
+    def prepare_read_batch(self, items: list[tuple[str, int]], *, deadline=None) -> list[tuple[dict, list[dict]]]:
+        """Load matching current fact versions in one SQL roundtrip and resolve fixed-version source closures."""
+        from miaoqia.evidence.api.provenance import ProvenanceIntegrityError
+
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose or self.provenance is None:
+            raise ProvenanceIntegrityError("unbound source requirements reader")
+        if not items:
+            return []
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            matched, req_by_key = self._load_batch_closures_conn(conn, items)
+        if not matched:
+            return []
+        return self._resolve_batch_closures(matched, req_by_key, deadline=deadline)
+
+    def prepare_facts_batch_bundle(
+        self, items: list[tuple[str, int]], *, deadline=None
+    ) -> tuple[list[tuple[dict, list[dict]]], set[str], set[str], dict[str, dict]]:
+        """Load facts, closures, extra candidate sources, and notice temporals in one DB transaction."""
+        from miaoqia.evidence.api.provenance import ProvenanceIntegrityError
+
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose or self.provenance is None:
+            raise ProvenanceIntegrityError("unbound source requirements reader")
+        if not items:
+            return [], set(), set(), {}
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            matched, req_by_key = self._load_batch_closures_conn(conn, items)
+            if not matched:
+                return [], set(), set(), {}
+            cluster_sibs = self._cluster_sibling_sources_conn(conn, matched)
+            pl_sources = self._project_link_sources_conn(conn, matched)
+            temp_rows = self._notice_temporals_rows_conn(conn, matched)
+        prepared = self._resolve_batch_closures(matched, req_by_key, deadline=deadline)
+        return prepared, cluster_sibs, pl_sources, self._format_notice_temporals(temp_rows)
+
     def _resolve_project_link_rows(self, conn, notices: list[dict]) -> list:
         """Resolve latest confirmed/fallback ProcurementProject content rows for a batch of notice facts."""
         notice_ids = [f["id"] for f in notices]
         notice_versions = [f["version"] for f in notices]
-        has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
-        has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
-        has_clusters = conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
+        has_curr, has_clusters, has_res, _, _ = self._detect_opt_tables(conn)
         res_expr = (
             "(SELECT r.project_id FROM dom_notice_link_resolutions r "
             "WHERE r.notice_id = t.notice_id AND r.notice_version = t.notice_version "
@@ -975,6 +1069,25 @@ class Queries:
             {"ids": notice_ids, "vers": notice_versions},
         ).all()
 
+    def _project_link_sources_conn(self, conn, items: list[dict]) -> set[str]:
+        notices = [
+            f for f in items
+            if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"].startswith("ntc_")
+            and isinstance(f.get("version"), int)
+        ]
+        if not notices:
+            return set()
+        sources: set[str] = set()
+        for _, _, content in self._resolve_project_link_rows(conn, notices):
+            if not isinstance(content, dict) or content.get("classification") != "public":
+                continue
+            if has_junk_project_code(content):
+                continue
+            proj_rights = content.get("rights_tags") or ()
+            if proj_rights and all(isinstance(t, str) and t.startswith("public:") for t in proj_rights):
+                sources.update(t[len("public:"):] for t in proj_rights)
+        return sources
+
     def project_link_sources_batch(self, items: list[dict], *, deadline=None) -> set[str]:
         """Return public source_ids referenced by linked ProcurementProjects so read transport can admit them."""
         context = reqctx.current()
@@ -988,31 +1101,13 @@ class Queries:
         ]
         if not notices:
             return set()
-        sources: set[str] = set()
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            for _, _, content in self._resolve_project_link_rows(conn, notices):
-                if not isinstance(content, dict) or content.get("classification") != "public":
-                    continue
-                if has_junk_project_code(content):
-                    continue
-                proj_rights = content.get("rights_tags") or ()
-                if proj_rights and all(isinstance(t, str) and t.startswith("public:") for t in proj_rights):
-                    sources.update(t[len("public:"):] for t in proj_rights)
-        return sources
+            return self._project_link_sources_conn(conn, notices)
 
-    def project_links_batch(
-        self,
-        items: list[dict],
-        *,
-        approved_sources: frozenset[str] | None = None,
-        deadline=None,
+    def _project_links_conn(
+        self, conn, items: list[dict], *, approved_sources: frozenset[str] | None = None
     ) -> dict[str, dict]:
-        """Resolve public-safe project links for a batch of notice facts in one read-only roundtrip."""
-        context = reqctx.current()
-        context.validate()
-        if not context.purpose:
-            raise PermissionError("缺少用途")
         notices = [
             f for f in items
             if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"].startswith("ntc_")
@@ -1025,55 +1120,53 @@ class Queries:
             {f"public:{s}" for s in approved_sources if isinstance(s, str) and s}
             if approved_sources is not None else None
         )
-        with self.database.tx(deadline=deadline) as conn:
-            conn.execute(text("SET TRANSACTION READ ONLY"))
-            rows = self._resolve_project_link_rows(conn, notices)
+        rows = self._resolve_project_link_rows(conn, notices)
 
-            eligible_projects: dict[str, tuple[str, dict]] = {}
-            member_ref_pairs: set[tuple[str, int]] = set()
-            for notice_id, project_id, content in rows:
-                if not isinstance(content, dict) or content.get("classification") != "public":
-                    continue
-                if has_junk_project_code(content):
-                    continue
-                proj_rights = set(content.get("rights_tags") or ())
-                allowed_rights = notice_rights.get(notice_id, set())
-                if (
-                    approved_public_tags is not None
-                    and proj_rights
-                    and all(isinstance(t, str) and t.startswith("public:") for t in proj_rights)
-                ):
-                    allowed_rights = allowed_rights | approved_public_tags
-                if not proj_rights or not proj_rights <= allowed_rights:
-                    continue
-                stage = content.get("stage")
-                if not isinstance(stage, str) or not stage:
-                    continue
-                eligible_projects[notice_id] = (project_id, content)
-                if stage not in TERMINAL_PROJECT_STAGES:
-                    for ref in content.get("notice_refs") or ():
-                        if (
-                            isinstance(ref, dict)
-                            and isinstance(ref.get("id"), str)
-                            and isinstance(ref.get("version"), int)
-                        ):
-                            member_ref_pairs.add((ref["id"], ref["version"]))
+        eligible_projects: dict[str, tuple[str, dict]] = {}
+        member_ref_pairs: set[tuple[str, int]] = set()
+        for notice_id, project_id, content in rows:
+            if not isinstance(content, dict) or content.get("classification") != "public":
+                continue
+            if has_junk_project_code(content):
+                continue
+            proj_rights = set(content.get("rights_tags") or ())
+            allowed_rights = notice_rights.get(notice_id, set())
+            if (
+                approved_public_tags is not None
+                and proj_rights
+                and all(isinstance(t, str) and t.startswith("public:") for t in proj_rights)
+            ):
+                allowed_rights = allowed_rights | approved_public_tags
+            if not proj_rights or not proj_rights <= allowed_rights:
+                continue
+            stage = content.get("stage")
+            if not isinstance(stage, str) or not stage:
+                continue
+            eligible_projects[notice_id] = (project_id, content)
+            if stage not in TERMINAL_PROJECT_STAGES:
+                for ref in content.get("notice_refs") or ():
+                    if (
+                        isinstance(ref, dict)
+                        and isinstance(ref.get("id"), str)
+                        and isinstance(ref.get("version"), int)
+                    ):
+                        member_ref_pairs.add((ref["id"], ref["version"]))
 
-            member_contents: dict[tuple[str, int], dict] = {}
-            if member_ref_pairs:
-                m_ids = [pair[0] for pair in sorted(member_ref_pairs)]
-                m_vers = [pair[1] for pair in sorted(member_ref_pairs)]
-                m_rows = conn.execute(
-                    text("""
-                        SELECT v.fact_id, v.version, v.content
-                        FROM unnest(CAST(:mids AS text[]), CAST(:mvers AS integer[])) AS req(fid, ver)
-                        JOIN dom_fact_versions v ON v.fact_id = req.fid AND v.version = req.ver
-                    """),
-                    {"mids": m_ids, "mvers": m_vers},
-                ).all()
-                for m_fid, m_ver, m_content in m_rows:
-                    if isinstance(m_content, dict):
-                        member_contents[(m_fid, int(m_ver))] = m_content
+        member_contents: dict[tuple[str, int], dict] = {}
+        if member_ref_pairs:
+            m_ids = [pair[0] for pair in sorted(member_ref_pairs)]
+            m_vers = [pair[1] for pair in sorted(member_ref_pairs)]
+            m_rows = conn.execute(
+                text("""
+                    SELECT v.fact_id, v.version, v.content
+                    FROM unnest(CAST(:mids AS text[]), CAST(:mvers AS integer[])) AS req(fid, ver)
+                    JOIN dom_fact_versions v ON v.fact_id = req.fid AND v.version = req.ver
+                """),
+                {"mids": m_ids, "mvers": m_vers},
+            ).all()
+            for m_fid, m_ver, m_content in m_rows:
+                if isinstance(m_content, dict):
+                    member_contents[(m_fid, int(m_ver))] = m_content
 
         links: dict[str, dict] = {}
         project_deadlines_cache: dict[str, dict[str, str]] = {}
@@ -1095,6 +1188,29 @@ class Queries:
             link_entry.update(project_deadlines_cache[project_id])
             links[notice_id] = link_entry
         return links
+
+    def project_links_batch(
+        self,
+        items: list[dict],
+        *,
+        approved_sources: frozenset[str] | None = None,
+        deadline=None,
+    ) -> dict[str, dict]:
+        """Resolve public-safe project links for a batch of notice facts in one read-only roundtrip."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        notices = [
+            f for f in items
+            if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"].startswith("ntc_")
+            and isinstance(f.get("version"), int)
+        ]
+        if not notices:
+            return {}
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            return self._project_links_conn(conn, notices, approved_sources=approved_sources)
 
     def _opportunity_project_context(self, conn, fact, basis, *, deadline=None):
         """Resolve confirmed public ProcurementProject link for opportunity notices without N+1 scans or poisoning rights."""
@@ -1166,40 +1282,34 @@ class Queries:
             out["stage"] = project["stage"].strip()
         return out
 
-    def notice_temporals_batch(self, items: list[dict], *, deadline=None) -> dict[str, dict]:
-        """Load effective Tier 1/2/3 temporal metadata from dom_proc_notices_current for immutable notice facts."""
-        context = reqctx.current()
-        context.validate()
-        if not context.purpose:
-            raise PermissionError("缺少用途")
+    def _notice_temporals_rows_conn(self, conn, items: list[dict]) -> list:
         notices = [
             f for f in items
             if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"].startswith("ntc_")
             and isinstance(f.get("version"), int) and f["version"] > 0
         ]
         if not notices:
-            return {}
-        notice_ids = [f["id"] for f in notices]
-        notice_versions = [f["version"] for f in notices]
-        with self.database.tx(deadline=deadline) as conn:
-            conn.execute(text("SET TRANSACTION READ ONLY"))
-            if conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is None:
-                return {}
-            rows = conn.execute(
-                text("""
-                    WITH targets AS (
-                        SELECT * FROM unnest(CAST(:ids AS text[]), CAST(:vers AS integer[]))
-                            AS t(notice_id, notice_version)
-                    )
-                    SELECT c.fact_id, c.published_at, c.published_at_source, c.published_at_estimated, c.first_observed_at
-                    FROM targets t
-                    JOIN dom_proc_notices_current c
-                      ON c.fact_id = t.notice_id AND c.current_version = t.notice_version
-                    WHERE c.published_at_source IN ('notice_body', 'portal_list', 'observed_fallback')
-                """),
-                {"ids": notice_ids, "vers": notice_versions},
-            ).all()
+            return []
+        has_curr, _ = self._detect_read_tables(conn)
+        if not has_curr:
+            return []
+        return conn.execute(
+            text("""
+                WITH targets AS (
+                    SELECT * FROM unnest(CAST(:ids AS text[]), CAST(:vers AS integer[]))
+                        AS t(notice_id, notice_version)
+                )
+                SELECT c.fact_id, c.published_at, c.published_at_source, c.published_at_estimated, c.first_observed_at
+                FROM targets t
+                JOIN dom_proc_notices_current c
+                  ON c.fact_id = t.notice_id AND c.current_version = t.notice_version
+                WHERE c.published_at_source IN ('notice_body', 'portal_list', 'observed_fallback')
+            """),
+            {"ids": [f["id"] for f in notices], "vers": [f["version"] for f in notices]},
+        ).all()
 
+    @staticmethod
+    def _format_notice_temporals(rows: list) -> dict[str, dict]:
         out: dict[str, dict] = {}
         for fact_id, pub_at, pub_src, pub_est, first_obs in rows:
             if not isinstance(pub_src, str):
@@ -1215,12 +1325,18 @@ class Queries:
             out[fact_id] = entry
         return out
 
-    def cluster_sibling_sources_batch(self, items: list[dict], *, deadline=None) -> set[str]:
-        """Return distinct source_ids appearing in clusters of the given public notice facts."""
+    def notice_temporals_batch(self, items: list[dict], *, deadline=None) -> dict[str, dict]:
+        """Load effective Tier 1/2/3 temporal metadata from dom_proc_notices_current for immutable notice facts."""
         context = reqctx.current()
         context.validate()
         if not context.purpose:
             raise PermissionError("缺少用途")
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            rows = self._notice_temporals_rows_conn(conn, items)
+        return self._format_notice_temporals(rows)
+
+    def _cluster_sibling_sources_conn(self, conn, items: list[dict]) -> set[str]:
         notice_ids = [
             f["id"]
             for f in items
@@ -1231,80 +1347,71 @@ class Queries:
         ]
         if not notice_ids:
             return set()
-        with self.database.tx(deadline=deadline) as conn:
-            conn.execute(text("SET TRANSACTION READ ONLY"))
-            if conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is None:
-                return set()
-            rows = conn.execute(
-                text("""
-                    SELECT DISTINCT m2.source_id
-                    FROM dom_project_cluster_members m1
-                    JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
-                    JOIN dom_facts df ON df.id = m2.fact_id
-                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
-                    WHERE m1.fact_id = ANY(:fids)
-                      AND dv.content->>'classification' = 'public'
-                      AND dv.rights_tags = jsonb_build_array('public:' || m2.source_id)
-                """),
-                {"fids": notice_ids},
-            ).scalars().all()
+        _, has_clusters = self._detect_read_tables(conn)
+        if not has_clusters:
+            return set()
+        rows = conn.execute(
+            text("""
+                SELECT DISTINCT m2.source_id
+                FROM dom_project_cluster_members m1
+                JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
+                JOIN dom_facts df ON df.id = m2.fact_id
+                JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                WHERE m1.fact_id = ANY(:fids)
+                  AND dv.content->>'classification' = 'public'
+                  AND dv.rights_tags = jsonb_build_array('public:' || m2.source_id)
+            """),
+            {"fids": notice_ids},
+        ).scalars().all()
         return {s for s in rows if isinstance(s, str) and s}
 
-    def notice_clusters_batch(
-        self,
-        items: list[dict],
-        *,
-        approved_sources: frozenset[str],
-        deadline=None,
-    ) -> dict[str, dict]:
-        """Resolve rights-verified persistent cluster summaries for public notice facts."""
+    def cluster_sibling_sources_batch(self, items: list[dict], *, deadline=None) -> set[str]:
+        """Return distinct source_ids appearing in clusters of the given public notice facts."""
         context = reqctx.current()
         context.validate()
         if not context.purpose:
             raise PermissionError("缺少用途")
-        notices = [
-            f
-            for f in items
-            if isinstance(f, dict)
-            and f.get("classification") == "public"
-            and isinstance(f.get("id"), str)
-            and f["id"].startswith("ntc_")
-        ]
-        if not notices:
-            return {}
-        notice_ids = [f["id"] for f in notices]
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            if conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is None:
-                return {}
-            cluster_rows = conn.execute(
-                text("""
-                    WITH target_clusters AS (
-                        SELECT DISTINCT cluster_id
-                        FROM dom_project_cluster_members
-                        WHERE fact_id = ANY(:fids)
-                    )
-                    SELECT m.cluster_id, m.fact_id, m.source_id, m.is_content_dup,
-                           k.notice_type, k.completeness_score, k.source_tier,
-                           k.effective_pub_at, k.has_amount, k.has_budget, k.has_award,
-                           k.subproject_token, k.code_norm,
-                           dv.content->'title'->>'value' AS member_title,
-                           dv.content->'acceptance'->>'result' AS acceptance_result,
-                           CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN jsonb_array_length(dv.content->'lots') ELSE 0 END AS lot_count,
-                           CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->>'lot_key' ELSE NULL END AS lot0_key,
-                           CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->'name'->>'value' ELSE NULL END AS lot0_name,
-                           COALESCE(cur.award_amount_cny, cur.budget_cny) AS effective_amount_cny
-                    FROM target_clusters tc
-                    JOIN dom_project_cluster_members m ON m.cluster_id = tc.cluster_id
-                    JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
-                    LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
-                    JOIN dom_facts df ON df.id = m.fact_id
-                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
-                    WHERE dv.content->>'classification' = 'public'
-                      AND dv.rights_tags = jsonb_build_array('public:' || m.source_id)
-                """),
-                {"fids": notice_ids},
-            ).mappings().all()
+            return self._cluster_sibling_sources_conn(conn, items)
+
+    def _notice_clusters_rows_conn(self, conn, notice_ids: list[str]) -> list:
+        _, has_clusters = self._detect_read_tables(conn)
+        if not has_clusters:
+            return []
+        return conn.execute(
+            text("""
+                WITH target_clusters AS (
+                    SELECT DISTINCT cluster_id
+                    FROM dom_project_cluster_members
+                    WHERE fact_id = ANY(:fids)
+                )
+                SELECT m.cluster_id, m.fact_id, m.source_id, m.is_content_dup,
+                       k.notice_type, k.completeness_score, k.source_tier,
+                       k.effective_pub_at, k.has_amount, k.has_budget, k.has_award,
+                       k.subproject_token, k.code_norm,
+                       dv.content->'title'->>'value' AS member_title,
+                       dv.content->'acceptance'->>'result' AS acceptance_result,
+                       CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN jsonb_array_length(dv.content->'lots') ELSE 0 END AS lot_count,
+                       CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->>'lot_key' ELSE NULL END AS lot0_key,
+                       CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->'name'->>'value' ELSE NULL END AS lot0_name,
+                       COALESCE(cur.award_amount_cny, cur.budget_cny) AS effective_amount_cny
+                FROM target_clusters tc
+                JOIN dom_project_cluster_members m ON m.cluster_id = tc.cluster_id
+                JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                JOIN dom_facts df ON df.id = m.fact_id
+                JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                WHERE dv.content->>'classification' = 'public'
+                  AND dv.rights_tags = jsonb_build_array('public:' || m.source_id)
+            """),
+            {"fids": notice_ids},
+        ).mappings().all()
+
+    @staticmethod
+    def _build_notice_clusters(
+        notice_ids: list[str], cluster_rows: list, approved_sources: frozenset[str]
+    ) -> dict[str, dict]:
         if not cluster_rows:
             return {}
         from ..domain.clustering import elect_cluster_representatives
@@ -1355,6 +1462,71 @@ class Queries:
                 "is_cluster_rep": bool(self_election["is_cluster_rep"]),
             }
         return out
+
+    def resolve_facts_batch_extras(
+        self,
+        items: list[dict],
+        *,
+        approved_sources: frozenset[str],
+        need_project_links: bool = True,
+        need_clusters: bool = True,
+        deadline=None,
+    ) -> tuple[dict[str, dict], dict[str, dict]]:
+        """Resolve project links and notice cluster summaries in one read-only DB transaction."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        notices = [
+            f
+            for f in items
+            if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"].startswith("ntc_")
+        ]
+        if not notices:
+            return {}, {}
+        public_notice_ids = [f["id"] for f in notices if f.get("classification") == "public"]
+        project_links: dict[str, dict] = {}
+        cluster_rows: list = []
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            if need_project_links:
+                project_links = self._project_links_conn(conn, notices, approved_sources=approved_sources)
+            if need_clusters and public_notice_ids:
+                cluster_rows = self._notice_clusters_rows_conn(conn, public_notice_ids)
+        clusters = (
+            self._build_notice_clusters(public_notice_ids, cluster_rows, approved_sources)
+            if need_clusters and public_notice_ids
+            else {}
+        )
+        return project_links, clusters
+
+    def notice_clusters_batch(
+        self,
+        items: list[dict],
+        *,
+        approved_sources: frozenset[str],
+        deadline=None,
+    ) -> dict[str, dict]:
+        """Resolve rights-verified persistent cluster summaries for public notice facts."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("缺少用途")
+        notices = [
+            f
+            for f in items
+            if isinstance(f, dict)
+            and f.get("classification") == "public"
+            and isinstance(f.get("id"), str)
+            and f["id"].startswith("ntc_")
+        ]
+        if not notices:
+            return {}
+        notice_ids = [f["id"] for f in notices]
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            cluster_rows = self._notice_clusters_rows_conn(conn, notice_ids)
+        return self._build_notice_clusters(notice_ids, cluster_rows, approved_sources)
 
     def notice_temporal_for_fact(self, fact: dict, *, deadline=None) -> dict | None:
         if not isinstance(fact, dict) or not isinstance(fact.get("id"), str):
@@ -2267,16 +2439,22 @@ class Queries:
                 ).mappings().all()
 
                 # 1b) Cluster tender-brand inheritance ONLY when the won award notice has 0 brand rows
-                # and does NOT isolate brands per winner across peer winners.
+                # and does NOT cross-contaminate multiple distinct winners on the same notice/lot.
                 inherited_rows = conn.execute(
                     text(f"""
                         WITH won_no_brand AS MATERIALIZED (
-                            SELECT DISTINCT ON (al.fact_id)
+                            SELECT DISTINCT ON (al.fact_id, al.lot_key_norm)
                                 al.cluster_id,
                                 al.fact_id,
+                                al.lot_key_norm,
                                 al.source_id,
                                 al.published_at,
-                                al.categories
+                                al.categories,
+                                NOT EXISTS (
+                                    SELECT 1 FROM dom_award_lines w2
+                                    WHERE w2.fact_id = al.fact_id
+                                      AND w2.winner_org_id IS DISTINCT FROM al.winner_org_id
+                                ) AS is_single_winner_notice
                             FROM dom_award_lines al
                             {al_cut_join}
                             WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
@@ -2291,7 +2469,13 @@ class Queries:
                               AND NOT EXISTS (
                                   SELECT 1 FROM dom_award_lines peer WHERE peer.fact_id = al.fact_id AND cardinality(peer.brands) > 0
                               )
-                            ORDER BY al.fact_id, al.line_id ASC
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM dom_award_lines lw
+                                  WHERE lw.fact_id = al.fact_id
+                                    AND lw.lot_key_norm = al.lot_key_norm
+                                    AND lw.winner_org_id IS DISTINCT FROM al.winner_org_id
+                              )
+                            ORDER BY al.fact_id, al.lot_key_norm, al.line_id ASC
                         )
                         SELECT DISTINCT ON (tb.brand, w.fact_id)
                             tb.brand,
@@ -2307,6 +2491,7 @@ class Queries:
                          AND tb.stage = 'tender'
                          AND tb.is_stage_active = true
                          AND tb.source_id = ANY(:sources)
+                         AND (w.is_single_winner_notice OR (w.lot_key_norm IS NOT NULL AND tb.lot_key_norm = w.lot_key_norm))
                         {tb_cut_join}
                         {tb_cut_where}
                         ORDER BY tb.brand, w.fact_id, tb.published_at DESC
@@ -2365,7 +2550,11 @@ class Queries:
                         fid = str(r["fact_id"])
                         if any(existing["fact_id"] == fid for existing in direct_rows):
                             continue
+                        row_cats = [str(c) for c in (r["categories"] or ()) if c]
+                        is_non_med_notice = bool(row_cats) and not ({"medical_equipment", "medical_consumables"} & set(row_cats))
                         for own_b in clean_owner_brands:
+                            if is_non_med_notice and any(("医疗" in o or "医学" in o) for o in _canon.brand_owner_orgs(own_b)):
+                                continue
                             if (fid, own_b) in seen_fact_brand:
                                 continue
                             seen_fact_brand.add((fid, own_b))
@@ -2376,7 +2565,7 @@ class Queries:
                                 "published_at": r["published_at"],
                                 "evidence_ref": r["ev_ref"],
                                 "fallback_content_fact_id": fid,
-                                "categories": [str(c) for c in (r["categories"] or ()) if c],
+                                "categories": row_cats,
                             })
                             direct_fids.add(fid)
 

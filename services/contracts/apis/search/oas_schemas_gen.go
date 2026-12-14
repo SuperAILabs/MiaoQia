@@ -5344,20 +5344,22 @@ func (s *SavedSearchWatch) SetUpdatedAt(val time.Time) {
 
 // Ref: #/components/schemas/SavedSearchWatchHit
 type SavedSearchWatchHit struct {
-	ID                   string    `json:"id"`
-	WatchID              string    `json:"watch_id"`
-	FactID               string    `json:"fact_id"`
-	FactVersion          int64     `json:"fact_version"`
-	FactType             OptString `json:"fact_type"`
-	NoticeType           OptString `json:"notice_type"`
-	Title                OptString `json:"title"`
-	Region               OptString `json:"region"`
-	BuyerName            OptString `json:"buyer_name"`
-	WinnerName           OptString `json:"winner_name"`
-	AmountCny            OptInt64  `json:"amount_cny"`
-	DecisionBrief        OptString `json:"decision_brief"`
-	ProcurementProjectID OptString `json:"procurement_project_id"`
-	MatchedAt            time.Time `json:"matched_at"`
+	ID                   string      `json:"id"`
+	WatchID              string      `json:"watch_id"`
+	FactID               string      `json:"fact_id"`
+	FactVersion          int64       `json:"fact_version"`
+	FactType             OptString   `json:"fact_type"`
+	NoticeType           OptString   `json:"notice_type"`
+	Title                OptString   `json:"title"`
+	Region               OptString   `json:"region"`
+	BuyerName            OptString   `json:"buyer_name"`
+	WinnerName           OptString   `json:"winner_name"`
+	AmountCny            OptInt64    `json:"amount_cny"`
+	DecisionBrief        OptString   `json:"decision_brief"`
+	ProcurementProjectID OptString   `json:"procurement_project_id"`
+	NoticeID             OptString   `json:"notice_id"`
+	DeadlineAt           OptDateTime `json:"deadline_at"`
+	MatchedAt            time.Time   `json:"matched_at"`
 }
 
 // GetID returns the value of ID.
@@ -5423,6 +5425,16 @@ func (s *SavedSearchWatchHit) GetDecisionBrief() OptString {
 // GetProcurementProjectID returns the value of ProcurementProjectID.
 func (s *SavedSearchWatchHit) GetProcurementProjectID() OptString {
 	return s.ProcurementProjectID
+}
+
+// GetNoticeID returns the value of NoticeID.
+func (s *SavedSearchWatchHit) GetNoticeID() OptString {
+	return s.NoticeID
+}
+
+// GetDeadlineAt returns the value of DeadlineAt.
+func (s *SavedSearchWatchHit) GetDeadlineAt() OptDateTime {
+	return s.DeadlineAt
 }
 
 // GetMatchedAt returns the value of MatchedAt.
@@ -5493,6 +5505,16 @@ func (s *SavedSearchWatchHit) SetDecisionBrief(val OptString) {
 // SetProcurementProjectID sets the value of ProcurementProjectID.
 func (s *SavedSearchWatchHit) SetProcurementProjectID(val OptString) {
 	s.ProcurementProjectID = val
+}
+
+// SetNoticeID sets the value of NoticeID.
+func (s *SavedSearchWatchHit) SetNoticeID(val OptString) {
+	s.NoticeID = val
+}
+
+// SetDeadlineAt sets the value of DeadlineAt.
+func (s *SavedSearchWatchHit) SetDeadlineAt(val OptDateTime) {
+	s.DeadlineAt = val
 }
 
 // SetMatchedAt sets the value of MatchedAt.

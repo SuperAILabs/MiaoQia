@@ -7,10 +7,12 @@ endpoints, emitting deterministic JSON and Markdown scorecards.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import re
 import ssl
 import sys
 import time
@@ -39,6 +41,30 @@ from .quality_common import (
 BATCH_SIZE = 500
 _CHINA_TZ_OFFSET_HOURS = 8
 _WATCH_SMOKE_NAME = "[INV-GATE-SMOKE]"
+_STRESS_SMOKE_NAME = "[STRESS-GATE-SMOKE]"
+_HEADER_CODE_LABELS = frozenset({
+    "项目名称", "采购项目名称", "工程名称", "标段名称", "标包名称", "项目编号",
+    "招标编号", "采购编号", "采购人", "招标人", "中标人", "供应商名称",
+    "采购方式", "预算金额", "中标金额", "成交金额", "最高限价",
+})
+_UNCHECKED_BOX_PREFIX_RE = re.compile(r"^[□☐¨£￡\s]*(?:[□☐¨£￡]|允许进口|不接受进口|接受联合体)")
+_DELIVERY_CLAUSE_LOT_RE = re.compile(
+    r"(?:严格按合同约定|按合同约定时间|供货期限|交货期|质保期|付款方式|满足招标文件|详见招标文件|中标供应商应|投标人应|采购人有权)"
+)
+_DIRTY_ORG_KV_RE = re.compile(
+    r"(?:[:：=]|(?:评标|评审|综合|技术|商务)?得分\s*[:：=]?\s*\d|(?:资质等级|质量标准|投标总价|中标价格?|成交价格?|招标代理机构|采购代理机构)\s*[:：=(])"
+)
+_MULTI_LOT_CLAUSE_RE = re.compile(
+    r"(?:标段|分包|标包|包件|标项|包)\s*(?:[一二三四五六七八九十]+|[0-9]{1,2}(?=[^\d.]))\s*[:：]?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(亿元|万元|元)?"
+)
+_EXTREME_SLICES: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("global", {}),
+    ("medical_equipment", {"category": "medical_equipment"}),
+    ("it_software", {"category": "it_software"}),
+    ("security_weak_current", {"category": "security_weak_current"}),
+    ("works", {"procurement_category": "works"}),
+    ("goods", {"procurement_category": "goods"}),
+)
 
 
 def _safe_table_exists(conn, table_name: str) -> bool:
@@ -552,6 +578,16 @@ def check_inv04_canon_and_org_dossiers(
     """INV-04 (P0/P1): Top-500 & 5-slice Top-30 buyer/winner/candidate/brand hygiene + org_* lookup latency/dedup & s03 health."""
     filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
     params = {**filt_params, "top_n": top_n}
+    bad_al_orgs: list[dict[str, str]] = []
+    bad_al_orgs_total = 0
+    al_orgs_checked = 0
+    bad_nc_orgs: list[dict[str, str]] = []
+    bad_nc_orgs_total = 0
+    nc_orgs_checked = 0
+    bad_os_orgs: list[dict[str, str]] = []
+    bad_os_orgs_total = 0
+    os_orgs_checked = 0
+
     with dom_db.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
         top_buyers = [
@@ -583,6 +619,49 @@ def check_inv04_canon_and_org_dossiers(
                 params,
             ).all()
         ]
+        nc_stream = conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
+            text(f"""
+                SELECT c.fact_id, c.buyer_name, c.winner_names
+                FROM dom_proc_notices_current c
+                WHERE {filt_sql}
+            """),
+            filt_params,
+        )
+        for fid, bname, wnames in nc_stream:
+            if isinstance(bname, str) and bname:
+                nc_orgs_checked += 1
+                cn = clean_org_name(bname)
+                if not cn or cn != bname or is_junk_procurement_org(bname) or _DIRTY_ORG_KV_RE.search(bname):
+                    bad_nc_orgs_total += 1
+                    if len(bad_nc_orgs) < 20:
+                        bad_nc_orgs.append({"fact_id": str(fid), "role": "buyer", "raw": bname, "cleaned": cn})
+            for w in wnames or ():
+                if isinstance(w, str) and w:
+                    nc_orgs_checked += 1
+                    cn = clean_org_name(w)
+                    if not cn or cn != w or is_junk_procurement_org(w) or _DIRTY_ORG_KV_RE.search(w):
+                        bad_nc_orgs_total += 1
+                        if len(bad_nc_orgs) < 20:
+                            bad_nc_orgs.append({"fact_id": str(fid), "role": "winner", "raw": w, "cleaned": cn})
+        if _safe_table_exists(conn, "public.dom_award_lines"):
+            al_filt_sql, al_filt_params = _active_source_filter(excluded_sources, alias="al")
+            al_stream = conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
+                text(f"""
+                    SELECT al.fact_id, al.buyer_name, al.winner_name
+                    FROM dom_award_lines al
+                    WHERE {al_filt_sql}
+                """),
+                al_filt_params,
+            )
+            for fid, bname, wname in al_stream:
+                for role, nm in (("buyer", bname), ("winner", wname)):
+                    if isinstance(nm, str) and nm:
+                        al_orgs_checked += 1
+                        cn = clean_org_name(nm)
+                        if not cn or cn != nm or is_junk_procurement_org(nm) or _DIRTY_ORG_KV_RE.search(nm):
+                            bad_al_orgs_total += 1
+                            if len(bad_al_orgs) < 20:
+                                bad_al_orgs.append({"fact_id": str(fid), "role": role, "raw": nm, "cleaned": cn})
 
     top_candidates: list[str] = []
     null_public_org_id = 0
@@ -662,7 +741,7 @@ def check_inv04_canon_and_org_dossiers(
                             FROM ent_public_org_profiles
                             WHERE profile_key > :after
                             ORDER BY profile_key ASC
-                            LIMIT 2000
+                            LIMIT 500
                         """),
                         {"after": p_after},
                     ).all()
@@ -719,6 +798,51 @@ def check_inv04_canon_and_org_dossiers(
             for bucket in ((agg_body.get("aggregations") or {}).get("top_brands") or {}).get("buckets") or ():
                 if bucket.get("key"):
                     brand_counter[str(bucket["key"])] += int(bucket.get("doc_count") or 1)
+        for os_fld, role_lbl in (("buyer.raw", "buyer"), ("winners.raw", "winner")):
+            after_key: dict[str, Any] | None = None
+            while True:
+                comp_spec: dict[str, Any] = {
+                    "size": 1000,
+                    "sources": [{"org": {"terms": {"field": os_fld}}}],
+                }
+                if after_key is not None:
+                    comp_spec["after"] = after_key
+                scan_payload: dict[str, Any] = {
+                    "size": 0,
+                    "query": {"bool": {"filter": [{"term": {"ref.kind": "notice"}}, {"term": {"withdrawn": False}}]}},
+                    "aggs": {"orgs": {"composite": comp_spec}},
+                }
+                st_os_scan, os_scan_body = http_json(
+                    "POST",
+                    f"{opensearch_url.rstrip('/')}/{opensearch_index}/_search",
+                    payload=scan_payload,
+                    ssl_context=opensearch_ssl,
+                )
+                if st_os_scan != 200 or not isinstance(os_scan_body, dict):
+                    gw_errors.append(f"OpenSearch org composite scan[{os_fld}] HTTP {st_os_scan}")
+                    break
+                org_agg = ((os_scan_body.get("aggregations") or {}).get("orgs") or {})
+                buckets = org_agg.get("buckets") or []
+                if not buckets:
+                    break
+                for bucket in buckets:
+                    nm = (bucket.get("key") or {}).get("org")
+                    if isinstance(nm, str) and nm:
+                        os_orgs_checked += 1
+                        cn = clean_org_name(nm)
+                        if not cn or cn != nm or is_junk_procurement_org(nm) or _DIRTY_ORG_KV_RE.search(nm):
+                            bad_os_orgs_total += 1
+                            if len(bad_os_orgs) < 20:
+                                bad_os_orgs.append({
+                                    "field": os_fld,
+                                    "role": role_lbl,
+                                    "raw": nm,
+                                    "cleaned": cn,
+                                    "doc_count": int(bucket.get("doc_count") or 0),
+                                })
+                after_key = org_agg.get("after_key")
+                if not after_key or len(buckets) < 1000:
+                    break
     if not brand_counter:
         bcursor = ""
         while True:
@@ -771,6 +895,7 @@ def check_inv04_canon_and_org_dossiers(
             ("slice_office_supplies", {"category": "office_supplies"}),
             ("slice_electrical_power", {"category": "electrical_power"}),
         )
+        global_analytics_tp: int | None = None
         for slice_name, extra_q in analytics_slices:
             st_an, an_body = http_json(
                 "POST",
@@ -784,6 +909,8 @@ def check_inv04_canon_and_org_dossiers(
                 continue
             tn_val = an_body.get("total_notices")
             tp_val = an_body.get("total_projects")
+            if slice_name == "global" and isinstance(tp_val, int):
+                global_analytics_tp = tp_val
             if isinstance(tn_val, int) and isinstance(tp_val, int) and tp_val > tn_val:
                 gw_errors.append(f"analytics[{slice_name}] total_projects ({tp_val}) > total_notices ({tn_val})")
             for key_name, checker in (
@@ -799,6 +926,28 @@ def check_inv04_canon_and_org_dossiers(
             bh = check_brand_list_hygiene(brand_vals)
             if bh["junk_brands"] or bh["alias_splits"] or bh["unnormalized_aliases"]:
                 gw_errors.append(f"analytics[{slice_name}].top_brands hygiene violation: {bh}")
+
+        if isinstance(global_analytics_tp, int) and global_analytics_tp > 0:
+            st_sp, sp_body = http_json(
+                "POST",
+                f"{gateway_url.rstrip('/')}/v1/search",
+                payload={"group_by": "project", "query": {"kind": "notice"}, "page_size": 5},
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
+            if st_sp != 200 or not isinstance(sp_body, dict):
+                gw_errors.append(f"global group_by=project search HTTP {st_sp}")
+            else:
+                search_tp = sp_body.get("total_hits")
+                if not isinstance(search_tp, int) or search_tp <= 0:
+                    gw_errors.append(f"global group_by=project missing total_hits: {search_tp!r}")
+                else:
+                    drift = abs(search_tp - global_analytics_tp) / max(global_analytics_tp, 1)
+                    if drift > 0.02:
+                        gw_errors.append(
+                            f"cross-endpoint project_groups drift: /v1/search(group_by=project)={search_tp} "
+                            f"vs /v1/search/analytics.total_projects={global_analytics_tp} (drift={drift:.3%})"
+                        )
 
         st_s03, s03_body = http_json(
             "POST",
@@ -905,6 +1054,9 @@ def check_inv04_canon_and_org_dossiers(
         and not bad_winners
         and not bad_candidates
         and not bad_org_profiles
+        and not bad_al_orgs
+        and not bad_nc_orgs
+        and not bad_os_orgs
         and null_public_org_id == 0
         and consortium_org_profiles == 0
         and stale_mentions_count == 0
@@ -915,19 +1067,25 @@ def check_inv04_canon_and_org_dossiers(
     )
     return {
         "id": "INV-04",
-        "severity": "P0" if all_errors else "P1",
+        "severity": "P0" if (all_errors or bad_al_orgs or bad_nc_orgs or bad_os_orgs) else "P1",
         "status": "PASS" if passed else "FAIL",
         "metrics": {
             "top_buyers_checked": len(top_buyers),
             "top_winners_checked": len(top_winners),
             "top_candidates_checked": len(top_candidates),
             "ent_profiles_checked": ent_profiles_checked,
+            "al_orgs_checked": al_orgs_checked,
+            "nc_orgs_checked": nc_orgs_checked,
+            "os_orgs_checked": os_orgs_checked,
             "stale_mentions_count": stale_mentions_count,
             "top_brands_checked": brand_hygiene["checked"],
             "bad_buyers_count": len(bad_buyers),
             "bad_winners_count": len(bad_winners),
             "bad_candidates_count": len(bad_candidates),
             "bad_org_profiles_count": len(bad_org_profiles),
+            "bad_al_orgs_count": bad_al_orgs_total,
+            "bad_nc_orgs_count": bad_nc_orgs_total,
+            "bad_os_orgs_count": bad_os_orgs_total,
             "consortium_org_profiles_count": consortium_org_profiles,
             "null_public_org_id_count": null_public_org_id,
             "max_ent_lookup_ms": round(max_ent_lookup_ms_seen, 2),
@@ -942,6 +1100,9 @@ def check_inv04_canon_and_org_dossiers(
             "bad_winners": bad_winners[:10],
             "bad_candidates": bad_candidates[:10],
             "bad_org_profiles": bad_org_profiles[:10],
+            "bad_al_orgs": bad_al_orgs[:10],
+            "bad_nc_orgs": bad_nc_orgs[:10],
+            "bad_os_orgs": bad_os_orgs[:10],
             "brand_hygiene": brand_hygiene,
             "gateway_errors": all_errors,
         },
@@ -1805,6 +1966,411 @@ def check_inv08_regional_balance(
     }
 
 
+def _parse_cny_float(obj: Any) -> float | None:
+    if isinstance(obj, (int, float)) and not isinstance(obj, bool):
+        return float(obj)
+    if isinstance(obj, dict):
+        v = obj.get("value")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return float(v)
+        if isinstance(v, str) and v.strip():
+            try:
+                return float(v.strip().replace(",", ""))
+            except ValueError:
+                return None
+    if isinstance(obj, str) and obj.strip():
+        try:
+            return float(obj.strip().replace(",", ""))
+        except ValueError:
+            return None
+    return None
+
+
+def _text_of(obj: Any) -> str:
+    if isinstance(obj, str):
+        return obj.strip()
+    if isinstance(obj, dict):
+        v = obj.get("value")
+        if isinstance(v, str):
+            return v.strip()
+    return ""
+
+
+def _multi_lot_clause_sum(raw_text: str) -> tuple[int, float | None]:
+    matches = list(_MULTI_LOT_CLAUSE_RE.finditer(raw_text or ""))
+    if len(matches) < 2:
+        return len(matches), None
+    default_unit = "万元" if "万元" in raw_text else ("亿元" if "亿元" in raw_text else "元")
+    total = 0.0
+    for m in matches:
+        num = float(m.group(1).replace(",", ""))
+        unit = m.group(2) or default_unit
+        mult = 1e8 if unit == "亿元" else (1e4 if unit == "万元" else 1.0)
+        total += num * mult
+    return len(matches), total
+
+
+def check_inv09_extreme_values(
+    dom_db,
+    *,
+    excluded_sources: set[str],
+    gateway_url: str | None = None,
+    bearer: str | None = None,
+    gateway_ssl: ssl.SSLContext | None = None,
+    top_n: int = 50,
+    slices: tuple[tuple[str, dict[str, Any]], ...] = _EXTREME_SLICES,
+) -> dict[str, Any]:
+    """INV-09 (P0): Top-50 extreme-value audit across 6 slices x (award_desc, budget_desc)."""
+    if not gateway_url or not bearer:
+        return {
+            "id": "INV-09",
+            "severity": "P0",
+            "status": "SKIP",
+            "metrics": {"slices_checked": 0, "unique_notices_audited": 0, "violations_count": 0},
+            "samples": {"reason": "gateway_url or bearer_token omitted"},
+        }
+
+    headers = {"Authorization": f"Bearer {bearer}"}
+    base_url = gateway_url.rstrip("/")
+    collected: dict[str, dict[str, Any]] = {}
+    gw_errors: list[str] = []
+
+    for slice_name, extra_q in slices:
+        for sort_mode in ("high_value", "budget_desc"):
+            st, body = http_json(
+                "POST",
+                f"{base_url}/v1/search",
+                payload={"query": {"kind": "notice", **extra_q}, "sort": sort_mode, "page_size": top_n},
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
+            if st != 200 or not isinstance(body, dict):
+                gw_errors.append(f"POST /v1/search[{slice_name},{sort_mode}] HTTP {st}")
+                continue
+            for rank, h in enumerate(body.get("hits") or (), start=1):
+                if not isinstance(h, dict):
+                    continue
+                ref = h.get("ref") or {}
+                ntc_id = ref.get("id")
+                if not isinstance(ntc_id, str) or not ntc_id.startswith("ntc_"):
+                    continue
+                summary = h.get("summary") or {}
+                rec = collected.setdefault(
+                    ntc_id,
+                    {
+                        "fact_id": ntc_id,
+                        "project_id": summary.get("project_id"),
+                        "search_budget_cny": _parse_cny_float(summary.get("budget_cny")),
+                        "search_max_price_cny": _parse_cny_float(summary.get("max_price_cny")),
+                        "search_award_cny": _parse_cny_float(summary.get("award_amount_cny")),
+                        "search_effective_cny": _parse_cny_float(summary.get("effective_amount_cny")),
+                        "slices": [],
+                    },
+                )
+                rec["slices"].append(f"{slice_name}:{sort_mode}#{rank}")
+
+    violations: list[dict[str, Any]] = []
+    violation_counts: Counter[str] = Counter()
+
+    def _add_violation(kind: str, fact_id: str, detail: str, rec: dict[str, Any]) -> None:
+        violation_counts[kind] += 1
+        if len(violations) < 60:
+            violations.append({
+                "kind": kind,
+                "fact_id": fact_id,
+                "project_id": rec.get("project_id"),
+                "slices": rec.get("slices", [])[:4],
+                "detail": detail,
+            })
+
+    # Preload dom_award_lines rows for all unique sampled notices in one read-only tx
+    al_by_fact: dict[str, list[tuple[Any, ...]]] = {}
+    if collected:
+        with dom_db.tx() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            if _safe_table_exists(conn, "public.dom_award_lines"):
+                rows = conn.execute(
+                    text("""
+                        SELECT fact_id, lot_key_norm, stage, winner_name, winner_uscc,
+                               item_name, full_lot_award_cny, is_stage_active, is_project_active
+                        FROM dom_award_lines
+                        WHERE fact_id = ANY(:fids)
+                    """),
+                    {"fids": sorted(collected)},
+                ).all()
+                for row in rows:
+                    al_by_fact.setdefault(str(row[0]), []).append(row)
+
+    pp_cache: dict[str, tuple[dict[str, Any] | None, list[dict[str, Any]]]] = {}
+    for ntc_id, rec in collected.items():
+        st_n, n_body = http_json("GET", f"{base_url}/v1/notices/{ntc_id}", headers=headers, ssl_context=gateway_ssl)
+        if st_n != 200 or not isinstance(n_body, dict):
+            gw_errors.append(f"GET /v1/notices/{ntc_id} HTTP {st_n}")
+            continue
+
+        # (c) Structural slots: project_code & lot.name
+        pcode = _text_of(n_body.get("project_code"))
+        if pcode in _HEADER_CODE_LABELS:
+            _add_violation("header_project_code", ntc_id, f"project_code={pcode!r}", rec)
+
+        lots = n_body.get("lots") or []
+        is_unit_or_rate = False
+        lot_budget_sum = 0.0
+        lot_award_sum = 0.0
+        for idx, lot in enumerate(lots):
+            if not isinstance(lot, dict):
+                continue
+            lname = _text_of(lot.get("name"))
+            if lname and (_UNCHECKED_BOX_PREFIX_RE.match(lname) or _DELIVERY_CLAUSE_LOT_RE.search(lname)):
+                _add_violation("noisy_lot_name", ntc_id, f"lot[{idx}].name={lname[:60]!r}", rec)
+            lb = _parse_cny_float(lot.get("budget"))
+            lm = _parse_cny_float(lot.get("max_price"))
+            la = _parse_cny_float(lot.get("award_amount"))
+            if lm is not None and lm > 0:
+                lot_budget_sum += lm
+            elif lb is not None and lb > 0:
+                lot_budget_sum += lb
+            if la is not None and la > 0:
+                lot_award_sum += la
+
+            # (a1) Same-lot same-winner duplicate is_winner=true in notice detail
+            lkey = str(lot.get("lot_key") or idx + 1)
+            seen_win_keys: set[tuple[str, str]] = set()
+            for br in lot.get("bid_results") or ():
+                if not isinstance(br, dict):
+                    continue
+                if br.get("price_kind") == "unit" or br.get("unit_rate"):
+                    is_unit_or_rate = True
+                if br.get("is_winner") is not True:
+                    continue
+                bidder = br.get("bidder") or {}
+                braw = str(bidder.get("name_raw") or "").strip() if isinstance(bidder, dict) else ""
+                buscc = str(bidder.get("uscc") or "").strip() if isinstance(bidder, dict) else ""
+                bkey = (clean_org_name(braw) or braw or buscc).lower()
+                st_br = str(br.get("stage") or "award")
+                if bkey and not br.get("awarded_items"):
+                    wkey = (st_br, bkey)
+                    if wkey in seen_win_keys:
+                        _add_violation("duplicate_lot_winner", ntc_id, f"lot={lkey} stage={st_br} winner={bkey}", rec)
+                    seen_win_keys.add(wkey)
+
+            # (b2) Lot-level multi-lot ceiling concatenation check
+            for mf_name in ("budget", "max_price"):
+                mf_obj = lot.get(mf_name)
+                if isinstance(mf_obj, dict) and isinstance(mf_obj.get("raw"), str):
+                    n_cl, cl_sum = _multi_lot_clause_sum(mf_obj["raw"])
+                    parsed_m = _parse_cny_float(mf_obj)
+                    if n_cl >= 2 and cl_sum and cl_sum > 0 and parsed_m is not None:
+                        if parsed_m > cl_sum * 1.25 or parsed_m < cl_sum * 0.75:
+                            _add_violation(
+                                "multilot_parse_inflation",
+                                ntc_id,
+                                f"lot.{mf_name} parsed={parsed_m:.2f} vs clauses={cl_sum:.2f}",
+                                rec,
+                            )
+
+        # (a2) Same-lot same-winner duplicate active lines in dom_award_lines
+        seen_al_keys: set[tuple[str, str, str, str, str]] = set()
+        for _, lkn, st_al, wnm, wuscc, inm, fl_amt, act_s, act_p in al_by_fact.get(ntc_id, []):
+            if not (act_s or act_p) or not wnm:
+                continue
+            cw = (clean_org_name(str(wnm)) or str(wuscc or "") or str(wnm)).lower()
+            ak = (str(lkn or ""), str(st_al or ""), cw, str(inm or ""), str(fl_amt or ""))
+            if ak in seen_al_keys:
+                _add_violation("duplicate_award_line", ntc_id, f"lot={lkn} winner={cw} amt={fl_amt}", rec)
+                break
+            seen_al_keys.add(ak)
+
+        # (b1) Notice-level multi-lot ceiling parse inflation + award/budget ratio <= 1.2
+        for mf_name in ("budget", "max_price", "award_amount"):
+            mf_obj = n_body.get(mf_name)
+            if isinstance(mf_obj, dict) and isinstance(mf_obj.get("raw"), str):
+                n_cl, cl_sum = _multi_lot_clause_sum(mf_obj["raw"])
+                parsed_m = _parse_cny_float(mf_obj)
+                if n_cl >= 2 and cl_sum and cl_sum > 0 and parsed_m is not None:
+                    if parsed_m > cl_sum * 1.25 or parsed_m < cl_sum * 0.75:
+                        _add_violation(
+                            "multilot_parse_inflation",
+                            ntc_id,
+                            f"notice.{mf_name} parsed={parsed_m:.2f} vs clauses={cl_sum:.2f}",
+                            rec,
+                        )
+        ntc_bud = _parse_cny_float(n_body.get("budget")) or _parse_cny_float(n_body.get("max_price")) or lot_budget_sum
+        ntc_awd = _parse_cny_float(n_body.get("award_amount")) or rec.get("search_award_cny") or lot_award_sum
+        if not is_unit_or_rate and ntc_bud and ntc_bud > 0 and ntc_awd and ntc_awd > ntc_bud * 1.2:
+            _add_violation(
+                "award_exceeds_budget",
+                ntc_id,
+                f"award={ntc_awd:.2f} > 1.2 * ceiling={ntc_bud:.2f}",
+                rec,
+            )
+
+        # (d) Search vs Dossier summary/lots budget parity
+        pp_id = rec.get("project_id")
+        s_bud = rec.get("search_budget_cny")
+        if isinstance(pp_id, str) and pp_id.startswith("pp_") and s_bud is not None and s_bud > 0:
+            if pp_id not in pp_cache:
+                st_ps, ps_body = http_json("GET", f"{base_url}/v1/objects/{pp_id}/sections/summary", headers=headers, ssl_context=gateway_ssl)
+                st_pl, pl_body = http_json("GET", f"{base_url}/v1/objects/{pp_id}/sections/lots", headers=headers, ssl_context=gateway_ssl)
+                if st_ps != 200 or not isinstance(ps_body, dict):
+                    gw_errors.append(f"GET /v1/objects/{pp_id}/sections/summary HTTP {st_ps}")
+                    continue
+                if st_pl != 200 or not isinstance(pl_body, dict):
+                    gw_errors.append(f"GET /v1/objects/{pp_id}/sections/lots HTTP {st_pl}")
+                    continue
+                sum_item = (ps_body.get("items") or [{}])[0] if (ps_body.get("items") or []) else {}
+                pp_cache[pp_id] = (sum_item if isinstance(sum_item, dict) else {}, list(pl_body.get("items") or []))
+            sum_item, dossier_lots = pp_cache[pp_id]
+            d_bud = _parse_cny_float(sum_item.get("budget"))
+            d_max = _parse_cny_float(sum_item.get("max_price"))
+            d_lot_buds = [v for l in dossier_lots if isinstance(l, dict) for v in (_parse_cny_float(l.get("budget")), _parse_cny_float(l.get("max_price"))) if v and v > 0]
+            if d_bud is None and d_max is None and not d_lot_buds and ("budget" in sum_item or "status" not in sum_item or "id" in sum_item):
+                _add_violation(
+                    "search_vs_dossier_budget_suppressed",
+                    ntc_id,
+                    f"search budget_cny={s_bud:.2f} while dossier summary/lots suppressed budget to None",
+                    rec,
+                )
+            elif d_bud is not None and d_bud > 0 and int(sum_item.get("notice_count") or 1) == 1:
+                if abs(s_bud - d_bud) / max(s_bud, d_bud) > 0.25:
+                    _add_violation(
+                        "search_vs_dossier_budget_mismatch",
+                        ntc_id,
+                        f"search budget_cny={s_bud:.2f} != dossier budget={d_bud:.2f}",
+                        rec,
+                    )
+
+    passed = not gw_errors and not violations
+    return {
+        "id": "INV-09",
+        "severity": "P0",
+        "status": "PASS" if passed else "FAIL",
+        "metrics": {
+            "slices_checked": len(slices),
+            "unique_notices_audited": len(collected),
+            "unique_projects_audited": len(pp_cache),
+            "violations_count": sum(violation_counts.values()),
+            "gateway_errors_count": len(gw_errors),
+            "violation_breakdown": dict(violation_counts),
+        },
+        "samples": {
+            "violations": violations,
+            "gateway_errors": gw_errors[:20],
+        },
+    }
+
+
+def run_stress_gate(
+    *,
+    gateway_url: str,
+    bearer_token: str,
+    gateway_ca: str | None = None,
+    workers: int = 4,
+    total_requests: int = 80,
+    max_search_p95_ms: float = 1000.0,
+    max_project_ms: float = 500.0,
+) -> dict[str, Any]:
+    """P0 #3: 4-concurrent x 80-request heavy mixed Gateway stress gate (0 x 503, search p95 < 1000ms)."""
+    ssl_ctx = build_ssl_context(gateway_ca)
+    headers = {"Authorization": f"Bearer {bearer_token}"}
+    base = gateway_url.rstrip("/")
+    from urllib.parse import quote
+
+    schedule_ops: list[tuple[str, str, str, dict[str, Any] | None]] = [
+        ("search", "POST", "/v1/search", {"query": {"kind": "notice", "category": "medical_equipment"}, "sort": "budget_desc", "page_size": 30}),
+        ("search", "POST", "/v1/search", {"query": {"kind": "notice", "procurement_category": "works"}, "sort": "high_value", "page_size": 50}),
+        ("search", "POST", "/v1/search", {"query": {"kind": "notice", "text": "服务器"}, "page_size": 30}),
+        ("analytics", "POST", "/v1/search/analytics", {"query": {"kind": "notice", "category": "medical_equipment"}, "top_n": 20}),
+        ("large_project", "GET", "/v1/objects/pp_01M9BWW9D5VA0QRTGTXX0YA8DJ", None),
+        ("parent_projects", "GET", "/v1/objects/pp_01M9BWW9D5VA0QRTGTXX0YA8DJ/sections/parent_projects", None),
+        ("lookup", "GET", f"/v1/organizations/lookup?q={quote('华为')}&limit=5", None),
+        ("watch", "POST", "/v1/search/watches", {"name": _STRESS_SMOKE_NAME, "query": {"keywords_any": ["CT"], "regions": ["330000"]}}),
+    ]
+    tasks = [schedule_ops[i % len(schedule_ops)] for i in range(total_requests)]
+    created_watches: list[str] = []
+    status_counts: Counter[int] = Counter()
+    latencies_by_op: dict[str, list[float]] = {"search": [], "analytics": [], "large_project": [], "parent_projects": [], "lookup": [], "watch": []}
+    errors: list[str] = []
+
+    def _run_one(idx_op: tuple[int, tuple[str, str, str, dict[str, Any] | None]]) -> tuple[str, int, float, str | None, str | None]:
+        idx, (op_kind, method, path, payload) = idx_op
+        url = f"{base}{path}"
+        if op_kind == "watch":
+            payload = {"name": f"{_STRESS_SMOKE_NAME}-{idx}", "query": {"keywords_any": ["CT"], "regions": ["330000"]}}
+        t0 = time.monotonic()
+        try:
+            st, body = http_json(method, url, payload=payload, headers=headers, timeout=8.0, ssl_context=ssl_ctx)
+        except Exception as exc:  # noqa: BLE001
+            return op_kind, 599, (time.monotonic() - t0) * 1000.0, None, str(exc)
+        ms = (time.monotonic() - t0) * 1000.0
+        wid = None
+        if op_kind == "watch" and st in (200, 201) and isinstance(body, dict) and body.get("id"):
+            wid = str(body["id"])
+        err = None if 200 <= st < 300 else f"{method} {path} HTTP {st}"
+        return op_kind, st, ms, wid, err
+
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(_run_one, (i, op)) for i, op in enumerate(tasks)]
+            for fut in as_completed(futs):
+                op_kind, st, ms, wid, err = fut.result()
+                status_counts[st] += 1
+                latencies_by_op.setdefault(op_kind, []).append(ms)
+                if wid:
+                    created_watches.append(wid)
+                if err and len(errors) < 30:
+                    errors.append(err)
+    finally:
+        for wid in created_watches:
+            http_json("DELETE", f"{base}/v1/search/watches/{wid}", headers=headers, ssl_context=ssl_ctx)
+
+    smoke_residue = 0
+    st_wl, wl_body = http_json("GET", f"{base}/v1/search/watches", headers=headers, ssl_context=ssl_ctx)
+    if st_wl == 200 and isinstance(wl_body, dict):
+        for w in wl_body.get("items") or ():
+            if isinstance(w, dict) and str(w.get("name") or "").startswith(_STRESS_SMOKE_NAME):
+                smoke_residue += 1
+                if w.get("id"):
+                    http_json("DELETE", f"{base}/v1/search/watches/{w['id']}", headers=headers, ssl_context=ssl_ctx)
+
+    def _pct(vals: list[float], p: float) -> float:
+        if not vals:
+            return 0.0
+        svals = sorted(vals)
+        k = min(len(svals) - 1, max(0, int((len(svals) - 1) * p)))
+        return round(svals[k], 2)
+
+    search_p50 = _pct(latencies_by_op["search"], 0.50)
+    search_p95 = _pct(latencies_by_op["search"], 0.95)
+    lp_p95 = _pct(latencies_by_op["large_project"], 0.95)
+    pp_p95 = _pct(latencies_by_op["parent_projects"], 0.95)
+    http_503 = int(status_counts.get(503, 0))
+    passed = (
+        http_503 == 0
+        and not errors
+        and smoke_residue == 0
+        and search_p95 <= max_search_p95_ms
+        and lp_p95 <= max_project_ms
+        and pp_p95 <= max_project_ms
+    )
+    return {
+        "verdict": "PASS" if passed else "FAIL",
+        "workers": workers,
+        "total_requests": len(tasks),
+        "status_counts": {str(k): v for k, v in sorted(status_counts.items())},
+        "http_503_count": http_503,
+        "search_p50_ms": search_p50,
+        "search_p95_ms": search_p95,
+        "analytics_p95_ms": _pct(latencies_by_op["analytics"], 0.95),
+        "large_project_p95_ms": lp_p95,
+        "parent_projects_p95_ms": pp_p95,
+        "lookup_p95_ms": _pct(latencies_by_op["lookup"], 0.95),
+        "watch_p95_ms": _pct(latencies_by_op["watch"], 0.95),
+        "watch_smoke_residue": smoke_residue,
+        "errors": errors,
+    }
+
+
 def run_invariant_gate(
     *,
     dom_dsn: str,
@@ -1832,8 +2398,9 @@ def run_invariant_gate(
     max_ent_lookup_ms: float = 200.0,
     require_clusters: bool = False,
     strict_all: bool = False,
+    include_extreme_values: bool | None = None,
 ) -> dict[str, Any]:
-    """Run INV-01..INV-08 and return a structured scorecard dict."""
+    """Run INV-01..INV-08 (plus INV-09 extreme-value gate when enabled) and return a structured scorecard dict."""
     dom_db = open_pg_database(dom_dsn)
     evd_db = open_pg_database(evd_dsn)
     ent_db = open_pg_database(ent_dsn) if ent_dsn else None
@@ -1913,6 +2480,16 @@ def run_invariant_gate(
                     max_province_award_share=max_province_award_share,
                 ),
             ]
+            if include_extreme_values if include_extreme_values is not None else strict_all:
+                results.append(
+                    check_inv09_extreme_values(
+                        dom_db,
+                        excluded_sources=excluded,
+                        gateway_url=gateway_url,
+                        bearer=bearer_token,
+                        gateway_ssl=gateway_ssl,
+                    )
+                )
     finally:
         for d in (dom_db, evd_db, ent_db, acq_db, search_db, public_search_db):
             if d is not None:
@@ -1983,15 +2560,40 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-ent-lookup-ms", type=float, default=200.0)
     ap.add_argument("--require-clusters", action="store_true")
     ap.add_argument("--strict-all", action="store_true")
+    ap.add_argument("--extreme-values", action="store_true")
+    ap.add_argument("--stress-test", action="store_true")
+    ap.add_argument("--stress-workers", type=int, default=4)
+    ap.add_argument("--stress-requests", type=int, default=80)
+    ap.add_argument("--stress-max-search-p95-ms", type=float, default=1000.0)
+    ap.add_argument("--stress-max-project-ms", type=float, default=500.0)
     ap.add_argument("--json-out", type=Path)
     ap.add_argument("--markdown-out", type=Path)
     args = ap.parse_args(argv)
 
+    bearer = resolve_bearer(args.bearer_token, args.bearer_file)
+    if args.stress_test:
+        if not args.gateway_url or not bearer:
+            print("--gateway-url and --bearer-token/--bearer-file are required for --stress-test", file=sys.stderr)
+            return 2
+        rep = run_stress_gate(
+            gateway_url=args.gateway_url,
+            bearer_token=bearer,
+            gateway_ca=args.gateway_ca,
+            workers=args.stress_workers,
+            total_requests=args.stress_requests,
+            max_search_p95_ms=args.stress_max_search_p95_ms,
+            max_project_ms=args.stress_max_project_ms,
+        )
+        rendered = json.dumps(rep, ensure_ascii=False, indent=2)
+        if args.json_out:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
+        return 0 if rep["verdict"] == "PASS" else 1
+
     if not args.dom_dsn or not args.evd_dsn:
         print("--dom-dsn and --evd-dsn (or env vars) are required", file=sys.stderr)
         return 2
-
-    bearer = resolve_bearer(args.bearer_token, args.bearer_file)
     try:
         report = run_invariant_gate(
             dom_dsn=args.dom_dsn,
@@ -2019,6 +2621,7 @@ def main(argv: list[str] | None = None) -> int:
             max_ent_lookup_ms=args.max_ent_lookup_ms,
             require_clusters=args.require_clusters,
             strict_all=args.strict_all,
+            include_extreme_values=True if args.extreme_values else None,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"mq-invariant-gate failed: {exc}", file=sys.stderr)

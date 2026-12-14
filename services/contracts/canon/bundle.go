@@ -153,6 +153,7 @@ type TaxonomyBundle struct {
 	ProcurementCategories EnumGroup              `json:"procurement_categories"`
 	Methods               EnumGroup              `json:"methods"`
 	MultiMethodAliases    map[string][]string    `json:"multi_method_aliases"`
+	MultiCategoryAliases  map[string][]string    `json:"multi_category_aliases"`
 	TradingSystems        EnumGroup              `json:"trading_systems"`
 	EvaluationMethods     EnumGroup              `json:"evaluation_methods"`
 	ProjectStages         EnumGroup              `json:"project_stages"`

@@ -15,6 +15,10 @@ CANON_BUNDLE_TARGETS = (
     Path("services/contracts/canon/canon_bundle.json"),
 )
 
+MAX_CANON_REGEXES = 180
+MAX_CANON_REGEX_BRANCHES = 3600
+MAX_CANON_KEYWORDS = 600
+
 _SIX_DIGIT_RE = re.compile(r"^[0-9]{6}$")
 
 _RE2_CHECK_GO = r"""package main
@@ -281,6 +285,10 @@ def compile_canon_bundle(repo: Repo) -> dict:
             str(k): [str(m) for m in v]
             for k, v in (tax_doc.get("multi_method_aliases") or {}).items()
         },
+        "multi_category_aliases": {
+            str(k): [str(c) for c in v]
+            for k, v in (tax_doc.get("multi_category_aliases") or {}).items()
+        },
         "trading_systems": _compile_enum_group(tax_doc.get("trading_systems") or ()),
         "evaluation_methods": _compile_enum_group(tax_doc.get("evaluation_methods") or ()),
         "project_stages": _compile_enum_group(tax_doc.get("project_stages") or ()),
@@ -477,6 +485,19 @@ def check_canon(repo: Repo) -> Report:
             if any(p.search(al) for p in sec_neg):
                 r.error("contracts/canon/taxonomy.yaml", f"C3 {code}.query_aliases 中的 {al!r} 命中自身负向品类守卫（如药品/体检/医院基建）")
 
+    valid_subj_codes = {
+        str(spec.get("code") or "")
+        for spec in (tax_doc.get("subject_categories") or ())
+        if spec.get("code")
+    }
+    for macro_k, macro_vals in (tax_doc.get("multi_category_aliases") or {}).items():
+        low_k = str(macro_k).strip().lower()
+        if low_k in seen_tax_aliases:
+            r.error("contracts/canon/taxonomy.yaml", f"C3 multi_category_aliases key {macro_k!r} 与单一品类别名冲突")
+        for target_code in macro_vals or ():
+            if str(target_code) not in valid_subj_codes:
+                r.error("contracts/canon/taxonomy.yaml", f"C3 multi_category_aliases[{macro_k!r}] 包含未知品类 {target_code!r}")
+
     # 6. Source fallback coverage check against sources.yaml + discovery
     sources_yaml = repo.root / "packs/information_domains/procurement/sources.yaml"
     disc_dir = repo.root / "packs/information_domains/procurement/discovery"
@@ -517,6 +538,13 @@ def check_canon(repo: Repo) -> Report:
         + len(noise_cfg.get("substrings") or ())
         + len(orgs_doc.get("junk_headers") or ())
     )
+    if len(regexes) > MAX_CANON_REGEXES:
+        r.error("contracts/canon/taxonomy.yaml", f"C6 RE2 正则总数 {len(regexes)} 超过上限 {MAX_CANON_REGEXES}")
+    if regex_branches > MAX_CANON_REGEX_BRANCHES:
+        r.error("contracts/canon/taxonomy.yaml", f"C6 RE2 正则分支总数 {regex_branches} 超过上限 {MAX_CANON_REGEX_BRANCHES}")
+    if keyword_count > MAX_CANON_KEYWORDS:
+        r.error("contracts/canon/taxonomy.yaml", f"C6 规则关键词总数 {keyword_count} 超过上限 {MAX_CANON_KEYWORDS}")
+
     r.note(
         f"规范别名词典检查：{len(regexes)} 条 RE2 正则（{regex_branches} 分支），"
         f"{keyword_count} 条规则关键词，{total_golden} 条黄金用例，{len(bundle['brands']['tier_a_brands'])} 个 Tier A 品牌"

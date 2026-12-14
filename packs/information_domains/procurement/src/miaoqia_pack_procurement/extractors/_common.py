@@ -15,6 +15,7 @@ from miaoqia.sdk.canon import (
     MAX_ORG_NAME_BYTES,
     classify_title_subject_categories,
     clean_org_name,
+    clean_org_surface,
     has_real_org_suffix,
     is_bare_generic_org_suffix,
     is_blocked_medical_title,
@@ -120,15 +121,41 @@ AGENCY_LABELS = [
 ]
 
 
+_HEADER_CODE_NOISE_RE = re.compile(
+    r"^(?:项目名称|采购项目名称|招标项目名称|采购名称|标段名称|包件名称|项目编号|采购编号|招标编号|招标人|采购人|采购单位|招标单位|代理机构|序号|预算金额|最高限价|中标价|成交价|报价|金额|规格|数量|单位|备注)$"
+)
+
+
 def valid_code(span: Span | None) -> bool:
     if span is None:
         return False
     cleaned = span.text.strip()
-    if not cleaned or PLACEHOLDER_TEXT.fullmatch(cleaned):
+    if not cleaned or PLACEHOLDER_TEXT.fullmatch(cleaned) or _HEADER_CODE_NOISE_RE.fullmatch(re.sub(r"\s+", "", cleaned)):
         return False
     if "\n" in cleaned or "\r" in cleaned:
         return False
+    if not re.search(r"[A-Za-z0-9]", cleaned):
+        return False
     return len(cleaned) <= 128 and len(cleaned.encode("utf-8")) <= 512
+
+
+_JUNK_LOT_NAME_PREFIX_RE = re.compile(r"^[□■☑✓√¨£￡]")
+_JUNK_LOT_NAME_CLAUSE_RE = re.compile(
+    r"^(?:允许进口|不允许进口|不接受进口|接受进口|是否允许进口|专门面向|非专门面向|是否专门面向|中标(?:人|供应商)|成交供应商|投标人)"
+    r"|(?:严格按合同约定|按招标文件要求|响应招标文件|详见(?:招标|采购|磋商|谈判)?文件|详见附件|未提供不分包声明)"
+)
+
+
+def sanitize_lot_name(raw: str | None) -> str | None:
+    """Filter out checkbox policy lines and contract-fulfillment clauses leaked as lot names."""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s or PLACEHOLDER_TEXT.fullmatch(s):
+        return None
+    if _JUNK_LOT_NAME_PREFIX_RE.match(s) or _JUNK_LOT_NAME_CLAUSE_RE.search(s):
+        return None
+    return s
 
 
 def is_junk_org_name(name: str) -> bool:
@@ -256,6 +283,9 @@ def iter_labeled(
 
 
 UNIT_RATE_PREFIX_RE = re.compile(r"(?:单价|费率|下浮率|折扣率)\s*(?:[：:]|(?:人民币|￥|¥)?\s*[0-9])")
+EXPLICIT_TOTAL_PRICE_LABEL_RE = re.compile(
+    r"(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]\s*([^\n，,；;]+)"
+)
 
 
 def is_implausible_service_budget(money_obj: dict | None, title: str, max_price_obj: dict | None = None) -> bool:
@@ -282,12 +312,13 @@ def is_unit_rate_price(text: str, end_pos: int | None = None, *, header: str = "
     """Return True if a money span or its header denotes a unit rate (e.g. 6元/KWh, 单价：192.00元)."""
     if header and ("单价" in header or "元/" in header):
         return True
-    if UNIT_RATE_PREFIX_RE.search(text):
+    has_explicit_total = bool(EXPLICIT_TOTAL_PRICE_LABEL_RE.search(text))
+    if UNIT_RATE_PREFIX_RE.search(text) and not has_explicit_total:
         return True
     if end_pos is not None and 0 <= end_pos <= len(text):
         if UNIT_RATE_SUFFIX_RE.match(text[end_pos:]):
             return True
-    return bool(UNIT_RATE_INLINE_RE.search(text))
+    return False if has_explicit_total else bool(UNIT_RATE_INLINE_RE.search(text))
 
 
 def has_strong_body_termination(doc: Document) -> tuple[str, Span] | None:
@@ -320,15 +351,7 @@ def _iter_lines_with_offsets(text: str):
 
 
 def strip_glued_org_tail(text: str) -> str:
-    cleaned = _ESEAL_PLACEHOLDER_RE.sub("", text)
-    cleaned = _GLUED_ORG_CLAUSE_RE.sub("", cleaned).strip()
-    cleaned = strip_glued_meta_tail(cleaned)
-    if (cleaned.startswith("<") and cleaned.endswith(">")) or (cleaned.startswith("＜") and cleaned.endswith("＞")):
-        cleaned = cleaned[1:-1].strip()
-    if _GLUED_PHONE_RE.search(cleaned):
-        if m := _ORG_ENTITY_ANCHOR_RE.search(cleaned):
-            cleaned = cleaned[: m.end() - 1].rstrip()
-    return cleaned
+    return clean_org_surface(text, normalize_inner_spaces=False)
 
 
 def clean_org_span(span: Span | None) -> Span | None:
@@ -586,7 +609,7 @@ def extract_title_bracket_project_code(doc: Document) -> Span | None:
 
 
 def extract_project_code(doc: Document) -> Span | None:
-    code = doc.find_labeled(PROJECT_CODE_LABELS)
+    code = doc.find_labeled(PROJECT_CODE_LABELS, skip_horizontal_table_headers=True)
     if valid_code(code):
         return code
     for unit in doc.units():
@@ -667,7 +690,7 @@ def extract_buyer(doc: Document) -> Span | None:
                 return found
             if weak_fallback is None:
                 weak_fallback = found
-    sec = section_org(doc, r"采购人信息|招标人信息", r"代理机构信息|项目联系方式|联系方法")
+    sec = section_org(doc, r"采购人信息|招标人信息|采购单位信息|招标单位信息|集中采购(?:实施)?机构信息", r"代理机构信息|项目联系方式|联系方法")
     if sec is not None and not is_buyer_header_noise(sec.text):
         if has_real_org_suffix(sec.text):
             return sec
@@ -772,9 +795,9 @@ def extract_narrative_buyer(doc: Document) -> Span | None:
 
 _MULTI_LOT_MARKER_RE = re.compile(
     r"(?:"
-    r"第\s*[一二三四五六七八九十百0-9A-Za-z]+\s*(?:标段|分包|标包|包件|标项|包)"
-    r"|[一二三四五六七八九十0-9]+\s*(?:标段|分包|标包|包件|标项|包)"
-    r"|(?:标段|分包|标包|包件|标项|包)\s*[一二三四五六七八九十0-9A-Za-z]+"
+    r"第\s*(?:[一二三四五六七八九十百]+|[A-Za-z]+[0-9]{0,2}|[0-9]{1,2})\s*(?:标段|分包|标包|包件|标项|包)"
+    r"|(?:[一二三四五六七八九十]+|[0-9]{1,2})\s*(?:标段|分包|标包|包件|标项|包)"
+    r"|(?:标段|分包|标包|包件|标项|包)\s*(?:[一二三四五六七八九十]+|[A-Za-z]+[0-9]{0,2}|[0-9]{1,2})"
     r")"
 )
 _MULTI_LOT_LEAD_STRIP_RE = re.compile(r"^(?:(?:预算金额|最高限价|招标控制价|控制价|采购预算)\s*[：:]\s*)?(?:人民币|RMB|约)?\s*")
@@ -859,6 +882,11 @@ def _narrow_money_span(
             return unit.span(tail_start, tail_end), header_unit
         return None, None
 
+    if UNIT_RATE_PREFIX_RE.search(raw_tail) and (tm := EXPLICIT_TOTAL_PRICE_LABEL_RE.search(raw_tail)):
+        t_start = tail_start + tm.start(1)
+        t_end = tail_start + tm.end(1)
+        if t_end > t_start:
+            return _narrow_money_span(unit, t_start, t_end, header_unit, allow_multi_lot=allow_multi_lot)
     norm_tail = raw_tail.replace("，", ",").replace("（", "(").replace("）", ")")
     # Priority 1: when header carries a unit (e.g. 预算金额（万元）：200（国库资金：150万元）),
     # capture the leading plain number BEFORE falling into any nested bracket breakdown!

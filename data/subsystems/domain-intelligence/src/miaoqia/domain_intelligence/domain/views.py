@@ -278,6 +278,9 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
                 display["decision_brief"] = search_meta["decision_brief"]
             if "authorization_required" in search_meta and isinstance(search_meta["authorization_required"], bool):
                 display["authorization_required"] = search_meta["authorization_required"]
+            if isinstance(lot.get("consortium_allowed"), bool):
+                fields["consortium_allowed"] = lot["consortium_allowed"]
+                display["consortium_allowed"] = lot["consortium_allowed"]
             if search_meta.get("procurement_category") in ("goods", "works", "services"):
                 display["procurement_category"] = search_meta["procurement_category"]
             proj_stage = (
@@ -819,6 +822,17 @@ def notice_watch_units(fact: dict, project_context: dict | None = None) -> list[
     for key in ("search_keywords", "semantic_tags"):
         if search_meta.get(key):
             display[key] = list(search_meta[key])
+    lot_ca = next(
+        (
+            lot["consortium_allowed"]
+            for lot in (fact.get("lots") or ())
+            if isinstance(lot, dict) and isinstance(lot.get("consortium_allowed"), bool)
+        ),
+        None,
+    )
+    if lot_ca is not None:
+        fields["consortium_allowed"] = lot_ca
+        display["consortium_allowed"] = lot_ca
     if search_meta.get("decision_brief"):
         display["decision_brief"] = search_meta["decision_brief"]
     elif summary_text:

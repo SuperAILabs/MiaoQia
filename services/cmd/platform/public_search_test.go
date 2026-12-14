@@ -4232,3 +4232,88 @@ func TestE23NormalizeProcurementCategoryAndITSubcategoryTagsParity(t *testing.T)
 		t.Fatalf("expected medical brand extraction parity for medical_consumables, got %v", got)
 	}
 }
+
+func TestW19WS2AndWS3AuthorityFixes(t *testing.T) {
+	// 1. Multi-lot marker without space before decimal amount does not eat integer digits
+	gotSum, okSum := parseMultiLotRawCNYRat("标段一1362.192789万元，标段二1077.723772万元")
+	if !okSum {
+		t.Fatal("parseMultiLotRawCNYRat failed on no-space lot markers")
+	}
+	if gotSum.RatString() != "2439916561/100" {
+		t.Fatalf("parseMultiLotRawCNYRat got %s, want 2439916561/100", gotSum.RatString())
+	}
+
+	// 2. Duplicate same-lot winner entries deduplicated before summing award amount
+	dupAward := publicFactFields{
+		NoticeType: "award",
+		Lots: []publicLotFields{{
+			BidResults: []publicBidResultFields{
+				{Stage: "award", PriceKind: "total", Bidder: &publicOrgField{NameRaw: "甲医疗科技有限公司"}, Price: &publicMoneyField{Value: "25100000", Currency: "CNY"}},
+				{Stage: "award", PriceKind: "total", Bidder: &publicOrgField{NameRaw: "甲医疗科技有限公司"}, Price: &publicMoneyField{Value: "25100000", Currency: "CNY"}},
+			},
+		}},
+	}
+	if aw, ok := dupAward.deriveAwardCNY(); !ok || aw != 25100000 {
+		t.Fatalf("dup winner award got (%v, %v), want (25100000, true)", aw, ok)
+	}
+
+	// 3. Combined 单价 + 总价 preserves CNY amount
+	if amt, ok := parseCNYAmount(&publicMoneyField{Value: "25100000", Currency: "CNY", Raw: "单价：25100000（元），总价：25100000（元）"}); !ok || amt != 25100000 {
+		t.Fatalf("combined unit+total price got (%v, %v), want (25100000, true)", amt, ok)
+	}
+
+	// 4. Sub-lot 概算总投资 suppressed when max_price absent or > 1.05x,
+	// while non-sublot CG-2026-01 + （2026） retains its budget
+	subInvest := publicFactFields{
+		NoticeType:  "tender",
+		ProjectCode: contracts.Text{Value: "P-2026-01"},
+		Title:       contracts.Text{Value: "某园区分片建设工程（一标段）施工招标"},
+		Lots: []publicLotFields{{
+			Budget: &publicMoneyField{Value: "21860000000", Currency: "CNY", Raw: "概算总投资：218.6亿元"},
+		}},
+	}
+	if b, ok := subInvest.deriveBudgetCNY(); ok {
+		t.Fatalf("expected sub-lot total investment budget suppressed, got %v", b)
+	}
+	nonSubInvest := publicFactFields{
+		NoticeType:  "tender",
+		ProjectCode: contracts.Text{Value: "CG-2026-01"},
+		Title:       contracts.Text{Value: "某医院信息化采购项目（2026）"},
+		Budget:      &publicMoneyField{Value: "5000000", Currency: "CNY", Raw: "概算总投资：500万元"},
+	}
+	if b, ok := nonSubInvest.deriveBudgetCNY(); !ok || b != 5000000 {
+		t.Fatalf("expected non-sublot CG-2026-01 (2026) budget retained at 5000000, got (%v, %v)", b, ok)
+	}
+	xmSubInvest := publicFactFields{
+		NoticeType:  "tender",
+		ProjectCode: contracts.Text{Value: "XM007"},
+		Title:       contracts.Text{Value: "某工程总投资项目"},
+		Budget:      &publicMoneyField{Value: "100000000", Currency: "CNY", Raw: "概算总投资：1亿元"},
+	}
+	if b, ok := xmSubInvest.deriveBudgetCNY(); ok {
+		t.Fatalf("expected XM007 sub-project total investment suppressed, got %v", b)
+	}
+
+	// 5. authorization_required: true requirement wins over explicit false on lot
+	authTend := publicFactFields{
+		NoticeType: "tender",
+		Lots: []publicLotFields{{
+			AuthorizationRequired: ptrBool(false),
+			Requirements:          []publicRequirementFields{{Kind: "authorization", Text: contracts.Text{Value: "须提供制造商授权书"}}},
+		}},
+	}
+	if got, ok := authTend.effectiveAuthorizationRequired(); !ok || !got {
+		t.Fatalf("expected authorization_required=true via requirement, got (%v, %v)", got, ok)
+	}
+
+	// 6. Unchecked box SME policy without checked box returns false, false
+	if _, ok := classifySMEReserved("□专门面向中小企业"); ok {
+		t.Fatal("unchecked checkbox □专门面向中小企业 must not classify as sme_reserved")
+	}
+	if res, ok := classifySMEReserved("不适用专门面向中小企业采购"); !ok || res {
+		t.Fatalf("expected negated SME policy (false, true), got (%v, %v)", res, ok)
+	}
+}
+
+func ptrBool(v bool) *bool { return &v }
+

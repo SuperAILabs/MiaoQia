@@ -142,9 +142,9 @@ def test_network_identity_admission_before_no_match_and_confirm(remote, monkeypa
     calls = []
     original = read.snapshot
 
-    def snapshot():
+    def snapshot(*, deadline=None):
         calls.append(1)
-        return original()
+        return original(deadline=deadline)
 
     monkeypatch.setattr(read, "snapshot", snapshot)
     bad = request("unknown")
@@ -221,7 +221,7 @@ def test_closed_context_json_bounds_and_safe_failures(remote, monkeypatch):
     # Forwarded identity cannot replace absent authenticated Context.
     assert raw(url, tls, "{}", "", {"X-Forwarded-User": "user-a"})[0] == 400
 
-    def outage():
+    def outage(*, deadline=None):
         raise RuntimeError("/secret/local/path postgres://sensitive")
 
     monkeypatch.setattr(read, "snapshot", outage)

@@ -1143,7 +1143,7 @@ func TestPublicSearchGroupByProjectCollapseAndPagination(t *testing.T) {
 	dsl1, _ := json.Marshal(searchRequests[0])
 	if !bytes.Contains(dsl1, []byte(`"collapse":{"field":"project_group_key"}`)) ||
 		bytes.Contains(dsl1, []byte(`"search_after"`)) ||
-		!bytes.Contains(dsl1, []byte(`"project_groups":{"cardinality":{"field":"project_group_key"}}`)) ||
+		!bytes.Contains(dsl1, []byte(`"project_groups":{"cardinality":{"field":"project_group_key","precision_threshold":40000}}`)) ||
 		!bytes.Contains(dsl1, []byte(`"project_id":"pp_1"`)) ||
 		!bytes.Contains(dsl1, []byte(`"ref.kind":"notice"`)) {
 		t.Fatalf("unexpected collapse DSL page1: %s", dsl1)
@@ -1675,9 +1675,9 @@ func TestCommit3BGroupByNoneAndCollapsedProjectCountFacets(t *testing.T) {
 	if err != nil || projPage.Facets == nil || len(projPage.Facets.Regions) != 1 || projPage.Facets.Regions[0].Count != 2 {
 		t.Fatalf("expected project_count=2 on collapsed facet, got %+v err=%v", projPage.Facets, err)
 	}
-	if !strings.Contains(capturedBodies[0], `"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":1000}}`) ||
+	if !strings.Contains(capturedBodies[0], `"project_count":{"cardinality":{"field":"project_group_key","precision_threshold":40000}}`) ||
 		!strings.Contains(capturedBodies[0], `"collect_mode":"breadth_first"`) {
-		t.Fatalf("expected breadth_first facet with precision_threshold=1000 in collapsed DSL: %s", capturedBodies[0])
+		t.Fatalf("expected breadth_first facet with precision_threshold=40000 in collapsed DSL: %s", capturedBodies[0])
 	}
 
 	// 2. Explicit group_by='none' uncollapsed search omits collapse and uses doc_count.

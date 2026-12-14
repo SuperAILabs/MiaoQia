@@ -2218,6 +2218,10 @@
             "maxLength": 512,
             "type": "string"
           },
+          "deadline_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "decision_brief": {
             "maxLength": 1536,
             "type": "string"
@@ -2242,6 +2246,11 @@
           },
           "matched_at": {
             "format": "date-time",
+            "type": "string"
+          },
+          "notice_id": {
+            "maxLength": 128,
+            "minLength": 1,
             "type": "string"
           },
           "notice_type": {
@@ -4073,6 +4082,16 @@
           {
             "in": "query",
             "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
             "required": false,
             "schema": {
               "maximum": 50,

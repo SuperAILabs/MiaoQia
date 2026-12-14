@@ -39,8 +39,11 @@ from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import parse_money
 
 from ._common import (
+    EXPLICIT_TOTAL_PRICE_LABEL_RE,
     MAX_ORG_NAME_BYTES,
+    UNIT_RATE_PREFIX_RE,
     _iter_lines_with_offsets,
+    sanitize_lot_name,
     attach_org_uscc,
     attach_procurement_category,
     attach_title_subject_categories,
@@ -229,7 +232,7 @@ def _lot_key(raw: str) -> str:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.24"
+    version = "0.2.25"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -423,7 +426,7 @@ class ResultNoticeExtractor:
             text = b.get("text", "")
             if b["kind"] == "table":
                 continue
-            if re.search(r"采购人信息|招标人信息|建设单位信息|发包人信息|业主信息", text):
+            if re.search(r"采购人信息|招标人信息|建设单位信息|发包人信息|业主信息|采购单位信息|招标单位信息|集中采购(?:实施)?机构信息", text):
                 section = True
                 continue
             if section:
@@ -435,7 +438,7 @@ class ResultNoticeExtractor:
                     break
         # 表格排版的采购人信息：文本单元保留换行，仍按小节边界读取。
         for u in doc.units():
-            m = re.search(r"(?:采购人信息|招标人信息|建设单位信息)\s+(?:单位)?名\s*称[：:]\s*([^\n]+)", u.text)
+            m = re.search(r"(?:采购人信息|招标人信息|建设单位信息|采购单位信息|招标单位信息|集中采购(?:实施)?机构信息)\s+(?:单位)?名\s*称[：:]\s*([^\n]+)", u.text)
             if m:
                 cand = clean_org_span(u.span(m.start(1), m.end(1)))
                 if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
@@ -478,6 +481,19 @@ class ResultNoticeExtractor:
         return any(PENDING.search(u.text) for u in doc.units())
 
     def _money(self, ctx: ExtractionContext, span: Span, default_unit: str | None = None) -> dict | None:
+        if UNIT_RATE_PREFIX_RE.search(span.text) and (tm := EXPLICIT_TOTAL_PRICE_LABEL_RE.search(span.text)):
+            tot_txt = tm.group(1).strip()
+            tot_span = Span(
+                text=tot_txt,
+                block=span.block,
+                char_start=span.char_start + tm.start(1),
+                char_end=span.char_start + tm.end(1),
+                row=span.row,
+                col=span.col,
+            )
+            if (m := self._money(ctx, tot_span, default_unit=default_unit)) is not None:
+                m["raw"] = span.text
+                return m
         if (m := ctx.money(span, default_unit=default_unit)) is not None:
             return m
         if (p := MONEY_PAREN.match(span.text)):     # “284.8630000（万元）”
@@ -682,9 +698,47 @@ class ResultNoticeExtractor:
                 only = lots.pop("1")
                 only["lot_key"] = alnum_lot
                 lots[alnum_lot] = only
+        for lot in lots.values():
+            brs = lot.get("bid_results")
+            if isinstance(brs, list) and len(brs) > 1:
+                lot["bid_results"] = self._dedupe_lot_bid_results(brs)
         if fact.get("result_details_pending"):
             lots.setdefault("1", {"lot_key": "1"})
         return list(lots.values())
+
+    @staticmethod
+    def _dedupe_lot_bid_results(results: list[dict]) -> list[dict]:
+        """Merge duplicate same-lot bid_results entries with matching normalized bidder, stage, and winner flag."""
+        deduped: list[dict] = []
+        by_key: dict[tuple[str, str, object], dict] = {}
+        for entry in results:
+            if not isinstance(entry, dict):
+                continue
+            bidder = entry.get("bidder") or {}
+            bname = bidder.get("name_raw") or ""
+            bnorm = (clean_org_name(bname) or bname.strip()).lower()
+            if not bnorm:
+                deduped.append(entry)
+                continue
+            k = (bnorm, str(entry.get("stage") or ""), entry.get("is_winner"))
+            prev = by_key.get(k)
+            if prev is None:
+                by_key[k] = entry
+                deduped.append(entry)
+                continue
+            for opt_k in ("price", "price_kind", "price_kind_prov"):
+                if opt_k not in prev and opt_k in entry:
+                    prev[opt_k] = entry[opt_k]
+            prev_b = prev.setdefault("bidder", {})
+            for b_k in ("uscc", "uscc_prov", "address"):
+                if b_k not in prev_b and b_k in bidder:
+                    prev_b[b_k] = bidder[b_k]
+            if isinstance(entry.get("awarded_items"), list):
+                p_items = prev.setdefault("awarded_items", [])
+                for ai in entry["awarded_items"]:
+                    if isinstance(ai, dict) and not any((x.get("name") or {}).get("value") == (ai.get("name") or {}).get("value") for x in p_items):
+                        p_items.append(ai)
+        return deduped
 
     def _award_paragraphs(self, doc, ctx, lots, fact, warnings) -> None:
         """“第N包：/供应商名称：X/中标（成交）金额：Y”；无包头时为未分包。"""
@@ -864,17 +918,17 @@ class ResultNoticeExtractor:
                 elif lot_col is not None and re.sub(r"\s+", "", cur_header[lot_col]).endswith("名称") and lot_col < len(row):
                     name_source_cell = row[lot_col]
                 if name_source_cell is not None:
-                    lt = name_source_cell.text.strip()
-                    if len(lt) >= 2 and not lt.isdigit() and not PLACEHOLDER_ORG.fullmatch(lt):
+                    lt = sanitize_lot_name(name_source_cell.text)
+                    if lt and len(lt) >= 2 and not lt.isdigit() and not PLACEHOLDER_ORG.fullmatch(lt):
                         lot.setdefault("name", ctx.text(name_source_cell))
                 results = lot.setdefault("bid_results", [])
                 reused_res: dict | None = None
-                if item_col is not None and len(org_spans) == 1:
-                    cand_norm = clean_org_name(org_spans[0].text) or org_spans[0].text
+                if len(org_spans) == 1:
+                    cand_norm = (clean_org_name(org_spans[0].text) or org_spans[0].text).strip().lower()
                     for existing in results:
                         ex_raw = ((existing.get("bidder") or {}).get("name_raw")) or ""
-                        ex_norm = clean_org_name(ex_raw) or ex_raw
-                        if ex_norm and ex_norm == cand_norm:
+                        ex_norm = (clean_org_name(ex_raw) or ex_raw).strip().lower()
+                        if ex_norm and ex_norm == cand_norm and existing.get("stage") == "award" and existing.get("result_kind") == "contract_award":
                             reused_res = existing
                             break
                 if reused_res is not None:
@@ -899,7 +953,7 @@ class ResultNoticeExtractor:
                         if not any((ai.get("name") or {}).get("value") == (aitem.get("name") or {}).get("value") for ai in aitems):
                             aitems.append(aitem)
 
-                if price_col is None or reused_res is not None:
+                if price_col is None or (reused_res is not None and "price" in reused_res):
                     continue
 
                 uc_txt = row[unit_col].text.strip() if (unit_col is not None and unit_col < len(row) and row[unit_col] is not None) else ""

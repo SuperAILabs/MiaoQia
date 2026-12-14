@@ -991,6 +991,10 @@ func (s *Server) handleListSavedSearchWatchHitsRequest(args [1]string, argsEscap
 					In:   "query",
 				}: params.Limit,
 				{
+					Name: "page_size",
+					In:   "query",
+				}: params.PageSize,
+				{
 					Name: "cursor",
 					In:   "query",
 				}: params.Cursor,

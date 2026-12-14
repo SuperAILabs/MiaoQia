@@ -105,7 +105,7 @@ class Document:
             out.append(line)
         return out
 
-    def find_labeled(self, labels: list[str], *, unwrap_org: bool = False) -> Span | None:
+    def find_labeled(self, labels: list[str], *, unwrap_org: bool = False, skip_horizontal_table_headers: bool = False) -> Span | None:
         """查找“标签：取值”。依次尝试：同一文本单元内的冒号分隔；表格中标签单元格右侧相邻单元格。
 
         取值截止到行尾或下一个“标签：”之前，并去掉首尾空白与句末标点。
@@ -156,11 +156,19 @@ class Document:
                     return span
         exact = re.compile(rf"^\s*(?:{alt})\s*[：:]?\s*$")
         exact_colon = re.compile(rf"^\s*(?:{alt})\s*[：:]\s*$")
+        horiz_hdr = re.compile(
+            r"^(?:序号|项目名称|采购项目名称|招标项目名称|采购名称|标段名称|项目编号|采购编号|招标编号|招标人|采购人|合同签订时间|合同签署时间|签订时间|签约时间|合同金额|履约期限|合同名称|业绩名称|人员类别|开工日期|竣工日期|中标价|投标报价|报价|预算金额|最高限价|名称)$"
+        )
         for b in self.blocks:
             if b["kind"] != "table":
                 continue
             grid = self.table_grid(b["index"])
             for r, row in enumerate(grid):
+                row_header_hits = (
+                    sum(1 for cell in row if cell is not None and horiz_hdr.match(re.sub(r"\s+", "", cell.text)))
+                    if skip_horizontal_table_headers and r == 0 and len(row) >= 3
+                    else 0
+                )
                 for c, cell in enumerate(row):
                     if cell is None or cell.col != c or not exact.match(re.sub(r"[\s\u3000]+", "", cell.text)):
                         continue
@@ -168,6 +176,10 @@ class Document:
                     while c2 < len(row) and row[c2] is not None and (row[c2].row, row[c2].col) == (cell.row, cell.col):
                         c2 += 1
                     if c2 < len(row) and row[c2] is not None:
+                        if skip_horizontal_table_headers and r == 0 and len(row) >= 3 and (
+                            row_header_hits >= 2 or horiz_hdr.match(re.sub(r"\s+", "", row[c2].text))
+                        ):
+                            continue
                         if _ATTACHMENT_DEFER_RE.fullmatch(row[c2].text.strip()):
                             if placeholder_fallback is None:
                                 placeholder_fallback = row[c2]

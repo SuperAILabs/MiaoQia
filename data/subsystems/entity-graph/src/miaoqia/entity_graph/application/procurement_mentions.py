@@ -290,8 +290,10 @@ class OrganizationProfileReader:
         r"^(?:医疗|生物|科技|电子|技术|仪器|器械|软件|信息|系统|设备|股份|有限|集团|中国|公司|控股|投资"
         r"|国际|贸易|经贸|诊断|检验|健康|医药|药业|生命|智能|数字|研发|研究|实业|发展|服务|工程"
         r"|北京|上海|深圳|广州|南京|成都|武汉|杭州|西安|合肥|苏州|香港|华东|华南|华北|华中|西南|西北|东北"
+        r"|[一二三四五六七八九十百0-9]|局|建|大|隧|电|港|航|交|能|水|城|路|桥|物|装|机|化|科|工|海|国|铁"
         r"|分|子|总|[（(])"
     )
+    _SOE_TWO_CHAR_PREFIX_STEMS = frozenset({"中铁", "中建", "中交"})
 
     @classmethod
     def _filter_lookup_candidates(
@@ -370,6 +372,13 @@ class OrganizationProfileReader:
                 exact_set[nv.lower()] = None
                 exact_set[nv.upper()] = None
             if len(surface_norm) >= 4 and not nv.isascii() and len(nv) <= 2 and nv != surface_norm:
+                if nv in cls._SOE_TWO_CHAR_PREFIX_STEMS:
+                    if nv not in prefix_seen and len(prefix_list) < 8:
+                        prefix_seen.add(nv)
+                        prefix_list.append(nv)
+                    if nv not in contains_seen and len(contains_list) < 8:
+                        contains_seen.add(nv)
+                        contains_list.append(nv)
                 return
             if cls._usable_contains_term(nv):
                 if as_prefix and nv not in prefix_seen and len(prefix_list) < 8:

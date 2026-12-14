@@ -43,6 +43,8 @@ from ._common import (
     is_unit_rate_price,
     iter_labeled,
     parse_multi_lot_money_cny_with_unit,
+    sanitize_lot_name,
+    valid_code,
 )
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
 
@@ -53,7 +55,7 @@ BUDGET_LABELS = [
     "预估含税总金额", "预估不含税总金额",
     "本标段概算投资", "标段概算投资", "合同估算价", "项目估算价", "招标估算价", "估算价",
     "招标建安工程造价", "建安工程造价", "工程概算", "项目概算", "概算投资", "投资估算",
-    "预计采购金额", "概算总投资", "预算审核价",
+    "预计采购金额", "预算审核价",
 ]
 MAX_PRICE_LABELS = [
     "最高投标限价", "最高报价限价", "最高总价限价", "最高限价", "招标控制价", "最高控制价", "控制价",
@@ -119,7 +121,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.14"
+    version = "0.5.15"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -135,7 +137,7 @@ class TenderNoticeExtractor:
 
     @staticmethod
     def _valid_code(span: Span | None) -> bool:
-        return span is not None and len(span.text) <= 128 and "\n" not in span.text and "\r" not in span.text
+        return valid_code(span)
 
     def extract(self, doc: Document, ctx: ExtractionContext) -> ExtractionResult:
         res = ExtractionResult()
@@ -150,7 +152,7 @@ class TenderNoticeExtractor:
             fact["notice_code"] = ctx.text(code)
         if (method := self._method(doc, title)) is not None:
             fact["method"] = method
-        code_span = doc.find_labeled(["采购项目编号", "项目编号", "采购编号", "工程编号", "交易编号"])
+        code_span = doc.find_labeled(["采购项目编号", "项目编号", "采购编号", "工程编号", "交易编号"], skip_horizontal_table_headers=True)
         if not self._valid_code(code_span):
             code_span = extract_title_bracket_project_code(doc)
         if self._valid_code(code_span):
@@ -161,7 +163,7 @@ class TenderNoticeExtractor:
                 "buyer",
                 ["招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "发包人", "需求单位"],
                 "采购单位",
-                r"采购人信息|招标人信息",
+                r"采购人信息|招标人信息|采购单位信息|招标单位信息|集中采购(?:实施)?机构信息",
                 r"代理机构信息|项目联系方式|联系方法",
             ),
             (
@@ -788,8 +790,8 @@ class TenderNoticeExtractor:
                 if key not in table_lot_keys:
                     table_lot_keys.append(key)
                 if lot_name_col is not None and lot_name_col < len(row) and (ln := row[lot_name_col]) is not None:
-                    lt = ln.text.strip()
-                    if len(lt) >= 2 and not lt.isdigit() and not PLACEHOLDER_TEXT.fullmatch(lt) and not self._is_summary_label(lt):
+                    lt = sanitize_lot_name(ln.text)
+                    if lt and len(lt) >= 2 and not lt.isdigit() and not self._is_summary_label(lt):
                         lot.setdefault("name", ctx.text(ln))
                 name = name_cell
                 if name is None:
@@ -935,7 +937,7 @@ class TenderNoticeExtractor:
                     current_key = key
                     name_part = re.split(r"[，,；;。]\s*(?:预算|采购预算|最高限价|控制价|概算|数量|简要技术要求)", tail, maxsplit=1)[0].strip()
                     lot_entry = parsed.setdefault(key, {"lot_key": key})
-                    if 2 <= len(name_part) <= 64 and not name_part.isdigit() and not PLACEHOLDER_TEXT.fullmatch(name_part):
+                    if sanitize_lot_name(name_part) and 2 <= len(name_part) <= 64 and not name_part.isdigit():
                         ns = line.find(name_part, m.start(3))
                         if ns >= 0:
                             lot_entry.setdefault("name", ctx.text(unit.span(offset_base + ns, offset_base + ns + len(name_part))))

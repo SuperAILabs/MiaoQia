@@ -745,7 +745,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.24"
+    assert ex.version == "0.2.25"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -784,7 +784,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.24"
+    assert ex.version == "0.2.25"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -2309,4 +2309,47 @@ def test_result_notice_never_emits_empty_awarded_items_array():
         "classification": "public",
         "rights_tags": ["public-official-review"],
     })
+
+
+def test_w19_ws2_dedup_header_code_total_price_and_sanitize_lot_name():
+    from miaoqia.sdk.testing import html_to_document as prod_html
+
+    # 1. Duplicate same-lot winner across tables without item_col + horizontal header 项目名称 rejection + total price precedence + checkbox lot_name
+    html = """
+    <h1>某医院医学影像设备采购项目中标结果公告</h1>
+    <table>
+      <tr><th>项目编号</th><th>项目名称</th><th>采购人</th></tr>
+      <tr><td>CG-2026-009</td><td>某医院医学影像设备采购项目</td><td>某市第一人民医院</td></tr>
+    </table>
+    <table>
+      <tr><th>包号</th><th>包名称</th><th>中标人名称</th><th>中标金额</th></tr>
+      <tr><td>1</td><td>□允许进口产品参与</td><td>甲医疗科技有限公司</td><td>单价：120000（元），总价：25100000（元）</td></tr>
+    </table>
+    <table>
+      <tr><th>包号</th><th>中标供应商</th><th>中标金额(元)</th></tr>
+      <tr><td>1</td><td>甲医疗科技有限公司</td><td>25100000</td></tr>
+    </table>
+    """
+    doc = Document(prod_html(html, "snp_" + "X" * 26))
+    fact, _ = _run(doc)
+    assert "project_code" not in fact or fact["project_code"]["value"] != "项目名称"
+    assert len(fact["lots"]) == 1
+    assert "name" not in fact["lots"][0]
+    brs = fact["lots"][0]["bid_results"]
+    assert len(brs) == 1
+    assert brs[0]["price_kind"] == "total"
+    assert brs[0]["price"]["value"] == "25100000"
+
+    # 2. Horizontal header table where 项目编号 is immediately left of 项目名称
+    html_hdr = """
+    <h1>关于某设备采购项目中标公告</h1>
+    <table>
+      <tr><th>项目编号</th><th>项目名称</th><th>中标金额</th></tr>
+      <tr><td>HT-2026-101</td><td>设备一批</td><td>500000元</td></tr>
+    </table>
+    <p>中标供应商名称：乙医疗科技有限公司</p>
+    """
+    fact_hdr, _ = _run(Document(prod_html(html_hdr, "snp_" + "Y" * 26)))
+    assert fact_hdr.get("project_code", {}).get("value") != "项目名称"
+
 

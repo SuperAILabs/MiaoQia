@@ -2374,5 +2374,49 @@ def test_wave18b_lot_dedup_contract_winner_and_non_elig_requirements(plane):
     assert [l["lot_key"] for l in grouped] == ["1", "2"]
 
 
+def test_w19_online_same_source_cluster_adoption_and_rights_guard(plane):
+    """Wave 19 WS-4: online aggregate_notice adopts unique same-source cluster sibling pp_ while isolating cross-source & non-public."""
+    from miaoqia.kernel import ids, reqctx
+
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+    src_a, src_b = "zhejiang-zfcg", "anhui-ggzy-construction"
+
+    def _mat(tpl, src_id, key, *, ntype, code, buyer, title, classification="public", rtags=None):
+        f = copy.deepcopy(list(tpl.facts))
+        f[0]["notice_type"] = ntype
+        f[0]["classification"] = classification
+        f[0]["rights_tags"] = list(rtags or [f"public:{src_id}"])
+        f[0]["project_code"] = {"value": code, "prov": prov}
+        f[0]["buyer"] = {"name_raw": buyer, "prov": prov}
+        f[0]["title"] = {"value": title, "prov": prov}
+        f[0]["published_at"] = {"value": "2026-11-01T08:00:00Z", "precision": "second", "prov": prov}
+        rev = dataclasses.replace(
+            tpl,
+            id=ids.new("exr"),
+            source_id=src_id,
+            source_key=key,
+            rights_tags=tuple(rtags or [f"public:{src_id}"]),
+            facts=tuple(f),
+        )
+        return _materialize(plane, rev)[0]
+
+    # Case A: same-source cluster sibling adopts online during ingest even when project_code drifted
+    t_pub = _mat(tender, src_a, "w19-cl-pub-t", ntype="tender", code="W19-CL-888", buyer="浙江某医院", title="浙江某医院检验流水线采购项目招标公告")
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        pub_pid = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :id"), {"id": t_pub["id"]}).scalar_one()
+    a_same = _mat(award, src_a, "w19-cl-pub-a", ntype="award", code="W19-CL-888-AW", buyer="浙江某医院", title="浙江某医院检验流水线采购项目中标公告")
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        adopted_pid = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :id"), {"id": a_same["id"]}).scalar_one()
+    assert adopted_pid == pub_pid
+
+    # Case B: restricted/licensed or cross-source notice MUST NOT cross-adopt online
+    a_priv = _mat(award, src_b, "w19-cl-priv-a", ntype="award", code="W19-CL-888", buyer="浙江某医院", title="浙江某医院检验流水线采购项目合同公告", classification="restricted", rtags=["tenant:t1"])
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        priv_pid = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :id"), {"id": a_priv["id"]}).scalar_one()
+    assert priv_pid != pub_pid
+
+
+
 
 

@@ -622,6 +622,12 @@ func hitToContract(h savedWatchHit) searchcontract.SavedSearchWatchHit {
 	if h.ProcurementProjectID != "" {
 		out.ProcurementProjectID = searchcontract.NewOptString(h.ProcurementProjectID)
 	}
+	if strings.HasPrefix(h.FactID, "ntc_") {
+		out.NoticeID = searchcontract.NewOptString(h.FactID)
+	}
+	if h.DeadlineAt != nil {
+		out.DeadlineAt = searchcontract.NewOptDateTime(h.DeadlineAt.UTC())
+	}
 	return out
 }
 
@@ -717,7 +723,8 @@ func (s *watchServer) ListSavedSearchWatchHits(ctx context.Context, p searchcont
 	if v, ok := p.Since.Get(); ok {
 		since = &v
 	}
-	page, err := s.svc.ListHits(ctx, p.WatchID, p.Limit.Or(defaultHitsLimit), p.Cursor.Or(""), since)
+	limit := p.Limit.Or(p.PageSize.Or(defaultHitsLimit))
+	page, err := s.svc.ListHits(ctx, p.WatchID, limit, p.Cursor.Or(""), since)
 	if err != nil {
 		return nil, err
 	}

@@ -5,14 +5,14 @@ from miaoqia.kernel.internal_http import closed
 
 def routes(decisions):
     def resolve(body, deadline):
-        return decisions.evaluate(body)
+        return decisions.evaluate(body, deadline=deadline)
 
     def confirm(body, deadline):
-        return decisions.evaluate(body, confirm=True)
+        return decisions.evaluate(body, confirm=True, deadline=deadline)
 
     def status(body, deadline):
         closed(body, set())
-        return decisions.status()
+        return decisions.status(deadline=deadline)
 
     return {
         "/internal/v1/source-rights/resolve": ("rights.resolve", resolve),

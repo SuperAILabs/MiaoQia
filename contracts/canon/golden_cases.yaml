@@ -60,6 +60,9 @@ region_resolve:
   - {id: reg_054, raw: "眉山天府新区智慧园区基础设施项目", expected: "511400"}
   - {id: reg_055, raw: "北京市海淀区中关村软件园改造工程", expected: "110108"}
   - {id: reg_056, raw: "广东省深圳市宝安区人民医院医疗设备采购", expected: "440306"}
+  - {id: reg_057, raw: "朝阳区左家庄街道", expected: null}
+  - {id: reg_058, raw: "北京市朝阳区左家庄街道", expected: "110105"}
+  - {id: reg_059, raw: "天津市河北区", expected: "120105"}
 
 region_filter:
   - {id: rf_001, op: normalize_regions_slice, single: "全国", values: [], exp_single: "", exp_list: [], exp_conflict: false}
@@ -331,6 +334,23 @@ org_clean:
   - {id: oc_140, raw: "【某科技有限公司】,统一社会信用代码：91340100123456789A", exp_clean: "某科技有限公司", exp_key: "某科技有限公司", exp_junk: false}
   - {id: oc_141, raw: "山东普泽健康产业集团有限公司 中标价格：7266415元", exp_clean: "山东普泽健康产业集团有限公司", exp_key: "山东普泽健康产业集团有限公司", exp_junk: false}
   - {id: oc_142, raw: "河南酬安建设工程有限公司中标价:4988982元", exp_clean: "河南酬安建设工程有限公司", exp_key: "河南酬安建设工程有限公司", exp_junk: false}
+  - {id: oc_143, raw: "(合同主体:中国电信股份有限公司合肥分公司)", exp_clean: "中国电信股份有限公司合肥分公司", exp_key: "中国电信股份有限公司合肥分公司", exp_junk: false}
+  - {id: oc_144, raw: "(合同签约主体:中国移动通信集团安徽有限公司", exp_clean: "中国移动通信集团安徽有限公司", exp_key: "中国移动通信集团安徽有限公司", exp_junk: false}
+  - {id: oc_145, raw: "①招标人:安徽建工集团股份有限公司", exp_clean: "安徽建工集团股份有限公司", exp_key: "安徽建工集团股份有限公司", exp_junk: false}
+  - {id: oc_146, raw: "②综合监管部门:某市财政局", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_147, raw: "④证明材料:详见附件", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_148, raw: "忻州市公安局忻府分局2、招标代理机构:忻州某代理公司", exp_clean: "忻州市公安局忻府分局", exp_key: "忻州市公安局忻府分局", exp_junk: false}
+  - {id: oc_149, raw: "某市公共资源交易中心4.建设地点:某市某区", exp_clean: "某市公共资源交易中心", exp_key: "某市公共资源交易中心", exp_junk: false}
+  - {id: oc_150, raw: "江阴市新远见:费率部分(建筑、安装):让利29%", exp_clean: "江阴市新远见", exp_key: "江阴市新远见", exp_junk: false}
+  - {id: oc_151, raw: "某某建设有限公司评标综合得分:88", exp_clean: "某某建设有限公司", exp_key: "某某建设有限公司", exp_junk: false}
+  - {id: oc_152, raw: "某某公司（成交价：5元）", exp_clean: "某某公司", exp_key: "某某公司", exp_junk: false}
+  - {id: oc_153, raw: "中国质量标准出版传媒有限公司", exp_clean: "中国质量标准出版传媒有限公司", exp_key: "中国质量标准出版传媒有限公司", exp_junk: false}
+  - {id: oc_154, raw: "绍兴市公共信用信息中心(绍兴市价格监测与认证中心)", exp_clean: "绍兴市公共信用信息中心(绍兴市价格监测与认证中心)", exp_key: "绍兴市公共信用信息中心(绍兴市价格监测与认证中心)", exp_junk: false}
+  - {id: oc_155, raw: "浙江省经济信息中心(浙江省价格研究所)", exp_clean: "浙江省经济信息中心(浙江省价格研究所)", exp_key: "浙江省经济信息中心(浙江省价格研究所)", exp_junk: false}
+  - {id: oc_156, raw: "安徽天源价格房地产土地评估经纪有限公司", exp_clean: "安徽天源价格房地产土地评估经纪有限公司", exp_key: "安徽天源价格房地产土地评估经纪有限公司", exp_junk: false}
+  - {id: oc_157, raw: "浙江大学医学院附属第一医院(之江院区)", exp_clean: "浙江大学医学院附属第一医院(之江院区)", exp_key: "浙江大学医学院附属第一医院(之江院区)", exp_junk: false}
+  - {id: oc_158, raw: "南京鼓楼医院(南京大学医学院附属鼓楼医院)", exp_clean: "南京鼓楼医院", exp_key: "南京鼓楼医院", exp_junk: false}
+  - {id: oc_159, raw: "青海嘉洋建设工程有限公司(评审总得分:93.16分,综合排序第一)", exp_clean: "青海嘉洋建设工程有限公司", exp_key: "青海嘉洋建设工程有限公司", exp_junk: false}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}
@@ -421,3 +441,11 @@ taxonomy:
   - {id: tx_086, op: classify_title, title: "某单位办公耗材及打印纸采购项目", expected: ["office_supplies"]}
   - {id: tx_087, op: classify_title, title: "某医院吻合器及一次性手术耗材采购项目", expected: ["medical_consumables"]}
   - {id: tx_088, op: classify_title, title: "重庆医科大学超声医学工程国家重点实验室采购实验专用设备一批(CQS26A05416)中标（成交）结果公告", expected: []} # ntc_01M9DWBC3VFDZTM49JCH3VQW32
+  - {id: tx_089, op: classify_title, title: "某工程施工不含信息化工程", expected: []}
+  - {id: tx_090, op: classify_title, title: "某大学Web of Science数据库采购项目", expected: []}
+  - {id: tx_091, op: classify_title, title: "某变电站防火墙专项改造", expected: ["electrical_power"]}
+  - {id: tx_092, op: classify_title, title: "某园区安全保障服务采购项目", expected: ["property_service"]}
+  - {id: tx_093, op: classify_title, title: "机房保安服务项目", expected: ["property_service"]}
+  - {id: tx_094, op: classify_title, title: "某医院一次性使用内窥镜活体取样针等国产耗材采购项目", expected: ["medical_consumables"]}
+  - {id: tx_095, op: classify_title, title: "某医院检测试剂耗材采购项目", expected: ["medical_consumables"]}
+  - {id: tx_096, op: classify_title, title: "某医院血液透析类医用耗材采购项目", expected: ["medical_consumables"]}
