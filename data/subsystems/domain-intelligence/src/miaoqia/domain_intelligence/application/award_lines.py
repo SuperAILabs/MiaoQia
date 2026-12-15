@@ -415,6 +415,7 @@ def backfill_award_lines(
     cluster_ids: Sequence[str] = (),
     only_missing: bool = False,
     dry_run: bool = False,
+    emit_outbox: bool = False,
     excluded_sources: AbstractSet[str] | None = None,
 ) -> dict:
     """Stream notices from dom_proc_notices_current + dom_fact_versions in bounded keyset batches."""
@@ -424,6 +425,7 @@ def backfill_award_lines(
     brand_lines_written = 0
     clusters_touched: set[str] = set()
     clusters_recomputed = 0
+    outbox_events_emitted = 0
     errors: list[dict] = []
 
     explicit_fids = [f.strip() for f in fact_ids if f and f.strip()]
@@ -512,6 +514,7 @@ def backfill_award_lines(
                 break
 
             batch_clusters: set[str] = set()
+            batch_fids: list[str] = []
             for r in rows:
                 cursor = str(r["fact_id"])
                 scanned += 1
@@ -533,6 +536,7 @@ def backfill_award_lines(
                         )
                     lines_written += int(res["lines_written"])
                     brand_lines_written += int(res.get("brand_lines_written", 0))
+                    batch_fids.append(str(r["fact_id"]))
                     if res["cluster_id"]:
                         batch_clusters.add(str(res["cluster_id"]))
                 except Exception as exc:  # noqa: BLE001
@@ -542,6 +546,11 @@ def backfill_award_lines(
                 clusters_touched.add(cid)
                 recompute_cluster_award_lines(conn, cid, excluded_sources=excluded_sources)
                 clusters_recomputed += 1
+
+            if emit_outbox and not dry_run and batch_fids:
+                from .clusters import _emit_fact_upserted_outbox
+
+                outbox_events_emitted += _emit_fact_upserted_outbox(conn, batch_fids)
 
             if dry_run:
                 conn.rollback()
@@ -587,6 +596,7 @@ def backfill_award_lines(
         "allocation_breakdown": alloc_breakdown,
         "errors": errors[:20],
         "error_count": len(errors),
+        "outbox_events_emitted": outbox_events_emitted,
         "dry_run": dry_run,
     }
 

@@ -81,6 +81,11 @@ def main(argv=None) -> int:
         action="store_true",
         help="Recompute clusters with source_excluded, content_dup failover, or lot_key='1' multi-fact disambiguation",
     )
+    parser.add_argument(
+        "--emit-outbox",
+        action="store_true",
+        help="Emit domain.fact.upserted.v1 outbox events for touched notices so downstream OpenSearch re-syncs incrementally",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Roll back writes and emit summary")
     args = parser.parse_args(argv)
 
@@ -130,6 +135,7 @@ def main(argv=None) -> int:
                     cluster_ids=cids,
                     only_missing=args.only_missing,
                     dry_run=args.dry_run,
+                    emit_outbox=args.emit_outbox,
                     excluded_sources=excluded_sources,
                 )
         print(json.dumps(summary, ensure_ascii=False))

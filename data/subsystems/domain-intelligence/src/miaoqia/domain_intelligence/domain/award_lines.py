@@ -847,6 +847,10 @@ def extract_award_lines(
         return rows
 
     if stage == "candidate":
+        # Merge repeated candidate bid_results across duplicate HTML tables by (lot_key_norm, lead_org_key)
+        # while keeping the lowest rank, first non-None price, and deduplicated consortium members.
+        merged_cands: dict[tuple[str, str], dict] = {}
+        cand_order: list[tuple[str, str]] = []
         for lot_idx, lot in enumerate(lots):
             lot_name = _text_value(lot.get("name"))
             lkey = _effective_lot_key_for_notice(
@@ -857,7 +861,6 @@ def extract_award_lines(
                 lot_name=lot_name,
             )
             lot_cand_idx = 0
-            rank1_priced_once = False
             for br_idx, br in enumerate(lot.get("bid_results") or ()):
                 if not isinstance(br, dict) or br.get("stage") != "candidate":
                     continue
@@ -871,52 +874,113 @@ def extract_award_lines(
                 members = _collect_br_members(br)
                 if not members:
                     continue
-                k_size = len(members)
                 cand_price = _bid_entry_total_cny(br, title, allow_emall=False, min_amount=works_floor)
                 if cand_price is not None and _is_budget_mismatch_tiny_amount(cand_price, fact):
                     cand_price = None
                 cand_ev = _valid_ev_ref(br.get("price")) if cand_price is not None else None
 
-                # Mathematical invariant: ONLY first Rank-1 winner per lot contributes to candidate_rank1 / pro_rata sums.
-                if eff_rank == 1 and not rank1_priced_once and cand_price is not None:
-                    rank1_priced_once = True
-                    shares = _split_dec(cand_price, k_size)
-                    alloc = "consortium_pro_rata" if k_size > 1 else "lot_total"
-                    row_lot_amt: Decimal | None = cand_price
-                    row_amt_ev = cand_ev
+                lead_key = (_canon.clean_org_name(members[0][0]) or members[0][0]).strip().lower()
+                cand_key = (lkey, lead_key)
+                existing = merged_cands.get(cand_key)
+                if existing is None:
+                    uniq_members: list[tuple[str, str | None, str | None, bool]] = []
+                    seen_m: dict[str, int] = {}
+                    for m_name, m_uscc, m_ev, m_lead in members:
+                        m_key = (_canon.clean_org_name(m_name) or m_name).strip().lower()
+                        if m_key not in seen_m:
+                            seen_m[m_key] = len(uniq_members)
+                            uniq_members.append((m_name, m_uscc, m_ev, bool(m_lead and not uniq_members)))
+                    merged_cands[cand_key] = {
+                        "lot_idx": lot_idx,
+                        "lkey": lkey,
+                        "lot_name": lot_name,
+                        "br_idx": br_idx,
+                        "eff_rank": eff_rank,
+                        "members": uniq_members,
+                        "seen_m": seen_m,
+                        "cand_price": cand_price,
+                        "cand_ev": cand_ev,
+                    }
+                    cand_order.append(cand_key)
                 else:
-                    shares = []
-                    alloc = "unallocated"
-                    row_lot_amt = None
-                    row_amt_ev = None
+                    existing["eff_rank"] = min(existing["eff_rank"], eff_rank)
+                    if existing["cand_price"] is None and cand_price is not None:
+                        existing["cand_price"] = cand_price
+                        existing["cand_ev"] = cand_ev
+                    seen_m = existing["seen_m"]
+                    uniq_members = existing["members"]
+                    for m_name, m_uscc, m_ev, _ in members:
+                        m_key = (_canon.clean_org_name(m_name) or m_name).strip().lower()
+                        pos = seen_m.get(m_key)
+                        if pos is None:
+                            seen_m[m_key] = len(uniq_members)
+                            uniq_members.append((m_name, m_uscc, m_ev, False))
+                        else:
+                            cur_n, cur_u, cur_e, cur_l = uniq_members[pos]
+                            if (not cur_u and m_uscc) or (not cur_e and m_ev):
+                                uniq_members[pos] = (cur_n, cur_u or m_uscc, cur_e or m_ev, cur_l)
 
-                for m_idx, (c_name, c_uscc, c_ev, is_lead) in enumerate(members):
-                    pr_amt = shares[m_idx] if m_idx < len(shares) else None
-                    is_first = not rows
-                    rows.append(_make_row(
-                        lot_key_norm=lkey,
-                        lot_name=lot_name,
-                        lot_idx=lot_idx,
-                        br_idx=br_idx,
-                        member_idx=m_idx,
-                        item_idx=0,
-                        winner_name=c_name,
-                        winner_uscc=c_uscc,
-                        winner_org_id=_safe_org_id(c_name, c_uscc),
-                        winner_role="candidate",
-                        candidate_rank=eff_rank,
-                        consortium_size=k_size,
-                        is_lead=is_lead,
-                        row_budget_cny=budget_cny if is_first else None,
-                        row_max_price_cny=max_price_cny if is_first else None,
-                        lot_amount_cny=row_lot_amt,
-                        pro_rata_amount_cny=pr_amt,
-                        effective_amount_cny=pr_amt,
-                        candidate_rank1_amount_cny=pr_amt,
-                        allocation_method=alloc,
-                        winner_evidence_ref=c_ev,
-                        amount_evidence_ref=row_amt_ev,
-                    ))
+        seen_member_by_lot: dict[str, set[str]] = {}
+        rank1_priced_by_lot: set[str] = set()
+        for cand_key in cand_order:
+            entry = merged_cands[cand_key]
+            lkey = entry["lkey"]
+            lot_seen = seen_member_by_lot.setdefault(lkey, set())
+            emitted_members = []
+            for m_name, m_uscc, m_ev, m_lead in entry["members"]:
+                m_key = (_canon.clean_org_name(m_name) or m_name).strip().lower()
+                if m_key in lot_seen:
+                    continue
+                lot_seen.add(m_key)
+                emitted_members.append((m_name, m_uscc, m_ev, m_lead))
+            if not emitted_members:
+                continue
+
+            eff_rank = entry["eff_rank"]
+            cand_price = entry["cand_price"]
+            cand_ev = entry["cand_ev"]
+            k_size = len(emitted_members)
+
+            # Mathematical invariant: ONLY first Rank-1 winner per lot contributes to candidate_rank1 / pro_rata sums.
+            if eff_rank == 1 and lkey not in rank1_priced_by_lot and cand_price is not None:
+                rank1_priced_by_lot.add(lkey)
+                shares = _split_dec(cand_price, k_size)
+                alloc = "consortium_pro_rata" if k_size > 1 else "lot_total"
+                row_lot_amt: Decimal | None = cand_price
+                row_amt_ev = cand_ev
+            else:
+                shares = []
+                alloc = "unallocated"
+                row_lot_amt = None
+                row_amt_ev = None
+
+            for m_idx, (c_name, c_uscc, c_ev, is_lead) in enumerate(emitted_members):
+                pr_amt = shares[m_idx] if m_idx < len(shares) else None
+                is_first = not rows
+                rows.append(_make_row(
+                    lot_key_norm=lkey,
+                    lot_name=entry["lot_name"],
+                    lot_idx=entry["lot_idx"],
+                    br_idx=entry["br_idx"],
+                    member_idx=m_idx,
+                    item_idx=0,
+                    winner_name=c_name,
+                    winner_uscc=c_uscc,
+                    winner_org_id=_safe_org_id(c_name, c_uscc),
+                    winner_role="candidate",
+                    candidate_rank=eff_rank,
+                    consortium_size=k_size,
+                    is_lead=is_lead,
+                    row_budget_cny=budget_cny if is_first else None,
+                    row_max_price_cny=max_price_cny if is_first else None,
+                    lot_amount_cny=row_lot_amt,
+                    pro_rata_amount_cny=pr_amt,
+                    effective_amount_cny=pr_amt,
+                    candidate_rank1_amount_cny=pr_amt,
+                    allocation_method=alloc,
+                    winner_evidence_ref=c_ev,
+                    amount_evidence_ref=row_amt_ev,
+                ))
 
         if not rows:
             first_lot = lots[0] if lots else {}

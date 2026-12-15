@@ -1532,3 +1532,128 @@ def test_wave20_multi_winner_brand_isolation_and_maintenance_guard():
     }
     mlines = extract_award_lines(maint_fact, source_id="test-source", cluster_id="pcl_test2")
     assert all(r["brands"] == [] and r["brand_evidence_ref"] is None for r in mlines)
+
+
+def test_extract_candidate_dedup_preserves_price_and_consortium_members():
+    """INV-09 regression: repeated candidate bid_results tables merge by (lot, lead) preserving non-None price and consortium members."""
+    ev_w = ids.new("ev")
+    ev_p = ids.new("ev")
+    fact = _base_fact(
+        notice_type="candidate",
+        title="某电力工程EPC中标候选人公示",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [
+                {
+                    "stage": "candidate",
+                    "rank": 1,
+                    "bidder": {"name_raw": "中国电力工程顾问集团西北电力设计院有限公司", "prov": {"evidence_ref": ev_w}},
+                },
+                {
+                    "stage": "candidate",
+                    "rank": 2,
+                    "bidder": {"name_raw": "中国电力工程顾问集团华北电力设计院有限公司", "prov": {"evidence_ref": ev_w}},
+                    "consortium_members": [
+                        {"name_raw": "中国能源建设集团安徽电力建设第二工程有限公司", "prov": {"evidence_ref": ev_w}},
+                        {"name_raw": "中国能源建设集团江苏省电力建设第三工程有限公司", "prov": {"evidence_ref": ev_w}},
+                    ],
+                },
+                {
+                    "stage": "candidate",
+                    "rank": 3,
+                    "bidder": {"name_raw": "中国能源建设集团广东省电力设计研究院有限公司", "prov": {"evidence_ref": ev_w}},
+                },
+                # Duplicate Rank-1 entry from a repeated table, this time carrying the bid price:
+                {
+                    "stage": "candidate",
+                    "rank": 1,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "中国电力工程顾问集团西北电力设计院有限公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "5582000000.00", "currency": "CNY", "prov": {"evidence_ref": ev_p}},
+                },
+                # Duplicate Rank-3 entry without price:
+                {
+                    "stage": "candidate",
+                    "rank": 3,
+                    "bidder": {"name_raw": "中国能源建设集团广东省电力设计研究院有限公司", "prov": {"evidence_ref": ev_w}},
+                },
+            ],
+        }],
+    )
+    rows = extract_award_lines(fact, source_id="national-public-resources", cluster_id="pcl_cand_dedup")
+    assert len(rows) == 5
+    keys = [(r["lot_key_norm"], r["winner_name"]) for r in rows]
+    assert len(keys) == len(set(keys))
+    by_winner = {r["winner_name"]: r for r in rows}
+    r1 = by_winner["中国电力工程顾问集团西北电力设计院有限公司"]
+    assert r1["candidate_rank"] == 1
+    assert r1["lot_amount_cny"] == Decimal("5582000000.00")
+    assert r1["effective_amount_cny"] == Decimal("5582000000.00")
+    assert r1["candidate_rank1_amount_cny"] == Decimal("5582000000.00")
+    assert r1["allocation_method"] == "lot_total"
+    assert by_winner["中国电力工程顾问集团华北电力设计院有限公司"]["consortium_size"] == 3
+    assert by_winner["中国能源建设集团安徽电力建设第二工程有限公司"]["is_lead"] is False
+    assert by_winner["中国能源建设集团广东省电力设计研究院有限公司"]["candidate_rank"] == 3
+
+
+def test_real_pg_backfill_award_lines_emit_outbox(pg_factory):
+    pg = pg_factory()
+    db.migrate(pg["owner"], domain_intelligence.MIGRATIONS)
+    app_db = db.Database(pg["app"], pool_timeout=2)
+    now = datetime(2026, 12, 10, 4, 0, tzinfo=timezone.utc)
+    ev_w = ids.new("ev")
+    f_c = _base_fact(
+        notice_type="candidate",
+        title="某医院设备中标候选人公示",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [
+                {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "甲公司", "prov": {"evidence_ref": ev_w}}},
+                {"stage": "candidate", "rank": 1, "price_kind": "total", "bidder": {"name_raw": "甲公司", "prov": {"evidence_ref": ev_w}}, "price": {"value": "500000", "currency": "CNY", "prov": {"evidence_ref": ev_w}}},
+            ],
+        }],
+    )
+    pp = ids.new("pp")
+    pcl = ids.new("pcl")
+    with psycopg.connect(pg["owner"]) as c:
+        c.execute(
+            "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+            "VALUES (%s, 'INF-PROC', 'tendering.notice', 'zhejiang-ggzy', 'kc', 0, 1)",
+            (f_c["id"],),
+        )
+        c.execute(
+            "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+            "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:zhejiang-ggzy\"]'::jsonb, %s, %s)",
+            (f_c["id"], json.dumps(f_c), f"sha256:{hashlib.sha256(b'kc').hexdigest()}", ids.new("snp"), ids.new("exr"), now, now),
+        )
+        c.execute(
+            "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, title, project_id, buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+            "VALUES (%s, 1, 'zhejiang-ggzy', 'candidate', 'goods', %s, %s, '某医院', '330100', %s, %s, %s, %s, 'notice_body', false)",
+            (f_c["id"], f_c["title"]["value"], pp, now, now, now, now),
+        )
+        c.execute(
+            "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+            "VALUES (%s, 'k-kc', 'goods', '33', false, 1, %s)",
+            (pcl, f_c["id"]),
+        )
+        c.execute(
+            "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) "
+            "VALUES (%s, %s, 'zhejiang-ggzy', 2, 'title', 0.9)",
+            (pcl, f_c["id"]),
+        )
+        c.commit()
+
+    try:
+        with reqctx.use(reqctx.service("test")):
+            res = backfill_award_lines(app_db, cluster_ids=[pcl], emit_outbox=True)
+            assert res["error_count"] == 0
+            assert res["lines_written"] == 1
+            assert res["outbox_events_emitted"] == 1
+            with app_db.tx() as conn:
+                cnt = conn.execute(
+                    text("SELECT count(*) FROM kernel_outbox WHERE envelope->>'type' = 'domain.fact.upserted.v1' AND envelope->'data'->>'fact_id' = :fid"),
+                    {"fid": f_c["id"]},
+                ).scalar_one()
+                assert cnt == 1
+    finally:
+        app_db.close()
