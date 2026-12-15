@@ -90,6 +90,7 @@ class PackCleaner:
     diff: Callable | None = None
     tier_stats: Callable | None = None
     overlay: Callable | None = None
+    sanitize_llm_only: Callable | None = None
     normalize_category: Callable | None = None
 
 
@@ -113,6 +114,7 @@ def load_llm_cleaner(packs_dir: str | Path) -> PackCleaner | None:
         diff_fn = getattr(mod, "compute_rule_llm_diff", None)
         tier_stats_fn = getattr(mod, "summarize_verification_tiers", None)
         overlay_fn = getattr(mod, "extract_model_only_overlay", None)
+        sanitize_llm_only_fn = getattr(mod, "sanitize_llm_only_fact", None)
         norm_cat_fn = getattr(mod, "normalize_fact_procurement_category", None)
         if callable(verify_fn) and callable(merge_fn) and callable(complete_fn):
             return PackCleaner(
@@ -125,6 +127,7 @@ def load_llm_cleaner(packs_dir: str | Path) -> PackCleaner | None:
                 diff=diff_fn if callable(diff_fn) else None,
                 tier_stats=tier_stats_fn if callable(tier_stats_fn) else None,
                 overlay=overlay_fn if callable(overlay_fn) else None,
+                sanitize_llm_only=sanitize_llm_only_fn if callable(sanitize_llm_only_fn) else None,
                 normalize_category=norm_cat_fn if callable(norm_cat_fn) else None,
             )
     return None

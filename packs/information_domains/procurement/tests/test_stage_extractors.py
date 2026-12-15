@@ -1079,7 +1079,7 @@ def test_wave20_tender_footnote_lot_rejection_no_orphan_evidence():
     from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
 
     ex = TenderNoticeExtractor()
-    assert ex.version == "0.5.16"
+    assert ex.version == "0.5.17"
     doc = _doc(
         "<h1>某医院医疗设备采购招标公告</h1>"
         "<p>采购人：某医院</p>"
@@ -1093,3 +1093,31 @@ def test_wave20_tender_footnote_lot_rejection_no_orphan_evidence():
     fact = res.facts[0]
     assert [l["lot_key"] for l in fact["lots"]] == ["1"]
     assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}
+
+
+def test_wave20_tender_disqualification_reason_dropped():
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    ex = TenderNoticeExtractor()
+    assert ex.version == "0.5.17"
+    doc = _doc(
+        "<h1>某医院医疗设备采购招标公告</h1>"
+        "<p>采购人：某医院</p>"
+        "<p>二、申请人的资格要求：</p>"
+        "<p>（1）一般资格：具有独立承担民事责任的能力；</p>"
+        "<p>（2）项目负责人资格条件: 水利水电工程二级以上（含二级）注册建造师（不含临时）；注：如未按文件要求提供电子证书，该电子证书无效，视为项目负责人的资格不符合要求；</p>"
+        "<p>（3）信誉要求：①投标人被国家、江苏本省省级有关部门暂停招投标或市场准入资格且在公示处罚期内的；⑤企业受到有关部门行政处罚的，资格审查不予通过；</p>"
+        "<p>（4）审查否决：资格审查不通过，未提供不分包声明；</p>"
+        "<p>（5）评审结论：总承包项目经理、施工负责人不是一级注册建造师，不符合招标文件要求；</p>"
+        "<p>（6）特定资格：未提供中小企业声明函，作否决投标处理；</p>"
+    )
+    res, _ = _run_and_validate(ex, doc)
+    req_texts = [
+        (r.get("text") or {}).get("value", "")
+        for l in (res.facts[0].get("lots") or ())
+        for r in (l.get("requirements") or ())
+    ]
+    assert any("具有独立承担民事责任的能力" in t for t in req_texts)
+    assert any("项目负责人资格条件" in t and "注册建造师" in t for t in req_texts)
+    assert any("信誉要求" in t and "资格审查不予通过" in t for t in req_texts)
+    assert not any("未提供不分包声明" in t or "否决投标" in t or "不是一级注册建造师" in t for t in req_texts)

@@ -32,7 +32,7 @@ from miaoqia.kernel import db, ids, outbox, reqctx, tracing
 from miaoqia.kernel.objectstore import ObjectStore
 from miaoqia.sdk import Document, ExtractionContext
 from miaoqia.sdk.regions import resolve_region
-from miaoqia.sdk.validation import validate_extraction
+from miaoqia.sdk.validation import evidence_links, validate_extraction
 
 from ..api import EXTRACTION_REVISED, NAME
 from ..domain.snapshot import OBJECT_READ_MAX, quality_status
@@ -350,6 +350,140 @@ def reextract_legacy_snapshots(
     return summary
 
 
+def _preview_head_differs_from_llm(
+    conn: Connection,
+    *,
+    snap_id: str,
+    doc: Document,
+    rule_fact: dict,
+    prior_llm_fact: dict,
+    cleaner: packs.PackCleaner,
+) -> bool:
+    """Return True if re-applying current cleaner.overlay/merge atop rule_fact produces a head distinct from prior_llm_fact."""
+    import copy
+    import inspect
+
+    snap_ev = _load_snapshot_evidence(conn, snap_id)
+    overlay_kwargs: dict[str, Any] = {"doc": doc}
+    if callable(cleaner.overlay):
+        if "llm_evidence" in inspect.signature(cleaner.overlay).parameters:
+            overlay_kwargs["llm_evidence"] = snap_ev
+        overlay = cleaner.overlay(prior_llm_fact, rule_fact, **overlay_kwargs)
+    else:
+        overlay = {}
+    if overlay:
+        merged_fact, _, fields_added = cleaner.merge(
+            copy.deepcopy(rule_fact),
+            snap_ev,
+            overlay,
+            snap_ev,
+            doc=doc,
+        )
+        if callable(cleaner.normalize_category):
+            if cleaner.normalize_category(merged_fact) and "procurement_category" not in fields_added:
+                fields_added.append("procurement_category")
+        candidate_head = merged_fact if fields_added else rule_fact
+    else:
+        candidate_head = copy.deepcopy(rule_fact)
+        if callable(cleaner.normalize_category):
+            cleaner.normalize_category(candidate_head)
+    return _normalize_facts_for_diff([candidate_head]) != _normalize_facts_for_diff([prior_llm_fact])
+
+
+def _sanitize_llm_only_revision(
+    conn: Connection,
+    *,
+    snap_id: str,
+    src_id: str,
+    src_key: str,
+    rights_tags: list[str],
+    doc: Document,
+    head_row: Any,
+    cleaner: packs.PackCleaner | None,
+    attachments: tuple[Attachment, ...],
+    unchanged_ver: str | None,
+) -> tuple[bool, int, int]:
+    """Re-verify an LLM-only snapshot when no deterministic rule extractor applies."""
+    if (
+        head_row is None
+        or not str(head_row[1]).startswith("proc.llm-cleaner@")
+        or head_row[3] == "suspect"
+        or not isinstance(head_row[2], list)
+        or len(head_row[2]) != 1
+        or cleaner is None
+        or not callable(cleaner.sanitize_llm_only)
+    ):
+        return False, 0, 0
+
+    prior_fact = head_row[2][0]
+    snap_ev = _load_snapshot_evidence(conn, snap_id)
+    sanitized, pruned_ev, changed_fields = cleaner.sanitize_llm_only(
+        prior_fact,
+        doc=doc,
+        llm_evidence=snap_ev,
+    )
+    if not changed_fields or _normalize_facts_for_diff([sanitized]) == _normalize_facts_for_diff([prior_fact]):
+        if unchanged_ver:
+            conn.execute(
+                text("""
+                    INSERT INTO evd_cleaning_runs (
+                        snapshot_id, cleaner_version, status, run_mode, revision_id
+                    )
+                    VALUES (:sid, :ver, 'unchanged', 'prod', :rev_id)
+                    ON CONFLICT (snapshot_id, cleaner_version) DO NOTHING
+                """),
+                {"sid": snap_id, "ver": unchanged_ver, "rev_id": head_row[0]},
+            )
+        return False, 0, 1
+    if not cleaner.is_complete(sanitized):
+        return False, 0, 0
+
+    rev_warnings = list((sanitized.get("quality") or {}).get("warnings") or [])
+    if any(part.required and part.status == "pending" for part in attachments):
+        if not any(isinstance(w, dict) and w.get("code") == "REQUIRED_ATTACHMENT_PENDING" for w in rev_warnings):
+            rev_warnings.append({"code": "REQUIRED_ATTACHMENT_PENDING", "message": "来源声明的必需附件待补采"})
+    errors = validate_extraction(doc, [sanitized], pruned_ev, semantic_validator=cleaner.semantic_validator)
+    q_status = quality_status(errors, rev_warnings, [sanitized])
+    if errors or q_status == "suspect":
+        return False, 0, 0
+
+    head_ts = head_row[4]
+    if head_ts.tzinfo is None:
+        head_ts = head_ts.replace(tzinfo=timezone.utc)
+    max_ts = conn.execute(
+        text("SELECT MAX(created_at) FROM evd_extraction_revisions WHERE snapshot_id = :s"),
+        {"s": snap_id},
+    ).scalar_one_or_none()
+    if max_ts is not None and max_ts.tzinfo is None:
+        max_ts = max_ts.replace(tzinfo=timezone.utc)
+    san_ts = max(
+        datetime.now(timezone.utc),
+        head_ts + timedelta(milliseconds=1),
+        (max_ts + timedelta(milliseconds=1)) if max_ts is not None else head_ts + timedelta(milliseconds=1),
+    )
+    san_ver = _next_overlay_version(conn, snap_id)
+    new_rev = _persist_cleaned_revision(
+        conn,
+        snapshot_id=snap_id,
+        source_id=src_id,
+        source_key=src_key,
+        rights_tags=rights_tags,
+        cleaner_version=san_ver,
+        run_mode="prod",
+        cleaner=cleaner,
+        final_fact=sanitized,
+        final_evidence=pruned_ev,
+        q_status=q_status,
+        rev_warnings=rev_warnings,
+        fields_added=changed_fields,
+        outcome=ProposalOutcome(candidate=None, status="ok", model="llm-sanitize"),
+        created_at=san_ts,
+    )
+    if new_rev is None:
+        return False, 0, 0
+    return False, 1, 0
+
+
 def reextract_rule_upgrades(
     database: db.Database,
     store: ObjectStore,
@@ -415,19 +549,37 @@ def reextract_rule_upgrades(
                                          AND r0.extractor NOT LIKE 'proc.llm-cleaner@%'
                                    ) THEN 0 ELSE 1 END AS prio
                             FROM latest l
-                            WHERE NOT EXISTS (
-                                SELECT 1 FROM evd_extraction_revisions r
-                                WHERE r.snapshot_id = l.id AND r.extractor = ANY(:refs)
+                            WHERE (
+                                (
+                                    NOT EXISTS (
+                                        SELECT 1 FROM evd_extraction_revisions r
+                                        WHERE r.snapshot_id = l.id AND r.extractor = ANY(:refs)
+                                    )
+                                    AND (
+                                        NOT :only_if_changed
+                                        OR NOT EXISTS (
+                                            SELECT 1 FROM evd_cleaning_runs cr
+                                            WHERE cr.snapshot_id = l.id
+                                              AND cr.cleaner_version = ANY(:refs)
+                                              AND cr.status IN ('unchanged', 'skipped')
+                                        )
+                                    )
+                                )
+                                OR (
+                                    :has_cleaner
+                                    AND (CAST(:sids AS text[]) IS NOT NULL OR NOT :only_if_changed)
+                                    AND EXISTS (
+                                        SELECT 1 FROM (
+                                            SELECT r_head.extractor
+                                            FROM evd_extraction_revisions r_head
+                                            WHERE r_head.snapshot_id = l.id
+                                            ORDER BY r_head.created_at DESC, r_head.id DESC
+                                            LIMIT 1
+                                        ) rh
+                                        WHERE rh.extractor LIKE 'proc.llm-cleaner@%'
+                                    )
+                                )
                             )
-                              AND (
-                                  NOT :only_if_changed
-                                  OR NOT EXISTS (
-                                      SELECT 1 FROM evd_cleaning_runs cr
-                                      WHERE cr.snapshot_id = l.id
-                                        AND cr.cleaner_version = ANY(:refs)
-                                        AND cr.status IN ('unchanged', 'skipped')
-                                  )
-                              )
                               AND (
                                   :include_unmatched
                                   OR EXISTS (
@@ -474,6 +626,7 @@ def reextract_rule_upgrades(
                         "refs": current_refs,
                         "include_unmatched": include_unmatched,
                         "only_if_changed": only_if_changed,
+                        "has_cleaner": cleaner is not None,
                         "ntypes": clean_notice_types if clean_notice_types else None,
                         "c_prio": cursor_prio,
                         "c_obs": cursor_obs,
@@ -507,9 +660,6 @@ def reextract_rule_upgrades(
 
                 source = {"source_id": src_id, "source_url": doc_dict.get("source_url")}
                 applicable = [pe for pe in pipeline.extractors if pe.extractor.applies(doc, source)]
-                if not applicable:
-                    summary.skipped += 1
-                    continue
 
                 token = otel_context.attach(tracing.context_from(root_traceparent()))
                 try:
@@ -525,6 +675,32 @@ def reextract_rule_upgrades(
                         created_local = 0
                         unchanged_local = 0
                         attachments = _load_attachments(conn, snap_id)
+                        head_row = conn.execute(
+                            text("""
+                                SELECT id, extractor, facts, quality_status, created_at
+                                FROM evd_extraction_revisions
+                                WHERE snapshot_id = :s
+                                ORDER BY created_at DESC, id DESC
+                                LIMIT 1
+                            """),
+                            {"s": snap_id},
+                        ).first()
+                        head_is_llm = head_row is not None and str(head_row[1]).startswith("proc.llm-cleaner@")
+
+                        if not applicable:
+                            return _sanitize_llm_only_revision(
+                                conn,
+                                snap_id=snap_id,
+                                src_id=src_id,
+                                src_key=src_key,
+                                rights_tags=list(tags),
+                                doc=doc,
+                                head_row=head_row,
+                                cleaner=cleaner,
+                                attachments=attachments,
+                                unchanged_ver=current_refs[0] if current_refs else None,
+                            )
+
                         art = Artifact(
                             source_id=src_id,
                             source_key=src_key,
@@ -536,6 +712,7 @@ def reextract_rule_upgrades(
                             attachments=attachments,
                         )
                         last_rule_rev_id: str | None = None
+                        existing_rule_rev_id: str | None = None
                         prior_llm_fact: dict | None = None
                         if cleaner is not None:
                             prior_row = conn.execute(
@@ -557,11 +734,22 @@ def reextract_rule_upgrades(
                             ):
                                 prior_llm_fact = prior_row[0][0]
                         for pe in applicable:
-                            exists = conn.execute(
-                                text("SELECT 1 FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
+                            exists_row = conn.execute(
+                                text("""
+                                    SELECT id, facts, quality_status
+                                    FROM evd_extraction_revisions
+                                    WHERE snapshot_id = :s AND extractor = :e
+                                """),
                                 {"s": snap_id, "e": pe.ref},
                             ).first()
-                            if exists is not None:
+                            if exists_row is not None:
+                                if (
+                                    head_is_llm
+                                    and exists_row[2] != "suspect"
+                                    and isinstance(exists_row[1], list)
+                                    and len(exists_row[1]) == 1
+                                ):
+                                    existing_rule_rev_id = str(exists_row[0])
                                 continue
                             if only_if_changed or clean_notice_types:
                                 fam_prefix = pe.ref.split("@", 1)[0] + "@%"
@@ -590,26 +778,50 @@ def reextract_rule_upgrades(
                                     and eval_status == prior_same_fam[2]
                                     and _normalize_facts_for_diff(eval_res.facts) == _normalize_facts_for_diff(prior_same_fam[1])
                                 ):
-                                    conn.execute(
-                                        text("""
-                                            INSERT INTO evd_cleaning_runs (
-                                                snapshot_id, cleaner_version, status, run_mode, revision_id
-                                            )
-                                            VALUES (:sid, :ver, 'unchanged', 'prod', :rev_id)
-                                            ON CONFLICT (snapshot_id, cleaner_version) DO NOTHING
-                                        """),
-                                        {"sid": snap_id, "ver": pe.ref, "rev_id": prior_same_fam[0]},
+                                    head_differs = (
+                                        head_is_llm
+                                        and prior_llm_fact is not None
+                                        and cleaner is not None
+                                        and eval_status != "suspect"
+                                        and isinstance(eval_res.facts, list)
+                                        and len(eval_res.facts) == 1
+                                        and _preview_head_differs_from_llm(
+                                            conn,
+                                            snap_id=snap_id,
+                                            doc=doc,
+                                            rule_fact=eval_res.facts[0],
+                                            prior_llm_fact=prior_llm_fact,
+                                            cleaner=cleaner,
+                                        )
                                     )
-                                    unchanged_local += 1
-                                    continue
+                                    if not head_differs:
+                                        conn.execute(
+                                            text("""
+                                                INSERT INTO evd_cleaning_runs (
+                                                    snapshot_id, cleaner_version, status, run_mode, revision_id
+                                                )
+                                                VALUES (:sid, :ver, 'unchanged', 'prod', :rev_id)
+                                                ON CONFLICT (snapshot_id, cleaner_version) DO NOTHING
+                                            """),
+                                            {"sid": snap_id, "ver": pe.ref, "rev_id": prior_same_fam[0]},
+                                        )
+                                        unchanged_local += 1
+                                        continue
                             rev_id, _ = pipeline._extract(conn, doc, art, pe, persist_empty=True)
                             if rev_id is not None:
                                 created_local += 1
                                 last_rule_rev_id = rev_id
-                        if created_local > 0 and last_rule_rev_id is not None and prior_llm_fact is not None and cleaner is not None:
+                        base_rule_rev_id = last_rule_rev_id or existing_rule_rev_id
+                        overlay_handled = False
+                        if (
+                            base_rule_rev_id is not None
+                            and prior_llm_fact is not None
+                            and cleaner is not None
+                            and (created_local > 0 or head_is_llm)
+                        ):
                             rule_row = conn.execute(
                                 text("SELECT facts, quality_status, created_at FROM evd_extraction_revisions WHERE id = :id"),
-                                {"id": last_rule_rev_id},
+                                {"id": base_rule_rev_id},
                             ).first()
                             if (
                                 rule_row is not None
@@ -617,10 +829,18 @@ def reextract_rule_upgrades(
                                 and isinstance(rule_row[0], list)
                                 and len(rule_row[0]) == 1
                             ):
+                                overlay_handled = True
                                 rule_ts = rule_row[2]
                                 if rule_ts.tzinfo is None:
                                     rule_ts = rule_ts.replace(tzinfo=timezone.utc)
-                                overlay_ts = max(datetime.now(timezone.utc), rule_ts + timedelta(milliseconds=1))
+                                head_ts = head_row[4] if head_row is not None else rule_ts
+                                if head_ts.tzinfo is None:
+                                    head_ts = head_ts.replace(tzinfo=timezone.utc)
+                                overlay_ts = max(
+                                    datetime.now(timezone.utc),
+                                    rule_ts + timedelta(milliseconds=1),
+                                    head_ts + timedelta(milliseconds=1),
+                                )
                                 overlay_ver = _next_overlay_version(conn, snap_id)
                                 o_status, o_rev = _merge_and_persist_overlay(
                                     conn,
@@ -638,6 +858,59 @@ def reextract_rule_upgrades(
                                 )
                                 if o_status == "restored" and o_rev is not None:
                                     created_local += 1
+                                elif (
+                                    o_status == "unchanged"
+                                    and head_is_llm
+                                    and _normalize_facts_for_diff(rule_row[0]) != _normalize_facts_for_diff([prior_llm_fact])
+                                    and cleaner.is_complete(rule_row[0][0])
+                                ):
+                                    rule_fact0 = rule_row[0][0]
+                                    snap_ev = _load_snapshot_evidence(conn, snap_id)
+                                    used_refs = {ref for _, ref in evidence_links([rule_fact0])}
+                                    pruned_ev = {k: v for k, v in snap_ev.items() if k in used_refs}
+                                    rev_warnings = list((rule_fact0.get("quality") or {}).get("warnings") or [])
+                                    if any(part.required and part.status == "pending" for part in attachments):
+                                        if not any(isinstance(w, dict) and w.get("code") == "REQUIRED_ATTACHMENT_PENDING" for w in rev_warnings):
+                                            rev_warnings.append({"code": "REQUIRED_ATTACHMENT_PENDING", "message": "来源声明的必需附件待补采"})
+                                    r_errors = validate_extraction(doc, [rule_fact0], pruned_ev, semantic_validator=cleaner.semantic_validator)
+                                    r_qstatus = quality_status(r_errors, rev_warnings, [rule_fact0])
+                                    if not r_errors and r_qstatus != "suspect":
+                                        pruned_rev = _persist_cleaned_revision(
+                                            conn,
+                                            snapshot_id=snap_id,
+                                            source_id=src_id,
+                                            source_key=src_key,
+                                            rights_tags=list(tags),
+                                            cleaner_version=overlay_ver,
+                                            run_mode="prod",
+                                            cleaner=cleaner,
+                                            final_fact=rule_fact0,
+                                            final_evidence=pruned_ev,
+                                            q_status=r_qstatus,
+                                            rev_warnings=rev_warnings,
+                                            fields_added=["overlay_pruned"],
+                                            outcome=ProposalOutcome(candidate=None, status="ok", model="overlay-prune"),
+                                            created_at=overlay_ts,
+                                        )
+                                        if pruned_rev is not None:
+                                            created_local += 1
+                                elif head_is_llm and o_status == "unchanged" and created_local == 0:
+                                    unchanged_local += 1
+                        if not overlay_handled and head_is_llm and cleaner is not None:
+                            _, san_created, san_unchanged = _sanitize_llm_only_revision(
+                                conn,
+                                snap_id=snap_id,
+                                src_id=src_id,
+                                src_key=src_key,
+                                rights_tags=list(tags),
+                                doc=doc,
+                                head_row=head_row,
+                                cleaner=cleaner,
+                                attachments=attachments,
+                                unchanged_ver=current_refs[0] if current_refs else None,
+                            )
+                            created_local += san_created
+                            unchanged_local += san_unchanged
                         return False, created_local, unchanged_local
 
                     with database.tx() as conn:

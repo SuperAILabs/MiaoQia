@@ -2101,3 +2101,53 @@ def test_wave20_inv03_04_05_07_new_gates(gate_dbs):
         dom_db.close()
         evd_db.close()
         ent_db.close()
+
+
+def test_wave20_inv05_catches_disqualification_reqs_on_non_tender_notices_real_pg(gate_dbs):
+    """P0 #1: INV-05 flags disqualification requirements on candidate/award/plan notices too."""
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = db.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        for ntype in ("candidate", "award", "plan"):
+            fid = ids.new("ntc")
+            rev = ids.new("exr")
+            content = {
+                "id": fid,
+                "version": 1,
+                "info_domain": "INF-PROC",
+                "object_type": "tendering.notice",
+                "classification": "public",
+                "notice_type": ntype,
+                "procurement_category": "goods",
+                "title": {"value": f"测试项目{ntype}公告", "prov": {"evidence_ref": seeded["ev_win"]}},
+                "buyer": {"name_raw": "测试采购人", "prov": {"evidence_ref": seeded["ev_win"]}},
+                "lots": [{
+                    "lot_key": "1",
+                    "requirements": [{"kind": "qualification", "text": {"value": "未提供不分包声明"}}],
+                }],
+            }
+            with psycopg.connect(gate_dbs["dom"]) as c:
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'anhui-ggzy-construction', %s, 0, 1)",
+                    (fid, f"notice:{ntype}:{fid}"),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:anhui-ggzy-construction\"]'::jsonb, now(), now())",
+                    (fid, json.dumps(content, ensure_ascii=False), "sha256:" + "b" * 64, seeded["snp_id"], rev),
+                )
+                c.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 1, 'anhui-ggzy-construction', %s, 'goods', %s, '测试采购人', '340100', now(), now(), now(), now(), 'notice_body', false)",
+                    (fid, ntype, f"测试项目{ntype}公告"),
+                )
+                c.commit()
+        with reqctx.use(reqctx.service("test-w20-gate")):
+            r5 = check_inv05_yield_and_classification(dom_db, excluded_sources=set())
+            assert r5["status"] == "FAIL"
+            assert r5["metrics"]["stale_disqualification_req_count"] == 3
+    finally:
+        dom_db.close()

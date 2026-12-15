@@ -793,7 +793,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@1.5.2"
+    assert projects.RULE == "procurement-project@1.5.3"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -2715,6 +2715,228 @@ def test_wave20_per_lot_cand_fold_footnote_retender_buyerless_t1b_and_compat_rea
         ).all()
     pid_map = dict(pids)
     assert pid_map[n1["id"]] is not None and pid_map[n1["id"]] == pid_map[n2["id"]]
+
+
+def test_wave20_p0_tier1b_cross_and_cluster_bootstrap_real_pg(plane, monkeypatch):
+    """P0 #2: tier1b cross-source fallback stitch, buyerless & multi-member cluster bootstrap, and conflict/subproject guards."""
+    import types
+    from miaoqia.domain_intelligence.application import backfill, clusters
+    from miaoqia.kernel import ids, reqctx
+
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+    revs_map: dict[str, object] = {}
+
+    def _ingest_raw(tpl, src_id, key, *, ntype, code, buyer, title, region="340100", pub_at="2026-10-08T08:00:00Z"):
+        f = copy.deepcopy(list(tpl.facts))
+        f[0]["notice_type"] = ntype
+        if code:
+            f[0]["project_code"] = {"value": code, "prov": prov}
+        else:
+            f[0].pop("project_code", None)
+            f[0].pop("notice_code", None)
+        if buyer is None:
+            f[0].pop("buyer", None)
+        elif isinstance(buyer, dict):
+            f[0]["buyer"] = {**buyer, "prov": prov}
+        else:
+            f[0]["buyer"] = {"name_raw": buyer, "prov": prov}
+        f[0]["title"] = {"value": title, "prov": prov}
+        f[0]["location"] = {"code": region, "name_raw": "合肥市", "prov": prov}
+        f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
+        rev = dataclasses.replace(tpl, id=ids.new("exr"), source_id=src_id, source_key=key, rights_tags=(f"public:{src_id}",), facts=tuple(f))
+        revs_map[rev.id] = rev
+        return _materialize(plane, rev)[0]
+
+    ext_reader = types.SimpleNamespace(revision=lambda ref: revs_map.get(ref) or plane[3].extractions.revision(ref))
+
+    # 1. tier1b_cross_source_high_entropy_code for pending_buyer notice referencing existing pure-public pp_* across sources
+    t1b_code = "E3401002026T1BCROSS01"
+    a1 = _ingest_raw(
+        tender, "anhui-ggzy-construction", "p0-t1bc-1",
+        ntype="tender", code=t1b_code, buyer="合肥市中心医院", title="合肥市中心医院手术室净化采购招标公告",
+    )
+    a2 = _ingest_raw(
+        award, "national-public-resources", "p0-t1bc-2",
+        ntype="award", code=t1b_code, buyer=None, title="手术室净化采购中标公告", pub_at="2026-10-12T08:00:00Z",
+    )
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        rows = conn.execute(
+            text("SELECT fact_id, project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [a1["id"], a2["id"]]},
+        ).all()
+    a_pids = dict(rows)
+    assert a_pids[a1["id"]] is not None and a_pids[a1["id"]] == a_pids[a2["id"]]
+
+    # 2. Cluster bootstrap with buyerless siblings sharing high-entropy code in same cluster,
+    #    plus subproject isolation (EPC1 pairs vs EPC2 singleton) -> valid 1.5.0 buyerless pp_*
+    code_epc = "E4301000001038667"
+    with monkeypatch.context() as mp:
+        mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
+        mp.setattr(projects, "_bootstrap_cluster_project", lambda *a, **k: None)
+        b_epc1_a = _ingest_raw(
+            tender, "jiangsu-ggzy-construction", "p0-cb-epc1-a",
+            ntype="tender", code=code_epc, buyer=None, title="某园区基础设施改造工程-EPC1招标公告", region="320100",
+        )
+        b_epc1_b = _ingest_raw(
+            tender, "national-public-resources", "p0-cb-epc1-b",
+            ntype="tender", code=code_epc, buyer=None, title="某园区基础设施改造工程-EPC1招标公告", region="320100",
+        )
+        b_epc2 = _ingest_raw(
+            tender, "national-public-resources", "p0-cb-epc2",
+            ntype="tender", code=code_epc, buyer=None, title="某园区基础设施改造工程-EPC2招标公告", region="320100",
+        )
+        # Separate conflicting-buyer/USCC pair placed directly in one cluster to test _bootstrap_cluster_project guard
+        c_u1 = _ingest_raw(
+            tender, "anhui-ggzy-construction", "p0-cb-uscc-1",
+            ntype="tender", code=None, buyer={"name_raw": "测试冲突医院A", "uscc": "12340000000000001X"}, title="核磁采购招标公告",
+        )
+        c_u2 = _ingest_raw(
+            award, "national-public-resources", "p0-cb-uscc-2",
+            ntype="award", code=None, buyer={"name_raw": "测试冲突医院B", "uscc": "12340000000000002Y"}, title="核磁采购中标公告",
+        )
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        clusters.backfill_clusters(plane[1], batch_size=50)
+        with plane[1].tx() as conn:
+            # Force c_u1 & c_u2 into the same synthetic cluster to exercise _bootstrap_cluster_project conflict rejection
+            synth_cid = "pcl_" + ids.new("pcl")[4:]
+            conn.execute(
+                text("""
+                    INSERT INTO dom_project_clusters (
+                        cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code,
+                        member_count, rep_fact_id, cluster_stage
+                    ) VALUES (:cid, 'conflict-test', 'main', '34', false, 2, :rep, 'announced')
+                """),
+                {"cid": synth_cid, "rep": c_u1["id"]},
+            )
+            conn.execute(
+                text("DELETE FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"),
+                {"fids": [c_u1["id"], c_u2["id"]]},
+            )
+            for fid_c, sid_c in ((c_u1["id"], "anhui-ggzy-construction"), (c_u2["id"], "national-public-resources")):
+                conn.execute(
+                    text("""
+                        INSERT INTO dom_project_cluster_members (
+                            cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup
+                        ) VALUES (:cid, :fid, :sid, 0, 'test_synthetic', 0.9, false)
+                    """),
+                    {"cid": synth_cid, "fid": fid_c, "sid": sid_c},
+                )
+        res = backfill.relink_pending_notices(plane[1], ext_reader, batch_size=50, force_recheck=True)
+    assert res["confirmed"] == 2
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        epc_pids = dict(conn.execute(
+            text("SELECT fact_id, project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [b_epc1_a["id"], b_epc1_b["id"], b_epc2["id"]]},
+        ).all())
+        assert epc_pids[b_epc1_a["id"]] is not None
+        assert epc_pids[b_epc1_a["id"]] == epc_pids[b_epc1_b["id"]]
+        assert epc_pids[b_epc2["id"]] is None  # EPC2 singleton stays isolated, NOT merged into EPC1
+
+        epc1_proj = projects.fact_version(conn, epc_pids[b_epc1_a["id"]])
+        assert epc1_proj is not None and "buyer" not in epc1_proj
+
+        # Conflicting USCCs in same cluster must NOT bootstrap or link a shared project
+        conflict_pids = dict(conn.execute(
+            text("SELECT fact_id, project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [c_u1["id"], c_u2["id"]]},
+        ).all())
+        assert conflict_pids[c_u1["id"]] is None and conflict_pids[c_u2["id"]] is None
+
+    # 3. Exercise _bootstrap_cluster_project len(existing_pids)==1 and existing_row!=None attach branches
+    with monkeypatch.context() as mp:
+        mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
+        mp.setattr(projects, "_bootstrap_cluster_project", lambda *a, **k: None)
+        b_epc1_c = _ingest_raw(
+            award, "national-public-resources", "p0-cb-epc1-c",
+            ntype="award", code=code_epc, buyer=None, title="某园区基础设施改造工程-EPC1中标公告", region="320100", pub_at="2026-10-15T08:00:00Z",
+        )
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        epc1_cid = conn.execute(
+            text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = :fid"),
+            {"fid": b_epc1_a["id"]},
+        ).scalar_one()
+        conn.execute(
+            text("""
+                INSERT INTO dom_project_cluster_members (
+                    cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup
+                ) VALUES (:cid, :fid, 'national-public-resources', 0, 'high_entropy_code', 0.9, false)
+                ON CONFLICT (fact_id) DO UPDATE SET cluster_id = EXCLUDED.cluster_id
+            """),
+            {"cid": epc1_cid, "fid": b_epc1_c["id"]},
+        )
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        with monkeypatch.context() as mp:
+            mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
+            res_attach = backfill.relink_pending_notices(plane[1], ext_reader, batch_size=50, force_recheck=True)
+    assert res_attach["confirmed"] >= 1
+
+    # Also exercise existing_row != None branch in _bootstrap_cluster_project (dom_project_keys hits while linked_pid is NULL)
+    with monkeypatch.context() as mp:
+        mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
+        mp.setattr(projects, "_bootstrap_cluster_project", lambda *a, **k: None)
+        b_epc1_d = _ingest_raw(
+            award, "national-public-resources", "p0-cb-epc1-d",
+            ntype="award", code=code_epc, buyer=None, title="某园区基础设施改造工程-EPC1中标补充公告", region="320100", pub_at="2026-10-18T08:00:00Z",
+        )
+        b_epc1_e = _ingest_raw(
+            tender, "jiangsu-ggzy-construction", "p0-cb-epc1-e",
+            ntype="tender", code=code_epc, buyer=None, title="某园区基础设施改造工程-EPC1澄清公告", region="320100", pub_at="2026-10-19T08:00:00Z",
+        )
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        synth_cid2 = "pcl_" + ids.new("pcl")[4:]
+        conn.execute(
+            text("""
+                INSERT INTO dom_project_clusters (
+                    cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code,
+                    member_count, rep_fact_id, cluster_stage
+                ) VALUES (:cid, 'existing-row-test', 'main', '32', true, 2, :rep, 'awarded')
+            """),
+            {"cid": synth_cid2, "rep": b_epc1_d["id"]},
+        )
+        ex_pid = ids.new("pp")
+        projects._write_project(
+            conn,
+            ext_reader.revision(b_epc1_a["revision_ref"]),
+            b_epc1_a,
+            ex_pid,
+            [b_epc1_a],
+            None,
+            "jiangsu-ggzy-construction:buyer-project-code",
+            f"test:ex:{synth_cid2}",
+        )
+        conn.execute(
+            text("""
+                INSERT INTO dom_project_keys (namespace, buyer_key, project_code, project_id, rule_version)
+                VALUES ('cluster', :bk, :pc, :pid, :rule)
+            """),
+            {"bk": f"pcl:{synth_cid2}:code:EPC1:", "pc": code_epc, "pid": ex_pid, "rule": projects.RULE},
+        )
+        for fid_m, sid_m in ((b_epc1_d["id"], "national-public-resources"), (b_epc1_e["id"], "jiangsu-ggzy-construction")):
+            conn.execute(
+                text("""
+                    INSERT INTO dom_project_cluster_members (
+                        cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup
+                    ) VALUES (:cid, :fid, :sid, 0, 'test_existing_row', 0.9, false)
+                    ON CONFLICT (fact_id) DO UPDATE SET cluster_id = EXCLUDED.cluster_id
+                """),
+                {"cid": synth_cid2, "fid": fid_m, "sid": sid_m},
+            )
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        with monkeypatch.context() as mp:
+            mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
+            res_ex = backfill.relink_pending_notices(plane[1], ext_reader, batch_size=50, force_recheck=True)
+    assert res_ex["confirmed"] >= 2
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        pids_cd = dict(conn.execute(
+            text("SELECT fact_id, project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [b_epc1_c["id"], b_epc1_d["id"], b_epc1_e["id"]]},
+        ).all())
+        assert pids_cd[b_epc1_c["id"]] == epc_pids[b_epc1_a["id"]]
+        assert pids_cd[b_epc1_d["id"]] == ex_pid
+        assert pids_cd[b_epc1_e["id"]] == ex_pid
 
 
 

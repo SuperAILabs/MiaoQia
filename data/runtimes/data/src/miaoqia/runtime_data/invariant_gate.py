@@ -1453,7 +1453,6 @@ def check_inv05_yield_and_classification(
                 FROM dom_proc_notices_current c
                 JOIN dom_fact_versions dv ON dv.fact_id = c.fact_id AND dv.version = c.current_version
                 WHERE {filt_sql}
-                  AND c.notice_type IN ('tender', 'prequalification', 'inquiry', 'consultation', 'negotiation', 'single_source', 'framework', 'price_limit')
                   AND jsonb_path_exists(dv.content, '$.lots[*].requirements[*]')
             """),
             filt_params,

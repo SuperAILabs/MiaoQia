@@ -1895,7 +1895,7 @@ type ProcurementProject struct {
 	Budget *Money `json:"budget,omitempty,omitzero"`
 
 	// Buyer corresponds to the JSON schema field "buyer".
-	Buyer OrgRef `json:"buyer"`
+	Buyer *OrgRef `json:"buyer,omitempty,omitzero"`
 
 	// Classification corresponds to the JSON schema field "classification".
 	Classification PublicFactMetaClassification `json:"classification"`

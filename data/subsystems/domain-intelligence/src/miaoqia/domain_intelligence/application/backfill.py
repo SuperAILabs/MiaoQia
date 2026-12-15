@@ -32,6 +32,7 @@ from .projects import (
     _is_project_compatible_for_stitch,
     _is_public_only_project,
     _member_order_dt,
+    _next_unused_resolution_rule,
     _no_conflicting_uscc,
     _project_key_aliases_ready,
     _selected_title_member,
@@ -82,6 +83,181 @@ def backfill(database, extractions, notice_ids):
         return sorted(results, key=lambda r: r["notice_id"])
 
 
+def _repair_confirmed_current_links(
+    database,
+    extractions,
+    *,
+    batch_size: int = 250,
+    after: str = "",
+) -> int:
+    """Repair notices confirmed in link tables whose dom_proc_notices_current.project_id is still NULL."""
+    repaired = 0
+    cursor = after
+    while True:
+        with database.tx() as conn:
+            rows = conn.execute(
+                text("""
+                    SELECT f.id,
+                           COALESCE(
+                               (
+                                   SELECT nl.project_id FROM dom_notice_links nl
+                                   WHERE nl.notice_id = f.id AND nl.status = 'confirmed' AND nl.project_id IS NOT NULL
+                                   ORDER BY nl.notice_version DESC LIMIT 1
+                               ),
+                               (
+                                   SELECT nlr.project_id FROM dom_notice_link_resolutions nlr
+                                   WHERE nlr.notice_id = f.id AND nlr.status = 'confirmed' AND nlr.project_id IS NOT NULL
+                                   ORDER BY nlr.recorded_at DESC LIMIT 1
+                               )
+                           ) AS confirmed_pid
+                    FROM dom_facts f
+                    JOIN dom_proc_notices_current cur ON cur.fact_id = f.id
+                    WHERE f.info_domain = 'INF-PROC'
+                      AND f.object_type = 'tendering.notice'
+                      AND f.id COLLATE "C" > :after
+                      AND cur.project_id IS NULL
+                      AND (
+                          EXISTS (
+                              SELECT 1 FROM dom_notice_links nl
+                              WHERE nl.notice_id = f.id AND nl.status = 'confirmed' AND nl.project_id IS NOT NULL
+                          )
+                          OR EXISTS (
+                              SELECT 1 FROM dom_notice_link_resolutions nlr
+                              WHERE nlr.notice_id = f.id AND nlr.status = 'confirmed' AND nlr.project_id IS NOT NULL
+                          )
+                      )
+                    ORDER BY f.id COLLATE "C"
+                    LIMIT :lim
+                """),
+                {"after": cursor, "lim": batch_size},
+            ).all()
+        if not rows:
+            break
+        cursor = rows[-1].id
+        for nid, confirmed_pid in rows:
+            if not confirmed_pid:
+                continue
+            with database.tx() as conn:
+                cluster_ready = _cluster_tables_ready(conn)
+                conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + confirmed_pid})
+                prev = fact_version(conn, confirmed_pid)
+                in_confirmed_deps = False
+                if prev is not None:
+                    in_confirmed_deps = conn.execute(
+                        text("""
+                            SELECT 1 FROM dom_project_dependencies
+                            WHERE project_id = :p AND project_version = :v AND notice_id = :n
+                            LIMIT 1
+                        """),
+                        {"p": confirmed_pid, "v": prev["version"], "n": nid},
+                    ).first() is not None
+                if in_confirmed_deps and prev is not None:
+                    members = conn.execute(
+                        text("""
+                            SELECT v.content FROM dom_project_dependencies d
+                            JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
+                            WHERE d.project_id = :p AND d.project_version = :v
+                        """),
+                        {"p": confirmed_pid, "v": prev["version"]},
+                    ).scalars().all()
+                    _sync_notices_current_project(conn, confirmed_pid, prev, members=members)
+                    if cluster_ready:
+                        conn.execute(
+                            text("""
+                                UPDATE dom_notice_canonical_keys
+                                SET project_id = :pid, updated_at = now()
+                                WHERE fact_id = :fid AND project_id IS NULL
+                            """),
+                            {"pid": confirmed_pid, "fid": nid},
+                        )
+                    repaired += 1
+                    continue
+
+                other_pid = conn.execute(
+                    text("""
+                        SELECT d.project_id FROM dom_project_dependencies d
+                        JOIN dom_facts pf ON pf.id = d.project_id AND pf.current_version = d.project_version
+                        WHERE d.notice_id = :n
+                        LIMIT 1
+                    """),
+                    {"n": nid},
+                ).scalar_one_or_none()
+                if other_pid:
+                    conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + other_pid})
+                    other_prev = fact_version(conn, other_pid)
+                    if other_prev is not None:
+                        other_members = conn.execute(
+                            text("""
+                                SELECT v.content FROM dom_project_dependencies d
+                                JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
+                                WHERE d.project_id = :p AND d.project_version = :v
+                            """),
+                            {"p": other_pid, "v": other_prev["version"]},
+                        ).scalars().all()
+                        _sync_notices_current_project(conn, other_pid, other_prev, members=other_members)
+                        if cluster_ready:
+                            conn.execute(
+                                text("""
+                                    UPDATE dom_notice_canonical_keys
+                                    SET project_id = :pid, updated_at = now()
+                                    WHERE fact_id = :fid AND project_id IS NULL
+                                """),
+                                {"pid": other_pid, "fid": nid},
+                            )
+                        repaired += 1
+                        continue
+
+                if prev is None:
+                    continue
+                proj_row = conn.execute(text("SELECT source_id, source_key FROM dom_facts WHERE id = :p"), {"p": confirmed_pid}).first()
+                notice = fact_version(conn, nid)
+                if proj_row is None or notice is None:
+                    continue
+                rev = extractions.revision(notice["revision_ref"])
+                if rev is None:
+                    continue
+                n_title = ((notice.get("title") or {}).get("value") or "").strip()
+                n_raw_code = (notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value")
+                n_code_norm, _, n_sub_tok, _ = normalize_project_code(n_raw_code)
+                n_scope = classify_project_scope(n_title)
+                n_sub = n_sub_tok or extract_subproject_or_lot_token(n_code_norm, n_title)
+                if not (
+                    _no_conflicting_uscc(conn, confirmed_pid, notice)
+                    and _is_project_compatible_for_stitch(
+                        prev,
+                        notice,
+                        notice_scope=n_scope,
+                        notice_sub=n_sub,
+                        max_days=365.0,
+                        allow_cross_source_public=True,
+                    )
+                ):
+                    continue
+                members = conn.execute(
+                    text("""
+                        SELECT v.content FROM dom_project_dependencies d
+                        JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
+                        WHERE d.project_id = :p AND d.project_version = :v
+                    """),
+                    {"p": confirmed_pid, "v": prev["version"]},
+                ).scalars().all()
+                members = [m for m in members if m["id"] != notice["id"]] + [notice]
+                written = _write_project(conn, rev, notice, confirmed_pid, members, prev, proj_row.source_id, proj_row.source_key)
+                active = written or prev
+                _sync_notices_current_project(conn, confirmed_pid, active, members=members)
+                if cluster_ready:
+                    conn.execute(
+                        text("""
+                            UPDATE dom_notice_canonical_keys
+                            SET project_id = :pid, updated_at = now()
+                            WHERE fact_id = :fid AND project_id IS NULL
+                        """),
+                        {"pid": confirmed_pid, "fid": nid},
+                    )
+                repaired += 1
+    return repaired
+
+
 def relink_pending_notices(
     database,
     extractions,
@@ -89,6 +265,7 @@ def relink_pending_notices(
     batch_size: int = 250,
     limit: int = 0,
     after: str = "",
+    force_recheck: bool = False,
 ) -> dict:
     """Re-evaluate pending/unlinked notices under current RULE using append-only dom_notice_link_resolutions."""
     if not 1 <= batch_size <= 500:
@@ -98,6 +275,9 @@ def relink_pending_notices(
     if after and not re.fullmatch(r"ntc_[0-9A-HJKMNP-TV-Z]{26}", after):
         raise ValueError("after must be a valid ntc_ id")
 
+    repaired_current_links = _repair_confirmed_current_links(
+        database, extractions, batch_size=batch_size, after=after,
+    )
     scanned = 0
     processed = 0
     confirmed = 0
@@ -115,25 +295,36 @@ def relink_pending_notices(
                            v.content->>'revision_ref' AS revision_ref
                     FROM dom_facts f
                     JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                    LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = f.id
                     WHERE f.info_domain = 'INF-PROC'
                       AND f.object_type = 'tendering.notice'
                       AND f.id COLLATE "C" > :after
-                      AND NOT EXISTS (
-                          SELECT 1 FROM dom_notice_links nl
-                          WHERE nl.notice_id = f.id AND nl.status = 'confirmed'
+                      AND NOT (
+                          (cur.fact_id IS NULL OR cur.project_id IS NOT NULL)
+                          AND EXISTS (
+                              SELECT 1 FROM dom_notice_links nl
+                              WHERE nl.notice_id = f.id AND nl.status = 'confirmed'
+                          )
                       )
                       AND NOT EXISTS (
                           SELECT 1 FROM dom_notice_link_resolutions nlr
                           WHERE nlr.notice_id = f.id
                             AND (
-                                nlr.status = 'confirmed'
-                                OR (nlr.notice_version = f.current_version AND nlr.rule_version = :rule)
+                                (
+                                    nlr.status = 'confirmed'
+                                    AND (cur.fact_id IS NULL OR cur.project_id IS NOT NULL)
+                                )
+                                OR (
+                                    NOT :force_recheck
+                                    AND nlr.notice_version = f.current_version
+                                    AND nlr.rule_version = :rule
+                                )
                             )
                       )
                     ORDER BY f.id COLLATE "C"
                     LIMIT :lim
                 """),
-                {"after": cursor, "rule": RULE, "lim": fetch},
+                {"after": cursor, "rule": RULE, "force_recheck": force_recheck, "lim": fetch},
             ).all()
         if not candidates:
             break
@@ -157,13 +348,21 @@ def relink_pending_notices(
                 already = conn.execute(
                     text("""
                         SELECT EXISTS (
-                            SELECT 1 FROM dom_notice_links WHERE notice_id = :n AND status = 'confirmed'
+                            SELECT 1 FROM dom_notice_links nl
+                            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = nl.notice_id
+                            WHERE nl.notice_id = :n AND nl.status = 'confirmed'
+                              AND (cur.fact_id IS NULL OR cur.project_id IS NOT NULL)
                             UNION ALL
-                            SELECT 1 FROM dom_notice_link_resolutions
-                            WHERE notice_id = :n AND (status = 'confirmed' OR (notice_version = :v AND rule_version = :rule))
+                            SELECT 1 FROM dom_notice_link_resolutions nlr
+                            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = nlr.notice_id
+                            WHERE nlr.notice_id = :n
+                              AND (
+                                  (nlr.status = 'confirmed' AND (cur.fact_id IS NULL OR cur.project_id IS NOT NULL))
+                                  OR (NOT :force_recheck AND nlr.notice_version = :v AND nlr.rule_version = :rule)
+                              )
                         )
                     """),
-                    {"n": nid, "v": notice["version"], "rule": RULE},
+                    {"n": nid, "v": notice["version"], "rule": RULE, "force_recheck": force_recheck},
                 ).scalar_one()
                 if already:
                     continue
@@ -178,24 +377,30 @@ def relink_pending_notices(
                 already_in_tx = conn.execute(
                     text("""
                         SELECT EXISTS (
-                            SELECT 1 FROM dom_notice_links WHERE notice_id = :n AND status = 'confirmed'
+                            SELECT 1 FROM dom_notice_links nl
+                            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = nl.notice_id
+                            WHERE nl.notice_id = :n AND nl.status = 'confirmed'
+                              AND (cur.fact_id IS NULL OR cur.project_id IS NOT NULL)
                             UNION ALL
-                            SELECT 1 FROM dom_notice_link_resolutions
-                            WHERE notice_id = :n AND status = 'confirmed'
+                            SELECT 1 FROM dom_notice_link_resolutions nlr
+                            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = nlr.notice_id
+                            WHERE nlr.notice_id = :n AND nlr.status = 'confirmed'
+                              AND (cur.fact_id IS NULL OR cur.project_id IS NOT NULL)
                         )
                     """),
                     {"n": notice["id"]},
                 ).scalar_one()
+                eff_rule = _next_unused_resolution_rule(conn, notice["id"], notice["version"], RULE) if not already_in_tx else RULE
                 if not already_in_tx:
-                    aggregate_notice(conn, rev, notice, resolution_rule=RULE)
+                    aggregate_notice(conn, rev, notice, resolution_rule=eff_rule)
                 res_row = conn.execute(
                     text("""
                         SELECT status, project_id FROM dom_notice_link_resolutions
                         WHERE notice_id = :n AND notice_version = :v
-                        ORDER BY (status = 'confirmed') DESC, (rule_version = :rule) DESC
+                        ORDER BY (status = 'confirmed') DESC, (rule_version = :rule) DESC, recorded_at DESC
                         LIMIT 1
                     """),
-                    {"n": notice["id"], "v": notice["version"], "rule": RULE},
+                    {"n": notice["id"], "v": notice["version"], "rule": eff_rule},
                 ).first()
                 if res_row is not None:
                     processed += 1
@@ -207,6 +412,8 @@ def relink_pending_notices(
 
     return {
         "rule": RULE,
+        "force_recheck": force_recheck,
+        "repaired_current_links": repaired_current_links,
         "scanned": scanned,
         "processed": processed,
         "confirmed": confirmed,

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.miaoqia.com/domains/procurement/procurement-project.schema.json",
-  "x-version": "1.4.0",
+  "x-version": "1.5.0",
   "title": "ProcurementProject 采购项目",
   "description": "采购项目的独立不可变聚合版本。字段prov指向所选公告版本证据，成员固定版本保存在聚合依赖中。当前实现支持有依据的招标/中标归并，其他生命周期不自动应用。",
   "type": "object",
@@ -15,7 +15,6 @@
     "info_domain",
     "stage",
     "title",
-    "buyer",
     "notice_ids",
     "lots"
   ],

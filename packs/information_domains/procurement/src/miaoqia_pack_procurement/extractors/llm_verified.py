@@ -3406,6 +3406,178 @@ def extract_model_only_overlay(
     return overlay
 
 
+def sanitize_llm_only_fact(
+    llm_fact: dict,
+    *,
+    doc: Document | None = None,
+    llm_evidence: dict[str, dict] | None = None,
+) -> tuple[dict, dict[str, dict], list[str]]:
+    """Re-verify and strip stale/dirty fields from an LLM-only revision when no rule extractor applies."""
+    if not isinstance(llm_fact, dict):
+        return {}, {}, []
+    sanitized = copy.deepcopy(llm_fact)
+    changed_fields: list[str] = []
+    notice_type = sanitized.get("notice_type")
+    title_val = (sanitized.get("title") or {}).get("value") if isinstance(sanitized.get("title"), dict) else ""
+    title_str = str(title_val or "")
+
+    if _is_junk_project_code_merge(sanitized.get("project_code")):
+        if "project_code" in sanitized:
+            sanitized.pop("project_code", None)
+            changed_fields.append("project_code")
+
+    if isinstance(sanitized.get("award_amount"), dict):
+        aw_raw = str(sanitized["award_amount"].get("raw") or "")
+        ev_ref = (sanitized["award_amount"].get("prov") or {}).get("evidence_ref") if isinstance(sanitized["award_amount"].get("prov"), dict) else None
+        ev_obj = llm_evidence.get(ev_ref) if (isinstance(llm_evidence, dict) and isinstance(ev_ref, str)) else None
+        if (_AGENCY_FEE_CONTEXT_RE.search(aw_raw) and not _AWARD_MONEY_CONTEXT_RE.search(aw_raw)) or (
+            doc is not None and isinstance(ev_obj, dict) and _locator_is_agency_fee_context(doc, ev_obj.get("locator"), aw_raw)
+        ):
+            sanitized.pop("award_amount", None)
+            changed_fields.append("award_amount")
+
+    if _is_inflated_total_investment_budget(sanitized.get("budget"), sanitized.get("max_price"), title_str):
+        if "budget" in sanitized:
+            sanitized.pop("budget", None)
+            changed_fields.append("budget")
+
+    for org_field in _MERGEABLE_ORG_FIELDS:
+        val = sanitized.get(org_field)
+        if not isinstance(val, dict):
+            continue
+        name_raw = val.get("name_raw")
+        if _is_junk_org_placeholder(name_raw) or (isinstance(name_raw, str) and is_junk_org_name(name_raw)):
+            sanitized.pop(org_field, None)
+            changed_fields.append(org_field)
+
+    if isinstance(sanitized.get("subject_categories"), list):
+        kept_sc = []
+        for it in sanitized["subject_categories"]:
+            if not isinstance(it, dict):
+                continue
+            cat_code = (it.get("category") or {}).get("code", "") if isinstance(it.get("category"), dict) else ""
+            if cat_code == "medical_equipment" and is_blocked_medical_title(title_str):
+                continue
+            if cat_code == "medical_consumables" and _is_blocked_medical_consumables_title(title_str):
+                continue
+            if cat_code == "it_software" and _is_blocked_it_software_title(title_str):
+                continue
+            if cat_code == "security_weak_current" and _is_blocked_security_weak_current_title(title_str):
+                continue
+            kept_sc.append(it)
+        if len(kept_sc) != len(sanitized["subject_categories"]):
+            changed_fields.append("subject_categories")
+            if kept_sc:
+                sanitized["subject_categories"] = kept_sc
+            else:
+                sanitized.pop("subject_categories", None)
+
+    if isinstance(sanitized.get("semantic_tags"), list):
+        kept_tags = [
+            it for it in sanitized["semantic_tags"]
+            if isinstance(it, dict)
+            and isinstance(it.get("value"), str)
+            and it["value"].strip()
+            and not ("SME" in str(it.get("category") or "") and _is_title_leak_sme(it["value"]))
+        ]
+        if len(kept_tags) != len(sanitized["semantic_tags"]):
+            changed_fields.append("semantic_tags")
+            if kept_tags:
+                sanitized["semantic_tags"] = kept_tags
+            else:
+                sanitized.pop("semantic_tags", None)
+
+    normalize_fact_procurement_category(sanitized)
+    if sanitized.get("procurement_category") != llm_fact.get("procurement_category"):
+        changed_fields.append("procurement_category")
+
+    if isinstance(sanitized.get("lots"), list):
+        doc_full_text = _doc_full_text(doc) if doc is not None else ""
+        kept_lots: list[dict] = []
+        lots_changed = False
+        for lot in sanitized["lots"]:
+            if not isinstance(lot, dict) or not isinstance(lot.get("lot_key"), str) or not lot["lot_key"].strip():
+                lots_changed = True
+                continue
+            if is_footnote_or_junk_lot_key(lot["lot_key"]):
+                lots_changed = True
+                continue
+            lot_title = (lot.get("name") or {}).get("value") if isinstance(lot.get("name"), dict) else ""
+            if _is_inflated_total_investment_budget(lot.get("budget"), lot.get("max_price") or sanitized.get("max_price"), str(lot_title or title_str)):
+                lot.pop("budget", None)
+                lots_changed = True
+            if lot.get("authorization_required") is True and doc is not None and not _OEM_AUTH_POSITIVE_RE.search(doc_full_text):
+                lot["authorization_required"] = False
+                lots_changed = True
+            if isinstance(lot.get("items"), list):
+                for it in lot["items"]:
+                    if isinstance(it, dict) and isinstance(it.get("brand_required"), dict):
+                        braw = it["brand_required"].get("value")
+                        if not isinstance(braw, str) or _is_junk_brand(braw):
+                            it.pop("brand_required", None)
+                            lots_changed = True
+            if isinstance(lot.get("requirements"), list):
+                if notice_type in _STRICT_NON_ELIGIBILITY_NOTICE_TYPES:
+                    lot.pop("requirements", None)
+                    lots_changed = True
+                else:
+                    reqs = [
+                        r for r in lot["requirements"]
+                        if isinstance(r, dict) and not _is_disqualification_reason((r.get("text") or {}).get("value"))
+                    ]
+                    if len(reqs) != len(lot["requirements"]):
+                        lots_changed = True
+                        if reqs:
+                            lot["requirements"] = reqs
+                        else:
+                            lot.pop("requirements", None)
+            if isinstance(lot.get("conditions"), dict):
+                cond = lot["conditions"]
+                if isinstance(cond.get("sme_policy"), dict) and _is_title_leak_sme(str(cond["sme_policy"].get("value") or "")):
+                    cond.pop("sme_policy", None)
+                    lots_changed = True
+                if isinstance(cond.get("consortium_terms"), dict) and (
+                    notice_type in _NON_ELIGIBILITY_NOTICE_TYPES
+                    or _is_winning_consortium_roster(cond["consortium_terms"].get("value"))
+                ):
+                    cond.pop("consortium_terms", None)
+                    lots_changed = True
+                if not cond:
+                    lot.pop("conditions", None)
+            if isinstance(lot.get("bid_results"), list):
+                kept_brs = []
+                for br in lot["bid_results"]:
+                    if not isinstance(br, dict) or not isinstance(br.get("bidder"), dict):
+                        lots_changed = True
+                        continue
+                    bname = br["bidder"].get("name_raw")
+                    if not isinstance(bname, str) or _is_junk_org_placeholder(bname) or is_junk_org_name(bname):
+                        lots_changed = True
+                        continue
+                    if isinstance(br.get("awarded_items"), list):
+                        for ai in br["awarded_items"]:
+                            if isinstance(ai, dict) and isinstance(ai.get("brand"), dict):
+                                braw = ai["brand"].get("value")
+                                if not isinstance(braw, str) or _is_junk_brand(braw):
+                                    ai.pop("brand", None)
+                                    lots_changed = True
+                    kept_brs.append(br)
+                if len(kept_brs) != len(lot["bid_results"]):
+                    lots_changed = True
+                    if kept_brs:
+                        lot["bid_results"] = kept_brs
+                    else:
+                        lot.pop("bid_results", None)
+            kept_lots.append(lot)
+        if lots_changed:
+            changed_fields.append("lots")
+            sanitized["lots"] = kept_lots
+
+    used_refs = {ref for _, ref in evidence_links([sanitized])}
+    pruned_ev = {k: copy.deepcopy(v) for k, v in (llm_evidence or {}).items() if k in used_refs}
+    return sanitized, pruned_ev, list(dict.fromkeys(changed_fields))
+
+
 def normalize_fact_procurement_category(fact: dict) -> bool:
     """Re-apply deterministic procurement_category rules to a merged fact; returns True if modified."""
     if not isinstance(fact, dict):

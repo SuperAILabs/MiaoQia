@@ -695,6 +695,14 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
 
     # Disqualification rules & IT subcategory rules via canon SSOT
     assert canon.is_disqualification_reason_text("资格审查不通过，未提供不分包声明") is True
+    assert canon.is_disqualification_reason_text("未提供不分包声明") is True
+    assert canon.is_disqualification_reason_text("总承包项目经理、施工负责人不是一级注册建造师，不符合招标文件要求") is True
+    assert canon.is_disqualification_reason_text(
+        "（2）项目负责人资格条件: 水利水电工程二级以上（含二级）注册建造师（不含临时）；注：如未按文件要求提供电子证书，该电子证书无效，视为项目负责人的资格不符合要求"
+    ) is False
+    assert canon.is_disqualification_reason_text(
+        "（12）信誉要求：①投标人被国家、江苏本省省级有关部门暂停招投标或市场准入资格且在公示处罚期内的；⑤企业受到有关部门行政处罚的，资格审查不予通过。"
+    ) is False
     assert canon.is_disqualification_reason_text("须提供类似业绩合同，未提供者不得分") is False
     assert "IT-商用成品软件" in canon.derive_it_subcategory_tags(
         "某厅2026年WPS正版软件及达梦数据库采购项目", [], ["it_software"], "goods"

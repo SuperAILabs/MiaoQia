@@ -57,7 +57,7 @@ from ..domain.notice_projection import (
 from .clusters import _cluster_tables_ready, resolve_buyer_uscc, upsert_buyer_alias
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@1.5.2"
+RULE = "procurement-project@1.5.3"
 
 
 def _is_public_only_project(proj: dict | None) -> bool:
@@ -1895,10 +1895,11 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
     body: dict = {
         "stage": stage,
         "title": selected["title"],
-        "buyer": buyer,
         "notice_ids": [n["id"] for n in ordered],
         "notice_refs": [{"id": n["id"], "version": n["version"]} for n in ordered],
     }
+    if isinstance(buyer, dict) and buyer:
+        body["buyer"] = buyer
     if project_code is not None:
         body["project_code"] = project_code
     first_pub = next(
@@ -3471,6 +3472,349 @@ def _resolve_fallback_project_id(
     return None
 
 
+_PROJECT_BOOTSTRAP_CLUSTER_STAGE_TYPES = frozenset({
+    "tender",
+    "negotiation",
+    "consultation",
+    "inquiry",
+    "prequalification",
+    "single_source",
+    "framework",
+    "candidate",
+    "award",
+    "contract",
+    "acceptance",
+})
+
+
+def _cluster_member_attrs(content: dict, source_id: str, fact_id: str, linked_pid: str | None = None) -> dict:
+    title_val = ((content.get("title") or {}).get("value") or "").strip()
+    raw_code = (content.get("project_code") or {}).get("value") or (content.get("notice_code") or {}).get("value")
+    code_norm, _code_base_norm, sub_tok, _is_he = normalize_project_code(raw_code)
+    buyer_obj = _effective_buyer(content)
+    return {
+        "fact_id": fact_id,
+        "source_id": source_id,
+        "content": content,
+        "linked_pid": linked_pid,
+        "title_val": title_val,
+        "code_norm": code_norm,
+        "eff_sub": sub_tok or extract_subproject_or_lot_token(code_norm, title_val),
+        "seq_tok": _extract_sequence_batch_token(title_val),
+        "scope": classify_project_scope(title_val),
+        "is_anc": _is_pure_ancillary_title(title_val),
+        "reg": effective_region_code(content),
+        "uscc": (buyer_obj.get("uscc") or "").strip(),
+        "buyer_name_raw": (buyer_obj.get("name_raw") or "").strip(),
+        "dt": _member_order_dt(content),
+    }
+
+
+def _cluster_buyers_compatible(a: dict, b: dict) -> bool:
+    if a["uscc"] and b["uscc"]:
+        return a["uscc"] == b["uscc"]
+    p_raw, n_raw = a["buyer_name_raw"], b["buyer_name_raw"]
+    if not (p_raw and n_raw):
+        return True
+    p_pk = _canon.org_profile_key(p_raw)
+    n_pk = _canon.org_profile_key(n_raw)
+    if p_pk and n_pk and p_pk == n_pk:
+        return True
+    p_aliases = {normalize_buyer_equiv_name(x) for x in _canon.expand_org_aliases(p_raw)} - {""}
+    n_aliases = {normalize_buyer_equiv_name(x) for x in _canon.expand_org_aliases(n_raw)} - {""}
+    if p_aliases and n_aliases and (p_aliases & n_aliases):
+        return True
+    p_bn = normalize_buyer_equiv_name(p_raw)
+    n_bn = normalize_buyer_equiv_name(n_raw)
+    if not (p_bn and n_bn):
+        return True
+    if p_bn == n_bn or p_bn in n_bn or n_bn in p_bn:
+        return True
+    return dice_3gram(p_bn, n_bn) >= 0.55
+
+
+def _next_unused_resolution_rule(conn, notice_id: str, notice_version: int, base_rule: str) -> str:
+    existing = set(
+        conn.execute(
+            text("""
+                SELECT rule_version FROM dom_notice_link_resolutions
+                WHERE notice_id = :n AND notice_version = :v
+            """),
+            {"n": notice_id, "v": notice_version},
+        ).scalars().all()
+    )
+    if base_rule not in existing:
+        return base_rule
+    idx = 1
+    while f"{base_rule}#r{idx}" in existing:
+        idx += 1
+    return f"{base_rule}#r{idx}"
+
+
+def _bootstrap_cluster_project(
+    conn,
+    revision,
+    notice: dict,
+    *,
+    resolution_rule: str | None = None,
+) -> tuple[str, dict | None, bool] | None:
+    """Attach to or bootstrap a public multi-member project when cluster cohesion holds without a full identity key."""
+    if not _cluster_tables_ready(conn):
+        return None
+    source_id = revision.source_id
+    if source_id not in NAMESPACES or notice.get("notice_type") not in PROJECT_ELIGIBLE_NOTICE_TYPES:
+        return None
+    notice_tags = sorted(t for t in (notice.get("rights_tags") or ()) if isinstance(t, str))
+    if notice.get("classification") != "public" or notice_tags != [f"public:{source_id}"]:
+        return None
+
+    cluster_ids = conn.execute(
+        text("""
+            SELECT cluster_id FROM dom_project_cluster_members
+            WHERE fact_id = :fid
+            ORDER BY cluster_id
+            LIMIT 8
+        """),
+        {"fid": notice["id"]},
+    ).scalars().all()
+    if not cluster_ids:
+        return None
+
+    n_attrs = _cluster_member_attrs(notice, source_id, notice["id"])
+
+    for cluster_id in cluster_ids:
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"pp:cluster:{cluster_id}"})
+        rows = conn.execute(
+            text("""
+                SELECT m.fact_id, m.source_id, v.content,
+                       COALESCE(
+                           cur.project_id,
+                           (
+                               SELECT nl.project_id FROM dom_notice_links nl
+                               WHERE nl.notice_id = m.fact_id AND nl.status = 'confirmed' AND nl.project_id IS NOT NULL
+                               ORDER BY nl.notice_version DESC LIMIT 1
+                           ),
+                           (
+                               SELECT nlr.project_id FROM dom_notice_link_resolutions nlr
+                               WHERE nlr.notice_id = m.fact_id AND nlr.status = 'confirmed' AND nlr.project_id IS NOT NULL
+                               ORDER BY nlr.recorded_at DESC LIMIT 1
+                           )
+                       ) AS linked_pid
+                FROM dom_project_cluster_members m
+                JOIN dom_facts f ON f.id = m.fact_id
+                JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                WHERE m.cluster_id = :cid
+                ORDER BY m.fact_id
+                LIMIT 64
+            """),
+            {"cid": cluster_id},
+        ).all()
+
+        cohort: list[dict] = []
+        for r in rows:
+            content = notice if r.fact_id == notice["id"] else r.content
+            if not isinstance(content, dict) or r.source_id not in NAMESPACES:
+                continue
+            if content.get("notice_type") not in PROJECT_ELIGIBLE_NOTICE_TYPES:
+                continue
+            tags = sorted(t for t in (content.get("rights_tags") or ()) if isinstance(t, str))
+            if content.get("classification") != "public" or tags != [f"public:{r.source_id}"]:
+                continue
+            m = _cluster_member_attrs(content, r.source_id, r.fact_id, r.linked_pid)
+            if (m["eff_sub"] or "") != (n_attrs["eff_sub"] or ""):
+                continue
+            if (m["seq_tok"] or "") != (n_attrs["seq_tok"] or ""):
+                continue
+            if m["scope"] and n_attrs["scope"] and m["scope"] != n_attrs["scope"]:
+                continue
+            if m["is_anc"] != n_attrs["is_anc"]:
+                continue
+            if not region_compatible(m["reg"], n_attrs["reg"]):
+                continue
+            if m["dt"] is not None and n_attrs["dt"] is not None:
+                if abs((n_attrs["dt"] - m["dt"]).total_seconds()) / 86400.0 > 365.0:
+                    continue
+            if not _cluster_buyers_compatible(m, n_attrs):
+                continue
+            cohort.append(m)
+
+        if not any(m["fact_id"] == notice["id"] for m in cohort):
+            cohort.append(n_attrs)
+        if len(cohort) < 2:
+            continue
+        if not any(m["content"].get("notice_type") in _PROJECT_BOOTSTRAP_CLUSTER_STAGE_TYPES for m in cohort):
+            continue
+
+        # Pairwise buyer/USCC sanity across the entire cohort (prevents a buyerless member bridging two buyers).
+        usccs = {m["uscc"] for m in cohort if m["uscc"]}
+        if len(usccs) > 1:
+            continue
+        pairwise_ok = True
+        for i in range(len(cohort)):
+            for j in range(i + 1, len(cohort)):
+                if not _cluster_buyers_compatible(cohort[i], cohort[j]):
+                    pairwise_ok = False
+                    break
+            if not pairwise_ok:
+                break
+        if not pairwise_ok:
+            continue
+
+        existing_pids = sorted({m["linked_pid"] for m in cohort if m["linked_pid"]})
+        if len(existing_pids) > 1:
+            continue
+
+        target_pid: str | None = None
+        if len(existing_pids) == 1:
+            cand_pid = existing_pids[0]
+            cand_prev = fact_version(conn, cand_pid)
+            if (
+                _is_public_only_project(cand_prev)
+                and _no_conflicting_uscc(conn, cand_pid, notice)
+                and _is_project_compatible_for_stitch(
+                    cand_prev,
+                    notice,
+                    notice_scope=n_attrs["scope"],
+                    notice_sub=n_attrs["eff_sub"],
+                    max_days=365.0,
+                    allow_cross_source_public=True,
+                )
+            ):
+                target_pid = cand_pid
+            else:
+                continue
+
+        ns_key = "cluster"
+        bk_key = f"pcl:{cluster_id}:{n_attrs['eff_sub'] or ''}:{n_attrs['seq_tok'] or ''}"
+        anchor = sorted(
+            cohort,
+            key=lambda m: (
+                0 if (m["uscc"] or m["buyer_name_raw"]) else 1,
+                0 if m["code_norm"] else 1,
+                _NOTICE_TYPE_TITLE_PRIORITY.get(m["content"].get("notice_type") or "", 9),
+                m["fact_id"],
+            ),
+        )[0]
+        code_or_title_key = anchor["code_norm"] or normalize_core_title(anchor["title_val"]) or anchor["fact_id"]
+        if target_pid is None:
+            existing_row = conn.execute(
+                text("""
+                    SELECT project_id FROM dom_project_keys
+                    WHERE namespace = :n AND buyer_key = :b AND project_code = :c
+                """),
+                {"n": ns_key, "b": bk_key, "c": code_or_title_key},
+            ).first()
+            if existing_row is not None:
+                ex_prev = fact_version(conn, existing_row.project_id)
+                if (
+                    _is_public_only_project(ex_prev)
+                    and _no_conflicting_uscc(conn, existing_row.project_id, notice)
+                    and _is_project_compatible_for_stitch(
+                        ex_prev,
+                        notice,
+                        notice_scope=n_attrs["scope"],
+                        notice_sub=n_attrs["eff_sub"],
+                        max_days=365.0,
+                        allow_cross_source_public=True,
+                    )
+                ):
+                    target_pid = existing_row.project_id
+                else:
+                    continue
+
+        if target_pid is not None:
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + target_pid})
+            prev = fact_version(conn, target_pid)
+            proj_row = conn.execute(text("SELECT source_id, source_key FROM dom_facts WHERE id=:p"), {"p": target_pid}).first()
+            if prev is None or proj_row is None:
+                continue
+            members = conn.execute(
+                text("""
+                    SELECT v.content FROM dom_project_dependencies d
+                    JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
+                    WHERE d.project_id = :p AND d.project_version = :v
+                """),
+                {"p": target_pid, "v": prev["version"]},
+            ).scalars().all()
+            members = [m for m in members if m["id"] != notice["id"]] + [notice]
+            written = _write_project(conn, revision, notice, target_pid, members, prev, proj_row.source_id, proj_row.source_key)
+            active = written or prev
+            _sync_notices_current_project(conn, target_pid, active, members=members)
+            if written and prev.get("stage") != written.get("stage"):
+                _emit(conn, "project.stage_changed", notice, target_pid, written["rights_tags"],
+                      **{"from": prev.get("stage"), "to": written["stage"]})
+            return target_pid, active, False
+
+        proj_source_id = NAMESPACES.get(anchor["source_id"]) or f"{anchor['source_id']}:buyer-project-code"
+        proj_source_key = f"{bk_key}:{code_or_title_key}"
+        cohort_contents = [m["content"] for m in cohort]
+        target_pid = ids.new("pp")
+        written = _write_project(conn, revision, notice, target_pid, cohort_contents, None, proj_source_id, proj_source_key)
+        conn.execute(
+            text("""
+                INSERT INTO dom_project_keys VALUES (:n, :b, :c, :p, :r)
+                ON CONFLICT (namespace, buyer_key, project_code) DO NOTHING
+            """),
+            {"n": ns_key, "b": bk_key, "c": code_or_title_key, "p": target_pid, "r": RULE},
+        )
+        _sync_notices_current_project(conn, target_pid, written, members=cohort_contents)
+        base_res_rule = resolution_rule or RULE
+        for m in cohort:
+            if m["fact_id"] == notice["id"]:
+                continue
+            sib = m["content"]
+            conn.execute(
+                text("""
+                    UPDATE dom_notice_canonical_keys
+                    SET project_id = :pid, updated_at = now()
+                    WHERE fact_id = :fid AND project_id IS NULL
+                """),
+                {"pid": target_pid, "fid": sib["id"]},
+            )
+            already_sib = conn.execute(
+                text("""
+                    SELECT 1 FROM dom_notice_link_resolutions
+                    WHERE notice_id = :n AND status = 'confirmed' AND project_id = :p
+                    LIMIT 1
+                """),
+                {"n": sib["id"], "p": target_pid},
+            ).first() is not None
+            if not already_sib:
+                sib_rule = _next_unused_resolution_rule(conn, sib["id"], int(sib["version"]), base_res_rule)
+                sib_reason = {
+                    "rule": sib_rule,
+                    "source_id": m["source_id"],
+                    "identity": None,
+                    "project_code": sib.get("project_code"),
+                    "buyer": sib.get("buyer"),
+                    "project_version": written["version"],
+                    "lots": "unconfirmed: no cross-notice lot evidence",
+                    "fallback_rule": "tier2c_cluster_bootstrap",
+                }
+                conn.execute(
+                    text("""
+                        INSERT INTO dom_notice_link_resolutions
+                            (notice_id, notice_version, rule_version, project_id, status, reason)
+                        VALUES (:n, :v, :r, :p, 'confirmed', CAST(:reason AS jsonb))
+                        ON CONFLICT (notice_id, notice_version, rule_version) DO NOTHING
+                    """),
+                    {
+                        "n": sib["id"],
+                        "v": int(sib["version"]),
+                        "r": sib_rule,
+                        "p": target_pid,
+                        "reason": json.dumps(sib_reason, ensure_ascii=False),
+                    },
+                )
+            _emit(conn, "project.linked", sib, target_pid, written["rights_tags"],
+                  method="attribute_match", confidence=0.88, status="confirmed")
+            if sib.get("notice_type") == "award":
+                _emit(conn, "result.published", sib, target_pid, written["rights_tags"], stage="award", lot_ids=[])
+        return target_pid, written, True
+    return None
+
+
 def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = None):
     buyer_obj = _effective_buyer(notice)
     reg_code = effective_region_code(notice)
@@ -3934,7 +4278,7 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                 notice_scope=classify_project_scope(title_val),
                 notice_sub=notice_sub,
                 max_days=max_days,
-                allow_cross_source_public=(cand_rule in ("tier2_cross_source_high_entropy_code", "tier2b_cross_source_title_for_pending_buyer", "tier2_cross_source_cluster_sibling")),
+                allow_cross_source_public=(cand_rule in ("tier1b_cross_source_high_entropy_code", "tier2_cross_source_high_entropy_code", "tier2b_cross_source_title_for_pending_buyer", "tier2_cross_source_cluster_sibling")),
             ) and _no_conflicting_uscc(conn, fb_pid, notice):
                 members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d
                     JOIN dom_fact_versions v ON v.fact_id=d.notice_id AND v.version=d.notice_version
@@ -4103,6 +4447,15 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     if project and (not prev or prev["stage"] != project["stage"]):
                         _emit(conn, "project.stage_changed", notice, project_id, project["rights_tags"],
                               **{"from": prev["stage"] if prev else None, "to": project["stage"]})
+    if project_id is None and status in ("pending_buyer", "pending_project_code"):
+        boot = _bootstrap_cluster_project(conn, revision, notice, resolution_rule=resolution_rule)
+        if boot is not None:
+            project_id, active_project, created_via_cluster = boot
+            project = active_project if created_via_cluster else None
+            status = "confirmed"
+            link_method = "attribute_match"
+            link_confidence = 0.88
+            fallback_rule = "tier2c_cluster_bootstrap"
 
     reason = {"rule": resolution_rule or RULE, "source_id": revision.source_id, "identity": identity,
               "project_code": notice.get("project_code"), "buyer": notice.get("buyer"),
@@ -4164,7 +4517,7 @@ def _write_project(conn, revision, notice, project_id, members, prev, source_id,
     ).hexdigest()
     project = write_version(conn, revision, body, fact_id=project_id, version=prev["version"] if prev else 0,
                             prev=prev, object_type=PROJECT_TYPE, model=models.ProcurementProject,
-                            schema_version="1.4.0", source_id=source_id, source_key=source_key,
+                            schema_version="1.4.0" if "buyer" in body else "1.5.0", source_id=source_id, source_key=source_key,
                             derivation_key=derivation, rights_tags=rights, compare_evidence=True, defer_closure=True)
     if project:
         for member in members:

@@ -19,6 +19,7 @@ from miaoqia.sdk import (
 from miaoqia.sdk.canon import (
     clean_org_name,
     disqualification_stop_headings,
+    is_disqualification_reason_text,
     is_junk_org,
     is_tender_disqualification_block,
 )
@@ -122,7 +123,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.16"
+    version = "0.5.17"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -542,7 +543,7 @@ class TenderNoticeExtractor:
         _disq_stop_heads = disqualification_stop_headings()
 
         def _is_disq(txt: str) -> bool:
-            return is_tender_disqualification_block(txt)
+            return is_tender_disqualification_block(txt) or is_disqualification_reason_text(txt)
 
         start = next(
             (

@@ -265,7 +265,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
     from miaoqia.domain_intelligence.application.backfill import refresh_projects
     from test_projects import _materialize, _revisions
 
-    assert projects.RULE == "procurement-project@1.5.2"
+    assert projects.RULE == "procurement-project@1.5.3"
     revs = _revisions(plane)
     with monkeypatch.context() as mp:
         mp.setattr(projects, "RULE", "procurement-project@0.4.0")
@@ -293,7 +293,7 @@ def test_wave5a_refresh_projects_rule_bump_prevents_derivation_collision(plane, 
         first = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
         second = refresh_projects(plane[1], plane[3].extractions, batch_size=10)
 
-    assert first["rule"] == "procurement-project@1.5.2"
+    assert first["rule"] == "procurement-project@1.5.3"
     assert first["updated"] == 1
     assert second["updated"] == 0
     (refreshed,) = _projects(plane)
@@ -399,12 +399,12 @@ def test_wave13b_relink_pending_stitches_same_source_cluster_siblings(plane, mon
     with reqctx.use(reqctx.service("domain-intelligence")):
         summary = relink_pending_notices(plane[1], reader, batch_size=10)
 
-    assert summary["rule"] == "procurement-project@1.5.2"
+    assert summary["rule"] == "procurement-project@1.5.3"
     assert summary["confirmed"] >= 1
     with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
         st, pid, reason = conn.execute(text("""
             SELECT status, project_id, reason FROM dom_notice_link_resolutions
-            WHERE notice_id = :n AND rule_version = 'procurement-project@1.5.2'
+            WHERE notice_id = :n AND rule_version = 'procurement-project@1.5.3'
         """), {"n": aid}).one()
         assert st == "confirmed" and pid == proj_before["id"]
         assert reason.get("fallback_rule") == "tier2_same_source_cluster_sibling"
@@ -885,6 +885,120 @@ def test_wave20_pass1b_consolidation_updates_award_lines_and_emits_outbox_real_p
     assert len(pids) == 1 and pids[0] is not None
     assert al_pids == pids
     assert n1["id"] in new_subjects or n2["id"] in new_subjects
+
+
+def test_wave20_relink_pending_force_recheck_and_drift_repair_real_pg(plane, monkeypatch):
+    """P0 #2: force_recheck bypasses same RULE pending lock via #r1, and Step 0 repairs confirmed-vs-NULL cur drift."""
+    from miaoqia.domain_intelligence.application import backfill, clusters
+    from miaoqia.kernel import ids, reqctx
+    from test_projects import _materialize, _revisions
+
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+    revs_map: dict[str, object] = {}
+
+    def _mk(tpl, src_id, key, *, ntype, code, buyer, title, pub_at="2026-10-08T08:00:00Z"):
+        f = copy.deepcopy(list(tpl.facts))
+        f[0]["notice_type"] = ntype
+        f[0]["project_code"] = {"value": code, "prov": prov}
+        if buyer is None:
+            f[0].pop("buyer", None)
+        else:
+            f[0]["buyer"] = {"name_raw": buyer, "prov": prov}
+        f[0]["title"] = {"value": title, "prov": prov}
+        f[0]["location"] = {"code": "340100", "name_raw": "合肥市", "prov": prov}
+        f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
+        rev = dataclasses.replace(tpl, id=ids.new("exr"), source_id=src_id, source_key=key, rights_tags=(f"public:{src_id}",), facts=tuple(f))
+        revs_map[rev.id] = rev
+        return _materialize(plane, rev)[0]
+
+    ext_reader = types.SimpleNamespace(revision=lambda ref: revs_map.get(ref) or plane[3].extractions.revision(ref))
+
+    with monkeypatch.context() as mp:
+        mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
+        mp.setattr(projects, "_bootstrap_cluster_project", lambda *a, **k: None)
+        p1 = _mk(tender, "anhui-ggzy-construction", "p0-fr-1", ntype="tender", code="E3401002026FR001", buyer=None, title="某学院实验室设备采购招标公告")
+        p2 = _mk(award, "national-public-resources", "p0-fr-2", ntype="award", code="E3401002026FR001", buyer="某学院", title="某学院实验室设备采购中标公告", pub_at="2026-10-15T08:00:00Z")
+
+        with reqctx.use(reqctx.service("domain-intelligence")):
+            # Seed a pending_buyer resolution row at current RULE
+            first_run = backfill.relink_pending_notices(plane[1], ext_reader, batch_size=50, force_recheck=False)
+            assert first_run["rule"] == projects.RULE
+            # Without force_recheck and before clustering, second run finds 0 pending at RULE
+            no_force = backfill.relink_pending_notices(plane[1], ext_reader, batch_size=50, force_recheck=False)
+            assert no_force["scanned"] == 0
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        # Build cluster and simulate confirmed-vs-NULL drift on p2 while using force_recheck for p1
+        clusters.backfill_clusters(plane[1], batch_size=50)
+
+    # Confirm p2 normally, then null out its cur.project_id to verify Step 0 repair
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        p2_pid = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"), {"fid": p2["id"]}).scalar_one()
+        assert p2_pid is not None
+        conn.execute(
+            text("UPDATE dom_proc_notices_current SET project_id = NULL WHERE fact_id = :fid"),
+            {"fid": p2["id"]},
+        )
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        forced = backfill.relink_pending_notices(plane[1], ext_reader, batch_size=50, force_recheck=True)
+    assert forced["force_recheck"] is True
+    assert forced["repaired_current_links"] >= 1
+    assert forced["confirmed"] >= 1
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        pid_map = dict(conn.execute(
+            text("SELECT fact_id, project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [p1["id"], p2["id"]]},
+        ).all())
+        r1_row = conn.execute(
+            text("""
+                SELECT rule_version, status, project_id FROM dom_notice_link_resolutions
+                WHERE notice_id = :fid AND status = 'confirmed'
+                ORDER BY recorded_at DESC LIMIT 1
+            """),
+            {"fid": p1["id"]},
+        ).first()
+    assert pid_map[p1["id"]] is not None and pid_map[p1["id"]] == pid_map[p2["id"]] == p2_pid
+    assert r1_row is not None and r1_row[0].startswith(projects.RULE + "#r")
+
+    # Exercise Step 0 append-missing-member branch (confirmed in dom_notice_link_resolutions for p2_pid,
+    # cur.project_id IS NULL, and notice NOT yet present in dom_project_dependencies of p2_pid)
+    with monkeypatch.context() as mp:
+        mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
+        mp.setattr(projects, "_bootstrap_cluster_project", lambda *a, **k: None)
+        p3 = _mk(
+            award, "anhui-government-procurement-spa", "p0-fr-3",
+            ntype="contract", code="E3401002026FR001", buyer=None,
+            title="某学院实验室设备采购合同公告", pub_at="2026-10-20T08:00:00Z",
+        )
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        conn.execute(
+            text("""
+                INSERT INTO dom_notice_link_resolutions
+                    (notice_id, notice_version, rule_version, project_id, status, reason)
+                VALUES (:fid, 1, :rule, :pid, 'confirmed', '{"test": "append_missing_member"}'::jsonb)
+            """),
+            {"fid": p3["id"], "rule": projects.RULE + "#drift", "pid": p2_pid},
+        )
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        repaired_append = backfill.relink_pending_notices(plane[1], ext_reader, batch_size=50, force_recheck=False)
+    assert repaired_append["repaired_current_links"] >= 1
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        p3_cur = conn.execute(
+            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
+            {"fid": p3["id"]},
+        ).scalar_one()
+        p3_dep = conn.execute(
+            text("""
+                SELECT count(*) FROM dom_project_dependencies d
+                JOIN dom_facts pf ON pf.id = d.project_id AND pf.current_version = d.project_version
+                WHERE d.project_id = :pid AND d.notice_id = :fid
+            """),
+            {"pid": p2_pid, "fid": p3["id"]},
+        ).scalar_one()
+    assert p3_cur == p2_pid and p3_dep == 1
 
 
 
