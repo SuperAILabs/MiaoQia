@@ -225,6 +225,28 @@ class OrganizationProfileReader:
                 roles=roles,
             )
 
+    def role_fact_ids(
+        self,
+        profile: PublicOrgProfile,
+        *,
+        role: str,
+        allowed_sources: frozenset[str],
+        include_name_only: bool = False,
+        deadline=None,
+    ) -> set[str]:
+        if not allowed_sources:
+            return set()
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(store.text("SET TRANSACTION READ ONLY"))
+            return store.list_profile_role_fact_ids(
+                conn,
+                uscc=profile.uscc,
+                name_norm=profile.name_norm,
+                role=role,
+                allowed_sources=allowed_sources,
+                include_name_only=include_name_only,
+            )
+
     def count_role_facts(
         self,
         profile: PublicOrgProfile,
@@ -234,18 +256,15 @@ class OrganizationProfileReader:
         include_name_only: bool = False,
         deadline=None,
     ) -> int:
-        if not allowed_sources:
-            return 0
-        with self.database.tx(deadline=deadline) as conn:
-            conn.execute(store.text("SET TRANSACTION READ ONLY"))
-            return store.count_profile_role_facts(
-                conn,
-                uscc=profile.uscc,
-                name_norm=profile.name_norm,
+        return len(
+            self.role_fact_ids(
+                profile,
                 role=role,
                 allowed_sources=allowed_sources,
                 include_name_only=include_name_only,
+                deadline=deadline,
             )
+        )
 
     def org_aliases(self, profile: PublicOrgProfile, *, deadline=None) -> list[str]:
         seen: set[str] = {profile.display_name}

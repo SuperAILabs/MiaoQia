@@ -1406,6 +1406,62 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     member_disc=single_lot_discs.get(m["id"]),
                 )
 
+    if not any_multi_lot and not split_by_title and len(grouped) == 2 and "k:1" in grouped:
+        other_gkey = next((gk for gk in grouped if gk != "k:1"), None)
+        if other_gkey and other_gkey != "k:all":
+            other_lk = str(grouped[other_gkey].get("lot_key") or "").strip().upper()
+            has_explicit_lot1 = any(
+                (single_lot_discs.get(tm["id"]) or "") in ("seg:1", "lot:1", "phase:1")
+                or bool(re.search(
+                    r"(?:^|[\s(\[（【\-—_:：])(?:第?\s*0*[1一Ⅰ]\s*(?:采购包|标段|标包|分包|包件|标项|包)|(?:采购包|标段|标包|分包|包件|标项|包)\s*0*[1一Ⅰ](?![0-9A-Za-z]))",
+                    (((tm.get("lots") or [{}])[0].get("name") or {}).get("value") or "")
+                    if isinstance(tm.get("lots"), list) and tm.get("lots") and isinstance(tm["lots"][0], dict)
+                    else "",
+                ))
+                for tm in touching["k:1"]
+            )
+            if not has_explicit_lot1 and re.fullmatch(r"[A-Z][A-Z0-9_-]*\d+[A-Z0-9_-]*", other_lk):
+                k1_entry = grouped.pop("k:1")
+                k1_touching = touching.pop("k:1", [])
+                other_entry = grouped[other_gkey]
+                touch_seen = {tm.get("id") for tm in touching[other_gkey]}
+                for tm in k1_touching:
+                    if tm.get("id") not in touch_seen:
+                        touch_seen.add(tm.get("id"))
+                        touching[other_gkey].append(tm)
+                for dk, dv in k1_entry["_deadlines"].items():
+                    other_entry["_deadlines"].setdefault(dk, dv)
+                for k_field in (
+                    "procurement_category", "budget", "max_price", "consortium_allowed", "authorization_required",
+                    "conditions", "project_name", "project_code", "project_owner", "estimated_contract_amount",
+                    "items", "requirements", "ending",
+                ):
+                    if k_field not in other_entry and k_field in k1_entry:
+                        other_entry[k_field] = k1_entry[k_field]
+                for c_item in k1_entry["_candidates"]:
+                    BidderMergePolicy.merge_candidate_row(
+                        other_entry["_candidates"],
+                        other_entry["_cand_by_name"],
+                        c_item,
+                    )
+                for w_item in k1_entry["_winners"]:
+                    BidderMergePolicy.merge_winner_row(
+                        other_entry["_winners"],
+                        other_entry["_win_by_name"],
+                        other_entry["_win_seen"],
+                        other_entry["_flat_win_indices"],
+                        w_item,
+                    )
+                if other_entry["_notice_award"] is None and k1_entry["_notice_award"] is not None:
+                    other_entry["_notice_award"] = k1_entry["_notice_award"]
+                for c_amt, c_dec in k1_entry["_contract_amts"]:
+                    amt_k = (c_amt.get("currency"), _format_decimal_str(c_dec))
+                    if amt_k not in other_entry["_contract_amt_seen"]:
+                        other_entry["_contract_amt_seen"].add(amt_k)
+                        other_entry["_contract_amts"].append((c_amt, c_dec))
+                if k1_entry["_amended_budget"]:
+                    other_entry["_amended_budget"] = True
+
     if len(grouped) >= 2:
         for fgkey, fentry in grouped.items():
             flat_idxs = fentry["_flat_win_indices"]
@@ -1423,6 +1479,54 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     w for idx, w in enumerate(fentry["_winners"])
                     if not (idx in flat_idxs and _win_dedupe_pair(w) in other_pairs)
                 ]
+
+        # Repeated multi-winner broadcast suppression: when >=2 separate single-lot award notices
+        # embed the identical multi-winner table, disambiguate via candidates or collapse once into k:all.
+        sig_to_gkeys: dict[frozenset[tuple[str, str]], list[str]] = {}
+        for gk, ge in grouped.items():
+            if gk == "k:all" or len(ge["_winners"]) < 2:
+                continue
+            aw_members = [tm for tm in touching[gk] if tm.get("notice_type") == "award"]
+            if not aw_members or not all(len(tm.get("lots") or ()) <= 1 for tm in aw_members):
+                continue
+            pairs = {p for w in ge["_winners"] if (p := _win_dedupe_pair(w)) is not None}
+            if len(pairs) >= 2:
+                sig_to_gkeys.setdefault(frozenset(pairs), []).append(gk)
+        for sig, dup_gkeys in sig_to_gkeys.items():
+            if len(dup_gkeys) < 2:
+                continue
+            remaining_dups: list[str] = []
+            for gk in dup_gkeys:
+                ge = grouped[gk]
+                cand_names = set(ge["_cand_by_name"])
+                if cand_names:
+                    matched = [
+                        w for w in ge["_winners"]
+                        if _normalize_buyer_key_name((w.get("bidder") or {}).get("name_raw") or "") in cand_names
+                    ]
+                    if 1 <= len(matched) < len(ge["_winners"]):
+                        ge["_winners"] = matched
+                        continue
+                remaining_dups.append(gk)
+            if len(remaining_dups) >= 2:
+                rep_entry = grouped[remaining_dups[0]]
+                unscoped = _get_or_create_group("k:all", "all", None)
+                if not touching["k:all"] and touching[remaining_dups[0]]:
+                    touching["k:all"].extend(touching[remaining_dups[0]])
+                for w in rep_entry["_winners"]:
+                    BidderMergePolicy.merge_winner_row(
+                        unscoped["_winners"],
+                        unscoped["_win_by_name"],
+                        unscoped["_win_seen"],
+                        unscoped["_flat_win_indices"],
+                        w,
+                    )
+                for gk in remaining_dups:
+                    ge = grouped[gk]
+                    if unscoped["_notice_award"] is None and ge["_notice_award"] is not None:
+                        unscoped["_notice_award"] = ge["_notice_award"]
+                    ge["_winners"] = []
+                    ge["_notice_award"] = None
 
     out: list[dict] = []
     amend_only_ids: set[str] = set()
@@ -1500,19 +1604,20 @@ def _sum_lot_budgets(
     *,
     amend_only_lot_ids: set[str] | None = None,
 ) -> tuple[dict | None, Decimal | None, str | None]:
-    if len(merged_lots) < 2:
+    real_lots = [l for l in merged_lots if isinstance(l, dict) and l.get("lot_key") != "all"]
+    if len(real_lots) < 2:
         return None, None, None
-    if amend_only_lot_ids and any(l.get("id") in amend_only_lot_ids for l in merged_lots):
+    if amend_only_lot_ids and any(l.get("id") in amend_only_lot_ids for l in real_lots):
         return None, None, None
-    currencies = {(l.get("budget") or {}).get("currency") for l in merged_lots if isinstance(l.get("budget"), dict)}
-    if len(merged_lots) != sum(1 for l in merged_lots if isinstance(l.get("budget"), dict)):
+    currencies = {(l.get("budget") or {}).get("currency") for l in real_lots if isinstance(l.get("budget"), dict)}
+    if len(real_lots) != sum(1 for l in real_lots if isinstance(l.get("budget"), dict)):
         return None, None, None
     if len(currencies) != 1 or None in currencies:
         return None, None, None
     cur = next(iter(currencies))
     total = Decimal(0)
     try:
-        for l in merged_lots:
+        for l in real_lots:
             val = Decimal(str(l["budget"]["value"]))
             if not val.is_finite() or val < Decimal(0):
                 return None, None, None
@@ -1523,7 +1628,7 @@ def _sum_lot_budgets(
     if "." in val_str:
         val_str = val_str.rstrip("0").rstrip(".") or "0"
     out = {"value": val_str, "currency": cur}
-    first_prov = merged_lots[0]["budget"].get("prov")
+    first_prov = real_lots[0]["budget"].get("prov")
     if isinstance(first_prov, dict):
         out["prov"] = first_prov
     return out, total, cur

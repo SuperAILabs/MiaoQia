@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 
 from miaoqia.sdk import (
     Document,
@@ -53,14 +54,19 @@ from .table_grid import DOMTableGridParser, KvTableReader, _clean_kv_label
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
 
 NOTICE_CODE_LABELS = ["招标编号", "项目编号", "采购编号"]
-BUDGET_LABELS = [
+PRIMARY_BUDGET_LABELS = [
+    "本次招标建安工程造价", "本次招标预算金额", "本次招标预算", "本次招标估算价", "本次招标概算",
+    "本标段概算投资", "标段概算投资",
     "含税采购预算金额", "不含税采购预算金额", "采购预算金额", "项目预算金额",
     "预算总金额", "预算金额", "采购预算", "项目预算",
     "预估含税总金额", "预估不含税总金额",
-    "本标段概算投资", "标段概算投资", "合同估算价", "项目估算价", "招标估算价", "估算价",
-    "招标建安工程造价", "建安工程造价", "工程概算", "项目概算", "概算投资", "投资估算",
-    "预计采购金额", "预算审核价",
+    "合同估算价", "招标估算价",
+    "招标建安工程造价", "建安工程造价", "预计采购金额", "预算审核价",
 ]
+MACRO_BUDGET_LABELS = [
+    "项目估算价", "估算价", "工程概算", "项目概算", "概算投资", "投资估算",
+]
+BUDGET_LABELS = [*PRIMARY_BUDGET_LABELS, *MACRO_BUDGET_LABELS]
 MAX_PRICE_LABELS = [
     "最高投标限价", "最高报价限价", "最高总价限价", "最高限价", "招标控制价", "最高控制价", "控制价",
 ]
@@ -286,9 +292,36 @@ class TenderNoticeExtractor:
         if mp_span is not None and not is_unit_rate_price(mp_span.text) and (mp := _extract_money_or_multi_lot(ctx, mp_span, mp_unit)) is not None:
             fact["max_price"] = mp
             max_price_obj = mp
-        bgt_span, bgt_unit = find_labeled_money(doc, BUDGET_LABELS, allow_multi_lot=True)
+        bgt_span, bgt_unit = find_labeled_money(doc, PRIMARY_BUDGET_LABELS, allow_multi_lot=True)
+        bgt_is_macro = False
+        if bgt_span is None:
+            bgt_span, bgt_unit = find_labeled_money(doc, MACRO_BUDGET_LABELS, allow_multi_lot=True)
+            bgt_is_macro = bgt_span is not None
         if bgt_span is not None and not is_unit_rate_price(bgt_span.text) and (m := _extract_money_or_multi_lot(ctx, bgt_span, bgt_unit)) is not None:
-            if not is_implausible_service_budget(m, title.text, max_price_obj):
+            reject_macro = False
+            if bgt_is_macro:
+                blk_txt = ""
+                if 0 <= bgt_span.block < len(doc.blocks):
+                    blk = doc.blocks[bgt_span.block]
+                    if blk.get("kind") == "table":
+                        rows = blk.get("rows") or []
+                        r_i, c_i = getattr(bgt_span, "row", None), getattr(bgt_span, "col", None)
+                        if r_i is not None and c_i is not None and 0 <= r_i < len(rows) and 0 <= c_i < len(rows[r_i]):
+                            blk_txt = rows[r_i][c_i].get("text") or ""
+                    else:
+                        blk_txt = blk.get("text") or ""
+                pre = blk_txt[max(0, bgt_span.char_start - 24) : bgt_span.char_start]
+                post = blk_txt[bgt_span.char_end : bgt_span.char_end + 24]
+                if "总投资" in pre or "其中" in post:
+                    reject_macro = True
+                elif max_price_obj is not None:
+                    try:
+                        mp_val = Decimal(str(max_price_obj["value"]))
+                        if mp_val > 0 and Decimal(str(m["value"])) > mp_val * Decimal("2"):
+                            reject_macro = True
+                    except Exception:
+                        pass
+            if not reject_macro and not is_implausible_service_budget(m, title.text, max_price_obj):
                 fact["budget"] = m
         loc_span = find_region_span(doc, buyer_span=buyer_span)
         if loc_span is None:

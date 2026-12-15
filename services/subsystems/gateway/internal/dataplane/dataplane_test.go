@@ -2993,3 +2993,22 @@ func TestBatchEDataplaneDocObtainEndCheckboxAndFallback(t *testing.T) {
 	}
 }
 
+func TestBatchETimelineNoticeDayUsesCST(t *testing.T) {
+	// 2026-12-09T16:00:00Z is 2026-12-10 00:00:00+08:00 (CST), same CST day as 2026-12-10T01:30:00Z.
+	fNight := &fact{raw: map[string]any{
+		"notice_type":  "tender",
+		"title":        map[string]any{"value": "某某医院超声设备采购招标公告"},
+		"published_at": map[string]any{"value": "2026-12-09T16:00:00Z"},
+	}}
+	fMorning := &fact{raw: map[string]any{
+		"notice_type":  "tender",
+		"title":        map[string]any{"value": "某某医院超声设备采购招标公告"},
+		"published_at": map[string]any{"value": "2026-12-10T01:30:00Z"},
+	}}
+	k1, ok1 := timelineDedupKey(fNight)
+	k2, ok2 := timelineDedupKey(fMorning)
+	if !ok1 || !ok2 || k1 != k2 {
+		t.Fatalf("expected identical CST timelineDedupKey across UTC midnight boundary, got (%q, %v) vs (%q, %v)", k1, ok1, k2, ok2)
+	}
+}
+

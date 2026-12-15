@@ -1442,6 +1442,16 @@ def verify_model_extraction(
         fact.pop("budget", None)
         _warn(warnings, "UNVERIFIED_MODEL_TOTAL_INVESTMENT", "/budget",
               "附属服务类公告候选预算显著高于最高限价，疑似母项目总投资已忽略")
+    elif isinstance(fact.get("budget"), dict) and isinstance(fact.get("max_price"), dict):
+        b_raw = str(fact["budget"].get("raw") or "")
+        if re.search(r"总投资|工程概算|项目概算|概算投资|投资估算", b_raw) and not re.search(r"本次招标|本标段", b_raw):
+            try:
+                if Decimal(str(fact["max_price"]["value"])) > 0 and Decimal(str(fact["budget"]["value"])) > Decimal(str(fact["max_price"]["value"])) * Decimal("2"):
+                    fact.pop("budget", None)
+                    _warn(warnings, "UNVERIFIED_MODEL_TOTAL_INVESTMENT", "/budget",
+                          "宏观概算/总投资显著高于最高限价（>2倍），已忽略")
+            except (InvalidOperation, KeyError, TypeError):
+                pass
 
     if (parsed_pub := _verify_instant(
         doc, staged, candidate.get("published_at_quote"), _hint_block(candidate, "published_at"),

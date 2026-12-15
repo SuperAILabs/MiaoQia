@@ -50,11 +50,11 @@ SUBJECT_CATEGORY_SCHEME = "miaoqia:procurement-subject"
 SUBJECT_CATEGORY_SCHEME_VERSION = "1.0.0"
 
 UNIT_RATE_SUFFIX_RE = re.compile(
-    r"^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?![A-Za-z0-9\u4e00-\u9fff])",
+    r"^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日|人份|测试|项次|样本|管|检测)(?![A-Za-z0-9\u4e00-\u9fff])",
     re.IGNORECASE,
 )
 UNIT_RATE_INLINE_RE = re.compile(
-    r"(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?![A-Za-z0-9\u4e00-\u9fff])",
+    r"(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日|人份|测试|项次|样本|管|检测)(?![A-Za-z0-9\u4e00-\u9fff])",
     re.IGNORECASE,
 )
 BODY_TERMINATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -228,6 +228,26 @@ UNIT_RATE_PREFIX_RE = re.compile(r"(?:单价|费率|下浮率|折扣率)\s*(?:[�
 EXPLICIT_TOTAL_PRICE_LABEL_RE = re.compile(
     r"(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]\s*([^\n，,；;]+)"
 )
+_REAGENT_CONSUMABLE_CUE_RE = re.compile(
+    r"试剂|耗材|体外诊断|检测试剂|检验试剂|化验|试纸|血透|人份|测试|样本|检测|生物制剂"
+)
+_EMALL_SMALL_ORDER_RE = re.compile(
+    r"网上超市|电子卖场|协议供货|商城直购|政采云超市|徽采商城"
+)
+
+
+def is_reagent_sub_1k_unit_price(money_obj: dict | None, text: str) -> bool:
+    """Classify non-e-mall sub-1000 CNY reagent/consumable awards as per-unit prices."""
+    if not isinstance(money_obj, dict) or money_obj.get("currency") != "CNY":
+        return False
+    if _EMALL_SMALL_ORDER_RE.search(text or "") or not _REAGENT_CONSUMABLE_CUE_RE.search(text or ""):
+        return False
+    try:
+        from decimal import Decimal
+        val = Decimal(str(money_obj.get("value")))
+        return Decimal(0) < val < Decimal(1000)
+    except Exception:
+        return False
 
 
 def is_implausible_service_budget(money_obj: dict | None, title: str, max_price_obj: dict | None = None) -> bool:
@@ -708,7 +728,7 @@ def find_labeled_money(
     """查找带可选括号单位（如“预算金额（元）：”）的金额字段；仅当取值无显式单位时返回 default_unit。"""
     alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
     inline = re.compile(
-        rf"(?:^|[\s\u3000，,；;。）)】\].、0-9\u2460-\u2473(（【\[]|(?:本项目|本标段|本包|相应)(?:的)?)"
+        rf"(?:^|[\s\u3000，,；;。）)】\].、0-9\u2460-\u2473(（【\[]|其中|(?:本项目|本标段|本包|相应)(?:的)?)"
         rf"(?:{alt})\s*(?:"
         rf"[（(]\s*(?:最高限额|暂估价|控制价|不含税|含税|人民币\s*[/／]?\s*|单位\s*[：:]\s*)?(亿元|万元|元|人民币)?\s*(?:[/／]\s*人民币)?\s*[)）]"
         rf"|[（(][^（）()\n]{{1,24}}[)）]"

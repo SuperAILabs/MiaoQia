@@ -774,7 +774,7 @@ def test_wave16a4_prose_money_entrusted_buyer_and_procurement_category_fallback(
     zj_res, _ = _run_and_validate(TenderNoticeExtractor(), zj_doc)
     zf = zj_res.facts[0]
     assert zf["buyer"]["name_raw"] == "淳安县红岐实业有限公司"
-    assert zf["budget"]["value"] == "6178979"
+    assert zf["budget"]["value"] == "5205731"
     assert zf["max_price"]["value"] == "4985000"
     assert zf["procurement_category"] == "works"
 
@@ -1149,3 +1149,55 @@ def test_batch_e_tender_doc_obtain_end_junk_req_consortium_and_sme_guard():
     assert not any(t in ("3.2", "本项目的特定资格要求：") for t in req_texts)
     assert any("具有医疗器械经营许可证" in t for t in req_texts)
     assert "专门面向中小微企业" not in (fact.get("tags") or ())
+
+
+def test_batch_e4_e5_compound_lots_macro_budget_tiering_and_reagent_unit_price():
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    # 1. Compound lot cell 采购包1、3 -> 2 lots without duplicating combined price per lot
+    res_doc = _doc(
+        "<h1>某医院诊疗设备采购中标结果公告</h1>"
+        "<p>采购人：某医院</p>"
+        "<table>"
+        "  <tr><th>包号</th><th>中标供应商</th><th>中标金额（万元）</th></tr>"
+        "  <tr><td>采购包1、3</td><td>杭州某医疗科技有限公司</td><td>120</td></tr>"
+        "</table>"
+    )
+    r_res, _ = _run_and_validate(ResultNoticeExtractor(), res_doc)
+    r_fact = r_res.facts[0]
+    assert [l["lot_key"] for l in r_fact["lots"]] == ["1", "3"]
+    assert all("price" not in br for l in r_fact["lots"] for br in (l.get("bid_results") or ()))
+    assert r_fact["award_amount"]["value"] == "1200000"
+
+    # 2. Macro budget tiering: macro 工程概算 / 总投资 rejected when >2x max_price or preceded by 总投资
+    macro_doc = _doc(
+        "<h1>某医院医技楼改造工程施工招标公告</h1>"
+        "<p>招标人：某医院</p>"
+        "<p>最高投标限价：1000万元</p>"
+        "<p>本项目总投资50000万元，工程概算50000万元（其中本标段约1050万元）。</p>"
+    )
+    m_res, _ = _run_and_validate(TenderNoticeExtractor(), macro_doc)
+    assert "budget" not in m_res.facts[0]
+
+    tiered_doc = _doc(
+        "<h1>某院区弱电智能化工程招标公告</h1>"
+        "<p>招标人：某医院</p>"
+        "<p>本项目总投资8亿元，工程概算5亿元，其中本次招标估算价1200万元。</p>"
+    )
+    t_res, _ = _run_and_validate(TenderNoticeExtractor(), tiered_doc)
+    assert t_res.facts[0]["budget"]["value"] == "12000000"
+
+    # 3. Sub-1k reagent award classified as unit rate & excluded from notice award_amount
+    reagent_doc = _doc(
+        "<h1>某医院体外诊断检测试剂采购中标结果公告</h1>"
+        "<p>采购人：某医院</p>"
+        "<table>"
+        "  <tr><th>包号</th><th>供应商名称</th><th>品目名称</th><th>中标金额（元）</th></tr>"
+        "  <tr><td>1</td><td>甲生物科技有限公司</td><td>新冠抗体检测试剂盒</td><td>28.50</td></tr>"
+        "</table>"
+    )
+    rg_res, _ = _run_and_validate(ResultNoticeExtractor(), reagent_doc)
+    rg_fact = rg_res.facts[0]
+    assert rg_fact["lots"][0]["bid_results"][0]["price_kind"] == "unit"
+    assert "award_amount" not in rg_fact

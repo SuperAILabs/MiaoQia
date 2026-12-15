@@ -2430,7 +2430,8 @@ class Queries:
                         b.total_budget_cny,
                         ca.candidate_count,
                         COALESCE(tr.regions, '{{}}'::text[]) AS top_regions,
-                        COALESCE(tc.cats, '{{}}'::text[]) AS top_categories
+                        COALESCE(tc.cats, '{{}}'::text[]) AS top_categories,
+                        ARRAY(SELECT DISTINCT fact_id FROM all_facts ORDER BY fact_id) AS fact_ids
                     FROM won_agg w, buyer_agg b, cand_agg ca, top_reg tr, top_cat tc
                 """),
                 q_params,
@@ -2470,13 +2471,47 @@ class Queries:
             "roles_breakdown": roles_breakdown,
             "top_regions": [str(x) for x in (row["top_regions"] or ()) if x][:10],
             "top_categories": [str(x) for x in (row["top_categories"] or ()) if x][:10],
+            "fact_ids": [str(x) for x in (row["fact_ids"] or ()) if x],
         }
+
+    _CONGLOMERATE_SHARED_BRANDS = frozenset({"GE", "西门子", "飞利浦", "东芝", "佳能", "三星", "日立", "富士"})
+    _MEDICAL_SUBSIDIARY_ORG_RE = re.compile(r"医疗|医学|健康|生命科学|器械|诊断|影像")
+    _NON_MEDICAL_SUBSIDIARY_ORG_RE = re.compile(r"工业|自动化|软件|家电|照明|能源|电梯|电机|机电|轨道|交通|通讯|电子")
+
+    @classmethod
+    def _conglomerate_channel_mode(cls, org_name: str | None, brands: Sequence[str]) -> str | None:
+        if not isinstance(org_name, str) or not org_name.strip():
+            return None
+        if not (set(brands) & cls._CONGLOMERATE_SHARED_BRANDS):
+            return None
+        if cls._MEDICAL_SUBSIDIARY_ORG_RE.search(org_name):
+            return "medical_only"
+        if cls._NON_MEDICAL_SUBSIDIARY_ORG_RE.search(org_name):
+            return "non_medical_only"
+        return None
+
+    @classmethod
+    def _conglomerate_channel_sql(cls, fact_col: str, org_name: str | None, brands: Sequence[str]) -> str:
+        mode = cls._conglomerate_channel_mode(org_name, brands)
+        if mode == "medical_only":
+            return (
+                f"AND EXISTS (SELECT 1 FROM dom_award_lines al_cg WHERE al_cg.fact_id = {fact_col} "
+                "AND al_cg.categories && ARRAY['medical_equipment','medical_consumables']::text[])"
+            )
+        if mode == "non_medical_only":
+            return (
+                f"AND NOT EXISTS (SELECT 1 FROM dom_award_lines al_cg WHERE al_cg.fact_id = {fact_col} "
+                "AND cardinality(al_cg.categories) > 0 "
+                "AND al_cg.categories <@ ARRAY['medical_equipment','medical_consumables']::text[])"
+            )
+        return ""
 
     def org_supplied_brands_from_award_lines(
         self,
         org_ids: Sequence[str],
         *,
         owner_brands: list[str] | tuple[str, ...],
+        org_name: str | None = None,
         allowed_sources: frozenset[str],
         recorded_cutoff: datetime | None = None,
         deadline=None,
@@ -2654,8 +2689,14 @@ class Queries:
                             continue
                         row_cats = [str(c) for c in (r["categories"] or ()) if c]
                         is_non_med_notice = bool(row_cats) and not ({"medical_equipment", "medical_consumables"} & set(row_cats))
+                        conglom_mode = self._conglomerate_channel_mode(org_name, clean_owner_brands)
                         for own_b in clean_owner_brands:
-                            if is_non_med_notice and any(("医疗" in o or "医学" in o) for o in _canon.brand_owner_orgs(own_b)):
+                            if is_non_med_notice and (
+                                any(("医疗" in o or "医学" in o) for o in _canon.brand_owner_orgs(own_b))
+                                or conglom_mode == "medical_only"
+                            ):
+                                continue
+                            if conglom_mode == "non_medical_only" and row_cats and not is_non_med_notice:
                                 continue
                             if (fid, own_b) in seen_fact_brand:
                                 continue
@@ -2698,6 +2739,7 @@ class Queries:
             if clean_owner_brands and recorded_cutoff is None:
                 excl_fids = sorted(direct_fids)
                 excl_sql = "AND NOT (abl.fact_id = ANY(CAST(:excl_fids AS text[])))" if excl_fids else ""
+                conglom_sql = self._conglomerate_channel_sql("abl.fact_id", org_name, clean_owner_brands)
                 ch_params: dict = {"brands": clean_owner_brands}
                 if excl_fids:
                     ch_params["excl_fids"] = excl_fids
@@ -2719,6 +2761,7 @@ class Queries:
                           AND abl.is_project_active = true
                           AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
                           {excl_sql}
+                          {conglom_sql}
                         GROUP BY abl.brand, abl.source_id
                         ORDER BY notice_count DESC, abl.brand ASC, abl.source_id ASC
                     """),
@@ -2786,6 +2829,7 @@ class Queries:
         allowed_sources: frozenset[str],
         uscc: str | None = None,
         owner_brands: Sequence[str] = (),
+        org_name: str | None = None,
         recorded_cutoff: datetime | None = None,
         deadline=None,
     ) -> dict:
@@ -2887,6 +2931,7 @@ class Queries:
                 ch_params: dict = {"owner_brands": clean_owner_brands}
                 if recorded_cutoff is not None:
                     ch_params["cutoff"] = recorded_cutoff
+                conglom_sql = self._conglomerate_channel_sql("abl.fact_id", org_name, clean_owner_brands)
                 ch_rows = conn.execute(
                     text(f"""
                         SELECT abl.source_id, max(dv.recorded_at) AS latest_recorded_at
@@ -2897,6 +2942,7 @@ class Queries:
                           AND abl.is_project_active = true
                           AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
                           {cut_where}
+                          {conglom_sql}
                         GROUP BY abl.source_id
                     """),
                     ch_params,
@@ -3239,25 +3285,56 @@ class Queries:
 
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            rows = conn.execute(
+            abl_rows = conn.execute(
                 text("""
                     SELECT
-                        b.brand AS brand,
-                        c.source_id AS source_id,
-                        count(DISTINCT c.fact_id)::bigint AS notice_count,
-                        count(DISTINCT c.fact_id) FILTER (WHERE c.notice_type IN ('award', 'contract'))::bigint AS award_notice_count,
-                        max(COALESCE(c.published_at, c.observed_at)) AS latest_at,
-                        (array_agg(c.fact_id ORDER BY COALESCE(c.published_at, c.observed_at) DESC, c.fact_id DESC))[1] AS sample_notice_id,
-                        jsonb_agg(c.categories) FILTER (WHERE cardinality(c.categories) > 0) AS cat_lists
-                    FROM dom_proc_notices_current c
-                    CROSS JOIN LATERAL unnest(c.brands) AS b(brand)
-                    WHERE c.brands && CAST(:brands AS text[])
-                      AND b.brand = ANY(CAST(:brands AS text[]))
-                    GROUP BY b.brand, c.source_id
-                    ORDER BY notice_count DESC, b.brand ASC, c.source_id ASC
+                        abl.brand AS brand,
+                        abl.source_id AS source_id,
+                        count(DISTINCT abl.fact_id)::bigint AS notice_count,
+                        count(DISTINCT abl.fact_id) FILTER (
+                            WHERE abl.is_project_active = true
+                              AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
+                        )::bigint AS award_notice_count,
+                        max(abl.published_at) AS latest_at,
+                        (array_agg(abl.fact_id ORDER BY abl.published_at DESC, abl.fact_id DESC))[1] AS sample_notice_id,
+                        jsonb_agg(COALESCE(al_cats.cats, '{}'::text[])) AS cat_lists
+                    FROM dom_award_brand_lines abl
+                    LEFT JOIN LATERAL (
+                        SELECT al.categories AS cats FROM dom_award_lines al WHERE al.fact_id = abl.fact_id LIMIT 1
+                    ) al_cats ON true
+                    WHERE abl.brand = ANY(CAST(:brands AS text[]))
+                      AND abl.is_stage_active = true
+                    GROUP BY abl.brand, abl.source_id
+                    ORDER BY notice_count DESC, abl.brand ASC, abl.source_id ASC
                 """),
                 {"brands": matched_brands},
             ).mappings().all()
+            seen_abl_brands = {str(r["brand"]) for r in abl_rows if isinstance(r.get("brand"), str)}
+            missing_brands = [b for b in matched_brands if b not in seen_abl_brands]
+            fallback_rows = (
+                conn.execute(
+                    text("""
+                        SELECT
+                            b.brand AS brand,
+                            c.source_id AS source_id,
+                            count(DISTINCT c.fact_id)::bigint AS notice_count,
+                            count(DISTINCT c.fact_id) FILTER (WHERE c.notice_type IN ('award', 'contract'))::bigint AS award_notice_count,
+                            max(COALESCE(c.published_at, c.observed_at)) AS latest_at,
+                            (array_agg(c.fact_id ORDER BY COALESCE(c.published_at, c.observed_at) DESC, c.fact_id DESC))[1] AS sample_notice_id,
+                            jsonb_agg(c.categories) FILTER (WHERE cardinality(c.categories) > 0) AS cat_lists
+                        FROM dom_proc_notices_current c
+                        CROSS JOIN LATERAL unnest(c.brands) AS b(brand)
+                        WHERE c.brands && CAST(:brands AS text[])
+                          AND b.brand = ANY(CAST(:brands AS text[]))
+                        GROUP BY b.brand, c.source_id
+                        ORDER BY notice_count DESC, b.brand ASC, c.source_id ASC
+                    """),
+                    {"brands": missing_brands},
+                ).mappings().all()
+                if missing_brands
+                else []
+            )
+            rows = [*abl_rows, *fallback_rows]
 
         out: list[dict] = []
         for row in rows:

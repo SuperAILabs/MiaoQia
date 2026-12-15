@@ -2975,6 +2975,65 @@ def test_wave20_p0_tier1b_cross_and_cluster_bootstrap_real_pg(plane, monkeypatch
         assert pids_cd[b_epc1_e["id"]] == ex_pid
 
 
+def test_batch_e4_e5_sole_alnum_lot_merge_and_repeated_broadcast_suppression():
+    from decimal import Decimal
+    from miaoqia.kernel import ids
+    from miaoqia.domain_intelligence.application.projects import _collect_group_project_lots, _pick_project_award_amount
+
+    ev = {"evidence_ref": ids.new("ev")}
+    # 1. Sole alphanumeric lot merge: generic "1" + sole "DCS-TJ-SG01" -> single lot "DCS-TJ-SG01"
+    m_tender = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA101",
+        "notice_type": "tender",
+        "title": {"value": "某城市地下管网工程施工招标公告", "prov": ev},
+        "lots": [{
+            "lot_key": "1",
+            "budget": {"value": "5000000", "currency": "CNY", "prov": ev},
+            "deadlines": [{"type": "bid_submission", "at": {"value": "2026-12-20T01:30:00Z", "precision": "second", "prov": ev}}],
+        }],
+    }
+    m_award = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA102",
+        "notice_type": "award",
+        "title": {"value": "某城市地下管网工程[DCS-TJ-SG01]中标结果公告", "prov": ev},
+        "lots": [{
+            "lot_key": "DCS-TJ-SG01",
+            "name": {"value": "DCS-TJ-SG01标段", "prov": ev},
+            "bid_results": [{
+                "stage": "award", "is_winner": True,
+                "bidder": {"name_raw": "甲建设工程有限公司", "prov": ev},
+                "price": {"value": "4800000", "currency": "CNY", "prov": ev},
+                "price_kind": "total",
+            }],
+        }],
+    }
+    merged_alnum, _, _ = _collect_group_project_lots([m_tender, m_award], "pp_alnum", 1)
+    assert len(merged_alnum) == 1
+    assert merged_alnum[0]["lot_key"] == "DCS-TJ-SG01"
+    assert merged_alnum[0]["budget"]["value"] == "5000000"
+    assert merged_alnum[0]["winners"][0]["bidder"]["name_raw"] == "甲建设工程有限公司"
+
+    # 2. Repeated multi-winner broadcast across separate single-lot award notices collapses once into k:all
+    shared_winners = [
+        {"stage": "award", "is_winner": True, "bidder": {"name_raw": f"中标单位{i}有限公司", "prov": ev},
+         "price": {"value": "1000000", "currency": "CNY", "prov": ev}, "price_kind": "total"}
+        for i in range(1, 5)
+    ]
+    broadcast_members = [
+        {
+            "id": f"ntc_01JAAAAAAAAAAAAAAAAAAAA20{k}",
+            "notice_type": "award",
+            "title": {"value": f"某框架采购第{k}标段中标结果公告", "prov": ev},
+            "lots": [{"lot_key": str(k), "name": {"value": f"第{k}标段", "prov": ev}, "bid_results": copy.deepcopy(shared_winners)}],
+        }
+        for k in range(1, 5)
+    ]
+    merged_bc, _, _ = _collect_group_project_lots(broadcast_members, "pp_broadcast", 1)
+    proj_aw = _pick_project_award_amount(broadcast_members, merged_bc)
+    assert proj_aw is not None and Decimal(proj_aw["value"]) == Decimal("4000000")
+    assert all(l["status"] == "awarded" for l in merged_bc if l["lot_key"] != "all")
+
+
 
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from datetime import datetime, timezone
+import inspect
 import re
 import threading
 import time
@@ -32,6 +33,12 @@ _LOOKUP_ORGANIZATIONS = "data.lookup_organizations"
 _ORG_DOSSIER_SECTIONS = frozenset({
     "summary", "registration", "won_history", "procured_history", "supplied_brands", "statistics",
 })
+def _with_optional_org_name(fn, *args, org_name: str | None = None, **kwargs):
+    if org_name is not None and "org_name" in inspect.signature(fn).parameters:
+        kwargs["org_name"] = org_name
+    return fn(*args, **kwargs)
+
+
 RIGHTS_OPERATIONS = {
     "data.get_fact": "fact_read", "data.get_facts_batch": "fact_read",
     "data.fact_history": "fact_read", "data.query_facts": "fact_read",
@@ -1158,11 +1165,13 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         )
         if need_summary_meta:
             try:
-                summary_meta = facts.org_summary_meta_from_award_lines(
+                summary_meta = _with_optional_org_name(
+                    facts.org_summary_meta_from_award_lines,
                     target_org_ids,
                     allowed_sources=frozenset(admitted_sources),
                     uscc=uscc_val,
                     owner_brands=owner_brands,
+                    org_name=display_name,
                     recorded_cutoff=cutoff,
                     deadline=deadline,
                 )
@@ -1319,9 +1328,11 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             owner_brands = owner_brands_for_org(display_name)
             try:
                 sb_res = (
-                    facts.org_supplied_brands_from_award_lines(
+                    _with_optional_org_name(
+                        facts.org_supplied_brands_from_award_lines,
                         target_org_ids,
                         owner_brands=owner_brands,
+                        org_name=display_name,
                         allowed_sources=frozenset(admitted_sources),
                         recorded_cutoff=cutoff,
                         deadline=deadline,
@@ -1468,20 +1479,56 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             except (ValueError, TypeError):
                 raise Problem(503) from None
             agency_cnt = 0
-            if cutoff is None and profile is not None and admitted_sources and hasattr(org_profiles, "count_role_facts"):
-                agency_cnt = int(
-                    org_profiles.count_role_facts(
-                        profile,
-                        role="agency",
-                        allowed_sources=frozenset(admitted_sources),
-                        include_name_only=include_name_only_sibling,
-                        deadline=deadline,
+            agency_fids: set[str] = set()
+            mfr_cnt = 0
+            mfr_fids: set[str] = set()
+            if cutoff is None and profile is not None and admitted_sources:
+                if hasattr(org_profiles, "role_fact_ids"):
+                    agency_fids = set(
+                        org_profiles.role_fact_ids(
+                            profile,
+                            role="agency",
+                            allowed_sources=frozenset(admitted_sources),
+                            include_name_only=include_name_only_sibling,
+                            deadline=deadline,
+                        )
+                        or ()
                     )
-                    or 0
-                )
+                    agency_cnt = len(agency_fids)
+                    mfr_fids = set(
+                        org_profiles.role_fact_ids(
+                            profile,
+                            role="manufacturer",
+                            allowed_sources=frozenset(admitted_sources),
+                            include_name_only=include_name_only_sibling,
+                            deadline=deadline,
+                        )
+                        or ()
+                    )
+                    mfr_cnt = len(mfr_fids)
+                elif hasattr(org_profiles, "count_role_facts"):
+                    agency_cnt = int(
+                        org_profiles.count_role_facts(
+                            profile,
+                            role="agency",
+                            allowed_sources=frozenset(admitted_sources),
+                            include_name_only=include_name_only_sibling,
+                            deadline=deadline,
+                        )
+                        or 0
+                    )
             roles_bd = dict(al_st.get("roles_breakdown") or {})
             if agency_cnt > 0:
                 roles_bd["agency"] = agency_cnt
+            if mfr_cnt > 0:
+                roles_bd["manufacturer"] = mfr_cnt
+            base_distinct = int(al_st.get("distinct_notice_count") or 0)
+            base_fids = {str(fid) for fid in (al_st.get("fact_ids") or ()) if isinstance(fid, str) and fid}
+            if agency_fids or mfr_fids:
+                union_fids = base_fids | agency_fids | mfr_fids
+                distinct_notice_count = max(base_distinct, len(union_fids))
+            else:
+                distinct_notice_count = max(base_distinct, agency_cnt, mfr_cnt)
             all_sources_admitted = bool(
                 profile is not None and raw_sources and direct_admitted_sources == raw_sources and cutoff is None
             )
@@ -1491,7 +1538,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 mention_count = (
                     int(profile.mention_count + consolidated_name_profile.mention_count)
                     if all_sources_admitted
-                    else int(al_st.get("distinct_notice_count") or 0)
+                    else distinct_notice_count
                 )
                 if all_sources_admitted:
                     min_obs = min(profile.first_seen_at, consolidated_name_profile.first_seen_at)
@@ -1500,17 +1547,17 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 mention_count = (
                     int(profile.mention_count)
                     if all_sources_admitted
-                    else int(al_st.get("distinct_notice_count") or 0)
+                    else distinct_notice_count
                 )
                 if all_sources_admitted:
                     min_obs = profile.first_seen_at
                     max_obs = profile.last_seen_at
             else:
-                mention_count = int(al_st.get("distinct_notice_count") or 0)
+                mention_count = distinct_notice_count
 
             stats_obj: dict = {
                 "mention_count": int(mention_count),
-                "distinct_notice_count": int(al_st.get("distinct_notice_count") or 0),
+                "distinct_notice_count": int(distinct_notice_count),
                 "award_count": int(al_st.get("award_count") or 0),
                 "buyer_count": int(al_st.get("buyer_count") or 0),
                 "agency_count": int(agency_cnt),

@@ -73,8 +73,8 @@ KV_CANDIDATE_PRICE = re.compile(
     r"^(?:投标报价|响应报价|报价|评审价|中标价|投标总价)(?:[（(](?:人民币)?(亿元|万元|元)[)）])?$"
 )
 _LOT_KEY_STRIP_RE = re.compile(
-    r"^(?:第\s*)?([一二三四五六七八九十]+|[0-9]+|[A-Za-z]|[A-Za-z]{1,6}[-_]?\d{1,3}[A-Za-z]?)(?:\s*(?:标段|标包|分包|包件|标项|包|标))?$"
-    r"|^(?:标段|标包|分包|包件|标项|包)\s*(?:[（(]([一二三四五六七八九十]+|[0-9]+|[A-Za-z])[）)]|([一二三四五六七八九十]+|[0-9]+|[A-Za-z]))$"
+    r"^(?:第\s*)?([一二三四五六七八九十]+|[0-9]+|[A-Za-z]|[A-Za-z]{1,6}[-_]?\d{1,3}[A-Za-z]?)(?:\s*(?:采购包|标段|标包|分包|包件|标项|包|标))?$"
+    r"|^(?:采购包|标段|标包|分包|包件|标项|包)\s*(?:[（(]([一二三四五六七八九十]+|[0-9]+|[A-Za-z])[）)]|([一二三四五六七八九十]+|[0-9]+|[A-Za-z]))$"
 )
 _LOT_HEADER_WORDS = (
     "包号", "包件号", "标包号", "标段", "标段号", "标段名称", "标段编号",
@@ -992,6 +992,35 @@ class UsccCellSpec:
 
 class LotKeyCellSpec:
     """Validation specification for table lot keys, rejecting footnotes & disclaimer strings."""
+
+    _COMPOUND_TOK = r"(?:[0-9]{1,3}|[一二三四五六七八九十]{1,3}|[A-Za-z])"
+    _COMPOUND_PREF = r"(?:(?:第\s*)?(?:采购包|标段|标包|分包|包件|标项|包)\s*)"
+    _COMPOUND_SUF = r"(?:\s*(?:标段|标包|分包|包件|标项|包))"
+    _COMPOUND_LOT_CELL_RE = re.compile(
+        rf"^{_COMPOUND_PREF}?"
+        rf"({_COMPOUND_TOK}{_COMPOUND_SUF}?(?:\s*[、,，及和与]\s*{_COMPOUND_PREF}?{_COMPOUND_TOK}{_COMPOUND_SUF}?)+)$"
+    )
+
+    @classmethod
+    def extract_lot_keys(cls, cell_span: Span | None, *, fallback: str = "1") -> list[str]:
+        """Extract one or multiple atomic lot keys from cells like '采购包1、3' or '第1包、第3包'."""
+        if cell_span is None or not cell_span.text.strip():
+            return [fallback]
+        raw = re.sub(r"\s+", "", cell_span.text.strip())
+        if is_footnote_or_junk_lot_key(raw):
+            return []
+        if m := cls._COMPOUND_LOT_CELL_RE.fullmatch(raw):
+            parts = [normalize_lot_key(p) for p in re.split(r"[、,，及和与]+", m.group(1)) if p]
+            deduped: list[str] = []
+            seen: set[str] = set()
+            for k in parts:
+                if k and not is_footnote_or_junk_lot_key(k) and k not in seen:
+                    seen.add(k)
+                    deduped.append(k)
+            if 2 <= len(deduped) <= 20:
+                return deduped
+        single = cls.extract_lot_key(cell_span, fallback=fallback)
+        return [single] if single is not None else []
 
     @staticmethod
     def extract_lot_key(cell_span: Span | None, *, fallback: str = "1") -> str | None:

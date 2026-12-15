@@ -41,6 +41,7 @@ from ._common import (
     MAX_ORG_NAME_BYTES,
     UNIT_RATE_PREFIX_RE,
     _iter_lines_with_offsets,
+    is_reagent_sub_1k_unit_price,
     sanitize_lot_name,
     attach_org_uscc,
     attach_procurement_category,
@@ -672,6 +673,7 @@ class ResultNoticeExtractor:
         default_unit: str | None = None,
         header: str = "",
         force_unit: bool = False,
+        title_text: str = "",
     ) -> None:
         val_text = price_span.text.strip()
         if self._PERCENT_OR_RATE_RE.search(val_text):
@@ -686,6 +688,7 @@ class ResultNoticeExtractor:
         if (money := self._money(ctx, price_span, default_unit=default_unit)) is not None:
             if dual_rate_header and Decimal(money["value"]) < Decimal(1000):
                 return
+            is_unit = is_unit or is_reagent_sub_1k_unit_price(money, f"{title_text} {header}")
             result["price"] = money
             result["price_kind"] = "unit" if is_unit else "total"
             result["price_kind_prov"] = money["prov"]
@@ -1038,8 +1041,12 @@ class ResultNoticeExtractor:
             hdr_unit = binding.hdr_unit
             rate_spans: dict[str, list[Span]] = {}
             non_rate_lots: set[str] = set()
-            valid_rows: list[tuple[list[Span | None], Span, list[Span], str, str | None]] = []
+            valid_rows: list[tuple[list[Span | None], Span, list[Span], str, str | None, bool]] = []
             price_cell_refs: dict[tuple[int, int], int] = {}
+            title_text = (
+                ((fact or {}).get("title") or {}).get("value")
+                or (doc.blocks[0].get("text", "") if doc.blocks else "")
+            )
             for r in range(start_row, len(pgrid.rows)):
                 grid_row = pgrid.rows[r]
                 span_row = pgrid.raw_spans[r]
@@ -1080,8 +1087,8 @@ class ResultNoticeExtractor:
                 org_spans = OrgCellSpec.extract_org_spans(raw_name_cell, max_bytes=MAX_ORG_NAME_BYTES)
                 if not org_spans:
                     continue
-                key = LotKeyCellSpec.extract_lot_key(lot_cell, fallback="1")
-                if key is None:
+                keys = LotKeyCellSpec.extract_lot_keys(lot_cell, fallback="1")
+                if not keys:
                     continue
                 row_role = None
                 if role_col is not None and role_col < len(span_row) and (rc := span_row[role_col]) is not None:
@@ -1090,13 +1097,15 @@ class ResultNoticeExtractor:
                         row_role = "lead"
                     elif "成员" in rt:
                         row_role = "member"
-                valid_rows.append((span_row, raw_name_cell, org_spans, key, row_role))
+                is_combined_lot_price = len(keys) > 1
+                for key in keys:
+                    valid_rows.append((span_row, raw_name_cell, org_spans, key, row_role, is_combined_lot_price))
                 if price_col is not None and price_col < len(span_row) and (p := span_row[price_col]) is not None and p.text.strip():
                     price_cell_refs[(p.row, p.col)] = price_cell_refs.get((p.row, p.col), 0) + 1
 
-            explicit_consortium_lots: set[str] = {k for _, _, _, k, rr in valid_rows if rr == "member"}
+            explicit_consortium_lots: set[str] = {k for _, _, _, k, rr, _ in valid_rows if rr == "member"}
             lot_lead_result: dict[str, dict] = {}
-            for row, raw_name_cell, org_spans, key, row_role in valid_rows:
+            for row, raw_name_cell, org_spans, key, row_role, is_combined_lot_price in valid_rows:
                 lot = lots.setdefault(key, {"lot_key": key})
                 name_source_cell = None
                 if lot_name_col is not None and lot_name_col < len(row):
@@ -1159,12 +1168,16 @@ class ResultNoticeExtractor:
                 elif (p := row[price_col]):
                     is_unit = is_unit_rate_price(p.text, header=cur_header[price_col])
                     eff_unit = strict_unit if strict_unit is not None else (None if continuation else hdr_unit)
-                    if price_cell_refs.get((p.row, p.col), 0) > 1:
-                        if fact is not None and "award_amount" not in fact and not is_unit:
-                            if (money := self._money(ctx, p, default_unit=eff_unit)):
+                    lot_name_str = (lot.get("name") or {}).get("value") or ""
+                    item_cell_txt = row[item_col].text.strip() if (item_col is not None and item_col < len(row) and row[item_col] is not None) else ""
+                    if price_cell_refs.get((p.row, p.col), 0) > 1 or is_combined_lot_price:
+                        if (money := self._money(ctx, p, default_unit=eff_unit)) is not None:
+                            is_unit = is_unit or is_reagent_sub_1k_unit_price(money, f"{title_text} {lot_name_str} {item_cell_txt}")
+                            if fact is not None and "award_amount" not in fact and not is_unit:
                                 fact["award_amount"] = money
                         non_rate_lots.add(key)
                     elif (money := self._money(ctx, p, default_unit=eff_unit)):
+                        is_unit = is_unit or is_reagent_sub_1k_unit_price(money, f"{title_text} {lot_name_str} {item_cell_txt}")
                         if len(created) == 1:
                             first_res["price"] = money
                             first_res["price_kind"] = "unit" if is_unit else "total"
@@ -1196,6 +1209,7 @@ class ResultNoticeExtractor:
         lot = lots.setdefault(key, {"lot_key": key})
         results = lot.setdefault("bid_results", [])
         unit_sum = False
+        title_hint = (doc.blocks[0].get("text", "") if doc.blocks else "")
         for u, m in found:
             bidder_span = clean_org_span(u.span(m.start(1), m.end(1)))
             if bidder_span is None or not _within_org_bytes(bidder_span):
@@ -1205,7 +1219,7 @@ class ResultNoticeExtractor:
             price_span = u.span(m.start(3), m.end(3))
             if (money := self._money(ctx, price_span)) is not None:
                 result["price"] = money
-                is_unit = is_unit_rate_price(u.text, end_pos=m.end(3))
+                is_unit = is_unit_rate_price(u.text, end_pos=m.end(3)) or is_reagent_sub_1k_unit_price(money, f"{title_hint} {u.text}")
                 kind_span = u.span(m.start(2), m.end(2)) if m.group(2) else price_span
                 if m.group(2):
                     result["price_kind"] = "annual_unit_sum"
@@ -1480,8 +1494,10 @@ class ResultNoticeExtractor:
                             continue
                         unit = sub_unit_unit or pm.group(1) or ("万元" if "万元" in label else ("亿元" if "亿元" in label else ("元" if "元" in label else None)))
                         clean_header = re.sub(r"[/／]\s*[%％]", "", label)
+                        title_hint = ((fact or {}).get("title") or {}).get("value") or (doc.blocks[0].get("text", "") if doc.blocks else "")
                         is_unit = is_unit_rate_price(val_text, header=clean_header)
                         if (money := self._money(ctx, val, default_unit=unit)) is not None:
+                            is_unit = is_unit or is_reagent_sub_1k_unit_price(money, f"{title_hint} {label} {val_text}")
                             if needs_winner_price:
                                 pending_result["price"] = money
                                 pending_result["price_kind"] = "unit" if is_unit else "total"

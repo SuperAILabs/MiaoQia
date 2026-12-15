@@ -1730,3 +1730,26 @@ def test_m22_shenze_epc_three_unfolded_winners_fold_and_preserve_total_award():
     assert all(r["consortium_size"] == 3 for r in lines)
     total_eff = sum((r["effective_amount_cny"] or Decimal(0)) for r in lines)
     assert total_eff == Decimal("2023346444.20")
+
+
+def test_batch_e5_sole_alnum_lot_supersedes_unpartitioned_1_and_negative_control():
+    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
+
+    # Positive: generic lot "1" tender vs sole alphanumeric "DCS-TJ-SG01" award supersedes "1".
+    rows_pos = [
+        {"line_id": "1", "fact_id": "ntc_t", "source_id": "s", "stage": "tender", "stage_rank": 0, "lot_key_norm": "1", "lot_name": "某工程招标公告", "is_lead": True, "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
+        {"line_id": "2", "fact_id": "ntc_a", "source_id": "s", "stage": "award", "stage_rank": 2, "lot_key_norm": "DCS-TJ-SG01", "lot_name": "DCS-TJ-SG01标段", "is_lead": True, "winner_name": "甲公司", "lot_amount_cny": Decimal("1000000"), "effective_amount_cny": Decimal("1000000"), "published_at": datetime(2026, 12, 5, tzinfo=timezone.utc)},
+    ]
+    out_pos = resolve_cluster_line_activity(rows_pos)
+    assert out_pos[0]["is_project_active"] is False
+    assert out_pos[0]["superseded_reason"] == "higher_stage"
+    assert out_pos[1]["is_project_active"] is True
+
+    # Negative control: plain digit "2" does NOT supersede unpartitioned "1" by sole-alnum rule.
+    rows_neg = [
+        {"line_id": "1", "fact_id": "ntc_t", "source_id": "s", "stage": "tender", "stage_rank": 0, "lot_key_norm": "1", "lot_name": "第1标段", "is_lead": True, "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
+        {"line_id": "2", "fact_id": "ntc_a", "source_id": "s", "stage": "award", "stage_rank": 2, "lot_key_norm": "2", "lot_name": "第2标段", "is_lead": True, "winner_name": "甲公司", "lot_amount_cny": Decimal("1000000"), "effective_amount_cny": Decimal("1000000"), "published_at": datetime(2026, 12, 5, tzinfo=timezone.utc)},
+    ]
+    out_neg = resolve_cluster_line_activity(rows_neg)
+    assert out_neg[0]["is_project_active"] is True
+    assert out_neg[1]["is_project_active"] is True

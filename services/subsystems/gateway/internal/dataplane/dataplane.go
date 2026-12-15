@@ -1144,9 +1144,15 @@ func isDisqualificationReasonText(raw string) bool {
 	return canon.IsDisqualificationReasonText(raw)
 }
 
+var dataplaneChinaTZ = time.FixedZone("CST", 8*3600)
+
 func timelineNoticeDay(raw map[string]any, field string) string {
-	obj, _ := raw[field].(map[string]any)
-	val, _ := obj["value"].(string)
+	obj := raw[field]
+	if ts, ok := parseGatewayInstant(obj); ok {
+		return ts.In(dataplaneChinaTZ).Format("2006-01-02")
+	}
+	objMap, _ := obj.(map[string]any)
+	val, _ := objMap["value"].(string)
 	val = strings.TrimSpace(val)
 	if len(val) < 10 {
 		return ""

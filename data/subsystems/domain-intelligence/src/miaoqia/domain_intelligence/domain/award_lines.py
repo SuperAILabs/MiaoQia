@@ -48,6 +48,7 @@ _EXPLICIT_LOT1_NAME_RE = re.compile(
 _HYPHEN_LOT_KEY_RE = re.compile(
     r"(?:[A-Za-z]{1,12}[-_])0*([1-9]\d{0,2})\s*(?:标段|标包|分包|包件|标项)"
 )
+_ALNUM_LOT_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_-]*\d+[A-Z0-9_-]*$")
 
 _UNPARTITIONED_LOT_KEYS = frozenset({"1", "01", "0", "all", "default", "unpartitioned"})
 _LOT_TOKEN_MAP = {
@@ -1579,14 +1580,26 @@ def resolve_cluster_line_activity(
         return True
 
     by_lot: dict[str, list[dict]] = {}
+    by_fact: dict[str, list[dict]] = {}
     for r in active_stage_lines:
         by_lot.setdefault(_cross_stage_lot_bucket(r), []).append(r)
+        by_fact.setdefault(str(r.get("fact_id") or ""), []).append(r)
 
+    any_fact_multi_lot = any(
+        len({_cross_stage_lot_bucket(r) for r in frows}) >= 2
+        for fid, frows in by_fact.items()
+        if fid
+    )
     qualifying_higher_multi_lots = {
         lk
         for lk, lrows in by_lot.items()
         if lk != "1" and any(int(r["stage_rank"]) >= 2 and _lot_qualifies_as_higher_stage(r, lrows) for r in lrows)
     }
+    sole_higher_alnum_lot = (
+        len(qualifying_higher_multi_lots) == 1
+        and not any_fact_multi_lot
+        and bool(_ALNUM_LOT_KEY_RE.fullmatch(next(iter(qualifying_higher_multi_lots)).upper()))
+    )
 
     for lk, lrows in by_lot.items():
         has_award_in_lot = any(r["stage"] == "award" for r in lrows)
@@ -1607,7 +1620,7 @@ def resolve_cluster_line_activity(
         # supersede an unnamed whole-project lower-stage '1' summary (never suppress explicit Lot 1 like 第1标段).
         if (
             lk == "1"
-            and len(qualifying_higher_multi_lots) >= 2
+            and (len(qualifying_higher_multi_lots) >= 2 or sole_higher_alnum_lot)
             and max_rk < 2
             and not any(_is_explicit_lot1_name(r.get("lot_name")) for r in lrows)
         ):

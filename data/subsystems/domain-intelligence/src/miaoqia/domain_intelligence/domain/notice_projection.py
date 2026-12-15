@@ -675,6 +675,12 @@ def _derive_budget_cny(fact: dict) -> Decimal | None:
         if not _LOT1_OR_UNIT_RAW_RE.search(_raw_money_text(raw_mp)):
             if _TOTAL_INVEST_RAW_RE.search(raw_b_text) and val > max_price * Decimal("1.05"):
                 return None
+            if (
+                re.search(r"总投资|工程概算|项目概算|概算投资|投资估算", raw_b_text)
+                and not re.search(r"本次招标|本标段", raw_b_text)
+                and val > max_price * Decimal("2")
+            ):
+                return None
             if _is_pure_ancillary_title(title) and val >= max_price * Decimal("2"):
                 return None
             if (not isinstance(lots, list) or len(lots) <= 1) and val >= max_price * Decimal("10"):

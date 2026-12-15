@@ -3785,6 +3785,101 @@ def test_wave20_direct_admitted_sources_5tier_ranking_and_brand_award_count():
         assert res_sec.payload["statistics"]["mention_count"] == 42
 
 
+def test_batch_e4_conglomerate_guard_brand_summary_parity_and_mfr_union():
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.entity_graph.api.procurement_mentions import PublicOrgProfile
+
+    med_mode = Queries._conglomerate_channel_mode("通用电气医疗系统贸易发展(上海)有限公司", ["GE"])
+    ind_mode = Queries._conglomerate_channel_mode("西门子工业自动化工程有限公司", ["西门子"])
+    assert med_mode == "medical_only"
+    assert ind_mode == "non_medical_only"
+    assert Queries._conglomerate_channel_mode("迈瑞生物医疗电子股份有限公司", ["迈瑞"]) is None
+
+    # Verify read_transport unions agency + manufacturer role_fact_ids into distinct_notice_count & roles_breakdown.
+    dl = 9999999999.0
+    p_oem = PublicOrgProfile(
+        profile_key="uscc:914403007084678371",
+        identity_basis="uscc",
+        display_name="深圳迈瑞生物医疗电子股份有限公司",
+        name_norm="深圳迈瑞生物医疗电子股份有限公司",
+        uscc="914403007084678371",
+        source_coverage=1,
+        mention_count=10,
+        award_count=1,
+        buyer_count=0,
+        first_seen_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        last_seen_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        linked_org_id=None,
+        public_org_id="org_01JAAAAAAAAAAAAAAAAAAAAA91",
+    )
+
+    class _UnionProfiles:
+        def get_profile_with_sibling(self, org_id, *, deadline=None):
+            if org_id == p_oem.public_org_id:
+                return p_oem, None, {"ccgp-central-public-tenders"}, set()
+            return None, None, set(), set()
+
+        def role_fact_ids(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
+            if role == "agency":
+                return {"ntc_ag1"}
+            if role == "manufacturer":
+                return {"ntc_w1", "ntc_mfr1", "ntc_mfr2"}
+            return set()
+
+        def org_aliases(self, profile, *, deadline=None):
+            return []
+
+    class _UnionFacts:
+        def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, owner_brands=(), org_name=None, recorded_cutoff=None, deadline=None):
+            return {
+                "has_rows": True,
+                "latest_recorded_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+                "uscc_evidence_ref": None,
+                "channel_source_latest": {},
+            }
+
+        def org_statistics_from_award_lines(self, org_ids, *, allowed_sources, recorded_cutoff=None, deadline=None):
+            return {
+                "distinct_notice_count": 1,
+                "award_count": 1,
+                "buyer_count": 0,
+                "candidate_count": 0,
+                "supplier_count": 0,
+                "roles_breakdown": {"winner": 1},
+                "fact_ids": ["ntc_w1"],
+            }
+
+    class _AllowAuth:
+        def status(self, *, deadline):
+            return {"domain_service": "live"}
+
+        def resolve(self, request=None, *, deadline):
+            return {"allowed": True, "display": "full_text", "redistribution": False, "epoch": 1, "receipt": {"ok": 1}}
+
+        def confirm(self, request, *, deadline):
+            return {"allowed": True, "display": "full_text", "redistribution": False, "epoch": 1}
+
+    authz = ReadAuthorization(_AllowAuth(), _AllowAuth())
+    handlers = routes(
+        _UnionFacts(),
+        Evidence(),
+        admit=authz.prepare,
+        evidence_groups=lambda ref, deadline: [],
+        org_profiles=_UnionProfiles(),
+    )
+    user_ctx = reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")
+    with reqctx.use(user_ctx):
+        res = handlers["/internal/v1/data/get-organization-dossier"][1](
+            {"org_id": p_oem.public_org_id, "basis": {"view": "current", "recorded_cutoff": None}, "section": "statistics"}, dl
+        )
+        res.before_send(dl)
+        st = res.payload["statistics"]
+        # Union of {"ntc_w1"} | {"ntc_ag1"} | {"ntc_w1", "ntc_mfr1", "ntc_mfr2"} == 4 distinct notices!
+        assert st["distinct_notice_count"] == 4
+        assert st["roles_breakdown"]["manufacturer"] == 3
+        assert st["roles_breakdown"]["agency"] == 1
+
+
 
 
 
