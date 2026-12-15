@@ -19,6 +19,9 @@ func TestPolicyHelpersSMEAndNegation(t *testing.T) {
 		{raw: "☑专门面向中小企业采购", wantRes: true, wantSig: true},
 		{raw: "专门面向中小企业预留采购份额", wantRes: true, wantSig: true},
 	}
+	if IsNegatedSMEPolicy("") {
+		t.Fatalf("IsNegatedSMEPolicy(\"\") = true, want false")
+	}
 	for _, tc := range cases {
 		gotRes, gotSig := ClassifySMEReserved(tc.raw)
 		if gotRes != tc.wantRes || gotSig != tc.wantSig {
@@ -59,8 +62,53 @@ func TestTaxonomyM21Helpers(t *testing.T) {
 	if !IsEPCMaterialGoodsTitle("某EPC工程总承包项目商品混凝土框架采购公告") {
 		t.Fatalf("expected EPC concrete purchase true")
 	}
+	if !IsEPCMaterialGoodsTitle("某市政道路提升改造项目一期(EPC)集采混凝土管任务 去报名") {
+		t.Fatalf("expected verb-object EPC concrete pipe purchase true")
+	}
+	if !IsEPCMaterialGoodsTitle("某工业园(PC总承包)集采混凝土预制品任务 去报名") {
+		t.Fatalf("expected verb-object PC concrete precast purchase true")
+	}
 	if IsEPCMaterialGoodsTitle("某EPC项目钢筋采购及安装工程") {
 		t.Fatalf("expected EPC purchase + installation false")
+	}
+	for _, negTitle := range []string{"某项目集采混凝土管及安装工程招标公告", "某项目集采钢筋工程施工招标"} {
+		if IsEPCMaterialGoodsTitle(negTitle) {
+			t.Fatalf("expected %q IsEPCMaterialGoodsTitle false", negTitle)
+		}
+		if got := NormalizeProcurementCategory("works", negTitle, []string{"building_materials"}); got != "works" {
+			t.Fatalf("NormalizeProcurementCategory(works, %q) = %q, want works", negTitle, got)
+		}
+	}
+	for _, posTitle := range []string{
+		"某EPC工程总承包项目商品混凝土框架采购公告",
+		"某市政道路提升改造项目一期(EPC)集采混凝土管任务 去报名",
+		"某工业园(PC总承包)集采混凝土预制品任务 去报名",
+	} {
+		for _, rawCat := range []string{"works", "goods", ""} {
+			if got := NormalizeProcurementCategory(rawCat, posTitle, []string{"building_materials"}); got != "goods" {
+				t.Fatalf("NormalizeProcurementCategory(%q, %q) = %q, want goods", rawCat, posTitle, got)
+			}
+		}
+	}
+	worksTitle := "某高速公路EPC设计施工总承包工程招标公告"
+	if got := FilterBlockedCategoriesWithProcCat(
+		[]string{"construction_engineering", "building_materials", "office_supplies", "food_catering", "consulting_design"},
+		worksTitle,
+		"works",
+	); !slices.Equal(got, []string{"construction_engineering"}) {
+		t.Fatalf("FilterBlockedCategoriesWithProcCat(works) = %v, want [construction_engineering]", got)
+	}
+	for _, suppressed := range []string{"building_materials", "office_supplies", "food_catering", "consulting_design"} {
+		if IsCategoryAllowedForNotice(suppressed, worksTitle, "works") {
+			t.Fatalf("IsCategoryAllowedForNotice(%q, works) = true, want false", suppressed)
+		}
+	}
+	if got := FilterBlockedCategoriesWithProcCat(
+		[]string{"building_materials", "construction_engineering"},
+		"某市政道路提升改造项目一期(EPC)集采混凝土管任务 去报名",
+		"goods",
+	); !slices.Equal(got, []string{"building_materials"}) {
+		t.Fatalf("FilterBlockedCategoriesWithProcCat(epc verb-obj goods) = %v, want [building_materials]", got)
 	}
 	if got := StripAgencyAboutPrefix("【人工智能辅助招投标】某某招标代理有限公司关于XX采购公告"); got != "XX采购公告" {
 		t.Fatalf("StripAgencyAboutPrefix = %q", got)

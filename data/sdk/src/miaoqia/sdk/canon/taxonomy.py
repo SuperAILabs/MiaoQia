@@ -99,6 +99,7 @@ class _CompiledProcurementCategoryRules:
     material_purchase_action_terms: tuple[str, ...]
     works_material_exempt_terms: tuple[str, ...]
     epc_material_goods_terms: tuple[str, ...]
+    epc_material_verb_prefixes: tuple[str, ...]
     epc_material_disqualify_tails: tuple[str, ...]
     civil_works_safeguard_terms: tuple[str, ...]
     works_infer_terms: tuple[str, ...]
@@ -265,6 +266,7 @@ def _compiled() -> _CompiledTaxonomy:
         material_purchase_action_terms=tuple(str(x) for x in (pr.get("material_purchase_action_terms") or ())),
         works_material_exempt_terms=tuple(str(x) for x in (pr.get("works_material_exempt_terms") or ())),
         epc_material_goods_terms=tuple(sorted((str(x) for x in (pr.get("epc_material_goods_terms") or ())), key=len, reverse=True)),
+        epc_material_verb_prefixes=tuple(sorted((str(x) for x in (pr.get("epc_material_verb_prefixes") or ())), key=len, reverse=True)),
         epc_material_disqualify_tails=tuple(str(x) for x in (pr.get("epc_material_disqualify_tails") or ())),
         civil_works_safeguard_terms=tuple(str(x) for x in (pr.get("civil_works_safeguard_terms") or ())),
         works_infer_terms=tuple(str(x) for x in (pr.get("works_infer_terms") or ())),
@@ -693,7 +695,9 @@ def filter_blocked_categories(
     out: list[str] = []
     for c in categories:
         if c == "consulting_design":
-            if t_work_inst != t:
+            if procurement_category == "works":
+                continue
+            if t_work_inst != t.strip():
                 cs_spec = _compiled().spec_by_code.get("consulting_design")
                 if cs_spec is None or not _matches_positive(cs_spec, t_work_inst):
                     continue
@@ -710,7 +714,10 @@ def filter_blocked_categories(
             if is_blocked_medical_consumables_title(t) or procurement_category in ("works", "services"):
                 continue
         elif c == "office_supplies":
-            if is_blocked_office_supplies_title(t):
+            if is_blocked_office_supplies_title(t) or procurement_category == "works":
+                continue
+        elif c in ("building_materials", "food_catering"):
+            if procurement_category == "works":
                 continue
         out.append(c)
 
@@ -843,7 +850,7 @@ def is_epc_material_goods_title(title: str | None) -> bool:
     if not t_core:
         return False
     rules = _compiled().pcat
-    t = _strip_institutional_suffixes(t_core, rules) or t_core
+    t = _clean_work_title(t_core, rules)
     if _has_pair_within(t, ("含",), ("设备", "材料", "物资"), 8):
         return False
     for mat in rules.epc_material_goods_terms:
@@ -860,6 +867,21 @@ def is_epc_material_goods_title(title: str | None) -> bool:
                     if not any(dt in tail for dt in rules.epc_material_disqualify_tails):
                         return True
             pos = idx + len(mat)
+    for verb in rules.epc_material_verb_prefixes:
+        pos = 0
+        while (idx := t.find(verb, pos)) >= 0:
+            v_end = idx + len(verb)
+            after = t[v_end:]
+            nl = after.find("\n")
+            if nl >= 0:
+                after = after[:nl]
+            for mat in rules.epc_material_goods_terms:
+                m_idx = after.find(mat)
+                if 0 <= m_idx <= 8:
+                    tail = t[v_end + m_idx + len(mat) :]
+                    if not any(dt in tail for dt in rules.epc_material_disqualify_tails):
+                        return True
+            pos = v_end
     return False
 
 
@@ -926,6 +948,7 @@ def normalize_procurement_category(
         and not _matches_works_infer_title(t_work, rules)
     )
     is_pure_material_goods = _has_pure_material_goods(t_work, rules)
+    is_epc_material_goods = is_epc_material_goods_title(t)
     is_explicit_goods_no_civil = (
         _contains_any(t_work, rules.explicit_goods_purchase_terms)
         and not _has_works_construction_exempt(t_work, rules)
@@ -934,7 +957,7 @@ def normalize_procurement_category(
     )
     if cat == "works" and (is_pure_eng_svc or (is_consulting_only_svc and not is_packaged_sw)):
         return "services"
-    if cat == "works" and (is_pure_material_goods or is_explicit_goods_no_civil or is_epc_material_goods_title(t)):
+    if cat == "works" and (is_pure_material_goods or is_explicit_goods_no_civil or is_epc_material_goods):
         return "goods"
     if cat == "services" and is_packaged_sw and not is_pure_eng_svc:
         return "goods"
@@ -947,6 +970,7 @@ def normalize_procurement_category(
         and not is_consulting_only_svc
         and not is_packaged_sw
         and not is_pure_material_goods
+        and not is_epc_material_goods
         and _matches_works_infer_title(t_work, rules)
         and not _contains_any(t_work, rules.explicit_goods_purchase_terms)
         and not any(k in t_goods_low for k in rules.goods_infer_terms)
@@ -956,7 +980,7 @@ def normalize_procurement_category(
         return cat
     if is_pure_eng_svc or (is_consulting_only_svc and not is_packaged_sw):
         return "services"
-    if is_pure_material_goods or is_explicit_goods_no_civil:
+    if is_pure_material_goods or is_explicit_goods_no_civil or is_epc_material_goods:
         return "goods"
     if _matches_works_infer_title(t_work, rules):
         return "works"

@@ -24,8 +24,35 @@ def test_catalog_code_and_epc_material_goods_helpers():
     assert canon.classify_catalog_code("JL01") == ("services", ("consulting_design",))
 
     assert canon.is_epc_material_goods_title("某EPC工程总承包项目商品混凝土框架采购公告")
+    assert canon.is_epc_material_goods_title("某市政道路提升改造项目一期(EPC)集采混凝土管任务 去报名")
+    assert canon.is_epc_material_goods_title("某工业园(PC总承包)集采混凝土预制品任务 去报名")
     assert not canon.is_epc_material_goods_title("某EPC项目钢筋采购及安装工程招标公告")
     assert not canon.is_epc_material_goods_title("某EPC工程含设备施工总承包")
+    for neg_title in ("某项目集采混凝土管及安装工程招标公告", "某项目集采钢筋工程施工招标"):
+        assert not canon.is_epc_material_goods_title(neg_title), neg_title
+        assert canon.normalize_procurement_category("works", neg_title, ["building_materials"]) == "works", neg_title
+
+    for pos_title in (
+        "某EPC工程总承包项目商品混凝土框架采购公告",
+        "某市政道路提升改造项目一期(EPC)集采混凝土管任务 去报名",
+        "某工业园(PC总承包)集采混凝土预制品任务 去报名",
+    ):
+        for raw_cat in ("works", "goods", None):
+            assert canon.normalize_procurement_category(raw_cat, pos_title, ["building_materials"]) == "goods", (
+                raw_cat,
+                pos_title,
+            )
+
+    assert canon.filter_blocked_categories(
+        ["construction_engineering", "building_materials", "office_supplies", "food_catering", "consulting_design"],
+        "某高速公路EPC设计施工总承包工程招标公告",
+        procurement_category="works",
+    ) == ["construction_engineering"]
+    assert canon.filter_blocked_categories(
+        ["building_materials", "construction_engineering"],
+        "某市政道路提升改造项目一期(EPC)集采混凝土管任务 去报名",
+        procurement_category="goods",
+    ) == ["building_materials"]
 
     assert canon.strip_agency_about_prefix("【人工智能辅助招投标】某某招标代理有限公司关于XX采购公告") == "XX采购公告"
     assert canon.is_pure_ancillary_title("某EPC项目（设计阶段）全过程工程咨询及监理招标公告")

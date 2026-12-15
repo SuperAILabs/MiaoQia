@@ -236,6 +236,7 @@ type ProcurementCategoryRules struct {
 	MaterialPurchaseActionTerms  []string          `json:"material_purchase_action_terms"`
 	WorksMaterialExemptTerms     []string          `json:"works_material_exempt_terms"`
 	EPCMaterialGoodsTerms        []string          `json:"epc_material_goods_terms"`
+	EPCMaterialVerbPrefixes      []string          `json:"epc_material_verb_prefixes"`
 	EPCMaterialDisqualifyTails   []string          `json:"epc_material_disqualify_tails"`
 	CivilWorksSafeguardTerms     []string          `json:"civil_works_safeguard_terms"`
 	WorksInferTerms              []string          `json:"works_infer_terms"`

@@ -1052,6 +1052,7 @@ procurement_category_rules:
   material_purchase_action_terms: [采购, 招标, 供应, 供货, 集采, 框架, 公开招标, 竞争性谈判, 竞争性磋商, 询价, 比选]
   works_material_exempt_terms: [施工, 安装工程, 总承包, EPC, EPCO, 劳务分包, 土建, 房建, 装修, 修缮, 改造工程, 维修工程, 零星工程, 绿化工程, 拆除工程]
   epc_material_goods_terms: [商品混凝土, 商砼, 混凝土制品, 混凝土, 钢筋, 钢材, 水泥, 沥青, 加砌块, 砂石, 碎石, 块石, 球墨铸铁管, 管材, 管件, 电缆材料, 电缆, 土建通用材料, 通用材料, 建筑材料, 建材, 预制构件, 钢结构构件, 机电设备, 消防设备, 照明灯具, 工程桩, 管桩, 钢绞线, 桥梁支座, 伸缩缝]
+  epc_material_verb_prefixes: [集采, 集中采购, 物资采购, 材料采购, 物资集采, 材料集采, 建材采购, 建材集采, 物资供应, 材料供应]
   epc_material_disqualify_tails: [施工总承包, 工程总承包, 施工标段, 施工工程, 劳务分包, 工程施工, 土建施工, 安装工程, 施工分包]
   civil_works_safeguard_terms: [施工, 工程总承包, 施工总承包, EPC, EPCO, 土建, 房建, 建筑工程, 改扩建, 迁建, 机电工程, 安装工程, 机房建设, 装修, 修缮, 管网, 道路, 桥梁, 隧道, 水利]
   works_infer_terms:

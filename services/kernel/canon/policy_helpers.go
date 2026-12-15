@@ -242,7 +242,7 @@ func IsNegatedSMEPolicy(s string) bool {
 	ensureInit()
 	compact := strings.Join(strings.Fields(s), "")
 	if compact == "" {
-		return true
+		return false
 	}
 	if smeTitleSuffixRe.MatchString(compact) && !smePolicyCueRe.MatchString(compact) {
 		return true

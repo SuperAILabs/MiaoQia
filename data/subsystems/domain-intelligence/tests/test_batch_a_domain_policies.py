@@ -144,6 +144,19 @@ def test_program_stem_policy_and_parent_projects_related_candidates_real_pg(plan
         "广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包(标段一)",
         "广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包(标段二)",
     )
+    # B1-fix regression: verify building/lot number alternation is independent (not concatenated to 标段X)
+    assert "某市工业产业园" in ProgramStemPolicy.extract_program_stems("某市工业产业园2号楼施工总承包")
+    assert "某市工业产业园" in ProgramStemPolicy.extract_program_stems("某市工业产业园3号楼施工总承包")
+    assert ProgramStemPolicy.matches_same_program(
+        "某市工业产业园2号楼施工总承包",
+        "某市工业产业园3号楼施工总承包",
+    )
+    assert "某市科技广场" in ProgramStemPolicy.extract_program_stems("某市科技广场标段一")
+    assert "某市科技广场" in ProgramStemPolicy.extract_program_stems("某市科技广场标段二")
+    assert ProgramStemPolicy.matches_same_program(
+        "某市科技广场标段一",
+        "某市科技广场标段二",
+    )
     # Negative control: generic unrelated city tenders or same hospital buying MRI vs office chairs must NOT match
     assert not ProgramStemPolicy.matches_same_program("某市人民医院核磁共振设备采购项目", "某市人民医院办公家具采购项目")
     assert not ProgramStemPolicy.matches_same_program("2026年某区道路提升改造工程", "2026年某区管网改造工程")

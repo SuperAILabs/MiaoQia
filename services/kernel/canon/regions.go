@@ -301,12 +301,10 @@ func FindRegionMatchSpanWithParent(text, parentCode string) (string, int, int, b
 	hasLast := false
 	for _, loc := range regExtractMatcher.findAllMatches(text) {
 		rStart, rEnd := loc[0], loc[1]
-		winStart := 0
-		if rStart > 72 {
-			winStart = rStart - 72
-			for winStart < len(text) && !utf8.RuneStart(text[winStart]) {
-				winStart++
-			}
+		winStart := rStart
+		for n := 0; n < 36 && winStart > 0; n++ {
+			_, sz := utf8.DecodeLastRuneInString(text[:winStart])
+			winStart -= sz
 		}
 		if regCobrandPrefixEndRe.MatchString(text[winStart:rStart]) && regCobrandSuffixStartRe.MatchString(text[rEnd:]) {
 			lastCode = regExtractCodes[text[rStart:rEnd]]

@@ -79,6 +79,7 @@ type compiledPCatRules struct {
 	materialPurchaseActionTerms []string
 	worksMaterialExemptTerms   []string
 	epcMaterialGoodsTerms      []string
+	epcMaterialVerbPrefixes    []string
 	epcMaterialDisqualifyTails []string
 	civilWorksSafeguardTerms   []string
 	worksInferTerms            []string
@@ -256,6 +257,7 @@ func initTaxonomy(b *contractcanon.Bundle) {
 		materialPurchaseActionTerms: append([]string(nil), pr.MaterialPurchaseActionTerms...),
 		worksMaterialExemptTerms:    append([]string(nil), pr.WorksMaterialExemptTerms...),
 		epcMaterialGoodsTerms:       sortByRuneLenDesc(pr.EPCMaterialGoodsTerms),
+		epcMaterialVerbPrefixes:     sortByRuneLenDesc(pr.EPCMaterialVerbPrefixes),
 		epcMaterialDisqualifyTails:  append([]string(nil), pr.EPCMaterialDisqualifyTails...),
 		civilWorksSafeguardTerms:    append([]string(nil), pr.CivilWorksSafeguardTerms...),
 		worksInferTerms:             append([]string(nil), pr.WorksInferTerms...),
@@ -912,6 +914,9 @@ func IsCategoryAllowedForNotice(code, title, procCat string) bool {
 	strippedWork := cleanWorkTitleCore(stripped)
 	switch code {
 	case "consulting_design":
+		if procCat == "works" {
+			return false
+		}
 		if strippedWork != strings.TrimSpace(title) && !MatchesPositiveSubject("consulting_design", strippedWork) {
 			return false
 		}
@@ -933,7 +938,11 @@ func IsCategoryAllowedForNotice(code, title, procCat string) bool {
 			return false
 		}
 	case "office_supplies":
-		if IsBlockedOfficeSuppliesTitle(title) {
+		if IsBlockedOfficeSuppliesTitle(title) || procCat == "works" {
+			return false
+		}
+	case "building_materials", "food_catering":
+		if procCat == "works" {
 			return false
 		}
 	}
@@ -958,6 +967,9 @@ func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat stri
 	for _, c := range categories {
 		switch c {
 		case "consulting_design":
+			if procCat == "works" {
+				continue
+			}
 			if strippedWork != rawTrimmed && !MatchesPositiveSubject("consulting_design", strippedWork) {
 				continue
 			}
@@ -978,7 +990,11 @@ func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat stri
 				continue
 			}
 		case "office_supplies":
-			if IsBlockedOfficeSuppliesTitle(title) {
+			if IsBlockedOfficeSuppliesTitle(title) || procCat == "works" {
+				continue
+			}
+		case "building_materials", "food_catering":
+			if procCat == "works" {
 				continue
 			}
 		case "it_software":
@@ -1317,6 +1333,29 @@ func IsEPCMaterialGoodsTitle(title string) bool {
 			pos = absEnd
 		}
 	}
+	for _, verb := range taxPCat.epcMaterialVerbPrefixes {
+		pos := 0
+		for {
+			idx := strings.Index(tWork[pos:], verb)
+			if idx < 0 {
+				break
+			}
+			vEnd := pos + idx + len(verb)
+			after := tWork[vEnd:]
+			if nl := strings.IndexByte(after, '\n'); nl >= 0 {
+				after = after[:nl]
+			}
+			for _, mat := range taxPCat.epcMaterialGoodsTerms {
+				if mIdx := strings.Index(after, mat); mIdx >= 0 && utf8.RuneCountInString(after[:mIdx]) <= 8 {
+					tail := tWork[vEnd+mIdx+len(mat):]
+					if !containsAnyCanonSubstr(tail, taxPCat.epcMaterialDisqualifyTails) {
+						return true
+					}
+				}
+			}
+			pos = vEnd
+		}
+	}
 	return false
 }
 
@@ -1398,6 +1437,7 @@ func NormalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 		!containsAnyCanonSubstr(tLow, taxPCat.customSoftwareDevLow) &&
 		!worksInfer
 	isPureMaterialGoods := hasPureMaterialGoods(strippedWork)
+	isEPCMaterialGoods := IsEPCMaterialGoodsTitle(title)
 	isExplicitGoodsNoCivil := containsAnyCanonSubstr(strippedWork, taxPCat.explicitGoodsPurchaseTerms) &&
 		!hasWorksConstructionExempt(strippedWork) &&
 		!containsAnyCanonSubstr(strippedWork, taxPCat.civilWorksSafeguardTerms) &&
@@ -1406,7 +1446,7 @@ func NormalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 	if cat == "works" && (pureEngSvc || (consultingOnlySvc && !isPackagedSW)) {
 		return "services"
 	}
-	if cat == "works" && (isPureMaterialGoods || isExplicitGoodsNoCivil || IsEPCMaterialGoodsTitle(title)) {
+	if cat == "works" && (isPureMaterialGoods || isExplicitGoodsNoCivil || isEPCMaterialGoods) {
 		return "goods"
 	}
 	if cat == "services" && isPackagedSW && !pureEngSvc {
@@ -1416,7 +1456,7 @@ func NormalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 		return "services"
 	}
 	titleGoodsLow := strings.ToLower(strings.ReplaceAll(title, "无服务器", ""))
-	if cat == "goods" && !pureEngSvc && !consultingOnlySvc && !isPackagedSW && !isPureMaterialGoods && worksInfer &&
+	if cat == "goods" && !pureEngSvc && !consultingOnlySvc && !isPackagedSW && !isPureMaterialGoods && !isEPCMaterialGoods && worksInfer &&
 		!containsAnyCanonSubstr(strippedWork, taxPCat.explicitGoodsPurchaseTerms) &&
 		!containsAnyCanonSubstr(titleGoodsLow, taxPCat.goodsInferLow) {
 		return "works"
@@ -1427,7 +1467,7 @@ func NormalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 	if pureEngSvc || (consultingOnlySvc && !isPackagedSW) {
 		return "services"
 	}
-	if isPureMaterialGoods || isExplicitGoodsNoCivil {
+	if isPureMaterialGoods || isExplicitGoodsNoCivil || isEPCMaterialGoods {
 		return "goods"
 	}
 	if worksInfer {
