@@ -2215,3 +2215,81 @@ def test_batch_a_inv07_catches_award_line_project_id_drift_real_pg(gate_dbs):
             assert r7_ok["status"] == "PASS"
     finally:
         dom_db.close()
+
+
+def test_inv01_covers_dom_notice_search_enrichments_orphans_and_version_drift(gate_dbs):
+    """INV-01 scans dom_notice_search_enrichments for orphan ev_*, orphan exr_*, and fact_version drift."""
+    seeded = _seed_clean_corpus(gate_dbs)
+    fid = seeded["f_id"]
+    with psycopg.connect(gate_dbs["dom"]) as dc:
+        rev_ref = dc.execute(
+            "SELECT revision_ref FROM dom_fact_versions WHERE fact_id = %s AND version = 1",
+            (fid,),
+        ).fetchone()[0]
+        dc.execute(
+            """
+            INSERT INTO dom_notice_search_enrichments (
+                fact_id, fact_version, search_keywords, decision_brief, revision_ref, enrichment_hash
+            ) VALUES (%s, 1, %s::jsonb, %s::jsonb, %s, %s)
+            """,
+            (
+                fid,
+                json.dumps([{"keyword": "医疗监护仪", "prov": {"evidence_ref": seeded["ev_win"]}}]),
+                json.dumps({"summary": "Valid seeded summary", "prov": {"evidence_ref": seeded["ev_win"]}}),
+                rev_ref,
+                "h1",
+            ),
+        )
+        dc.commit()
+
+    dom_db = db.Database(gate_dbs["dom"], pool_timeout=2)
+    evd_db = db.Database(gate_dbs["evd"], pool_timeout=2)
+    try:
+        with reqctx.use(reqctx.service("test")):
+            ok = check_inv01_evidence_integrity(dom_db, evd_db)
+            assert ok["status"] == "PASS"
+            assert ok["metrics"]["search_enrichments_scanned"] == 1
+            assert ok["metrics"]["orphan_enrichment_ev_count"] == 0
+            assert ok["metrics"]["orphan_enrichment_revision_count"] == 0
+            assert ok["metrics"]["stale_enrichment_version_count"] == 0
+
+            # 1. Orphan ev_* inside dom_notice_search_enrichments -> INV-01 FAIL!
+            orphan_ev = "ev_" + "8" * 26
+            with psycopg.connect(gate_dbs["dom"]) as dc:
+                dc.execute(
+                    "UPDATE dom_notice_search_enrichments SET decision_brief = %s::jsonb WHERE fact_id = %s",
+                    (json.dumps({"summary": "Orphan ev", "prov": {"evidence_ref": orphan_ev}}), fid),
+                )
+                dc.commit()
+            bad_ev = check_inv01_evidence_integrity(dom_db, evd_db)
+            assert bad_ev["status"] == "FAIL"
+            assert bad_ev["metrics"]["orphan_enrichment_ev_count"] == 1
+            assert orphan_ev in bad_ev["samples"]["orphan_enrichment_evs"]
+
+            # 2. Restore valid ev_*, inject orphan revision_ref exr_* -> INV-01 FAIL!
+            orphan_exr = "exr_" + "7" * 26
+            with psycopg.connect(gate_dbs["dom"]) as dc:
+                dc.execute(
+                    "UPDATE dom_notice_search_enrichments SET decision_brief = %s::jsonb, revision_ref = %s WHERE fact_id = %s",
+                    (json.dumps({"summary": "Valid ev", "prov": {"evidence_ref": seeded["ev_win"]}}), orphan_exr, fid),
+                )
+                dc.commit()
+            bad_exr = check_inv01_evidence_integrity(dom_db, evd_db)
+            assert bad_exr["status"] == "FAIL"
+            assert bad_exr["metrics"]["orphan_enrichment_revision_count"] == 1
+            assert orphan_exr in bad_exr["samples"]["orphan_enrichment_revs"]
+
+            # 3. Restore valid revision_ref, drift fact_version -> INV-01 FAIL!
+            with psycopg.connect(gate_dbs["dom"]) as dc:
+                dc.execute(
+                    "UPDATE dom_notice_search_enrichments SET revision_ref = %s, fact_version = 9 WHERE fact_id = %s",
+                    (rev_ref, fid),
+                )
+                dc.commit()
+            bad_ver = check_inv01_evidence_integrity(dom_db, evd_db)
+            assert bad_ver["status"] == "FAIL"
+            assert bad_ver["metrics"]["stale_enrichment_version_count"] == 1
+            assert fid in bad_ver["samples"]["stale_enrichment_version_fids"]
+    finally:
+        dom_db.close()
+        evd_db.close()

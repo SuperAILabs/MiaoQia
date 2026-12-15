@@ -133,13 +133,14 @@ def test_migration_0015_and_sidecar_avoids_version_bloat_and_preserves_closure(p
             text("SELECT count(*) FROM dom_version_requirements WHERE fact_id = :f"), {"f": fid}
         ).scalar_one()
         sidecar_row = conn.execute(
-            text("SELECT search_keywords, decision_brief FROM dom_notice_search_enrichments WHERE fact_id = :f"),
+            text("SELECT fact_version, search_keywords, decision_brief FROM dom_notice_search_enrichments WHERE fact_id = :f"),
             {"f": fid},
         ).first()
     assert (v_count_2, cur_ver_2, req_count_2) == (1, 1, 1)
     assert sidecar_row is not None
-    assert sidecar_row[0][0]["keyword"] == "软通台式机"
-    assert sidecar_row[1]["summary"] == "四包台式计算机采购结果，预算充足。"
+    assert sidecar_row[0] == 1
+    assert sidecar_row[1][0]["keyword"] == "软通台式机"
+    assert sidecar_row[2]["summary"] == "四包台式计算机采购结果，预算充足。"
 
     # Verify queries (get_fact + prepare_facts_batch_bundle) AND search_projection read sidecar cleanly with closure PASS.
     class _StubProv:
@@ -163,3 +164,62 @@ def test_migration_0015_and_sidecar_avoids_version_bloat_and_preserves_closure(p
     notice_mut = next(m for m in muts if m["ref"]["id"] == fid)
     assert "软通台式机" in (notice_mut.get("search_keywords") or [])
     assert notice_mut.get("decision_brief") == "四包台式计算机采购结果，预算充足。"
+
+    # 3. Core-field revision v3 advancing current_version to 2 MUST update fact_version=2 on sidecar
+    #    and historical fixed-version reads (fid, 1) MUST NOT leak v2 enrichments across closure!
+    f3_core_v2 = copy.deepcopy(f2_enriched)
+    t2_prov = {**t_prov, "method": "rule"}
+    f3_core_v2["title"] = {**f3_core_v2["title"], "value": f3_core_v2["title"]["value"] + "（更新）"}
+    f3_core_v2["search_keywords"] = [{"keyword": "新版本医疗工作站", "prov": {**t_prov, "method": "model"}}]
+    f3_core_v2["decision_brief"] = {"summary": "v2核心版本变更后更新的摘要。", "prov": {**t2_prov, "method": "model"}}
+    rev3 = dataclasses.replace(
+        rev1,
+        id=ids.new("exr"),
+        facts=(f3_core_v2,),
+    )
+    with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+        pub3 = materializer.materialize(conn, rev3)
+    assert len(pub3) == 1 and pub3[0]["version"] == 2
+    assert pub3[0]["decision_brief"]["summary"] == "v2核心版本变更后更新的摘要。"
+
+    with reqctx.use(reqctx.service("test")), dom_db.tx() as conn:
+        sidecar_v2 = conn.execute(
+            text("SELECT fact_version, search_keywords, decision_brief FROM dom_notice_search_enrichments WHERE fact_id = :f"),
+            {"f": fid},
+        ).first()
+    assert sidecar_v2 is not None and sidecar_v2[0] == 2
+    assert sidecar_v2[1][0]["keyword"] == "新版本医疗工作站"
+
+    from miaoqia.domain_intelligence.application.search_enrichments import (
+        fetch_notice_search_enrichments,
+        overlay_notice_enrichments,
+    )
+    with reqctx.use(dataclasses.replace(reqctx.service("test"), purpose="object_page")):
+        hist_v1 = q.get_fact(fid, Basis("current"), version=1).fact
+        assert "decision_brief" not in hist_v1
+        assert "search_keywords" not in hist_v1
+        with dom_db.tx() as rconn:
+            v2_enrich = fetch_notice_search_enrichments(rconn, [fid]).get(fid)
+        # Overlay fails closed whenever sidecar.fact_version != fact["version"] (even for prepare_facts_batch_bundle).
+        hist_overlaid = overlay_notice_enrichments(hist_v1, v2_enrich)
+        assert "decision_brief" not in hist_overlaid
+        assert "search_keywords" not in hist_overlaid
+        cur_bundle, _, _, _ = q.prepare_facts_batch_bundle([(fid, 2)])
+        assert cur_bundle[0][0]["decision_brief"]["summary"] == "v2核心版本变更后更新的摘要。"
+        assert q.get_fact(fid, Basis("current")).fact["decision_brief"]["summary"] == "v2核心版本变更后更新的摘要。"
+
+    # 4. Core-field revision advancing current_version to 3 with UNCHANGED enrichments MUST advance sidecar.fact_version -> 3!
+    f4_core_v3 = copy.deepcopy(f3_core_v2)
+    f4_core_v3["title"] = {**f4_core_v3["title"], "value": f4_core_v3["title"]["value"] + "（二次）"}
+    rev4 = dataclasses.replace(rev3, id=ids.new("exr"), facts=(f4_core_v3,))
+    with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+        pub4 = materializer.materialize(conn, rev4)
+    assert len(pub4) == 1 and pub4[0]["version"] == 3
+    with reqctx.use(reqctx.service("test")), dom_db.tx() as conn:
+        fv3 = conn.execute(
+            text("SELECT fact_version FROM dom_notice_search_enrichments WHERE fact_id = :f"),
+            {"f": fid},
+        ).scalar_one()
+    assert fv3 == 3
+    with reqctx.use(dataclasses.replace(reqctx.service("test"), purpose="object_page")):
+        assert q.get_fact(fid, Basis("current")).fact["decision_brief"]["summary"] == "v2核心版本变更后更新的摘要。"

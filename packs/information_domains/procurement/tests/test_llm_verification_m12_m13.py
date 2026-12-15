@@ -228,3 +228,175 @@ def test_decision_brief_abolishes_title_fallback_and_synthesizes_from_verified_f
     assert "450万元" in syn["summary"]
     assert syn["prov"]["method"] == "rule"
     assert isinstance(ProtectedRuleMergePolicy.is_complete(base_fact), bool)
+
+
+def test_table_row_locality_allows_vertical_kv_card_and_blocks_cross_card_theft():
+    # 1. Single vertical 2-column KV card without rowspan (the exact /btw reproduction case):
+    #    both USCC and price MUST be preserved with zero TABLE_ROW_LOCALITY_CONFLICT!
+    kv_single_html = """
+    <h1>某医院医疗设备中标结果公告</h1>
+    <table>
+      <tr><td>供应商名称</td><td>深圳迈瑞生物医疗电子股份有限公司</td></tr>
+      <tr><td>供应商地址</td><td>深圳市南山区高新技术产业园区</td></tr>
+      <tr><td>统一社会信用代码</td><td>914403001922038216</td></tr>
+      <tr><td>中标（成交）金额</td><td>1800000元</td></tr>
+    </table>
+    """
+    doc1 = Document(html_to_document(kv_single_html, "snp_" + "k" * 26))
+    ctx1 = ExtractionContext(doc1, "proc.llm-cleaner@0.8.0")
+    res1 = verify_model_extraction(
+        doc1,
+        ctx1,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "award",
+            "title_quote": "某医院医疗设备中标结果公告",
+            "lots": [{
+                "lot_key": "1",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "bidder_quote": "深圳迈瑞生物医疗电子股份有限公司",
+                    "bidder_uscc_quote": "914403001922038216",
+                    "price_quote": "1800000元",
+                    "price_kind": "total",
+                }],
+            }],
+        },
+    )
+    br1 = res1.facts[0]["lots"][0]["bid_results"][0]
+    assert br1["bidder"]["name_raw"] == "深圳迈瑞生物医疗电子股份有限公司"
+    assert br1["bidder"]["uscc"] == "914403001922038216"
+    assert br1["price"]["value"] == "1800000"
+    assert not [w for w in res1.warnings if w["code"] == "TABLE_ROW_LOCALITY_CONFLICT"]
+    assert set(ctx1.evidence) == {ref for _, ref in evidence_links(res1.facts)}
+
+    # 2. Multi-lot stacked vertical KV table: cross-card price stealing in BOTH directions is blocked!
+    kv_multi_lot_html = """
+    <h1>某医院双标包采购中标结果公告</h1>
+    <table>
+      <tr><td>包号</td><td>1</td></tr>
+      <tr><td>中标供应商名称</td><td>甲公司</td></tr>
+      <tr><td>中标金额</td><td>100万元</td></tr>
+      <tr><td>包号</td><td>2</td></tr>
+      <tr><td>中标供应商名称</td><td>乙公司</td></tr>
+      <tr><td>中标金额</td><td>200万元</td></tr>
+    </table>
+    """
+    doc2 = Document(html_to_document(kv_multi_lot_html, "snp_" + "l" * 26))
+    ctx2 = ExtractionContext(doc2, "proc.llm-cleaner@0.8.0")
+    res2 = verify_model_extraction(
+        doc2,
+        ctx2,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "award",
+            "title_quote": "某医院双标包采购中标结果公告",
+            "lots": [
+                {
+                    "lot_key": "1",
+                    "bid_results": [{
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder_quote": "甲公司",
+                        "price_quote": "200万元",
+                        "price_kind": "total",
+                    }],
+                },
+                {
+                    "lot_key": "2",
+                    "bid_results": [{
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder_quote": "乙公司",
+                        "price_quote": "100万元",
+                        "price_kind": "total",
+                    }],
+                },
+            ],
+        },
+    )
+    assert "price" not in res2.facts[0]["lots"][0]["bid_results"][0]
+    assert "price" not in res2.facts[0]["lots"][1]["bid_results"][0]
+    assert len([w for w in res2.warnings if w["code"] == "TABLE_ROW_LOCALITY_CONFLICT"]) == 2
+    assert set(ctx2.evidence) == {ref for _, ref in evidence_links(res2.facts)}
+
+    # 3. Adjacent stacked 2-winner KV table WITHOUT 包号 separator: row 2 乙公司 stealing row 1 100万元 is blocked!
+    kv_no_lot_html = """
+    <h1>某学院实验室设备中标公告</h1>
+    <table>
+      <tr><td>中标供应商名称</td><td>甲公司</td></tr>
+      <tr><td>中标金额</td><td>100万元</td></tr>
+      <tr><td>中标供应商名称</td><td>乙公司</td></tr>
+      <tr><td>中标金额</td><td>200万元</td></tr>
+    </table>
+    """
+    doc3 = Document(html_to_document(kv_no_lot_html, "snp_" + "n" * 26))
+    ctx3 = ExtractionContext(doc3, "proc.llm-cleaner@0.8.0")
+    res3 = verify_model_extraction(
+        doc3,
+        ctx3,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "award",
+            "title_quote": "某学院实验室设备中标公告",
+            "lots": [{
+                "lot_key": "1",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "bidder_quote": "乙公司",
+                    "price_quote": "100万元",
+                    "price_kind": "total",
+                }],
+            }],
+        },
+    )
+    assert "price" not in res3.facts[0]["lots"][0]["bid_results"][0]
+    assert any(w["code"] == "TABLE_ROW_LOCALITY_CONFLICT" for w in res3.warnings)
+
+    # 4. Multi-candidate stacked vertical KV table: Candidate 1 cannot steal Candidate 2's price, Candidate 2 keeps its own.
+    kv_cand_html = """
+    <h1>某中心信息系统集成中标候选人公示</h1>
+    <table>
+      <tr><td>第一中标候选人</td><td>星辰科技有限责任公司</td></tr>
+      <tr><td>投标报价</td><td>320万元</td></tr>
+      <tr><td>第二中标候选人</td><td>晨曦软件股份有限公司</td></tr>
+      <tr><td>投标报价</td><td>350万元</td></tr>
+    </table>
+    """
+    doc4 = Document(html_to_document(kv_cand_html, "snp_" + "c" * 26))
+    ctx4 = ExtractionContext(doc4, "proc.llm-cleaner@0.8.0")
+    res4 = verify_model_extraction(
+        doc4,
+        ctx4,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "candidate",
+            "title_quote": "某中心信息系统集成中标候选人公示",
+            "lots": [{
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "candidate",
+                        "rank": 1,
+                        "bidder_quote": "星辰科技有限责任公司",
+                        "price_quote": "350万元",
+                        "price_kind": "total",
+                    },
+                    {
+                        "stage": "candidate",
+                        "rank": 2,
+                        "bidder_quote": "晨曦软件股份有限公司",
+                        "price_quote": "350万元",
+                        "price_kind": "total",
+                    },
+                ],
+            }],
+        },
+    )
+    br_c1, br_c2 = res4.facts[0]["lots"][0]["bid_results"]
+    assert "price" not in br_c1
+    assert br_c2["price"]["value"] == "3500000"
+    assert len([w for w in res4.warnings if w["code"] == "TABLE_ROW_LOCALITY_CONFLICT"]) == 1
+    assert set(ctx4.evidence) == {ref for _, ref in evidence_links(res4.facts)}

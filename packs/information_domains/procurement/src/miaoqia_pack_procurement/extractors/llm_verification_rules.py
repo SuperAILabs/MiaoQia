@@ -27,7 +27,19 @@ from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import UNITS as MONEY_UNITS
 
 from ._common import is_junk_org_name
-from .table_grid import DOMTableGridParser, ParsedTableGrid
+from .table_grid import (
+    AwardTableColumnStrategy,
+    CandidateTableColumnStrategy,
+    DOMTableGridParser,
+    KV_AWARD_WINNER,
+    KV_CANDIDATE_LABEL,
+    ParsedTableGrid,
+    USCC_EXACT,
+    _KV_CONSORTIUM_MEMBER_RE,
+    _clean_kv_label,
+    has_real_org_suffix,
+    normalize_lot_key,
+)
 
 SUPPORTED_NOTICE_TYPES = (
     "tender",
@@ -680,8 +692,28 @@ class VerbatimSpanRule(VerificationRule):
                 _warn(state.warnings, "UNVERIFIED_MODEL_QUOTE", "", f"缺失有效证据定位：{ref}")
 
 
+_KV_TABLE_LOT_LABEL_RE = re.compile(
+    r"^(?:标段|标包|分包|包件|标项|采购包|包)(?:号|名称|编号)?$|^标段[（(]包[)）](?:号|名称|编号)?$"
+)
+_KV_CARD_ENTITY_LABELS = frozenset({
+    "供应商名称",
+    "投标人名称",
+    "单位名称",
+    "企业名称",
+    "中标人名称",
+    "中标单位名称",
+    "中标供应商名称",
+    "成交供应商名称",
+    "成交人名称",
+    "候选人名称",
+    "中标候选人名称",
+    "成交候选人名称",
+    "名称",
+})
+
+
 class TableRowLocalityRule(VerificationRule):
-    """Enforce 2D table-row / rowspan-group locality across BidResult fields (bidder, uscc, price, members, items)."""
+    """Enforce 2D table-row / rowspan-group / vertical-KV-card locality across BidResult fields."""
 
     name = "table_row_locality"
 
@@ -723,6 +755,140 @@ class TableRowLocalityRule(VerificationRule):
         return max(a_start, b_start) < min(a_end, b_end)
 
     @staticmethod
+    def _cell_col_group(pgrid: ParsedTableGrid, row_idx: int, col_idx: int) -> tuple[int, int]:
+        if not (0 <= row_idx < len(pgrid.rows)) or not (0 <= col_idx < len(pgrid.rows[row_idx])):
+            return col_idx, col_idx + 1
+        gc = pgrid.rows[row_idx][col_idx]
+        if gc is None:
+            return col_idx, col_idx + 1
+        return gc.origin_col, gc.origin_col + max(1, gc.col_span)
+
+    @classmethod
+    def _same_table_logical_col(cls, pgrid: ParsedTableGrid, loc_a: dict, loc_b: dict) -> bool:
+        ra, ca = loc_a.get("row"), loc_a.get("col")
+        rb, cb = loc_b.get("row"), loc_b.get("col")
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in (ra, ca, rb, cb)):
+            return True
+        a_start, a_end = cls._cell_col_group(pgrid, ra, ca)
+        b_start, b_end = cls._cell_col_group(pgrid, rb, cb)
+        return max(a_start, b_start) < min(a_end, b_end)
+
+    @staticmethod
+    def _horizontal_binding(pgrid: ParsedTableGrid):
+        aw = AwardTableColumnStrategy.bind(pgrid)
+        if aw is not None and not aw.is_kv:
+            return aw
+        cand = CandidateTableColumnStrategy.bind(pgrid)
+        if cand is None:
+            return None
+        h0 = cand.header_rows[0]
+        row0 = pgrid.rows[h0] if 0 <= h0 < len(pgrid.rows) else ()
+        all_th = bool(row0) and all(c.is_header for c in row0 if c is not None and c.text.strip())
+        if not all_th:
+            if (
+                cand.rank_col is None
+                and cand.price_col is None
+                and cand.uscc_col is None
+                and cand.lot_col is None
+            ):
+                return None
+            if cand.name_col + 1 < len(row0) and row0[cand.name_col + 1] is not None:
+                adj = row0[cand.name_col + 1].text.strip()
+                if has_real_org_suffix(adj) or USCC_EXACT.fullmatch(adj):
+                    return None
+        return cand
+
+    @staticmethod
+    def _transposed_data_start(pgrid: ParsedTableGrid) -> int | None:
+        for r in range(min(3, len(pgrid.rows))):
+            row = pgrid.rows[r]
+            record_cols = 0
+            for c, cell in enumerate(row):
+                if c < 1 or cell is None or cell.origin_row != r or cell.origin_col != c:
+                    continue
+                txt = cell.text.strip()
+                if not txt:
+                    continue
+                if KV_CANDIDATE_LABEL.fullmatch(_clean_kv_label(txt)) or _PARA_LOT_HEAD_RE.match(txt):
+                    record_cols += 1
+            if record_cols >= 2:
+                return r + 1
+        return None
+
+    @staticmethod
+    def _kv_card_ids(pgrid: ParsedTableGrid, *, stop_row: int | None = None) -> list[int]:
+        limit = len(pgrid.rows) if stop_row is None else min(max(stop_row, 0), len(pgrid.rows))
+        card_ids: list[int] = []
+        card_id = 0
+        has_entity = False
+        card_has_content = False
+        current_lot: str | None = None
+
+        def _bump() -> None:
+            nonlocal card_id, has_entity, card_has_content, current_lot
+            card_id += 1
+            has_entity = False
+            card_has_content = False
+            current_lot = None
+
+        for r in range(limit):
+            row = pgrid.rows[r]
+            bumped_row = False
+            unique_cells = [
+                (c, cell)
+                for c, cell in enumerate(row)
+                if cell is not None and cell.origin_row == r and cell.col == cell.origin_col and cell.text.strip()
+            ]
+            if len(unique_cells) == 1:
+                txt = unique_cells[0][1].text.strip()
+                if _PARA_LOT_HEAD_RE.match(txt) or KV_CANDIDATE_LABEL.fullmatch(_clean_kv_label(txt)):
+                    if card_has_content:
+                        _bump()
+                        bumped_row = True
+                    if KV_CANDIDATE_LABEL.fullmatch(_clean_kv_label(txt)):
+                        has_entity = True
+
+            for c, cell in enumerate(row):
+                if cell is None or cell.origin_row != r or cell.col != cell.origin_col:
+                    continue
+                c2 = c + 1
+                while c2 < len(row) and row[c2] is not None and (row[c2].origin_row, row[c2].origin_col) == (cell.origin_row, cell.origin_col):
+                    c2 += 1
+                if c2 >= len(row) or row[c2] is None:
+                    continue
+                v_cell = row[c2]
+                lbl = _clean_kv_label(cell.text)
+                if not lbl:
+                    continue
+                if _KV_CONSORTIUM_MEMBER_RE.fullmatch(lbl) or "采购人" in lbl or "招标人" in lbl or "代理" in lbl:
+                    continue
+                if _KV_TABLE_LOT_LABEL_RE.fullmatch(lbl):
+                    raw_lot = v_cell.text.strip()
+                    lot_val = (normalize_lot_key(raw_lot) if raw_lot else "") or raw_lot
+                    if not bumped_row and (
+                        has_entity or (current_lot is not None and bool(lot_val) and lot_val != current_lot)
+                    ):
+                        _bump()
+                        bumped_row = True
+                    if lot_val:
+                        current_lot = lot_val
+                elif KV_CANDIDATE_LABEL.fullmatch(lbl):
+                    if card_has_content and not bumped_row:
+                        _bump()
+                        bumped_row = True
+                    has_entity = True
+                elif KV_AWARD_WINNER.fullmatch(lbl) or lbl in _KV_CARD_ENTITY_LABELS:
+                    if has_entity and not bumped_row:
+                        _bump()
+                        bumped_row = True
+                    has_entity = True
+
+            card_ids.append(card_id)
+            if unique_cells:
+                card_has_content = True
+        return card_ids
+
+    @staticmethod
     def _has_intervening_lot_heading(doc: Document, block_a: int, block_b: int) -> bool:
         lo, hi = min(block_a, block_b), max(block_a, block_b)
         for b_idx in range(lo + 1, hi):
@@ -731,6 +897,20 @@ class TableRowLocalityRule(VerificationRule):
                 continue
             for line in str(blk.get("text") or "").splitlines():
                 if _PARA_LOT_HEAD_RE.match(line.strip()):
+                    return True
+        return False
+
+    @staticmethod
+    def _has_intervening_table_lot_row(pgrid: ParsedTableGrid, row_start: int, row_end: int) -> bool:
+        lo, hi = min(row_start, row_end), max(row_start, row_end)
+        for r in range(lo + 1, hi):
+            if not (0 <= r < len(pgrid.rows)):
+                continue
+            for c, cell in enumerate(pgrid.rows[r]):
+                if cell is None or cell.origin_row != r or cell.col != cell.origin_col:
+                    continue
+                txt = cell.text.strip()
+                if txt and (_PARA_LOT_HEAD_RE.match(txt) or _KV_TABLE_LOT_LABEL_RE.fullmatch(_clean_kv_label(txt))):
                     return True
         return False
 
@@ -765,14 +945,62 @@ class TableRowLocalityRule(VerificationRule):
                     )
         return None
 
+    @staticmethod
+    def _find_quote_in_col_group(
+        pgrid: ParsedTableGrid,
+        block_idx: int,
+        data_start: int,
+        col_start: int,
+        col_end: int,
+        quote_text: str,
+    ) -> Span | None:
+        if not quote_text:
+            return None
+        seen_origins: set[tuple[int, int]] = set()
+        for r in range(max(0, data_start), len(pgrid.rows)):
+            row = pgrid.rows[r]
+            for c in range(max(0, col_start), min(col_end, len(row))):
+                cell = row[c]
+                if cell is None:
+                    continue
+                ok = (cell.origin_row, cell.origin_col)
+                if ok in seen_origins:
+                    continue
+                seen_origins.add(ok)
+                off = cell.text.find(quote_text)
+                if off >= 0:
+                    return Span(
+                        text=quote_text,
+                        block=block_idx,
+                        char_start=cell.span.char_start + off,
+                        char_end=cell.span.char_start + off + len(quote_text),
+                        row=cell.origin_row,
+                        col=cell.origin_col,
+                    )
+        return None
+
+    def _reanchor_prov(
+        self,
+        state: VerificationState,
+        prov_b: object,
+        span: Span | None,
+    ) -> tuple[bool, dict | None]:
+        if span is None:
+            return False, None
+        conf = float((prov_b or {}).get("confidence", 0.85)) if isinstance(prov_b, dict) else 0.85
+        method = str((prov_b or {}).get("method", "model")) if isinstance(prov_b, dict) else "model"
+        return True, state.ctx.prov(span, confidence=conf, method=method)
+
     def _check_locality(
         self,
         state: VerificationState,
         grids: dict[int, ParsedTableGrid],
+        bindings: dict[int, object],
         loc_a: dict,
         prov_b: object,
         *,
         raw_quote_fallback: str | None = None,
+        field_kind: str = "",
     ) -> tuple[bool, dict | None]:
         """Return (is_ok, optional_reanchored_prov)."""
         loc_b = self._resolve_locator(state, prov_b)
@@ -785,16 +1013,64 @@ class TableRowLocalityRule(VerificationRule):
         is_tbl_a = isinstance(blk_a, dict) and blk_a.get("kind") == "table"
         if b_a == b_b and is_tbl_a:
             pgrid = grids.setdefault(b_a, DOMTableGridParser.parse_block(state.doc, b_a))
-            if self._same_table_logical_row(pgrid, loc_a, loc_b):
-                return True, None
             ra, ca = loc_a.get("row"), loc_a.get("col")
-            if isinstance(ra, int) and isinstance(ca, int):
+            rb, cb = loc_b.get("row"), loc_b.get("col")
+            if not all(isinstance(v, int) and not isinstance(v, bool) for v in (ra, ca, rb, cb)):
+                return True, None
+
+            if b_a not in bindings:
+                bindings[b_a] = self._horizontal_binding(pgrid)
+            h_binding = bindings[b_a]
+            q_text = raw_quote_fallback or (state.doc.quote(loc_b) or "")
+
+            # Case 1: Both cells inside horizontal table data region -> strict logical row match.
+            if h_binding is not None and ra >= h_binding.data_start_row and rb >= h_binding.data_start_row:
+                if self._same_table_logical_row(pgrid, loc_a, loc_b):
+                    return True, None
                 r_start, r_end = self._cell_row_group(pgrid, ra, ca)
-                q_text = raw_quote_fallback or (state.doc.quote(loc_b) or "")
-                if (re_sp := self._find_quote_in_row_group(pgrid, b_a, r_start, r_end, q_text)) is not None:
-                    conf = float((prov_b or {}).get("confidence", 0.85)) if isinstance(prov_b, dict) else 0.85
-                    method = str((prov_b or {}).get("method", "model")) if isinstance(prov_b, dict) else "model"
-                    return True, state.ctx.prov(re_sp, confidence=conf, method=method)
+                return self._reanchor_prov(
+                    state, prov_b, self._find_quote_in_row_group(pgrid, b_a, r_start, r_end, q_text),
+                )
+
+            # Case 2: Opposite sides of an embedded horizontal table header.
+            if h_binding is not None and ((ra >= h_binding.data_start_row) != (rb >= h_binding.data_start_row)):
+                if (
+                    field_kind == "price"
+                    and h_binding.price_col is None
+                    and ra >= h_binding.data_start_row
+                    and rb < h_binding.data_start_row
+                    and not self._has_intervening_table_lot_row(pgrid, rb, h_binding.header_rows[0])
+                ):
+                    return True, None
+                if ra >= h_binding.data_start_row:
+                    r_start, r_end = self._cell_row_group(pgrid, ra, ca)
+                    return self._reanchor_prov(
+                        state, prov_b, self._find_quote_in_row_group(pgrid, b_a, r_start, r_end, q_text),
+                    )
+                return False, None
+
+            # Case 3: Transposed column-per-record table -> strict logical column match.
+            t_start = self._transposed_data_start(pgrid)
+            if t_start is not None and ra >= t_start and rb >= t_start:
+                if self._same_table_logical_col(pgrid, loc_a, loc_b):
+                    return True, None
+                c_start, c_end = self._cell_col_group(pgrid, ra, ca)
+                return self._reanchor_prov(
+                    state, prov_b, self._find_quote_in_col_group(pgrid, b_a, t_start, c_start, c_end, q_text),
+                )
+
+            # Case 4: Vertical KV card table (allow within same card, block across card/lot boundaries).
+            stop_row = h_binding.header_rows[0] if h_binding is not None else None
+            card_ids = self._kv_card_ids(pgrid, stop_row=stop_row)
+            if 0 <= ra < len(card_ids) and 0 <= rb < len(card_ids):
+                if card_ids[ra] == card_ids[rb]:
+                    return True, None
+                target_card = card_ids[ra]
+                c_start = next((idx for idx, cid in enumerate(card_ids) if cid == target_card), ra)
+                c_end = max((idx for idx, cid in enumerate(card_ids) if cid == target_card), default=ra) + 1
+                return self._reanchor_prov(
+                    state, prov_b, self._find_quote_in_row_group(pgrid, b_a, c_start, c_end, q_text),
+                )
             return False, None
         if b_a != b_b and self._has_intervening_lot_heading(state.doc, b_a, b_b):
             return False, None
@@ -802,6 +1078,7 @@ class TableRowLocalityRule(VerificationRule):
 
     def apply(self, state: VerificationState) -> None:
         grids: dict[int, ParsedTableGrid] = {}
+        bindings: dict[int, object] = {}
         for lot_idx, lot in enumerate(state.fact.get("lots") or ()):
             if not isinstance(lot, dict):
                 continue
@@ -818,7 +1095,13 @@ class TableRowLocalityRule(VerificationRule):
 
                 if "uscc_prov" in bidder:
                     ok, new_prov = self._check_locality(
-                        state, grids, loc_a, bidder.get("uscc_prov"), raw_quote_fallback=str(bidder.get("uscc") or ""),
+                        state,
+                        grids,
+                        bindings,
+                        loc_a,
+                        bidder.get("uscc_prov"),
+                        raw_quote_fallback=str(bidder.get("uscc") or ""),
+                        field_kind="uscc",
                     )
                     if not ok:
                         bidder.pop("uscc", None)
@@ -830,7 +1113,13 @@ class TableRowLocalityRule(VerificationRule):
                 if isinstance(br.get("price"), dict):
                     pr = br["price"]
                     ok, new_prov = self._check_locality(
-                        state, grids, loc_a, pr.get("prov"), raw_quote_fallback=str(pr.get("raw") or ""),
+                        state,
+                        grids,
+                        bindings,
+                        loc_a,
+                        pr.get("prov"),
+                        raw_quote_fallback=str(pr.get("raw") or ""),
+                        field_kind="price",
                     )
                     if not ok:
                         br.pop("price", None)
@@ -848,7 +1137,13 @@ class TableRowLocalityRule(VerificationRule):
                         if not isinstance(cm, dict):
                             continue
                         ok, new_prov = self._check_locality(
-                            state, grids, loc_a, cm.get("prov"), raw_quote_fallback=str(cm.get("name_raw") or ""),
+                            state,
+                            grids,
+                            bindings,
+                            loc_a,
+                            cm.get("prov"),
+                            raw_quote_fallback=str(cm.get("name_raw") or ""),
+                            field_kind="consortium_member",
                         )
                         if not ok:
                             _warn(state.warnings, "TABLE_ROW_LOCALITY_CONFLICT", f"{br_path}/consortium_members/{m_idx}", "联合体成员与牵头人不在同一逻辑表行，已拦截")
@@ -876,7 +1171,13 @@ class TableRowLocalityRule(VerificationRule):
                                     raw_q = str(ai[fk].get("value") or ai[fk].get("raw") or "")
                                     break
                         ok, new_prov = self._check_locality(
-                            state, grids, loc_a, anchor_prov, raw_quote_fallback=raw_q,
+                            state,
+                            grids,
+                            bindings,
+                            loc_a,
+                            anchor_prov,
+                            raw_quote_fallback=raw_q,
+                            field_kind="awarded_item",
                         )
                         if not ok:
                             _warn(state.warnings, "TABLE_ROW_LOCALITY_CONFLICT", f"{br_path}/awarded_items/{ai_idx}", "中标货物明细与中标人主体不在同一逻辑表行，已拦截")

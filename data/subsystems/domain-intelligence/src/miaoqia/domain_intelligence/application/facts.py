@@ -104,8 +104,11 @@ class Materializer:
                                  source_id=revision.source_id, source_key=revision.source_key, ordinal=ordinal)
             if full is not None:
                 if object_type == "tendering.notice":
-                    upsert_notice_search_enrichments(conn, fact_id, enrichments, e_hash, revision.id)
-                    published_fact = overlay_notice_enrichments(full, enrichments)
+                    upsert_notice_search_enrichments(conn, fact_id, int(full["version"]), enrichments, e_hash, revision.id)
+                    published_fact = (
+                        overlay_notice_enrichments(full, {"fact_version": int(full["version"]), **enrichments})
+                        if enrichments else full
+                    )
                 else:
                     published_fact = full
                 if revision.pack_id == "INF-PROC":
@@ -142,7 +145,7 @@ class Materializer:
                     )
                 published.append(published_fact)
             elif object_type == "tendering.notice" and prev is not None:
-                if upsert_notice_search_enrichments(conn, fact_id, enrichments, e_hash, revision.id):
+                if upsert_notice_search_enrichments(conn, fact_id, int(version), enrichments, e_hash, revision.id):
                     ver_meta = conn.execute(
                         text("""
                             SELECT version, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags
@@ -165,7 +168,10 @@ class Materializer:
                         }
                         payloads.validator(FACT_UPSERTED, {}).validate(refresh_data)
                         writer.append(conn, outbox.Event(type=FACT_UPSERTED, subject=fact_id, partition_key=fact_id, data=refresh_data))
-                    published.append(overlay_notice_enrichments(prev, enrichments))
+                    published.append(
+                        overlay_notice_enrichments(prev, {"fact_version": int(version), **enrichments})
+                        if enrichments else prev
+                    )
         return published
 
     def _accept_snapshot(self, conn: Connection, revision) -> bool:

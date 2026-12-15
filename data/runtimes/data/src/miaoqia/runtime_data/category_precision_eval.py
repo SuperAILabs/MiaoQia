@@ -287,7 +287,7 @@ def sample_notices_for_categories(
                     LEFT JOIN dom_fact_versions v
                       ON v.fact_id = c.fact_id AND v.version = c.current_version
                     LEFT JOIN dom_notice_search_enrichments e
-                      ON e.fact_id = c.fact_id
+                      ON e.fact_id = c.fact_id AND e.fact_version = c.current_version
                     WHERE :cat = ANY(c.categories)
                       {excl_clause}
                     ORDER BY md5(c.fact_id || ':' || :seed || ':' || :cat) ASC, c.fact_id ASC

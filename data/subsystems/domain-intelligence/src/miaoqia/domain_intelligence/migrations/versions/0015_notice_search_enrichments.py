@@ -18,6 +18,7 @@ def upgrade() -> None:
     op.execute("""
 CREATE TABLE IF NOT EXISTS public.dom_notice_search_enrichments (
     fact_id             text NOT NULL PRIMARY KEY REFERENCES dom_facts (id),
+    fact_version        integer NOT NULL CHECK (fact_version >= 1),
     search_keywords     jsonb,
     flexible_attributes jsonb,
     decision_brief      jsonb,

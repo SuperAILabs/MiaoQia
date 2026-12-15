@@ -337,6 +337,67 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
                         if len(orphan_award_line_evs) < 20:
                             orphan_award_line_evs.append(missing)
 
+    search_enrichments_scanned = 0
+    orphan_enrichment_evs: list[str] = []
+    orphan_enrichment_revs: list[str] = []
+    stale_enrichment_version_fids: list[str] = []
+    se_cursor = ""
+    while True:
+        with dom_db.tx() as dom_conn:
+            dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+            se_rows = dom_conn.execute(
+                text("""
+                    SELECT se.fact_id, se.fact_version, f.current_version, se.revision_ref,
+                           se.search_keywords, se.flexible_attributes, se.decision_brief, se.semantic_tags
+                    FROM dom_notice_search_enrichments se
+                    JOIN dom_facts f ON f.id = se.fact_id
+                    WHERE se.fact_id > :after
+                    ORDER BY se.fact_id ASC
+                    LIMIT :limit
+                """),
+                {"after": se_cursor, "limit": batch_size},
+            ).all()
+        if not se_rows:
+            break
+        batch_se_evs: set[str] = set()
+        batch_se_revs: set[str] = set()
+        for fid, se_ver, cur_ver, se_rev, sk, fa, db_obj, st in se_rows:
+            se_cursor = str(fid)
+            search_enrichments_scanned += 1
+            if int(se_ver) != int(cur_ver) and len(stale_enrichment_version_fids) < 20:
+                stale_enrichment_version_fids.append(str(fid))
+            if isinstance(se_rev, str) and se_rev:
+                batch_se_revs.add(se_rev)
+            for payload_obj in (sk, fa, db_obj, st):
+                if isinstance(payload_obj, (dict, list)):
+                    batch_se_evs.update(collect_ev_refs(payload_obj))
+        if batch_se_evs or batch_se_revs:
+            ev_refs_checked += len(batch_se_evs)
+            with evd_db.tx() as evd_conn:
+                evd_conn.execute(text("SET TRANSACTION READ ONLY"))
+                if batch_se_evs:
+                    found_se_evs = {
+                        r[0]
+                        for r in evd_conn.execute(
+                            text("SELECT id FROM evd_evidence_refs WHERE id = ANY(:ids)"),
+                            {"ids": sorted(batch_se_evs)},
+                        ).all()
+                    }
+                    for missing in sorted(batch_se_evs - found_se_evs):
+                        if len(orphan_enrichment_evs) < 20:
+                            orphan_enrichment_evs.append(missing)
+                if batch_se_revs:
+                    found_se_revs = {
+                        r[0]
+                        for r in evd_conn.execute(
+                            text("SELECT id FROM evd_extraction_revisions WHERE id = ANY(:ids)"),
+                            {"ids": sorted(batch_se_revs)},
+                        ).all()
+                    }
+                    for missing in sorted(batch_se_revs - found_se_revs):
+                        if len(orphan_enrichment_revs) < 20:
+                            orphan_enrichment_revs.append(missing)
+
     with evd_db.tx() as evd_conn:
         evd_conn.execute(text("SET TRANSACTION READ ONLY"))
         total_live, with_url = evd_conn.execute(
@@ -350,6 +411,9 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
         and not orphan_revisions
         and not orphan_rev_evs
         and not orphan_award_line_evs
+        and not orphan_enrichment_evs
+        and not orphan_enrichment_revs
+        and not stale_enrichment_version_fids
     )
     return {
         "id": "INV-01",
@@ -359,10 +423,14 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
             "dom_notices_scanned": notices_scanned,
             "award_lines_scanned": award_lines_scanned,
             "award_brand_lines_scanned": award_brand_lines_scanned,
+            "search_enrichments_scanned": search_enrichments_scanned,
             "evd_revisions_scanned": rev_scanned,
             "ev_refs_checked": ev_refs_checked,
             "orphan_dom_ev_count": len(orphan_ev_refs),
             "orphan_award_line_ev_count": len(orphan_award_line_evs),
+            "orphan_enrichment_ev_count": len(orphan_enrichment_evs),
+            "orphan_enrichment_revision_count": len(orphan_enrichment_revs),
+            "stale_enrichment_version_count": len(stale_enrichment_version_fids),
             "orphan_snapshot_count": len(orphan_snapshots),
             "orphan_revision_count": len(orphan_revisions),
             "orphan_evd_revision_ev_count": len(orphan_rev_evs),
@@ -372,6 +440,9 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
         "samples": {
             "orphan_ev_refs": orphan_ev_refs,
             "orphan_award_line_evs": orphan_award_line_evs,
+            "orphan_enrichment_evs": orphan_enrichment_evs,
+            "orphan_enrichment_revs": orphan_enrichment_revs,
+            "stale_enrichment_version_fids": stale_enrichment_version_fids,
             "orphan_snapshots": orphan_snapshots,
             "orphan_revisions": orphan_revisions,
             "orphan_evd_rev_evs": orphan_rev_evs,
