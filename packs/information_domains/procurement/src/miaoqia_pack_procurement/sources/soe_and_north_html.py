@@ -11,6 +11,7 @@ from miaoqia.acquisition.api.handlers import (
 )
 from miaoqia.sdk.source_html import HtmlElement, element, serialize
 
+from ..documents import assemble_notice_html
 from ..extractors.notice_title import classify_title_text
 from . import html_text
 from .ccgp_http import (
@@ -211,7 +212,7 @@ class _PaginatedHtmlBoard:
                         child.tail = re.sub(r"[ \t\r\n]+", " ", child.tail)
 
         prefix_parts = cls._body_prefix_parts(doc, body)
-        return f"<html><body>{''.join(prefix_parts)}{serialize(body, with_tail=False)}</body></html>"
+        return assemble_notice_html(body_html=serialize(body, with_tail=False), prefix_html="".join(prefix_parts))
 
     @classmethod
     def _body_prefix_parts(cls, doc: HtmlElement, body: HtmlElement) -> list[str]:
@@ -1240,7 +1241,7 @@ class HebeiCcgp(_PaginatedHtmlBoard):
                 prefix_parts.append(f"<h1>{escape(meta_title)}</h1>")
             if meta_date and "发布时间" not in body_txt and "公告时间" not in body_txt:
                 prefix_parts.append(f"<p>发布时间：{escape(meta_date)}</p>")
-            return f"<html><body>{''.join(prefix_parts)}{body_html}</body></html>"
+            return assemble_notice_html(body_html=body_html, prefix_html="".join(prefix_parts))
 
         rendered = cls._render_announcement_data_html(raw_html, meta_title, meta_date)
         if rendered is not None:

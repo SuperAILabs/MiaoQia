@@ -1,15 +1,40 @@
-"""Document adapters: the announcement HTML inside a live source's original response (evidence live ingest)."""
+"""Document adapters and CMS envelope strategy registry for announcement HTML normalization."""
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from html import escape
 import json
 import re
 
+from miaoqia.acquisition.api.handlers import SourceBlocked
 from miaoqia.sdk.canon import is_plausible_uscc, is_six_digits, region_display_name
+from miaoqia.sdk.normalize import decode_html_bytes
+from miaoqia.sdk.source_html import HtmlElement, parse_document, serialize
 
 _CHINA_TZ = timezone(timedelta(hours=8))
 _JUNK_ENV_VAL_RE = re.compile(r"^(?:[-—/\\\s]+|无|暂无|空|null|none|n/?a|0+)$", re.IGNORECASE)
+_CAPTCHA_TITLES = {"访问验证", "安全验证", "人机验证"}
+_LOGIN_TITLES = {"登录", "用户登录", "请先登录"}
+
+
+def _visible_text(node: HtmlElement) -> str:
+    return " ".join(" ".join(node.itertext()).split())
+
+
+def _parse_checked_dom(source: str) -> HtmlElement:
+    root = parse_document(source)
+    for node in root.xpath(".//script|.//style|.//noscript"):
+        node.drop_tree()
+    headings = {_visible_text(node) for node in root.xpath("//title|//h1|//h2")}
+    text = _visible_text(root)
+    if headings & _CAPTCHA_TITLES or ("为保证您的正常访问" in text and "日志ID" in text):
+        raise SourceBlocked("captcha_challenge")
+    if headings & _LOGIN_TITLES or root.xpath(".//form//input[@type='password']"):
+        raise SourceBlocked("login_required")
+    return root
 
 
 def render_origin_envelope_table(rows: list[tuple[str, str]]) -> str:
@@ -58,28 +83,236 @@ def extract_json_envelope_rows(payload: dict) -> list[tuple[str, str]]:
     return rows
 
 
-def anhui_ccgp_html(raw: bytes) -> str:
-    """安徽/政采云政府采购网详情接口：正文 HTML 在 result.data.content，标题与发布时间戳及结构化项目编码在 result.data。"""
-    try:
-        body = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError("detail response is not UTF-8 JSON") from exc
-    if not isinstance(body, dict):
-        raise ValueError("detail response is not a JSON object")
-    data = (body.get("result") or {}).get("data") or {}
-    content, title = data.get("content"), data.get("title") or ""
-    if body.get("success") is not True or not isinstance(content, str) or not content.strip():
-        raise ValueError("detail response has no content")
-    pub_meta = ""
-    if "发布时间" not in content:
+def assemble_notice_html(
+    *,
+    body_html: str,
+    title: str = "",
+    published_at: str = "",
+    prefix_html: str = "",
+    suffix_html: str = "",
+    envelope_rows: list[tuple[str, str]] | None = None,
+    body_attrs: str = "",
+    wrap_article: bool = False,
+    skip_pub_if_present_in: str | None = None,
+) -> str:
+    """Assemble standardized announcement HTML while keeping body block indices 0..N-1 stable."""
+    parts: list[str] = []
+    if title:
+        parts.append(f"<h1>{escape(title)}</h1>")
+    if published_at and (skip_pub_if_present_in is None or "发布时间" not in skip_pub_if_present_in):
+        parts.append(f"<p>发布时间：{escape(published_at)}</p>")
+    if prefix_html:
+        parts.append(prefix_html)
+    if body_html:
+        parts.append(body_html)
+    if suffix_html:
+        parts.append(suffix_html)
+    if envelope_rows:
+        if env_tbl := render_origin_envelope_table(envelope_rows):
+            parts.append(env_tbl)
+    inner = "".join(parts)
+    if wrap_article:
+        inner = f"<article>{inner}</article>"
+    attrs = f" {body_attrs.strip()}" if body_attrs and body_attrs.strip() else ""
+    return f"<html><body{attrs}>{inner}</body></html>"
+
+
+class SourceEnvelopeStrategy(ABC):
+    """Strategy interface for normalizing portal detail bytes into clean notice HTML."""
+
+    @abstractmethod
+    def render(self, raw: bytes) -> str:
+        """Transform raw detail payload bytes into standardized notice HTML."""
+
+
+class ZcyJsonEnvelopeStrategy(SourceEnvelopeStrategy):
+    """Strategy for Zcygov JSON detail payloads (result.data.{title, content, publishDate})."""
+
+    def render(self, raw: bytes) -> str:
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("detail response is not UTF-8 JSON") from exc
+        if not isinstance(body, dict):
+            raise ValueError("detail response is not a JSON object")
+        data = (body.get("result") or {}).get("data") or {}
+        content, title = data.get("content"), data.get("title") or ""
+        if body.get("success") is not True or not isinstance(content, str) or not content.strip():
+            raise ValueError("detail response has no content")
         pub_str = ""
-        raw_ts = data.get("publishDate")
-        if type(raw_ts) is int and 946_684_800_000 <= raw_ts <= 4_102_444_800_000:
-            pub_str = datetime.fromtimestamp(raw_ts / 1000.0, tz=_CHINA_TZ).strftime("%Y-%m-%d %H:%M:%S")
-        elif isinstance(data.get("publishDateString"), str) and data["publishDateString"].strip():
-            pub_str = data["publishDateString"].strip()
-        if pub_str:
-            pub_meta = f"<p>发布时间：{escape(pub_str)}</p>"
-    env_table = render_origin_envelope_table(extract_json_envelope_rows(data) if isinstance(data, dict) else [])
-    # Append envelope table AFTER content so block indices 0..N-1 remain 100% stable and body labels always take precedence.
-    return f"<html><body><h1>{escape(title)}</h1>{pub_meta}{content}{env_table}</body></html>"
+        if "发布时间" not in content:
+            raw_ts = data.get("publishDate")
+            if type(raw_ts) is int and 946_684_800_000 <= raw_ts <= 4_102_444_800_000:
+                pub_str = datetime.fromtimestamp(raw_ts / 1000.0, tz=_CHINA_TZ).strftime("%Y-%m-%d %H:%M:%S")
+            elif isinstance(data.get("publishDateString"), str) and data["publishDateString"].strip():
+                pub_str = data["publishDateString"].strip()
+        env_rows = extract_json_envelope_rows(data) if isinstance(data, dict) else []
+        return assemble_notice_html(body_html=content, title=title, published_at=pub_str, envelope_rows=env_rows)
+
+
+@dataclass(frozen=True)
+class GenericJsonEnvelopeStrategy(SourceEnvelopeStrategy):
+    """Parameterized JSON envelope strategy extracting title, content HTML, timestamp, and whitelisted metadata."""
+
+    source_label: str
+    data_key: str | None = "data"
+    title_fields: tuple[str, ...] = ("title", "noticeTitle")
+    content_fields: tuple[str, ...] = ("txt", "content")
+    pub_time_fields: tuple[str, ...] = ("releaseTime", "publishTime")
+    strip_xpath: str = ".//script|.//style|.//meta|.//title"
+    append_origin_envelope: bool = True
+
+    def render_payload(self, body: object) -> str:
+        if not isinstance(body, dict):
+            raise ValueError(f"{self.source_label} detail response is not a JSON object")
+        data = body.get(self.data_key) if self.data_key else body
+        if not isinstance(data, dict):
+            raise ValueError(f"{self.source_label} detail response missing {self.data_key or 'root'} object")
+        content = ""
+        for cf in self.content_fields:
+            raw_c = data.get(cf)
+            if isinstance(raw_c, str) and raw_c.strip():
+                content = raw_c
+                break
+        if not content:
+            raise ValueError(f"{self.source_label} detail response has no content")
+        title = ""
+        for tf in self.title_fields:
+            raw_t = str(data.get(tf) or "").strip()
+            if raw_t:
+                title = raw_t
+                break
+        pub_time = ""
+        for pf in self.pub_time_fields:
+            raw_p = str(data.get(pf) or "").strip()
+            if raw_p:
+                pub_time = raw_p
+                break
+        doc = _parse_checked_dom(f"<div>{content}</div>")
+        if self.strip_xpath:
+            for unwanted in doc.xpath(self.strip_xpath):
+                parent = unwanted.getparent()
+                if parent is not None:
+                    parent.remove(unwanted)
+        body_text = _visible_text(doc)
+        if not body_text:
+            raise ValueError(f"{self.source_label} detail body has no visible text")
+        env_rows = extract_json_envelope_rows(data) if self.append_origin_envelope else []
+        return assemble_notice_html(
+            body_html=serialize(doc, with_tail=False),
+            title=title,
+            published_at=pub_time,
+            envelope_rows=env_rows,
+            skip_pub_if_present_in=body_text,
+        )
+
+    def render(self, raw: bytes) -> str:
+        try:
+            body = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"{self.source_label} detail response is not UTF-8 JSON") from exc
+        return self.render_payload(body)
+
+
+class PassthroughHtmlStrategy(SourceEnvelopeStrategy):
+    """Strategy for standalone official detail HTML pages decoded safely without boilerplate injection."""
+
+    def render(self, raw: bytes) -> str:
+        return decode_html_bytes(raw)
+
+
+@dataclass(frozen=True)
+class HtmlContainerEnvelopeStrategy(SourceEnvelopeStrategy):
+    """Reusable HTML container extractor strategy for static CMS announcement pages."""
+
+    source_label: str
+    body_xpaths: tuple[str, ...]
+    heading_xpaths: tuple[str, ...] = ("//h1", "//h2")
+    info_xpaths: tuple[str, ...] = ()
+    strip_xpaths: tuple[str, ...] = (".//script", ".//style", ".//meta", ".//title")
+    wrap_article: bool = False
+    always_prepend_heading: bool = False
+
+    def render(self, raw: bytes) -> str:
+        doc = _parse_checked_dom(decode_html_bytes(raw))
+        body: HtmlElement | None = None
+        for xp in self.body_xpaths:
+            nodes = doc.xpath(xp)
+            body = next((n for n in nodes if _visible_text(n)), None)
+            if body is not None:
+                break
+        if body is None:
+            raise ValueError(f"missing {self.source_label} notice content container")
+        if self.strip_xpaths:
+            for unwanted in body.xpath("|".join(self.strip_xpaths)):
+                parent = unwanted.getparent()
+                if parent is not None:
+                    parent.remove(unwanted)
+        body_text = _visible_text(body)
+        if not body_text:
+            raise ValueError(f"empty {self.source_label} notice body container")
+        heading = ""
+        if self.always_prepend_heading or not body.xpath(".//h1|.//h2|.//h3"):
+            for xp in self.heading_xpaths:
+                cand = next((_visible_text(n).strip() for n in doc.xpath(xp) if _visible_text(n).strip()), "")
+                if cand:
+                    heading = cand
+                    break
+        suffix_html = ""
+        if "发布时间" not in body_text:
+            for xp in self.info_xpaths:
+                cand = next((_visible_text(n).strip() for n in doc.xpath(xp) if _visible_text(n).strip()), "")
+                if cand:
+                    suffix_html = f"<p>{escape(cand)}</p>"
+                    break
+        return assemble_notice_html(
+            body_html=serialize(body, with_tail=False),
+            title=heading,
+            suffix_html=suffix_html,
+            wrap_article=self.wrap_article,
+        )
+
+
+class CMSAdapterRegistry:
+    """Registry decoupling CMS portal response formats from individual source modules."""
+
+    def __init__(self) -> None:
+        self._strategies: dict[str, SourceEnvelopeStrategy] = {}
+
+    def register(self, key: str, strategy: SourceEnvelopeStrategy) -> None:
+        if not key or not isinstance(strategy, SourceEnvelopeStrategy):
+            raise ValueError("invalid strategy registration")
+        self._strategies[key] = strategy
+
+    def get(self, key: str) -> SourceEnvelopeStrategy:
+        try:
+            return self._strategies[key]
+        except KeyError as exc:
+            raise KeyError(f"unregistered CMS adapter strategy: {key!r}") from exc
+
+    def render(self, key: str, raw: bytes) -> str:
+        return self.get(key).render(raw)
+
+    def as_callable(self, key: str) -> Callable[[bytes], str]:
+        strategy = self.get(key)
+        return strategy.render
+
+    def keys(self) -> tuple[str, ...]:
+        return tuple(self._strategies)
+
+
+CMS_ADAPTER_REGISTRY = CMSAdapterRegistry()
+CMS_ADAPTER_REGISTRY.register("zcy_json", ZcyJsonEnvelopeStrategy())
+CMS_ADAPTER_REGISTRY.register(
+    "shenzhen_ggzy_json",
+    GenericJsonEnvelopeStrategy(
+        source_label="shenzhen-ggzy",
+        data_key="data",
+        title_fields=("title", "noticeTitle"),
+        content_fields=("txt", "content"),
+        pub_time_fields=("releaseTime", "publishTime"),
+    ),
+)
+CMS_ADAPTER_REGISTRY.register("national_ggzy_html", PassthroughHtmlStrategy())
+
+anhui_ccgp_html = CMS_ADAPTER_REGISTRY.as_callable("zcy_json")

@@ -12,6 +12,7 @@ from miaoqia.acquisition.api.handlers import (
 )
 from miaoqia.sdk.source_html import HtmlElement, serialize
 
+from ..documents import assemble_notice_html
 from ..extractors.notice_title import classify_title_text
 from .ccgp_http import (
     checked_html, official_url, require_official, response_html, visible_text,
@@ -268,9 +269,10 @@ class _JiangsuEpointBase:
                 if body_parts_suffix:
                     break
 
-        return (
-            f"<html><body>{''.join(body_parts_prefix)}{serialize(body, with_tail=False)}"
-            f"{''.join(body_parts_suffix)}{cls._extra_suffix_html(doc)}</body></html>"
+        return assemble_notice_html(
+            body_html=serialize(body, with_tail=False),
+            prefix_html="".join(body_parts_prefix),
+            suffix_html="".join(body_parts_suffix) + cls._extra_suffix_html(doc),
         )
 
     def check_detail(self, response: FetchResponse) -> None:

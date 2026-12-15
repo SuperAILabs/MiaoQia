@@ -2,61 +2,28 @@
 from __future__ import annotations
 
 from datetime import date
-from html import escape
-import json
 import re
 from urllib.parse import SplitResult, parse_qs
 
 from miaoqia.acquisition.api.handlers import (
     DetailFetch, DetailRef, FetchRequest, FetchResponse, ListPage, Window,
 )
-from miaoqia.sdk.source_html import serialize
 
-from .ccgp_http import checked_html, official_url, require_official, visible_text
+from ..documents import CMS_ADAPTER_REGISTRY
+from .ccgp_http import official_url, require_official
 from .regional_works import _date, _json_object, _json_response, _json_rows
 
 _DIGITS_ID = re.compile(r"^[0-9]{1,20}$")
+_SZ_STRATEGY = CMS_ADAPTER_REGISTRY.get("shenzhen_ggzy_json")
 
 
 def _render_detail_body(body: object) -> str:
-    if not isinstance(body, dict) or not isinstance(body.get("data"), dict):
-        raise ValueError("shenzhen-ggzy detail response missing data object")
-    data = body["data"]
-    content = data.get("txt") or data.get("content") or ""
-    if not isinstance(content, str) or not content.strip():
-        raise ValueError("shenzhen-ggzy detail response has no content")
-    title = str(data.get("title") or data.get("noticeTitle") or "").strip()
-    pub_time = str(data.get("releaseTime") or data.get("publishTime") or "").strip()
-
-    doc = checked_html(f"<div>{content}</div>")
-    for unwanted in doc.xpath(".//script|.//style|.//meta|.//title"):
-        parent = unwanted.getparent()
-        if parent is not None:
-            parent.remove(unwanted)
-    body_text = visible_text(doc)
-    if not body_text:
-        raise ValueError("shenzhen-ggzy detail body has no visible text")
-
-    parts: list[str] = []
-    if title:
-        parts.append(f"<h1>{escape(title)}</h1>")
-    if pub_time and "发布时间" not in body_text:
-        parts.append(f"<p>发布时间：{escape(pub_time)}</p>")
-    parts.append(serialize(doc, with_tail=False))
-    from ..documents import extract_json_envelope_rows, render_origin_envelope_table
-
-    if env_tbl := render_origin_envelope_table(extract_json_envelope_rows(data)):
-        parts.append(env_tbl)
-    return f"<html><body>{''.join(parts)}</body></html>"
+    return _SZ_STRATEGY.render_payload(body)
 
 
 def shenzhen_ggzy_html(raw: bytes) -> str:
     """将深圳公共资源交易中心详情接口 JSON 转为语义化公告 HTML。"""
-    try:
-        body = json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError("shenzhen-ggzy detail response is not UTF-8 JSON") from exc
-    return _render_detail_body(body)
+    return _SZ_STRATEGY.render(raw)
 
 
 class ShenzhenGgzy:

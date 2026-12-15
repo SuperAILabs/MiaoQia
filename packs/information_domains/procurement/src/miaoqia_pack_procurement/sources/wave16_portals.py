@@ -12,6 +12,7 @@ from miaoqia.acquisition.api.handlers import (
 )
 from miaoqia.sdk.source_html import HtmlElement, serialize
 
+from ..documents import assemble_notice_html
 from ..extractors.notice_title import classify_title_text
 
 from . import html_text
@@ -226,7 +227,11 @@ class ShanghaiGgzy:
                     prefix_parts.append(f"<h1>{escape(heading)}</h1>")
                     break
         suffix_html = f"<p>{escape(crumb_text)}</p>" if crumb_text and "交易公告" in crumb_text else ""
-        return f"<html><body>{''.join(prefix_parts)}{serialize(body, with_tail=False)}{suffix_html}</body></html>"
+        return assemble_notice_html(
+            body_html=serialize(body, with_tail=False),
+            prefix_html="".join(prefix_parts),
+            suffix_html=suffix_html,
+        )
 
     def check_detail(self, response: FetchResponse) -> None:
         require_official(self.origin, response)
@@ -387,7 +392,7 @@ class SjtuCg:
             parts.append(f"<p>采购部门：{escape(dept)}</p>")
         if pub_time:
             parts.append(f"<p>发布时间：{escape(pub_time)}</p>")
-        return f"<html><body><article>{''.join(parts)}</article></body></html>"
+        return assemble_notice_html(body_html="".join(parts), wrap_article=True)
 
     def check_detail(self, response: FetchResponse) -> None:
         address = require_official(self.origin, response)
@@ -513,7 +518,7 @@ class SysuCg:
                 if heading:
                     prefix_parts.append(f"<h1>{escape(heading)}</h1>")
                     break
-        return f"<html><body>{''.join(prefix_parts)}{serialize(body, with_tail=False)}</body></html>"
+        return assemble_notice_html(body_html=serialize(body, with_tail=False), prefix_html="".join(prefix_parts))
 
     def check_detail(self, response: FetchResponse) -> None:
         address = require_official(self.origin, response)
@@ -679,7 +684,7 @@ class ChinaPostCg:
         text_all = visible_text(doc)
         if (m := re.search(r"(?:发布(?:日期|时间)|时间)\s*[：:]?\s*(20\d{2}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)", text_all)):
             parts.append(f"<p>发布时间：{escape(m.group(1))}</p>")
-        return f"<html><body><article>{''.join(parts)}</article></body></html>"
+        return assemble_notice_html(body_html="".join(parts), wrap_article=True)
 
     def check_detail(self, response: FetchResponse) -> None:
         address = require_official(self.origin, response)
@@ -799,9 +804,11 @@ class QiluHospital:
                 if m := _QILU_DETAIL_DATE_RE.search(visible_text(node)):
                     pub_html = f"<p>发布时间：{escape(m.group(1))}</p>"
                     break
-        return (
-            f"<html><body><article><h1>{escape(heading)}</h1>"
-            f"{pub_html}{serialize(body, with_tail=False)}</article></body></html>"
+        return assemble_notice_html(
+            body_html=serialize(body, with_tail=False),
+            title=heading,
+            prefix_html=pub_html,
+            wrap_article=True,
         )
 
     def check_detail(self, response: FetchResponse) -> None:

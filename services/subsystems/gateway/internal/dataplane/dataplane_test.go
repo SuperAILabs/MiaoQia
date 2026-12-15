@@ -2805,3 +2805,93 @@ func TestM21AttachLotBrandsPhilipsDedupAndSoleOEMIsolation(t *testing.T) {
 	}
 }
 
+func TestM22FoldSingleLotAwardConsortiumsAndNoticeSummary(t *testing.T) {
+	aw := map[string]any{"value": "2023346444.2", "currency": "CNY"}
+	rawWinners := []any{
+		map[string]any{"stage": "award", "is_winner": true, "bidder": map[string]any{"name_raw": "中铁二十三局集团有限公司"}},
+		map[string]any{"stage": "award", "is_winner": true, "bidder": map[string]any{"name_raw": "中建港航局集团有限公司"}},
+		map[string]any{"stage": "award", "is_winner": true, "bidder": map[string]any{"name_raw": "机械工业第六设计研究院有限公司"}},
+	}
+
+	// 1. foldSingleLotAwardConsortiums positive + negatives
+	folded := foldSingleLotAwardConsortiums(
+		rawWinners,
+		"深泽县滹沱河沿岸绿色科创产业园区建设项目工程总承包（二次）中标结果公告",
+		"works",
+		1,
+		aw,
+		false,
+	)
+	if len(folded) != 1 {
+		t.Fatalf("expected 1 folded EPC lead winner, got %d", len(folded))
+	}
+	lead := folded[0].(map[string]any)
+	cms, _ := lead["consortium_members"].([]any)
+	if len(cms) != 2 {
+		t.Fatalf("expected 2 consortium members, got %+v", lead)
+	}
+	if pr, _ := lead["price"].(map[string]any); pr["value"] != "2023346444.2" {
+		t.Fatalf("expected attached award price, got %+v", lead["price"])
+	}
+	if got := foldSingleLotAwardConsortiums(rawWinners, "某园区工程总承包框架入围公告", "works", 1, aw, false); len(got) != 3 {
+		t.Fatalf("framework title must not fold, got %d", len(got))
+	}
+	if got := foldSingleLotAwardConsortiums(rawWinners, "某园区工程总承包中标结果公告", "works", 2, aw, false); len(got) != 3 {
+		t.Fatalf("multi-lot must not fold, got %d", len(got))
+	}
+	if got := foldSingleLotAwardConsortiums(rawWinners, "某医疗设备采购中标结果公告", "goods", 1, aw, false); len(got) != 3 {
+		t.Fatalf("goods without cue must not fold, got %d", len(got))
+	}
+	if got := foldSingleLotAwardConsortiums(rawWinners, "某道路施工中标公告", "works", 1, aw, true); len(got) != 3 {
+		t.Fatalf("contract_pricing lot must not fold, got %d", len(got))
+	}
+
+	// 2. normalizeLotBiddersWithContext folds notice bid_results on single-lot EPC award
+	lotNotice := map[string]any{"lot_key": "1", "bid_results": rawWinners}
+	normNoticeLot := normalizeLotBiddersWithContext(
+		lotNotice,
+		"深泽县滹沱河沿岸绿色科创产业园区建设项目工程总承包（二次）中标结果公告",
+		"works",
+		1,
+		aw,
+	)
+	if brOut, _ := normNoticeLot["bid_results"].([]any); len(brOut) != 1 {
+		t.Fatalf("expected notice bid_results folded to 1 entry, got %d", len(brOut))
+	}
+
+	// 3. enrichSummaryFromNoticeRefsWithMembers folds Shenze 3-party EPC notice into 1 winner + 2 consortium_members
+	epcNotice := &fact{
+		meta: factMeta{ID: ntc1, Version: 6},
+		raw: map[string]any{
+			"id":                   ntc1,
+			"notice_type":          "award",
+			"procurement_category": "works",
+			"title":                map[string]any{"value": "深泽县滹沱河沿岸绿色科创产业园区建设项目工程总承包（二次）中标结果公告"},
+			"published_at":         map[string]any{"value": "2026-11-18T01:00:00Z"},
+			"award_amount":         aw,
+			"lots":                 []any{lotNotice},
+		},
+	}
+	item := map[string]any{}
+	if err := enrichSummaryFromNoticeRefsWithMembers(item, []*fact{epcNotice}); err != nil {
+		t.Fatalf("enrichSummaryFromNoticeRefsWithMembers failed: %v", err)
+	}
+	winOut, _ := item["winners"].([]any)
+	if len(winOut) != 1 {
+		t.Fatalf("expected 1 folded winner in summary, got %d: %+v", len(winOut), winOut)
+	}
+	win0 := winOut[0].(map[string]any)
+	if cm0, _ := win0["consortium_members"].([]any); len(cm0) != 2 {
+		t.Fatalf("expected 2 consortium members in summary winner, got %+v", win0)
+	}
+
+	// 4. foldSameRankCandidateConsortiums folds shared same-price rank-1 partners
+	sharedCands := []any{
+		map[string]any{"stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "甲建设有限公司"}, "price": map[string]any{"value": "5800000", "currency": "CNY"}},
+		map[string]any{"stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "乙勘察设计有限公司"}, "price": map[string]any{"value": "5800000.00", "currency": "CNY"}},
+	}
+	if gotCands := foldSameRankCandidateConsortiums(sharedCands); len(gotCands) != 1 {
+		t.Fatalf("shared same-price rank=1 candidates must fold into 1, got %d: %+v", len(gotCands), gotCands)
+	}
+}
+

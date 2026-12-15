@@ -12,8 +12,8 @@ from datetime import date
 
 from miaoqia.acquisition.api.handlers import (DetailFetch, DetailRef, FetchRequest, FetchResponse, ListPage,
                                               OffsetPage, SourceBlocked, Window)
-from miaoqia.sdk.normalize import decode_html_bytes
 
+from ..documents import CMS_ADAPTER_REGISTRY
 from . import html_text, json_body
 from .ccgp_http import checked_html, visible_text
 
@@ -30,9 +30,7 @@ _EMPTY_DETAIL_STUB_RE = re.compile(r"^(?:无公告内容|暂无公告内容|暂�
 log = logging.getLogger(__name__)
 
 
-def national_ggzy_html(raw: bytes) -> str:
-    """Decode national-public-resources detail HTML without injecting static myareaId boilerplate."""
-    return decode_html_bytes(raw)
+national_ggzy_html = CMS_ADAPTER_REGISTRY.as_callable("national_ggzy_html")
 
 
 class NationalPublicResources:

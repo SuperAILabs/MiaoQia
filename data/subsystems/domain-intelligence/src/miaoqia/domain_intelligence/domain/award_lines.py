@@ -13,6 +13,7 @@ import re
 from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.fingerprint import extract_explicit_lot_key
 
+from .bidder_merge import BidderMergePolicy
 from .clustering import _FRAMEWORK_SHORTLIST_RE, _norm_lot_name
 from .notice_projection import (
     MAX_CNY_AMOUNT,
@@ -548,6 +549,7 @@ def extract_award_lines(
                 lot_entries.append((raw_idx, raw_entry, members, br_price, br_price_ev))
 
             br_list = list(lot.get("bid_results") or ())
+            raw_award_entries: list[tuple[int, dict]] = []
             for br_idx, br in enumerate(br_list):
                 if not isinstance(br, dict):
                     continue
@@ -556,18 +558,32 @@ def extract_award_lines(
                     or br.get("is_winner") is True
                 ):
                     continue
-                members = _collect_br_members(br)
-                if not members:
-                    continue
-                _record_lot_entry(br_idx, br, members)
+                raw_award_entries.append((br_idx, br))
             w_offset = len(br_list)
             for w_idx, w_entry in enumerate(lot.get("winners") or ()):
                 if not isinstance(w_entry, dict) or w_entry.get("result_kind") == "framework_shortlist":
                     continue
-                members = _collect_br_members(w_entry)
+                raw_award_entries.append((w_offset + w_idx, w_entry))
+
+            lot_has_contract_pricing = isinstance((lot.get("conditions") or {}).get("contract_pricing"), dict)
+            if total_lots == 1 and len(raw_award_entries) >= 2 and not lot_has_contract_pricing:
+                lot_aw_raw = lot.get("award_amount") if isinstance(lot.get("award_amount"), dict) else None
+                notice_aw_raw = fact.get("award_amount") if isinstance(fact.get("award_amount"), dict) else None
+                folded = BidderMergePolicy.fold_single_lot_award_consortiums(
+                    [e for _, e in raw_award_entries],
+                    title=title,
+                    procurement_category=proc_cat,
+                    total_lots=total_lots,
+                    notice_award_amount=lot_aw_raw or notice_aw_raw,
+                )
+                if len(folded) < len(raw_award_entries):
+                    raw_award_entries = [(raw_award_entries[i][0], e) for i, e in enumerate(folded)]
+
+            for raw_idx, raw_entry in raw_award_entries:
+                members = _collect_br_members(raw_entry)
                 if not members:
                     continue
-                _record_lot_entry(w_offset + w_idx, w_entry, members)
+                _record_lot_entry(raw_idx, raw_entry, members)
 
             if len(lot_entries) == 1 and lot_entries[0][3] is None:
                 lot_aw = _cny_decimal(lot.get("award_amount"), allow_multi_lot=True)

@@ -12,6 +12,7 @@ from miaoqia.acquisition.api.handlers import (
     DetailFetch, DetailRef, FetchRequest, FetchResponse, ListPage, OffsetPage, SourceBlocked, Window,
 )
 
+from ..documents import assemble_notice_html, extract_json_envelope_rows, render_origin_envelope_table
 from . import json_body
 from .ccgp_http import checked_html, require_official, response_html, visible_text
 from .ccgp_http import publication_date
@@ -116,8 +117,6 @@ class _JsonNotice:
         body = root.find("body")
         if body is None or not visible_text(body):
             raise ValueError("announcement body has no visible content")
-        from ..documents import extract_json_envelope_rows, render_origin_envelope_table
-
         if env_html := render_origin_envelope_table(extract_json_envelope_rows(payload)):
             env_root = checked_html(env_html)
             env_body = env_root.find("body")
@@ -658,7 +657,7 @@ class M2BidList(_JsonNotice):
             if val:
                 lines.append(f"<p>{label}：{html.escape(val)}</p>")
         lines.append(f"<p>详见附件：{html.escape('、'.join(names))}</p>")
-        return f"<html><body>{''.join(lines)}</body></html>"
+        return assemble_notice_html(body_html="".join(lines))
 
 
 class YmzecTradeInfo(_JsonNotice):

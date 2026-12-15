@@ -671,10 +671,13 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 	}
 	normalizeNoticeTemporalFields(f.raw, notice, f.temporal)
 	if rawLots, ok := notice["lots"].([]any); ok {
+		title := dpTextVal(f.raw["title"])
+		procCat, _ := f.raw["procurement_category"].(string)
+		noticeAw, _ := f.raw["award_amount"].(map[string]any)
 		normLots := make([]any, 0, len(rawLots))
 		for _, l := range rawLots {
 			if lot, okLot := l.(map[string]any); okLot {
-				normLots = append(normLots, normalizeLotBidders(lot))
+				normLots = append(normLots, normalizeLotBiddersWithContext(lot, title, procCat, len(rawLots), noticeAw))
 			}
 		}
 		notice["lots"] = normLots
@@ -955,6 +958,9 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 			return out, nil
 		}
 	case "lots":
+		projTitle := dpTextVal(f.raw["title"])
+		projProcCat, _ := f.raw["procurement_category"].(string)
+		projAw, _ := f.raw["award_amount"].(map[string]any)
 		lots, _ := f.raw["lots"].([]any)
 		for _, l := range lots {
 			lot, ok := l.(map[string]any)
@@ -967,7 +973,7 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 			if len(req.Categories) > 0 && !slices.ContainsFunc(lotCategories(lot), func(c string) bool { return categoryMatchesAny(c, req.Categories) }) {
 				continue
 			}
-			all = append(all, normalizeLotBidders(lot))
+			all = append(all, normalizeLotBiddersWithContext(lot, projTitle, projProcCat, len(lots), projAw))
 		}
 		var members []*fact
 		membersLoaded := false
@@ -980,7 +986,7 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 			membersLoaded = true
 			if synth := synthesizeUnpartitionedLotFromMembers(f.raw, members); synth != nil {
 				if len(req.Categories) == 0 || slices.ContainsFunc(lotCategories(synth), func(c string) bool { return categoryMatchesAny(c, req.Categories) }) {
-					all = append(all, normalizeLotBidders(synth))
+					all = append(all, normalizeLotBiddersWithContext(synth, projTitle, projProcCat, 1, projAw))
 				} else {
 					out.Status, out.ReasonCode = "empty", "no_matching_categories"
 					return out, nil
@@ -1005,7 +1011,7 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 					membersLoaded = true
 				}
 				if synth := synthesizeUnpartitionedLotFromMembers(f.raw, members); synth != nil {
-					normSynth := normalizeLotBidders(synth)
+					normSynth := normalizeLotBiddersWithContext(synth, projTitle, projProcCat, 1, projAw)
 					if needWinners {
 						if sw, _ := normSynth["winners"].([]any); len(sw) > 0 {
 							all[0]["winners"] = sw
@@ -1805,20 +1811,6 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 	seenContractAmts := map[string]bool{}
 	seenAwardTopAmts := map[string]bool{}
 	seenWinnerPriceKeys := map[string]bool{}
-	normMoneyKey := func(pr map[string]any) string {
-		cur, _ := pr["currency"].(string)
-		val, _ := pr["value"].(string)
-		trimmedVal := strings.TrimSpace(val)
-		if r, okRat := new(big.Rat).SetString(trimmedVal); okRat {
-			s := r.FloatString(6)
-			s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
-			if s == "" {
-				s = "0"
-			}
-			trimmedVal = s
-		}
-		return strings.TrimSpace(cur) + "|" + trimmedVal
-	}
 
 	for i := len(members) - 1; i >= 0; i-- {
 		n := members[i]
@@ -1889,54 +1881,9 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 				if !ok {
 					continue
 				}
-				var lotCands []any
-				lotSeen := map[string]bool{}
-				brs, _ := lot["bid_results"].([]any)
-				for _, brRaw := range brs {
-					br, ok := brRaw.(map[string]any)
-					if !ok {
-						continue
-					}
-					brStage, _ := br["stage"].(string)
-					if brStage == "candidate" {
-						lotCands = appendExpandedBidders(lotCands, lotSeen, []any{br}, true)
-						continue
-					}
-					rk, _ := br["result_kind"].(string)
-					if rk == "framework_shortlist" {
-						continue
-					}
-					isWin, hasWin := br["is_winner"].(bool)
-					if brStage != "award" && !(hasWin && isWin) {
-						continue
-					}
-					if hasWin && !isWin {
-						continue
-					}
-					winEntry := br
-					if pr, ok := br["price"].(map[string]any); ok {
-						if pk, _ := br["price_kind"].(string); pk == "total" || pk == "" {
-							lead, _, hasLead := normalizeBidRow(br)
-							if val, ok := pr["value"].(string); ok && strings.TrimSpace(val) != "" {
-								wKey := lead + "|" + normMoneyKey(pr)
-								if hasLead && seenWinnerPriceKeys[wKey] {
-									cloned := make(map[string]any, len(br))
-									for k, v := range br {
-										if k != "price" {
-											cloned[k] = v
-										}
-									}
-									winEntry = cloned
-								} else {
-									if hasLead {
-										seenWinnerPriceKeys[wKey] = true
-									}
-									awardPrices = append(awardPrices, pr)
-								}
-							}
-						}
-					}
-					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, []any{winEntry})
+				lotWins, lotCands := collectNoticeLotWinnersForSummary(n.raw, lot, len(rawLots), &awardPrices, seenWinnerPriceKeys)
+				if len(lotWins) > 0 {
+					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, lotWins)
 				}
 				appendFoldedLotCands(lotCands)
 			}

@@ -1693,3 +1693,40 @@ def test_m21_sole_oem_single_winner_brand_isolation():
 
     blines = extract_award_brand_lines(fact, source_id="anhui-ggzy", cluster_id="pcl_philips_m21", outcome_rows=lines)
     assert [b["brand"] for b in blines] == ["飞利浦"]
+
+
+def test_m22_shenze_epc_three_unfolded_winners_fold_and_preserve_total_award():
+    """M2.2 Layer 3 (ntc_01M9H6V883SW79QY55XKN34K40 scenario): 3 unfolded EPC winners fold cleanly without triple-counting."""
+    ev_id = ids.new("ev")
+    fact = {
+        "id": "ntc_01M9H6V883SW79QY55XKN34K40",
+        "version": 6,
+        "notice_type": "award",
+        "procurement_category": "works",
+        "title": {"value": "深泽县滹沱河沿岸绿色科创产业园区建设项目工程总承包（二次）中标结果公告", "prov": {"ev": ev_id}},
+        "buyer": {"name_raw": "深泽县环盛城市建设开发有限公司", "prov": {"ev": ev_id}},
+        "observed_at": "2026-12-11T00:08:01Z",
+        "recorded_at": "2026-12-11T00:08:01Z",
+        "published_at": {"value": "2026-11-18T01:00:00Z", "precision": "second", "prov": {"ev": ev_id}},
+        "award_amount": {"value": "2023346444.2", "currency": "CNY", "raw": "2023346444.20（元）", "prov": {"ev": ev_id}},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "中铁二十三局集团有限公司", "prov": {"ev": ev_id}}},
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "中建港航局集团有限公司", "prov": {"ev": ev_id}}},
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "机械工业第六设计研究院有限公司", "prov": {"ev": ev_id}}},
+            ],
+        }],
+    }
+    lines = extract_award_lines(fact, source_id="hebei-ggzy", cluster_id="pcl_shenze_epc_m22")
+    assert len(lines) == 3
+    by_name = {r["winner_name"]: r for r in lines}
+    assert by_name["中铁二十三局集团有限公司"]["is_lead"] is True
+    assert by_name["中铁二十三局集团有限公司"]["winner_role"] == "winner"
+    assert by_name["中建港航局集团有限公司"]["is_lead"] is False
+    assert by_name["中建港航局集团有限公司"]["winner_role"] == "consortium_member"
+    assert by_name["机械工业第六设计研究院有限公司"]["is_lead"] is False
+    assert by_name["机械工业第六设计研究院有限公司"]["winner_role"] == "consortium_member"
+    assert all(r["consortium_size"] == 3 for r in lines)
+    total_eff = sum((r["effective_amount_cny"] or Decimal(0)) for r in lines)
+    assert total_eff == Decimal("2023346444.20")

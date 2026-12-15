@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -504,14 +505,17 @@ func foldSameRankCandidateConsortiums(cands []any) []any {
 			continue
 		}
 		allNoPrice := true
+		allHavePrice := true
 		hasConsortiumCue := false
 		prices := map[string]bool{}
 		for _, idx := range idxs {
 			m := cands[idx].(map[string]any)
+			hasThisPrice := false
 			if m["price"] != nil {
 				allNoPrice = false
 				if pr, ok := m["price"].(map[string]any); ok {
 					if val := strings.TrimSpace(fmt.Sprint(pr["value"])); val != "" && val != "<nil>" {
+						hasThisPrice = true
 						if r, okRat := new(big.Rat).SetString(val); okRat {
 							s := r.FloatString(6)
 							s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
@@ -522,11 +526,15 @@ func foldSameRankCandidateConsortiums(cands []any) []any {
 					}
 				}
 			}
+			if !hasThisPrice {
+				allHavePrice = false
+			}
 			if cms, _ := m["consortium_members"].([]any); len(cms) > 0 {
 				hasConsortiumCue = true
 			}
 		}
-		if (!allNoPrice && !hasConsortiumCue) || len(prices) > 1 {
+		sharedSamePrice := len(prices) == 1 && allHavePrice
+		if (!allNoPrice && !hasConsortiumCue && !sharedSamePrice) || len(prices) > 1 {
 			continue
 		}
 		leadIdx := idxs[0]
@@ -666,9 +674,298 @@ func dpLotAuthRequired(lot map[string]any) (bool, bool) {
 	return canon.ExtractOEMAuthRequired(texts)
 }
 
+var multiWinnerOrFrameworkTitleRe = regexp.MustCompile("框架|入围|框采|多名|多家|份额|备选|名录|供应商库|短名单|集采|集中采购|分包确定|按比例分配")
+
+func normMoneyKey(pr map[string]any) string {
+	cur, _ := pr["currency"].(string)
+	val, _ := pr["value"].(string)
+	trimmedVal := strings.TrimSpace(val)
+	if r, okRat := new(big.Rat).SetString(trimmedVal); okRat {
+		s := r.FloatString(6)
+		s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+		if s == "" {
+			s = "0"
+		}
+		trimmedVal = s
+	}
+	return strings.TrimSpace(cur) + "|" + trimmedVal
+}
+
+func hasPositiveMoneyMap(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	raw := strings.TrimSpace(fmt.Sprint(m["value"]))
+	if raw == "" || raw == "<nil>" {
+		return false
+	}
+	r, ok := new(big.Rat).SetString(raw)
+	return ok && r.Sign() > 0
+}
+
+func lotHasContractPricing(lot map[string]any) bool {
+	cond, _ := lot["conditions"].(map[string]any)
+	_, ok := cond["contract_pricing"].(map[string]any)
+	return ok
+}
+
+func foldSingleLotAwardConsortiums(
+	winners []any,
+	title, procCat string,
+	totalLots int,
+	lotOrNoticeAward map[string]any,
+	hasContractPricing bool,
+) []any {
+	if totalLots != 1 || len(winners) < 2 || len(winners) > 10 || hasContractPricing {
+		return winners
+	}
+	if multiWinnerOrFrameworkTitleRe.MatchString(title) {
+		return winners
+	}
+	prices := map[string]bool{}
+	for _, wRaw := range winners {
+		w, ok := wRaw.(map[string]any)
+		if !ok {
+			return winners
+		}
+		if st, _ := w["stage"].(string); st != "" && st != "award" {
+			return winners
+		}
+		if isWin, hasWin := w["is_winner"].(bool); hasWin && !isWin {
+			return winners
+		}
+		if rk, _ := w["result_kind"].(string); rk == "framework_shortlist" {
+			return winners
+		}
+		if cms, _ := w["consortium_members"].([]any); len(cms) > 0 {
+			return winners
+		}
+		if items, _ := w["awarded_items"].([]any); len(items) > 0 {
+			return winners
+		}
+		if pr, okPr := w["price"].(map[string]any); okPr {
+			if val := strings.TrimSpace(fmt.Sprint(pr["value"])); val != "" && val != "<nil>" {
+				prices[normMoneyKey(pr)] = true
+			}
+		}
+	}
+	if len(prices) > 1 {
+		return winners
+	}
+	isWorks := canon.NormalizeProcurementCategory(procCat, title, nil) == "works"
+	hasSingleMonetaryAward := len(prices) == 1 || hasPositiveMoneyMap(lotOrNoticeAward)
+	if !(isWorks && hasSingleMonetaryAward) {
+		return winners
+	}
+	src := winners[0].(map[string]any)
+	lead := make(map[string]any, len(src)+2)
+	for k, v := range src {
+		lead[k] = v
+	}
+	leadName := ""
+	if bd, ok := lead["bidder"].(map[string]any); ok {
+		leadName, _ = bd["name_raw"].(string)
+	}
+	var merged []any
+	for _, extraRaw := range winners[1:] {
+		em := extraRaw.(map[string]any)
+		if eb, ok := em["bidder"].(map[string]any); ok {
+			merged, _ = mergeNormalizedConsortiumMembers(leadName, merged, []any{eb})
+		}
+		if lead["price"] == nil {
+			if pr, ok := em["price"].(map[string]any); ok {
+				lead["price"] = pr
+				if pk, ok := em["price_kind"]; ok {
+					lead["price_kind"] = pk
+				}
+				if pkp, ok := em["price_kind_prov"]; ok {
+					lead["price_kind_prov"] = pkp
+				}
+			}
+		}
+	}
+	if len(merged) == 0 {
+		return winners
+	}
+	lead["consortium_members"] = merged
+	if lead["price"] == nil && hasPositiveMoneyMap(lotOrNoticeAward) {
+		lead["price"] = lotOrNoticeAward
+		lead["price_kind"] = "total"
+		if pkp, ok := lotOrNoticeAward["prov"]; ok {
+			lead["price_kind_prov"] = pkp
+		}
+	}
+	return []any{lead}
+}
+
+func foldNoticeBidResultsForLot(rawBR []any, title, procCat string, totalLots int, lotAw map[string]any, hasCP bool) ([]any, bool) {
+	if len(rawBR) < 2 {
+		return rawBR, false
+	}
+	var candIdxs, winIdxs []int
+	var rawCands, rawWins []any
+	for i, brRaw := range rawBR {
+		br, ok := brRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		st, _ := br["stage"].(string)
+		if st == "candidate" {
+			candIdxs = append(candIdxs, i)
+			rawCands = append(rawCands, br)
+		} else if rk, _ := br["result_kind"].(string); rk != "framework_shortlist" {
+			isWin, hasWin := br["is_winner"].(bool)
+			if (st == "award" || (hasWin && isWin)) && !(hasWin && !isWin) {
+				winIdxs = append(winIdxs, i)
+				rawWins = append(rawWins, br)
+			}
+		}
+	}
+	var foldedCands, foldedWins []any
+	candFolded, winFolded := false, false
+	if len(rawCands) >= 2 {
+		foldedCands = foldSameRankCandidateConsortiums(appendExpandedBidders(nil, map[string]bool{}, rawCands, true))
+		candFolded = len(foldedCands) > 0 && len(foldedCands) < len(rawCands)
+	}
+	if totalLots == 1 && len(rawWins) >= 2 && !hasCP {
+		expandedWins := appendExpandedBidders(nil, map[string]bool{}, rawWins, false)
+		foldedWins = foldSingleLotAwardConsortiums(expandedWins, title, procCat, totalLots, lotAw, hasCP)
+		winFolded = len(foldedWins) > 0 && len(foldedWins) < len(rawWins)
+	}
+	if !candFolded && !winFolded {
+		return rawBR, false
+	}
+	candSkip := map[int]bool{}
+	candFirst := -1
+	if candFolded && len(candIdxs) > 0 {
+		candFirst = candIdxs[0]
+		for _, idx := range candIdxs[1:] {
+			candSkip[idx] = true
+		}
+	}
+	winSkip := map[int]bool{}
+	winFirst := -1
+	if winFolded && len(winIdxs) > 0 {
+		winFirst = winIdxs[0]
+		for _, idx := range winIdxs[1:] {
+			winSkip[idx] = true
+		}
+	}
+	out := make([]any, 0, len(rawBR))
+	for i, brRaw := range rawBR {
+		if candSkip[i] || winSkip[i] {
+			continue
+		}
+		if i == candFirst {
+			out = append(out, foldedCands...)
+			continue
+		}
+		if i == winFirst {
+			out = append(out, foldedWins...)
+			continue
+		}
+		out = append(out, brRaw)
+	}
+	return out, true
+}
+
+func collectNoticeLotWinnersForSummary(
+	nRaw, lot map[string]any,
+	totalLots int,
+	awardPrices *[]map[string]any,
+	seenWinnerPriceKeys map[string]bool,
+) ([]any, []any) {
+	var lotCands, rawWins []any
+	lotSeen := map[string]bool{}
+	brs, _ := lot["bid_results"].([]any)
+	for _, brRaw := range brs {
+		br, ok := brRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		brStage, _ := br["stage"].(string)
+		if brStage == "candidate" {
+			lotCands = appendExpandedBidders(lotCands, lotSeen, []any{br}, true)
+			continue
+		}
+		rk, _ := br["result_kind"].(string)
+		if rk == "framework_shortlist" {
+			continue
+		}
+		isWin, hasWin := br["is_winner"].(bool)
+		if brStage != "award" && !(hasWin && isWin) {
+			continue
+		}
+		if hasWin && !isWin {
+			continue
+		}
+		rawWins = append(rawWins, br)
+	}
+	if totalLots == 1 && len(rawWins) >= 2 && !lotHasContractPricing(lot) {
+		title := dpTextVal(nRaw["title"])
+		procCat, _ := nRaw["procurement_category"].(string)
+		lotAw, _ := lot["award_amount"].(map[string]any)
+		if !hasPositiveMoneyMap(lotAw) {
+			lotAw, _ = nRaw["award_amount"].(map[string]any)
+		}
+		expanded := appendExpandedBidders(nil, map[string]bool{}, rawWins, false)
+		folded := foldSingleLotAwardConsortiums(expanded, title, procCat, totalLots, lotAw, false)
+		if len(folded) < len(rawWins) {
+			rawWins = folded
+		}
+	}
+	lotWins := make([]any, 0, len(rawWins))
+	for _, wRaw := range rawWins {
+		br, ok := wRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		winEntry := br
+		if pr, ok := br["price"].(map[string]any); ok {
+			if pk, _ := br["price_kind"].(string); pk == "total" || pk == "" {
+				lead, _, hasLead := normalizeBidRow(br)
+				if val, ok := pr["value"].(string); ok && strings.TrimSpace(val) != "" {
+					wKey := lead + "|" + normMoneyKey(pr)
+					if hasLead && seenWinnerPriceKeys[wKey] {
+						cloned := make(map[string]any, len(br))
+						for k, v := range br {
+							if k != "price" {
+								cloned[k] = v
+							}
+						}
+						winEntry = cloned
+					} else {
+						if hasLead {
+							seenWinnerPriceKeys[wKey] = true
+						}
+						*awardPrices = append(*awardPrices, pr)
+					}
+				}
+			}
+		}
+		lotWins = append(lotWins, winEntry)
+	}
+	return lotWins, lotCands
+}
+
 func normalizeLotBidders(lot map[string]any) map[string]any {
+	return normalizeLotBiddersWithContext(lot, "", "", 0, nil)
+}
+
+func normalizeLotBiddersWithContext(lot map[string]any, title, procCat string, totalLots int, noticeAward map[string]any) map[string]any {
 	rawW, hasW := lot["winners"].([]any)
 	rawC, hasC := lot["candidates"].([]any)
+	rawBR, hasBR := lot["bid_results"].([]any)
+	hasCP := lotHasContractPricing(lot)
+	lotAw, _ := lot["award_amount"].(map[string]any)
+	if !hasPositiveMoneyMap(lotAw) {
+		lotAw = noticeAward
+	}
+	var foldedBR []any
+	brChanged := false
+	if hasBR {
+		foldedBR, brChanged = foldNoticeBidResultsForLot(rawBR, title, procCat, totalLots, lotAw, hasCP)
+	}
 	filteredReqs, reqsChanged := dpFilterLotRequirements(lot)
 	dropLotName := canon.IsJunkLotName(dpTextVal(lot["name"]))
 	_, hasSME := lot["sme_reserved"]
@@ -690,7 +987,7 @@ func normalizeLotBidders(lot map[string]any) map[string]any {
 			authVal, deriveAuth = true, true
 		}
 	}
-	if !hasW && !hasC && !deriveSME && !deriveAuth && !reqsChanged && !dropLotName {
+	if !hasW && !hasC && !brChanged && !deriveSME && !deriveAuth && !reqsChanged && !dropLotName {
 		return lot
 	}
 	copied := make(map[string]any, len(lot)+2)
@@ -703,9 +1000,12 @@ func normalizeLotBidders(lot map[string]any) map[string]any {
 	if reqsChanged {
 		copied["requirements"] = filteredReqs
 	}
+	if brChanged {
+		copied["bid_results"] = foldedBR
+	}
 	if hasW {
 		if expanded := appendExpandedBidders(nil, map[string]bool{}, rawW, false); len(expanded) > 0 {
-			copied["winners"] = expanded
+			copied["winners"] = foldSingleLotAwardConsortiums(expanded, title, procCat, totalLots, lotAw, hasCP)
 		}
 	}
 	if hasC {

@@ -15,17 +15,14 @@ from miaoqia.sdk.canon import (
     MAX_ORG_NAME_BYTES,
     classify_title_subject_categories,
     clean_org_name,
-    clean_org_surface,
     detect_body_procurement_category,
     detect_raw_procurement_category_label,
     has_real_org_suffix,
     is_bare_generic_org_suffix,
     is_blocked_medical_title,
-    is_junk_org,
     is_plausible_uscc,
     is_pure_ancillary_title,
     is_pure_guard_notice as is_blocked_security_or_it_title,
-    load_bundle,
     normalize_procurement_category,
     normalize_region_code6,
     resolve_region_from_project_code,
@@ -36,15 +33,22 @@ from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
 from miaoqia.sdk.zh import UNITS as ZH_UNITS, parse_money, parse_multi_lot_money
 
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, TitleKind, classify_title_text, primary_title
+from .table_grid import (
+    BUYER_HEADER_NOISE,
+    CN_NUM,
+    DOMTableGridParser,
+    KvTableReader,
+    PLACEHOLDER_TEXT,
+    clean_org_span,
+    clean_org_spans_from_cell,
+    is_buyer_header_noise,
+    is_junk_org_name,
+    strip_glued_org_tail,
+)
 
 SUBJECT_CATEGORY_SCHEME = "miaoqia:procurement-subject"
 SUBJECT_CATEGORY_SCHEME_VERSION = "1.0.0"
 
-_ORG_PATTERNS = load_bundle()["orgs"]["patterns"]
-_ESEAL_PLACEHOLDER_RE = re.compile(_ORG_PATTERNS["eseal_placeholder_pattern"])
-_GLUED_ORG_CLAUSE_RE = re.compile(_ORG_PATTERNS["glued_clause_pattern"])
-_GLUED_PHONE_RE = re.compile(_ORG_PATTERNS["glued_phone_pattern"])
-_ORG_ENTITY_ANCHOR_RE = re.compile(_ORG_PATTERNS["entity_anchor_pattern"])
 UNIT_RATE_SUFFIX_RE = re.compile(
     r"^\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?![A-Za-z0-9\u4e00-\u9fff])",
     re.IGNORECASE,
@@ -59,9 +63,8 @@ BODY_TERMINATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("voided", re.compile(r"(?:做|作)废标处理")),
     ("terminated", re.compile(r"(?<![如若将拟可能])本项目(?:现|已)?(?:研究)?(?:决定)?(?:终止|流标|作废|做?废标处理)")),
 )
-PLACEHOLDER_TEXT = re.compile(r"^[-—/\\无暂无空]+$")
+PLACEHOLDER_TEXT = PLACEHOLDER_TEXT
 DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
-CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 TITLE_LOT_RE = re.compile(
     r"(?:第\s*([一二三四五六七八九十\d]+)\s*(?:标段|标包|包件|分包|标项|包)"
     r"|(?<![一二三四五六七八九十0-9A-Za-z总承打_-])([一二三四五六七八九十0-9]+)\s*(?:标段|标包|包(?![装括含退换修服务期]))"
@@ -150,51 +153,6 @@ _JUNK_LOT_NAME_CLAUSE_RE = re.compile(
 )
 
 
-def sanitize_lot_name(raw: str | None) -> str | None:
-    """Filter out checkbox policy lines and contract-fulfillment clauses leaked as lot names."""
-    if not isinstance(raw, str):
-        return None
-    s = raw.strip()
-    if not s or PLACEHOLDER_TEXT.fullmatch(s):
-        return None
-    if _JUNK_LOT_NAME_PREFIX_RE.match(s) or _JUNK_LOT_NAME_CLAUSE_RE.search(s):
-        return None
-    return s
-
-
-def is_junk_org_name(name: str) -> bool:
-    """Return True if an extracted organization string is a placeholder, header label, bare suffix, or glued clause."""
-    if not isinstance(name, str) or not name.strip():
-        return True
-    return is_junk_org(name) or is_bare_generic_org_suffix(name)
-
-
-BUYER_HEADER_NOISE = frozenset({
-    "合同签订时间", "合同签署时间", "签订时间", "签约时间",
-    "合同金额", "履约期限", "合同名称", "项目名称", "业绩名称",
-    "人员类别", "主要人员", "招标人名称", "采购人名称",
-})
-_HORIZONTAL_TABLE_HEADER_RE = re.compile(
-    r"^(?:序号|项目名称|招标人|采购人|合同签订时间|合同签署时间|签订时间|签约时间|合同金额|履约期限|合同名称|业绩名称|人员类别|开工日期|竣工日期|中标价|投标报价|报价|名称)$"
-)
-_CELL_META_LINE_RE = re.compile(
-    r"^\s*(?:(?:统一社会)?信用代码|法定代表人|项目负责人|项目经理|联系人|联系?电话|手机|地址|邮编|邮箱|账号|开户行|投标报价|中标价|报价|金额|工期|质量)\s*[：:]"
-)
-_CONSORTIUM_LINE_PREFIX_RE = re.compile(
-    r"^\s*(?:\d+[、.．]\s*|[（(【\[]\s*(?:主|成|牵|主办|牵头|成员)\s*[）)】\]]\s*[：:]?\s*|[（(]?\s*(?:联合体\s*(?:牵头人|牵头单位|牵头供应商|牵头投标人|主办方|主标人|成员(?:单位|方)?[一二三四五六七八九十\d]*)|牵头人|牵头单位|牵头供应商|牵头投标人|主办方|主标人|中标供应商|成交供应商|成员(?:单位|方)?[一二三四五六七八九十\d]*)\s*(?:（[^）]{1,12}）|\([^)]{1,12}\))?\s*(?:名称)?\s*[：:]\s*)"
-)
-_CONSORTIUM_LINE_SUFFIX_RE = re.compile(
-    r"\s*(?:[（(]\s*(?:联合体)?(?:牵头人|牵头单位|主办方|成员(?:单位|方)?[一二三四五六七八九十\d]*)\s*[）)]|[（(【\[]\s*(?:主|成|牵|主办|牵头|成员)\s*[）)】\]]|组成的(?:联合体)?)\s*$"
-)
-_INLINE_CONSORTIUM_ROLE_SPLIT_RE = re.compile(
-    r"(?:[、，,\s]+)(?=(?:(?:联合体\s*)?(?:牵头人|牵头单位|牵头供应商|牵头投标人|主办方|主标人|成员(?:单位|方)?[一二三四五六七八九十\d]*)\s*(?:[（(][^）)]{1,12}[）)])?\s*(?:名称)?\s*[：:]|[（(【\[]\s*(?:主|成|牵|主办|牵头|成员)\s*[）)】\]]))"
-)
-
-
-def is_buyer_header_noise(name: str) -> bool:
-    return re.sub(r"\s+", "", name).rstrip("：:") in BUYER_HEADER_NOISE or is_junk_org_name(name)
-
-
 def iter_labeled(
     doc: Document,
     labels: list[str],
@@ -247,30 +205,10 @@ def iter_labeled(
     for b in doc.blocks:
         if b["kind"] != "table":
             continue
-        grid = doc.table_grid(b["index"])
-        for r, row in enumerate(grid):
-            row_header_hits = (
-                sum(
-                    1
-                    for cell in row
-                    if cell is not None and _HORIZONTAL_TABLE_HEADER_RE.match(re.sub(r"\s+", "", cell.text))
-                )
-                if skip_horizontal_table_headers and r == 0 and len(row) >= 3
-                else 0
-            )
-            for c, cell in enumerate(row):
-                if cell is None or cell.col != c or not exact.match(re.sub(r"[\s\u3000]+", "", cell.text)):
-                    continue
-                c2 = c + 1
-                while c2 < len(row) and row[c2] is not None and (row[c2].row, row[c2].col) == (cell.row, cell.col):
-                    c2 += 1
-                if c2 < len(row) and row[c2] is not None:
-                    adj_clean = re.sub(r"\s+", "", row[c2].text)
-                    if skip_horizontal_table_headers and r == 0 and len(row) >= 3 and (
-                        row_header_hits >= 2 or _HORIZONTAL_TABLE_HEADER_RE.match(adj_clean)
-                    ):
-                        continue
-                    yield row[c2]
+        pgrid = DOMTableGridParser.parse_block(doc, b["index"])
+        for _, _, lcell, vcell in KvTableReader.iter_kv_pairs(pgrid, skip_horizontal_headers=skip_horizontal_table_headers):
+            if exact.match(re.sub(r"[\s\u3000]+", "", lcell.text)):
+                yield vcell.span
     for idx in range(len(doc.blocks) - 1):
         cur = doc.blocks[idx]
         nxt_b = doc.blocks[idx + 1]
@@ -354,194 +292,16 @@ def _iter_lines_with_offsets(text: str):
 
 
 
-def strip_glued_org_tail(text: str) -> str:
-    return clean_org_surface(text, normalize_inner_spaces=False)
-
-
-def clean_org_span(span: Span | None) -> Span | None:
-    if span is None:
+def sanitize_lot_name(raw: str | None) -> str | None:
+    """Filter out checkbox policy lines and contract-fulfillment clauses leaked as lot names."""
+    if not isinstance(raw, str):
         return None
-    raw = span.text
-    lead_ws = len(raw) - len(raw.lstrip())
-    work = raw.lstrip()
-    for _ in range(4):
-        changed = False
-        if (m := _ESEAL_PLACEHOLDER_RE.match(work)):
-            lead_ws += m.end()
-            work = work[m.end() :]
-            extra_ws = len(work) - len(work.lstrip())
-            lead_ws += extra_ws
-            work = work.lstrip()
-            changed = True
-        if (
-            (work.startswith("<") and work.rstrip().endswith(">"))
-            or (work.startswith("＜") and work.rstrip().endswith("＞"))
-            or (work.startswith("【") and work.rstrip().endswith("】") and "】" not in work[1:].rstrip()[:-1])
-            or (work.startswith("[") and work.rstrip().endswith("]") and "]" not in work[1:].rstrip()[:-1])
-        ):
-            lead_ws += 1
-            work = work[1:].rstrip()[:-1]
-            extra_ws = len(work) - len(work.lstrip())
-            lead_ws += extra_ws
-            work = work.lstrip()
-            changed = True
-        if not changed:
-            break
-    trimmed = strip_glued_org_tail(work)
-    if not trimmed or is_junk_org_name(trimmed):
+    s = raw.strip()
+    if not s or PLACEHOLDER_TEXT.fullmatch(s):
         return None
-    if trimmed != raw and span.block_end is None and raw[lead_ws:].startswith(trimmed):
-        return Span(
-            text=trimmed,
-            block=span.block,
-            char_start=span.char_start + lead_ws,
-            char_end=span.char_start + lead_ws + len(trimmed),
-            row=span.row,
-            col=span.col,
-        )
-    return span
-
-
-def _trim_outer_symmetric_brackets(text: str, s: int, e: int) -> tuple[int, int]:
-    """Strip symmetric outer 【...】 or [...] offsets cleanly while keeping verbatim indices."""
-    while e - s >= 4:
-        o, c = text[s], text[e - 1]
-        if (o, c) not in (("【", "】"), ("[", "]")):
-            break
-        depth = 0
-        close_idx = -1
-        for idx in range(s, e):
-            if text[idx] == o:
-                depth += 1
-            elif text[idx] == c:
-                depth -= 1
-                if depth == 0:
-                    close_idx = idx
-                    break
-        if close_idx != e - 1:
-            break
-        ns, ne = s + 1, e - 1
-        while ns < ne and text[ns] in " \t\u3000":
-            ns += 1
-        while ne > ns and text[ne - 1] in " \t\u3000":
-            ne -= 1
-        if ne - ns < 2:
-            break
-        s, e = ns, ne
-    return s, e
-
-
-def clean_org_spans_from_cell(span: Span | None, *, max_bytes: int = MAX_ORG_NAME_BYTES) -> list[Span]:
-    """Extract one or more verbatim org Spans from a table cell, handling wrapped tokens and consortiums safely."""
-    if span is None:
-        return []
-    raw = span.text
-
-    def _collect_segments(line: str, line_offset: int, out: list[Span], seen: set[str]) -> None:
-        if not line.strip() or _CELL_META_LINE_RE.match(line):
-            return
-        seg_ranges: list[tuple[int, int]] = []
-        for sem_m in re.finditer(r"[^；;]+", line):
-            pos = sem_m.start()
-            sem_end = sem_m.end()
-            for role_m in _INLINE_CONSORTIUM_ROLE_SPLIT_RE.finditer(line, pos, sem_end):
-                if role_m.start() > pos:
-                    seg_ranges.append((pos, role_m.start()))
-                pos = role_m.end()
-            if pos < sem_end:
-                seg_ranges.append((pos, sem_end))
-        if not seg_ranges:
-            seg_ranges = [(0, len(line))]
-        for seg_s, seg_e in seg_ranges:
-            sub_start, sub_end = seg_s, seg_e
-            while sub_start < sub_end and line[sub_start] in " \t\u3000":
-                sub_start += 1
-            while sub_end > sub_start and line[sub_end - 1] in " \t\u3000；;，,":
-                sub_end -= 1
-            if sub_end <= sub_start:
-                continue
-            sub_start, sub_end = _trim_outer_symmetric_brackets(line, sub_start, sub_end)
-            seg_slice = line[sub_start:sub_end]
-            if (pm := _CONSORTIUM_LINE_PREFIX_RE.match(seg_slice)):
-                sub_start += pm.end()
-            seg_slice = line[sub_start:sub_end]
-            if (sm := _CONSORTIUM_LINE_SUFFIX_RE.search(seg_slice)):
-                sub_end = sub_start + sm.start()
-            while sub_start < sub_end and line[sub_start] in " \t\u3000":
-                sub_start += 1
-            while sub_end > sub_start and line[sub_end - 1] in " \t\u3000；;，,":
-                sub_end -= 1
-            sub_start, sub_end = _trim_outer_symmetric_brackets(line, sub_start, sub_end)
-            if sub_end > sub_start:
-                sub_span = Span(
-                    text=raw[line_offset + sub_start : line_offset + sub_end],
-                    block=span.block,
-                    char_start=span.char_start + line_offset + sub_start,
-                    char_end=span.char_start + line_offset + sub_end,
-                    row=span.row,
-                    col=span.col,
-                )
-                cleaned = clean_org_span(sub_span)
-                if (
-                    cleaned is not None
-                    and not is_buyer_header_noise(cleaned.text)
-                    and len(cleaned.text.strip().encode("utf-8")) <= max_bytes
-                ):
-                    key = (clean_org_name(cleaned.text) or cleaned.text.strip()).lower()
-                    if key not in seen:
-                        seen.add(key)
-                        out.append(cleaned)
-
-    if "\n" not in raw and "\r" not in raw:
-        if ("；" in raw or ";" in raw or _INLINE_CONSORTIUM_ROLE_SPLIT_RE.search(raw)) and span.block_end is None:
-            multi: list[Span] = []
-            _collect_segments(raw, 0, multi, set())
-            if len(multi) >= 2:
-                return multi
-        if not _CONSORTIUM_LINE_PREFIX_RE.match(raw):
-            single = clean_org_span(span)
-            if single is not None and not is_buyer_header_noise(single.text) and len(single.text.strip().encode("utf-8")) <= max_bytes:
-                return [single]
-            return []
-        if span.block_end is not None:
-            return []
-        out_single: list[Span] = []
-        _collect_segments(raw, 0, out_single, set())
-        return out_single
-
-    if span.block_end is not None:
-        return []
-
-    # Mid-token wrapped single organization cell (e.g. "北京蓝波今朝科技\n有限公司"):
-    # keep verbatim multiline span intact so validate_field_quotes matches doc.quote(loc).
-    t_start = len(raw) - len(raw.lstrip())
-    t_end = len(raw.rstrip())
-    if t_end > t_start:
-        trimmed_span = Span(
-            text=raw[t_start:t_end],
-            block=span.block,
-            char_start=span.char_start + t_start,
-            char_end=span.char_start + t_end,
-            row=span.row,
-            col=span.col,
-        )
-        if (
-            not _CONSORTIUM_LINE_PREFIX_RE.match(trimmed_span.text)
-            and clean_org_name(trimmed_span.text)
-            and not is_buyer_header_noise(trimmed_span.text)
-            and len(trimmed_span.text.encode("utf-8")) <= max_bytes
-        ):
-            return [trimmed_span]
-
-    out: list[Span] = []
-    seen: set[str] = set()
-    offset = 0
-    for raw_line in raw.splitlines(keepends=True):
-        line_len = len(raw_line)
-        line = raw_line.rstrip("\r\n")
-        _collect_segments(line, offset, out, seen)
-        offset += line_len
-    return out
+    if _JUNK_LOT_NAME_PREFIX_RE.match(s) or _JUNK_LOT_NAME_CLAUSE_RE.search(s):
+        return None
+    return s
 
 
 def first_non_table_line(doc: Document) -> Span | None:
@@ -1007,27 +767,20 @@ def find_labeled_money(
     for b in doc.blocks:
         if b["kind"] != "table":
             continue
-        grid = doc.table_grid(b["index"])
-        for r, row in enumerate(grid):
-            for c, cell in enumerate(row):
-                if cell is None or cell.row != r or cell.col != c:
-                    continue
-                compact = re.sub(r"\s+", "", cell.text).rstrip("：:")
-                tm = exact_table.fullmatch(compact)
-                if not tm:
-                    continue
-                raw_unit = tm.group(1)
-                header_unit = raw_unit if raw_unit in ZH_UNITS else (
-                    "亿元" if "亿元" in compact else ("万元" if "万元" in compact else ("元" if "元" in compact else None))
-                )
-                c2 = c + 1
-                while c2 < len(row) and row[c2] is not None and (row[c2].row, row[c2].col) == (cell.row, cell.col):
-                    c2 += 1
-                if c2 < len(row) and row[c2] is not None:
-                    val = row[c2]
-                    eff_unit = None if _EXPLICIT_UNIT_RE.search(val.text) else header_unit
-                    if not is_unit_rate_price(val.text, header=cell.text) and parse_money(val.text, default_unit=eff_unit) is not None:
-                        return val, eff_unit
+        pgrid = DOMTableGridParser.parse_block(doc, b["index"])
+        for _, _, cell, val_cell in KvTableReader.iter_kv_pairs(pgrid):
+            compact = re.sub(r"\s+", "", cell.text).rstrip("：:")
+            tm = exact_table.fullmatch(compact)
+            if not tm:
+                continue
+            raw_unit = tm.group(1)
+            header_unit = raw_unit if raw_unit in ZH_UNITS else (
+                "亿元" if "亿元" in compact else ("万元" if "万元" in compact else ("元" if "元" in compact else None))
+            )
+            val = val_cell.span
+            eff_unit = None if _EXPLICIT_UNIT_RE.search(val.text) else header_unit
+            if not is_unit_rate_price(val.text, header=cell.text) and parse_money(val.text, default_unit=eff_unit) is not None:
+                return val, eff_unit
     return None, None
 
 

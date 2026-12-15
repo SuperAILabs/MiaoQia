@@ -1415,6 +1415,10 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
     amend_only_ids: set[str] = set()
     amended_lot_budget = False
     total_active = len(grouped)
+    round_proc_cat = next(
+        (m.get("procurement_category") for m in round_members if isinstance(m.get("procurement_category"), str) and m.get("procurement_category")),
+        None,
+    )
     for gkey, entry in grouped.items():
         ddls = list(entry.pop("_deadlines").values())
         cands = _fold_same_rank_candidate_consortiums(entry.pop("_candidates"))
@@ -1430,6 +1434,22 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
         entry.pop("_contract_amt_seen")
         if entry.pop("_amended_budget"):
             amended_lot_budget = True
+        eff_notice_award = notice_award if notice_award is not None else _sum_distinct_contract_awards(contract_amts)
+        if total_active == 1 and len(wins) >= 2:
+            lot_has_contract_pricing = any(
+                isinstance((l.get("conditions") or {}).get("contract_pricing"), dict)
+                for m in touching[gkey]
+                for l in (m.get("lots") or ())
+                if isinstance(l, dict)
+            )
+            if not lot_has_contract_pricing:
+                wins = BidderMergePolicy.fold_single_lot_award_consortiums(
+                    wins,
+                    title=selected_title,
+                    procurement_category=round_proc_cat,
+                    total_lots=total_active,
+                    notice_award_amount=eff_notice_award,
+                )
         if ddls:
             entry["deadlines"] = ddls
         if cands:
@@ -1441,7 +1461,6 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
         status = _derive_lot_status(touching[gkey], entry.get("ending"))
         if status is not None:
             entry["status"] = status
-        eff_notice_award = notice_award if notice_award is not None else _sum_distinct_contract_awards(contract_amts)
         award_amt = _lot_award_amount(wins, total_active, eff_notice_award)
         if award_amt is not None:
             entry["award_amount"] = award_amt

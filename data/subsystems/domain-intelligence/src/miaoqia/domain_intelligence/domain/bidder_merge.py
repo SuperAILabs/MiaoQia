@@ -10,6 +10,11 @@ import re
 from miaoqia.sdk import canon as _canon
 
 
+_MULTI_WINNER_OR_FRAMEWORK_TITLE_RE = re.compile(
+    r"框架|入围|框采|多名|多家|份额|备选|名录|供应商库|短名单|集采|集中采购|分包确定|按比例分配"
+)
+
+
 def _positive_cny_decimal(raw: object) -> Decimal | None:
     if not isinstance(raw, dict):
         return None
@@ -294,17 +299,23 @@ class BidderMergePolicy:
             group = [cands[i] for i in idxs]
             all_no_price = all(g.get("price") is None for g in group)
             has_consortium_cue = any(bool(g.get("consortium_members")) for g in group)
-            if not (all_no_price or has_consortium_cue):
-                continue
-            prices = {
-                (g.get("price") or {}).get("value")
-                for g in group
-                if isinstance(g.get("price"), dict) and (g.get("price") or {}).get("value") is not None
-            }
+            prices: set[str] = set()
+            all_have_price = True
+            for g in group:
+                pr = g.get("price")
+                val = pr.get("value") if isinstance(pr, dict) else None
+                if val is None or isinstance(val, bool):
+                    all_have_price = False
+                    continue
+                dec = _positive_cny_decimal(pr)
+                prices.add(_format_decimal_str(dec) if dec is not None else str(val).strip())
             if len(prices) > 1:
                 continue
+            shared_same_price = len(prices) == 1 and all_have_price
+            if not (all_no_price or has_consortium_cue or shared_same_price):
+                continue
             lead_idx = idxs[0]
-            lead = cls._strip_cand_internal_keys(cands[lead_idx])
+            lead = dict(cls._strip_cand_internal_keys(cands[lead_idx]))
             lead_name = ((lead.get("bidder") or {}).get("name_raw") or "").strip()
             seen_names: set[str] = {_canon.clean_org_name(lead_name) or lead_name} if lead_name else set()
             members = list(lead.get("consortium_members") or ())
@@ -349,3 +360,74 @@ class BidderMergePolicy:
                 continue
             out.append(cls._strip_cand_internal_keys(fold_groups.get(idx, c)))
         return out
+
+    @classmethod
+    def fold_single_lot_award_consortiums(
+        cls,
+        winners: list[dict],
+        *,
+        title: str = "",
+        procurement_category: str | None = None,
+        total_lots: int = 1,
+        notice_award_amount: dict | None = None,
+        positive_doc_cue: bool = False,
+    ) -> list[dict]:
+        """Fold unfolded single-lot works/consortium award winners into lead + consortium_members."""
+        if total_lots != 1 or not isinstance(winners, list) or not (2 <= len(winners) <= 10):
+            return winners
+        if any(
+            not isinstance(w, dict)
+            or w.get("stage") not in (None, "", "award")
+            or w.get("is_winner") is False
+            or w.get("result_kind") == "framework_shortlist"
+            or bool(w.get("consortium_members"))
+            or bool(w.get("awarded_items"))
+            for w in winners
+        ):
+            return winners
+        if _MULTI_WINNER_OR_FRAMEWORK_TITLE_RE.search(title or ""):
+            return winners
+        prices: set[str] = set()
+        for w in winners:
+            pr = w.get("price")
+            if isinstance(pr, dict):
+                dec = _positive_cny_decimal(pr)
+                if dec is not None:
+                    prices.add(_format_decimal_str(dec))
+                elif pr.get("value") is not None and not isinstance(pr.get("value"), bool):
+                    s = str(pr["value"]).strip()
+                    if s:
+                        prices.add(s)
+        if len(prices) > 1:
+            return winners
+        is_works = _canon.normalize_procurement_category(procurement_category, title or "") == "works"
+        has_single_monetary_award = (len(prices) == 1) or (_positive_cny_decimal(notice_award_amount) is not None)
+        if not ((is_works and has_single_monetary_award) or positive_doc_cue):
+            return winners
+
+        lead = dict(winners[0])
+        lead_name = ((lead.get("bidder") or {}).get("name_raw") or "").strip()
+        seen: set[str] = {cls.canonical_lead_org_key(lead_name)} if lead_name else set()
+        members: list[dict] = []
+        for extra in winners[1:]:
+            eb = extra.get("bidder")
+            if isinstance(eb, dict):
+                en = (eb.get("name_raw") or "").strip()
+                ek = cls.canonical_lead_org_key(en) if en else ""
+                if en and ek and ek not in seen:
+                    seen.add(ek)
+                    members.append(eb)
+            if "price" not in lead and isinstance(extra.get("price"), dict):
+                lead["price"] = extra["price"]
+                for pk in ("price_kind", "price_kind_prov"):
+                    if pk in extra:
+                        lead[pk] = extra[pk]
+        if not members:
+            return winners
+        lead["consortium_members"] = members
+        if "price" not in lead and isinstance(notice_award_amount, dict) and _positive_cny_decimal(notice_award_amount) is not None:
+            lead["price"] = notice_award_amount
+            lead["price_kind"] = "total"
+            if isinstance(notice_award_amount.get("prov"), dict):
+                lead["price_kind_prov"] = notice_award_amount["prov"]
+        return [lead]

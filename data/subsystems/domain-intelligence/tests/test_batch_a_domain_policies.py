@@ -239,3 +239,71 @@ def test_program_stem_policy_and_parent_projects_related_candidates_real_pg(plan
         assert rel_map.get(pid_seg2) == "sibling_scope"
         assert rel_map.get(pid_sup) == "child_ancillary"
         assert pid_unrel not in rel_map
+
+
+def test_m22_fold_single_lot_award_consortiums_policy_and_negatives():
+    from miaoqia.domain_intelligence.domain.bidder_merge import BidderMergePolicy
+
+    raw_winners = [
+        {"stage": "award", "is_winner": True, "bidder": {"name_raw": "中铁二十三局集团有限公司"}},
+        {"stage": "award", "is_winner": True, "bidder": {"name_raw": "中建港航局集团有限公司"}},
+        {"stage": "award", "is_winner": True, "bidder": {"name_raw": "机械工业第六设计研究院有限公司"}},
+    ]
+    award_amt = {"value": "2023346444.20", "currency": "CNY"}
+
+    # Positive: single-lot EPC works + single award_amount folds 3 winners into 1 + 2 members without mutating inputs.
+    folded = BidderMergePolicy.fold_single_lot_award_consortiums(
+        raw_winners,
+        title="深泽县滹沱河沿岸绿色科创产业园区建设项目工程总承包（二次）中标结果公告",
+        procurement_category="works",
+        total_lots=1,
+        notice_award_amount=award_amt,
+    )
+    assert len(folded) == 1
+    assert folded[0]["bidder"]["name_raw"] == "中铁二十三局集团有限公司"
+    assert [m["name_raw"] for m in folded[0]["consortium_members"]] == [
+        "中建港航局集团有限公司",
+        "机械工业第六设计研究院有限公司",
+    ]
+    assert folded[0]["price"] == award_amt
+    assert "consortium_members" not in raw_winners[0]
+
+    # Negative 1: multi-lot never folds
+    assert len(BidderMergePolicy.fold_single_lot_award_consortiums(
+        raw_winners, title="某园区工程总承包中标结果公告", procurement_category="works", total_lots=2, notice_award_amount=award_amt
+    )) == 3
+    # Negative 2: framework/multi-winner title never folds
+    assert len(BidderMergePolicy.fold_single_lot_award_consortiums(
+        raw_winners, title="某园区工程总承包框架入围供应商库公告", procurement_category="works", total_lots=1, notice_award_amount=award_amt
+    )) == 3
+    # Negative 3: goods without consortium cue never folds
+    assert len(BidderMergePolicy.fold_single_lot_award_consortiums(
+        raw_winners, title="某医疗设备采购中标结果公告", procurement_category="goods", total_lots=1, notice_award_amount=award_amt
+    )) == 3
+    # Negative 4: distinct prices never fold
+    distinct_winners = [
+        {"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲建筑有限公司"}, "price": {"value": "20000000", "currency": "CNY"}},
+        {"stage": "award", "is_winner": True, "bidder": {"name_raw": "乙市政有限公司"}, "price": {"value": "18000000", "currency": "CNY"}},
+    ]
+    assert len(BidderMergePolicy.fold_single_lot_award_consortiums(
+        distinct_winners, title="某市政道路施工中标公告", procurement_category="works", total_lots=1
+    )) == 2
+
+
+def test_m22_fold_same_rank_candidate_shared_price_policy():
+    from miaoqia.domain_intelligence.domain.bidder_merge import BidderMergePolicy
+
+    shared_cands = [
+        {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "甲建设有限公司"}, "price": {"value": "5800000", "currency": "CNY"}},
+        {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "乙设计院有限公司"}, "price": {"value": "5800000.00", "currency": "CNY"}},
+        {"stage": "candidate", "rank": 2, "bidder": {"name_raw": "丙建筑有限公司"}, "price": {"value": "6100000", "currency": "CNY"}},
+    ]
+    folded = BidderMergePolicy.fold_same_rank_candidate_consortiums(shared_cands)
+    assert len(folded) == 2
+    assert [m["name_raw"] for m in folded[0]["consortium_members"]] == ["乙设计院有限公司"]
+
+    distinct_cands = [
+        {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "甲建设有限公司"}, "price": {"value": "5800000", "currency": "CNY"}},
+        {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "乙设计院有限公司"}, "price": {"value": "5900000", "currency": "CNY"}},
+    ]
+    assert len(BidderMergePolicy.fold_same_rank_candidate_consortiums(distinct_cands)) == 2
