@@ -256,7 +256,7 @@ def _has_positive_consortium_doc_cue(doc: Document) -> bool:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.26"
+    version = "0.2.27"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -1132,12 +1132,11 @@ class ResultNoticeExtractor:
                     lot_lead_result[key] = first_res
                 elif key in explicit_consortium_lots and row_role is None and key not in lot_lead_result:
                     lot_lead_result[key] = first_res
+                if uscc_col is not None and uscc_col < len(row):
+                    UsccCellSpec.attach_to_results(
+                        ctx, row[uscc_col], created, header_compact=binding.compact_header[uscc_col]
+                    )
                 if len(org_spans) == 1:
-                    if "uscc" not in first_res["bidder"] and uscc_col is not None and uscc_col < len(row):
-                        if (u_res := UsccCellSpec.extract_uscc_span(row[uscc_col], header_compact=binding.compact_header[uscc_col])) is not None:
-                            u_code, u_sp = u_res
-                            first_res["bidder"]["uscc"] = u_code
-                            first_res["bidder"]["uscc_prov"] = ctx.prov(u_sp, 0.95)
                     if addr_col is not None and addr_col < len(row) and (a := row[addr_col]) and "address" not in first_res["bidder"]:
                         first_res["bidder"]["address"] = ctx.text(a)
                 if item_col is not None and len(created) == 1 and name_col != item_col:
@@ -1846,11 +1845,10 @@ class ResultNoticeExtractor:
                     rank=rank, force_consortium=True,
                 )
                 first_res = created[0]
-                if len(org_spans) == 1 and "uscc" not in first_res["bidder"] and uscc_col is not None and uscc_col < len(row):
-                    if (u_res := UsccCellSpec.extract_uscc_span(row[uscc_col], header_compact=binding.compact_header[uscc_col])) is not None:
-                        u_clean, u_sp = u_res
-                        first_res["bidder"]["uscc"] = u_clean
-                        first_res["bidder"]["uscc_prov"] = ctx.prov(u_sp, 0.95)
+                if uscc_col is not None and uscc_col < len(row):
+                    UsccCellSpec.attach_to_results(
+                        ctx, row[uscc_col], created, header_compact=binding.compact_header[uscc_col]
+                    )
                 if price_col is not None and (p := row[price_col]) is not None:
                     self._attach_candidate_price(ctx, first_res, p, default_unit=unit, header=binding.header[price_col])
                 table_has_results = True

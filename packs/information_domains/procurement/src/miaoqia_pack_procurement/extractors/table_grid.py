@@ -114,7 +114,8 @@ _CANDIDATE_TABLE_STOP_RE = re.compile(
     r"^(?:异议|提出异议|异议与投诉|投诉|监督|行政监督|监管部门|公示时间|公示期|公示期限|公示开始|公示截止|公示结束"
     r"|联系方式|联系方法|招标人|采购人|建设单位|业主单位|代理机构|招标代理|采购代理|评标委员会|评标情况|评审情况"
     r"|被否决|否决投标|废标|无效标|其他投标人|未中标|附表|附件|备注|说明|发布媒介|信息发布"
-    r"|不合格原因|否决原因|废标原因|无效原因|定标方法|定标方式)"
+    r"|不合格原因|否决原因|废标原因|无效原因|定标方法|定标方式"
+    r"|中标日期|成交日期|定标日期|开标日期|签发日期|公告日期|中标时间|成交时间|定标时间)"
 )
 _SUBTOTAL_ROW_RE = re.compile(
     r"^(?:合计|总计|小计|汇总|总金额|预算合计|限价合计|金额合计|报价合计|成交合计|中标合计)(?:[：:（(].*)?$"
@@ -920,27 +921,73 @@ class OrgCellSpec:
 
 
 class UsccCellSpec:
-    """Validation specification for verbatim 18-char USCC table cells."""
+    """Validation specification for verbatim 18-char USCC table cells (single or consortium multi-USCC)."""
 
     @staticmethod
-    def extract_uscc_span(cell_span: Span | None, *, header_compact: str) -> tuple[str, Span] | None:
+    def extract_uscc_spans(cell_span: Span | None, *, header_compact: str) -> list[tuple[str, Span]]:
         if cell_span is None or "银行" in header_compact or "账号" in header_compact:
+            return []
+        raw_txt = cell_span.text
+        require_checksum = "信用代码" not in header_compact
+        out: list[tuple[str, Span]] = []
+        seen: set[str] = set()
+        for m in USCC_EXACT.finditer(raw_txt):
+            if (m.start() > 0 and raw_txt[m.start() - 1].isalnum()) or (
+                m.end() < len(raw_txt) and raw_txt[m.end()].isalnum()
+            ):
+                continue
+            code = m.group(0)
+            if code in seen or not is_plausible_uscc(code, require_checksum=require_checksum):
+                continue
+            seen.add(code)
+            u_sp = Span(
+                text=code,
+                block=cell_span.block,
+                char_start=cell_span.char_start + m.start(),
+                char_end=cell_span.char_start + m.end(),
+                row=cell_span.row,
+                col=cell_span.col,
+            )
+            out.append((code, u_sp))
+        return out
+
+    @classmethod
+    def extract_uscc_span(cell_span: Span | None, *, header_compact: str) -> tuple[str, Span] | None:
+        if cell_span is None:
             return None
         clean = cell_span.text.strip()
         if not USCC_EXACT.fullmatch(clean):
             return None
-        if not is_plausible_uscc(clean, require_checksum=("信用代码" not in header_compact)):
-            return None
-        off = cell_span.text.find(clean)
-        u_sp = Span(
-            text=clean,
-            block=cell_span.block,
-            char_start=cell_span.char_start + off,
-            char_end=cell_span.char_start + off + len(clean),
-            row=cell_span.row,
-            col=cell_span.col,
+        spans = UsccCellSpec.extract_uscc_spans(cell_span, header_compact=header_compact)
+        return spans[0] if len(spans) == 1 else None
+
+    @classmethod
+    def attach_to_results(
+        cls,
+        ctx: object,
+        cell_span: Span | None,
+        created: list[dict],
+        *,
+        header_compact: str,
+    ) -> None:
+        """Bind single USCC to lead or 1-to-1 multi-USCC codes to consortium lead + members."""
+        usccs = cls.extract_uscc_spans(cell_span, header_compact=header_compact)
+        if not usccs or not created:
+            return
+        targets: list[dict] = (
+            [created[0]["bidder"], *(m for m in (created[0].get("consortium_members") or ()) if isinstance(m, dict))]
+            if len(created) == 1
+            else [c["bidder"] for c in created if isinstance(c.get("bidder"), dict)]
         )
-        return clean, u_sp
+        if len(usccs) == len(targets):
+            for target, (code, u_sp) in zip(targets, usccs):
+                if "uscc" not in target:
+                    target["uscc"] = code
+                    target["uscc_prov"] = ctx.prov(u_sp, 0.95)  # type: ignore[attr-defined]
+        elif len(usccs) == 1 and len(created) == 1 and targets and "uscc" not in targets[0]:
+            code, u_sp = usccs[0]
+            targets[0]["uscc"] = code
+            targets[0]["uscc_prov"] = ctx.prov(u_sp, 0.95)  # type: ignore[attr-defined]
 
 
 class LotKeyCellSpec:
@@ -1005,31 +1052,51 @@ class AwardTableColumnStrategy:
         return header_rows, header, from_winner_banner
 
     @classmethod
-    def bind(cls, grid: ParsedTableGrid) -> AwardColumnBinding | None:
-        if not grid.rows:
+    def _build_binding_from(
+        cls,
+        grid: ParsedTableGrid,
+        header_rows: tuple[int, ...],
+        header: list[str],
+        *,
+        from_winner_banner: bool,
+        embedded: bool,
+    ) -> AwardColumnBinding | None:
+        h_start = header_rows[0]
+        data_start = header_rows[-1] + 1
+        if data_start >= len(grid.rows):
             return None
-        header_rows, header, from_winner_banner = cls.resolve_header(grid)
-        name_col = next(
-            (i for i, h in enumerate(header) if _is_winner_name_header(h, allow_generic_org=from_winner_banner)),
-            None,
-        )
+        if embedded:
+            name_col = next(
+                (i for i, h in enumerate(header) if _STRICT_AWARD_WINNER_COL_RE.fullmatch(re.sub(r"\s+", "", h)) is not None),
+                None,
+            )
+            strict_winner = name_col is not None
+        else:
+            name_col = next(
+                (i for i, h in enumerate(header) if _is_winner_name_header(h, allow_generic_org=from_winner_banner)),
+                None,
+            )
+            strict_winner = (
+                name_col is not None
+                and _STRICT_AWARD_WINNER_COL_RE.fullmatch(re.sub(r"\s+", "", header[name_col])) is not None
+            )
         if name_col is None:
             return None
-        strict_winner = _STRICT_AWARD_WINNER_COL_RE.fullmatch(re.sub(r"\s+", "", header[name_col])) is not None
         price_col = next((i for i, h in enumerate(header) if _is_award_price_header(h, strict_winner_col=strict_winner)), None)
-        all_th_row0 = bool(grid.rows[0]) and all(c.is_header for c in grid.rows[0] if c is not None and c.text.strip())
+        if embedded and (price_col is None or price_col == name_col):
+            return None
+        all_th_hdr = bool(grid.rows[h_start]) and all(c.is_header for c in grid.rows[h_start] if c is not None and c.text.strip())
         is_kv = (
-            not all_th_row0
-            and header_rows == (0,)
+            not all_th_hdr
+            and len(header_rows) == 1
             and price_col is not None
-            and looks_like_kv_row0(grid.raw_spans[0], name_col, price_col)
+            and looks_like_kv_row0(grid.raw_spans[h_start], name_col, price_col)
         )
         if is_kv:
             return None
         compact_hdr = tuple(re.sub(r"\s+", "", h) for h in header)
         role_col = next((i for i, ch in enumerate(compact_hdr) if _ROLE_COL_RE.fullmatch(ch)), None)
         has_explicit_lot_col = any(_NO_PRICE_AWARD_ANCHOR_RE.fullmatch(ch) for ch in compact_hdr)
-        data_start = header_rows[-1] + 1
         is_valid_no_price = (
             price_col is None
             and (has_explicit_lot_col or role_col is not None)
@@ -1078,6 +1145,22 @@ class AwardTableColumnStrategy:
             is_valid_no_price=is_valid_no_price,
         )
 
+    @classmethod
+    def bind(cls, grid: ParsedTableGrid) -> AwardColumnBinding | None:
+        if not grid.rows:
+            return None
+        header_rows, header, from_winner_banner = cls.resolve_header(grid)
+        if (primary := cls._build_binding_from(grid, header_rows, header, from_winner_banner=from_winner_banner, embedded=False)) is not None:
+            return primary
+        for r in range(1, min(len(grid.rows) - 1, 20)):
+            non_cov = [c for c in grid.rows[r] if c is not None and not c.is_covered and c.text.strip()]
+            if len(non_cov) < 3:
+                continue
+            cand_hrows, cand_hdr = DOMTableGridParser.compose_header_rows(grid, r)
+            if (emb := cls._build_binding_from(grid, cand_hrows, cand_hdr, from_winner_banner=False, embedded=True)) is not None:
+                return emb
+        return None
+
 
 @dataclass(frozen=True)
 class CandidateColumnBinding:
@@ -1101,21 +1184,15 @@ class CandidateColumnBinding:
 class CandidateTableColumnStrategy:
     """Column resolution strategy for horizontal row-header candidate tables."""
 
-    @staticmethod
-    def bind(grid: ParsedTableGrid, *, default_lot: str = "1") -> CandidateColumnBinding | None:
-        if len(grid.rows) < 2:
-            return None
-        unique_row0 = {c.text.strip() for c in grid.rows[0] if c is not None and c.text.strip()}
-        table_lot = default_lot
-        header_start = 0
-        if len(unique_row0) == 1:
-            row0_txt = next(iter(unique_row0))
-            if _CANDIDATE_SKIP_BANNER_RE.search(row0_txt):
-                return None
-            if len(grid.rows) >= 3:
-                row1_hdr = [c.text if c is not None else "" for c in grid.rows[1]]
-                if any(_is_candidate_name_header(h) for h in row1_hdr):
-                    header_start = 1
+    @classmethod
+    def _bind_from_start(
+        cls,
+        grid: ParsedTableGrid,
+        header_start: int,
+        *,
+        table_lot: str,
+        embedded: bool,
+    ) -> CandidateColumnBinding | None:
         header_rows, header = DOMTableGridParser.compose_header_rows(grid, header_start)
         compact_hdr = [re.sub(r"\s+", "", h) for h in header]
         if _is_non_candidate_table_header(compact_hdr):
@@ -1139,6 +1216,14 @@ class CandidateTableColumnStrategy:
         lot_col, lot_name_col = _detect_lot_cols(header)
         rank_col = next((i for i, h in enumerate(header) if _is_rank_header(h)), None)
         price_col = next((i for i, h in enumerate(header) if _is_candidate_price_header(h)), None)
+        if embedded:
+            if price_col is None and rank_col is None:
+                return None
+            all_th_hdr = bool(grid.rows[header_start]) and all(
+                c.is_header for c in grid.rows[header_start] if c is not None and c.text.strip()
+            )
+            if not all_th_hdr and price_col is not None and looks_like_kv_row0(grid.raw_spans[header_start], name_col, price_col):
+                return None
         uscc_col = next(
             (
                 i
@@ -1170,6 +1255,31 @@ class CandidateTableColumnStrategy:
             unit=unit,
         )
 
+    @classmethod
+    def bind(cls, grid: ParsedTableGrid, *, default_lot: str = "1") -> CandidateColumnBinding | None:
+        if len(grid.rows) < 2:
+            return None
+        unique_row0 = {c.text.strip() for c in grid.rows[0] if c is not None and c.text.strip()}
+        table_lot = default_lot
+        header_start = 0
+        if len(unique_row0) == 1:
+            row0_txt = next(iter(unique_row0))
+            if _CANDIDATE_SKIP_BANNER_RE.search(row0_txt):
+                return None
+            if len(grid.rows) >= 3:
+                row1_hdr = [c.text if c is not None else "" for c in grid.rows[1]]
+                if any(_is_candidate_name_header(h) for h in row1_hdr):
+                    header_start = 1
+        if (primary := cls._bind_from_start(grid, header_start, table_lot=table_lot, embedded=False)) is not None:
+            return primary
+        for r in range(1, min(len(grid.rows) - 1, 20)):
+            non_cov = [c for c in grid.rows[r] if c is not None and not c.is_covered and c.text.strip()]
+            if len(non_cov) < 3:
+                continue
+            if (emb := cls._bind_from_start(grid, r, table_lot=default_lot, embedded=True)) is not None:
+                return emb
+        return None
+
 
 class KvTableReader:
     """Shared KV-pair reader over ParsedTableGrid skipping colspan repeats and horizontal table headers."""
@@ -1187,7 +1297,7 @@ class KvTableReader:
                     for cell in row
                     if cell is not None and _HORIZONTAL_TABLE_HEADER_RE.match(cell.compact)
                 )
-                if skip_horizontal_headers and r == 0 and len(row) >= 3
+                if skip_horizontal_headers and len(row) >= 3
                 else 0
             )
             for c, cell in enumerate(row):
@@ -1198,7 +1308,7 @@ class KvTableReader:
                     c2 += 1
                 if c2 < len(row) and row[c2] is not None:
                     val_cell = row[c2]
-                    if skip_horizontal_headers and r == 0 and len(row) >= 3 and (
+                    if skip_horizontal_headers and len(row) >= 3 and (
                         row_header_hits >= 2 or _HORIZONTAL_TABLE_HEADER_RE.match(val_cell.compact)
                     ):
                         continue

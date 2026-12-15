@@ -123,7 +123,7 @@ def test_table_grid_multilevel_header_rowspan_and_noise_filtering():
     assert brs[0]["price"]["value"] == "1200000"
 
 
-def test_table_grid_horizontal_role_col_and_guangzhou_zhongbiao_info_stub():
+def test_table_grid_horizontal_role_col_and_pending_attachment_stub():
     role_html2 = """
     <h1>某市政道路工程总承包中标结果公告</h1>
     <table>
@@ -140,19 +140,80 @@ def test_table_grid_horizontal_role_col_and_guangzhou_zhongbiao_info_stub():
     assert [m["name_raw"] for m in brs[0]["consortium_members"]] == ["乙市政设计院有限公司"]
     assert brs[0]["price"]["value"] == "56000000"
 
-    # Guangzhou "中标信息" title with pending/empty winner body does not fabricate numeric or junk winners.
-    gz_stub_html = """
-    <h1>广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包（标段一）中标信息</h1>
-    <p>采购人：广州机场建设投资集团有限公司</p>
+    # Generic pending-attachment "中标信息" shell with no embedded winner header does not fabricate junk winners.
+    pending_stub_html = """
+    <h1>某工程设计施工总承包中标信息</h1>
+    <p>采购人：某建设投资集团有限公司</p>
     <table>
       <tr><th>序号</th><th>采购内容</th><th>金额</th></tr>
       <tr><td>1</td><td>详见附件</td><td>—</td></tr>
     </table>
     """
-    gz_fact, _ = _run_result(Document(html_to_document(gz_stub_html, "snp_" + "d" * 26)))
-    assert gz_fact["notice_type"] == "award"
-    assert gz_fact["buyer"]["name_raw"] == "广州机场建设投资集团有限公司"
-    assert all(not lot.get("bid_results") for lot in gz_fact["lots"])
+    pending_fact, _ = _run_result(Document(html_to_document(pending_stub_html, "snp_" + "d" * 26)))
+    assert pending_fact["notice_type"] == "award"
+    assert pending_fact["buyer"]["name_raw"] == "某建设投资集团有限公司"
+    assert all(not lot.get("bid_results") for lot in pending_fact["lots"])
+
+
+def test_guangzhou_composite_kv_and_embedded_horizontal_award_table():
+    """Golden test for real ntc_01M9K3MTGEG626PEVP31E26PP6 composite 9-row table (KV header + embedded horizontal winner table + stop date KV)."""
+    gz_composite_html = """
+    <h1>广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包（标段一）中标信息</h1>
+    <table>
+      <tr><td>投资项目代码</td><td colspan="3">2608-440100-04-01-767750</td></tr>
+      <tr><td>投资项目名称</td><td colspan="3">广州国际商业港项目一期工程集中式商品交易2号市场</td></tr>
+      <tr><td>招标项目名称</td><td colspan="3">广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包（标段一、标段二）</td></tr>
+      <tr><td>标段（包）名称</td><td colspan="3">广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包（标段一）</td></tr>
+      <tr><td>公告名称</td><td colspan="3">广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包（标段一）中标结果公告</td></tr>
+      <tr><td>招标单位</td><td>广州机场建设投资集团有限公司</td><td>招标代理</td><td>广东工程建设监理有限公司</td></tr>
+      <tr><td>中标单位</td><td>中标价</td><td>工期（交货期）</td><td>项目负责人</td></tr>
+      <tr><td>(主)中国建筑第八工程局有限公司;(成)中建三局第二建设工程有限责任公司;(成)中国建筑第六工程局有限公司;(成)广州市城市规划勘测设计研究院有限公司</td><td>中标总价418507.848599万元</td><td>按招标文件要求</td><td>李永青</td></tr>
+      <tr><td>中标日期</td><td colspan="3">2026-12-04 20:02:41</td></tr>
+    </table>
+    """
+    fact, ev = _run_result(Document(html_to_document(gz_composite_html, "snp_" + "k" * 26)))
+    assert fact["buyer"]["name_raw"] == "广州机场建设投资集团有限公司"
+    assert len(fact["lots"]) == 1
+    brs = fact["lots"][0]["bid_results"]
+    assert len(brs) == 1
+    assert brs[0]["bidder"]["name_raw"] == "中国建筑第八工程局有限公司"
+    assert [m["name_raw"] for m in brs[0]["consortium_members"]] == [
+        "中建三局第二建设工程有限责任公司",
+        "中国建筑第六工程局有限公司",
+        "广州市城市规划勘测设计研究院有限公司",
+    ]
+    assert brs[0]["price"]["value"] == "4185078485.99"
+    assert brs[0]["price"]["prov"]["evidence_ref"] in ev
+
+
+def test_shenze_multi_uscc_consortium_cell_one_to_one_binding():
+    """P1: Semicolon-delimited multi-USCC cell binds 1-to-1 to consortium lead and members."""
+    html = """
+    <h1>深泽县滹沱河沿岸绿色科创产业园区建设项目工程总承包（二次）中标结果公告</h1>
+    <table>
+      <tr><th>包号</th><th>中标单位名称</th><th>统一社会信用代码</th><th>中标金额（元）</th></tr>
+      <tr>
+        <td>1</td>
+        <td>中铁二十三局集团有限公司;中建港航局集团有限公司;机械工业第六设计研究院有限公司</td>
+        <td>91510100740338242L;913101151331356891;91410100170054298J</td>
+        <td>2023346444.20</td>
+      </tr>
+    </table>
+    """
+    fact, ev = _run_result(Document(html_to_document(html, "snp_" + "m" * 26)))
+    br = fact["lots"][0]["bid_results"][0]
+    assert br["bidder"]["name_raw"] == "中铁二十三局集团有限公司"
+    assert br["bidder"]["uscc"] == "91510100740338242L"
+    assert br["bidder"]["uscc_prov"]["evidence_ref"] in ev
+    assert [m["name_raw"] for m in br["consortium_members"]] == [
+        "中建港航局集团有限公司",
+        "机械工业第六设计研究院有限公司",
+    ]
+    assert [m["uscc"] for m in br["consortium_members"]] == [
+        "913101151331356891",
+        "91410100170054298J",
+    ]
+    assert all(m["uscc_prov"]["evidence_ref"] in ev for m in br["consortium_members"])
 
 
 def test_candidate_multitable_dedup_and_shared_rowspan_price_consortium_folding():
