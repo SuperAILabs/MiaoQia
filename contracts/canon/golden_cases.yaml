@@ -392,6 +392,8 @@ org_clean:
   - {id: oc_191, raw: "浙江大学医学院附属第一医院(浙江省第一医院)", exp_clean: "浙江大学医学院附属第一医院", exp_key: "浙江大学医学院附属第一医院", exp_junk: false}
   - {id: oc_192, op: expand_aliases, raw: "中铁七局", exp_contains: ["中铁七局集团有限公司", "中铁七局"]}
   - {id: oc_193, op: expand_aliases, raw: "中铁十二局", exp_contains: ["中铁十二局集团有限公司", "中铁十二局"]}
+  - {id: oc_194, raw: "设计费中标价（元）", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_195, raw: "设计费中标价(元)", exp_clean: "", exp_key: "", exp_junk: true}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}
