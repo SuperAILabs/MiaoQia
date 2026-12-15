@@ -38,6 +38,7 @@ from ..domain.notice_projection import (
     sanitize_published_at,
 )
 from . import requirements
+from .search_enrichments import fetch_notice_search_enrichments, overlay_notice_enrichments
 
 DOMAIN = "INF-PROC"
 KINDS = {"tendering.notice": ("notice", "ntc"), "tendering.procurement_project": ("fact", "pp")}
@@ -877,6 +878,7 @@ class Projection:
         # Prefetch dom_search_projection + dom_proc_notices_current in 1 round-trip each.
         old_proj_by_fid: dict[str, dict] = {}
         curr_by_fid: dict[str, dict] = {}
+        enrich_by_fid: dict[str, dict] = {}
         resolved_project_by_fid: dict[str, dict] = {}
         proj_sources_all: set[str] = set()
         if facts_in_page:
@@ -888,6 +890,7 @@ class Projection:
                 old_proj_by_fid[str(pr["fact_id"])] = dict(pr)
 
         if notice_ids:
+            enrich_by_fid = fetch_notice_search_enrichments(conn, notice_ids)
             if reg["has_curr"]:
                 for cr in conn.execute(
                     text("""
@@ -1314,8 +1317,13 @@ class Projection:
                     cluster_state = (fb_cid, is_rep, is_dup, fb_stage)
                     award_lines_pair = (fact_lines, fact_brand_lines)
 
+            fact_for_proj = (
+                overlay_notice_enrichments(fact, enrich_by_fid.get(fid))
+                if kind == "notice" and fid in enrich_by_fid
+                else fact
+            )
             projected, upsert_item = self._build_mutation_bundle(
-                fact, kind, sources, live, deadline,
+                fact_for_proj, kind, sources, live, deadline,
                 old=old,
                 source_key=source_keys_by_fid.get(fid),
                 current_notice=cur_notice,

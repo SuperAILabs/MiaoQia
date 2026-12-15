@@ -2895,3 +2895,53 @@ func TestM22FoldSingleLotAwardConsortiumsAndNoticeSummary(t *testing.T) {
 	}
 }
 
+func TestM13DeterministicDecisionBriefFallback(t *testing.T) {
+	// 1. Explicit verified decision_brief is preserved as-is.
+	explicitNotice := &fact{
+		raw: map[string]any{
+			"decision_brief": map[string]any{"summary": "明确核验摘要内容", "prov": map[string]any{"evidence_ref": "ev_1"}},
+			"buyer":          map[string]any{"name_raw": "某市人民医院"},
+		},
+	}
+	gotExplicit := extractDecisionBrief(explicitNotice, nil)
+	if gotExplicit["summary"] != "明确核验摘要内容" {
+		t.Fatalf("expected explicit decision_brief preserved, got %+v", gotExplicit)
+	}
+
+	// 2. When no explicit model brief exists, synthesize deterministically from verified structured fields.
+	structuredProj := &fact{
+		raw: map[string]any{
+			"title":        map[string]any{"value": "某园区市政管网工程总承包"},
+			"buyer":        map[string]any{"name_raw": "某市城建集团"},
+			"location":     map[string]any{"name_raw": "合肥市"},
+			"award_amount": map[string]any{"value": "56000000", "currency": "CNY"},
+			"lots": []any{
+				map[string]any{
+					"lot_key": "1",
+					"winners": []any{
+						map[string]any{
+							"stage": "award", "is_winner": true,
+							"bidder":             map[string]any{"name_raw": "甲建设集团有限公司"},
+							"consortium_members": []any{map[string]any{"name_raw": "乙设计院有限公司"}},
+						},
+					},
+				},
+			},
+		},
+	}
+	gotSynth := extractDecisionBrief(structuredProj, nil)
+	sum, _ := gotSynth["summary"].(string)
+	if !strings.Contains(sum, "某市城建集团") || !strings.Contains(sum, "甲建设集团有限公司等2家联合体") || !strings.Contains(sum, "5600万元") {
+		t.Fatalf("expected deterministic brief from verified fields, got %+v", gotSynth)
+	}
+	if gotSynth["source"] != "deterministic_structured" {
+		t.Fatalf("expected deterministic_structured source, got %+v", gotSynth)
+	}
+
+	// 3. Title-only sparse object with no substantive verified fields omits brief cleanly.
+	titleOnly := &fact{raw: map[string]any{"title": map[string]any{"value": "空公告标题"}}}
+	if gotEmpty := extractDecisionBrief(titleOnly, nil); gotEmpty != nil {
+		t.Fatalf("expected nil brief for title-only fact, got %+v", gotEmpty)
+	}
+}
+

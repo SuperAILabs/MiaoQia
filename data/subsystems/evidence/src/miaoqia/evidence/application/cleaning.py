@@ -818,7 +818,7 @@ def reextract_rule_upgrades(
                                         )
                                         unchanged_local += 1
                                         continue
-                            rev_id, _ = pipeline._extract(conn, doc, art, pe, persist_empty=True)
+                            rev_id = pipeline._extract(conn, doc, art, pe)
                             if rev_id is not None:
                                 created_local += 1
                                 last_rule_rev_id = rev_id

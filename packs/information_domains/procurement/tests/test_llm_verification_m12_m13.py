@@ -1,0 +1,230 @@
+"""Milestone C1 regression suite (M1.2 & M1.3a): VerificationRule chain, TableRowLocalityRule, and DecisionBriefGroundingRule."""
+from __future__ import annotations
+
+from miaoqia.sdk import Document, ExtractionContext, verify_quote_span
+from miaoqia.sdk.testing import html_to_document
+from miaoqia.sdk.validation import evidence_links, validate_extraction
+from miaoqia_pack_procurement.extractors.llm_merge_policy import ProtectedRuleMergePolicy
+from miaoqia_pack_procurement.extractors.llm_verified import (
+    DecisionBriefGroundingRule,
+    TableRowLocalityRule,
+    VerificationChain,
+    synthesize_verified_decision_brief,
+    verify_model_extraction,
+)
+from miaoqia_pack_procurement.validation import validate as procurement_validate
+
+
+def test_table_row_locality_rule_blocks_cross_row_swap_and_reanchors_duplicates():
+    # 1. Cross-row swap inside the same table: row 2 bidder bound to row 1 price/USCC/awarded_item -> intercepted!
+    html = """
+    <h1>某医院多标包医疗设备中标结果公告</h1>
+    <table>
+      <tr><th>包号</th><th>中标供应商名称</th><th>统一社会信用代码</th><th>中标金额（万元）</th><th>核心产品</th></tr>
+      <tr><td>01</td><td>甲医疗有限公司</td><td>914403001922038216</td><td>120</td><td>便携式彩超</td></tr>
+      <tr><td>02</td><td>乙器械有限公司</td><td>913101151331356891</td><td>85</td><td>监护仪</td></tr>
+    </table>
+    """
+    doc = Document(html_to_document(html, "snp_" + "r" * 26))
+    ctx = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    cand = {
+        "is_procurement_notice": True,
+        "notice_type": "award",
+        "title_quote": "某医院多标包医疗设备中标结果公告",
+        "lots": [{
+            "lot_key": "02",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder_quote": "乙器械有限公司",
+                # Hallucinated cross-row fields stolen from row 1 (01包):
+                "bidder_uscc_quote": "914403001922038216",
+                "price_quote": "120",
+                "price_kind": "total",
+                "awarded_items": [{"name_quote": "便携式彩超"}],
+            }],
+        }],
+    }
+    res = verify_model_extraction(doc, ctx, cand)
+    assert len(res.facts) == 1
+    br = res.facts[0]["lots"][0]["bid_results"][0]
+    assert br["bidder"]["name_raw"] == "乙器械有限公司"
+    assert "uscc" not in br["bidder"]
+    assert "price" not in br
+    assert "awarded_items" not in br
+    locality_warns = [w for w in res.warnings if w["code"] == "TABLE_ROW_LOCALITY_CONFLICT"]
+    assert len(locality_warns) == 3
+    assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}
+    assert not validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=procurement_validate)
+
+    # 2. Duplicate literal across rows ("100" in both row 1 and row 2): verify_quote_span hits row 1,
+    #    TableRowLocalityRule re-anchors onto row 2 without dropping!
+    dup_html = """
+    <h1>某医院同价分包中标结果公告</h1>
+    <table>
+      <tr><th>包号</th><th>中标供应商名称</th><th>中标金额（万元）</th></tr>
+      <tr><td>01</td><td>丙科技股份有限公司</td><td>100</td></tr>
+      <tr><td>02</td><td>丁医疗设备有限公司</td><td>100</td></tr>
+    </table>
+    """
+    ddoc = Document(html_to_document(dup_html, "snp_" + "d" * 26))
+    dctx = ExtractionContext(ddoc, "proc.llm-cleaner@0.8.0")
+    dres = verify_model_extraction(
+        ddoc,
+        dctx,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "award",
+            "title_quote": "某医院同价分包中标结果公告",
+            "lots": [{
+                "lot_key": "02",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "bidder_quote": "丁医疗设备有限公司",
+                    "price_quote": "100",
+                    "price_kind": "total",
+                }],
+            }],
+        },
+    )
+    dbr = dres.facts[0]["lots"][0]["bid_results"][0]
+    assert dbr["price"]["value"] == "1000000"
+    price_loc = dctx.evidence[dbr["price"]["prov"]["evidence_ref"]]["locator"]
+    bidder_loc = dctx.evidence[dbr["bidder"]["prov"]["evidence_ref"]]["locator"]
+    assert price_loc["row"] == bidder_loc["row"] == 2
+    assert not [w for w in dres.warnings if w["code"] == "TABLE_ROW_LOCALITY_CONFLICT"]
+
+
+def test_table_row_locality_preserves_rowspan_and_blocks_cross_lot_paragraphs():
+    # Vertical KV rowspan group + horizontal rowspan member must be preserved cleanly.
+    rowspan_html = """
+    <h1>某园区基础设施工程中标候选人公示</h1>
+    <table>
+      <tr><td rowspan="2">第一中标候选人</td><td>单位名称</td><td>中冶建设集团有限公司</td></tr>
+      <tr><td>投标报价</td><td>5800000元</td></tr>
+      <tr><td rowspan="2">第二中标候选人</td><td>单位名称</td><td>中建市政有限公司</td></tr>
+      <tr><td>投标报价</td><td>6100000元</td></tr>
+    </table>
+    """
+    rdoc = Document(html_to_document(rowspan_html, "snp_" + "s" * 26))
+    rctx = ExtractionContext(rdoc, "proc.llm-cleaner@0.8.0")
+    rres = verify_model_extraction(
+        rdoc,
+        rctx,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "candidate",
+            "title_quote": "某园区基础设施工程中标候选人公示",
+            "lots": [{
+                "lot_key": "1",
+                "bid_results": [{
+                    "stage": "candidate",
+                    "rank": 1,
+                    "bidder_quote": "中冶建设集团有限公司",
+                    "price_quote": "5800000元",
+                    "price_kind": "total",
+                }],
+            }],
+        },
+    )
+    assert rres.facts[0]["lots"][0]["bid_results"][0]["price"]["value"] == "5800000"
+    assert not [w for w in rres.warnings if w["code"] == "TABLE_ROW_LOCALITY_CONFLICT"]
+
+    # Paragraph mode: intervening explicit lot heading between bidder and price -> intercepted!
+    para_html = """
+    <h1>某医院分包采购中标结果公告</h1>
+    <p>第一包：超声诊断仪</p>
+    <p>中标供应商：甲公司</p>
+    <p>中标金额：200万元</p>
+    <p>第二包：心电监护仪</p>
+    <p>中标供应商：乙公司</p>
+    """
+    pdoc = Document(html_to_document(para_html, "snp_" + "p" * 26))
+    pctx = ExtractionContext(pdoc, "proc.llm-cleaner@0.8.0")
+    pres = verify_model_extraction(
+        pdoc,
+        pctx,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "award",
+            "title_quote": "某医院分包采购中标结果公告",
+            "lots": [{
+                "lot_key": "2",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "bidder_quote": "乙公司",
+                    "price_quote": "200万元",
+                    "price_kind": "total",
+                }],
+            }],
+        },
+    )
+    assert "price" not in pres.facts[0]["lots"][0]["bid_results"][0]
+    assert any(w["code"] == "TABLE_ROW_LOCALITY_CONFLICT" for w in pres.warnings)
+    assert isinstance(TableRowLocalityRule(), object) and isinstance(DecisionBriefGroundingRule(), object)
+    assert len(VerificationChain.default()._rules) == 5
+
+
+def test_decision_brief_abolishes_title_fallback_and_synthesizes_from_verified_facts():
+    doc = Document(html_to_document(
+        "<h1>某市政道路维修改造工程招标公告</h1><p>采购人：某市市政工程局</p><p>预算金额：450万元</p>",
+        "snp_" + "b" * 26,
+    ))
+    base_ctx = ExtractionContext(doc, "proc.tender-notice@0.5.17")
+    t_sp = verify_quote_span(doc, "某市政道路维修改造工程招标公告")
+    b_sp = verify_quote_span(doc, "某市市政工程局")
+    m_sp = verify_quote_span(doc, "450万元")
+    assert t_sp and b_sp and m_sp
+    base_fact = {
+        "notice_type": "tender",
+        "title": base_ctx.text(t_sp, method="rule"),
+        "buyer": base_ctx.org(b_sp, method="rule"),
+        "budget": base_ctx.money(m_sp, method="rule"),
+        "lots": [{"lot_key": "1"}],
+    }
+
+    # 1. Missing evidence_quote even with valid base_fact title must NOT fall back to title anchoring.
+    c1 = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    r1 = verify_model_extraction(
+        doc,
+        c1,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "decision_brief": {"summary": "某市政道路工程招标，预算450万元。"},
+        },
+        base_fact=base_fact,
+        base_evidence=base_ctx.evidence,
+    )
+    assert "decision_brief" not in r1.facts[0]
+    assert any(w["code"] == "UNVERIFIED_MODEL_DECISION_BRIEF" for w in r1.warnings)
+    assert set(c1.evidence) == {ref for _, ref in evidence_links(r1.facts)}
+
+    # 2. Fabricated qualification/certification/SME claim anchored onto the title -> REJECTED!
+    c2 = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    r2 = verify_model_extraction(
+        doc,
+        c2,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "decision_brief": {
+                "summary": "某市政道路维修改造工程，预算450万元，要求施工总承包一级资质且专门面向中小企业。",
+                "evidence_quote": "某市政道路维修改造工程招标公告",
+            },
+        },
+        base_fact=base_fact,
+        base_evidence=base_ctx.evidence,
+    )
+    assert "decision_brief" not in r2.facts[0]
+    assert any(w["code"] == "UNVERIFIED_MODEL_DECISION_BRIEF" for w in r2.warnings)
+
+    # 3. Deterministic brief synthesis from already-verified structured fields.
+    syn = synthesize_verified_decision_brief(base_fact)
+    assert syn is not None
+    assert "某市市政工程局" in syn["summary"]
+    assert "450万元" in syn["summary"]
+    assert syn["prov"]["method"] == "rule"
+    assert isinstance(ProtectedRuleMergePolicy.is_complete(base_fact), bool)

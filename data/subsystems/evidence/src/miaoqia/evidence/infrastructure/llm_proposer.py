@@ -897,11 +897,6 @@ def _build_from_prefix(prefix: str, *, default_timeout: float, default_model: st
     )
 
 
-def build_proposer_from_env() -> OpenAIResponsesProposer | None:
-    """Build OpenAIResponsesProposer when MIAOQIA_LLM_VERIFY_ENABLED is truthy; else None."""
-    return _build_from_prefix("MIAOQIA_LLM_VERIFY", default_timeout=45.0)
-
-
 def build_cleaner_proposer_from_env() -> OpenAIResponsesProposer | None:
     """Build standalone cleaning OpenAIResponsesProposer from MIAOQIA_LLM_CLEAN_* env vars."""
     return _build_from_prefix("MIAOQIA_LLM_CLEAN", default_timeout=120.0, default_model="gpt-6.1-terra")

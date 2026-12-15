@@ -120,13 +120,18 @@ class SampleNotice:
     lot_scopes: tuple[str, ...] = ()
 
 
-def _extract_eval_context(content: object) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
-    """Extract bounded decision_brief, item names, and lot scopes from dom_fact_versions.content."""
-    if not isinstance(content, dict):
-        return "", (), ()
-    raw_brief = content.get("decision_brief")
-    brief_val = raw_brief.get("value") if isinstance(raw_brief, dict) else raw_brief
+def _extract_eval_context(content: object, sidecar_brief: object = None) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+    """Extract bounded decision_brief, item names, and lot scopes from sidecar / dom_fact_versions.content."""
+    raw_brief = sidecar_brief if sidecar_brief is not None else (
+        content.get("decision_brief") if isinstance(content, dict) else None
+    )
+    if isinstance(raw_brief, dict):
+        brief_val = raw_brief.get("summary") or raw_brief.get("value")
+    else:
+        brief_val = raw_brief
     brief = brief_val.strip()[:300] if isinstance(brief_val, str) and brief_val.strip() else ""
+    if not isinstance(content, dict):
+        return brief, (), ()
 
     items: list[str] = []
     seen_items: set[str] = set()
@@ -276,10 +281,13 @@ def sample_notices_for_categories(
                         c.categories,
                         c.budget_cny::text,
                         c.award_amount_cny::text,
-                        v.content
+                        v.content,
+                        e.decision_brief
                     FROM dom_proc_notices_current c
                     LEFT JOIN dom_fact_versions v
                       ON v.fact_id = c.fact_id AND v.version = c.current_version
+                    LEFT JOIN dom_notice_search_enrichments e
+                      ON e.fact_id = c.fact_id
                     WHERE :cat = ANY(c.categories)
                       {excl_clause}
                     ORDER BY md5(c.fact_id || ':' || :seed || ':' || :cat) ASC, c.fact_id ASC
@@ -289,7 +297,10 @@ def sample_notices_for_categories(
             ).all()
             samples: list[SampleNotice] = []
             for r in rows:
-                brief, item_names, lot_scopes = _extract_eval_context(r[9] if len(r) > 9 else None)
+                brief, item_names, lot_scopes = _extract_eval_context(
+                    r[9] if len(r) > 9 else None,
+                    r[10] if len(r) > 10 else None,
+                )
                 samples.append(
                     SampleNotice(
                         fact_id=str(r[0]),

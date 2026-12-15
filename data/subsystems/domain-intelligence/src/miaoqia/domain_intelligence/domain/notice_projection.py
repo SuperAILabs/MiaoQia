@@ -2213,3 +2213,71 @@ def extract_notice_current(
         "observed_at": observed_at,
         "recorded_at": recorded_at,
     }
+
+
+def _fmt_brief_cny(money_obj: object) -> str | None:
+    dec = _cny_decimal(money_obj, allow_multi_lot=True)
+    if dec is None or dec <= 0:
+        return None
+    if dec >= Decimal("100000000"):
+        s = format((dec / Decimal("100000000")).quantize(Decimal("0.01")).normalize(), "f")
+        s = s.rstrip("0").rstrip(".") if "." in s else s
+        return f"{s}亿元"
+    if dec >= Decimal("10000"):
+        s = format((dec / Decimal("10000")).quantize(Decimal("0.01")).normalize(), "f")
+        s = s.rstrip("0").rstrip(".") if "." in s else s
+        return f"{s}万元"
+    s = format(dec.quantize(Decimal("0.01")).normalize(), "f")
+    s = s.rstrip("0").rstrip(".") if "." in s else s
+    return f"{s}元"
+
+
+def synthesize_deterministic_decision_brief(fact: dict) -> str | None:
+    """Deterministically build a concise notice summary from already-verified structured fields."""
+    if not isinstance(fact, dict):
+        return None
+    parts: list[str] = []
+    buyer_val = _canon.clean_org_name((fact.get("buyer") or {}).get("name_raw")) if isinstance(fact.get("buyer"), dict) else ""
+    if buyer_val:
+        parts.append(f"采购人：{buyer_val}")
+    loc_val = str((fact.get("location") or {}).get("name_raw") or "").strip() if isinstance(fact.get("location"), dict) else ""
+    if loc_val:
+        parts.append(f"地区：{loc_val}")
+    lots = [l for l in (fact.get("lots") or ()) if isinstance(l, dict)]
+    if len(lots) > 1:
+        parts.append(f"共{len(lots)}个标包")
+    budget_s = _fmt_brief_cny(fact.get("budget")) or (_fmt_brief_cny(lots[0].get("budget")) if lots else None)
+    max_s = _fmt_brief_cny(fact.get("max_price")) or (_fmt_brief_cny(lots[0].get("max_price")) if lots else None)
+    if budget_s:
+        parts.append(f"预算{budget_s}")
+    elif max_s:
+        parts.append(f"最高限价{max_s}")
+
+    award_s = _fmt_brief_cny(fact.get("award_amount")) or _fmt_brief_cny((fact.get("contract") or {}).get("amount"))
+    win_names: list[str] = []
+    for lot in lots:
+        for br in lot.get("bid_results") or ():
+            if isinstance(br, dict) and br.get("stage") == "award" and br.get("is_winner") is not False:
+                bname = _canon.clean_org_name(((br.get("bidder") or {}).get("name_raw")) or "")
+                if bname:
+                    cms = br.get("consortium_members") or ()
+                    win_names.append(f"{bname}等{len(cms) + 1}家联合体" if cms else bname)
+                    if not award_s:
+                        award_s = _fmt_brief_cny(br.get("price"))
+                if len(win_names) >= 2:
+                    break
+        if len(win_names) >= 2:
+            break
+    if win_names:
+        parts.append(f"中标人：{'、'.join(win_names)}")
+    if award_s:
+        parts.append(f"成交金额{award_s}")
+    if any(lot.get("sme_reserved") is True for lot in lots):
+        parts.append("专门面向中小企业")
+    if any(lot.get("authorization_required") is True for lot in lots):
+        parts.append("需原厂授权")
+    if not parts:
+        return None
+    title_val = _text_value(fact.get("title")) or ""
+    body = f"{'；'.join(parts)}。"
+    return f"{title_val}：{body}" if title_val else body

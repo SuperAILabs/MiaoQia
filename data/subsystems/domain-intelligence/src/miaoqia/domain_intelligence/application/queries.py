@@ -38,6 +38,7 @@ from ..domain.notice_projection import (
 from ..domain.program_grouping import ProgramStemPolicy
 from ..domain.views import _LIFECYCLE_WATCH_NOTICE_TYPES, _OPPORTUNITY_NOTICE_MAP, bid_result_units, fact_units, lot_opportunity_units
 from .facts import fact_version
+from .search_enrichments import fetch_notice_search_enrichments, overlay_notice_enrichments
 
 _STRICT_EV_ID_RE = re.compile(r"^ev_[0-9A-HJKMNP-TV-Z]{26}$")
 
@@ -466,7 +467,12 @@ class Queries:
         if fact is not None and basis.view == "known_at":
             if datetime.fromisoformat(fact["recorded_at"].replace("Z", "+00:00")) > basis.recorded_cutoff:
                 return None
-        return fact if fact is not None and self._allowed(conn, fact, deadline=deadline) else None
+        if fact is None or not self._allowed(conn, fact, deadline=deadline):
+            return None
+        if basis.view == "current" and version is None and str(fact.get("id") or "").startswith("ntc_"):
+            enrich = fetch_notice_search_enrichments(conn, [fact["id"]]).get(fact["id"])
+            fact = overlay_notice_enrichments(fact, enrich)
+        return fact
 
     def get_fact(self, fact_id: str, basis: Basis, *, version: int | None = None, deadline=None) -> FactRead | None:
         self._require_access()
@@ -1033,7 +1039,21 @@ class Queries:
                 if isinstance(r.get("source_id"), str) and r["source_id"]
             }
             temp_rows = self._notice_temporals_rows_conn(conn, matched)
+            enrich_by_fid = (
+                fetch_notice_search_enrichments(conn, [f["id"] for f in notices])
+                if notices else {}
+            )
         prepared = self._resolve_batch_closures(matched, req_by_key, deadline=deadline)
+        if enrich_by_fid:
+            prepared = [
+                (
+                    overlay_notice_enrichments(f, enrich_by_fid.get(f.get("id")))
+                    if isinstance(f, dict) and str(f.get("id") or "").startswith("ntc_")
+                    else f,
+                    groups,
+                )
+                for f, groups in prepared
+            ]
         return prepared, cluster_sibs, pl_sources, self._format_notice_temporals(temp_rows), (pl_rows, cluster_rows)
 
     def _resolve_project_link_rows(self, conn, notices: list[dict]) -> list:

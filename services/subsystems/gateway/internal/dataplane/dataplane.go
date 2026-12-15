@@ -2282,6 +2282,12 @@ func extractDecisionBrief(f *fact, members []*fact) map[string]any {
 			}
 		}
 	}
+	if _, hasSummary := out["summary"]; !hasSummary {
+		if synth := synthesizeDeterministicDecisionBrief(f, members); synth != "" {
+			out["summary"] = synth
+			out["source"] = "deterministic_structured"
+		}
+	}
 	if fs, ok := f.raw["funding_source"].(map[string]any); ok {
 		out["funding_source"] = fs
 	} else {

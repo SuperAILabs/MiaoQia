@@ -21,6 +21,13 @@ from miaoqia.kernel import ids, outbox, payloads, reqctx
 
 from ..api import FACT_UPSERTED, NAME
 from ..domain.versions import changed_fields, stabilize_result_ids, value_hash
+from .search_enrichments import (
+    enrichment_revision_applied,
+    overlay_notice_enrichments,
+    split_search_enrichments,
+    strip_search_enrichments,
+    upsert_notice_search_enrichments,
+)
 
 log = logging.getLogger("miaoqia.domain_intelligence.facts")
 
@@ -84,11 +91,23 @@ class Materializer:
             if conn.execute(text("SELECT 1 FROM dom_fact_versions WHERE fact_id = :f AND revision_ref = :r"),
                             {"f": fact_id, "r": revision.id}).first():
                 continue
+            if object_type == "tendering.notice" and enrichment_revision_applied(conn, fact_id, revision.id):
+                continue
             fact = stabilize_result_ids(prev, copy.deepcopy(extracted))
-            full = write_version(conn, revision, fact, fact_id=fact_id, version=version, prev=prev,
+            if object_type == "tendering.notice":
+                core_fact, enrichments, e_hash = split_search_enrichments(fact)
+                prev_cmp = strip_search_enrichments(prev)
+            else:
+                core_fact, enrichments, e_hash, prev_cmp = fact, {}, "", prev
+            full = write_version(conn, revision, core_fact, fact_id=fact_id, version=version, prev=prev_cmp,
                                  object_type=object_type, model=model, schema_version=schema_version,
                                  source_id=revision.source_id, source_key=revision.source_key, ordinal=ordinal)
             if full is not None:
+                if object_type == "tendering.notice":
+                    upsert_notice_search_enrichments(conn, fact_id, enrichments, e_hash, revision.id)
+                    published_fact = overlay_notice_enrichments(full, enrichments)
+                else:
+                    published_fact = full
                 if revision.pack_id == "INF-PROC":
                     from .award_lines import sync_award_lines_for_notice
                     from .clusters import cluster_notice
@@ -121,7 +140,32 @@ class Materializer:
                         source_key=revision.source_key,
                         portal_published_on=getattr(revision, "published_on", None),
                     )
-                published.append(full)
+                published.append(published_fact)
+            elif object_type == "tendering.notice" and prev is not None:
+                if upsert_notice_search_enrichments(conn, fact_id, enrichments, e_hash, revision.id):
+                    ver_meta = conn.execute(
+                        text("""
+                            SELECT version, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags
+                            FROM dom_fact_versions
+                            WHERE fact_id = :f AND version = :v
+                        """),
+                        {"f": fact_id, "v": version},
+                    ).first()
+                    if ver_meta is not None:
+                        refresh_data = {
+                            "info_domain": revision.pack_id,
+                            "fact_id": fact_id,
+                            "changed_fields": list(ver_meta[4] or ()),
+                            "rights_tags": list(ver_meta[5] or ()),
+                            "snapshot_ref": ver_meta[2],
+                            "revision_ref": ver_meta[3],
+                            "object_type": object_type,
+                            "fact_version": int(ver_meta[0]),
+                            "schema_version": ver_meta[1],
+                        }
+                        payloads.validator(FACT_UPSERTED, {}).validate(refresh_data)
+                        writer.append(conn, outbox.Event(type=FACT_UPSERTED, subject=fact_id, partition_key=fact_id, data=refresh_data))
+                    published.append(overlay_notice_enrichments(prev, enrichments))
         return published
 
     def _accept_snapshot(self, conn: Connection, revision) -> bool:

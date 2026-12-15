@@ -1,0 +1,990 @@
+"""Ordered Extract-then-Verify rule chain (VerificationRule) and shared guards for procurement LLM extraction."""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+import copy
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+import math
+import re
+
+from miaoqia.sdk import (
+    Document,
+    ExtractionContext,
+    verify_quote_span_lenient,
+)
+from miaoqia.sdk import canon as _canon
+from miaoqia.sdk.canon import (
+    classify_title_subject_categories as _classify_title_subject_categories,
+    is_blocked_medical_consumables_title as _is_blocked_medical_consumables_title,
+    is_blocked_medical_title,
+    is_disqualification_reason_text as _is_disqualification_reason_text,
+)
+from miaoqia.sdk.document import Span
+from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
+from miaoqia.sdk.validation import evidence_links
+from miaoqia.sdk.zh import UNITS as MONEY_UNITS
+
+from ._common import is_junk_org_name
+from .table_grid import DOMTableGridParser, ParsedTableGrid
+
+SUPPORTED_NOTICE_TYPES = (
+    "tender",
+    "award",
+    "candidate",
+    "contract",
+    "intent",
+    "plan",
+    "amendment",
+    "clarification",
+    "termination",
+    "failure",
+    "acceptance",
+    "price_limit",
+    "supplier_enrollment",
+    "inquiry",
+    "consultation",
+    "negotiation",
+    "single_source",
+    "framework",
+    "prequalification",
+)
+VALID_RESULT_KINDS = ("contract_award", "framework_shortlist")
+VALID_PRICE_KINDS = ("total", "unit", "annual_unit_sum", "estimated_total")
+VALID_PROCUREMENT_CATEGORIES = ("goods", "works", "services")
+VALID_TRADING_SYSTEMS = ("government_procurement", "construction_bidding", "soe_procurement")
+VALID_METHODS = (
+    "open_tender",
+    "invited_tender",
+    "negotiation",
+    "consultation",
+    "inquiry",
+    "single_source",
+    "framework",
+    "comparison",
+    "direct",
+    "e_mall",
+    "selection",
+    "other",
+)
+VALID_EVALUATION_METHODS = ("lowest_price", "comprehensive_scoring", "other")
+VALID_REQUIREMENT_KINDS = (
+    "qualification",
+    "performance",
+    "personnel",
+    "financial",
+    "quality",
+    "credit",
+    "authorization",
+    "consortium",
+    "technical",
+    "other",
+)
+VALID_CONTACT_ROLES = ("buyer", "agency", "other", "project_owner", "technical_support", "supervisor")
+VALID_DEADLINE_TYPES = (
+    "registration_end",
+    "doc_obtain_end",
+    "clarification_end",
+    "bid_submission",
+    "bid_opening",
+    "publicity_end",
+    "registration_start",
+    "doc_obtain_start",
+    "bid_bond_end",
+    "site_visit",
+    "clarification_meeting",
+)
+VALID_CONDITION_FIELDS = (
+    "scope",
+    "delivery_period",
+    "delivery_location",
+    "payment_terms",
+    "document_access",
+    "submission_place",
+    "opening_place",
+    "consortium_terms",
+    "sme_policy",
+    "imported_products",
+    "agent_participation",
+    "contract_pricing",
+    "planned_publication",
+)
+
+SUBJECT_CATEGORY_CODES = tuple(
+    spec["code"] for spec in _canon.load_bundle()["taxonomy"]["subject_categories"]["specs"]
+)
+USCC_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
+POSITIVE_DECIMAL_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
+PENDING_RE = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件")
+ORG_LABEL_PREFIX_RE = re.compile(
+    r"^(?:采购人|采购单位|招标人|招标单位|发包人|招标代理机构|采购代理机构|代理机构|中标人|中标供应商|成交供应商|供应商|建设单位|项目业主|需求单位)\s*[：:]\s*"
+)
+
+_MERGEABLE_SCALAR_FIELDS = (
+    "project_code",
+    "notice_code",
+    "approval_code",
+    "funding_source",
+    "budget",
+    "max_price",
+    "published_at",
+    "location",
+    "procurement_category",
+    "trading_system",
+    "method",
+)
+_MERGEABLE_ORG_FIELDS = ("buyer", "agency", "project_owner", "single_source_supplier")
+_MERGEABLE_LOT_FIELDS = (
+    "name",
+    "procurement_category",
+    "budget",
+    "max_price",
+    "bid_bond",
+    "document_fee",
+    "evaluation_method",
+    "consortium_allowed",
+    "authorization_required",
+    "deadlines",
+    "items",
+    "requirements",
+    "conditions",
+)
+
+_AGENCY_FEE_CONTEXT_RE = re.compile(
+    r"(?:代理服务收费|代理服务费|招标代理费|采购代理费|服务收费|收费金额|保证金|工本费|标书费|文件售价)"
+)
+_AWARD_MONEY_CONTEXT_RE = re.compile(
+    r"(?:中标金额|成交金额|中标价|成交价|中标（成交）金额|中标\(成交\)金额|合同金额|中标总价)"
+)
+_NON_IT_PRIMARY_TITLE_CATS = frozenset({
+    "medical_equipment",
+    "medical_consumables",
+    "consulting_design",
+    "financial_legal_admin",
+    "industrial_equipment",
+    "education_research",
+    "electrical_power",
+    "transport_logistics",
+    "construction_engineering",
+    "municipal_infrastructure",
+    "water_conservancy_agriculture",
+    "environmental_protection",
+    "office_supplies",
+    "food_catering",
+    "vehicles_fuel",
+    "building_materials",
+    "property_service",
+})
+_NON_ELIGIBILITY_NOTICE_TYPES = frozenset({
+    "award", "candidate", "contract", "acceptance", "termination", "failure",
+})
+_STRICT_NON_ELIGIBILITY_NOTICE_TYPES = frozenset({
+    "candidate", "contract", "acceptance", "termination", "failure",
+})
+_LLM_LOT_CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_LLM_LOT_KEY_STRIP_RE = re.compile(
+    r"^(?:第\s*)?([一二三四五六七八九十]+|[0-9]+|[A-Za-z])(?:\s*(?:标段|标包|分包|包件|标项|包))?$"
+    r"|^(?:标段|标包|分包|包件|标项|包)\s*(?:[（(]([一二三四五六七八九十]+|[0-9]+|[A-Za-z])[）)]|([一二三四五六七八九十]+|[0-9]+|[A-Za-z]))$"
+)
+_PARA_LOT_HEAD_RE = re.compile(
+    r"^(?:[一二三四五六七八九十]+[、.．]\s*|[（(][一二三四五六七八九十\d]+[）)]\s*)?"
+    r"(?:第\s*([一二三四五六七八九十\d]+|[A-Za-z]{1,6}[-_]?\d{1,3}[A-Za-z]?)\s*(?:采购包|包件|标段|标包|分包|包|标)"
+    r"|(?:采购包|包件|标段|标包|分包|包)\s*([一二三四五六七八九十\dA-Za-z]+))"
+    r"(?:\s*[：:（(].*)?$"
+)
+
+_is_disqualification_reason = _is_disqualification_reason_text
+_ELIG_CONSORTIUM_RULE_CUE_RE = re.compile(
+    r"不得|须|应当|要求|不超过|协议|具备|资质|接受联合体|不接受|联合体投标"
+)
+_ELIG_ORG_ROSTER_RE = re.compile(
+    r"(?:牵头人|联合体成员|成员单位|中标人|中标单位|中标供应商)[：:]"
+    r"|(?:有限公司|有限责任公司|股份有限公司|研究院|设计院|研究所|事务所)"
+)
+_MONEY_MENTION_RE = re.compile(
+    r"([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*(亿元|万元|元|(?:亿|万)(?![人次平立吨千克米公里条份台套辆户家亩]))"
+)
+_BRIEF_MONEY_UNITS = {**MONEY_UNITS, "亿": Decimal("100000000"), "万": Decimal("10000")}
+_LEVEL2_WARN_CODES = frozenset({"UNVERIFIED_MODEL_FLEX_ATTR"})
+_LEVEL3_WARN_CODES = frozenset({
+    "UNVERIFIED_MODEL_SEMANTIC_TAG",
+    "UNVERIFIED_MODEL_SEARCH_KEYWORD",
+    "UNVERIFIED_MODEL_DECISION_BRIEF",
+})
+_BRIEF_NUMERIC_TOLERANCE = Decimal("1")
+_MAX_DECISION_BRIEF_BYTES = 1536
+_QUAL_CLAIM_RE = re.compile(
+    r"(?:特级|一级|二级|三级|甲级|乙级|丙级)(?:及以上)?资质|ISO\s*\d{4,5}|三级甲等"
+)
+_BRIEF_AUTH_CLAIM_PHRASES = ("原厂专项授权", "原厂授权", "厂家授权")
+_BRIEF_SME_CLAIM_PHRASE = "专门面向中小企业"
+
+
+def _validate_confidence(value: float) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or math.isnan(value)
+        or not (0.0 <= value <= 1.0)
+    ):
+        raise ValueError(f"default_confidence must be a finite number in [0, 1], got {value!r}")
+    return float(value)
+
+
+def _warn(warnings: list[dict], code: str, field_path: str, message: str) -> None:
+    warnings.append({"code": code, "field_path": field_path, "message": message})
+
+
+def _unwrap_quote(raw: object, fallback_hint: int | None = None) -> tuple[str | None, int | None]:
+    if raw is None:
+        return None, fallback_hint
+    if isinstance(raw, str):
+        return (raw if raw.strip() else None), fallback_hint
+    if isinstance(raw, dict):
+        q = raw.get("quote")
+        hb = raw.get("hint_block")
+        hint = hb if isinstance(hb, int) and not isinstance(hb, bool) and hb >= 0 else fallback_hint
+        return (q if isinstance(q, str) and q.strip() else ""), hint
+    return "", fallback_hint
+
+
+def _hint_block(mapping: dict, key: str) -> int | None:
+    for candidate_key in (f"{key}_hint_block", f"{key}_block", "hint_block"):
+        val = mapping.get(candidate_key)
+        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            return val
+    return None
+
+
+def _is_junk_org_placeholder(name: object) -> bool:
+    return is_junk_org_name(name)
+
+
+def _is_junk_brand(value: str | None) -> bool:
+    return _canon.is_junk_brand(value)
+
+
+def _is_title_leak_sme(value: str) -> bool:
+    return _canon.is_title_leak_sme_policy(value)
+
+
+def _doc_full_text(doc: Document) -> str:
+    return "\n".join(u.text for u in doc.units() if getattr(u, "text", None))
+
+
+def _clean_single_line(value: object, *, min_len: int, max_len: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(value.split()).strip()
+    if len(cleaned) < min_len or len(cleaned) > max_len:
+        return None
+    return cleaned
+
+
+def _canonicalize_llm_lot_key(raw: object, default: str) -> str:
+    if raw is None:
+        return default
+    s = re.sub(r"\s+", "", str(raw)).rstrip("：:")
+    if not s:
+        return default
+    stripped_unit = re.sub(r"(?:标段|标包|分包|包件|标项|包)+$", "", s)
+    if stripped_unit and (am := ALPHANUM_LOT_CODE_RE.fullmatch(stripped_unit.upper() if stripped_unit.isascii() else stripped_unit)):
+        return am.group(1)
+    if (m := _LLM_LOT_KEY_STRIP_RE.fullmatch(s)):
+        tok = next((g for g in m.groups() if g), s)
+        if tok.isdigit():
+            return str(int(tok))
+        if tok in _LLM_LOT_CN_NUM:
+            return str(_LLM_LOT_CN_NUM[tok])
+        return tok.upper() if tok.isascii() else tok
+    if s in _LLM_LOT_CN_NUM:
+        return str(_LLM_LOT_CN_NUM[s])
+    return s
+
+
+def _is_winning_consortium_roster(value: object) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    return bool(_ELIG_ORG_ROSTER_RE.search(value) and not _ELIG_CONSORTIUM_RULE_CUE_RE.search(value))
+
+
+def _body_cat_blocked_by_primary_title(code: str, source_field: str, title_text: str, quoted: str = "") -> bool:
+    if source_field != "/body":
+        return False
+    if code not in ("it_software", "security_weak_current", "medical_equipment", "medical_consumables"):
+        return False
+    title_cats = set(_classify_title_subject_categories(title_text))
+    if (
+        ("配套采购" in title_text or "设备采购" in title_text)
+        and (
+            not (title_cats & _NON_IT_PRIMARY_TITLE_CATS)
+            or (code == "medical_equipment" and not is_blocked_medical_title(title_text, quoted))
+            or (code == "medical_consumables" and not _is_blocked_medical_consumables_title(title_text, quoted))
+        )
+    ):
+        return False
+    if not (title_cats & _NON_IT_PRIMARY_TITLE_CATS):
+        return False
+    return code not in title_cats
+
+
+def _clean_awarded_items_brands(raw_items: object, *, is_medical: bool = False) -> list[dict]:
+    if not isinstance(raw_items, list):
+        return []
+    out: list[dict] = []
+    for ai in raw_items:
+        if not isinstance(ai, dict):
+            continue
+        item_copy = copy.deepcopy(ai)
+        b_obj = item_copy.get("brand")
+        b_val = b_obj.get("value") if isinstance(b_obj, dict) else (b_obj if isinstance(b_obj, str) else "")
+        if b_obj is not None and _canon.is_junk_brand(b_val, is_medical=is_medical):
+            item_copy.pop("brand", None)
+        out.append(item_copy)
+    return out
+
+
+def _locator_within_title(locator: dict, title_locator: dict | None) -> bool:
+    if not isinstance(title_locator, dict):
+        return True
+    if locator.get("block") != title_locator.get("block"):
+        return False
+    for key in ("row", "col"):
+        if key in title_locator and locator.get(key) != title_locator.get(key):
+            return False
+    t_start = title_locator.get("char_start")
+    t_end = title_locator.get("char_end")
+    c_start = locator.get("char_start")
+    c_end = locator.get("char_end")
+    if isinstance(t_start, int) and isinstance(t_end, int):
+        if not (isinstance(c_start, int) and isinstance(c_end, int)):
+            return False
+        if c_start < t_start or c_end > t_end:
+            return False
+    return True
+
+
+def _locator_is_agency_fee_context(doc: Document, locator: object, quote_text: str) -> bool:
+    if not isinstance(locator, dict):
+        return False
+    block_idx = locator.get("block")
+    if not isinstance(block_idx, int) or not 0 <= block_idx < len(doc.blocks):
+        return False
+    block = doc.blocks[block_idx]
+    if not isinstance(block, dict):
+        return False
+    prefix = ""
+    if block.get("kind") == "table":
+        row, col, cstart = locator.get("row"), locator.get("col"), locator.get("char_start")
+        rows = block.get("rows") or []
+        if isinstance(row, int) and isinstance(col, int) and 0 <= row < len(rows) and isinstance(cstart, int):
+            parts = []
+            for prev_c in range(col):
+                cell = rows[row][prev_c] if prev_c < len(rows[row]) else None
+                if isinstance(cell, dict) and isinstance(cell.get("text"), str):
+                    parts.append(cell["text"])
+            if 0 <= col < len(rows[row]) and isinstance(rows[row][col], dict):
+                ct = rows[row][col].get("text")
+                if isinstance(ct, str):
+                    parts.append(ct[max(0, cstart - 32) : cstart])
+            prefix = " ".join(parts)
+    else:
+        cstart = locator.get("char_start")
+        text = block.get("text")
+        if isinstance(text, str) and isinstance(cstart, int):
+            prefix = text[max(0, cstart - 32) : cstart]
+    try:
+        span_text = doc.quote(locator) or ""
+    except Exception:
+        span_text = ""
+    combined = f"{prefix} {span_text} {quote_text}".strip()
+    if _AGENCY_FEE_CONTEXT_RE.search(combined) and not _AWARD_MONEY_CONTEXT_RE.search(combined):
+        return True
+    if block_idx > 0 and not _AWARD_MONEY_CONTEXT_RE.search(combined):
+        prev_block = doc.blocks[block_idx - 1]
+        if isinstance(prev_block, dict) and prev_block.get("kind") != "table":
+            prev_text = str(prev_block.get("text") or "")
+            if _AGENCY_FEE_CONTEXT_RE.search(prev_text) and not _AWARD_MONEY_CONTEXT_RE.search(prev_text):
+                return True
+    return False
+
+
+def _is_implausible_unit_max_price(max_price: dict, budget: dict | None) -> bool:
+    if max_price.get("currency") != "CNY":
+        return False
+    try:
+        mp_val = Decimal(str(max_price["value"]))
+        if mp_val < Decimal("1000"):
+            return True
+        if isinstance(budget, dict) and budget.get("currency") == "CNY":
+            b_val = Decimal(str(budget["value"]))
+            if mp_val < Decimal("10000") and b_val >= Decimal("1000000"):
+                return True
+        return False
+    except (InvalidOperation, KeyError, TypeError):
+        return False
+
+
+def _is_inflated_total_investment_budget(budget: dict | None, max_price: dict | None, title_val: str) -> bool:
+    if not isinstance(budget, dict) or not isinstance(max_price, dict):
+        return False
+    if budget.get("currency") != "CNY" or max_price.get("currency") != "CNY":
+        return False
+    if not _canon.is_service_budget_title(title_val or ""):
+        return False
+    try:
+        return Decimal(str(max_price["value"])) > 0 and Decimal(str(budget["value"])) > Decimal(str(max_price["value"])) * Decimal("20")
+    except (InvalidOperation, KeyError, TypeError):
+        return False
+
+
+def _collect_doc_and_fact_amounts(doc: Document, facts: list[dict | None]) -> list[Decimal]:
+    amounts: list[Decimal] = []
+
+    def _add_cny(m: object) -> None:
+        if isinstance(m, dict) and m.get("currency") == "CNY" and isinstance(m.get("value"), str):
+            try:
+                amounts.append(Decimal(m["value"]))
+            except InvalidOperation:
+                pass
+
+    for fact in facts:
+        if not isinstance(fact, dict):
+            continue
+        for k in ("budget", "max_price", "award_amount"):
+            _add_cny(fact.get(k))
+        contract = fact.get("contract")
+        if isinstance(contract, dict):
+            _add_cny(contract.get("amount"))
+        for lot in fact.get("lots") or []:
+            if isinstance(lot, dict):
+                for k in ("budget", "max_price"):
+                    _add_cny(lot.get(k))
+                for br in lot.get("bid_results") or []:
+                    if isinstance(br, dict):
+                        _add_cny(br.get("price"))
+    for unit in doc.units():
+        for m in _MONEY_MENTION_RE.finditer(unit.text):
+            try:
+                amounts.append(Decimal(m.group(1).replace(",", "")) * _BRIEF_MONEY_UNITS[m.group(2)])
+            except (InvalidOperation, KeyError):
+                pass
+    return amounts
+
+
+def _brief_claims_grounded(
+    summary: str,
+    doc: Document,
+    verified_fact: dict,
+    base_fact: dict | None,
+) -> str | None:
+    """Reject summary containing fabricated qualification, SME, or OEM-authorization claims."""
+    compact_doc = re.sub(r"\s+", "", _doc_full_text(doc)).upper()
+    for m in _QUAL_CLAIM_RE.finditer(summary):
+        tok = re.sub(r"\s+", "", m.group(0)).upper()
+        if tok not in compact_doc:
+            return f"决策摘要包含原文未核验的资质/认证声明：{m.group(0)!r}"
+
+    def _has_flag(key: str) -> bool:
+        for fobj in (verified_fact, base_fact):
+            if not isinstance(fobj, dict):
+                continue
+            for lot in fobj.get("lots") or ():
+                if isinstance(lot, dict) and lot.get(key) is True:
+                    return True
+        return False
+
+    if _BRIEF_SME_CLAIM_PHRASE in summary and _BRIEF_SME_CLAIM_PHRASE not in compact_doc and not _has_flag("sme_reserved"):
+        return f"决策摘要包含原文未核验的政策声明：{_BRIEF_SME_CLAIM_PHRASE!r}"
+    for phrase in _BRIEF_AUTH_CLAIM_PHRASES:
+        if phrase in summary and phrase not in compact_doc and not _has_flag("authorization_required"):
+            return f"决策摘要包含原文未核验的授权声明：{phrase!r}"
+    return None
+
+
+def _verify_decision_brief(
+    doc: Document,
+    ctx: ExtractionContext,
+    raw_brief: object,
+    verified_fact: dict,
+    base_fact: dict | None,
+    _anchor_title_text: str | None,
+    _anchor_title_locator: dict | None,
+    confidence: float,
+    warnings: list[dict],
+) -> dict | None:
+    """Level 3 招采决策摘要：必须带原文逐字证据（废除标题假锚定）+ 金额/资质防幻觉护栏。"""
+    if raw_brief is None:
+        return None
+    if not isinstance(raw_brief, dict):
+        _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要必须为对象")
+        return None
+    summary = _clean_single_line(raw_brief.get("summary"), min_len=10, max_len=480)
+    if summary is None or len(summary.encode("utf-8")) > _MAX_DECISION_BRIEF_BYTES:
+        _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要长度须在 10 到 1536 字节之间")
+        return None
+
+    mentioned = list(_MONEY_MENTION_RE.finditer(summary))
+    if mentioned:
+        known_amounts = _collect_doc_and_fact_amounts(doc, [verified_fact, base_fact])
+        for m in mentioned:
+            try:
+                val = Decimal(re.sub(r"[,\s]+", "", m.group(1))) * _BRIEF_MONEY_UNITS[m.group(2)]
+            except (InvalidOperation, KeyError):
+                _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要包含不可解析金额：{m.group(0)!r}")
+                return None
+            if not any(abs(val - k) <= _BRIEF_NUMERIC_TOLERANCE for k in known_amounts):
+                _warn(
+                    warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief",
+                    f"决策摘要出现原文未核验的金额数字：{m.group(0)!r}，已拦截",
+                )
+                return None
+
+    if (claim_err := _brief_claims_grounded(summary, doc, verified_fact, base_fact)) is not None:
+        _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", claim_err)
+        return None
+
+    ev_quote, hint_block = _unwrap_quote(raw_brief.get("evidence_quote"), _hint_block(raw_brief, "evidence"))
+    span = verify_quote_span_lenient(doc, ev_quote, hint_block=hint_block) if ev_quote else None
+    if span is None:
+        _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要缺少原文逐字锚定证据（已禁止回退标题锚定）")
+        return None
+    return {"summary": summary, "prov": ctx.prov(span, confidence, method="model")}
+
+
+def _fmt_cny_summary(money_obj: object) -> str | None:
+    if not isinstance(money_obj, dict) or money_obj.get("currency") != "CNY":
+        return None
+    try:
+        dec = Decimal(str(money_obj.get("value") or ""))
+    except (InvalidOperation, TypeError):
+        return None
+    if not dec.is_finite() or dec <= 0:
+        return None
+    if dec >= Decimal("100000000"):
+        s = format((dec / Decimal("100000000")).quantize(Decimal("0.01")).normalize(), "f")
+        s = s.rstrip("0").rstrip(".") if "." in s else s
+        return f"{s}亿元"
+    if dec >= Decimal("10000"):
+        s = format((dec / Decimal("10000")).quantize(Decimal("0.01")).normalize(), "f")
+        s = s.rstrip("0").rstrip(".") if "." in s else s
+        return f"{s}万元"
+    s = format(dec.quantize(Decimal("0.01")).normalize(), "f")
+    s = s.rstrip("0").rstrip(".") if "." in s else s
+    return f"{s}元"
+
+
+def synthesize_verified_decision_brief(fact: dict) -> dict | None:
+    """Deterministically compose a grounded decision_brief from already-verified structured fields."""
+    if not isinstance(fact, dict):
+        return None
+    title_obj = fact.get("title")
+    title_val = str(title_obj.get("value") or "").strip() if isinstance(title_obj, dict) else ""
+    buyer_val = str((fact.get("buyer") or {}).get("name_raw") or "").strip() if isinstance(fact.get("buyer"), dict) else ""
+    loc_val = str((fact.get("location") or {}).get("name_raw") or "").strip() if isinstance(fact.get("location"), dict) else ""
+    lots = [l for l in (fact.get("lots") or ()) if isinstance(l, dict)]
+
+    parts: list[str] = []
+    if buyer_val:
+        parts.append(f"采购人：{buyer_val}")
+    if loc_val:
+        parts.append(f"地区：{loc_val}")
+    if len(lots) > 1:
+        parts.append(f"共{len(lots)}个标包")
+
+    budget_str = _fmt_cny_summary(fact.get("budget")) or (
+        _fmt_cny_summary(lots[0].get("budget")) if lots else None
+    )
+    max_str = _fmt_cny_summary(fact.get("max_price")) or (
+        _fmt_cny_summary(lots[0].get("max_price")) if lots else None
+    )
+    if budget_str:
+        parts.append(f"预算{budget_str}")
+    elif max_str:
+        parts.append(f"最高限价{max_str}")
+
+    award_str = _fmt_cny_summary(fact.get("award_amount")) or _fmt_cny_summary((fact.get("contract") or {}).get("amount"))
+    win_names: list[str] = []
+    for lot in lots:
+        for br in lot.get("bid_results") or ():
+            if isinstance(br, dict) and br.get("stage") == "award" and br.get("is_winner") is not False:
+                bname = str(((br.get("bidder") or {}).get("name_raw")) or "").strip()
+                if bname:
+                    cms = br.get("consortium_members") or ()
+                    win_names.append(f"{bname}等{len(cms) + 1}家联合体" if cms else bname)
+                    if not award_str:
+                        award_str = _fmt_cny_summary(br.get("price"))
+                if len(win_names) >= 2:
+                    break
+        if len(win_names) >= 2:
+            break
+    if win_names:
+        parts.append(f"中标人：{'、'.join(win_names)}")
+    if award_str:
+        parts.append(f"成交金额{award_str}")
+
+    if any(lot.get("sme_reserved") is True for lot in lots):
+        parts.append("专门面向中小企业")
+    if any(lot.get("authorization_required") is True for lot in lots):
+        parts.append("需原厂授权")
+
+    if not parts:
+        return None
+    prefix = f"{title_val}：" if title_val else ""
+    summary = f"{prefix}{'；'.join(parts)}。"
+    if len(summary) > 480:
+        summary = summary[:477].rstrip("；， ") + "。"
+    prov_src = (
+        (fact.get("buyer") or {}).get("prov")
+        or (fact.get("budget") or {}).get("prov")
+        or (fact.get("award_amount") or {}).get("prov")
+        or (title_obj.get("prov") if isinstance(title_obj, dict) else None)
+    )
+    if not isinstance(prov_src, dict):
+        return None
+    prov = {**prov_src, "method": "rule"}
+    return {"summary": summary, "prov": prov}
+
+
+@dataclass
+class VerificationState:
+    doc: Document
+    ctx: ExtractionContext
+    fact: dict
+    warnings: list[dict]
+    base_fact: dict | None = None
+    base_evidence: dict[str, dict] | None = None
+
+
+class VerificationRule(ABC):
+    """Abstract verification invariant applied to an extracted procurement candidate fact."""
+
+    name: str = "rule"
+
+    @abstractmethod
+    def apply(self, state: VerificationState) -> None:
+        raise NotImplementedError
+
+
+class VerbatimSpanRule(VerificationRule):
+    """Ensure every referenced evidence_ref resolves to a valid non-empty document quote."""
+
+    name = "verbatim_span"
+
+    def apply(self, state: VerificationState) -> None:
+        base_ev = state.base_evidence or {}
+        for _, ref in evidence_links([state.fact]):
+            ev = state.ctx.evidence.get(ref) or base_ev.get(ref)
+            if not isinstance(ev, dict) or not isinstance(ev.get("locator"), dict):
+                _warn(state.warnings, "UNVERIFIED_MODEL_QUOTE", "", f"缺失有效证据定位：{ref}")
+
+
+class TableRowLocalityRule(VerificationRule):
+    """Enforce 2D table-row / rowspan-group locality across BidResult fields (bidder, uscc, price, members, items)."""
+
+    name = "table_row_locality"
+
+    @staticmethod
+    def _resolve_locator(state: VerificationState, prov_obj: object) -> dict | None:
+        if not isinstance(prov_obj, dict):
+            return None
+        ref = prov_obj.get("evidence_ref")
+        if not isinstance(ref, str):
+            return None
+        ev = state.ctx.evidence.get(ref) or (state.base_evidence or {}).get(ref)
+        if not isinstance(ev, dict):
+            return None
+        loc = ev.get("locator")
+        return loc if isinstance(loc, dict) else None
+
+    @staticmethod
+    def _cell_row_group(pgrid: ParsedTableGrid, row_idx: int, col_idx: int) -> tuple[int, int]:
+        if not (0 <= row_idx < len(pgrid.rows)) or not (0 <= col_idx < len(pgrid.rows[row_idx])):
+            return row_idx, row_idx + 1
+        gc = pgrid.rows[row_idx][col_idx]
+        r_start = gc.origin_row if gc else row_idx
+        r_end = r_start + (gc.row_span if gc else 1)
+        for lc in range(min(col_idx, len(pgrid.rows[row_idx]))):
+            lcell = pgrid.rows[row_idx][lc]
+            if lcell is not None and lcell.row_span >= 2:
+                r_start = min(r_start, lcell.origin_row)
+                r_end = max(r_end, lcell.origin_row + lcell.row_span)
+        return r_start, r_end
+
+    @classmethod
+    def _same_table_logical_row(cls, pgrid: ParsedTableGrid, loc_a: dict, loc_b: dict) -> bool:
+        ra, ca = loc_a.get("row"), loc_a.get("col")
+        rb, cb = loc_b.get("row"), loc_b.get("col")
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in (ra, ca, rb, cb)):
+            return True
+        a_start, a_end = cls._cell_row_group(pgrid, ra, ca)
+        b_start, b_end = cls._cell_row_group(pgrid, rb, cb)
+        return max(a_start, b_start) < min(a_end, b_end)
+
+    @staticmethod
+    def _has_intervening_lot_heading(doc: Document, block_a: int, block_b: int) -> bool:
+        lo, hi = min(block_a, block_b), max(block_a, block_b)
+        for b_idx in range(lo + 1, hi):
+            blk = doc.blocks[b_idx] if 0 <= b_idx < len(doc.blocks) else None
+            if not isinstance(blk, dict) or blk.get("kind") == "table":
+                continue
+            for line in str(blk.get("text") or "").splitlines():
+                if _PARA_LOT_HEAD_RE.match(line.strip()):
+                    return True
+        return False
+
+    @staticmethod
+    def _find_quote_in_row_group(
+        pgrid: ParsedTableGrid,
+        block_idx: int,
+        row_start: int,
+        row_end: int,
+        quote_text: str,
+    ) -> Span | None:
+        if not quote_text:
+            return None
+        seen_origins: set[tuple[int, int]] = set()
+        for r in range(max(0, row_start), min(row_end, len(pgrid.rows))):
+            for c, cell in enumerate(pgrid.rows[r]):
+                if cell is None:
+                    continue
+                ok = (cell.origin_row, cell.origin_col)
+                if ok in seen_origins:
+                    continue
+                seen_origins.add(ok)
+                off = cell.text.find(quote_text)
+                if off >= 0:
+                    return Span(
+                        text=quote_text,
+                        block=block_idx,
+                        char_start=cell.span.char_start + off,
+                        char_end=cell.span.char_start + off + len(quote_text),
+                        row=cell.origin_row,
+                        col=cell.origin_col,
+                    )
+        return None
+
+    def _check_locality(
+        self,
+        state: VerificationState,
+        grids: dict[int, ParsedTableGrid],
+        loc_a: dict,
+        prov_b: object,
+        *,
+        raw_quote_fallback: str | None = None,
+    ) -> tuple[bool, dict | None]:
+        """Return (is_ok, optional_reanchored_prov)."""
+        loc_b = self._resolve_locator(state, prov_b)
+        if loc_b is None:
+            return True, None
+        b_a, b_b = loc_a.get("block"), loc_b.get("block")
+        if not isinstance(b_a, int) or not isinstance(b_b, int):
+            return True, None
+        blk_a = state.doc.blocks[b_a] if 0 <= b_a < len(state.doc.blocks) else None
+        is_tbl_a = isinstance(blk_a, dict) and blk_a.get("kind") == "table"
+        if b_a == b_b and is_tbl_a:
+            pgrid = grids.setdefault(b_a, DOMTableGridParser.parse_block(state.doc, b_a))
+            if self._same_table_logical_row(pgrid, loc_a, loc_b):
+                return True, None
+            ra, ca = loc_a.get("row"), loc_a.get("col")
+            if isinstance(ra, int) and isinstance(ca, int):
+                r_start, r_end = self._cell_row_group(pgrid, ra, ca)
+                q_text = raw_quote_fallback or (state.doc.quote(loc_b) or "")
+                if (re_sp := self._find_quote_in_row_group(pgrid, b_a, r_start, r_end, q_text)) is not None:
+                    conf = float((prov_b or {}).get("confidence", 0.85)) if isinstance(prov_b, dict) else 0.85
+                    method = str((prov_b or {}).get("method", "model")) if isinstance(prov_b, dict) else "model"
+                    return True, state.ctx.prov(re_sp, confidence=conf, method=method)
+            return False, None
+        if b_a != b_b and self._has_intervening_lot_heading(state.doc, b_a, b_b):
+            return False, None
+        return True, None
+
+    def apply(self, state: VerificationState) -> None:
+        grids: dict[int, ParsedTableGrid] = {}
+        for lot_idx, lot in enumerate(state.fact.get("lots") or ()):
+            if not isinstance(lot, dict):
+                continue
+            for br_idx, br in enumerate(lot.get("bid_results") or ()):
+                if not isinstance(br, dict):
+                    continue
+                bidder = br.get("bidder")
+                if not isinstance(bidder, dict):
+                    continue
+                loc_a = self._resolve_locator(state, bidder.get("prov"))
+                if loc_a is None:
+                    continue
+                br_path = f"/lots/{lot_idx}/bid_results/{br_idx}"
+
+                if "uscc_prov" in bidder:
+                    ok, new_prov = self._check_locality(
+                        state, grids, loc_a, bidder.get("uscc_prov"), raw_quote_fallback=str(bidder.get("uscc") or ""),
+                    )
+                    if not ok:
+                        bidder.pop("uscc", None)
+                        bidder.pop("uscc_prov", None)
+                        _warn(state.warnings, "TABLE_ROW_LOCALITY_CONFLICT", f"{br_path}/bidder/uscc", "中标/候选人USCC与主体不在同一逻辑表行，已拦截")
+                    elif new_prov is not None:
+                        bidder["uscc_prov"] = new_prov
+
+                if isinstance(br.get("price"), dict):
+                    pr = br["price"]
+                    ok, new_prov = self._check_locality(
+                        state, grids, loc_a, pr.get("prov"), raw_quote_fallback=str(pr.get("raw") or ""),
+                    )
+                    if not ok:
+                        br.pop("price", None)
+                        br.pop("price_kind", None)
+                        br.pop("price_kind_prov", None)
+                        _warn(state.warnings, "TABLE_ROW_LOCALITY_CONFLICT", f"{br_path}/price", "报价与中标/候选人主体不在同一逻辑表行，已拦截")
+                    elif new_prov is not None:
+                        pr["prov"] = new_prov
+                        if "price_kind_prov" in br:
+                            br["price_kind_prov"] = new_prov
+
+                if isinstance(br.get("consortium_members"), list):
+                    kept_m: list[dict] = []
+                    for m_idx, cm in enumerate(br["consortium_members"]):
+                        if not isinstance(cm, dict):
+                            continue
+                        ok, new_prov = self._check_locality(
+                            state, grids, loc_a, cm.get("prov"), raw_quote_fallback=str(cm.get("name_raw") or ""),
+                        )
+                        if not ok:
+                            _warn(state.warnings, "TABLE_ROW_LOCALITY_CONFLICT", f"{br_path}/consortium_members/{m_idx}", "联合体成员与牵头人不在同一逻辑表行，已拦截")
+                            continue
+                        if new_prov is not None:
+                            cm["prov"] = new_prov
+                        kept_m.append(cm)
+                    if kept_m:
+                        br["consortium_members"] = kept_m
+                    else:
+                        br.pop("consortium_members", None)
+
+                if isinstance(br.get("awarded_items"), list):
+                    kept_ai: list[dict] = []
+                    for ai_idx, ai in enumerate(br["awarded_items"]):
+                        if not isinstance(ai, dict):
+                            continue
+                        anchor_ai = ai.get("name") if isinstance(ai.get("name"), dict) else None
+                        anchor_prov = anchor_ai.get("prov") if anchor_ai else None
+                        raw_q = str(anchor_ai.get("value") or "") if anchor_ai else None
+                        if anchor_prov is None:
+                            for fk in ("brand", "model", "unit_price"):
+                                if isinstance(ai.get(fk), dict) and isinstance(ai[fk].get("prov"), dict):
+                                    anchor_prov = ai[fk]["prov"]
+                                    raw_q = str(ai[fk].get("value") or ai[fk].get("raw") or "")
+                                    break
+                        ok, new_prov = self._check_locality(
+                            state, grids, loc_a, anchor_prov, raw_quote_fallback=raw_q,
+                        )
+                        if not ok:
+                            _warn(state.warnings, "TABLE_ROW_LOCALITY_CONFLICT", f"{br_path}/awarded_items/{ai_idx}", "中标货物明细与中标人主体不在同一逻辑表行，已拦截")
+                            continue
+                        if new_prov is not None and anchor_ai is not None:
+                            anchor_ai["prov"] = new_prov
+                        kept_ai.append(ai)
+                    if kept_ai:
+                        br["awarded_items"] = kept_ai
+                    else:
+                        br.pop("awarded_items", None)
+
+
+class StageCompatibilityRule(VerificationRule):
+    """Enforce notice_type <-> stage / is_winner invariants across all bid_results."""
+
+    name = "stage_compatibility"
+
+    def apply(self, state: VerificationState) -> None:
+        nt = state.fact.get("notice_type")
+        for lot in state.fact.get("lots") or ():
+            if not isinstance(lot, dict):
+                continue
+            for br in lot.get("bid_results") or ():
+                if not isinstance(br, dict):
+                    continue
+                if nt == "candidate":
+                    br["stage"] = "candidate"
+                    br.pop("is_winner", None)
+                elif nt == "award":
+                    br["stage"] = "award"
+                if br.get("result_kind") == "framework_shortlist":
+                    br["is_winner"] = False
+
+
+class AmountPlausibilityRule(VerificationRule):
+    """Guard against agency-fee hijacking on winner prices and implausible unit/total-investment amounts."""
+
+    name = "amount_plausibility"
+
+    def apply(self, state: VerificationState) -> None:
+        title_obj = state.fact.get("title") or (state.base_fact or {}).get("title")
+        title_val = str(title_obj.get("value") or "") if isinstance(title_obj, dict) else ""
+        if isinstance(state.fact.get("max_price"), dict) and _is_implausible_unit_max_price(
+            state.fact["max_price"], state.fact.get("budget") or (state.base_fact or {}).get("budget"),
+        ):
+            state.fact.pop("max_price", None)
+            _warn(state.warnings, "UNVERIFIED_MODEL_UNIT_PRICE", "/max_price", "单价或异常小额数值不可写入最高限价")
+        if _is_inflated_total_investment_budget(
+            state.fact.get("budget"), state.fact.get("max_price") or (state.base_fact or {}).get("max_price"), title_val,
+        ):
+            state.fact.pop("budget", None)
+            _warn(state.warnings, "UNVERIFIED_MODEL_TOTAL_INVESTMENT", "/budget", "母项目总投资额不可写入采购预算")
+
+        for lot_idx, lot in enumerate(state.fact.get("lots") or ()):
+            if not isinstance(lot, dict):
+                continue
+            for br_idx, br in enumerate(lot.get("bid_results") or ()):
+                if not isinstance(br, dict) or not isinstance(br.get("price"), dict):
+                    continue
+                pr = br["price"]
+                loc = TableRowLocalityRule._resolve_locator(state, pr.get("prov"))
+                if loc is not None and _locator_is_agency_fee_context(state.doc, loc, str(pr.get("raw") or "")):
+                    br.pop("price", None)
+                    br.pop("price_kind", None)
+                    br.pop("price_kind_prov", None)
+                    _warn(state.warnings, "UNVERIFIED_MODEL_MONEY", f"/lots/{lot_idx}/bid_results/{br_idx}/price", "代理服务费/收费金额不可写入中标成交金额")
+
+
+class DecisionBriefGroundingRule(VerificationRule):
+    """Ensure model decision_brief carries valid verbatim evidence and zero fabricated claims."""
+
+    name = "decision_brief_grounding"
+
+    def apply(self, state: VerificationState) -> None:
+        db = state.fact.get("decision_brief")
+        if not isinstance(db, dict):
+            return
+        prov = db.get("prov") if isinstance(db.get("prov"), dict) else None
+        if isinstance(prov, dict) and prov.get("method") == "rule":
+            return
+        summary = str(db.get("summary") or "")
+        if not isinstance(prov, dict) or not isinstance(prov.get("evidence_ref"), str):
+            state.fact.pop("decision_brief", None)
+            _warn(state.warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要缺少证据引用")
+            return
+        if (claim_err := _brief_claims_grounded(summary, state.doc, state.fact, state.base_fact)) is not None:
+            state.fact.pop("decision_brief", None)
+            _warn(state.warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", claim_err)
+
+
+class VerificationChain:
+    """Sequential VerificationRule pipeline enforcing evidence grounding, 2D row locality, and plausibility."""
+
+    def __init__(self, rules: tuple[VerificationRule, ...]) -> None:
+        self._rules = rules
+
+    @classmethod
+    def default(cls) -> "VerificationChain":
+        return cls((
+            VerbatimSpanRule(),
+            TableRowLocalityRule(),
+            StageCompatibilityRule(),
+            AmountPlausibilityRule(),
+            DecisionBriefGroundingRule(),
+        ))
+
+    def run(self, state: VerificationState) -> VerificationState:
+        for rule in self._rules:
+            rule.apply(state)
+        return state

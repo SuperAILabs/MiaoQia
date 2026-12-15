@@ -52,7 +52,6 @@ HTML_ATT_PIPELINE = "doc.html_att@1.0.0"  # 含已解析附件的混合 HTML 规
 TEXT_PIPELINE = "doc.text@1.0.0"         # 纯文本规范化管线
 MAX_MERGED_ATTACHMENT_JSON_BYTES = 1_500_000
 _DOCUMENT_READ_SAFE_HEADROOM = 256 * 1024
-_FALLBACK_WARNING_CODES = frozenset({"NO_RESULT", "MISSING_KEY_FIELD"})
 
 writer = outbox.Writer(subsystem=NAME, namespace=NAME, zone=reqctx.PUBLIC)
 
@@ -125,16 +124,9 @@ def browser_artifact(archive: ObjectStore, event: dict, observed_at: datetime) -
 
 
 class Pipeline:
-    def __init__(
-        self,
-        store: ObjectStore,
-        extractors: list[PackExtractor],
-        *,
-        fallback_extractors: tuple[PackExtractor, ...] = (),
-    ):
+    def __init__(self, store: ObjectStore, extractors: list[PackExtractor]):
         self.store = store
         self.extractors = extractors
-        self.fallback_extractors = tuple(fallback_extractors)
 
     @staticmethod
     def _cap_document_blocks(document: dict, warnings: list[dict], *, max_bytes: int) -> None:
@@ -438,42 +430,15 @@ class Pipeline:
             bind_browser_observation(conn, browser, snapshot, is_anchor=created)
         doc = Document(document)
         new, existing = [], []
-        needs_fallback = True
         for pe in self._applicable(doc, art):
             prior = conn.execute(
-                text("SELECT id, facts, quality_status, warnings FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
+                text("SELECT id FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
                 {"s": snapshot, "e": pe.ref},
             ).first()
             if prior is not None:
                 existing.append(prior[0])
-                prior_facts = prior[1] or []
-                prior_warns = {w.get("code") for w in (prior[3] or []) if isinstance(w, dict)}
-                if prior_facts and prior[2] != "suspect" and not (prior_warns & _FALLBACK_WARNING_CODES):
-                    needs_fallback = False
                 continue
-            rev_id, clean = self._extract(conn, doc, art, pe, parse_warnings=parse_warnings)
-            new.append(rev_id)
-            if clean:
-                needs_fallback = False
-        if needs_fallback and self.fallback_extractors:
-            source = {"source_id": art.source_id, "source_url": art.source_url}
-            for pe in self.fallback_extractors:
-                if not pe.extractor.applies(doc, source):
-                    continue
-                prior = conn.execute(
-                    text("SELECT id FROM evd_extraction_revisions WHERE snapshot_id = :s AND extractor = :e"),
-                    {"s": snapshot, "e": pe.ref},
-                ).first()
-                if prior is not None:
-                    existing.append(prior[0])
-                    continue
-                try:
-                    with conn.begin_nested():
-                        rev_id, _ = self._extract(conn, doc, art, pe, persist_empty=False, parse_warnings=parse_warnings)
-                    if rev_id is not None:
-                        new.append(rev_id)
-                except Exception as exc:  # noqa: BLE001 — fallback extraction must never break primary ingest
-                    log.warning("fallback extractor failed snapshot=%s extractor=%s error=%s", snapshot, pe.ref, exc)
+            new.append(self._extract(conn, doc, art, pe, parse_warnings=parse_warnings))
         return Ingested(snapshot, created, tuple(new), tuple(existing))
 
     def _applicable(self, doc: Document, art: Artifact):
@@ -493,10 +458,8 @@ class Pipeline:
         return result, ectx.evidence, errors, status
 
     def _extract(self, conn: Connection, doc: Document, art: Artifact, pe: PackExtractor, *,
-                 persist_empty: bool = True, parse_warnings: list[dict] | tuple[dict, ...] = ()) -> tuple[str | None, bool]:
+                 parse_warnings: list[dict] | tuple[dict, ...] = ()) -> str:
         result, evidence, errors, status = self._evaluate(doc, art, pe, parse_warnings=parse_warnings)
-        if not persist_empty and not result.facts:
-            return None, False
         warnings = list(result.warnings) + [{"code": "VALIDATION_FAILED", "message": e} for e in errors]
         revision = ids.new("exr")
         conn.execute(text("""
@@ -521,6 +484,4 @@ class Pipeline:
                                          data={"snapshot_ref": doc.snapshot_ref, "revision_ref": revision,
                                                "rights_tags": list(art.rights_tags), "pack_id": pe.pack_id,
                                                "pack_version": pe.pack_version, "quality_status": status}))
-        warn_codes = {w.get("code") for w in warnings if isinstance(w, dict)}
-        clean = bool(result.facts) and status != "suspect" and not (warn_codes & _FALLBACK_WARNING_CODES)
-        return revision, clean
+        return revision
