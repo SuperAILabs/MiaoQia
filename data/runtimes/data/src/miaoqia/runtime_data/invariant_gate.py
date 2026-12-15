@@ -1621,6 +1621,8 @@ def check_inv07_parity_replay_and_smoke(
     failures: list[str] = []
     award_lines_active_notices: int | None = None
     award_lines_orphan_clusters: int | None = None
+    award_lines_project_id_drift: int | None = None
+    award_brand_lines_project_id_drift: int | None = None
     pg_active_count = 0
     pg_deduped_count = 0
     pg_stage_deduped_count = 0
@@ -1630,12 +1632,18 @@ def check_inv07_parity_replay_and_smoke(
         conn.execute(text("SET TRANSACTION READ ONLY"))
         has_clusters = _safe_table_exists(conn, "public.dom_project_cluster_members")
         has_al = _safe_table_exists(conn, "public.dom_award_lines")
+        has_abl = _safe_table_exists(conn, "public.dom_award_brand_lines")
         if has_clusters:
             # Mirror Commit 3B + Wave 18A.2 + dom_award_lines parity in ONE single-statement CTE
             # (guaranteed identical MVCC snapshot even under READ COMMITTED inside dom_db.tx()).
             if has_al:
                 al_filt, al_params = _active_source_filter(excluded_sources, alias="al")
                 filt_params = {**filt_params, **al_params}
+                abl_drift_expr = (
+                    f"(SELECT count(*) FROM dom_award_brand_lines abl JOIN active a ON a.fact_id = abl.fact_id WHERE abl.project_id IS DISTINCT FROM a.project_id)"
+                    if has_abl
+                    else "0"
+                )
                 al_cte = f""",
                     active_al AS (
                         SELECT fact_id, cluster_id, is_content_dup, is_stage_active, is_project_active
@@ -1653,20 +1661,26 @@ def check_inv07_parity_replay_and_smoke(
                             (SELECT count(*) FROM dom_award_lines)::bigint AS al_total,
                             (SELECT count(DISTINCT fact_id) FROM active_al)::bigint AS al_active_ntc,
                             (SELECT count(*) FROM orphan_cl)::bigint AS al_orphan_cl,
-                            (SELECT count(DISTINCT fact_id) FROM active_al WHERE is_stage_active)::bigint AS al_stage_active_ntc
+                            (SELECT count(DISTINCT fact_id) FROM active_al WHERE is_stage_active)::bigint AS al_stage_active_ntc,
+                            (SELECT count(*) FROM dom_award_lines al JOIN active a ON a.fact_id = al.fact_id WHERE al.project_id IS DISTINCT FROM a.project_id)::bigint AS al_project_id_drift,
+                            {abl_drift_expr}::bigint AS abl_project_id_drift
                     )"""
                 al_cols_summary = """
                         (SELECT al_total FROM al_summary)::bigint AS al_total,
                         (SELECT al_active_ntc FROM al_summary)::bigint AS al_active_ntc,
                         (SELECT al_orphan_cl FROM al_summary)::bigint AS al_orphan_cl,
-                        (SELECT al_stage_active_ntc FROM al_summary)::bigint AS al_stage_active_ntc,"""
+                        (SELECT al_stage_active_ntc FROM al_summary)::bigint AS al_stage_active_ntc,
+                        (SELECT al_project_id_drift FROM al_summary)::bigint AS al_project_id_drift,
+                        (SELECT abl_project_id_drift FROM al_summary)::bigint AS abl_project_id_drift,"""
             else:
                 al_cte = ""
                 al_cols_summary = """
                         0::bigint AS al_total,
                         NULL::bigint AS al_active_ntc,
                         NULL::bigint AS al_orphan_cl,
-                        NULL::bigint AS al_stage_active_ntc,"""
+                        NULL::bigint AS al_stage_active_ntc,
+                        NULL::bigint AS al_project_id_drift,
+                        NULL::bigint AS abl_project_id_drift,"""
             snap_rows = conn.execute(
                 text(f"""
                     WITH active AS (
@@ -1738,6 +1752,8 @@ def check_inv07_parity_replay_and_smoke(
                         NULL::bigint AS al_active_ntc,
                         NULL::bigint AS al_orphan_cl,
                         NULL::bigint AS al_stage_active_ntc,
+                        NULL::bigint AS al_project_id_drift,
+                        NULL::bigint AS abl_project_id_drift,
                         a.cluster_id,
                         a.fact_id,
                         a.source_id,
@@ -1781,6 +1797,8 @@ def check_inv07_parity_replay_and_smoke(
                         award_lines_active_notices = int(sr["al_active_ntc"] or 0)
                         award_lines_orphan_clusters = int(sr["al_orphan_cl"] or 0)
                         al_stage_active_ntc = int(sr["al_stage_active_ntc"] or 0)
+                        award_lines_project_id_drift = int(sr["al_project_id_drift"] or 0)
+                        award_brand_lines_project_id_drift = int(sr["abl_project_id_drift"] or 0)
                 else:
                     multi_by_cluster.setdefault(sr["cluster_id"], []).append(dict(sr))
             for c_members in multi_by_cluster.values():
@@ -1807,6 +1825,11 @@ def check_inv07_parity_replay_and_smoke(
             if has_al:
                 al_filt, al_params = _active_source_filter(excluded_sources, alias="al")
                 merged_params = {**filt_params, **al_params}
+                abl_drift_sql = (
+                    f"(SELECT count(*) FROM dom_award_brand_lines abl JOIN dom_proc_notices_current c ON c.fact_id = abl.fact_id WHERE {filt_sql} AND abl.project_id IS DISTINCT FROM c.project_id)"
+                    if has_abl
+                    else "0"
+                )
                 no_cl_row = conn.execute(
                     text(f"""
                         WITH active_al AS (
@@ -1826,7 +1849,9 @@ def check_inv07_parity_replay_and_smoke(
                             (SELECT count(*) FROM dom_award_lines)::bigint AS al_total,
                             (SELECT count(DISTINCT fact_id) FROM active_al)::bigint AS al_active_ntc,
                             (SELECT count(*) FROM orphan_cl)::bigint AS al_orphan_cl,
-                            (SELECT count(DISTINCT fact_id) FROM active_al WHERE is_stage_active)::bigint AS al_stage_active_ntc
+                            (SELECT count(DISTINCT fact_id) FROM active_al WHERE is_stage_active)::bigint AS al_stage_active_ntc,
+                            (SELECT count(*) FROM dom_award_lines al JOIN dom_proc_notices_current c ON c.fact_id = al.fact_id WHERE {filt_sql} AND al.project_id IS DISTINCT FROM c.project_id)::bigint AS al_project_id_drift,
+                            {abl_drift_sql}::bigint AS abl_project_id_drift
                     """),
                     merged_params,
                 ).one()
@@ -1836,6 +1861,8 @@ def check_inv07_parity_replay_and_smoke(
                     award_lines_active_notices = int(no_cl_row[3] or 0)
                     award_lines_orphan_clusters = int(no_cl_row[4] or 0)
                     pg_stage_deduped_count = int(no_cl_row[5] or 0)
+                    award_lines_project_id_drift = int(no_cl_row[6] or 0)
+                    award_brand_lines_project_id_drift = int(no_cl_row[7] or 0)
                 else:
                     pg_stage_deduped_count = pg_active_count
             else:
@@ -1858,6 +1885,10 @@ def check_inv07_parity_replay_and_smoke(
             )
         if award_lines_orphan_clusters is not None and award_lines_orphan_clusters > 0:
             failures.append(f"dom_award_lines orphan_clusters={award_lines_orphan_clusters}")
+        if award_lines_project_id_drift is not None and award_lines_project_id_drift > 0:
+            failures.append(f"dom_award_lines project_id_drift={award_lines_project_id_drift}")
+        if award_brand_lines_project_id_drift is not None and award_brand_lines_project_id_drift > 0:
+            failures.append(f"dom_award_brand_lines project_id_drift={award_brand_lines_project_id_drift}")
     pg_deduped_count = pg_active_count - pg_effective_content_dups
 
     os_active_count: int | None = None
@@ -2295,6 +2326,8 @@ def check_inv07_parity_replay_and_smoke(
             "pg_stage_deduped_notices": pg_stage_deduped_count,
             "award_lines_active_notices": award_lines_active_notices,
             "award_lines_orphan_clusters": award_lines_orphan_clusters,
+            "award_lines_project_id_drift": award_lines_project_id_drift,
+            "award_brand_lines_project_id_drift": award_brand_lines_project_id_drift,
             "opensearch_active_notices": os_active_count,
             "opensearch_stage_rep_notices": os_stage_rep_count,
             "gateway_active_notices": gw_active_count,

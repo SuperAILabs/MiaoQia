@@ -11,6 +11,7 @@ import sys
 from sqlalchemy import text
 
 from miaoqia.domain_intelligence.api import NAME
+from miaoqia.domain_intelligence.application.award_line_sync import AwardLineProjectSyncService
 from miaoqia.domain_intelligence.application.award_lines import (
     _load_default_excluded_sources,
     backfill_award_lines,
@@ -82,6 +83,11 @@ def main(argv=None) -> int:
         help="Recompute clusters with source_excluded, content_dup failover, or lot_key='1' multi-fact disambiguation",
     )
     parser.add_argument(
+        "--sync-project-metadata",
+        action="store_true",
+        help="Sync drifted project_id and project_stage onto dom_award_lines and dom_award_brand_lines from dom_proc_notices_current",
+    )
+    parser.add_argument(
         "--emit-outbox",
         action="store_true",
         help="Emit domain.fact.upserted.v1 outbox events for touched notices so downstream OpenSearch re-syncs incrementally",
@@ -105,7 +111,14 @@ def main(argv=None) -> int:
                 args.acq_dsn,
                 allow_default_packs=args.recompute_excluded_clusters or args.repair_b2_fields or args.recompute_b23_clusters,
             )
-            if args.recompute_excluded_clusters:
+            if args.sync_project_metadata:
+                summary = AwardLineProjectSyncService.sync_all_drifted_project_metadata(
+                    database,
+                    batch_size=args.batch_size,
+                    dry_run=args.dry_run,
+                    emit_outbox=args.emit_outbox,
+                )
+            elif args.recompute_excluded_clusters:
                 summary = recompute_excluded_clusters(
                     database,
                     excluded_sources=excluded_sources,

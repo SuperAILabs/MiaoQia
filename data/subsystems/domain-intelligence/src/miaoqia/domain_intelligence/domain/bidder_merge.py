@@ -1,0 +1,351 @@
+"""Pure domain policy for bidder, candidate, consortium, and per-winner price merging.
+
+Zero database or subsystem imports (R5 pure).
+"""
+from __future__ import annotations
+
+from decimal import Decimal, InvalidOperation
+import re
+
+from miaoqia.sdk import canon as _canon
+
+
+def _positive_cny_decimal(raw: object) -> Decimal | None:
+    if not isinstance(raw, dict):
+        return None
+    val = raw.get("value")
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        dec = Decimal(str(val).strip())
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if not dec.is_finite() or dec <= Decimal(0):
+        return None
+    return dec
+
+
+def _format_decimal_str(d: Decimal) -> str:
+    val_str = format(d.normalize(), "f")
+    if "." in val_str:
+        val_str = val_str.rstrip("0").rstrip(".") or "0"
+    return val_str
+
+
+def _norm_pos_rank(raw: object) -> int | None:
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+        return raw
+    return None
+
+
+class BidderMergePolicy:
+    """Cohesive domain rules for merging duplicate candidate and winner bid_result rows within a lot."""
+
+    @staticmethod
+    def canonical_lead_org_key(name_raw: str, *, has_consortium: bool = False) -> str:
+        raw = (name_raw or "").strip()
+        if not raw:
+            return ""
+        if has_consortium or _canon.has_explicit_consortium_cue(raw):
+            parts = _canon.split_consortium_orgs(raw)
+            lead = parts[0] if parts else raw
+        else:
+            lead = _canon.clean_org_name(raw) or raw
+        return re.sub(r"[\s()（）]+", "", _canon.to_halfwidth_ascii(lead))
+
+    @staticmethod
+    def has_usable_total_price(entry: dict) -> bool:
+        pr = entry.get("price")
+        if not isinstance(pr, dict):
+            return False
+        val = pr.get("value")
+        if val is None or not str(val).strip():
+            return False
+        pk = entry.get("price_kind")
+        return pk in (None, "", "total")
+
+    @staticmethod
+    def derive_explicit_awarded_items_price(entry: dict) -> dict | None:
+        """Sum explicit per-item line prices when lot/winner top-level total price is absent."""
+        items = entry.get("awarded_items")
+        if not isinstance(items, list) or not items:
+            return None
+        total = Decimal(0)
+        currency: str | None = None
+        first_prov: dict | None = None
+        counted = 0
+        for item in items:
+            if not isinstance(item, dict):
+                return None
+            tp = item.get("total_price")
+            item_dec = _positive_cny_decimal(tp)
+            item_cur = (tp.get("currency") if isinstance(tp, dict) else None) or "CNY"
+            item_prov = tp.get("prov") if isinstance(tp, dict) else None
+            if item_dec is None:
+                up = item.get("unit_price")
+                up_dec = _positive_cny_decimal(up)
+                qty_raw = item.get("quantity")
+                try:
+                    qty_dec = (
+                        Decimal(str(qty_raw).strip())
+                        if qty_raw is not None and not isinstance(qty_raw, bool)
+                        else None
+                    )
+                except (InvalidOperation, TypeError, ValueError):
+                    qty_dec = None
+                if up_dec is not None and qty_dec is not None and qty_dec.is_finite() and qty_dec > Decimal(0):
+                    item_dec = (up_dec * qty_dec).quantize(Decimal("0.01"))
+                    item_cur = (up.get("currency") if isinstance(up, dict) else None) or "CNY"
+                    item_prov = up.get("prov") if isinstance(up, dict) else None
+            if item_dec is None:
+                return None
+            if currency is None:
+                currency = str(item_cur)
+            elif str(item_cur) != currency:
+                return None
+            if first_prov is None and isinstance(item_prov, dict):
+                first_prov = item_prov
+            total += item_dec
+            counted += 1
+        if counted == 0 or total <= Decimal(0) or not currency or not isinstance(first_prov, dict):
+            return None
+        return {"value": _format_decimal_str(total), "currency": currency, "prov": first_prov}
+
+    @classmethod
+    def _merge_entry_fields(
+        cls,
+        prev: dict,
+        incoming: dict,
+        *,
+        allow_rank_upgrade: bool = False,
+    ) -> tuple[dict, bool]:
+        updated = dict(prev)
+        changed = False
+
+        if allow_rank_upgrade:
+            prev_rank = _norm_pos_rank(updated.get("rank"))
+            inc_rank = _norm_pos_rank(incoming.get("rank"))
+            if inc_rank is not None and (prev_rank is None or inc_rank < prev_rank):
+                updated["rank"] = inc_rank
+                changed = True
+
+        if cls.has_usable_total_price(incoming) and not cls.has_usable_total_price(updated):
+            updated["price"] = incoming["price"]
+            for pk in ("price_kind", "price_kind_prov"):
+                if pk in incoming:
+                    updated[pk] = incoming[pk]
+                else:
+                    updated.pop(pk, None)
+            changed = True
+        elif not cls.has_usable_total_price(updated) and updated.get("price") is None and isinstance(incoming.get("price"), dict):
+            updated["price"] = incoming["price"]
+            for pk in ("price_kind", "price_kind_prov"):
+                if pk in incoming:
+                    updated[pk] = incoming[pk]
+            changed = True
+
+        prev_bidder = updated.get("bidder") if isinstance(updated.get("bidder"), dict) else None
+        inc_bidder = incoming.get("bidder") if isinstance(incoming.get("bidder"), dict) else None
+        if prev_bidder is not None and inc_bidder is not None:
+            if not prev_bidder.get("uscc") and inc_bidder.get("uscc"):
+                b_copy = dict(prev_bidder)
+                b_copy["uscc"] = inc_bidder["uscc"]
+                updated["bidder"] = b_copy
+                changed = True
+
+        if not updated.get("awarded_items") and isinstance(incoming.get("awarded_items"), list) and incoming.get("awarded_items"):
+            updated["awarded_items"] = incoming["awarded_items"]
+            changed = True
+
+        if incoming.get("consortium_members"):
+            lead_name = ((updated.get("bidder") or {}).get("name_raw") or "").strip()
+            lead_key = cls.canonical_lead_org_key(lead_name, has_consortium=True) if lead_name else ""
+            prev_m = list(updated.get("consortium_members") or ())
+            prev_keys: set[str] = {lead_key} if lead_key else set()
+            for cm in prev_m:
+                if isinstance(cm, dict) and (cn := (cm.get("name_raw") or "").strip()):
+                    prev_keys.add(cls.canonical_lead_org_key(cn))
+            added_m: list[dict] = []
+            for cm in incoming["consortium_members"]:
+                if not isinstance(cm, dict):
+                    continue
+                cn = (cm.get("name_raw") or "").strip()
+                ck = cls.canonical_lead_org_key(cn) if cn else ""
+                if cn and ck and ck not in prev_keys:
+                    prev_keys.add(ck)
+                    added_m.append(cm)
+            if added_m:
+                updated["consortium_members"] = prev_m + added_m
+                changed = True
+
+        if not cls.has_usable_total_price(updated) and updated.get("price") is None:
+            if derived := cls.derive_explicit_awarded_items_price(updated):
+                updated["price"] = derived
+                updated["price_kind"] = "total"
+                changed = True
+
+        return updated, changed
+
+    @classmethod
+    def merge_candidate_row(
+        cls,
+        candidates: list[dict],
+        index_by_key: dict[str, int],
+        incoming: dict,
+        *,
+        source_notice_id: str,
+        orig_lot_key: str,
+    ) -> None:
+        bidder_name = ((incoming.get("bidder") or {}).get("name_raw") or "").strip()
+        norm_key = cls.canonical_lead_org_key(
+            bidder_name,
+            has_consortium=bool(incoming.get("consortium_members")),
+        )
+        enriched = {**incoming, "_source_notice_id": source_notice_id, "_orig_lot_key": orig_lot_key}
+        if not cls.has_usable_total_price(enriched) and enriched.get("price") is None:
+            if derived := cls.derive_explicit_awarded_items_price(enriched):
+                enriched["price"] = derived
+                enriched["price_kind"] = "total"
+        if norm_key and norm_key in index_by_key:
+            idx = index_by_key[norm_key]
+            prev = candidates[idx]
+            prev_val = (prev.get("price") or {}).get("value") if cls.has_usable_total_price(prev) else None
+            inc_val = (enriched.get("price") or {}).get("value") if cls.has_usable_total_price(enriched) else None
+            # Only preserve multiple rows for the same bidder when both carry distinct positive priced quotes.
+            if prev_val is None or inc_val is None or str(prev_val).strip() == str(inc_val).strip():
+                updated, changed = cls._merge_entry_fields(prev, enriched, allow_rank_upgrade=True)
+                if changed:
+                    candidates[idx] = updated
+                return
+            quote_key = f"{norm_key}|{str(inc_val).strip()}"
+            if quote_key in index_by_key:
+                qidx = index_by_key[quote_key]
+                updated, changed = cls._merge_entry_fields(candidates[qidx], enriched, allow_rank_upgrade=True)
+                if changed:
+                    candidates[qidx] = updated
+                return
+            index_by_key[quote_key] = len(candidates)
+            candidates.append(enriched)
+            return
+        if norm_key:
+            index_by_key[norm_key] = len(candidates)
+        candidates.append(enriched)
+
+    @classmethod
+    def merge_winner_row(
+        cls,
+        winners: list[dict],
+        index_by_key: dict[str, int],
+        win_seen: set[tuple],
+        flat_indices: set[int],
+        incoming: dict,
+        *,
+        is_flattened_default_award: bool = False,
+    ) -> None:
+        bidder_name = ((incoming.get("bidder") or {}).get("name_raw") or "").strip()
+        norm_w_key = cls.canonical_lead_org_key(
+            bidder_name,
+            has_consortium=bool(incoming.get("consortium_members")),
+        )
+        candidate = dict(incoming)
+        if not cls.has_usable_total_price(candidate) and candidate.get("price") is None:
+            if derived := cls.derive_explicit_awarded_items_price(candidate):
+                candidate["price"] = derived
+                candidate["price_kind"] = "total"
+        existing_idx = index_by_key.get(norm_w_key) if norm_w_key else None
+        if existing_idx is not None:
+            updated, changed = cls._merge_entry_fields(winners[existing_idx], candidate, allow_rank_upgrade=False)
+            if changed:
+                winners[existing_idx] = updated
+            return
+        br_key = (candidate.get("stage"), bidder_name, candidate.get("rank"))
+        if br_key in win_seen:
+            return
+        win_seen.add(br_key)
+        if norm_w_key:
+            index_by_key[norm_w_key] = len(winners)
+        if is_flattened_default_award:
+            flat_indices.add(len(winners))
+        winners.append(candidate)
+
+    @staticmethod
+    def _strip_cand_internal_keys(c: dict) -> dict:
+        if "_source_notice_id" not in c and "_orig_lot_key" not in c:
+            return c
+        return {k: v for k, v in c.items() if k not in ("_source_notice_id", "_orig_lot_key")}
+
+    @classmethod
+    def fold_same_rank_candidate_consortiums(cls, cands: list[dict]) -> list[dict]:
+        """Fold same-notice, same-lot, same-rank candidate rows representing consortium partners."""
+        if len(cands) < 2:
+            return [cls._strip_cand_internal_keys(c) for c in cands]
+        by_rank: dict[tuple[int, str, str], list[int]] = {}
+        for idx, c in enumerate(cands):
+            r = c.get("rank")
+            if isinstance(r, int) and not isinstance(r, bool) and r >= 1 and c.get("stage") == "candidate":
+                src_nid = str(c.get("_source_notice_id") or "")
+                orig_lk = str(c.get("_orig_lot_key") or "")
+                by_rank.setdefault((r, src_nid, orig_lk), []).append(idx)
+        fold_groups: dict[int, dict] = {}
+        skip_indices: set[int] = set()
+        for _, idxs in by_rank.items():
+            if len(idxs) < 2:
+                continue
+            group = [cands[i] for i in idxs]
+            all_no_price = all(g.get("price") is None for g in group)
+            has_consortium_cue = any(bool(g.get("consortium_members")) for g in group)
+            if not (all_no_price or has_consortium_cue):
+                continue
+            prices = {
+                (g.get("price") or {}).get("value")
+                for g in group
+                if isinstance(g.get("price"), dict) and (g.get("price") or {}).get("value") is not None
+            }
+            if len(prices) > 1:
+                continue
+            lead_idx = idxs[0]
+            lead = cls._strip_cand_internal_keys(cands[lead_idx])
+            lead_name = ((lead.get("bidder") or {}).get("name_raw") or "").strip()
+            seen_names: set[str] = {_canon.clean_org_name(lead_name) or lead_name} if lead_name else set()
+            members = list(lead.get("consortium_members") or ())
+            for m in members:
+                if isinstance(m, dict):
+                    mn = (m.get("name_raw") or "").strip()
+                    mk = _canon.clean_org_name(mn) or mn
+                    if mk:
+                        seen_names.add(mk)
+            for extra_idx in idxs[1:]:
+                skip_indices.add(extra_idx)
+                eb = cands[extra_idx].get("bidder")
+                if isinstance(eb, dict):
+                    en = (eb.get("name_raw") or "").strip()
+                    ek = _canon.clean_org_name(en) or en
+                    if en and ek not in seen_names:
+                        seen_names.add(ek)
+                        members.append(eb)
+                for em in cands[extra_idx].get("consortium_members") or ():
+                    if isinstance(em, dict):
+                        mn = (em.get("name_raw") or "").strip()
+                        mk = _canon.clean_org_name(mn) or mn
+                        if mn and mk not in seen_names:
+                            seen_names.add(mk)
+                            members.append(em)
+                if not cls.has_usable_total_price(lead) and cls.has_usable_total_price(cands[extra_idx]):
+                    lead["price"] = cands[extra_idx]["price"]
+                    for pk in ("price_kind", "price_kind_prov"):
+                        if pk in cands[extra_idx]:
+                            lead[pk] = cands[extra_idx][pk]
+                elif lead.get("price") is None and isinstance(cands[extra_idx].get("price"), dict):
+                    lead["price"] = cands[extra_idx]["price"]
+                    for pk in ("price_kind", "price_kind_prov"):
+                        if pk in cands[extra_idx]:
+                            lead[pk] = cands[extra_idx][pk]
+            if members:
+                lead["consortium_members"] = members
+            fold_groups[lead_idx] = lead
+        out: list[dict] = []
+        for idx, c in enumerate(cands):
+            if idx in skip_indices:
+                continue
+            out.append(cls._strip_cand_internal_keys(fold_groups.get(idx, c)))
+        return out

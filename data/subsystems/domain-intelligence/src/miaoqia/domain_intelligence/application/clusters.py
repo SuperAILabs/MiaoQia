@@ -1923,6 +1923,9 @@ def unify_project_clusters(
             unified_projects += 1
             affected_fids.update(m["fact_id"] for m in members_by_cid[target_cid])
             _recompute_or_delete_cluster(conn, target_cid)
+            from .award_lines import recompute_cluster_award_lines
+
+            recompute_cluster_award_lines(conn, target_cid, acquire_locks=acquire_locks)
 
     outbox_emitted = _emit_fact_upserted_outbox(conn, sorted(affected_fids)) if (emit_outbox and affected_fids) else 0
     return {

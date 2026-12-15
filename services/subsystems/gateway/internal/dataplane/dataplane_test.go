@@ -2669,3 +2669,101 @@ func TestWave20PerLotCandidateFoldDistinctPriceFootnoteLotsAndAwardNoticeCount(t
 	}
 }
 
+func TestBatchACandidateDedupMergesPricedAndUnpricedRows(t *testing.T) {
+	// R24 Customer D provenance: pp_01M9650H012W0GQ9MVCZDFDFHP (ntc_01M9650GZMKB8A00FCHHZ7EV1X)
+	// Rank 1 & Rank 3 candidates appeared twice (once priced, once unpriced) across duplicate tables/lots.
+	candNotice := &fact{
+		meta: factMeta{ID: "ntc_01M9650GZMKB8A00FCHHZ7EV1X", Version: 1},
+		raw: map[string]any{
+			"notice_type": "candidate",
+			"lots": []any{
+				map[string]any{
+					"lot_key": "1",
+					"bid_results": []any{
+						map[string]any{
+							"stage":      "candidate",
+							"rank":       1,
+							"bidder":     map[string]any{"name_raw": "中国电力工程顾问集团西北电力设计院有限公司"},
+							"price":      map[string]any{"value": "5582000000", "currency": "CNY"},
+							"price_kind": "total",
+						},
+						map[string]any{
+							"stage":  "candidate",
+							"rank":   1,
+							"bidder": map[string]any{"name_raw": "中国电力工程顾问集团西北电力设计院有限公司"},
+						},
+						map[string]any{
+							"stage":  "candidate",
+							"rank":   3,
+							"bidder": map[string]any{"name_raw": "中国能源建设集团广东省电力设计研究院有限公司"},
+						},
+						map[string]any{
+							"stage":      "candidate",
+							"bidder":     map[string]any{"name_raw": "中国能源建设集团广东省电力设计研究院有限公司"},
+							"price":      map[string]any{"value": "5869990000", "currency": "CNY"},
+							"price_kind": "total",
+						},
+					},
+				},
+			},
+		},
+	}
+	lotNormalized := normalizeLotBidders(map[string]any{
+		"lot_key":    "1",
+		"candidates": candNotice.raw["lots"].([]any)[0].(map[string]any)["bid_results"],
+	})
+	lotCands, _ := lotNormalized["candidates"].([]any)
+	if len(lotCands) != 2 {
+		t.Fatalf("expected 2 deduplicated lot candidates, got %d: %+v", len(lotCands), lotCands)
+	}
+	r3, _ := lotCands[1].(map[string]any)
+	pr3, _ := r3["price"].(map[string]any)
+	if dpIntValue(r3["rank"]) != 3 || pr3["value"] != "5869990000" {
+		t.Fatalf("expected Rank 3 candidate merged with total price 5869990000, got %+v", r3)
+	}
+
+	item := map[string]any{"stage": "candidate_published"}
+	if err := enrichSummaryFromNoticeRefsWithMembers(item, []*fact{candNotice}); err != nil {
+		t.Fatal(err)
+	}
+	sumCands, _ := item["candidates"].([]any)
+	if len(sumCands) != 2 {
+		t.Fatalf("expected 2 deduplicated summary candidates, got %d: %+v", len(sumCands), sumCands)
+	}
+}
+
+func TestBatchAWinnerTotalPriceReplacesUnitPrice(t *testing.T) {
+	// R24 Customer A provenance: pp_01M9TDRK51FY5BKB24W3WGJ78Q (ntc_01M97FQW2GB8E60XXYM1TCD5XM unit=24.7M + ntc_01M9MF1A6FMWXJ8DF18DGV3JZ9 total=98.8M)
+	unitRow := map[string]any{
+		"stage":      "award",
+		"is_winner":  true,
+		"bidder":     map[string]any{"name_raw": "上海联影医疗科技股份有限公司"},
+		"price":      map[string]any{"value": "24700000", "currency": "CNY"},
+		"price_kind": "unit",
+	}
+	totalRow := map[string]any{
+		"stage":      "award",
+		"is_winner":  true,
+		"bidder":     map[string]any{"name_raw": "上海联影医疗科技股份有限公司"},
+		"price":      map[string]any{"value": "98800000", "currency": "CNY"},
+		"price_kind": "total",
+	}
+
+	// Ordering 1: unit row first, total row second
+	out1 := dedupeSingleLotWinners([]any{unitRow, totalRow})
+	if len(out1) != 1 {
+		t.Fatalf("expected 1 winner, got %d", len(out1))
+	}
+	w1 := out1[0].(map[string]any)
+	if pr, _ := w1["price"].(map[string]any); pr["value"] != "98800000" || w1["price_kind"] != "total" {
+		t.Fatalf("expected total price 98800000 replacing unit price, got %+v", w1)
+	}
+
+	// Ordering 2: total row first, unit row second
+	out2 := dedupeSingleLotWinners([]any{totalRow, unitRow})
+	w2 := out2[0].(map[string]any)
+	if pr, _ := w2["price"].(map[string]any); pr["value"] != "98800000" || w2["price_kind"] != "total" {
+		t.Fatalf("expected total price 98800000 preserved when unit row arrives later, got %+v", w2)
+	}
+}
+

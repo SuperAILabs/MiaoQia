@@ -35,6 +35,7 @@ from ..domain.notice_projection import (
     resolve_effective_published_at,
     sanitize_published_at,
 )
+from ..domain.program_grouping import ProgramStemPolicy
 from ..domain.views import _LIFECYCLE_WATCH_NOTICE_TYPES, _OPPORTUNITY_NOTICE_MAP, bid_result_units, fact_units, lot_opportunity_units
 from .facts import fact_version
 
@@ -529,7 +530,7 @@ class Queries:
                     text(f"""
                         WITH seed AS (
                             SELECT fact_id, scope, code_high_entropy, code_norm, code_base_norm,
-                                   buyer_equiv_key, core_title_norm, title_stem_len, subproject_token
+                                   buyer_equiv_key, buyer_name_norm, core_title_norm, title_stem_len, subproject_token
                             FROM dom_notice_canonical_keys
                             WHERE fact_id = ANY(:mids)
                         ),
@@ -560,7 +561,23 @@ class Queries:
                             SELECT k2.fact_id, k2.project_id, s.scope AS src_scope, k2.scope AS cand_scope
                             FROM seed s
                             JOIN dom_notice_canonical_keys k2
+                              ON s.buyer_name_norm IS NOT NULL AND k2.buyer_name_norm = s.buyer_name_norm
+                             AND s.code_norm IS NOT NULL AND k2.code_norm = s.code_norm
+                             AND k2.scope <> s.scope AND k2.fact_id <> s.fact_id
+                            UNION ALL
+                            SELECT k2.fact_id, k2.project_id, s.scope AS src_scope, k2.scope AS cand_scope
+                            FROM seed s
+                            JOIN dom_notice_canonical_keys k2
                               ON s.buyer_equiv_key IS NOT NULL AND k2.buyer_equiv_key = s.buyer_equiv_key
+                             AND s.title_stem_len >= 10 AND k2.title_stem_len >= 10
+                             AND s.core_title_norm IS NOT NULL AND k2.core_title_norm = s.core_title_norm
+                             AND k2.fact_id <> s.fact_id
+                             AND (s.scope <> k2.scope OR s.subproject_token IS DISTINCT FROM k2.subproject_token)
+                            UNION ALL
+                            SELECT k2.fact_id, k2.project_id, s.scope AS src_scope, k2.scope AS cand_scope
+                            FROM seed s
+                            JOIN dom_notice_canonical_keys k2
+                              ON s.buyer_name_norm IS NOT NULL AND k2.buyer_name_norm = s.buyer_name_norm
                              AND s.title_stem_len >= 10 AND k2.title_stem_len >= 10
                              AND s.core_title_norm IS NOT NULL AND k2.core_title_norm = s.core_title_norm
                              AND k2.fact_id <> s.fact_id
@@ -594,56 +611,6 @@ class Queries:
                         rel = "sibling_scope"
                     candidates.setdefault(cpid, (rel, c_scope))
 
-                # Scope-stripped cross-scope stem matching within same buyer, compatible province, and +-365d window
-                stem_rows = conn.execute(
-                    text(f"""
-                        SELECT
-                            {proj_expr} AS cand_pid,
-                            k1.scope AS src_scope,
-                            k2.scope AS cand_scope,
-                            k1.core_title_norm AS src_title,
-                            k2.core_title_norm AS cand_title
-                        FROM dom_notice_canonical_keys k1
-                        JOIN dom_notice_canonical_keys k2
-                          ON k2.fact_id <> k1.fact_id
-                         AND k1.buyer_equiv_key IS NOT NULL
-                         AND k2.buyer_equiv_key = k1.buyer_equiv_key
-                         AND k2.scope <> k1.scope
-                         AND (k1.province_prefix = '' OR k2.province_prefix = '' OR k1.province_prefix = k2.province_prefix)
-                         AND k1.core_title_norm IS NOT NULL
-                         AND k2.core_title_norm IS NOT NULL
-                         AND k2.effective_pub_at BETWEEN k1.effective_pub_at - interval '365 days'
-                                                     AND k1.effective_pub_at + interval '365 days'
-                        {cur_join}
-                        WHERE k1.fact_id = ANY(:mids)
-                          AND {proj_expr} IS NOT NULL
-                          AND {proj_expr} <> :pid
-                        ORDER BY k2.effective_pub_at DESC
-                        LIMIT 128
-                    """),
-                    {"mids": member_ids, "pid": pid},
-                ).mappings().all()
-                _scope_stem_re = re.compile(
-                    r"(?:监理|工程造价|造价|招标代理|代理|工程咨询|全过程(?:工程)?咨询|检验检测|工程检测|质量检测|第三方检测|监测|测绘|勘察|设计|图审|可研|可行性研究|审计|评估|施工|总承包|epc|采购|服务|工程|项目)+$",
-                    re.IGNORECASE,
-                )
-                for row in stem_rows:
-                    cpid = row["cand_pid"]
-                    if not isinstance(cpid, str) or not cpid.startswith("pp_") or cpid in candidates:
-                        continue
-                    s1 = _scope_stem_re.sub("", row["src_title"] or "").strip()
-                    s2 = _scope_stem_re.sub("", row["cand_title"] or "").strip()
-                    if len(s1) >= 10 and len(s2) >= 10 and (s1 == s2 or dice_3gram(s1, s2) >= 0.85):
-                        s_scope = row["src_scope"] or "main"
-                        c_scope = row["cand_scope"] or "main"
-                        if s_scope != "main" and c_scope == "main":
-                            rel = "parent_main"
-                        elif s_scope == "main" and c_scope != "main":
-                            rel = "child_ancillary"
-                        else:
-                            rel = "sibling_scope"
-                        candidates.setdefault(cpid, (rel, c_scope))
-
                 if has_clusters:
                     cluster_rows = conn.execute(
                         text(f"""
@@ -668,6 +635,83 @@ class Queries:
                         cpid = row["cand_pid"]
                         if isinstance(cpid, str) and cpid.startswith("pp_"):
                             candidates.setdefault(cpid, ("same_cluster", row["cand_scope"] or "main"))
+
+                # Same-program stem & cross-scope stem matching within same buyer (equiv_key or buyer_name_norm), compatible province, and +-365d window
+                stem_rows = conn.execute(
+                    text(f"""
+                        WITH seed AS (
+                            SELECT fact_id, scope, buyer_equiv_key, buyer_name_norm, province_prefix,
+                                   core_title_norm, effective_pub_at
+                            FROM dom_notice_canonical_keys
+                            WHERE fact_id = ANY(:mids)
+                              AND core_title_norm IS NOT NULL
+                        ),
+                        stem_cands AS (
+                            SELECT
+                                k2.fact_id,
+                                k2.project_id,
+                                s.scope AS src_scope,
+                                k2.scope AS cand_scope,
+                                s.core_title_norm AS src_title,
+                                k2.core_title_norm AS cand_title,
+                                k2.effective_pub_at
+                            FROM seed s
+                            JOIN dom_notice_canonical_keys k2
+                              ON k2.fact_id <> s.fact_id
+                             AND s.buyer_equiv_key IS NOT NULL
+                             AND k2.buyer_equiv_key = s.buyer_equiv_key
+                             AND (s.province_prefix = '' OR k2.province_prefix = '' OR s.province_prefix = k2.province_prefix)
+                             AND k2.core_title_norm IS NOT NULL
+                             AND k2.effective_pub_at BETWEEN s.effective_pub_at - interval '365 days'
+                                                         AND s.effective_pub_at + interval '365 days'
+                            UNION ALL
+                            SELECT
+                                k2.fact_id,
+                                k2.project_id,
+                                s.scope AS src_scope,
+                                k2.scope AS cand_scope,
+                                s.core_title_norm AS src_title,
+                                k2.core_title_norm AS cand_title,
+                                k2.effective_pub_at
+                            FROM seed s
+                            JOIN dom_notice_canonical_keys k2
+                              ON k2.fact_id <> s.fact_id
+                             AND s.buyer_name_norm IS NOT NULL
+                             AND k2.buyer_name_norm = s.buyer_name_norm
+                             AND (s.province_prefix = '' OR k2.province_prefix = '' OR s.province_prefix = k2.province_prefix)
+                             AND k2.core_title_norm IS NOT NULL
+                             AND k2.effective_pub_at BETWEEN s.effective_pub_at - interval '365 days'
+                                                         AND s.effective_pub_at + interval '365 days'
+                        )
+                        SELECT
+                            {proj_expr} AS cand_pid,
+                            k2.src_scope,
+                            k2.cand_scope,
+                            k2.src_title,
+                            k2.cand_title
+                        FROM stem_cands k2
+                        {cur_join}
+                        WHERE {proj_expr} IS NOT NULL
+                          AND {proj_expr} <> :pid
+                        ORDER BY k2.effective_pub_at DESC
+                        LIMIT 256
+                    """),
+                    {"mids": member_ids, "pid": pid},
+                ).mappings().all()
+                for row in stem_rows:
+                    cpid = row["cand_pid"]
+                    if not isinstance(cpid, str) or not cpid.startswith("pp_") or cpid in candidates:
+                        continue
+                    s_scope = row["src_scope"] or "main"
+                    c_scope = row["cand_scope"] or "main"
+                    if ProgramStemPolicy.matches_same_program(
+                        row["src_title"],
+                        row["cand_title"],
+                        src_scope=s_scope,
+                        cand_scope=c_scope,
+                    ):
+                        rel = ProgramStemPolicy.classify_relation(s_scope, c_scope)
+                        candidates.setdefault(cpid, (rel, c_scope))
 
             if len(approval_code) >= 10:
                 if cutoff is None:

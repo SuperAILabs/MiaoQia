@@ -145,6 +145,9 @@ def recompute_cluster_award_lines(
         return 0
     if acquire_locks:
         _advisory_lock_clusters(conn, [cluster_id])
+    from .award_line_sync import AwardLineProjectSyncService
+
+    AwardLineProjectSyncService.reconcile_cluster_project_metadata(conn, cluster_id)
     rows = conn.execute(
         text("""
             SELECT line_id, fact_id, source_id, notice_type, cluster_id, is_content_dup,

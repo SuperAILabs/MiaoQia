@@ -248,14 +248,25 @@ def _line_fact_with_defaults(fact: dict, cur_pub: object = None) -> dict:
     }
 
 
-def _cluster_stage_from_award_lines(rows: list[dict], approved_sources: frozenset[str]) -> str | None:
+def _cluster_stage_from_award_lines(
+    rows: list[dict],
+    approved_sources: frozenset[str],
+    *,
+    allow_row_project_stage: bool = True,
+) -> str | None:
     best_stage: str | None = None
     best_rank = 0
     for r in rows:
         sid = str(r.get("source_id") or "")
         if sid and sid not in approved_sources:
             continue
-        for cand in (r.get("project_stage"), _STAGE_FROM_NOTICE_TYPE.get(str(r.get("notice_type") or "").strip(), "announced")):
+        fallback_stage = _STAGE_FROM_NOTICE_TYPE.get(str(r.get("notice_type") or "").strip(), "announced")
+        cands = (
+            (r.get("project_stage"), fallback_stage)
+            if allow_row_project_stage or not r.get("project_id")
+            else (fallback_stage,)
+        )
+        for cand in cands:
             if isinstance(cand, str) and (rk := project_stage_rank(cand)) > best_rank:
                 best_rank = rk
                 best_stage = cand
@@ -1137,7 +1148,7 @@ class Projection:
         mutations, revisions = [], {}
         approved = decision.approved if decision is not None else frozenset()
         recomputed_clusters_cache: dict[str, list[dict]] = {}
-        fallback_resolved_cache: dict[str, tuple[list[dict], list[dict], str | None]] = {}
+        fallback_resolved_cache: dict[tuple[str, bool], tuple[list[dict], list[dict], str | None]] = {}
         projection_upserts: list[tuple[str, int, int, str, list[str], int]] = []
 
         for fact, kind, sources in candidates:
@@ -1203,11 +1214,19 @@ class Projection:
                             nbr["is_project_active"] = pa
                             nbr["is_budget_active"] = ba
                             fact_brand_lines.append(nbr)
-                        c_stage = _cluster_stage_from_award_lines(resolved_cl, approved)
+                        c_stage = _cluster_stage_from_award_lines(
+                            resolved_cl,
+                            approved,
+                            allow_row_project_stage=proj_meta is not None,
+                        )
                     else:
                         fact_lines = persisted_fl
                         fact_brand_lines = list(abl_by_fact.get(fid, ()))
-                        c_stage = _cluster_stage_from_award_lines(cluster_lines, approved)
+                        c_stage = _cluster_stage_from_award_lines(
+                            cluster_lines,
+                            approved,
+                            allow_row_project_stage=proj_meta is not None,
+                        )
 
                     is_rep = any(bool(r.get("is_project_active")) for r in fact_lines)
                     is_dup = bool(fact_lines) and all(r.get("superseded_reason") == "content_dup" for r in fact_lines)
@@ -1219,7 +1238,8 @@ class Projection:
                     )
                     award_lines_pair = (fact_lines, fact_brand_lines)
                 elif (fb_cid := fb_cluster_id_by_fact.get(fid)) and fb_cid in fb_members_by_cluster:
-                    cached = fallback_resolved_cache.get(fb_cid)
+                    fb_cache_key = (fb_cid, proj_meta is not None)
+                    cached = fallback_resolved_cache.get(fb_cache_key)
                     if cached is None:
                         raw_cl: list[dict] = []
                         raw_br_by_fid: dict[str, list[dict]] = {}
@@ -1236,7 +1256,7 @@ class Projection:
                                 source_id=m_src,
                                 cluster_id=fb_cid,
                                 project_id=None,
-                                project_stage=mr.get("cur_project_stage") or derive_fallback_project_stage(m_doc),
+                                project_stage=(mr.get("cur_project_stage") if proj_meta is not None else None) or derive_fallback_project_stage(m_doc),
                                 is_content_dup=bool(mr.get("is_content_dup", False)),
                                 first_observed_at=mr.get("cur_first_observed_at"),
                                 published_at_override=mr.get("cur_published_at"),
@@ -1253,10 +1273,14 @@ class Projection:
                                 published_at_override=mr.get("cur_published_at"),
                             )
                         res_cl = resolve_cluster_line_activity(raw_cl, excluded_sources=unapproved_fb)
-                        fb_stage = _cluster_stage_from_award_lines(res_cl, approved)
+                        fb_stage = _cluster_stage_from_award_lines(
+                            res_cl,
+                            approved,
+                            allow_row_project_stage=proj_meta is not None,
+                        )
                         all_fb_brands = [br for brs in raw_br_by_fid.values() for br in brs]
                         cached = (res_cl, all_fb_brands, fb_stage)
-                        fallback_resolved_cache[fb_cid] = cached
+                        fallback_resolved_cache[fb_cache_key] = cached
                     res_cl, all_fb_brands, fb_stage = cached
                     fact_lines = [r for r in res_cl if str(r["fact_id"]) == fid]
                     fact_sa = any(bool(r.get("is_stage_active")) for r in fact_lines)

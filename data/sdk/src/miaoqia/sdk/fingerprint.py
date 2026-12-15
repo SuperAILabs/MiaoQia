@@ -539,10 +539,14 @@ def normalize_core_title(title: str | None) -> str:
         head = s[: sep_m.start()].strip()
         tail = s[sep_m.end() :].strip()
         tail_compact = _PUNCT_SPACE_RE.sub("", tail).lower()
-        if len(tail_compact) < 8 or not head:
+        if len(tail_compact) < 4 or not head:
             continue
         head_no_stage = _CORE_TITLE_STAGE_SUFFIX_RE.sub("", head).strip()
         if head_no_stage == head:
+            continue
+        tok_tail = extract_subproject_or_lot_token(None, tail)
+        tok_head = extract_subproject_or_lot_token(None, head_no_stage)
+        if tok_tail is not None and tok_tail != tok_head:
             continue
         head_compact = _PUNCT_SPACE_RE.sub("", head_no_stage).lower()
         if len(head_compact) >= len(tail_compact) and head_compact.startswith(tail_compact):

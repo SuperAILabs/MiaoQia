@@ -1452,19 +1452,19 @@ def test_inv01_and_inv07_award_lines_checks(gate_dbs):
     with psycopg.connect(gate_dbs["dom"]) as dc:
         dc.execute(
             "INSERT INTO dom_award_lines("
-            "line_id, fact_id, fact_version, source_id, notice_type, cluster_id, lot_key_norm, stage, stage_rank, "
+            "line_id, fact_id, fact_version, source_id, notice_type, project_id, cluster_id, lot_key_norm, stage, stage_rank, "
             "is_stage_active, is_project_active, is_budget_active, winner_name, winner_org_id, lot_amount_cny, full_lot_award_cny, pro_rata_amount_cny, "
             "effective_amount_cny, allocation_method, winner_evidence_ref, published_at, observed_at"
-            ") VALUES (%s, %s, 1, 'shenzhen-ggzy', 'award', %s, '1', 'award', 2, true, true, false, '迈瑞医疗股份有限公司', %s, 2400000, 2400000, 2400000, 2400000, 'lot_total', %s, %s, %s)",
-            (lid, seeded["f_id"], seeded["pcl_id"], seeded["state"]["org_id"], seeded["ev_win"], now, now),
+            ") VALUES (%s, %s, 1, 'shenzhen-ggzy', 'award', %s, %s, '1', 'award', 2, true, true, false, '迈瑞医疗股份有限公司', %s, 2400000, 2400000, 2400000, 2400000, 'lot_total', %s, %s, %s)",
+            (lid, seeded["f_id"], seeded["pp_id"], seeded["pcl_id"], seeded["state"]["org_id"], seeded["ev_win"], now, now),
         )
         dc.execute(
             "INSERT INTO dom_award_brand_lines("
-            "line_id, fact_id, fact_version, source_id, notice_type, cluster_id, lot_key_norm, stage, stage_rank, "
+            "line_id, fact_id, fact_version, source_id, notice_type, project_id, cluster_id, lot_key_norm, stage, stage_rank, "
             "is_stage_active, is_project_active, is_budget_active, brand, attribution_basis, winner_org_ids, "
             "award_amount_cny, effective_amount_cny, brand_evidence_ref, published_at, observed_at"
-            ") VALUES (%s, %s, 1, 'shenzhen-ggzy', 'award', %s, '1', 'award', 2, true, true, false, '迈瑞', 'item', %s, 2400000, 2400000, %s, %s, %s)",
-            ("abl_" + "0123456789ABCDEFGHJKMNPQRS", seeded["f_id"], seeded["pcl_id"], [seeded["state"]["org_id"]], seeded["ev_win"], now, now),
+            ") VALUES (%s, %s, 1, 'shenzhen-ggzy', 'award', %s, %s, '1', 'award', 2, true, true, false, '迈瑞', 'item', %s, 2400000, 2400000, %s, %s, %s)",
+            ("abl_" + "0123456789ABCDEFGHJKMNPQRS", seeded["f_id"], seeded["pp_id"], seeded["pcl_id"], [seeded["state"]["org_id"]], seeded["ev_win"], now, now),
         )
         dc.commit()
 
@@ -2149,5 +2149,69 @@ def test_wave20_inv05_catches_disqualification_reqs_on_non_tender_notices_real_p
             r5 = check_inv05_yield_and_classification(dom_db, excluded_sources=set())
             assert r5["status"] == "FAIL"
             assert r5["metrics"]["stale_disqualification_req_count"] == 3
+    finally:
+        dom_db.close()
+
+
+def test_batch_a_inv07_catches_award_line_project_id_drift_real_pg(gate_dbs):
+    """Batch A (M2.3): INV-07 fails P0 on dom_award_lines / dom_award_brand_lines project_id drift and passes once synced."""
+    from sqlalchemy import text
+
+    from miaoqia.domain_intelligence.application.award_line_sync import AwardLineProjectSyncService
+    from miaoqia.domain_intelligence.application.award_lines import sync_award_lines_for_notice
+    from miaoqia.kernel import reqctx
+    from miaoqia.runtime_data.invariant_gate import check_inv07_parity_replay_and_smoke
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = db.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        with reqctx.use(reqctx.service("test-batch-a-gate")), dom_db.tx() as conn:
+            row = conn.execute(
+                text("""
+                    SELECT dv.content, c.source_id, df.source_key, c.project_id, c.project_stage
+                    FROM dom_proc_notices_current c
+                    JOIN dom_facts df ON df.id = c.fact_id
+                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                    WHERE c.fact_id = :fid
+                """),
+                {"fid": seeded["f_id"]},
+            ).mappings().one()
+            import copy as _copy
+
+            fact_content = _copy.deepcopy(row["content"])
+            fact_content["lots"][0]["bid_results"][0]["awarded_items"] = [
+                {"name": {"value": "监护仪", "prov": {"evidence_ref": seeded["ev_win"]}}, "brand": {"value": "迈瑞", "prov": {"evidence_ref": seeded["ev_win"]}}},
+            ]
+            sync_award_lines_for_notice(
+                conn,
+                fact_content,
+                source_id=str(row["source_id"]),
+                source_key=str(row["source_key"]),
+                cluster_id=seeded["pcl_id"],
+                project_id=seeded["pp_id"],
+                project_stage="awarded",
+                excluded_sources=set(),
+            )
+        with psycopg.connect(gate_dbs["dom"]) as c:
+            c.execute("UPDATE dom_award_lines SET project_id = NULL WHERE fact_id = %s", (seeded["f_id"],))
+            c.execute("UPDATE dom_award_brand_lines SET project_id = 'pp_01ZZZZZZZZZZZZZZZZZZZZZZ' WHERE fact_id = %s", (seeded["f_id"],))
+            c.commit()
+
+        with reqctx.use(reqctx.service("test-batch-a-gate")):
+            r7_bad = check_inv07_parity_replay_and_smoke(dom_db, excluded_sources=set())
+            assert r7_bad["status"] == "FAIL"
+            assert r7_bad["severity"] == "P0"
+            assert r7_bad["metrics"]["award_lines_project_id_drift"] == 1
+            assert r7_bad["metrics"]["award_brand_lines_project_id_drift"] == 1
+            assert any("project_id_drift=1" in f for f in r7_bad["failures"])
+
+            res = AwardLineProjectSyncService.sync_all_drifted_project_metadata(dom_db, batch_size=10)
+            assert res["award_lines_updated"] == 1
+            assert res["brand_lines_updated"] == 1
+
+            r7_ok = check_inv07_parity_replay_and_smoke(dom_db, excluded_sources=set())
+            assert r7_ok["metrics"]["award_lines_project_id_drift"] == 0
+            assert r7_ok["metrics"]["award_brand_lines_project_id_drift"] == 0
+            assert r7_ok["status"] == "PASS"
     finally:
         dom_db.close()

@@ -832,18 +832,6 @@ func publicDiscoveryFields(fact dataapi.Fact) (publicFactFields, error) {
 	return fields, nil
 }
 
-func isSixDigits(s string) bool {
-	if len(s) != 6 {
-		return false
-	}
-	for i := 0; i < 6; i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func effectiveRegionCodeFromRaw(raw string, rightsTags []string) string {
 	return canon.EffectiveRegionCode(raw, "", rightsTags)
 }
@@ -910,8 +898,6 @@ var (
 	emallSmallOrderRe          = regexp.MustCompile(`网上超市|电子卖场|政采云超市|徽采云|竞价超市|定点直购`)
 	unitRatePrefixRe           = regexp.MustCompile(`(?:(?:综合单价|固定单价|控制单价|单价|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])`)
 	explicitTotalPriceLabelRe  = regexp.MustCompile(`(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]`)
-	junkLotNamePrefixRe        = regexp.MustCompile(`^[□■☑✓√¨£￡]`)
-	junkLotNameClauseRe        = regexp.MustCompile(`^(?:允许进口|不允许进口|不接受进口|接受进口|是否允许进口|专门面向|非专门面向|是否专门面向|中标(?:人|供应商)|成交供应商|投标人)|(?:严格按合同约定|按招标文件要求|响应招标文件|详见(?:招标|采购|磋商|谈判)?文件|详见附件|未提供不分包声明)`)
 	subprojectCodeRe           = regexp.MustCompile(`(?:^|[-_/])(XM[0-9]{1,6})(?:$|[-_/])`)
 	alphanumLotCodeRe          = regexp.MustCompile(`(?:^|[^A-Za-z0-9])([A-Z]{2,8}(?:-[A-Z0-9]{1,8}){1,3}-?(?:SG|TJ|JL|BD|JD|LM|QL|SD|FZ|JA|ZB|GC)[0-9]{1,3}[A-Z]?|(?:SG|TJ|JL|BD|JD|LM|QL|SD)-?[0-9]{1,3}[A-Z]?)(?:$|[^A-Za-z0-9])`)
 	lotSegPat1Re               = regexp.MustCompile(`第\s*([一二三四五六七八九十0-9]+)\s*(?:标段|标包|分包|包件|标项|包)`)
@@ -945,11 +931,8 @@ var (
 	servicesInferTitleRe       = regexp.MustCompile(`(?i)物业管理|物业服务|保安服务|安保服务|保洁服务|环卫保洁|运维服务|运行维护|维保服务|维护服务|软件开发|信息化运维|无人机运维|技术服务|咨询服务|审计服务|法律服务|检测服务|检验服务|评估服务|培训服务|租赁服务|车辆租赁|运输服务|物流服务|配送服务|代理服务|服务采购|服务项目|运维项目|系统运维|信息系统|管理系统|质控平台|管理平台|服务平台|云服务平台|视频会议系统|升级改造|适配改造|对接开发|系统开发|系统建设|功能扩展|软件采购|数据中心|整合项目|系统整合|智慧校园|智慧医院|智慧政务|智慧城市|智慧园区|智慧交通|数字化转型|数字化建设|大数据平台|数据平台|云平台|AI平台|人工智能|大模型|智能体|系统集成|集成服务|信息系统集成|网络安全|信息安全|等保|等级保护|密评|信创改造|国产化替代|国产化改造|OA系统|ERP|HIS|PACS|LIS|EMR|电子病历|互联网医院|网站建设|门户建设|专线|宽带接入|数据治理|云算力|算力租赁|云主机|云存储|云资源|政府采购服务|经办服务|保险服务|餐饮服务|食堂服务|清运服务|清扫服务|垃圾清运|卫生保洁|绿化养护|管养服务|养护服务|运营服务|托管服务|外包服务|金融服务|印刷服务|广告服务|会议服务|会务服务|翻译服务|安保|保安|物业|保洁|溯源项目|监测项目|监测服务|代建服务|评估及训练|第三方服务|技术支持服务|维保|维修保养|决算审核|财务决算|审计项目|专项审计|造价审核|预算评审|服务系统|服务门户|资源配置建设|能力建设|土地承包|洗涤服务|布类洗涤|管护项目|管护服务|绿化管护|行道树管护|运行服务|污染溯源|信息化建设|照护服务|养护管理|中转运营|运营项目|变更调查|调查项目|水生态调查|调查与评估|增殖放流|培育项目|服务外包|辅助服务|定点会议场所|会议场所|第三方检测|研究项目|平台服务|管理服务|后勤服务|服务保障|道路养护|养护项目|风险普查|数据更新|系统升级|划界复核|复核项目|可行性报告|报告编制|安全鉴定|抗震鉴定|辅警服务|交通辅警|广告投放|运输外包|委办运输|作业服务|环卫作业|链路租赁|电子期刊数据库|期刊数据库|设备维护|安全秩序管理`)
 	goodsInferTitleRe          = regexp.MustCompile(`(?i)医疗设备|医疗器械|医用设备|设备采购|仪器采购|物资采购|货物采购|材料采购|家具采购|图书采购|教材采购|车辆采购|公务用车|食材采购|粮油采购|耗材采购|药品采购|办公用品|办公设备|计算机采购|服务器采购|空调采购|电梯采购|彩超|磁共振|核磁|呼吸机|监护仪|分析仪|内窥镜|PCR仪|荧光定量PCR|病房基础设备|耳鼻喉科设备|口腔设备|检验设备|监护设备|消毒供应|内镜系统|骨科设备|康复类?设备|正电子发射|PET-?CT|测试仪|测定仪|衍射仪|显微镜|切片机|测序仪|质谱仪|色谱仪|光谱仪|试验机|实验设备|科研设备|教学设备|仪器设备|成像设备|影像设备|服务器|超融合|交换机|路由器|负载均衡|存储设备|算力设备|智算设备|集群设备|超节点|信创终端|信创电脑|安全设备|密码机|堡垒机|拼接屏|监控设备|摄像机|门禁设备|机柜|UPS|视频会议设备|防火墙|空调机组|制冷机组|灭火器|冰箱|冷柜|电梯|钢丝绳|阀门|导轨|EDA工具|训练系统|测量系统|测试系统|地胶|健身器材|换笼柜|生物安全柜|器具|信号源|肥料|相机|蓄水罐|水罐|无人机|食材|奶粉|零食|办公家具|教学家具|网络设备|安防设备|消防设备|专用设备|通用设备|空调|电脑|计算机|打印机|投影仪|一体机|显示屏|LED屏|大屏|车辆|救护车|消防车|环卫车|清洗车|垃圾车|乘用车|客车|货车|图书|教材|被装|服装|校服|家具|厨具|厨房设备|净水设备|照明灯具|灯具|电缆|管材|管道|变压器|配电柜|开关柜|水泵|风机|锅炉|制冷设备|发电设备|充电桩|设施设备|声光电设备|食品设备|设备更新|含设备|设备一批|一批设备|记录仪|刺激仪|复苏机|灭菌器|玩教具|教具|慰问品|面粉|米面|食用油|粮油|接触线|部件|器材|仪器|质谱|医疗耗材|检测试剂|试剂|腹腔镜|宫腔镜|X射线|胃镜|肠镜|执法装备|救援装备|特种装备|号牌|慰问项目|会员福利|职工福利|奖牌|奖杯|奖状|牵引车|直放站设备|健身驿站|数控车削中心|政府采购货物|取证终端|米、面、油|试验装置|潜标系统|救生类?器材|生日蛋糕|块石|石料|碎石|材料框架采购|物资框架采购`)
 	goodsExcludeRe             = regexp.MustCompile(`施工|工程|维保|维修|保养|维护|运维|运营|服务|监理|设计|咨询|检测|代理|租赁`)
-	smallFacilityTitleRe       = regexp.MustCompile(`学校|中学|小学|幼儿园|运动场|操场|村|社区|厕所|公厕|路灯|食堂|宿舍`)
-	majorInfraExemptRe         = regexp.MustCompile(`城中村|片区|高速|铁路|地铁|轨道交通|机场|港口|跨海|特大桥|核电|电站|水库|产业园|城市更新|EPC总承包|工程总承包`)
-	oemAuthReqPosRe            = regexp.MustCompile(`(?:原厂|制造商|生产厂家|生产厂商|生产企业|品牌|产品|代理商|经销|总代理|厂商)\s*(?:项目)?(?:专项)?(?:授权|售后服务承诺)|授权书|授权函|售后服务承诺函`)
-	oemAuthReqNegRe            = regexp.MustCompile(`无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权`)
-	minValidPublishedAt        = time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
+	smallFacilityTitleRe = regexp.MustCompile(`学校|中学|小学|幼儿园|运动场|操场|村|社区|厕所|公厕|路灯|食堂|宿舍`)
+	majorInfraExemptRe   = regexp.MustCompile(`城中村|片区|高速|铁路|地铁|轨道交通|机场|港口|跨海|特大桥|核电|电站|水库|产业园|城市更新|EPC总承包|工程总承包`)
 )
 
 func parseMultiLotRawCNYRat(rawText string) (*big.Rat, bool) {
@@ -1306,10 +1289,6 @@ func (f publicFactFields) deriveAwardCNY() (float64, bool) {
 		return 0, false
 	}
 	return quantizeCNYRat(finalRat)
-}
-
-func normalizeOrgText(raw string) string {
-	return canon.CleanOrgName(raw)
 }
 
 func isJunkOrgName(raw string) bool {
@@ -1857,14 +1836,6 @@ func (f publicFactFields) deriveLotSumRat(top *publicMoneyField, allowMultiLot b
 	return total, true
 }
 
-func (f publicFactFields) deriveLotSumCNY(top *publicMoneyField, lotGetter func(publicLotFields) *publicMoneyField) (float64, bool) {
-	total, ok := f.deriveLotSumRat(top, false, lotGetter)
-	if !ok {
-		return 0, false
-	}
-	return quantizeCNYRat(total)
-}
-
 var lotTokenMap = map[string]string{
 	"一": "1", "Ⅰ": "1", "二": "2", "Ⅱ": "2", "三": "3", "Ⅲ": "3",
 	"四": "4", "Ⅳ": "4", "五": "5", "Ⅴ": "5", "六": "6", "Ⅵ": "6",
@@ -2328,6 +2299,7 @@ func (f *publicFactFields) effectiveProcurementCategory() string {
 func (f publicFactFields) effectiveAuthorizationRequired() (bool, bool) {
 	hasAny := false
 	hasFalse := false
+	var texts []string
 	for _, lot := range f.Lots {
 		if lot.AuthorizationRequired != nil {
 			hasAny = true
@@ -2337,13 +2309,13 @@ func (f publicFactFields) effectiveAuthorizationRequired() (bool, bool) {
 			hasFalse = true
 		}
 		for _, req := range lot.Requirements {
-			if req.Kind == "authorization" {
-				t := strings.TrimSpace(req.Text.Value)
-				if t != "" && oemAuthReqPosRe.MatchString(t) && !oemAuthReqNegRe.MatchString(t) {
-					return true, true
-				}
+			if req.Kind == "authorization" && strings.TrimSpace(req.Text.Value) != "" {
+				texts = append(texts, req.Text.Value)
 			}
 		}
+	}
+	if okReq, hasSig := canon.ExtractOEMAuthRequired(texts); hasSig && okReq {
+		return true, true
 	}
 	if hasAny && hasFalse {
 		return false, true
@@ -2353,14 +2325,6 @@ func (f publicFactFields) effectiveAuthorizationRequired() (bool, bool) {
 
 func isPureGuardNotice(title string) bool {
 	return canon.IsPureGuardNotice(title, "")
-}
-
-func isBlockedMedicalNotice(title string) bool {
-	return canon.IsBlockedMedicalTitle(title, "")
-}
-
-func isBlockedOfficeSuppliesNotice(title string) bool {
-	return canon.IsBlockedOfficeSuppliesTitle(title)
 }
 
 func (f publicFactFields) hasCategory(code string) bool {
@@ -2529,14 +2493,6 @@ func (f publicFactFields) lotBoolFlag(getter func(publicLotFields) *bool) (bool,
 	return false, false
 }
 
-func normalizeBrand(raw string) string {
-	return canon.NormalizeBrand(raw)
-}
-
-func isJunkBrand(raw string) bool {
-	return canon.IsJunkBrand(raw, false)
-}
-
 func splitBrandsSafe(raw string) []string {
 	var parts []string
 	var cur strings.Builder
@@ -2582,8 +2538,6 @@ func appendSplitBrands(dst []string, raw string, isMedical bool) []string {
 	}
 	return dst
 }
-
-var orgBrandKeywordSuffixes = []string{"医院", "大学", "学院", "局", "委", "办", "政府", "事务所", "代理", "咨询"}
 
 func collectBrandMaskOrgs(f publicFactFields) []string {
 	var out []string
@@ -2649,54 +2603,11 @@ func maskOrgNamesForBrands(text string, orgs []string) string {
 	return masked
 }
 
-func isOrgLikeBrandKeyword(kw string, orgs []string) bool {
-	if kw == "" {
-		return true
-	}
-	for _, o := range orgs {
-		if kw == o || strings.Contains(o, kw) {
-			return true
-		}
-	}
-	for _, suf := range orgBrandKeywordSuffixes {
-		if strings.HasSuffix(kw, suf) {
-			return true
-		}
-	}
-	return false
-}
-
-var branchOrgSuffixRe = regexp.MustCompile(`(公司|集团|院|所)(?:[（(]?[\p{Han}A-Za-z0-9]{1,10}[）)]?)?(?:分公司|办事处|营业部|代表处)$`)
-
 func ownerBrandsExactOrBranch(org *publicOrgField, allowBranchStrip bool) []string {
 	if org == nil {
 		return nil
 	}
-	raw := strings.TrimSpace(org.NameRaw)
-	if raw == "" {
-		return nil
-	}
-	cands := []string{raw}
-	if cleaned := strings.TrimSpace(canon.CleanOrgName(raw)); cleaned != "" && !slices.Contains(cands, cleaned) {
-		cands = append(cands, cleaned)
-	}
-	if allowBranchStrip {
-		for _, base := range append([]string(nil), cands...) {
-			stripped := strings.TrimSpace(branchOrgSuffixRe.ReplaceAllString(base, "${1}"))
-			if stripped != "" && !slices.Contains(cands, stripped) {
-				cands = append(cands, stripped)
-			}
-		}
-	}
-	var out []string
-	for _, c := range cands {
-		for _, ob := range canon.OwnerBrandsForOrg(c) {
-			if ob != "" && !slices.Contains(out, ob) {
-				out = append(out, ob)
-			}
-		}
-	}
-	return out
+	return canon.OwnerBrandsExactOrBranch(org.NameRaw, allowBranchStrip)
 }
 
 func (f *publicFactFields) brands() []string {
@@ -2817,108 +2728,17 @@ func (f publicFactFields) requirements() []string {
 	return out
 }
 
-var negatedSMEMarkers = []string{
-	"非专门面向",
-	"不属于专门面向",
-	"不专门面向",
-	"不是专门面向",
-	"未专门面向",
-	"非面向中小企业",
-	"不面向中小企业",
-	"不适用",
-	"不宜专门面向",
-	"不适宜专门面向",
-	"是否专门面向中小企业：否",
-	"是否专门面向中小企业:否",
-	"专门面向中小企业：否",
-	"专门面向中小企业:否",
-	"是否专门面向中小企业采购：否",
-	"是否专门面向中小企业采购:否",
-	"专门面向中小企业采购：否",
-	"专门面向中小企业采购:否",
-	"是否专门面向中小企业采购项目：否",
-	"是否专门面向中小企业采购项目:否",
-}
-
-var nonReservedSMEMarkers = []string{
-	"预留采购份额或价格折扣",
-	"或价格折扣",
-	"价格评审优惠",
-	"评审价格扣除",
-	"享受价格扣除",
-}
-
-var (
-	smeHasCheckedRe      = regexp.MustCompile(`[■☑✓√þ]|(?:^|[\s：:，,])R(?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利)`)
-	smeHasUncheckedRe    = regexp.MustCompile(`[□¨£￡]`)
-	smeUncheckedClauseRe = regexp.MustCompile(`[□¨£￡]\s*[^■☑✓√þ□¨£￡。；;，,\n]+`)
-	smeStandaloneRRe     = regexp.MustCompile(`(^|[\s：:，,])R((?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利))`)
-	smeSpaceRe           = regexp.MustCompile(`\s+`)
-	smeTitleSuffixRe     = regexp.MustCompile(`(?:项目|公告|公示)[。；，,！!]*$`)
-	smePolicyCueRe       = regexp.MustCompile(`专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函`)
-	smeReservedPosRe     = regexp.MustCompile(`专门面向|预留|仅限.{0,6}(?:中小|小微|小型|微型)|仅面向.{0,6}(?:中小|小微|小型|微型)`)
-)
-
-func cleanSMEPolicy(s string) string {
-	cleaned := strings.TrimSpace(s)
-	if cleaned == "" {
-		return ""
-	}
-	if (strings.ContainsRune(cleaned, '□') || strings.ContainsRune(cleaned, '\uf06f')) && !smeHasCheckedRe.MatchString(cleaned) && !strings.ContainsRune(cleaned, '￡') {
-		return ""
-	}
-	if smeHasCheckedRe.MatchString(cleaned) && smeHasUncheckedRe.MatchString(cleaned) {
-		cleaned = smeUncheckedClauseRe.ReplaceAllString(cleaned, " ")
-	}
-	cleaned = strings.Map(func(r rune) rune {
-		if strings.ContainsRune("￡£■□☑√✓●◆▪·þ¨▇", r) {
-			return ' '
-		}
-		return r
-	}, cleaned)
-	cleaned = smeStandaloneRRe.ReplaceAllString(cleaned, "${1} ${2}")
-	cleaned = strings.TrimLeft(cleaned, "R ")
-	cleaned = smeSpaceRe.ReplaceAllString(cleaned, " ")
-	cleaned = strings.ReplaceAll(cleaned, " ：", "：")
-	cleaned = strings.ReplaceAll(cleaned, "： ", "：")
-	cleaned = strings.ReplaceAll(cleaned, " 。", "。")
-	return strings.TrimSpace(cleaned)
-}
-
-func isNegatedSMEPolicy(s string) bool {
-	compact := strings.Join(strings.Fields(s), "")
-	if compact == "" {
-		return true
-	}
-	if smeTitleSuffixRe.MatchString(compact) && !smePolicyCueRe.MatchString(compact) {
-		return true
-	}
-	for _, marker := range negatedSMEMarkers {
-		if strings.Contains(compact, marker) {
-			return true
-		}
-	}
-	if !strings.Contains(compact, "专门面向") {
-		for _, marker := range nonReservedSMEMarkers {
-			if strings.Contains(compact, marker) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (f publicFactFields) smePolicies() []string {
 	var out []string
 	for _, lot := range f.Lots {
 		if lot.Conditions != nil {
-			if s := cleanSMEPolicy(lot.Conditions.SMEPolicy.Value); s != "" && !isNegatedSMEPolicy(s) {
+			if s := canon.CleanSMEPolicy(lot.Conditions.SMEPolicy.Value); s != "" && !canon.IsNegatedSMEPolicy(s) {
 				out = append(out, s)
 			}
 		}
 	}
 	if f.Contract != nil && f.Contract.Conditions != nil {
-		if s := cleanSMEPolicy(f.Contract.Conditions.SMEPolicy.Value); s != "" && !isNegatedSMEPolicy(s) {
+		if s := canon.CleanSMEPolicy(f.Contract.Conditions.SMEPolicy.Value); s != "" && !canon.IsNegatedSMEPolicy(s) {
 			out = append(out, s)
 		}
 	}
@@ -2926,21 +2746,7 @@ func (f publicFactFields) smePolicies() []string {
 }
 
 func classifySMEReserved(raw string) (bool, bool) {
-	cleaned := cleanSMEPolicy(raw)
-	if cleaned == "" {
-		return false, false
-	}
-	compact := strings.Join(strings.Fields(cleaned), "")
-	if smeTitleSuffixRe.MatchString(compact) && !smePolicyCueRe.MatchString(compact) {
-		return false, false
-	}
-	if isNegatedSMEPolicy(cleaned) {
-		return false, true
-	}
-	if smeReservedPosRe.MatchString(compact) {
-		return true, true
-	}
-	return false, false
+	return canon.ClassifySMEReserved(raw)
 }
 
 func (f publicFactFields) smeReserved() (bool, bool) {
@@ -3518,7 +3324,7 @@ func (f publicFactFields) searchableTexts(refID string, winnerNames []string, wi
 
 	var lotNames, itemNames, scopes, itemSpecs, flexTexts []string
 	for _, lot := range f.Lots {
-		if n := strings.TrimSpace(lot.Name.Value); n != "" && !junkLotNamePrefixRe.MatchString(n) && !junkLotNameClauseRe.MatchString(n) {
+		if n := strings.TrimSpace(lot.Name.Value); n != "" && !canon.IsJunkLotName(n) {
 			lotNames = append(lotNames, n)
 		}
 		for _, item := range lot.Items {

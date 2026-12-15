@@ -1,0 +1,228 @@
+"""Batch A domain policies & real-PG ground-truth regressions documented from Round 24 evidence."""
+from __future__ import annotations
+
+import copy
+import dataclasses
+import types
+
+from miaoqia import domain_intelligence
+from miaoqia.domain_intelligence.api import Basis
+from miaoqia.domain_intelligence.application import projects
+from miaoqia.domain_intelligence.domain.bidder_merge import BidderMergePolicy
+from miaoqia.domain_intelligence.domain.program_grouping import ProgramStemPolicy
+from miaoqia.domain_intelligence.domain.project_lots import LotKeyCanonicalizer
+from miaoqia.kernel import ids, reqctx
+from miaoqia.sdk.fingerprint import normalize_core_title
+
+from test_facts import plane  # noqa: F401
+from test_projects import _materialize, _projects, _revisions
+
+
+def _admit_all_public(conn, source_ids):
+    return set(source_ids)
+
+
+def test_bidder_merge_policy_dedups_candidates_and_upgrades_unit_price():
+    """R24 provenance:
+    - pp_01M9650H012W0GQ9MVCZDFDFHP (ntc_01M9650GZMKB8A00FCHHZ7EV1X): duplicate Rank 1 & Rank 3 candidates (one with price, one without).
+    - pp_01M9TDRK51FY5BKB24W3WGJ78Q (ntc_01M97FQW2GB8E60XXYM1TCD5XM unit=24.7M + ntc_01M9MF1A6FMWXJ8DF18DGV3JZ9 total=98.8M).
+    """
+    prov = {"method": "rule", "extractor": "proc.result-notice@0.2.26", "confidence": 0.95, "evidence_ref": ids.new("ev")}
+    cands: list[dict] = []
+    idx: dict[str, int] = {}
+    for br in [
+        {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "中国电力工程顾问集团西北电力设计院有限公司", "prov": prov}, "price": {"value": "5582000000", "currency": "CNY", "prov": prov}, "price_kind": "total"},
+        {"stage": "candidate", "rank": 3, "bidder": {"name_raw": "中国能源建设集团广东省电力设计研究院有限公司", "prov": prov}, "price": {"value": "5869990000", "currency": "CNY", "prov": prov}, "price_kind": "total"},
+        {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "中国电力工程顾问集团西北电力设计院有限公司", "prov": prov}},
+        {"stage": "candidate", "bidder": {"name_raw": "中国能源建设集团广东省电力设计研究院有限公司", "prov": prov}, "consortium_members": [{"name_raw": "成员单位甲", "prov": prov}]},
+    ]:
+        BidderMergePolicy.merge_candidate_row(cands, idx, br, source_notice_id="ntc_01M9650GZMKB8A00FCHHZ7EV1X", orig_lot_key="1")
+    folded = BidderMergePolicy.fold_same_rank_candidate_consortiums(cands)
+    assert len(folded) == 2
+    assert folded[0]["price"]["value"] == "5582000000"
+    assert folded[1]["rank"] == 3 and folded[1]["price"]["value"] == "5869990000"
+    assert folded[1]["consortium_members"][0]["name_raw"] == "成员单位甲"
+
+    # Unit price (price_kind="unit") arrives before total price (price_kind="total") and must upgrade to total 98.8M.
+    wins: list[dict] = []
+    w_idx: dict[str, int] = {}
+    w_seen: set[tuple] = set()
+    flat_idx: set[int] = set()
+    BidderMergePolicy.merge_winner_row(wins, w_idx, w_seen, flat_idx, {
+        "stage": "award",
+        "is_winner": True,
+        "bidder": {"name_raw": "上海联影医疗科技股份有限公司", "prov": prov},
+        "price": {"value": "24700000", "currency": "CNY", "raw": "单价：24700000", "prov": prov},
+        "price_kind": "unit",
+        "price_kind_prov": prov,
+    })
+    BidderMergePolicy.merge_winner_row(wins, w_idx, w_seen, flat_idx, {
+        "stage": "award",
+        "is_winner": True,
+        "bidder": {"name_raw": "上海联影医疗科技股份有限公司", "prov": prov},
+        "price": {"value": "98800000", "currency": "CNY", "raw": "总价：98800000", "prov": prov},
+        "price_kind": "total",
+        "price_kind_prov": prov,
+    })
+    assert len(wins) == 1
+    assert wins[0]["price"]["value"] == "98800000"
+    assert wins[0]["price_kind"] == "total"
+
+    # Derive explicit awarded_items sum when top-level price is omitted.
+    wins2: list[dict] = []
+    BidderMergePolicy.merge_winner_row(wins2, {}, set(), set(), {
+        "stage": "award",
+        "is_winner": True,
+        "bidder": {"name_raw": "东软医疗系统股份有限公司", "prov": prov},
+        "awarded_items": [
+            {"name": {"value": "CT", "prov": prov}, "total_price": {"value": "66900000", "currency": "CNY", "prov": prov}},
+        ],
+    })
+    assert wins2[0]["price"]["value"] == "66900000"
+
+
+def test_lot_key_canonicalizer_single_lot_collapse_and_multi_lot_guard():
+    """R24 provenance: pp_01M91CAW5XXHNEAZG636V32DEP (ntc_01M9HRS01ZB9YG4YFF5KJ5SFGZ)
+    had Tender1 lot_key='定南县污水处理厂建设及旧厂提升改造项目', Tender2 lot_key='default', Award lot_key='1'.
+    """
+    prov = {"method": "rule", "extractor": "proc.tender-notice@0.5.8", "confidence": 0.95, "evidence_ref": ids.new("ev")}
+    t1 = {
+        "id": ids.new("ntc"),
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "定南县污水处理厂建设及旧厂提升改造项目招标公告", "prov": prov},
+        "lots": [{"lot_key": "定南县污水处理厂建设及旧厂提升改造项目", "name": {"value": "定南县污水处理厂建设及旧厂提升改造项目", "prov": prov}}],
+        "published_at": {"value": "2026-11-06T00:00:00Z", "precision": "second", "prov": prov},
+    }
+    t2 = {
+        "id": ids.new("ntc"),
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "定南县污水处理厂建设及旧厂提升改造项目补充招标公告", "prov": prov},
+        "lots": [{"lot_key": "default", "name": {"value": "定南县污水处理厂建设及旧厂提升改造项目", "prov": prov}}],
+        "published_at": {"value": "2026-11-18T00:00:00Z", "precision": "second", "prov": prov},
+    }
+    aw = {
+        "id": ids.new("ntc"),
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "定南县污水处理厂建设及旧厂提升改造项目中标结果公示", "prov": prov},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "中建三局集团有限公司", "prov": prov}}],
+        }],
+        "published_at": {"value": "2026-12-11T00:00:00Z", "precision": "second", "prov": prov},
+    }
+    body = projects._build_project_body([t1, t2, aw], ids.new("pp"))
+    assert len(body["lots"]) == 1
+    assert body["lots"][0]["lot_key"] == "1"
+    assert body["stage"] == "awarded"
+
+    # Negative control: genuine 2-lot tender where only 标段一 is awarded must remain 'announced'
+    assert LotKeyCanonicalizer.is_unpartitioned_or_title_echo_lot_key("标段一", project_title="定南县污水处理厂建设及旧厂提升改造项目", total_lots=1) is False
+    multi_lots = [{"lot_key": "标段一", "status": "awarded"}, {"lot_key": "标段二", "status": "open"}]
+    assert projects.compute_project_stage([t1, aw], merged_lots=multi_lots) == "announced"
+
+
+def test_normalize_core_title_strips_short_prefix_echo_and_preserves_distinct_lot():
+    """R24 provenance: 中铁建工 dup pp_* (ntc_01M9V3806NP5A3W1MYQEFR912Q vs ntc_01M9VY5PQKGR3SVPCMKNJ22CMS)."""
+    a = "穗港澳智造城项目09NGY-14地块勘察设计施工总承包工程中标结果公告"
+    b = "穗港澳智造城项目09NGY-14地块勘察设计施工总承包工程中标结果公告-穗港澳智造城"
+    assert normalize_core_title(a) == normalize_core_title(b)
+    # Negative control: trailing lot token '-标段二' must NOT be collapsed into '-标段一'
+    c = "某大桥建设工程中标结果公告-标段二"
+    assert normalize_core_title(c) != normalize_core_title("某大桥建设工程中标结果公告")
+
+
+def test_program_stem_policy_and_parent_projects_related_candidates_real_pg(plane):
+    """R24 provenance: 广州国际商业港 multi-package suite across main lots + ancillary监理/检测 + uscc/name split."""
+    assert ProgramStemPolicy.matches_same_program(
+        "广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包(标段一)",
+        "广州国际商业港项目一期工程数字基础设施监理",
+    )
+    assert ProgramStemPolicy.matches_same_program(
+        "广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包(标段一)",
+        "广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包(标段二)",
+    )
+    # Negative control: generic unrelated city tenders or same hospital buying MRI vs office chairs must NOT match
+    assert not ProgramStemPolicy.matches_same_program("某市人民医院核磁共振设备采购项目", "某市人民医院办公家具采购项目")
+    assert not ProgramStemPolicy.matches_same_program("2026年某区道路提升改造工程", "2026年某区管网改造工程")
+
+    _, dom_db, _, _, _ = plane
+    tender, _ = _revisions(plane)
+    buyer_uscc = "91440101MA9W123456"
+    buyer_name = "广州国际商业港建设开发有限公司"
+
+    f1 = copy.deepcopy(tender.facts[0])
+    f1["title"]["value"] = "广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包（标段一）招标公告"
+    f1["buyer"] = {"name_raw": buyer_name, "uscc": buyer_uscc, "prov": f1["buyer"]["prov"]}
+    f1["project_code"] = {"value": "GZSYG-2026-SG01", "prov": f1["title"]["prov"]}
+    f1["location"] = {"code": "440100", "name_raw": "广州市", "prov": f1["title"]["prov"]}
+    rev_seg1 = dataclasses.replace(
+        tender, source_id="guangzhou-ggzy", source_key="gz-syg-seg1",
+        rights_tags=("public:guangzhou-ggzy",), facts=(f1,),
+    )
+
+    f2 = copy.deepcopy(tender.facts[0])
+    f2["title"]["value"] = "广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包（标段二）招标公告"
+    # Deliberately omit USCC on seg2 to verify buyer_name_norm bridging!
+    f2["buyer"] = {"name_raw": buyer_name, "prov": f2["buyer"]["prov"]}
+    f2["project_code"] = {"value": "GZSYG-2026-SG02", "prov": f2["title"]["prov"]}
+    f2["location"] = {"code": "440100", "name_raw": "广州市", "prov": f2["title"]["prov"]}
+    rev_seg2 = dataclasses.replace(
+        tender, id=ids.new("exr"), snapshot_ref=ids.new("snp"),
+        source_id="guangzhou-ggzy", source_key="gz-syg-seg2",
+        rights_tags=("public:guangzhou-ggzy",), facts=(f2,),
+    )
+
+    f3 = copy.deepcopy(tender.facts[0])
+    f3["title"]["value"] = "广州国际商业港项目一期工程数字基础设施监理招标公告"
+    f3["buyer"] = {"name_raw": buyer_name, "prov": f3["buyer"]["prov"]}
+    f3["project_code"] = {"value": "GZSYG-2026-JL01", "prov": f3["title"]["prov"]}
+    f3["location"] = {"code": "440100", "name_raw": "广州市", "prov": f3["title"]["prov"]}
+    rev_sup = dataclasses.replace(
+        tender, id=ids.new("exr"), snapshot_ref=ids.new("snp"),
+        source_id="guangzhou-ggzy", source_key="gz-syg-sup",
+        rights_tags=("public:guangzhou-ggzy",), facts=(f3,),
+    )
+
+    f4 = copy.deepcopy(tender.facts[0])
+    f4["title"]["value"] = "广州白云机场配套市政道路绿化养护采购项目招标公告"
+    f4["buyer"] = {"name_raw": buyer_name, "uscc": buyer_uscc, "prov": f4["buyer"]["prov"]}
+    f4["project_code"] = {"value": "GZSYG-2026-OTHER", "prov": f4["title"]["prov"]}
+    f4["location"] = {"code": "440100", "name_raw": "广州市", "prov": f4["title"]["prov"]}
+    rev_unrelated = dataclasses.replace(
+        tender, id=ids.new("exr"), snapshot_ref=ids.new("snp"),
+        source_id="guangzhou-ggzy", source_key="gz-syg-other",
+        rights_tags=("public:guangzhou-ggzy",), facts=(f4,),
+    )
+
+    n1 = _materialize(plane, rev_seg1)[0]["id"]
+    n2 = _materialize(plane, rev_seg2)[0]["id"]
+    n3 = _materialize(plane, rev_sup)[0]["id"]
+    n4 = _materialize(plane, rev_unrelated)[0]["id"]
+
+    projs = _projects(plane)
+    assert len(projs) == 4
+    by_notice = {}
+    for p in projs:
+        for nid in p.get("notice_ids") or ():
+            by_notice[nid] = p
+
+    pid_seg1 = by_notice[n1]["id"]
+    pid_seg2 = by_notice[n2]["id"]
+    pid_sup = by_notice[n3]["id"]
+    pid_unrel = by_notice[n4]["id"]
+
+    class _StubProv:
+        def resolve(self, closure, *, deadline=None):
+            return [types.SimpleNamespace(dto=lambda: {"source_id": "guangzhou-ggzy", "tags": ["public:guangzhou-ggzy"]})]
+
+    with reqctx.use(dataclasses.replace(reqctx.service("test-parent-projects"), purpose="object_page")):
+        q = domain_intelligence.queries(dom_db, provenance=_StubProv(), allowed=lambda *_: True)
+        p_seg1 = q.get_fact(pid_seg1, Basis("current")).fact
+        related = q.related_project_candidates(p_seg1, Basis("current"))
+        rel_map = {rp["id"]: rtype for rp, rtype, _ in related}
+        assert rel_map.get(pid_seg2) == "sibling_scope"
+        assert rel_map.get(pid_sup) == "child_ancillary"
+        assert pid_unrel not in rel_map

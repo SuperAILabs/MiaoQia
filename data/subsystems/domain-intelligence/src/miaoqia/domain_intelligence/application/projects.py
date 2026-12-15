@@ -30,7 +30,10 @@ from miaoqia.sdk.fingerprint import (
 )
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
+from .award_line_sync import AwardLineProjectSyncService
+from ..domain.bidder_merge import BidderMergePolicy
 from ..domain.clustering import _STAGE_BUCKET_BY_TYPE, _extract_orig_ref_hints, _extract_sequence_batch_token
+from ..domain.project_lots import PLACEHOLDER_LOT_NAME_RE as _PLACEHOLDER_LOT_NAME_RE, LotKeyCanonicalizer
 from ..domain.notice_projection import (
     _EPC_TAIL_SERVICE_RE,
     _JOINT_WORKS_SUP_RE,
@@ -288,80 +291,13 @@ def _scrub_bid_result_entry(br: dict, *, is_medical: bool = False) -> dict:
     }
 
 
-def _strip_cand_internal_keys(c: dict) -> dict:
-    if "_source_notice_id" not in c and "_orig_lot_key" not in c:
-        return c
-    return {k: v for k, v in c.items() if k not in ("_source_notice_id", "_orig_lot_key")}
-
-
-def _fold_same_rank_candidate_consortiums(cands: list[dict]) -> list[dict]:
-    if len(cands) < 2:
-        return [_strip_cand_internal_keys(c) for c in cands]
-    by_rank: dict[tuple[int, str, str], list[int]] = {}
-    for idx, c in enumerate(cands):
-        r = c.get("rank")
-        if isinstance(r, int) and not isinstance(r, bool) and r >= 1 and c.get("stage") == "candidate":
-            src_nid = str(c.get("_source_notice_id") or "")
-            orig_lk = str(c.get("_orig_lot_key") or "")
-            by_rank.setdefault((r, src_nid, orig_lk), []).append(idx)
-    fold_groups: dict[int, dict] = {}
-    skip_indices: set[int] = set()
-    for _, idxs in by_rank.items():
-        if len(idxs) < 2:
-            continue
-        group = [cands[i] for i in idxs]
-        all_no_price = all(g.get("price") is None for g in group)
-        has_consortium_cue = any(bool(g.get("consortium_members")) for g in group)
-        if not (all_no_price or has_consortium_cue):
-            continue
-        prices = {
-            (g.get("price") or {}).get("value")
-            for g in group
-            if isinstance(g.get("price"), dict) and (g.get("price") or {}).get("value") is not None
-        }
-        if len(prices) > 1:
-            continue
-        lead_idx = idxs[0]
-        lead = _strip_cand_internal_keys(cands[lead_idx])
-        lead_name = ((lead.get("bidder") or {}).get("name_raw") or "").strip()
-        seen_names: set[str] = {_canon.clean_org_name(lead_name) or lead_name} if lead_name else set()
-        members = list(lead.get("consortium_members") or ())
-        for m in members:
-            if isinstance(m, dict):
-                mn = (m.get("name_raw") or "").strip()
-                mk = _canon.clean_org_name(mn) or mn
-                if mk:
-                    seen_names.add(mk)
-        for extra_idx in idxs[1:]:
-            skip_indices.add(extra_idx)
-            eb = cands[extra_idx].get("bidder")
-            if isinstance(eb, dict):
-                en = (eb.get("name_raw") or "").strip()
-                ek = _canon.clean_org_name(en) or en
-                if en and ek not in seen_names:
-                    seen_names.add(ek)
-                    members.append(eb)
-            for em in cands[extra_idx].get("consortium_members") or ():
-                if isinstance(em, dict):
-                    mn = (em.get("name_raw") or "").strip()
-                    mk = _canon.clean_org_name(mn) or mn
-                    if mn and mk not in seen_names:
-                        seen_names.add(mk)
-                        members.append(em)
-            if lead.get("price") is None and isinstance(cands[extra_idx].get("price"), dict):
-                lead["price"] = cands[extra_idx]["price"]
-                for pk in ("price_kind", "price_kind_prov"):
-                    if pk in cands[extra_idx]:
-                        lead[pk] = cands[extra_idx][pk]
-        if members:
-            lead["consortium_members"] = members
-        fold_groups[lead_idx] = lead
-    out: list[dict] = []
-    for idx, c in enumerate(cands):
-        if idx in skip_indices:
-            continue
-        out.append(_strip_cand_internal_keys(fold_groups.get(idx, c)))
-    return out
+_fold_same_rank_candidate_consortiums = BidderMergePolicy.fold_same_rank_candidate_consortiums
+_canonical_lead_org_key = BidderMergePolicy.canonical_lead_org_key
+_UNPARTITIONED_LOT_KEYS = LotKeyCanonicalizer.UNPARTITIONED_LOT_KEYS
+_normalize_lot_num = LotKeyCanonicalizer.normalize_lot_num
+_canonical_lot_key = LotKeyCanonicalizer.canonical_lot_key
+_is_valid_lot_name = LotKeyCanonicalizer.is_valid_lot_name
+_is_confirmed_notice_lot = LotKeyCanonicalizer.is_confirmed_notice_lot
 
 
 _REBID_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重招|再次")
@@ -376,30 +312,6 @@ _TENDER_STAGE_TYPES = frozenset({
 })
 _LOT_ID_RE = re.compile(r"^lot_[0-9A-HJKMNP-TV-Z]{26}$")
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-_PLACEHOLDER_LOT_NAME_RE = re.compile(
-    r"^(?:默认(?:标[包段])?|标[包段]?\s*[1一]|第[1一]标[包段]?|包\s*[1一]|分包\s*[1一]|本项目|全部|无|/|—|-)$"
-)
-_JUNK_LOT_NAME_PREFIX_RE = re.compile(r"^[□■☑✓√¨£￡]")
-_JUNK_LOT_NAME_CLAUSE_RE = re.compile(
-    r"^(?:允许进口|不允许进口|不接受进口|接受进口|是否允许进口|专门面向|非专门面向|是否专门面向|中标(?:人|供应商)|成交供应商|投标人)"
-    r"|(?:严格按合同约定|按招标文件要求|响应招标文件|详见(?:招标|采购|磋商|谈判)?文件|详见附件|未提供不分包声明)"
-)
-
-
-def _is_valid_lot_name(val: str) -> bool:
-    s = val.strip()
-    return bool(
-        s
-        and not _PLACEHOLDER_LOT_NAME_RE.fullmatch(s)
-        and not _JUNK_LOT_NAME_PREFIX_RE.match(s)
-        and not _JUNK_LOT_NAME_CLAUSE_RE.search(s)
-    )
-_LOT_TOKEN_MAP = {
-    "一": "1", "Ⅰ": "1", "二": "2", "Ⅱ": "2", "三": "3", "Ⅲ": "3",
-    "四": "4", "Ⅳ": "4", "五": "5", "Ⅴ": "5", "六": "6", "Ⅵ": "6",
-    "七": "7", "Ⅶ": "7", "八": "8", "Ⅷ": "8", "九": "9", "Ⅸ": "9",
-    "十": "10", "Ⅹ": "10",
-}
 _LOT_SEG_PATTERNS = (
     re.compile(r"第\s*([一二三四五六七八九十0-9]+)\s*(?:标段|标包|分包|包件|标项|包)"),
     re.compile(r"(?<![总承打包A-Za-z0-9])(?:标段|标包|分包|包件|标项|(?<![总承打])包)\s*([0-9A-Za-z一二三四五六七八九十]+)"),
@@ -407,55 +319,6 @@ _LOT_SEG_PATTERNS = (
     re.compile(r"(?<![一二三四五六七八九十0-9A-Za-z总承打_-])([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包|包(?![装括含退换修服务期]))"),
 )
 _LOT_PHASE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)期(?![限满货刊])")
-
-
-def _normalize_lot_num(raw: str) -> str:
-    s = raw.strip().upper()
-    if s in _LOT_TOKEN_MAP:
-        return _LOT_TOKEN_MAP[s]
-    if s.isdigit():
-        return str(int(s))
-    if len(s) >= 2 and s[0] == "十":
-        return "1" + (_LOT_TOKEN_MAP.get(s[1:], s[1:]) if len(s) == 2 else s[1:])
-    if len(s) == 2 and s[1] == "十" and s[0] in _LOT_TOKEN_MAP:
-        return _LOT_TOKEN_MAP[s[0]] + "0"
-    return s
-
-
-_CANON_LOT_KEY_RE = re.compile(
-    r"^(?:第\s*)?([0-9一二三四五六七八九十ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包|分包|包件|标项|包)?$"
-    r"|^(?:标段|标包|分包|包件|标项|包)\s*([0-9A-Za-z一二三四五六七八九十ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)$"
-    r"|^([A-Za-z0-9]+)(?:标段|标包|分包|包件|标项|包)$"
-)
-
-
-def _canonical_lot_key(raw_key: object) -> str:
-    s = _canon.to_halfwidth_ascii(str(raw_key or "").strip()).strip()
-    if not s or s.lower() in _UNPARTITIONED_LOT_KEYS:
-        return "1"
-    if s.startswith("phase:"):
-        return f"phase:{_normalize_lot_num(s.split(':', 1)[1])}"
-    if s.startswith("sub:"):
-        return s
-    if s.startswith(("seg:", "lot:", "code:")):
-        s = s.split(":", 1)[1].strip()
-    m = _CANON_LOT_KEY_RE.fullmatch(s)
-    if m:
-        tok = m.group(1) or m.group(2) or m.group(3)
-        return _normalize_lot_num(tok)
-    return s.upper() if re.fullmatch(r"[A-Za-z0-9_-]+", s) else s
-
-
-def _canonical_lead_org_key(name_raw: str, *, has_consortium: bool = False) -> str:
-    raw = (name_raw or "").strip()
-    if not raw:
-        return ""
-    if has_consortium or _canon.has_explicit_consortium_cue(raw):
-        parts = _canon.split_consortium_orgs(raw)
-        lead = parts[0] if parts else raw
-    else:
-        lead = _canon.clean_org_name(raw) or raw
-    return re.sub(r"[\s()（）]+", "", _canon.to_halfwidth_ascii(lead))
 
 
 def _requirement_text(req: object) -> str:
@@ -700,29 +563,6 @@ def _deterministic_lot_id(key: str) -> str:
 
 def _deterministic_bdr_id(key: str) -> str:
     return _deterministic_crockford_id("bdr_", key)
-
-
-_UNPARTITIONED_LOT_KEYS = frozenset({"1", "default", "unpartitioned"})
-
-
-def _is_confirmed_notice_lot(lot: dict, total_lots: int) -> bool:
-    lot_key = str(lot.get("lot_key") or "1").strip() or "1"
-    if is_footnote_or_junk_lot_key(lot_key):
-        return False
-    if total_lots > 1:
-        return True
-    if lot_key not in _UNPARTITIONED_LOT_KEYS:
-        return True
-    lot_id = lot.get("lot_id")
-    if isinstance(lot_id, str) and _LOT_ID_RE.fullmatch(lot_id):
-        return True
-    name = lot.get("name")
-    name_val = name.get("value") if isinstance(name, dict) else None
-    if isinstance(name_val, str):
-        trimmed = name_val.strip()
-        if trimmed and not _PLACEHOLDER_LOT_NAME_RE.fullmatch(trimmed):
-            return True
-    return False
 
 
 _LOT_RANGE_KEY_RE = re.compile(
@@ -1052,50 +892,28 @@ def _merge_lot_member_fields(
         br = _scrub_bid_result_entry(br, is_medical=is_med_member)
         bidder_name = ((br.get("bidder") or {}).get("name_raw") or "").strip()
         br_key = (br.get("stage"), bidder_name, br.get("rank"))
-        norm_w_key = _canonical_lead_org_key(bidder_name, has_consortium=bool(br.get("consortium_members")))
         if br.get("stage") == "candidate":
-            if br_key not in entry["_cand_seen"]:
-                entry["_cand_seen"].add(br_key)
-                orig_lk = str(l.get("lot_key") or "1").strip() or "1"
-                entry["_candidates"].append({**br, "_source_notice_id": m["id"], "_orig_lot_key": orig_lk})
+            orig_lk = str(l.get("lot_key") or "1").strip() or "1"
+            BidderMergePolicy.merge_candidate_row(
+                entry["_candidates"],
+                entry["_cand_by_name"],
+                br,
+                source_notice_id=m["id"],
+                orig_lot_key=orig_lk,
+            )
         elif br.get("stage") == "award" and br.get("result_kind") == "framework_shortlist":
             if br_key not in entry["_short_seen"]:
                 entry["_short_seen"].add(br_key)
                 entry["_shortlist"].append(br)
         elif br.get("stage") == "award" and br.get("is_winner", True):
-            existing_idx = entry["_win_by_name"].get(norm_w_key) if norm_w_key else None
-            if existing_idx is not None:
-                prev_w = entry["_winners"][existing_idx]
-                updated = dict(prev_w)
-                changed = False
-                if updated.get("price") is None and br.get("price") is not None:
-                    updated["price"] = br["price"]
-                    for pk in ("price_kind", "price_kind_prov"):
-                        if pk in br:
-                            updated[pk] = br[pk]
-                    changed = True
-                if not updated.get("awarded_items") and isinstance(br.get("awarded_items"), list) and br.get("awarded_items"):
-                    updated["awarded_items"] = br["awarded_items"]
-                    changed = True
-                if br.get("consortium_members"):
-                    prev_m = list(updated.get("consortium_members") or ())
-                    prev_m_names = {((cm.get("name_raw") or "").strip()) for cm in prev_m if isinstance(cm, dict)}
-                    added_m = [
-                        cm for cm in br["consortium_members"]
-                        if isinstance(cm, dict) and ((cm.get("name_raw") or "").strip()) not in prev_m_names
-                    ]
-                    if added_m:
-                        updated["consortium_members"] = prev_m + added_m
-                        changed = True
-                if changed:
-                    entry["_winners"][existing_idx] = updated
-            elif br_key not in entry["_win_seen"]:
-                entry["_win_seen"].add(br_key)
-                if norm_w_key:
-                    entry["_win_by_name"][norm_w_key] = len(entry["_winners"])
-                if is_flattened_default_award:
-                    entry["_flat_win_indices"].add(len(entry["_winners"]))
-                entry["_winners"].append(br)
+            BidderMergePolicy.merge_winner_row(
+                entry["_winners"],
+                entry["_win_by_name"],
+                entry["_win_seen"],
+                entry["_flat_win_indices"],
+                br,
+                is_flattened_default_award=is_flattened_default_award,
+            )
     if isinstance(m.get("award_amount"), dict) and entry["_notice_award"] is None:
         entry["_notice_award"] = m["award_amount"]
     contract = m.get("contract")
@@ -1128,7 +946,7 @@ def _merge_lot_member_fields(
                 prev_w = entry["_winners"][existing_idx]
                 updated = dict(prev_w)
                 changed = False
-                if updated.get("price") is None and ctr_price is not None:
+                if not BidderMergePolicy.has_usable_total_price(updated) and ctr_price is not None:
                     updated["price"] = ctr_price
                     if ctr_pk:
                         updated["price_kind"] = ctr_pk
@@ -1276,6 +1094,14 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
     if not has_confirmed:
         return [], set(), False
 
+    selected_title = ((_selected_title_member(round_members).get("title") or {}).get("value") or "") if round_members else ""
+    collapse_single_lot = LotKeyCanonicalizer.should_collapse_to_single_lot(
+        round_members,
+        any_multi_lot=any_multi_lot,
+        split_by_title=split_by_title,
+        project_title=selected_title,
+    )
+
     def _get_or_create_group(gkey: str, lot_key: str, raw_id: object) -> dict:
         entry = grouped.get(gkey)
         if entry is None:
@@ -1287,7 +1113,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 "lot_key": lot_key,
                 "_deadlines": {},
                 "_candidates": [],
-                "_cand_seen": set(),
+                "_cand_by_name": {},
                 "_winners": [],
                 "_win_seen": set(),
                 "_win_by_name": {},
@@ -1360,6 +1186,19 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
             )
             if is_default_amend:
                 unconfirmed_single_lots.append((m, l))
+                continue
+            if collapse_single_lot:
+                if is_footnote_or_junk_lot_key(norm_key):
+                    continue
+                entry = _get_or_create_group("k:1", "1", raw_id if has_explicit_id else None)
+                _merge_lot_member_fields(
+                    entry,
+                    touching["k:1"],
+                    m,
+                    l,
+                    shared_member_budgets=shared_member_budgets,
+                    member_disc=disc,
+                )
                 continue
             if disc is not None and not has_explicit_id and (split_by_title or (not any_multi_lot and disc in confirmed_discs)):
                 clean_disc_key = disc.split(":", 1)[1] if disc.startswith("code:") else disc
@@ -1592,7 +1431,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
     for gkey, entry in grouped.items():
         ddls = list(entry.pop("_deadlines").values())
         cands = _fold_same_rank_candidate_consortiums(entry.pop("_candidates"))
-        entry.pop("_cand_seen")
+        entry.pop("_cand_by_name")
         wins = entry.pop("_winners")
         entry.pop("_win_seen")
         entry.pop("_win_by_name")
@@ -1997,7 +1836,19 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
             if "candidate_published" in lot_statuses:
                 return "candidate_published"
             if "open" in lot_statuses:
-                return "amended" if (types & {"amendment", "clarification"}) else "announced"
+                has_all_awarded = any(
+                    l.get("lot_key") == "all" and l.get("status") in ("awarded", "contracted")
+                    for l in (merged_lots or ())
+                    if isinstance(l, dict)
+                )
+                proj_title = ((_selected_title_member(eff_members).get("title") or {}).get("value") or "") if eff_members else ""
+                all_open_echo = all(
+                    LotKeyCanonicalizer.is_unpartitioned_or_title_echo_lot_key(l.get("lot_key"), project_title=proj_title, total_lots=1)
+                    for l in real_lots
+                    if l.get("status") == "open"
+                )
+                if not (has_all_awarded and all_open_echo):
+                    return "amended" if (types & {"amendment", "clarification"}) else "announced"
         return "awarded"
     if types & {"termination", "failure"}:
         term_pairs = [
@@ -2723,6 +2574,12 @@ def _sync_notices_current_project(
             WHERE fact_id = ANY(:ids)
         """),
         {"pid": project_id, "stage": project["stage"], "cnt": len(notice_ids), "ids": notice_ids},
+    )
+    AwardLineProjectSyncService.sync_project_metadata_for_notices(
+        conn,
+        notice_ids=notice_ids,
+        project_id=project_id,
+        project_stage=project.get("stage"),
     )
     if members and project.get("stage") not in TERMINAL_PROJECT_STAGES:
         eff_deadlines = derive_project_effective_deadlines(project.get("stage"), members)

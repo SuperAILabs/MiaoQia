@@ -20,6 +20,7 @@ from miaoqia.sdk.fingerprint import (
 from .source import validate_source
 from ..domain.notice_projection import extract_search_metadata_fields, has_junk_project_code
 from ..domain.versions import META
+from .award_line_sync import AwardLineProjectSyncService
 from .clusters import _cluster_tables_ready, _emit_fact_upserted_outbox
 from .current_notices import upsert_proc_notice_current
 from .facts import fact_version
@@ -925,26 +926,12 @@ def _consolidate_group(
             {"tpid": target_pid, "fids": moved_fact_ids},
         )
         all_target_fids = sorted(target_member_ids | set(moved_fact_ids))
-        if all_target_fids and conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
-            conn.execute(
-                text("""
-                    UPDATE dom_award_lines
-                    SET project_id = :tpid
-                    WHERE fact_id = ANY(:fids)
-                      AND project_id IS DISTINCT FROM :tpid
-                """),
-                {"tpid": target_pid, "fids": all_target_fids},
-            )
-            if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
-                conn.execute(
-                    text("""
-                        UPDATE dom_award_brand_lines
-                        SET project_id = :tpid
-                        WHERE fact_id = ANY(:fids)
-                          AND project_id IS DISTINCT FROM :tpid
-                    """),
-                    {"tpid": target_pid, "fids": all_target_fids},
-                )
+        AwardLineProjectSyncService.sync_project_metadata_for_notices(
+            conn,
+            notice_ids=all_target_fids,
+            project_id=target_pid,
+            project_stage=active_project.get("stage") if isinstance(active_project, dict) else None,
+        )
         _emit_fact_upserted_outbox(conn, moved_fact_ids)
         return True, len(moved_from_pids), len(moved_fact_ids)
 
