@@ -876,6 +876,11 @@ func TestCommit3BContinuedPublicEventAcceptsNoticesAndProjects(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "notice_retracted",
+			env:  outbox.Envelope{Type: "domain.fact.retracted.v1", Subject: "ntc_01JAAAAAAAAAAAAAAAAAAAAA01"},
+			want: true,
+		},
+		{
 			name: "chunk_upserted",
 			env:  outbox.Envelope{Type: "domain.fact.upserted.v1", Subject: "chk_01JAAAAAAAAAAAAAAAAAAAAA01"},
 			want: false,

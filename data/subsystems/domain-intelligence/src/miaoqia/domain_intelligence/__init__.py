@@ -21,11 +21,14 @@ def module(extractions: Callable[[], evidence_api.Extractions] | None = None) ->
             return []
         if extractions is None:
             raise SystemExit("domain-intelligence：未装配解析修订读取（evidence api.Extractions）")
-        from .application.facts import EXTRACTION_REVISED, Materializer
+        from .application.facts import EXTRACTION_RETRACTED, EXTRACTION_REVISED, Materializer
 
         materializer = Materializer(extractions())
         return [Consumer(name=f"{NAME}.facts", subsystem=NAME, brokers=env.brokers, topics=[evidence_api.TOPIC],
-                         handlers={EXTRACTION_REVISED: materializer.on_extraction_revised}, db=env.db)]
+                         handlers={
+                             EXTRACTION_REVISED: materializer.on_extraction_revised,
+                             EXTRACTION_RETRACTED: materializer.on_extraction_retracted,
+                         }, db=env.db)]
 
     return Module(name=NAME, database="dom", migrations=MIGRATIONS, consumers=consumers)
 

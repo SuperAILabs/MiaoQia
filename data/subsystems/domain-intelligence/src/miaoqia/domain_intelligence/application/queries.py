@@ -469,9 +469,16 @@ class Queries:
                 return None
         if fact is None or not self._allowed(conn, fact, deadline=deadline):
             return None
-        if basis.view == "current" and version is None and str(fact.get("id") or "").startswith("ntc_"):
-            enrich = fetch_notice_search_enrichments(conn, [fact["id"]]).get(fact["id"])
-            fact = overlay_notice_enrichments(fact, enrich)
+        if basis.view == "current" and version is None:
+            is_ret = conn.execute(
+                text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :f AND fact_version >= :v"),
+                {"f": fact["id"], "v": int(fact["version"])},
+            ).first()
+            if is_ret is not None:
+                return None
+            if str(fact.get("id") or "").startswith("ntc_"):
+                enrich = fetch_notice_search_enrichments(conn, [fact["id"]]).get(fact["id"])
+                fact = overlay_notice_enrichments(fact, enrich)
         return fact
 
     def get_fact(self, fact_id: str, basis: Basis, *, version: int | None = None, deadline=None) -> FactRead | None:
@@ -866,6 +873,13 @@ class Queries:
                                           ORDER BY v.version DESC LIMIT 1
                                       ) selected ON true
                                       WHERE f.info_domain = :d AND f.object_type = :t AND f.id > :a
+                                        AND (
+                                            CAST(:r AS timestamptz) IS NOT NULL
+                                            OR NOT EXISTS (
+                                                SELECT 1 FROM dom_fact_retractions fr
+                                                WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                                            )
+                                        )
                                       ORDER BY f.id""",
                               {"d": info_domain, "t": object_type, "a": after, "r": basis.recorded_cutoff}, basis, limit, deadline=deadline)
 
@@ -951,7 +965,11 @@ class Queries:
             text("""SELECT f.id, v.version, v.content
                     FROM dom_facts f
                     JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
-                    WHERE f.id = ANY(:ids)"""),
+                    WHERE f.id = ANY(:ids)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                      )"""),
             {"ids": ordered_ids},
         ).all()
         by_id = {row[0]: row[2] for row in rows if row[1] == wanted.get(row[0])}

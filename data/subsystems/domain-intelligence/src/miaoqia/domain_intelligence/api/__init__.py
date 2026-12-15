@@ -8,6 +8,7 @@ from typing import Literal, Protocol
 NAME = "domain-intelligence"
 
 FACT_UPSERTED = "domain.fact.upserted.v1"
+FACT_RETRACTED = "domain.fact.retracted.v1"
 TOPIC = "public.domain"
 
 

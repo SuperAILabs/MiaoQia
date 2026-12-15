@@ -129,3 +129,19 @@ func (c searchCandidates) MatchAndRecordWatches(ctx context.Context, cell string
 	}
 	return []string{}, nil
 }
+
+func (c searchCandidates) RetractWatchHits(ctx context.Context, cell string, ref api.FactRef) error {
+	if wr, ok := c.percolator.(searchapi.WatchHitRetractor); ok {
+		return wr.RetractSavedWatchHits(ctx, ref.ID, ref.Version)
+	}
+	if wp, ok := c.percolator.(searchapi.WatchPercolator); ok {
+		return wp.RecordSavedWatchHits(ctx, searchapi.Fact{
+			Cell:       cell,
+			FactID:     ref.ID,
+			Version:    ref.Version,
+			ObjectType: ref.ObjectType,
+			InfoDomain: ref.InfoDomain,
+		}, nil)
+	}
+	return nil
+}

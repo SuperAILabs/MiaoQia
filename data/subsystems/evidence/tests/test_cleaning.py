@@ -3110,6 +3110,110 @@ def test_wave20_reextract_rule_upgrades_revalidates_llm_head_and_sanitizes_llm_o
             assert {ref for _, ref in evidence_links([fx])} <= stored
 
 
+def test_atomic_budget_reservation_prevents_concurrent_stampede_and_0008_roundtrip(cleaning_env, pg_factory):
+    """M1.4a: 0008 migration roundtrip + atomic reserve->settle prevents concurrent overshoot."""
+    from concurrent.futures import ThreadPoolExecutor
+    from alembic import command
+    from alembic.config import Config
+    import psycopg
+    from miaoqia.evidence import MIGRATIONS as EVD_MIGRATIONS
+
+    pg = pg_factory()
+    db.migrate(pg["owner"], EVD_MIGRATIONS)
+    cfg = Config()
+    cfg.set_main_option("script_location", str(EVD_MIGRATIONS))
+    cfg.set_main_option("sqlalchemy.url", pg["owner"])
+    command.downgrade(cfg, "0007")
+    with psycopg.connect(pg["owner"]) as c:
+        assert c.execute(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='evd_cleaning_budget_reservations')"
+        ).fetchone()[0] is False
+    command.upgrade(cfg, "head")
+    with psycopg.connect(pg["owner"]) as c:
+        assert c.execute(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='evd_cleaning_budget_reservations')"
+        ).fetchone()[0] is True
+
+    database, store, pipeline, _dsns = cleaning_env
+    now = datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc)
+    for i in range(6):
+        _ingest(
+            database,
+            pipeline,
+            Artifact(
+                source_id="ccgp-central",
+                source_key=f"notice:m14a-stampede-{i}",
+                media_type="text/html",
+                raw=f"""<html><body>
+                  <h1>2026年第{i}号原子预算压测发包项目</h1>
+                  <p>发包方：某市中心医院{i}院区</p>
+                </body></html>""".encode("utf-8"),
+                rights_tags=("public-official-review",),
+                observed_at=now,
+                source_url=f"https://example.gov.cn/m14a/{i}",
+            ),
+        )
+
+    call_count = 0
+    call_lock = threading.Lock()
+    entered = threading.Event()
+
+    class ConcurrentBarrierProposer:
+        model = "gpt-6.1-terra"
+
+        def propose_with_usage(self, doc: Document) -> ProposalOutcome:
+            nonlocal call_count
+            with call_lock:
+                call_count += 1
+            entered.set()
+            time.sleep(0.15)
+            heading = doc.blocks[0]["text"]
+            return ProposalOutcome(
+                candidate={
+                    "is_procurement_notice": True,
+                    "notice_type": "tender",
+                    "title_quote": heading,
+                    "buyer_quote": "某市中心医院0院区" if "第0号" in heading else heading[:8],
+                    "subject_categories": [{"code": "medical_equipment", "evidence_quote": "原子预算压测"}],
+                },
+                status="ok",
+                model=self.model,
+                prompt_tokens=1500,
+                completion_tokens=500,
+                latency_ms=15,
+            )
+
+    # Launch two parallel processes/invocations racing for the same daily_token_budget=1000:
+    # Even with workers=4 per invocation and slow LLM HTTP, ONLY 1 call may execute!
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f1 = ex.submit(
+            clean_snapshots_with_llm,
+            database, store, PACKS, ConcurrentBarrierProposer(),
+            limit=4, workers=4, daily_token_budget=1000, owner_id="proc-1",
+        )
+        assert entered.wait(timeout=5.0)
+        f2 = ex.submit(
+            clean_snapshots_with_llm,
+            database, store, PACKS, ConcurrentBarrierProposer(),
+            limit=4, workers=4, daily_token_budget=1000, owner_id="proc-2",
+        )
+        r1 = f1.result()
+        r2 = f2.result()
+
+    assert call_count == 1
+    assert r1.budget_exhausted or r2.budget_exhausted
+    stats = cleaning_stats(database)
+    assert stats["active_leases"] == 0
+    assert stats["active_budget_reservations"] == 0
+    assert stats["reserved_tokens_inflight"] == 0
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        res_rows = conn.execute(
+            text("SELECT status, reserved_tokens, actual_tokens FROM evd_cleaning_budget_reservations")
+        ).all()
+    assert len(res_rows) == 1
+    assert res_rows[0] == ("settled", 1000, 2000)
+
+
 
 
 

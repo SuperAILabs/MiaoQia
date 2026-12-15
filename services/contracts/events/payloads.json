@@ -4785,6 +4785,62 @@
       }
     },
     {
+      "event": "domain.fact.retracted.v1",
+      "name": "base",
+      "valid": true,
+      "value": {
+        "fact_id": "ntc_00000000000000000000000000",
+        "fact_version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "reason_code": "non_procurement",
+        "revision_ref": "exr_00000000000000000000000000",
+        "snapshot_ref": "snp_00000000000000000000000000"
+      }
+    },
+    {
+      "event": "domain.fact.retracted.v1",
+      "name": "缺少必填字段",
+      "valid": false,
+      "value": {
+        "fact_id": "ntc_00000000000000000000000000",
+        "fact_version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "revision_ref": "exr_00000000000000000000000000",
+        "snapshot_ref": "snp_00000000000000000000000000"
+      }
+    },
+    {
+      "event": "domain.fact.retracted.v1",
+      "name": "拒绝未声明字段",
+      "valid": false,
+      "value": {
+        "fact_id": "ntc_00000000000000000000000000",
+        "fact_version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "reason_code": "non_procurement",
+        "revision_ref": "exr_00000000000000000000000000",
+        "snapshot_ref": "snp_00000000000000000000000000",
+        "tenant_secret": "should-not-pass"
+      }
+    },
+    {
+      "event": "domain.fact.retracted.v1",
+      "name": "非法fact_id前缀",
+      "valid": false,
+      "value": {
+        "fact_id": "bad_00000000000000000000000000",
+        "fact_version": 1,
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "reason_code": "non_procurement",
+        "revision_ref": "exr_00000000000000000000000000",
+        "snapshot_ref": "snp_00000000000000000000000000"
+      }
+    },
+    {
       "event": "entity.entity.created.v1",
       "name": "base",
       "valid": true,
@@ -5594,6 +5650,62 @@
         "effective_at": "2026-10-14T00:00:00Z",
         "enricher_id": "fixture-value",
         "tenant_secret": "should-not-pass"
+      }
+    },
+    {
+      "event": "evidence.extraction.retracted.v1",
+      "name": "base",
+      "valid": true,
+      "value": {
+        "pack_id": "INF-PROC",
+        "pack_version": "1.0.0",
+        "reason_code": "non_procurement",
+        "revision_ref": "exr_00000000000000000000000000",
+        "snapshot_ref": "snp_00000000000000000000000000",
+        "source_id": "fixture-value",
+        "source_key": "notice:1"
+      }
+    },
+    {
+      "event": "evidence.extraction.retracted.v1",
+      "name": "缺少必填字段",
+      "valid": false,
+      "value": {
+        "pack_id": "INF-PROC",
+        "pack_version": "1.0.0",
+        "revision_ref": "exr_00000000000000000000000000",
+        "snapshot_ref": "snp_00000000000000000000000000",
+        "source_id": "fixture-value",
+        "source_key": "notice:1"
+      }
+    },
+    {
+      "event": "evidence.extraction.retracted.v1",
+      "name": "拒绝未声明字段",
+      "valid": false,
+      "value": {
+        "pack_id": "INF-PROC",
+        "pack_version": "1.0.0",
+        "reason_code": "non_procurement",
+        "revision_ref": "exr_00000000000000000000000000",
+        "snapshot_ref": "snp_00000000000000000000000000",
+        "source_id": "fixture-value",
+        "source_key": "notice:1",
+        "tenant_secret": "should-not-pass"
+      }
+    },
+    {
+      "event": "evidence.extraction.retracted.v1",
+      "name": "非法snapshot_ref前缀",
+      "valid": false,
+      "value": {
+        "pack_id": "INF-PROC",
+        "pack_version": "1.0.0",
+        "reason_code": "non_procurement",
+        "revision_ref": "exr_00000000000000000000000000",
+        "snapshot_ref": "bad_00000000000000000000000000",
+        "source_id": "fixture-value",
+        "source_key": "notice:1"
       }
     },
     {
@@ -10949,6 +11061,82 @@
       ],
       "type": "object"
     },
+    "domain.fact.retracted.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "fact_id": {
+          "oneOf": [
+            {
+              "pattern": "^ntc_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            },
+            {
+              "pattern": "^pp_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            },
+            {
+              "pattern": "^ogr_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            },
+            {
+              "pattern": "^ogc_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            },
+            {
+              "pattern": "^oga_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            },
+            {
+              "pattern": "^ivr_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            },
+            {
+              "pattern": "^crd_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            }
+          ],
+          "x-type-name": "EventFactId"
+        },
+        "fact_version": {
+          "minimum": 1,
+          "type": "integer",
+          "x-type-name": "EventVersion"
+        },
+        "info_domain": {
+          "pattern": "^INF-[A-Z]+$",
+          "type": "string",
+          "x-type-name": "EventInfoDomain"
+        },
+        "object_type": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "reason_code": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision_ref": {
+          "pattern": "^exr_[0-9A-HJKMNP-TV-Z]{26}$",
+          "type": "string",
+          "x-type-name": "EventRevisionRef"
+        },
+        "snapshot_ref": {
+          "pattern": "^snp_[0-9A-HJKMNP-TV-Z]{26}$",
+          "type": "string",
+          "x-type-name": "EventSnapshotRef"
+        }
+      },
+      "required": [
+        "info_domain",
+        "fact_id",
+        "fact_version",
+        "object_type",
+        "snapshot_ref",
+        "revision_ref",
+        "reason_code"
+      ],
+      "type": "object"
+    },
     "domain.fact.upserted.v1": {
       "additionalProperties": false,
       "properties": {
@@ -11653,6 +11841,52 @@
         "enricher_id",
         "enricher_version",
         "quality_status"
+      ],
+      "type": "object"
+    },
+    "evidence.extraction.retracted.v1": {
+      "additionalProperties": false,
+      "properties": {
+        "pack_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "pack_version": {
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+          "type": "string"
+        },
+        "reason_code": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision_ref": {
+          "pattern": "^exr_[0-9A-HJKMNP-TV-Z]{26}$",
+          "type": "string",
+          "x-type-name": "EventRevisionRef"
+        },
+        "snapshot_ref": {
+          "pattern": "^snp_[0-9A-HJKMNP-TV-Z]{26}$",
+          "type": "string",
+          "x-type-name": "EventSnapshotRef"
+        },
+        "source_id": {
+          "minLength": 1,
+          "type": "string",
+          "x-type-name": "EventSourceId"
+        },
+        "source_key": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "snapshot_ref",
+        "revision_ref",
+        "source_id",
+        "source_key",
+        "pack_id",
+        "pack_version",
+        "reason_code"
       ],
       "type": "object"
     },

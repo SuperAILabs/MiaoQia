@@ -19,6 +19,10 @@ _HANDLES = text("""
     FROM dom_facts f
     LEFT JOIN dom_fact_versions v ON (v.fact_id, v.version) = (f.id, f.current_version)
     WHERE f.info_domain = :domain AND f.object_type = ANY(:types)
+      AND NOT EXISTS (
+          SELECT 1 FROM dom_fact_retractions r
+          WHERE r.fact_id = f.id AND r.fact_version >= f.current_version
+      )
     ORDER BY f.id COLLATE "C"
     LIMIT :limit
 """)

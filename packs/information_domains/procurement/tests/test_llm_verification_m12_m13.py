@@ -400,3 +400,97 @@ def test_table_row_locality_allows_vertical_kv_card_and_blocks_cross_card_theft(
     assert br_c2["price"]["value"] == "3500000"
     assert len([w for w in res4.warnings if w["code"] == "TABLE_ROW_LOCALITY_CONFLICT"]) == 1
     assert set(ctx4.evidence) == {ref for _, ref in evidence_links(res4.facts)}
+
+
+def test_table_row_locality_4col_double_pair_kv_card():
+    # 1. Positive: 4-col double-pair KV table with lot + winner on row 0 (price_col is None on row 0)
+    #    must be treated as a vertical KV card, preserving BOTH USCC and price with 0 conflicts!
+    html_pos = """
+    <h1>某高铁站房施工总价中标结果公告</h1>
+    <table>
+      <tr><td>标段名称</td><td>第一标段</td><td>中标人名称</td><td>中铁四局集团有限公司</td></tr>
+      <tr><td>统一社会信用代码</td><td>91340000148943025W</td><td>中标价</td><td>56800000元</td></tr>
+    </table>
+    """
+    doc1 = Document(html_to_document(html_pos, "snp_" + "q" * 26))
+    ctx1 = ExtractionContext(doc1, "proc.llm-cleaner@0.8.0")
+    res1 = verify_model_extraction(
+        doc1,
+        ctx1,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "award",
+            "title_quote": "某高铁站房施工总价中标结果公告",
+            "lots": [{
+                "lot_key": "1",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "bidder_quote": "中铁四局集团有限公司",
+                    "bidder_uscc_quote": "91340000148943025W",
+                    "price_quote": "56800000元",
+                    "price_kind": "total",
+                }],
+            }],
+        },
+    )
+    br1 = res1.facts[0]["lots"][0]["bid_results"][0]
+    assert br1["bidder"]["name_raw"] == "中铁四局集团有限公司"
+    assert br1["bidder"]["uscc"] == "91340000148943025W"
+    assert br1["price"]["value"] == "56800000"
+    assert not [w for w in res1.warnings if w["code"] == "TABLE_ROW_LOCALITY_CONFLICT"]
+    assert set(ctx1.evidence) == {ref for _, ref in evidence_links(res1.facts)}
+
+    # 2. Negative: 4-col 2-lot stacked KV table blocks cross-lot USCC/price theft while keeping lot's own values.
+    html_neg = """
+    <h1>某双标段铁路配套工程中标结果公告</h1>
+    <table>
+      <tr><td>标段名称</td><td>一标段</td><td>中标人名称</td><td>中铁四局集团有限公司</td></tr>
+      <tr><td>统一社会信用代码</td><td>91340000148943025W</td><td>中标价</td><td>56800000元</td></tr>
+      <tr><td>标段名称</td><td>二标段</td><td>中标人名称</td><td>中交一公局集团有限公司</td></tr>
+      <tr><td>统一社会信用代码</td><td>911100007109288318</td><td>中标价</td><td>42000000元</td></tr>
+    </table>
+    """
+    doc2 = Document(html_to_document(html_neg, "snp_" + "w" * 26))
+    ctx2 = ExtractionContext(doc2, "proc.llm-cleaner@0.8.0")
+    res2 = verify_model_extraction(
+        doc2,
+        ctx2,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "award",
+            "title_quote": "某双标段铁路配套工程中标结果公告",
+            "lots": [
+                {
+                    "lot_key": "1",
+                    "bid_results": [{
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder_quote": "中铁四局集团有限公司",
+                        "bidder_uscc_quote": "911100007109288318",
+                        "price_quote": "42000000元",
+                        "price_kind": "total",
+                    }],
+                },
+                {
+                    "lot_key": "2",
+                    "bid_results": [{
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder_quote": "中交一公局集团有限公司",
+                        "bidder_uscc_quote": "911100007109288318",
+                        "price_quote": "42000000元",
+                        "price_kind": "total",
+                    }],
+                },
+            ],
+        },
+    )
+    br_lot1 = res2.facts[0]["lots"][0]["bid_results"][0]
+    br_lot2 = res2.facts[0]["lots"][1]["bid_results"][0]
+    assert "uscc" not in br_lot1["bidder"]
+    assert "price" not in br_lot1
+    assert br_lot2["bidder"]["uscc"] == "911100007109288318"
+    assert br_lot2["price"]["value"] == "42000000"
+    assert len([w for w in res2.warnings if w["code"] == "TABLE_ROW_LOCALITY_CONFLICT"]) == 2
+    assert set(ctx2.evidence) == {ref for _, ref in evidence_links(res2.facts)}

@@ -137,6 +137,7 @@ from .llm_merge_policy import (
     sanitize_llm_only_fact,
     summarize_verification_tiers,
 )
+from .gap_diagnosis import CompletionStrategyFactory, GapDiagnosis, GapDiagnosisClassifier, diagnose_notice_gap
 
 
 

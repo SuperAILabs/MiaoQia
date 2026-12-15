@@ -153,7 +153,10 @@ func ModuleWith(adapters Adapters) runtime.Module {
 			return []*consumer.Consumer{{
 				Name: "detection.fact-matching", Subsystem: api.Name, Brokers: env.Brokers, DB: env.DB, Log: env.Log,
 				Topics:   []string{outbox.Topic(reqctx.ZonePublic, "", "domain")},
-				Handlers: map[string]consumer.Handler{"domain.fact.upserted.v1": svc.FactUpserted},
+				Handlers: map[string]consumer.Handler{
+					"domain.fact.upserted.v1":  svc.FactUpserted,
+					"domain.fact.retracted.v1": svc.FactRetracted,
+				},
 			}, {
 				Name: "detection.policy-watches", Subsystem: api.Name, Brokers: env.Brokers, DB: env.DB, Log: env.Log,
 				Topics:   []string{outbox.Topic(reqctx.ZoneTenant, env.Cell, "customer_context")},

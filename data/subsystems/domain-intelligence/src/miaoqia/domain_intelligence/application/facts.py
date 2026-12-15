@@ -19,7 +19,7 @@ from sqlalchemy import Connection, text
 from miaoqia.contracts import models
 from miaoqia.kernel import ids, outbox, payloads, reqctx
 
-from ..api import FACT_UPSERTED, NAME
+from ..api import FACT_RETRACTED, FACT_UPSERTED, NAME
 from ..domain.versions import changed_fields, stabilize_result_ids, value_hash
 from .search_enrichments import (
     enrichment_revision_applied,
@@ -32,6 +32,7 @@ from .search_enrichments import (
 log = logging.getLogger("miaoqia.domain_intelligence.facts")
 
 EXTRACTION_REVISED = "evidence.extraction.revised.v1"
+EXTRACTION_RETRACTED = "evidence.extraction.retracted.v1"
 
 # 信息领域 → (对象类型, 标识前缀, 契约模型, Schema 版本)。Schema 版本与 contracts/schemas 的 x-version 一致（测试核对）。
 OBJECT_TYPES = {
@@ -66,6 +67,103 @@ class Materializer:
                 or revision.quality_status != data["quality_status"] or list(revision.rights_tags) != data["rights_tags"]):
             raise ValueError("事件与解析修订不一致")
         self.materialize(conn, revision)
+
+    def on_extraction_retracted(self, conn: Connection, env: dict) -> None:
+        if env.get("miaoqiazone") != reqctx.PUBLIC or env.get("source") != "miaoqia/evidence":
+            raise ValueError("解析撤回事件必须来自公共 evidence 实例")
+        data = env["data"]
+        if data["pack_id"] not in OBJECT_TYPES:
+            return
+        self.retract(
+            conn,
+            pack_id=data["pack_id"],
+            source_id=data["source_id"],
+            source_key=data["source_key"],
+            snapshot_ref=data["snapshot_ref"],
+            revision_ref=data["revision_ref"],
+            reason_code=data["reason_code"],
+        )
+
+    def retract(
+        self,
+        conn: Connection,
+        *,
+        pack_id: str,
+        source_id: str,
+        source_key: str,
+        snapshot_ref: str,
+        revision_ref: str,
+        reason_code: str,
+    ) -> list[str]:
+        if pack_id not in OBJECT_TYPES:
+            return []
+        object_type, _, _, _ = OBJECT_TYPES[pack_id]
+        conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+            {"k": f"{pack_id}|{source_id}|{source_key}"},
+        )
+        rows = conn.execute(
+            text("""
+                SELECT id, current_version
+                FROM dom_facts
+                WHERE info_domain = :d AND object_type = :t AND source_id = :s AND source_key = :k
+                ORDER BY ordinal ASC
+            """),
+            {"d": pack_id, "t": object_type, "s": source_id, "k": source_key},
+        ).all()
+        retracted: list[str] = []
+        for row in rows:
+            fact_id, fact_version = str(row[0]), int(row[1])
+            existing_rev = conn.execute(
+                text("SELECT revision_ref FROM dom_fact_retractions WHERE fact_id = :f"),
+                {"f": fact_id},
+            ).scalar_one_or_none()
+            if existing_rev == revision_ref:
+                continue
+            conn.execute(
+                text("""
+                    INSERT INTO dom_fact_retractions (
+                        fact_id, fact_version, snapshot_ref, revision_ref, reason_code, retracted_at
+                    )
+                    VALUES (:f, :v, :snp, :rev, :rc, now())
+                    ON CONFLICT (fact_id) DO UPDATE SET
+                        fact_version = EXCLUDED.fact_version,
+                        snapshot_ref = EXCLUDED.snapshot_ref,
+                        revision_ref = EXCLUDED.revision_ref,
+                        reason_code  = EXCLUDED.reason_code,
+                        retracted_at = now()
+                """),
+                {
+                    "f": fact_id,
+                    "v": fact_version,
+                    "snp": snapshot_ref,
+                    "rev": revision_ref,
+                    "rc": reason_code,
+                },
+            )
+            if pack_id == "INF-PROC" and object_type == "tendering.notice":
+                for stmt in (
+                    "DELETE FROM dom_proc_notices_current WHERE fact_id = :f",
+                    "DELETE FROM dom_award_lines WHERE fact_id = :f",
+                    "DELETE FROM dom_award_brand_lines WHERE fact_id = :f",
+                    "DELETE FROM dom_notice_search_enrichments WHERE fact_id = :f",
+                    "DELETE FROM dom_project_cluster_members WHERE fact_id = :f",
+                    "DELETE FROM dom_notice_canonical_keys WHERE fact_id = :f",
+                ):
+                    conn.execute(text(stmt), {"f": fact_id})
+            data = {
+                "info_domain": pack_id,
+                "fact_id": fact_id,
+                "fact_version": fact_version,
+                "object_type": object_type,
+                "snapshot_ref": snapshot_ref,
+                "revision_ref": revision_ref,
+                "reason_code": reason_code,
+            }
+            payloads.validator(FACT_RETRACTED, {}).validate(data)
+            writer.append(conn, outbox.Event(type=FACT_RETRACTED, subject=fact_id, partition_key=fact_id, data=data))
+            retracted.append(fact_id)
+        return retracted
 
     def materialize(self, conn: Connection, revision) -> list[dict]:
         object_type, prefix, model, schema_version = OBJECT_TYPES[revision.pack_id]
@@ -103,6 +201,7 @@ class Materializer:
                                  object_type=object_type, model=model, schema_version=schema_version,
                                  source_id=revision.source_id, source_key=revision.source_key, ordinal=ordinal)
             if full is not None:
+                conn.execute(text("DELETE FROM dom_fact_retractions WHERE fact_id = :f"), {"f": fact_id})
                 if object_type == "tendering.notice":
                     upsert_notice_search_enrichments(conn, fact_id, int(full["version"]), enrichments, e_hash, revision.id)
                     published_fact = (

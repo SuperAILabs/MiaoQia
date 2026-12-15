@@ -57,9 +57,12 @@ var publicEventStreams = []publicEventStream{
 		"evidence.snapshot.created.v1", "evidence.extraction.revised.v1",
 		"evidence.enrichment.completed.v1", "evidence.enricher.promoted.v1",
 	}, []string{
-		"evidence.probe.forwarded.v1", "evidence.quality.flagged.v1", "evidence.artifact.refetch_requested.v1",
+		"evidence.probe.forwarded.v1", "evidence.quality.flagged.v1",
+		"evidence.artifact.refetch_requested.v1", "evidence.extraction.retracted.v1",
 	}},
-	{"public.domain", "miaoqia/domain-intelligence", []string{"domain.fact.upserted.v1"}, []string{
+	{"public.domain", "miaoqia/domain-intelligence", []string{
+		"domain.fact.upserted.v1", "domain.fact.retracted.v1",
+	}, []string{
 		"domain.aggregation.changed.v1", "domain.coverage.gap_detected.v1",
 		"tendering.acceptance.published.v1", "tendering.contract.published.v1",
 		"tendering.deadline.changed.v1", "tendering.framework.shortlisted.v1",
@@ -401,7 +404,7 @@ func continuedPublicEvent(event outbox.Envelope) bool {
 	switch event.Type {
 	case "acquisition.source.rights_changed.v1", "entity.merge.applied.v1", "entity.merge.reverted.v1":
 		return true
-	case "domain.fact.upserted.v1":
+	case "domain.fact.upserted.v1", "domain.fact.retracted.v1":
 		return strings.HasPrefix(event.Subject, "pp_") || strings.HasPrefix(event.Subject, "ntc_")
 	default:
 		return false

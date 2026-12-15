@@ -166,3 +166,30 @@ fixtures:
     - op: add
       path: /tenant_secret
       value: should-not-pass
+- event: evidence.extraction.retracted.v1
+  base:
+    snapshot_ref: snp_00000000000000000000000000
+    revision_ref: exr_00000000000000000000000000
+    source_id: fixture-value
+    source_key: notice:1
+    pack_id: INF-PROC
+    pack_version: 1.0.0
+    reason_code: non_procurement
+  cases:
+  - name: 缺少必填字段
+    valid: false
+    patch:
+    - op: remove
+      path: /reason_code
+  - name: 拒绝未声明字段
+    valid: false
+    patch:
+    - op: add
+      path: /tenant_secret
+      value: should-not-pass
+  - name: 非法snapshot_ref前缀
+    valid: false
+    patch:
+    - op: replace
+      path: /snapshot_ref
+      value: bad_00000000000000000000000000

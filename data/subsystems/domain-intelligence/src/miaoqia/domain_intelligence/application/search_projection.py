@@ -15,7 +15,7 @@ from miaoqia.evidence.api import ProvenanceIntegrityError, Unbound
 from miaoqia.kernel import outbox, payloads
 from miaoqia.sdk.derivation import fingerprint
 
-from ..api import FACT_UPSERTED
+from ..api import FACT_RETRACTED, FACT_UPSERTED
 from ..api.search_projection import DiscoveryDecision, InvalidProjectionEvent, ProjectionUnavailable
 from ..domain.award_lines import (
     _split_dec,
@@ -45,9 +45,11 @@ KINDS = {"tendering.notice": ("notice", "ntc"), "tendering.procurement_project":
 RIGHTS_CHANGED = "acquisition.source.rights_changed.v1"
 EVENT_SOURCES = {
     FACT_UPSERTED: "domain-intelligence",
+    FACT_RETRACTED: "domain-intelligence",
     RIGHTS_CHANGED: "acquisition",
     "evidence.snapshot.created.v1": "evidence",
     "evidence.extraction.revised.v1": "evidence",
+    "evidence.extraction.retracted.v1": "evidence",
     "evidence.enrichment.completed.v1": "evidence",
     "evidence.enricher.promoted.v1": "evidence",
     "entity.entity.created.v1": "entity-graph",
@@ -81,7 +83,7 @@ def _event(value):
     data = value["data"]
     if not _validator(name).is_valid(data):
         raise InvalidProjectionEvent("invalid projection event payload")
-    subject_field = {FACT_UPSERTED: "fact_id", RIGHTS_CHANGED: "source_id"}.get(name)
+    subject_field = {FACT_UPSERTED: "fact_id", FACT_RETRACTED: "fact_id", RIGHTS_CHANGED: "source_id"}.get(name)
     if subject_field and value.get("subject") != data[subject_field]:
         raise InvalidProjectionEvent("owner event subject mismatch")
     return name, data
@@ -580,16 +582,19 @@ class Projection:
             and _FACT_ID.fullmatch(after)
         ):
             raise InvalidProjectionEvent("invalid source refresh continuation")
-        if name not in (FACT_UPSERTED, RIGHTS_CHANGED):
+        if name not in (FACT_UPSERTED, FACT_RETRACTED, RIGHTS_CHANGED):
             # These registered event families do not own notice/project revisions.
             return Prepared([], self, {}, {}, frozenset(), None)
         with self.database.tx() as conn:
-            if name == FACT_UPSERTED:
+            if name in (FACT_UPSERTED, FACT_RETRACTED):
                 fact_id = data["fact_id"]
                 if not isinstance(fact_id, str) or not _FACT_ID.fullmatch(fact_id):
                     # Unsupported object types may have other prefixes; validate via _for_fact after shared lock.
                     self._lock_facts(conn, (), deadline)
-                    return self._prepare(conn, self._for_fact(conn, data), deadline)
+                    return self._prepare(conn, self._for_fact(conn, data, is_retraction=(name == FACT_RETRACTED)), deadline)
+                if name == FACT_RETRACTED:
+                    self._lock_facts(conn, (fact_id,), deadline)
+                    return self._prepare(conn, self._for_fact(conn, data, is_retraction=True), deadline)
                 if fact_id.startswith("pp_") and data.get("object_type") == "tendering.procurement_project":
                     return self._prepare_project_upsert(conn, data, after, deadline)
                 if fact_id.startswith("ntc_") and data.get("object_type") == "tendering.notice":
@@ -783,7 +788,7 @@ class Projection:
             prepared.next_after = next_after
         return prepared
 
-    def _for_fact(self, conn, data):
+    def _for_fact(self, conn, data, *, is_retraction=False):
         fact_id = data["fact_id"]
         supported = data["info_domain"] == DOMAIN and data["object_type"] in KINDS
         if supported:
@@ -799,12 +804,22 @@ class Projection:
         ).mappings().one_or_none()
         if row is None or fixed is None:
             raise ProjectionUnavailable("fact referenced by event is not available")
-        if any(data[key] != value for key, value in fixed.items()):
+        if is_retraction:
+            if data["snapshot_ref"] != fixed["snapshot_ref"]:
+                raise InvalidProjectionEvent("retraction event does not match the fixed fact")
+        elif any(data[key] != value for key, value in fixed.items()):
             raise InvalidProjectionEvent("event does not match the fixed fact")
         if row["current_version"] > data["fact_version"]:
             return []
         if row["current_version"] != data["fact_version"]:
             raise ProjectionUnavailable("current version has not caught up with the event")
+        if is_retraction:
+            ret_row = conn.execute(
+                text("SELECT revision_ref FROM dom_fact_retractions WHERE fact_id = :id"),
+                {"id": fact_id},
+            ).scalar_one_or_none()
+            if ret_row is None:
+                raise ProjectionUnavailable("retraction state has not caught up with the event")
         return [row] if supported else []
 
     def _for_source(self, conn, source_id, *, after, include_new):
@@ -877,6 +892,7 @@ class Projection:
 
         # Prefetch dom_search_projection + dom_proc_notices_current in 1 round-trip each.
         old_proj_by_fid: dict[str, dict] = {}
+        retracted_by_fid: dict[str, int] = {}
         curr_by_fid: dict[str, dict] = {}
         enrich_by_fid: dict[str, dict] = {}
         resolved_project_by_fid: dict[str, dict] = {}
@@ -888,6 +904,11 @@ class Projection:
                 {"fids": all_fids},
             ).mappings().all():
                 old_proj_by_fid[str(pr["fact_id"])] = dict(pr)
+            for rr in conn.execute(
+                text("SELECT fact_id, fact_version FROM dom_fact_retractions WHERE fact_id = ANY(:fids)"),
+                {"fids": all_fids},
+            ).all():
+                retracted_by_fid[str(rr[0])] = int(rr[1])
 
         if notice_ids:
             enrich_by_fid = fetch_notice_search_enrichments(conn, notice_ids)
@@ -1156,7 +1177,8 @@ class Projection:
 
         for fact, kind, sources in candidates:
             fid = fact["id"]
-            live = bool(sources and sources <= approved)
+            is_retracted = retracted_by_fid.get(fid, 0) >= int(fact["version"])
+            live = bool(sources and sources <= approved and not is_retracted)
             old = old_proj_by_fid.get(fid)
             if not live and old is None:
                 continue

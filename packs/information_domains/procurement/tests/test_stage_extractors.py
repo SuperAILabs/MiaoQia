@@ -1079,7 +1079,7 @@ def test_wave20_tender_footnote_lot_rejection_no_orphan_evidence():
     from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
 
     ex = TenderNoticeExtractor()
-    assert ex.version == "0.5.17"
+    assert ex.version == "0.5.18"
     doc = _doc(
         "<h1>某医院医疗设备采购招标公告</h1>"
         "<p>采购人：某医院</p>"
@@ -1099,7 +1099,7 @@ def test_wave20_tender_disqualification_reason_dropped():
     from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
 
     ex = TenderNoticeExtractor()
-    assert ex.version == "0.5.17"
+    assert ex.version == "0.5.18"
     doc = _doc(
         "<h1>某医院医疗设备采购招标公告</h1>"
         "<p>采购人：某医院</p>"

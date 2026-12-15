@@ -765,6 +765,28 @@ WHERE tenant_id = $1
 	})
 }
 
+func (p *percolator) RetractSavedWatchHits(ctx context.Context, factID string, factVersion int64) error {
+	if p.db == nil {
+		return nil
+	}
+	rc, ok := reqctx.From(ctx)
+	if !ok || strings.TrimSpace(rc.Tenant) == "" {
+		return reqctx.ErrMissing
+	}
+	if strings.TrimSpace(factID) == "" || factVersion < 1 {
+		return errors.New("search：撤回订阅命中缺少合法 fact_id 或 fact_version")
+	}
+	return p.db.Tx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE sea_watch_hits
+SET status = 'retracted', fact_version = GREATEST(fact_version, $3), updated_at = now()
+WHERE tenant_id = $1
+  AND fact_id = $2
+  AND status = 'active'`,
+			rc.Tenant, factID, factVersion)
+		return err
+	})
+}
+
 func truncateRunes(s string, maxRunes int) string {
 	s = strings.TrimSpace(s)
 	if maxRunes <= 0 || s == "" {

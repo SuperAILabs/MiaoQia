@@ -355,6 +355,17 @@ class ProposalOutcome:
     error: str | None = None
 
 
+_TABLE_SUBHEADER_RE = re.compile(r"(?:万元|元|单位|标段|包号|包名|序号|供应商|中标|成交|数量)")
+_TABLE_TOTAL_ROW_RE = re.compile(r"(?:合计|总计|汇总|小计)")
+_TABLE_PRECEDING_CUE_RE = re.compile(
+    r"(?:第.{0,6}(?:标段|包)|(?:标段|包)\s*[一二三四五六七八九十\dA-Za-z]|单位[:：]|万元|明细|汇总|中标结果|成交结果|资格条件|招标范围)"
+)
+_BLOCK_CUE_KEYWORDS = (
+    "采购人", "招标人", "发包方", "预算", "最高限价", "控制价", "中标", "成交",
+    "供应商", "中标金额", "成交金额", "截止", "开标", "资格", "资质", "合同金额", "联系方式",
+)
+
+
 def _format_block(block: dict) -> str:
     idx = block["index"]
     if block["kind"] == "table":
@@ -372,44 +383,229 @@ def _format_block(block: dict) -> str:
     return f"[block {idx} {block['kind']}] {text}"
 
 
-def _render_blocks(doc: Document, max_chars: int = _MAX_DOC_CHARS) -> str:
-    """Head+Tail block renderer preserving both leading title/tables and trailing buyer/contact footer."""
-    chunks = [chunk for block in doc.blocks if (chunk := _format_block(block))]
-    if not chunks:
-        return ""
-    joined = "\n".join(chunks)
+def _truncate_table_block(block: dict, *, max_rows: int = 24, max_chars: int = 4000) -> tuple[str, bool]:
+    """Truncate oversized tables while preserving header, unit subheader, and summary total row."""
+    idx = block["index"]
+    row_lines: list[str] = []
+    for row in block.get("rows", []):
+        cells = [c["text"] for c in row if c.get("text")]
+        if cells:
+            row_lines.append(" | ".join(cells))
+    if not row_lines:
+        return "", False
+    prefix = f"[block {idx} table]\n"
+    full = prefix + "\n".join(row_lines)
+    if len(row_lines) <= max_rows and len(full) <= max_chars:
+        return full, False
+
+    kept_top: list[str] = [row_lines[0]]
+    body_start = 1
+    if len(row_lines) > 2 and _TABLE_SUBHEADER_RE.search(row_lines[1]):
+        kept_top.append(row_lines[1])
+        body_start = 2
+
+    kept_bottom: list[str] = []
+    body_end = len(row_lines)
+    if body_end - body_start >= 2 and _TABLE_TOTAL_ROW_RE.search(row_lines[-1]):
+        kept_bottom.append(row_lines[-1])
+        body_end -= 1
+
+    omitted_marker = "[...table rows omitted...]"
+    used = len(prefix) + sum(len(x) + 1 for x in kept_top) + sum(len(x) + 1 for x in kept_bottom) + len(omitted_marker) + 1
+    body_budget = max(0, max_chars - used)
+    max_body_rows = max(0, max_rows - len(kept_top) - len(kept_bottom))
+    kept_body: list[str] = []
+    for rline in row_lines[body_start:body_end]:
+        if len(kept_body) >= max_body_rows:
+            break
+        if len(rline) + 1 > body_budget and kept_body:
+            break
+        if len(rline) + 1 > body_budget:
+            break
+        kept_body.append(rline)
+        body_budget -= len(rline) + 1
+
+    omitted = (body_end - body_start) > len(kept_body)
+    lines = list(kept_top) + kept_body
+    if omitted:
+        lines.append(omitted_marker)
+    lines.extend(kept_bottom)
+    return prefix + "\n".join(lines), omitted
+
+
+def select_prompt_blocks(
+    doc: Document,
+    *,
+    max_chars: int = _MAX_DOC_CHARS,
+    focus_keywords: tuple[str, ...] | list[str] = (),
+) -> tuple[str, dict[str, Any]]:
+    """Select structurally relevant blocks with table-header/heading preservation within token budget."""
+    entries: list[dict[str, Any]] = []
+    for block in doc.blocks:
+        formatted = _format_block(block)
+        if not formatted:
+            continue
+        entries.append(
+            {
+                "pos": len(entries),
+                "block": block,
+                "block_index": block["index"],
+                "kind": block["kind"],
+                "text": formatted,
+                "raw_text": str(block.get("text") or ""),
+                "table_truncated": False,
+            }
+        )
+    if not entries:
+        return "", {
+            "total_blocks": 0,
+            "selected_blocks": 0,
+            "selected_block_indices": [],
+            "truncated": False,
+            "table_blocks_truncated": 0,
+            "focus_keywords_matched": [],
+        }
+
+    keywords = tuple(dict.fromkeys(str(kw).strip() for kw in focus_keywords if str(kw).strip()))
+    joined = "\n".join(e["text"] for e in entries)
     if len(joined) <= max_chars:
-        return joined
+        matched = [kw for kw in keywords if kw in joined]
+        return joined, {
+            "total_blocks": len(entries),
+            "selected_blocks": len(entries),
+            "selected_block_indices": [e["block_index"] for e in entries],
+            "truncated": False,
+            "table_blocks_truncated": 0,
+            "focus_keywords_matched": matched,
+        }
 
-    head_budget = int(max_chars * _HEAD_RATIO)
-    tail_budget = max_chars - head_budget - 40
+    # First shrink oversized tables while preserving headers, unit rows, and summary totals.
+    per_table_cap = max(500, min(4000, max_chars // 2))
+    truncated_tables = 0
+    for e in entries:
+        if e["kind"] == "table" and len(e["text"]) > per_table_cap:
+            compact_tbl, was_cut = _truncate_table_block(e["block"], max_rows=20, max_chars=per_table_cap)
+            if compact_tbl:
+                e["text"] = compact_tbl
+                e["table_truncated"] = was_cut
+                if was_cut:
+                    truncated_tables += 1
 
-    head_lines: list[str] = []
-    head_used = 0
-    head_end_idx = 0
-    for i, chunk in enumerate(chunks):
-        if head_used + len(chunk) + 1 > head_budget:
-            remaining = head_budget - head_used
-            if remaining > 60 and not head_lines:
-                head_lines.append(chunk[:remaining])
-            head_end_idx = i
+    joined_after_tbl = "\n".join(e["text"] for e in entries)
+    if len(joined_after_tbl) <= max_chars:
+        matched = [kw for kw in keywords if kw in joined_after_tbl]
+        return joined_after_tbl, {
+            "total_blocks": len(entries),
+            "selected_blocks": len(entries),
+            "selected_block_indices": [e["block_index"] for e in entries],
+            "truncated": truncated_tables > 0,
+            "table_blocks_truncated": truncated_tables,
+            "focus_keywords_matched": matched,
+        }
+
+    n_entries = len(entries)
+    scores: list[tuple[int, int]] = []
+    for e in entries:
+        pos = e["pos"]
+        txt = e["text"]
+        score = 0
+        if pos == 0:
+            score += 120
+        elif pos == 1:
+            score += 60
+        if pos >= max(0, n_entries - 2):
+            score += 80
+        if e["kind"] == "table":
+            score += 40
+        elif e["kind"] == "heading":
+            score += 25
+        for kw in keywords:
+            if kw in txt:
+                score += 45
+        for cue in _BLOCK_CUE_KEYWORDS:
+            if cue in txt:
+                score += 20
+        scores.append((-score, pos))
+
+    omission_reserve = 64
+    budget = max(200, max_chars - omission_reserve)
+    selected_pos: set[int] = set()
+    used = 0
+
+    def _try_add(pos_idx: int) -> bool:
+        nonlocal used, truncated_tables
+        if pos_idx in selected_pos:
+            return True
+        ent = entries[pos_idx]
+        txt = ent["text"]
+        cost = len(txt) + (1 if selected_pos else 0)
+        if used + cost <= budget:
+            selected_pos.add(pos_idx)
+            used += cost
+            return True
+        rem = budget - used - (1 if selected_pos else 0)
+        if ent["kind"] == "table" and rem >= 220:
+            shrunk, was_cut = _truncate_table_block(ent["block"], max_rows=10, max_chars=rem)
+            if shrunk and len(shrunk) <= rem:
+                if was_cut and not ent["table_truncated"]:
+                    truncated_tables += 1
+                ent["text"] = shrunk
+                ent["table_truncated"] = ent["table_truncated"] or was_cut
+                selected_pos.add(pos_idx)
+                used += len(shrunk) + (1 if len(selected_pos) > 1 else 0)
+                return True
+        return False
+
+    for _neg_score, pos in sorted(scores):
+        if pos in selected_pos:
+            continue
+        ent = entries[pos]
+        if ent["kind"] == "table" and pos > 0:
+            prev_ent = entries[pos - 1]
+            if prev_ent["kind"] != "table" and (
+                prev_ent["kind"] == "heading"
+                or len(prev_ent["raw_text"]) <= 90
+                or _TABLE_PRECEDING_CUE_RE.search(prev_ent["raw_text"])
+            ):
+                _try_add(pos - 1)
+        if not _try_add(pos) and not selected_pos:
+            # Ensure at least a prefix of the first block is always included.
+            fallback_txt = ent["text"][:budget]
+            ent["text"] = fallback_txt
+            selected_pos.add(pos)
+            used += len(fallback_txt)
             break
-        head_lines.append(chunk)
-        head_used += len(chunk) + 1
-        head_end_idx = i + 1
 
-    tail_lines: list[str] = []
-    tail_used = 0
-    for chunk in reversed(chunks[head_end_idx:]):
-        if tail_used + len(chunk) + 1 > tail_budget:
-            break
-        tail_lines.append(chunk)
-        tail_used += len(chunk) + 1
-    tail_lines.reverse()
+    ordered = sorted(selected_pos)
+    parts: list[str] = []
+    prev_p: int | None = None
+    for p in ordered:
+        if prev_p is not None and p > prev_p + 1:
+            parts.append("[...middle blocks omitted...]")
+        parts.append(entries[p]["text"])
+        prev_p = p
 
-    if tail_lines:
-        return "\n".join(head_lines) + "\n[...middle blocks omitted...]\n" + "\n".join(tail_lines)
-    return "\n".join(head_lines)
+    rendered = "\n".join(parts)
+    matched = [kw for kw in keywords if kw in rendered]
+    return rendered, {
+        "total_blocks": n_entries,
+        "selected_blocks": len(ordered),
+        "selected_block_indices": [entries[p]["block_index"] for p in ordered],
+        "truncated": len(ordered) < n_entries or truncated_tables > 0,
+        "table_blocks_truncated": truncated_tables,
+        "focus_keywords_matched": matched,
+    }
+
+
+def _render_blocks(
+    doc: Document,
+    max_chars: int = _MAX_DOC_CHARS,
+    *,
+    focus_keywords: tuple[str, ...] | list[str] = (),
+) -> str:
+    """Head+Tail+Cue block renderer preserving headings, table headers/units, and trailing footer."""
+    rendered, _meta = select_prompt_blocks(doc, max_chars=max_chars, focus_keywords=focus_keywords)
+    return rendered
 
 
 def _extract_json_object(content: str) -> dict | None:
@@ -612,9 +808,14 @@ class OpenAIResponsesProposer:
             default_headers={"User-Agent": "miaoqia-evidence/0.2"},
         )
 
-    def propose_with_usage(self, doc: Document) -> ProposalOutcome:
+    def propose_with_usage(
+        self,
+        doc: Document,
+        *,
+        focus_keywords: tuple[str, ...] | list[str] = (),
+    ) -> ProposalOutcome:
         started = time.monotonic()
-        rendered = _render_blocks(doc)
+        rendered = _render_blocks(doc, focus_keywords=focus_keywords)
         if not rendered:
             return ProposalOutcome(candidate=None, status="error", model=self.model, error="empty_document")
 

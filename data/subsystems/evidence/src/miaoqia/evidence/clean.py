@@ -46,9 +46,12 @@ from .application.cleaning import (
     VALID_CLEAN_MODES,
     clean_snapshots_with_llm,
     cleaning_stats,
+    preview_snapshot,
     reextract_legacy_snapshots,
     reextract_rule_upgrades,
+    replay_snapshot,
     restore_llm_overlays,
+    retract_snapshot,
 )
 from .application.pipeline import Pipeline
 from .extensions import packs
@@ -101,6 +104,20 @@ def main(argv: list[str] | None = None) -> int:
                     help="Optional comma-separated notice_type filter for --reextract-rules (e.g. award,contract)")
     ap.add_argument("--clean-llm", action="store_true",
                     help="Stage 1: run decoupled Extract-then-Verify full-field LLM cleaning via OpenAI Responses API")
+    ap.add_argument("--selective", action="store_true",
+                    help="With --clean-llm, skip snapshots where gap_diagnosis recommends not invoking LLM")
+    ap.add_argument("--preview", metavar="SNAPSHOT_ID",
+                    help="Read-only preview of gap diagnosis, prompt block selection, and rule re-extract diff")
+    ap.add_argument("--replay", metavar="SNAPSHOT_ID",
+                    help="Deterministically replay rule extraction (and optionally LLM cleaning) for one snapshot")
+    ap.add_argument("--with-llm", action="store_true",
+                    help="With --replay, also run LLM cleaning if snapshot remains incomplete")
+    ap.add_argument("--force-replay", action="store_true",
+                    help="With --replay, persist a fresh revision even when current extractor versions already ran")
+    ap.add_argument("--retract", metavar="SNAPSHOT_ID",
+                    help="Explicitly retract a snapshot with an empty suspect revision and emit EXTRACTION_RETRACTED")
+    ap.add_argument("--reason", default="non_procurement",
+                    help="Reason code recorded when running --retract (default: non_procurement)")
     ap.add_argument("--stats", action="store_true",
                     help="Print JSON telemetry summary of evd_cleaning_runs and legacy snapshot backlog")
     ap.add_argument("--limit", type=int, help="Maximum snapshots to process in this run (0 means unlimited for --restore-overlays)")
@@ -125,9 +142,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", "packs"))
     args = ap.parse_args(argv)
 
-    modes = sum(map(bool, (args.reextract_legacy, args.reextract_rules, args.restore_overlays, args.clean_llm, args.stats)))
+    modes = sum(map(bool, (
+        args.reextract_legacy, args.reextract_rules, args.restore_overlays,
+        args.clean_llm, args.stats, args.preview, args.replay, args.retract,
+    )))
     if modes != 1:
-        ap.error("specify exactly one of --reextract-legacy, --reextract-rules, --restore-overlays, --clean-llm, or --stats")
+        ap.error("specify exactly one of --reextract-legacy, --reextract-rules, --restore-overlays, --clean-llm, --preview, --replay, --retract, or --stats")
 
     dsn = os.environ.get("MIAOQIA_EVIDENCE_DB_DSN")
     if not dsn:
@@ -140,6 +160,24 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(cleaning_stats(database), ensure_ascii=False))
         finally:
             database.close()
+        return 0
+
+    if args.retract:
+        database = db.Database(dsn, pool_size=1)
+        try:
+            res = retract_snapshot(
+                database,
+                snapshot_id=args.retract,
+                packs_dir=args.packs,
+                reason_code=args.reason,
+                cleaner_version=args.cleaner_version,
+            )
+        except LookupError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        finally:
+            database.close()
+        print(json.dumps(res, ensure_ascii=False))
         return 0
 
     objects = os.environ.get("MIAOQIA_EVIDENCE_OBJECT_STORE_DIR")
@@ -231,6 +269,51 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(summary.to_dict(), ensure_ascii=False))
         return 0
 
+    if args.preview:
+        database = db.Database(dsn, pool_size=1)
+        try:
+            store = open_object_store(objects, read_only=True)
+            res = preview_snapshot(database, store, args.packs, snapshot_id=args.preview)
+        except LookupError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        finally:
+            database.close()
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+
+    if args.replay:
+        proposer = None
+        if args.with_llm:
+            proposer = build_cleaner_proposer_from_env()
+            if proposer is None:
+                print(
+                    "未启用或未完整配置 MIAOQIA_LLM_CLEAN_ENABLED / BASE_URL / MODEL",
+                    file=sys.stderr,
+                )
+                return 2
+        database = db.Database(dsn, pool_size=2)
+        try:
+            store = open_object_store(objects, read_only=True)
+            res = replay_snapshot(
+                database,
+                store,
+                args.packs,
+                snapshot_id=args.replay,
+                proposer=proposer,
+                with_llm=args.with_llm,
+                force_replay=args.force_replay,
+                cleaner_version=args.cleaner_version,
+                mode=args.mode,
+            )
+        except LookupError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        finally:
+            database.close()
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+
     # --clean-llm
     mode = args.mode
     default_limit = DEFAULT_PROD_LIMIT if mode == "prod" else DEFAULT_DEV_LIMIT
@@ -245,6 +328,11 @@ def main(argv: list[str] | None = None) -> int:
     budget = args.daily_token_budget if args.daily_token_budget is not None else _env_daily_budget(mode)
     if budget is not None and budget < 0:
         ap.error("--daily-token-budget must be non-negative")
+    target_sids = (
+        [s.strip() for s in args.snapshot_ids.split(",") if s.strip()]
+        if args.snapshot_ids is not None
+        else None
+    )
     proposer = build_cleaner_proposer_from_env()
     if proposer is None:
         print(
@@ -269,6 +357,8 @@ def main(argv: list[str] | None = None) -> int:
             daily_token_budget=budget,
             workers=workers,
             lease_ttl_seconds=args.lease_ttl_seconds,
+            selective=args.selective,
+            snapshot_ids=target_sids,
         )
     finally:
         database.close()

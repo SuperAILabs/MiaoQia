@@ -24,6 +24,8 @@ channels:
         $ref: '#/components/messages/enrichmentCompleted'
       enricherPromoted:
         $ref: '#/components/messages/enricherPromoted'
+      extractionRetracted:
+        $ref: '#/components/messages/extractionRetracted'
 operations:
   publishEvidenceEvents:
     action: send
@@ -201,4 +203,38 @@ components:
         - before_version
         - after_version
         - effective_at
+      x-fixtures-required: true
+    extractionRetracted:
+      name: evidence.extraction.retracted.v1
+      summary: 解析修订撤回（非采购页面或人工撤回）
+      payload:
+        type: object
+        additionalProperties: false
+        properties:
+          snapshot_ref:
+            $ref: ../../schemas/common/event-types.schema.json#/$defs/snapshot_ref
+          revision_ref:
+            $ref: ../../schemas/common/event-types.schema.json#/$defs/revision_ref
+          source_id:
+            $ref: ../../schemas/common/event-types.schema.json#/$defs/source_id
+          source_key:
+            type: string
+            minLength: 1
+          pack_id:
+            type: string
+            minLength: 1
+          pack_version:
+            type: string
+            pattern: ^[0-9]+\.[0-9]+\.[0-9]+$
+          reason_code:
+            type: string
+            minLength: 1
+        required:
+        - snapshot_ref
+        - revision_ref
+        - source_id
+        - source_key
+        - pack_id
+        - pack_version
+        - reason_code
       x-fixtures-required: true

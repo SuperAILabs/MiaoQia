@@ -13,6 +13,8 @@ channels:
         $ref: '#/components/messages/aggregationChanged'
       coverageGapDetected:
         $ref: '#/components/messages/coverageGapDetected'
+      factRetracted:
+        $ref: '#/components/messages/factRetracted'
 operations:
   publishDomainEvents:
     action: send
@@ -108,4 +110,36 @@ components:
         - source_id
         - reason_code
         - query
+      x-fixtures-required: true
+    factRetracted:
+      name: domain.fact.retracted.v1
+      summary: 领域事实撤回（非采购页面或修订撤回）
+      payload:
+        type: object
+        additionalProperties: false
+        properties:
+          info_domain:
+            $ref: ../../schemas/common/event-types.schema.json#/$defs/info_domain
+          fact_id:
+            $ref: ../../schemas/common/event-types.schema.json#/$defs/fact_id
+          fact_version:
+            $ref: ../../schemas/common/event-types.schema.json#/$defs/version
+          object_type:
+            type: string
+            minLength: 1
+          snapshot_ref:
+            $ref: ../../schemas/common/event-types.schema.json#/$defs/snapshot_ref
+          revision_ref:
+            $ref: ../../schemas/common/event-types.schema.json#/$defs/revision_ref
+          reason_code:
+            type: string
+            minLength: 1
+        required:
+        - info_domain
+        - fact_id
+        - fact_version
+        - object_type
+        - snapshot_ref
+        - revision_ref
+        - reason_code
       x-fixtures-required: true

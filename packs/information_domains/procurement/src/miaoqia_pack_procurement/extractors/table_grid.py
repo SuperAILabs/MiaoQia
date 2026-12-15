@@ -1086,11 +1086,20 @@ class AwardTableColumnStrategy:
         if embedded and (price_col is None or price_col == name_col):
             return None
         all_th_hdr = bool(grid.rows[h_start]) and all(c.is_header for c in grid.rows[h_start] if c is not None and c.text.strip())
+        adj_is_kv_entity = False
+        if not all_th_hdr and len(header_rows) == 1 and name_col + 1 < len(grid.rows[h_start]):
+            adj_cell = grid.rows[h_start][name_col + 1]
+            if adj_cell is not None:
+                adj_txt = adj_cell.text.strip()
+                if adj_txt and not _is_header_noise_org(adj_txt) and not any(w in adj_txt for w in _COLUMN_HEADER_WORDS):
+                    adj_is_kv_entity = bool(has_real_org_suffix(adj_txt) or USCC_EXACT.fullmatch(adj_txt))
         is_kv = (
             not all_th_hdr
             and len(header_rows) == 1
-            and price_col is not None
-            and looks_like_kv_row0(grid.raw_spans[h_start], name_col, price_col)
+            and (
+                (price_col is not None and looks_like_kv_row0(grid.raw_spans[h_start], name_col, price_col))
+                or adj_is_kv_entity
+            )
         )
         if is_kv:
             return None

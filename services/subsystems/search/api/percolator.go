@@ -132,3 +132,8 @@ type WatchPercolator interface {
 	MatchWatches(context.Context, Fact) ([]WatchMatch, error)
 	RecordSavedWatchHits(context.Context, Fact, []WatchMatch) error
 }
+
+// WatchHitRetractor 当领域事实被显式撤回（domain.fact.retracted.v1）时，按租户边界将对应 sea_watch_hits 标为 retracted。
+type WatchHitRetractor interface {
+	RetractSavedWatchHits(ctx context.Context, factID string, factVersion int64) error
+}

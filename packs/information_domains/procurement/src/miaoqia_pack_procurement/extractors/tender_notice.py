@@ -48,6 +48,7 @@ from ._common import (
     sanitize_lot_name,
     valid_code,
 )
+from .table_grid import DOMTableGridParser, KvTableReader, _clean_kv_label
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
 
 NOTICE_CODE_LABELS = ["招标编号", "项目编号", "采购编号"]
@@ -69,9 +70,30 @@ BRACKETED_CODE = re.compile(
 SECTION = re.compile(r"^(?:[一二三四五六七八九十]+|\d+)[.．、](?!\d)\s*\S")                # 一级章节“5.招标文件的获取”或“三、获取招标文件”，不含“5.1”
 METHODS = [("邀请招标", "invited_tender"), ("公开招标", "open_tender"), ("竞争性谈判", "negotiation"),
            ("竞争性磋商", "consultation"), ("询价", "inquiry"), ("单一来源", "single_source")]
-REQ_KINDS = [("营业范围", "qualification"), ("资质", "qualification"), ("财务", "financial"),
-             ("质量", "quality"), ("信用", "credit"), ("信誉", "credit"), ("业绩", "performance"),
-             ("人员", "personnel"), ("授权", "authorization"), ("联合体", "consortium")]
+REQ_KINDS = [
+    ("设计资质", "qualification"),
+    ("施工资质", "qualification"),
+    ("营业范围", "qualification"),
+    ("资质", "qualification"),
+    ("许可证", "qualification"),
+    ("特定资格", "qualification"),
+    ("资格", "qualification"),
+    ("财务", "financial"),
+    ("质量", "quality"),
+    ("安全", "quality"),
+    ("信用", "credit"),
+    ("信誉", "credit"),
+    ("失信", "credit"),
+    ("业绩", "performance"),
+    ("项目负责人", "personnel"),
+    ("项目经理", "personnel"),
+    ("设计负责人", "personnel"),
+    ("施工负责人", "personnel"),
+    ("建造师", "personnel"),
+    ("人员", "personnel"),
+    ("授权", "authorization"),
+    ("联合体", "consortium"),
+]
 MOBILE = re.compile(r"1[3-9]\d{9}|0\d{2,3}-?\d{7,8}")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2})$")
@@ -81,6 +103,12 @@ _SUB_REQ_BLOCK_RE = re.compile(
     r"^(?:\d+\.\d+(?:\.\d+)?|\d+[)）]|[\u2460-\u2473]|[a-zA-Z][)）.]|[（(][一二三四五六七八九十甲乙丙丁][）)])"
 )
 _TOP_REQ_HEADING_RE = re.compile(r"^[（(]\s*\d+\s*[）)]\s*[^：:]{2,14}[：:]")
+_CN_TOP_SECTION_RE = re.compile(r"^[一二三四五六七八九十]+[、.．]\s*\S")
+_BRACKET_ELIG_SECTION_RE = re.compile(r"^【[^】]*资格[^】]*】")
+_DECIMAL_REQ_HEADING_RE = re.compile(r"^(\d+\.\d+(?:\.\d+)*)\s*([^\n：:]{1,24}?)(?:\s*[：:]\s*(.*))?$")
+_ZCY_REQ_HEADING_RE = re.compile(r"^(\d+)[.．、](?!\d)\s*(.+)$")
+_ELIG_TABLE_LOT_HDR_RE = re.compile(r"^(?:包号|标段|标段号|标包|标包号|分包|分包号|采购包)$")
+_ELIG_TABLE_REQ_HDR_RE = re.compile(r"资格|资质|条件|要求|业绩|信用|信誉|项目经理|项目负责人|财务")
 _DEADLINE_SECTION_ALT_RE = re.compile(r"^(?:【[^】]{2,30}】|（[一二三四五六七八九十]+）\s*\S|[一二三四五六七八九十]+\s*[、.．]\s*\S)")
 _PARA_LOT_BLOCK_RE = re.compile(
     r"^\s*(?:第\s*([一二三四五六七八九十\d]+)\s*(?:采购包|包件|标段|标包|分包|包)"
@@ -123,7 +151,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.17"
+    version = "0.5.18"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -539,77 +567,309 @@ class TenderNoticeExtractor:
         return out
 
     def _requirements(self, doc: Document, ctx: ExtractionContext, lot_key: str) -> list[dict]:
-        """资格要求章节中的“（n）类别：要求”条目。"""
+        """资格要求章节中的条目：支持 (n)类别、3.1.1/3.3/3.4、政采 1./2./3. 及表格资格要求。"""
         _disq_stop_heads = disqualification_stop_headings()
 
         def _is_disq(txt: str) -> bool:
             return is_tender_disqualification_block(txt) or is_disqualification_reason_text(txt)
 
-        start = next(
+        def _classify_req_kind(label: str, full_text: str = "") -> str:
+            for word, k in REQ_KINDS:
+                if word in label:
+                    return k
+            if full_text:
+                for word, k in REQ_KINDS:
+                    if word in full_text:
+                        return k
+                if "第二十二条" in full_text or "资格" in full_text or "营业执照" in full_text:
+                    return "qualification"
+            return "other"
+
+        def _is_top_section_end(txt: str, start_is_cn: bool) -> bool:
+            stripped = txt.strip()
+            if _BRACKET_ELIG_SECTION_RE.match(stripped):
+                return False
+            if stripped.startswith("【") and stripped.endswith("】") and len(stripped) <= 30:
+                return True
+            if start_is_cn:
+                return bool(_CN_TOP_SECTION_RE.match(stripped))
+            return bool(SECTION.match(stripped))
+
+        def _extract_table_requirements(table_block: dict) -> list[dict]:
+            pgrid = DOMTableGridParser.parse_block(doc, table_block["index"])
+            if not pgrid.rows:
+                return []
+            tbl_reqs: list[dict] = []
+            # 1. Check horizontal multi-column eligibility table (header row with req/lot columns)
+            hdr_row = pgrid.rows[0]
+            hdr_texts = [_clean_kv_label(c.text) if c is not None else "" for c in hdr_row]
+            all_th = bool(hdr_row) and all(c.is_header for c in hdr_row if c is not None and c.text.strip())
+            lot_col = next((i for i, h in enumerate(hdr_texts) if _ELIG_TABLE_LOT_HDR_RE.fullmatch(h)), None)
+            req_cols = [
+                (i, hdr_row[i].text.strip())
+                for i, h in enumerate(hdr_texts)
+                if i != lot_col and h and _ELIG_TABLE_REQ_HDR_RE.search(h)
+            ]
+            if req_cols and (len(hdr_texts) >= 3 or all_th or lot_col is not None) and len(pgrid.rows) >= 2:
+                # Guard against KV table row0 where right cell of a req label is a long sentence
+                looks_kv_row = (
+                    not all_th
+                    and lot_col is None
+                    and len(hdr_texts) == 2
+                    and _ELIG_TABLE_REQ_HDR_RE.search(hdr_texts[0]) is not None
+                )
+                if not looks_kv_row:
+                    for r in range(1, len(pgrid.rows)):
+                        row = pgrid.rows[r]
+                        row_lot = None
+                        if lot_col is not None and lot_col < len(row) and row[lot_col] is not None:
+                            raw_lk = row[lot_col].text.strip()
+                            if raw_lk and not is_footnote_or_junk_lot_key(raw_lk):
+                                row_lot = _normalize_tender_lot_key(raw_lk)
+                        if row_lot is not None and row_lot != lot_key:
+                            continue
+                        for ci, hdr_lbl in req_cols:
+                            cell = row[ci] if ci < len(row) else None
+                            if cell is None or cell.origin_row != r or cell.origin_col != ci:
+                                continue
+                            val = cell.text.strip()
+                            if not val or _EMPTY_REQ_TAIL_RE.fullmatch(val) or _is_disq(hdr_lbl) or _is_disq(val):
+                                continue
+                            tbl_reqs.append({
+                                "id": ctx.new_id("req", lot_key, f"{table_block['index']}_{r}_{ci}"),
+                                "kind": _classify_req_kind(hdr_lbl, val),
+                                "text": ctx.text(cell.span, confidence=0.88),
+                            })
+                    return tbl_reqs
+
+            # 2. KV eligibility table (2-col or multi-pair KV rows)
+            for r, c, k_cell, v_cell in KvTableReader.iter_kv_pairs(pgrid):
+                lbl = _clean_kv_label(k_cell.text)
+                if not lbl or _is_disq(lbl):
+                    continue
+                if not any(w in lbl for w in ("资格", "资质", "条件", "要求", "业绩", "信用", "信誉", "负责人", "项目经理", "财务", "联合体", "安全")):
+                    continue
+                val = v_cell.text.strip()
+                if not val or _EMPTY_REQ_TAIL_RE.fullmatch(val) or _is_disq(val):
+                    continue
+                tbl_reqs.append({
+                    "id": ctx.new_id("req", lot_key, f"{table_block['index']}_{r}_{c}"),
+                    "kind": _classify_req_kind(lbl, val),
+                    "text": ctx.text(v_cell.span, confidence=0.88),
+                })
+            return tbl_reqs
+
+        start_block = next(
             (
-                b["index"]
+                b
                 for b in doc.blocks
                 if b["kind"] != "table"
                 and "资格" in b.get("text", "")
-                and SECTION.match(b.get("text", ""))
+                and (SECTION.match(b.get("text", "")) or _BRACKET_ELIG_SECTION_RE.match(b.get("text", "").strip()))
                 and not any(k in b.get("text", "") for k in ("否决", "废标", "不通过", "不合格", "无效标", "淘汰"))
             ),
             None,
         )
-        if start is None:
-            return []
-        out = []
+        out: list[dict] = []
+        if start_block is None:
+            # Fallback: extract explicit eligibility KV/multi-lot tables even when section heading is absent
+            for b in doc.blocks:
+                if b["kind"] == "table":
+                    out.extend(_extract_table_requirements(b))
+            return out
+
+        start_is_cn = bool(_CN_TOP_SECTION_RE.match(start_block.get("text", "").strip()))
         blocks = doc.blocks
-        idx = start + 1
+        idx = start_block["index"] + 1
         while idx < len(blocks):
             b = blocks[idx]
             text = b.get("text", "")
-            if b["kind"] == "table" or SECTION.match(text):
+            if b["kind"] == "table":
+                out.extend(_extract_table_requirements(b))
+                idx += 1
+                continue
+            if _is_top_section_end(text, start_is_cn):
                 break
-            if any(k in text.strip()[:24] for k in _disq_stop_heads):
+            stripped = text.strip()
+            if any(k in stripped[:24] for k in _disq_stop_heads):
                 break
-            m = re.match(r"^[（(]\s*\d+\s*[）)]\s*([^：:]{2,10})[：:]", text)
-            if not m:
-                idx += 1
-                continue
-            label = m.group(1)
-            if _is_disq(label) or _is_disq(text):
-                idx += 1
-                continue
-            kind = next((k for word, k in REQ_KINDS if word in label), "other")
-            tail = text[m.end():].strip()
-            if tail and not _EMPTY_REQ_TAIL_RE.fullmatch(tail):
-                sp = doc.block_span(b["index"])
-                if not _is_disq(sp.text):
-                    out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
-                                "text": ctx.text(sp, confidence=0.9)})
-                idx += 1
-                continue
-            end_block = b["index"]
-            scan = idx + 1
-            while scan < len(blocks):
-                nb = blocks[scan]
-                ntext = nb.get("text", "")
-                if nb["kind"] == "table" or SECTION.match(ntext) or _TOP_REQ_HEADING_RE.match(ntext):
-                    break
-                nstripped = ntext.strip()
-                if not nstripped or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped) or any(k in nstripped[:24] for k in _disq_stop_heads):
-                    break
-                if _is_disq(nstripped):
-                    break
-                if _SUB_REQ_BLOCK_RE.match(nstripped) or len(nstripped) >= 8:
-                    end_block = nb["index"]
-                    scan += 1
+
+            # Pattern 1: （n）类别：... or (n) 类别：...
+            m_paren = re.match(r"^[（(]\s*\d+\s*[）)]\s*([^：:]{2,14})[：:]", stripped)
+            if m_paren:
+                label = m_paren.group(1)
+                if _is_disq(label) or _is_disq(stripped):
+                    idx += 1
+                    continue
+                kind = _classify_req_kind(label, stripped)
+                tail = stripped[m_paren.end():].strip()
+                if tail and not _EMPTY_REQ_TAIL_RE.fullmatch(tail):
+                    sp = doc.block_span(b["index"])
+                    if not _is_disq(sp.text):
+                        out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
+                                    "text": ctx.text(sp, confidence=0.9)})
+                    idx += 1
+                    continue
+                end_block = b["index"]
+                scan = idx + 1
+                while scan < len(blocks) and (scan - idx) <= 8:
+                    nb = blocks[scan]
+                    ntext = nb.get("text", "")
+                    if nb["kind"] == "table" or _is_top_section_end(ntext, start_is_cn) or _TOP_REQ_HEADING_RE.match(ntext):
+                        break
+                    nstripped = ntext.strip()
+                    if not nstripped or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped) or any(k in nstripped[:24] for k in _disq_stop_heads):
+                        break
+                    if _is_disq(nstripped):
+                        break
+                    if _SUB_REQ_BLOCK_RE.match(nstripped) or len(nstripped) >= 8:
+                        end_block = nb["index"]
+                        scan += 1
+                    else:
+                        break
+                if end_block > b["index"]:
+                    joined_span = doc.join_blocks(b["index"], end_block)
+                    if not _is_disq(joined_span.text):
+                        out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
+                                    "text": ctx.text(joined_span, confidence=0.88)})
+                    idx = scan
                 else:
-                    break
-            if end_block > b["index"]:
-                joined_span = doc.join_blocks(b["index"], end_block)
-                if not _is_disq(joined_span.text):
+                    idx += 1
+                continue
+
+            # Pattern 2: Decimal clauses (e.g. 3.1.1 设计资质：..., 3.3 项目负责人资格要求：..., 3.4 信用要求)
+            m_dec = _DECIMAL_REQ_HEADING_RE.match(stripped)
+            if m_dec:
+                sec_num, dec_label, dec_tail = m_dec.group(1), (m_dec.group(2) or "").strip(), (m_dec.group(3) or "").strip()
+                if _is_disq(dec_label) or _is_disq(stripped):
+                    idx += 1
+                    continue
+                next_blk = blocks[idx + 1] if idx + 1 < len(blocks) else None
+                next_str = next_blk.get("text", "").strip() if isinstance(next_blk, dict) and next_blk.get("kind") != "table" else ""
+                m_next_dec = _DECIMAL_REQ_HEADING_RE.match(next_str)
+                # Skip parent wrapper headings like "3.1 投标人须具备：" or "4.1 ... 4.2 要求投标人须具备以下条件："
+                if (
+                    (m_next_dec and m_next_dec.group(1).startswith(sec_num + "."))
+                    or (
+                        stripped.endswith(("：", ":"))
+                        and (
+                            bool(re.match(r"^[（(]\s*\d+\s*[）)]\s*[^：:]{2,14}[：:]", next_str))
+                            or bool(re.search(r"(?:具备|满足|符合)(?:以下|下列|如下)(?:条件|要求|资格)[：:]$", stripped))
+                        )
+                    )
+                ):
+                    idx += 1
+                    continue
+                if dec_tail and _EMPTY_REQ_TAIL_RE.fullmatch(dec_tail):
+                    idx += 1
+                    continue
+                kind = _classify_req_kind(dec_label, stripped)
+                # Gather continuation child blocks (e.g., ①②③, (1)(2), or credit requirement bullets) up to 8 blocks
+                end_block = b["index"]
+                scan = idx + 1
+                while scan < len(blocks) and (scan - idx) <= 8:
+                    nb = blocks[scan]
+                    ntext = nb.get("text", "")
+                    if nb["kind"] == "table" or _is_top_section_end(ntext, start_is_cn):
+                        break
+                    nstripped = ntext.strip()
+                    if (
+                        not nstripped
+                        or _DECIMAL_REQ_HEADING_RE.match(nstripped)
+                        or re.match(r"^\d+\.\d+(?:\.\d+)*\s*\S", nstripped)
+                        or _TOP_REQ_HEADING_RE.match(nstripped)
+                        or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped)
+                        or any(k in nstripped[:24] for k in _disq_stop_heads)
+                    ):
+                        break
+                    if _is_disq(nstripped):
+                        break
+                    if (
+                        nstripped.startswith("注")
+                        or _SUB_REQ_BLOCK_RE.match(nstripped)
+                        or (len(nstripped) >= 6 and (dec_tail or scan == idx + 1))
+                    ):
+                        if nstripped.startswith("注") and scan > idx + 1:
+                            break
+                        end_block = nb["index"]
+                        scan += 1
+                    else:
+                        break
+                span = doc.block_span(b["index"]) if end_block == b["index"] else doc.join_blocks(b["index"], end_block)
+                # Ensure non-empty substance beyond a bare stub heading
+                has_substance = bool(dec_tail and not _EMPTY_REQ_TAIL_RE.fullmatch(dec_tail)) or end_block > b["index"]
+                if has_substance and not _is_disq(span.text):
                     out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
-                                "text": ctx.text(joined_span, confidence=0.88)})
-                idx = scan
-            else:
-                idx += 1
+                                "text": ctx.text(span, confidence=0.88)})
+                idx = scan if end_block > b["index"] else idx + 1
+                continue
+
+            # Pattern 3: Chinese-section ZCY Arabic clauses ("1. 满足...", "2. 落实...", "3. 本项目的特定资格要求：...")
+            m_zcy = _ZCY_REQ_HEADING_RE.match(stripped) if start_is_cn else None
+            if m_zcy:
+                zcy_body = m_zcy.group(2).strip()
+                if not zcy_body or _EMPTY_REQ_TAIL_RE.fullmatch(zcy_body) or _is_disq(zcy_body):
+                    idx += 1
+                    continue
+                lbl_part, _, tail_part = zcy_body.partition("：")
+                if not _:
+                    lbl_part, _, tail_part = zcy_body.partition(":")
+                kind = _classify_req_kind(lbl_part, zcy_body)
+                if tail_part and _EMPTY_REQ_TAIL_RE.fullmatch(tail_part):
+                    end_block = b["index"]
+                    scan = idx + 1
+                    while scan < len(blocks) and (scan - idx) <= 8:
+                        nb = blocks[scan]
+                        ntext = nb.get("text", "")
+                        if nb["kind"] == "table" or _is_top_section_end(ntext, start_is_cn) or _ZCY_REQ_HEADING_RE.match(ntext.strip()):
+                            break
+                        nstripped = ntext.strip()
+                        if not nstripped or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped) or _is_disq(nstripped) or any(k in nstripped[:24] for k in _disq_stop_heads):
+                            break
+                        if _SUB_REQ_BLOCK_RE.match(nstripped) or len(nstripped) >= 6:
+                            end_block = nb["index"]
+                            scan += 1
+                        else:
+                            break
+                    if end_block > b["index"]:
+                        joined_span = doc.join_blocks(b["index"], end_block)
+                        if not _is_disq(joined_span.text):
+                            out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
+                                        "text": ctx.text(joined_span, confidence=0.88)})
+                        idx = scan
+                    else:
+                        idx += 1
+                    continue
+                end_block = b["index"]
+                scan = idx + 1
+                while scan < len(blocks) and (scan - idx) <= 6:
+                    nb = blocks[scan]
+                    ntext = nb.get("text", "")
+                    if nb["kind"] == "table" or _is_top_section_end(ntext, start_is_cn):
+                        break
+                    nstripped = ntext.strip()
+                    if (
+                        _ZCY_REQ_HEADING_RE.match(nstripped)
+                        or _TOP_REQ_HEADING_RE.match(nstripped)
+                        or _DECIMAL_REQ_HEADING_RE.match(nstripped)
+                        or re.match(r"^\d+\.\d+(?:\.\d+)*\s*\S", nstripped)
+                    ):
+                        break
+                    if not nstripped or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped) or _is_disq(nstripped) or any(k in nstripped[:24] for k in _disq_stop_heads):
+                        break
+                    if _SUB_REQ_BLOCK_RE.match(nstripped):
+                        end_block = nb["index"]
+                        scan += 1
+                    else:
+                        break
+                span = doc.block_span(b["index"]) if end_block == b["index"] else doc.join_blocks(b["index"], end_block)
+                if not _is_disq(span.text):
+                    out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
+                                "text": ctx.text(span, confidence=0.88)})
+                idx = scan if end_block > b["index"] else idx + 1
+                continue
+
+            idx += 1
         return out
 
     _SUMMARY_ROW_LABEL_RE = re.compile(

@@ -9,6 +9,7 @@ NAME = "evidence"
 
 SNAPSHOT_CREATED = "evidence.snapshot.created.v1"
 EXTRACTION_REVISED = "evidence.extraction.revised.v1"
+EXTRACTION_RETRACTED = "evidence.extraction.retracted.v1"
 TOPIC = "public.evidence"
 
 

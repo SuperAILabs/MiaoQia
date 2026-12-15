@@ -710,4 +710,33 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	}); err != nil || len(m) != 1 || m[0].WatchID != w13Saved.ID {
 		t.Fatalf("expected only w13Saved match via PG migration 00008, got %#v err=%v", m, err)
 	}
+
+	// M1.4b: explicit domain.fact.retracted.v1 RetractSavedWatchHits retracts active hit cleanly.
+	const retractFactID = "ntc_01JA8ZXXXXXXXXXXXXXXXXXXR1"
+	rFact := api.Fact{
+		Cell: "cell-01", FactID: retractFactID, Version: 1,
+		Units: []api.FactUnit{{
+			FactType:     "tendering.lot_opportunity",
+			Categories:   []string{"medical_equipment"},
+			Title:        "某医院超声设备采购招标公告",
+			ProjectStage: "announced",
+		}},
+	}
+	if err := recovered.RecordSavedWatchHits(svcDetCtx, rFact, []api.WatchMatch{{
+		TenantID: queryA.Tenant, WatchID: oppSavedA.ID, Kind: api.WatchKindSavedSearch, UnitIndex: 0,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovered.(api.WatchHitRetractor).RetractSavedWatchHits(svcDetCtx, retractFactID, 1); err != nil {
+		t.Fatal(err)
+	}
+	hitsAfterRetract, err := watchSvc.ListHits(userCtxA, oppSavedA.ID, 20, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hitsAfterRetract.Hits {
+		if h.FactID == retractFactID {
+			t.Fatalf("expected retracted hit hidden from ListHits, got %+v", h)
+		}
+	}
 }

@@ -129,6 +129,11 @@ type TenantWatchMatcher interface {
 	MatchAndRecordWatches(ctx context.Context, cell string, ref FactRef, units []Unit) (objectiveIDs []string, err error)
 }
 
+// TenantWatchRetractor 在事实撤回（domain.fact.retracted.v1）时按租户清理并撤回活跃的 SavedSearchWatch 命中。
+type TenantWatchRetractor interface {
+	RetractWatchHits(ctx context.Context, cell string, ref FactRef) error
+}
+
 // ProjectLinks 是项目（prj_）到采购项目（pp_）的归属边读取（entity-graph 的 part_of，当前有效且已确认或置信度不低于 0.9 的边，
 // PRD 第4段第13节第8项）：对象页按项目列出本租户信号时展开到采购项目。生产适配器尚未接入（NotWired 返回 ErrNotWired，调用方 503）。
 type ProjectLinks interface {

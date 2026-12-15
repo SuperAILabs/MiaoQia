@@ -140,6 +140,74 @@ func (s *Service) FactUpserted(ctx context.Context, _ pgx.Tx, env *outbox.Envelo
 	return nil
 }
 
+// FactRetracted 消费公共域 domain.fact.retracted.v1，按候选租户撤回订阅命中并关闭对应活跃信号。
+func (s *Service) FactRetracted(ctx context.Context, _ pgx.Tx, env *outbox.Envelope) error {
+	var d struct {
+		FactID      string `json:"fact_id"`
+		FactVersion int64  `json:"fact_version"`
+		ObjectType  string `json:"object_type"`
+		InfoDomain  string `json:"info_domain"`
+	}
+	if err := json.Unmarshal(env.Data, &d); err != nil {
+		return err
+	}
+	if d.InfoDomain == "INF-PROC" && d.ObjectType != "" && d.ObjectType != "tendering.notice" {
+		return nil
+	}
+	if s.Candidates == nil {
+		return api.ErrNotWired
+	}
+	ref := api.FactRef{
+		ID:         d.FactID,
+		Version:    d.FactVersion,
+		ObjectType: d.ObjectType,
+		InfoDomain: d.InfoDomain,
+		EventID:    env.ID,
+		EventTime:  env.Time.UTC(),
+	}
+	tenants, err := s.Candidates.Tenants(ctx, s.Cell, ref)
+	if err != nil {
+		return fmt.Errorf("撤回订阅反查：%w", err)
+	}
+	watchRetractor, hasRetractor := s.Candidates.(api.TenantWatchRetractor)
+	watchMatcher, hasMatcher := s.Candidates.(api.TenantWatchMatcher)
+	slices.Sort(tenants)
+	for _, tenant := range slices.Compact(tenants) {
+		if !tenantPattern.MatchString(tenant) {
+			s.logger().WarnContext(ctx, "撤回订阅反查返回非法租户，跳过", "tenant", tenant)
+			continue
+		}
+		tctx := reqctx.Service(reqctx.With(ctx, reqctx.Context{Tenant: tenant, Cell: s.Cell, Purpose: "monitoring"}), api.Name)
+		if hasRetractor {
+			if err := watchRetractor.RetractWatchHits(tctx, s.Cell, ref); err != nil {
+				return fmt.Errorf("租户 %s 撤回订阅命中：%w", tenant, err)
+			}
+		} else if hasMatcher {
+			if _, err := watchMatcher.MatchAndRecordWatches(tctx, s.Cell, ref, nil); err != nil {
+				return fmt.Errorf("租户 %s 清理订阅命中：%w", tenant, err)
+			}
+		}
+		if s.DB != nil && strings.TrimSpace(ref.ID) != "" {
+			now := s.now()
+			if err := s.DB.Tx(tctx, func(tx pgx.Tx) error {
+				_, err := tx.Exec(tctx, `UPDATE det_signals SET
+ status = 'closed',
+ subject_version = GREATEST(subject_version, $2),
+ trigger_event_id = $3,
+ evaluated_at = $4,
+ material_updated_at = $5,
+ state_version = state_version + 1
+ WHERE subject_id = $1 AND status <> 'closed'`,
+					ref.ID, ref.Version, ref.EventID, ref.EventTime, now)
+				return err
+			}); err != nil {
+				return fmt.Errorf("租户 %s 关闭撤回信号：%w", tenant, err)
+			}
+		}
+	}
+	return nil
+}
+
 // active 是批次开始时读取的一个生效策略。
 type active struct {
 	p        cc.ActivePolicy

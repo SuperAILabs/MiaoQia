@@ -957,4 +957,18 @@ func TestExactObjectivePruningSkipsUnmatchedAndRetainsOpenSignalPG(t *testing.T)
 	if page, err := svc.ListSignals(userCtx, objPrune, Filter{Tab: "closed"}, "", 50, ""); err != nil || len(page.Signals) != 1 || page.Signals[0].Subject.ID != factB {
 		t.Fatalf("expected factB transitioned to closed on objPrune via openSignalObjectives, got %#v err=%v", page, err)
 	}
+
+	// M1.4b: FactRetracted closes open signal for factA and invokes watch retraction.
+	cands.matched = []string{objMatch}
+	pRetract, _ := json.Marshal(map[string]any{
+		"info_domain": "INF-PROC", "fact_id": factA, "fact_version": 1,
+		"object_type": "tendering.notice", "snapshot_ref": "snp_01JA8ZXXXXXXXXXXXXXXXXXX01",
+		"revision_ref": "exr_01JA8ZXXXXXXXXXXXXXXXXXX01", "reason_code": "non_procurement",
+	})
+	if err := svc.FactRetracted(consumerCtx, nil, &outbox.Envelope{ID: "evt_ret1", Time: nowTime.Add(time.Minute), Data: pRetract}); err != nil {
+		t.Fatal(err)
+	}
+	if page, err := svc.ListSignals(userCtx, objMatch, Filter{Tab: "closed"}, "", 50, ""); err != nil || len(page.Signals) != 1 || page.Signals[0].Subject.ID != factA {
+		t.Fatalf("expected FactRetracted to close factA signal on objMatch, got %#v err=%v", page, err)
+	}
 }
