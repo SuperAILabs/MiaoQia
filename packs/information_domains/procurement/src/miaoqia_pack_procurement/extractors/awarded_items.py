@@ -26,6 +26,8 @@ from .table_grid import (
     _resolve_unit_price_unit_span,
     _within_org_bytes,
     clean_org_span,
+    extract_standalone_lot_heading,
+    is_major_section_reset,
     normalize_lot_key as _lot_key,
 )
 
@@ -116,8 +118,14 @@ def attach_awarded_item_manufacturers(doc: Document, ctx: ExtractionContext, lot
     """Attach verbatim legal manufacturer OrgRefs from dedicated awarded-item tables to unambiguous winners."""
     if not lots:
         return
+    current_heading_lot: str | None = None
     for b in doc.blocks:
         if b["kind"] != "table":
+            btxt = b.get("text", "")
+            if (hlk := extract_standalone_lot_heading(btxt)) is not None:
+                current_heading_lot = hlk
+            elif is_major_section_reset(btxt):
+                current_heading_lot = None
             continue
         pgrid = DOMTableGridParser.parse_block(doc, b["index"])
         if len(pgrid.rows) < 2:
@@ -164,6 +172,11 @@ def attach_awarded_item_manufacturers(doc: Document, ctx: ExtractionContext, lot
             if lot_col is not None and lot_col < len(row) and row[lot_col] is not None:
                 lk = _lot_key(row[lot_col].text)
                 l_brs = (lots.get(lk) or {}).get("bid_results") or []
+                winners = [x for x in l_brs if x.get("is_winner") is True]
+                if len(winners) == 1:
+                    target_br = winners[0]
+            elif current_heading_lot and current_heading_lot in lots:
+                l_brs = (lots.get(current_heading_lot) or {}).get("bid_results") or []
                 winners = [x for x in l_brs if x.get("is_winner") is True]
                 if len(winners) == 1:
                     target_br = winners[0]
@@ -216,8 +229,14 @@ def attach_awarded_items_by_lot(
         only_lot = next(iter(lots.values()))
         only_winners = [x for x in (only_lot.get("bid_results") or []) if x.get("is_winner") is True]
 
+    current_heading_lot: str | None = None
     for b in doc.blocks:
         if b["kind"] != "table":
+            btxt = b.get("text", "")
+            if (hlk := extract_standalone_lot_heading(btxt)) is not None:
+                current_heading_lot = hlk
+            elif is_major_section_reset(btxt):
+                current_heading_lot = None
             continue
         pgrid = DOMTableGridParser.parse_block(doc, b["index"])
         if len(pgrid.rows) < 2:
@@ -230,7 +249,7 @@ def attach_awarded_items_by_lot(
         if item_col is None or (brand_col is None and model_col is None and qty_col is None and unit_price_col is None):
             continue
         lot_col, _ = _detect_lot_cols(header)
-        if lot_col is None and len(lots) > 1:
+        if lot_col is None and len(lots) > 1 and not (current_heading_lot and current_heading_lot in lots):
             continue
         seq_col = next((i for i, h in enumerate(norm_headers) if h == "序号"), None)
         price_col = next(
@@ -287,6 +306,11 @@ def attach_awarded_items_by_lot(
             if lot_col is not None and lot_col < len(row) and row[lot_col] is not None:
                 lk = _lot_key(row[lot_col].text)
                 l_brs = (lots.get(lk) or {}).get("bid_results") or []
+                winners = [x for x in l_brs if x.get("is_winner") is True]
+                if len(winners) == 1:
+                    target_br = winners[0]
+            elif current_heading_lot and current_heading_lot in lots:
+                l_brs = (lots.get(current_heading_lot) or {}).get("bid_results") or []
                 winners = [x for x in l_brs if x.get("is_winner") is True]
                 if len(winners) == 1:
                     target_br = winners[0]

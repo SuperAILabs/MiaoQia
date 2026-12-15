@@ -4,7 +4,6 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from datetime import datetime, timezone
-import inspect
 import re
 import threading
 import time
@@ -33,12 +32,6 @@ _LOOKUP_ORGANIZATIONS = "data.lookup_organizations"
 _ORG_DOSSIER_SECTIONS = frozenset({
     "summary", "registration", "won_history", "procured_history", "supplied_brands", "statistics",
 })
-def _with_optional_org_name(fn, *args, org_name: str | None = None, **kwargs):
-    if org_name is not None and "org_name" in inspect.signature(fn).parameters:
-        kwargs["org_name"] = org_name
-    return fn(*args, **kwargs)
-
-
 RIGHTS_OPERATIONS = {
     "data.get_fact": "fact_read", "data.get_facts_batch": "fact_read",
     "data.fact_history": "fact_read", "data.query_facts": "fact_read",
@@ -1165,8 +1158,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         )
         if need_summary_meta:
             try:
-                summary_meta = _with_optional_org_name(
-                    facts.org_summary_meta_from_award_lines,
+                summary_meta = facts.org_summary_meta_from_award_lines(
                     target_org_ids,
                     allowed_sources=frozenset(admitted_sources),
                     uscc=uscc_val,
@@ -1209,22 +1201,16 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
 
         if section in ("summary", "registration") and reg_info is None and not summary_meta.get("has_rows"):
             has_agency_rows = False
-            if (
-                cutoff is None
-                and profile is not None
-                and admitted_sources
-                and hasattr(org_profiles, "count_role_facts")
-            ):
-                has_agency_rows = int(
-                    org_profiles.count_role_facts(
+            if cutoff is None and profile is not None and admitted_sources:
+                has_agency_rows = bool(
+                    org_profiles.role_fact_ids(
                         profile,
                         role="agency",
                         allowed_sources=frozenset(admitted_sources),
                         include_name_only=include_name_only_sibling,
                         deadline=deadline,
                     )
-                    or 0
-                ) > 0
+                )
             if not has_agency_rows:
                 return PreparedResponse(None, confirm_all)
 
@@ -1328,8 +1314,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             owner_brands = owner_brands_for_org(display_name)
             try:
                 sb_res = (
-                    _with_optional_org_name(
-                        facts.org_supplied_brands_from_award_lines,
+                    facts.org_supplied_brands_from_award_lines(
                         target_org_ids,
                         owner_brands=owner_brands,
                         org_name=display_name,
@@ -1478,45 +1463,31 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 )
             except (ValueError, TypeError):
                 raise Problem(503) from None
-            agency_cnt = 0
             agency_fids: set[str] = set()
-            mfr_cnt = 0
             mfr_fids: set[str] = set()
             if cutoff is None and profile is not None and admitted_sources:
-                if hasattr(org_profiles, "role_fact_ids"):
-                    agency_fids = set(
-                        org_profiles.role_fact_ids(
-                            profile,
-                            role="agency",
-                            allowed_sources=frozenset(admitted_sources),
-                            include_name_only=include_name_only_sibling,
-                            deadline=deadline,
-                        )
-                        or ()
+                agency_fids = set(
+                    org_profiles.role_fact_ids(
+                        profile,
+                        role="agency",
+                        allowed_sources=frozenset(admitted_sources),
+                        include_name_only=include_name_only_sibling,
+                        deadline=deadline,
                     )
-                    agency_cnt = len(agency_fids)
-                    mfr_fids = set(
-                        org_profiles.role_fact_ids(
-                            profile,
-                            role="manufacturer",
-                            allowed_sources=frozenset(admitted_sources),
-                            include_name_only=include_name_only_sibling,
-                            deadline=deadline,
-                        )
-                        or ()
+                    or ()
+                )
+                mfr_fids = set(
+                    org_profiles.role_fact_ids(
+                        profile,
+                        role="manufacturer",
+                        allowed_sources=frozenset(admitted_sources),
+                        include_name_only=include_name_only_sibling,
+                        deadline=deadline,
                     )
-                    mfr_cnt = len(mfr_fids)
-                elif hasattr(org_profiles, "count_role_facts"):
-                    agency_cnt = int(
-                        org_profiles.count_role_facts(
-                            profile,
-                            role="agency",
-                            allowed_sources=frozenset(admitted_sources),
-                            include_name_only=include_name_only_sibling,
-                            deadline=deadline,
-                        )
-                        or 0
-                    )
+                    or ()
+                )
+            agency_cnt = len(agency_fids)
+            mfr_cnt = len(mfr_fids)
             roles_bd = dict(al_st.get("roles_breakdown") or {})
             if agency_cnt > 0:
                 roles_bd["agency"] = agency_cnt
@@ -1524,11 +1495,8 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 roles_bd["manufacturer"] = mfr_cnt
             base_distinct = int(al_st.get("distinct_notice_count") or 0)
             base_fids = {str(fid) for fid in (al_st.get("fact_ids") or ()) if isinstance(fid, str) and fid}
-            if agency_fids or mfr_fids:
-                union_fids = base_fids | agency_fids | mfr_fids
-                distinct_notice_count = max(base_distinct, len(union_fids))
-            else:
-                distinct_notice_count = max(base_distinct, agency_cnt, mfr_cnt)
+            union_fids = base_fids | agency_fids | mfr_fids
+            distinct_notice_count = max(base_distinct, len(union_fids))
             all_sources_admitted = bool(
                 profile is not None and raw_sources and direct_admitted_sources == raw_sources and cutoff is None
             )

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from decimal import Decimal
 
 from miaoqia.sdk import (
@@ -54,19 +55,21 @@ from .table_grid import DOMTableGridParser, KvTableReader, _clean_kv_label
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
 
 NOTICE_CODE_LABELS = ["招标编号", "项目编号", "采购编号"]
-PRIMARY_BUDGET_LABELS = [
+TIER1_BUDGET_LABELS = [
     "本次招标建安工程造价", "本次招标预算金额", "本次招标预算", "本次招标估算价", "本次招标概算",
-    "本标段概算投资", "标段概算投资",
-    "含税采购预算金额", "不含税采购预算金额", "采购预算金额", "项目预算金额",
-    "预算总金额", "预算金额", "采购预算", "项目预算",
+    "本次采购预算", "本标段概算投资", "标段概算投资",
+    "含税采购预算金额", "不含税采购预算金额", "采购预算金额", "招标预算金额", "项目预算金额",
+    "预算总金额", "预算金额", "采购预算", "项目预算", "预算价", "发包价",
     "预估含税总金额", "预估不含税总金额",
-    "合同估算价", "招标估算价",
-    "招标建安工程造价", "建安工程造价", "预计采购金额", "预算审核价",
+    "合同估算价", "招标估算价", "招标建安工程造价",
+    "预计采购金额", "预算审核价",
 ]
-MACRO_BUDGET_LABELS = [
-    "项目估算价", "估算价", "工程概算", "项目概算", "概算投资", "投资估算",
+TIER2_BUDGET_LABELS = ["建安工程造价"]
+TIER3_BUDGET_LABELS = [
+    "项目估算价", "估算价", "工程概算", "项目概算",
+    "概算总投资", "概算投资", "总投资估算", "投资估算", "估算总投资", "项目总投资", "计划总投资", "总投资",
 ]
-BUDGET_LABELS = [*PRIMARY_BUDGET_LABELS, *MACRO_BUDGET_LABELS]
+BUDGET_LABELS = [*TIER1_BUDGET_LABELS, *TIER2_BUDGET_LABELS, *TIER3_BUDGET_LABELS]
 MAX_PRICE_LABELS = [
     "最高投标限价", "最高报价限价", "最高总价限价", "最高限价", "招标控制价", "最高控制价", "控制价",
 ]
@@ -175,7 +178,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.21"
+    version = "0.5.22"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -292,10 +295,13 @@ class TenderNoticeExtractor:
         if mp_span is not None and not is_unit_rate_price(mp_span.text) and (mp := _extract_money_or_multi_lot(ctx, mp_span, mp_unit)) is not None:
             fact["max_price"] = mp
             max_price_obj = mp
-        bgt_span, bgt_unit = find_labeled_money(doc, PRIMARY_BUDGET_LABELS, allow_multi_lot=True)
+        bgt_span, bgt_unit = find_labeled_money(doc, TIER1_BUDGET_LABELS, allow_multi_lot=True)
         bgt_is_macro = False
         if bgt_span is None:
-            bgt_span, bgt_unit = find_labeled_money(doc, MACRO_BUDGET_LABELS, allow_multi_lot=True)
+            bgt_span, bgt_unit = find_labeled_money(doc, TIER2_BUDGET_LABELS, allow_multi_lot=True)
+            bgt_is_macro = bgt_span is not None
+        if bgt_span is None:
+            bgt_span, bgt_unit = find_labeled_money(doc, TIER3_BUDGET_LABELS, allow_multi_lot=True)
             bgt_is_macro = bgt_span is not None
         if bgt_span is not None and not is_unit_rate_price(bgt_span.text) and (m := _extract_money_or_multi_lot(ctx, bgt_span, bgt_unit)) is not None:
             reject_macro = False
@@ -615,6 +621,17 @@ class TenderNoticeExtractor:
                                 out.append({"id": ctx.new_id("ddl", lot_key, "bid_submission"), "type": "bid_submission", "at": t})
                                 found_types.add("bid_submission")
                                 break
+        bid_sub_row = next((d for d in out if d.get("type") == "bid_submission" and isinstance(d.get("at"), dict)), None)
+        if bid_sub_row is not None:
+            try:
+                bid_dt = datetime.fromisoformat(str(bid_sub_row["at"]["value"]).replace("Z", "+00:00"))
+                for d in out:
+                    if d.get("type") == "doc_obtain_end" and isinstance(d.get("at"), dict) and d["at"].get("precision") == "day":
+                        doc_dt = datetime.fromisoformat(str(d["at"]["value"]).replace("Z", "+00:00"))
+                        if doc_dt > bid_dt:
+                            d["at"] = {**d["at"], "value": bid_sub_row["at"]["value"]}
+            except (ValueError, TypeError, KeyError):
+                pass
         return out
 
     def _requirements(
@@ -785,14 +802,33 @@ class TenderNoticeExtractor:
                 })
             return tbl_reqs
 
+        def _is_elig_heading(blk: dict) -> bool:
+            if blk["kind"] == "table":
+                return False
+            txt = (blk.get("text") or "").strip()
+            if (
+                "资格" not in txt
+                or len(txt) > 40
+                or txt.endswith(("。", "；", ";"))
+                or re.search(r"详?见[“\"「『]?[^”\"」』]*资格", txt)
+                or any(k in txt for k in ("否决", "废标", "不通过", "不合格", "无效标", "淘汰"))
+            ):
+                return False
+            return True
+
         start_block = next(
             (
                 b
                 for b in doc.blocks
-                if b["kind"] != "table"
-                and "资格" in b.get("text", "")
-                and (SECTION.match(b.get("text", "")) or _BRACKET_ELIG_SECTION_RE.match(b.get("text", "").strip()))
-                and not any(k in b.get("text", "") for k in ("否决", "废标", "不通过", "不合格", "无效标", "淘汰"))
+                if _is_elig_heading(b)
+                and (_CN_TOP_SECTION_RE.match((b.get("text") or "").strip()) or _BRACKET_ELIG_SECTION_RE.match((b.get("text") or "").strip()))
+            ),
+            None,
+        ) or next(
+            (
+                b
+                for b in doc.blocks
+                if _is_elig_heading(b) and SECTION.match((b.get("text") or "").strip())
             ),
             None,
         )
@@ -1046,7 +1082,40 @@ class TenderNoticeExtractor:
                     else:
                         break
                 span = doc.block_span(b["index"]) if end_block == b["index"] else doc.join_blocks(b["index"], end_block)
-                if not _is_bad_req(span.text):
+                chained_spans: list[Span] = []
+                if end_block == b["index"] and re.search(r"[；;。]\s*(?=[2-9]\d*[.、．](?!\d)|注[：:])", text):
+                    split_pts = [0]
+                    for sm in re.finditer(r"(?<=[；;。])\s*(?=(?:\d+[.、．](?!\d)|注[：:]))", text):
+                        split_pts.append(sm.start())
+                    split_pts.append(len(text))
+                    for si in range(len(split_pts) - 1):
+                        ss, se = split_pts[si], split_pts[si + 1]
+                        while ss < se and (text[ss].isspace() or text[ss] in "；;"):
+                            ss += 1
+                        while se > ss and (text[se - 1].isspace() or text[se - 1] in "；;"):
+                            se -= 1
+                        if ss >= se:
+                            continue
+                        sub_txt = text[ss:se]
+                        if sub_txt.startswith("注"):
+                            continue
+                        sub_sp = Span(text=sub_txt, block=b["index"], char_start=ss, char_end=se)
+                        if doc.quote(sub_sp.locator()) == sub_sp.text:
+                            chained_spans.append(sub_sp)
+                if len(chained_spans) >= 2:
+                    for sub_idx, sub_sp in enumerate(chained_spans):
+                        if _is_bad_req(sub_sp.text):
+                            continue
+                        sub_m = _ZCY_REQ_HEADING_RE.match(sub_sp.text)
+                        sub_body = sub_m.group(2).strip() if sub_m else sub_sp.text
+                        sub_lbl = re.split(r"[：:]", sub_body, maxsplit=1)[0]
+                        sub_kind = _classify_req_kind(sub_lbl, sub_body)
+                        out.append({
+                            "id": ctx.new_id("req", lot_key, f"{b['index']}_{sub_idx}"),
+                            "kind": sub_kind,
+                            "text": ctx.text(sub_sp, confidence=0.88),
+                        })
+                elif not _is_bad_req(span.text):
                     out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
                                 "text": ctx.text(span, confidence=0.88)})
                 idx = scan if end_block > b["index"] else idx + 1

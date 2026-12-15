@@ -59,7 +59,7 @@ class Facts:
         self.calls.append(("fact_units", fact_id, basis, version))
         return Page(basis, ({"key": "lot-1"},), None)
 
-    def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, owner_brands=(), recorded_cutoff=None, deadline=None):
+    def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, owner_brands=(), org_name=None, recorded_cutoff=None, deadline=None):
         return {"has_rows": False, "latest_recorded_at": None, "uscc_evidence_ref": None, "channel_source_latest": {}}
 
     def org_later_count_from_award_lines(self, org_ids, *, section, allowed_sources, recorded_cutoff, deadline=None):
@@ -71,7 +71,7 @@ class Facts:
     def org_procured_history_lines(self, org_ids, *, allowed_sources, limit=200, recorded_cutoff=None, deadline=None):
         return []
 
-    def org_supplied_brands_from_award_lines(self, org_ids, *, owner_brands, allowed_sources, recorded_cutoff=None, deadline=None):
+    def org_supplied_brands_from_award_lines(self, org_ids, *, owner_brands, org_name=None, allowed_sources, recorded_cutoff=None, deadline=None):
         return {"direct_rows": [], "channel_rows": []}
 
     def org_statistics_from_award_lines(self, org_ids, *, allowed_sources, recorded_cutoff=None, deadline=None):
@@ -496,6 +496,13 @@ class _FakeOrgProfiles:
     def org_aliases(self, profile, *, deadline=None):
         return list(self._aliases.get(profile.profile_key, []))
 
+    def role_fact_ids(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
+        return {
+            m.fact_id
+            for m in self._mentions.get(profile.profile_key, [])
+            if m.role == role and m.source_id in allowed_sources
+        }
+
     def lookup_profiles(self, *, query=None, name=None, uscc=None, limit=20, deadline=None):
         out = []
         for p in self._profiles:
@@ -685,7 +692,7 @@ class _OrgFacts(Facts):
         final_rows.sort(key=lambda r: (r["published_at"], r["observed_at"], r["fact_id"]), reverse=True)
         return final_rows
 
-    def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, owner_brands=(), recorded_cutoff=None, deadline=None):
+    def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, owner_brands=(), org_name=None, recorded_cutoff=None, deadline=None):
         matched = self._matched_mentions(org_ids, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff)
         if not matched:
             return {"has_rows": False, "latest_recorded_at": None, "uscc_evidence_ref": None, "channel_source_latest": {}}
@@ -776,7 +783,7 @@ class _OrgFacts(Facts):
                 }
         return list(seen.values())[:limit]
 
-    def org_supplied_brands_from_award_lines(self, org_ids, *, owner_brands, allowed_sources, recorded_cutoff=None, deadline=None):
+    def org_supplied_brands_from_award_lines(self, org_ids, *, owner_brands, org_name=None, allowed_sources, recorded_cutoff=None, deadline=None):
         matched = self._matched_mentions(org_ids, allowed_sources=allowed_sources, recorded_cutoff=recorded_cutoff)
         direct_rows = []
         direct_fids: set[str] = set()
@@ -3240,9 +3247,10 @@ def test_b2_live_read_transport_uses_two_grain_award_lines_end_to_end(plane, mon
                 },
             )
 
-        def count_role_facts(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
-            assert role == "agency" and include_name_only is True
-            return 2
+        def role_fact_ids(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
+            if role == "agency":
+                return {"ntc_ag1", "ntc_ag2"}
+            return set()
 
     reader = _TwoGrainProfiles([p_uscc, p_name], {p_uscc.profile_key: {"zhejiang-zfcg"}, p_name.profile_key: {"zhejiang-zfcg"}}, {})
     q_obj = Queries(dom_db)
@@ -3705,6 +3713,9 @@ def test_wave20_direct_admitted_sources_5tier_ranking_and_brand_award_count():
         def org_aliases(self, profile, *, deadline=None):
             return []
 
+        def role_fact_ids(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
+            return set()
+
         def get_profile_sources(self, pk, *, deadline=None):
             return {"zhejiang-zfcg"}
 
@@ -3732,7 +3743,7 @@ def test_wave20_direct_admitted_sources_5tier_ranking_and_brand_award_count():
         def org_award_and_buyer_counts_batch(self, org_id_groups, *, allowed_sources, deadline=None):
             return {cid: (3, 2) for cid in org_id_groups}
 
-        def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, owner_brands=(), recorded_cutoff=None, deadline=None):
+        def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, owner_brands=(), org_name=None, recorded_cutoff=None, deadline=None):
             return {
                 "has_rows": True,
                 "latest_recorded_at": now,

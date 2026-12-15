@@ -2332,12 +2332,28 @@ func extractDecisionBrief(f *fact, members []*fact) map[string]any {
 	return out
 }
 
+func setInstantValue(atObj any, ts time.Time) any {
+	valStr := ts.UTC().Format(time.RFC3339)
+	if mAt, ok := atObj.(map[string]any); ok {
+		copied := make(map[string]any, len(mAt))
+		for k, v := range mAt {
+			copied[k] = v
+		}
+		copied["value"] = valStr
+		return copied
+	}
+	return valStr
+}
+
 func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 	type schedRow struct {
-		item   map[string]any
-		atTime time.Time
-		hasAt  bool
-		key    string
+		item        map[string]any
+		atTime      time.Time
+		hasAt       bool
+		key         string
+		dtype       string
+		canonLK     string
+		promotedDay bool
 	}
 	ppLots, _ := f.raw["lots"].([]any)
 	rows := map[string]schedRow{}
@@ -2368,24 +2384,17 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 				}
 			}
 		}
+		promotedDay := false
 		if okTime && dtype == "doc_obtain_end" {
 			prec := ""
 			if mAt, ok := atObj.(map[string]any); ok {
 				prec, _ = mAt["precision"].(string)
 			}
+			promotedDay = prec == "day"
 			if norm := canon.NormalizeDayPrecisionDocObtainEnd(atTime, prec); !norm.Equal(atTime) {
+				promotedDay = true
 				atTime = norm
-				normStr := norm.Format(time.RFC3339)
-				if mAt, ok := atObj.(map[string]any); ok {
-					copied := make(map[string]any, len(mAt))
-					for k, v := range mAt {
-						copied[k] = v
-					}
-					copied["value"] = normStr
-					atObj = copied
-				} else {
-					atObj = normStr
-				}
+				atObj = setInstantValue(atObj, norm)
 			}
 		}
 		if okTime && hasBodyPub && isForwardScheduleDeadline(dtype) && atTime.Before(bodyPubAt.Add(-24*time.Hour)) {
@@ -2477,7 +2486,15 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 			}
 			return
 		}
-		rows[dedupeKey] = schedRow{item: item, atTime: atTime, hasAt: okTime, key: dedupeKey}
+		rows[dedupeKey] = schedRow{
+			item:        item,
+			atTime:      atTime,
+			hasAt:       okTime,
+			key:         dedupeKey,
+			dtype:       dtype,
+			canonLK:     canonLK,
+			promotedDay: promotedDay,
+		}
 		slotKeys[slotKey] = append(slotKeys[slotKey], dedupeKey)
 	}
 	collectFromRaw := func(raw map[string]any, noticeID, noticeType string, isFromProject bool) {
@@ -2531,6 +2548,35 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 	collectFromRaw(f.raw, "", "", len(active) > 0)
 	if len(rows) == 0 {
 		return nil
+	}
+	bidSubByLot := map[string]time.Time{}
+	var anyBidSub time.Time
+	hasAnyBidSub := false
+	for _, r := range rows {
+		if r.dtype == "bid_submission" && r.hasAt {
+			if prev, ok := bidSubByLot[r.canonLK]; !ok || r.atTime.Before(prev) {
+				bidSubByLot[r.canonLK] = r.atTime
+			}
+			if !hasAnyBidSub || r.atTime.Before(anyBidSub) {
+				anyBidSub = r.atTime
+				hasAnyBidSub = true
+			}
+		}
+	}
+	for k, r := range rows {
+		if !r.promotedDay || !r.hasAt {
+			continue
+		}
+		bidAt, ok := bidSubByLot[r.canonLK]
+		if !ok && len(ppLots) <= 1 && hasAnyBidSub {
+			bidAt, ok = anyBidSub, true
+		}
+		if !ok || !r.atTime.After(bidAt) {
+			continue
+		}
+		r.atTime = bidAt
+		r.item["at"] = setInstantValue(r.item["at"], bidAt)
+		rows[k] = r
 	}
 	list := make([]schedRow, 0, len(rows))
 	for _, r := range rows {

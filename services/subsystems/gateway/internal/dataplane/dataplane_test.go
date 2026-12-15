@@ -3012,3 +3012,74 @@ func TestBatchETimelineNoticeDayUsesCST(t *testing.T) {
 	}
 }
 
+func TestBatchEFixDataplaneDocObtainEndCausalClamp(t *testing.T) {
+	f := &fact{
+		raw: map[string]any{
+			"stage": "announced",
+			"lots": []any{
+				map[string]any{
+					"lot_key": "1",
+					"deadlines": []any{
+						map[string]any{
+							"type": "doc_obtain_end",
+							"at":   map[string]any{"value": "2026-12-10T16:00:00Z", "precision": "day"},
+						},
+						map[string]any{
+							"type": "bid_submission",
+							"at":   map[string]any{"value": "2026-12-11T01:00:00Z", "precision": "minute"},
+						},
+					},
+				},
+			},
+		},
+	}
+	sched := extractBidSchedule(f, nil)
+	if len(sched) != 2 {
+		t.Fatalf("expected 2 schedule entries, got %+v", sched)
+	}
+	var docEndVal string
+	for _, row := range sched {
+		if row["type"] == "doc_obtain_end" {
+			if atMap, ok := row["at"].(map[string]any); ok {
+				docEndVal, _ = atMap["value"].(string)
+			}
+		}
+	}
+	if docEndVal != "2026-12-11T01:00:00Z" {
+		t.Fatalf("expected promoted day doc_obtain_end clamped to 2026-12-11T01:00:00Z, got %q", docEndVal)
+	}
+
+	fPromoted := &fact{
+		raw: map[string]any{
+			"stage": "announced",
+			"lots": []any{
+				map[string]any{
+					"lot_key": "1",
+					"deadlines": []any{
+						map[string]any{
+							"type": "doc_obtain_end",
+							"at":   map[string]any{"value": "2026-12-11T15:59:59Z", "precision": "day"},
+						},
+						map[string]any{
+							"type": "bid_submission",
+							"at":   map[string]any{"value": "2026-12-11T01:00:00Z", "precision": "minute"},
+						},
+					},
+				},
+			},
+		},
+	}
+	schedPromoted := extractBidSchedule(fPromoted, nil)
+	var docEndPromoted string
+	for _, row := range schedPromoted {
+		if row["type"] == "doc_obtain_end" {
+			if atMap, ok := row["at"].(map[string]any); ok {
+				docEndPromoted, _ = atMap["value"].(string)
+			}
+		}
+	}
+	if docEndPromoted != "2026-12-11T01:00:00Z" {
+		t.Fatalf("expected already-promoted 23:59:59+08 day doc_obtain_end clamped to 2026-12-11T01:00:00Z, got %q", docEndPromoted)
+	}
+}
+

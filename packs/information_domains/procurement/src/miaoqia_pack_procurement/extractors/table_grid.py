@@ -1390,3 +1390,33 @@ def looks_like_horizontal_award_table(grid: ParsedTableGrid) -> bool:
                 return False
     binding = AwardTableColumnStrategy.bind(grid)
     return binding is not None and not binding.is_kv
+
+
+_STANDALONE_LOT_HEADING_RE = re.compile(
+    r"^(?:(?:采购包|合同包|标段|标包|包件|分包|标项|包)\s*([0-9A-Za-z一二三四五六七八九十]+)"
+    r"|第\s*([0-9一二三四五六七八九十]+)\s*(?:采购包|合同包|标段|标包|包件|分包|标项|包))\s*[：:]?$"
+)
+_MAJOR_SECTION_RESET_RE = re.compile(r"^[一二三四五六七八九十]+[、.．]\s*\S")
+
+
+def extract_standalone_lot_heading(text: str | None) -> str | None:
+    """Return canonical lot_key when a standalone paragraph introduces a following table (e.g. '采购包1:')."""
+    if not isinstance(text, str):
+        return None
+    s = re.sub(r"\s+", " ", text.strip())
+    if not s or len(s) > 24:
+        return None
+    m = _STANDALONE_LOT_HEADING_RE.fullmatch(s)
+    if not m:
+        return None
+    tok = m.group(1) or m.group(2)
+    if not tok or is_footnote_or_junk_lot_key(tok):
+        return None
+    return normalize_lot_key(tok)
+
+
+def is_major_section_reset(text: str | None) -> bool:
+    """Return True when a block starts a new top-level Chinese numbered section."""
+    if not isinstance(text, str):
+        return False
+    return bool(_MAJOR_SECTION_RESET_RE.match(text.strip()))

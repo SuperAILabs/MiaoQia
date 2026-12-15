@@ -2261,14 +2261,42 @@ func (f publicFactFields) earliestDeadline(kind string) (time.Time, bool) {
 		ddlTolerance = 24 * time.Hour
 	}
 	isAmendNotice := f.NoticeType == "amendment" || f.NoticeType == "clarification"
+	var bidSub time.Time
+	hasBidSub := false
+	if kind == "doc_obtain_end" {
+		bidSub, hasBidSub = f.earliestDeadline("bid_submission")
+	}
 	for _, lot := range f.Lots {
 		var lotBest time.Time
 		lotFound := false
+		var lotBidSub time.Time
+		hasLotBidSub := false
+		if kind == "doc_obtain_end" {
+			for _, ddl := range lot.Deadlines {
+				if ddl.Type == "bid_submission" && ddl.At != nil && !ddl.At.Value.IsZero() {
+					cand := ddl.At.Value
+					if hasPublished && cand.Before(pubAt.Add(-ddlTolerance)) {
+						continue
+					}
+					if !hasLotBidSub || cand.After(lotBidSub) {
+						lotBidSub = cand
+						hasLotBidSub = true
+					}
+				}
+			}
+			if !hasLotBidSub && len(f.Lots) <= 1 && hasBidSub {
+				lotBidSub, hasLotBidSub = bidSub, true
+			}
+		}
 		for _, ddl := range lot.Deadlines {
 			if ddl.Type == kind && ddl.At != nil && !ddl.At.Value.IsZero() {
 				ddlVal := ddl.At.Value
 				if kind == "doc_obtain_end" {
-					ddlVal = canon.NormalizeDayPrecisionDocObtainEnd(ddlVal, string(ddl.At.Precision))
+					norm := canon.NormalizeDayPrecisionDocObtainEnd(ddlVal, string(ddl.At.Precision))
+					if (ddl.At.Precision == "day" || !norm.Equal(ddlVal)) && hasLotBidSub && norm.After(lotBidSub) {
+						norm = lotBidSub
+					}
+					ddlVal = norm
 				}
 				if hasPublished && ddlVal.Before(pubAt.Add(-ddlTolerance)) {
 					continue
@@ -2304,7 +2332,13 @@ func (f publicFactFields) earliestDeadline(kind string) (time.Time, bool) {
 			}
 		case "doc_obtain_end":
 			if ts, ok := f.ProjectLink.DocObtainEndAt.Get(); ok && !ts.IsZero() {
-				ts = canon.NormalizeDayPrecisionDocObtainEnd(ts, "")
+				norm := canon.NormalizeDayPrecisionDocObtainEnd(ts, "")
+				locNorm := norm.In(time.FixedZone("CST", 8*3600))
+				isDayEnd := !norm.Equal(ts) || (locNorm.Hour() == 23 && locNorm.Minute() == 59 && locNorm.Second() == 59)
+				if isDayEnd && hasBidSub && norm.After(bidSub) {
+					norm = bidSub
+				}
+				ts = norm
 				if !found || f.ProjectLink.Stage == "amended" || ts.UTC().After(earliest) {
 					return ts.UTC(), true
 				}

@@ -106,6 +106,8 @@ from .table_grid import (
     _within_org_bytes,
     clean_org_span,
     clean_org_spans_from_cell,
+    extract_standalone_lot_heading,
+    is_major_section_reset,
     is_buyer_header_noise,
     looks_like_horizontal_award_table,
     normalize_lot_key as _lot_key,
@@ -257,7 +259,7 @@ def _has_positive_consortium_doc_cue(doc: Document) -> bool:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.27"
+    version = "0.2.28"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -987,10 +989,16 @@ class ResultNoticeExtractor:
     def _award_tables(self, doc, ctx, lots, fact: dict | None = None) -> None:
         """结果表：通过 DOMTableGridParser + AwardTableColumnStrategy 统一展开 rowspan/colspan 与多级表头并过滤合计/脚注/重复表头。"""
         last_binding: AwardColumnBinding | None = None
+        current_heading_lot: str | None = None
         for b in doc.blocks:
             if b["kind"] != "table":
-                if _CONTINUATION_RESET_RE.search(b.get("text", "")):
+                btxt = b.get("text", "")
+                if _CONTINUATION_RESET_RE.search(btxt):
                     last_binding = None
+                if is_major_section_reset(btxt):
+                    current_heading_lot = None
+                elif hl := extract_standalone_lot_heading(btxt):
+                    current_heading_lot = hl
                 continue
             pgrid = DOMTableGridParser.parse_block(doc, b["index"])
             if not pgrid.rows:
@@ -1087,7 +1095,7 @@ class ResultNoticeExtractor:
                 org_spans = OrgCellSpec.extract_org_spans(raw_name_cell, max_bytes=MAX_ORG_NAME_BYTES)
                 if not org_spans:
                     continue
-                keys = LotKeyCellSpec.extract_lot_keys(lot_cell, fallback="1")
+                keys = LotKeyCellSpec.extract_lot_keys(lot_cell, fallback=(current_heading_lot or "1"))
                 if not keys:
                     continue
                 row_role = None

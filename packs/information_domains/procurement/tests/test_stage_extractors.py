@@ -1079,7 +1079,7 @@ def test_wave20_tender_footnote_lot_rejection_no_orphan_evidence():
     from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
 
     ex = TenderNoticeExtractor()
-    assert ex.version == "0.5.21"
+    assert ex.version == "0.5.22"
     doc = _doc(
         "<h1>某医院医疗设备采购招标公告</h1>"
         "<p>采购人：某医院</p>"
@@ -1099,7 +1099,7 @@ def test_wave20_tender_disqualification_reason_dropped():
     from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
 
     ex = TenderNoticeExtractor()
-    assert ex.version == "0.5.21"
+    assert ex.version == "0.5.22"
     doc = _doc(
         "<h1>某医院医疗设备采购招标公告</h1>"
         "<p>采购人：某医院</p>"
@@ -1201,3 +1201,58 @@ def test_batch_e4_e5_compound_lots_macro_budget_tiering_and_reagent_unit_price()
     rg_fact = rg_res.facts[0]
     assert rg_fact["lots"][0]["bid_results"][0]["price_kind"] == "unit"
     assert "award_amount" not in rg_fact
+
+
+def test_batch_e_fix_budget_tiering_and_sz_ggzy_semicolon_requirements():
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    # P0-2: Strictly prefer Tier 1 (本次招标*) > Tier 2 (建安工程造价) > Tier 3 (总投资/工程概算)
+    fenghua_doc = _doc(
+        "<h1>宁波市奉化区某道路工程施工招标公告</h1>"
+        "<p>招标人：宁波市奉化区某建设公司</p>"
+        "<p>本项目建安工程造价：142300万元，本次招标建安工程造价：656.0628万元。</p>"
+    )
+    f_res, _ = _run_and_validate(TenderNoticeExtractor(), fenghua_doc)
+    assert f_res.facts[0]["budget"]["value"] == "6560628"
+
+    taizhou_doc = _doc(
+        "<h1>台州市某医院院区建设工程施工招标公告</h1>"
+        "<p>招标人：台州市某医院</p>"
+        "<p>本项目总投资约35.03亿元，建安工程造价约20亿元，本次招标建安工程造价为210428138.73元。</p>"
+    )
+    t_res, _ = _run_and_validate(TenderNoticeExtractor(), taizhou_doc)
+    assert t_res.facts[0]["budget"]["value"] == "210428138.73"
+
+    # P0-3: Skip cross-ref 详见“申请人的资格要求”， extract all 9 semicolon-chained clauses,
+    # drop trailing 注：..., and keep day-precision doc_obtain_end extractable alongside morning bid_submission.
+    sz_doc = _doc(
+        "<h1>深圳市某医院手术室设备采购项目招标公告</h1>"
+        "<p>采购人：深圳市某医院</p>"
+        "<p>获取招标文件时间：2026年12月01日至2026年12月10日</p>"
+        "<p>提交投标文件截止时间：2026年12月10日 09:00</p>"
+        "<p>申请人的资格要求：详见“申请人的资格要求”。</p>"
+        "<p>二、申请人的资格要求：</p>"
+        "<p>1.具有独立法人资格或独立承担民事责任的能力；"
+        "2.未被列入失信被执行人名单；"
+        "3.具有医疗器械经营许可证或备案凭证；"
+        "4.近三年无重大违法记录；"
+        "5.单位负责人为同一人的不得同时投标；"
+        "6.本项目不接受进口产品投标；"
+        "7.本项目不接受联合体投标；"
+        "8.具备完善的售后服务体系；"
+        "9.本项目不专门面向中小企业采购；注：以上条款须同时满足。</p>"
+        "<p>三、获取招标文件</p>"
+    )
+    sz_res, _ = _run_and_validate(TenderNoticeExtractor(), sz_doc)
+    sz_fact = sz_res.facts[0]
+    lot = sz_fact["lots"][0]
+    req_texts = [r["text"]["value"] for r in lot["requirements"]]
+    assert len(req_texts) == 9
+    assert all(not rt.startswith("注") for rt in req_texts)
+    assert any("9.本项目不专门面向中小企业采购" in rt for rt in req_texts)
+    assert "专门面向中小微企业" not in (sz_fact.get("tags") or ())
+    ddls = {d["type"]: d for d in lot.get("deadlines") or ()}
+    assert "doc_obtain_end" in ddls and "bid_submission" in ddls
+    assert ddls["doc_obtain_end"]["at"]["value"] == ddls["bid_submission"]["at"]["value"]
+    assert ddls["bid_submission"]["at"]["value"] == "2026-12-10T01:00:00Z"
+

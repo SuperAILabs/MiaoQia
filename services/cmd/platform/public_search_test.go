@@ -4587,5 +4587,51 @@ func TestBatchEAuthorityEligibilityDocObtainEndAndAwardStageParity(t *testing.T)
 	if got := awardLink.effectiveProjectStage(); got != "awarded" {
 		t.Fatalf("expected award notice never downgraded to announced, got %q", got)
 	}
+
+	var clampedFields publicFactFields
+	clampedRaw := `{
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:ccgp"],
+		"notice_type": "tender",
+		"title": {"value": "某单位医疗设备采购招标公告"},
+		"published_at": {"value": "2026-12-01T00:00:00Z", "precision": "second"},
+		"lots": [{
+			"deadlines": [
+				{"type": "doc_obtain_end", "at": {"value": "2026-12-10T16:00:00Z", "precision": "day"}},
+				{"type": "bid_submission", "at": {"value": "2026-12-11T01:00:00Z", "precision": "minute"}}
+			]
+		}]
+	}`
+	if err := json.Unmarshal([]byte(clampedRaw), &clampedFields); err != nil {
+		t.Fatal(err)
+	}
+	clampedHit := buildNoticeHit(ref, clampedFields)
+	if clampedHit.Summary == nil || clampedHit.Summary.DocObtainEndAt == nil || clampedHit.Summary.DocObtainEndAt.Format(time.RFC3339) != "2026-12-11T01:00:00Z" {
+		t.Fatalf("expected promoted day doc_obtain_end clamped to 2026-12-11T01:00:00Z, got %+v", clampedHit.Summary)
+	}
+
+	var alreadyPromoted publicFactFields
+	alreadyPromotedRaw := `{
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:ccgp"],
+		"notice_type": "tender",
+		"title": {"value": "某单位医疗设备采购招标公告"},
+		"published_at": {"value": "2026-12-01T00:00:00Z", "precision": "second"},
+		"lots": [{
+			"deadlines": [
+				{"type": "doc_obtain_end", "at": {"value": "2026-12-11T15:59:59Z", "precision": "day"}},
+				{"type": "bid_submission", "at": {"value": "2026-12-11T01:00:00Z", "precision": "minute"}}
+			]
+		}]
+	}`
+	if err := json.Unmarshal([]byte(alreadyPromotedRaw), &alreadyPromoted); err != nil {
+		t.Fatal(err)
+	}
+	alreadyHit := buildNoticeHit(ref, alreadyPromoted)
+	if alreadyHit.Summary == nil || alreadyHit.Summary.DocObtainEndAt == nil || alreadyHit.Summary.DocObtainEndAt.Format(time.RFC3339) != "2026-12-11T01:00:00Z" {
+		t.Fatalf("expected already-promoted 23:59:59+08 day doc_obtain_end clamped to 2026-12-11T01:00:00Z, got %+v", alreadyHit.Summary)
+	}
 }
 

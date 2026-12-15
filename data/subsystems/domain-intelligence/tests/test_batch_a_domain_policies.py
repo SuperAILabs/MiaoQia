@@ -374,3 +374,72 @@ def test_batch_e_project_stage_awarded_threshold_and_eligibility_hygiene():
     assert proj["doc_obtain_end_at"].isoformat() == "2026-12-11T15:59:59+00:00"
     assert proj["consortium_allowed"] is False
     assert proj["sme_reserved"] is True
+
+    # 4. Promoted day-precision doc_obtain_end clamps to same-lot morning bid_submission,
+    # and negative SME requirement clause yields sme_reserved=False.
+    from miaoqia.domain_intelligence.domain.notice_projection import derive_project_effective_deadlines
+
+    clamped = extract_search_metadata_fields({
+        "notice_type": "tender",
+        "title": {"value": "深圳市某医院设备采购招标公告"},
+        "lots": [{
+            "lot_key": "1",
+            "deadlines": [
+                {"type": "doc_obtain_end", "at": {"value": "2026-12-10T16:00:00Z", "precision": "day"}},
+                {"type": "bid_submission", "at": {"value": "2026-12-11T01:00:00Z", "precision": "minute"}},
+            ],
+            "requirements": [
+                {"text": {"value": "9.本项目不专门面向中小企业采购"}},
+            ],
+        }],
+    })
+    assert clamped["doc_obtain_end_at"].isoformat() == "2026-12-11T01:00:00+00:00"
+    assert clamped["bid_submission_at"].isoformat() == "2026-12-11T01:00:00+00:00"
+    assert clamped["sme_reserved"] is False
+
+    eff = derive_project_effective_deadlines("announced", [{
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAAA09",
+        "notice_type": "tender",
+        "published_at": {"value": "2026-12-01T00:00:00Z", "precision": "second"},
+        "lots": [{
+            "lot_key": "1",
+            "deadlines": [
+                {"type": "doc_obtain_end", "at": {"value": "2026-12-10T16:00:00Z", "precision": "day"}},
+                {"type": "bid_submission", "at": {"value": "2026-12-11T01:00:00Z", "precision": "minute"}},
+            ],
+        }],
+    }])
+    assert eff == {
+        "bid_submission_at": "2026-12-11T01:00:00Z",
+        "doc_obtain_end_at": "2026-12-11T01:00:00Z",
+    }
+
+    # Already-promoted 23:59:59+08:00 (15:59:59Z) precision="day" doc_obtain_end also clamps to bid_submission.
+    clamped_promoted = extract_search_metadata_fields({
+        "notice_type": "tender",
+        "title": {"value": "深圳市某医院设备采购招标公告"},
+        "lots": [{
+            "lot_key": "1",
+            "deadlines": [
+                {"type": "doc_obtain_end", "at": {"value": "2026-12-11T15:59:59Z", "precision": "day"}},
+                {"type": "bid_submission", "at": {"value": "2026-12-11T01:00:00Z", "precision": "minute"}},
+            ],
+        }],
+    })
+    assert clamped_promoted["doc_obtain_end_at"].isoformat() == "2026-12-11T01:00:00+00:00"
+    eff_promoted = derive_project_effective_deadlines("announced", [{
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAAA10",
+        "notice_type": "tender",
+        "published_at": {"value": "2026-12-01T00:00:00Z", "precision": "second"},
+        "lots": [{
+            "lot_key": "1",
+            "deadlines": [
+                {"type": "doc_obtain_end", "at": {"value": "2026-12-11T15:59:59Z", "precision": "day"}},
+                {"type": "bid_submission", "at": {"value": "2026-12-11T01:00:00Z", "precision": "minute"}},
+            ],
+        }],
+    }])
+    assert eff_promoted == {
+        "bid_submission_at": "2026-12-11T01:00:00Z",
+        "doc_obtain_end_at": "2026-12-11T01:00:00Z",
+    }

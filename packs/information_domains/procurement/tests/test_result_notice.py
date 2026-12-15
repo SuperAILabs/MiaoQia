@@ -745,7 +745,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.27"
+    assert ex.version == "0.2.28"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -784,7 +784,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.27"
+    assert ex.version == "0.2.28"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -2401,5 +2401,45 @@ def test_wave20_zcb_lot_keys_multi_lot_candidates_and_distinct_price_no_fold():
         },
     ])
     assert len(folded) == 2
+
+
+def test_batch_e_fix_standalone_preceding_lot_headings_and_awarded_items():
+    from miaoqia.sdk.testing import html_to_document as prod_html
+
+    html = """
+    <h1>福建省某医疗器械集中采购结果公告</h1>
+    <p>采购人：福建省某医院</p>
+    <p>四、中标（成交）信息</p>
+    <p>采购包1:</p>
+    <table>
+      <tr><th>供应商名称</th><th>供应商地址</th><th>中标金额（元）</th></tr>
+      <tr><td>福州甲医疗有限公司</td><td>福州市</td><td>1200000</td></tr>
+    </table>
+    <p>合同包1:</p>
+    <table>
+      <tr><th>品目名称</th><th>品牌</th><th>规格型号</th><th>数量</th><th>单价（元）</th></tr>
+      <tr><td>全自动生化分析仪</td><td>迈瑞</td><td>BS-800M</td><td>2台</td><td>600000</td></tr>
+    </table>
+    <p>采购包3:</p>
+    <table>
+      <tr><th>供应商名称</th><th>供应商地址</th><th>中标金额（元）</th></tr>
+      <tr><td>厦门乙生物有限公司</td><td>厦门市</td><td>850000</td></tr>
+    </table>
+    <p>合同包3:</p>
+    <table>
+      <tr><th>品目名称</th><th>品牌</th><th>规格型号</th><th>数量</th><th>单价（元）</th></tr>
+      <tr><td>彩色多普勒超声</td><td>GE</td><td>Logiq E9</td><td>1台</td><td>850000</td></tr>
+    </table>
+    """
+    fact, _ = _run(Document(prod_html(html, "snp_" + "F" * 26)))
+    by_lot = {lot["lot_key"]: lot for lot in fact["lots"]}
+    assert set(by_lot) == {"1", "3"}
+    w1 = by_lot["1"]["bid_results"][0]
+    w3 = by_lot["3"]["bid_results"][0]
+    assert w1["bidder"]["name_raw"] == "福州甲医疗有限公司"
+    assert w3["bidder"]["name_raw"] == "厦门乙生物有限公司"
+    assert [it["name"]["value"] for it in w1.get("awarded_items", [])] == ["全自动生化分析仪"]
+    assert [it["name"]["value"] for it in w3.get("awarded_items", [])] == ["彩色多普勒超声"]
+
 
 

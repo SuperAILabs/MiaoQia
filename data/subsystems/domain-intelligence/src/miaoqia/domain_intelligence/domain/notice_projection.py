@@ -299,6 +299,7 @@ def derive_project_effective_deadlines(stage: str | None, members: list[dict] | 
                 continue
             lot_bid_sub: datetime | None = None
             lot_doc_end: datetime | None = None
+            lot_doc_end_promoted = False
             for ddl in lot.get("deadlines") or []:
                 if not isinstance(ddl, dict):
                     continue
@@ -309,9 +310,12 @@ def derive_project_effective_deadlines(stage: str | None, members: list[dict] | 
                 if dtype == "bid_submission" and (lot_bid_sub is None or at > lot_bid_sub):
                     lot_bid_sub = at
                 elif dtype == "doc_obtain_end":
-                    end_at = _doc_obtain_end_dt(ddl.get("at"))
+                    raw_at = ddl.get("at")
+                    end_at = _doc_obtain_end_dt(raw_at)
                     if end_at is not None and not _is_inverted_deadline(end_at, pub_dt) and (lot_doc_end is None or end_at > lot_doc_end):
                         lot_doc_end = end_at
+                        lot_doc_end_promoted = (isinstance(raw_at, dict) and raw_at.get("precision") == "day") or end_at != at
+            lot_doc_end = _clamp_day_doc_obtain_end(lot_doc_end, lot_bid_sub, promoted=lot_doc_end_promoted)
             if lot_bid_sub is not None and (bid_sub is None or (lot_bid_sub > bid_sub if is_amend else lot_bid_sub < bid_sub)):
                 bid_sub = lot_bid_sub
             if lot_doc_end is not None and (doc_end is None or (lot_doc_end > doc_end if is_amend else lot_doc_end < doc_end)):
@@ -1080,17 +1084,22 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         is_amend_notice = fact.get("notice_type") in ("amendment", "clarification")
         lot_bid_sub: datetime | None = None
         lot_doc_end: datetime | None = None
+        lot_doc_end_promoted = False
         for ddl in lot.get("deadlines") or []:
             if not isinstance(ddl, dict):
                 continue
             dtype = ddl.get("type")
-            at = _doc_obtain_end_dt(ddl.get("at")) if dtype == "doc_obtain_end" else _instant_dt(ddl.get("at"))
+            raw_at = _instant_dt(ddl.get("at"))
+            at = _doc_obtain_end_dt(ddl.get("at")) if dtype == "doc_obtain_end" else raw_at
             if at is None or _is_inverted_deadline(at, eff_pub_for_deadline, body_published=(published_at_dt is not None)):
                 continue
             if dtype == "bid_submission" and (lot_bid_sub is None or at > lot_bid_sub):
                 lot_bid_sub = at
             elif dtype == "doc_obtain_end" and (lot_doc_end is None or at > lot_doc_end):
                 lot_doc_end = at
+                raw_ddl_at = ddl.get("at")
+                lot_doc_end_promoted = (isinstance(raw_ddl_at, dict) and raw_ddl_at.get("precision") == "day") or (raw_at is not None and at != raw_at)
+        lot_doc_end = _clamp_day_doc_obtain_end(lot_doc_end, lot_bid_sub, promoted=lot_doc_end_promoted)
         if lot_bid_sub is not None and (bid_submission_at is None or (lot_bid_sub > bid_submission_at if is_amend_notice else lot_bid_sub < bid_submission_at)):
             bid_submission_at = lot_bid_sub
         if lot_doc_end is not None and (doc_obtain_end_at is None or (lot_doc_end > doc_obtain_end_at if is_amend_notice else lot_doc_end < doc_obtain_end_at)):
@@ -1653,6 +1662,18 @@ def _doc_obtain_end_dt(obj: object) -> datetime | None:
         if local.hour == 0 and local.minute == 0 and local.second == 0:
             return local.replace(hour=23, minute=59, second=59).astimezone(timezone.utc)
     return at
+
+
+def _clamp_day_doc_obtain_end(
+    doc_end: datetime | None,
+    bid_sub: datetime | None,
+    *,
+    promoted: bool,
+) -> datetime | None:
+    """Clamp day-precision promoted doc_obtain_end so it never exceeds same-lot bid_submission."""
+    if promoted and doc_end is not None and bid_sub is not None and doc_end > bid_sub:
+        return bid_sub
+    return doc_end
 
 
 _CONSORTIUM_REQUIREMENT_RE = re.compile(
