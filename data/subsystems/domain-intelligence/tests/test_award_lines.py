@@ -1657,3 +1657,39 @@ def test_real_pg_backfill_award_lines_emit_outbox(pg_factory):
                 assert cnt == 1
     finally:
         app_db.close()
+
+
+def test_m21_sole_oem_single_winner_brand_isolation():
+    """M2.1-C regression (ntc_01M9S0VMMKN584Y9XKC2JKJKHP scenario): sole-OEM winner suppresses unrelated title brands."""
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_notice_current
+
+    ev_t = ids.new("ev")
+    ev_w = ids.new("ev")
+    fact = {
+        "id": "ntc_01M9S0VMMKN584Y9XKC2JKJKHP",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某医院GE、西门子、飞利浦、迈瑞CT维保及配件采购中标公告", "prov": {"ev": ev_t}},
+        "buyer": {"name_raw": "某市人民医院", "prov": {"ev": ev_t}},
+        "observed_at": "2026-12-10T08:00:00Z",
+        "recorded_at": "2026-12-10T08:00:00Z",
+        "published_at": {"value": "2026-12-10T08:00:00Z", "precision": "second", "prov": {"ev": ev_t}},
+        "award_amount": {"value": "880000", "currency": "CNY", "raw": "88万元", "prov": {"ev": ev_w}},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "飞利浦(中国)投资有限公司", "prov": {"ev": ev_w}},
+            }],
+        }],
+    }
+    cur = extract_notice_current(fact, source_id="anhui-ggzy")
+    assert cur["brands"] == ["飞利浦"]
+
+    lines = extract_award_lines(fact, source_id="anhui-ggzy", cluster_id="pcl_philips_m21")
+    assert len(lines) == 1
+    assert lines[0]["brands"] == ["飞利浦"]
+
+    blines = extract_award_brand_lines(fact, source_id="anhui-ggzy", cluster_id="pcl_philips_m21", outcome_rows=lines)
+    assert [b["brand"] for b in blines] == ["飞利浦"]

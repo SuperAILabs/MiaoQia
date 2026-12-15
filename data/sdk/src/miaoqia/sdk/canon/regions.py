@@ -12,12 +12,59 @@ _PROJECT_CODE_REGION_RES = (
     re.compile(r"^([1-6]\d{5})-202\d-"),
 )
 _NATIONAL_SOURCE_KEY_REGION_RE = re.compile(r"^notice:00([1-6]\d)[0-9a-fA-F]{16,}$")
-_BEIJING_DISAMBIG_DISTRICTS = (
-    ("朝阳区", "110105"),
-    ("东城区", "110101"),
-    ("西城区", "110102"),
-    ("通州区", "110112"),
-)
+
+
+class _RegionLiteralMatcher:
+    """Leftmost-longest literal matcher indexed by first character (matches Go regionLiteralMatcher)."""
+
+    __slots__ = ("keys", "max_lens", "min_lens")
+
+    def __init__(self, keys: dict[str, object]) -> None:
+        self.keys = keys
+        max_lens: dict[str, int] = {}
+        min_lens: dict[str, int] = {}
+        for k in keys:
+            if not k:
+                continue
+            ch = k[0]
+            ln = len(k)
+            if ln > max_lens.get(ch, 0):
+                max_lens[ch] = ln
+            if ch not in min_lens or ln < min_lens[ch]:
+                min_lens[ch] = ln
+        self.max_lens = max_lens
+        self.min_lens = min_lens
+
+    def find_all_matches(self, text: str) -> list[tuple[int, int]]:
+        n = len(text)
+        if not n or not self.keys:
+            return []
+        out: list[tuple[int, int]] = []
+        i = 0
+        max_lens = self.max_lens
+        min_lens = self.min_lens
+        keys = self.keys
+        while i < n:
+            ch = text[i]
+            mx = max_lens.get(ch)
+            if mx is None:
+                i += 1
+                continue
+            mn = min_lens[ch]
+            if i + mn > n:
+                i += 1
+                continue
+            hi = min(n - i, mx)
+            matched = False
+            for ln in range(hi, mn - 1, -1):
+                if text[i : i + ln] in keys:
+                    out.append((i, i + ln))
+                    i += ln
+                    matched = True
+                    break
+            if not matched:
+                i += 1
+        return out
 
 
 @dataclass(frozen=True)
@@ -27,6 +74,7 @@ class _CompiledRegions:
     provinces: dict[str, str]
     cities: dict[str, str]
     counties: dict[str, str]
+    ambiguous_counties: dict[str, tuple[str, ...]]
     extract_codes: dict[str, str]
     name_to_code: dict[str, str]
     code_to_name: dict[str, str]
@@ -34,10 +82,13 @@ class _CompiledRegions:
     source_default_regions: dict[str, str]
     admin_unit_suffixes: tuple[str, ...]
     admin_prefix_boundary: frozenset[str]
-    county_re: re.Pattern[str]
-    city_re: re.Pattern[str]
-    province_re: re.Pattern[str]
-    cobrand_host_re: re.Pattern[str]
+    county_matcher: _RegionLiteralMatcher
+    ambiguous_county_matcher: _RegionLiteralMatcher
+    city_matcher: _RegionLiteralMatcher
+    province_matcher: _RegionLiteralMatcher
+    extract_matcher: _RegionLiteralMatcher
+    cobrand_prefix_end_re: re.Pattern[str]
+    cobrand_suffix_start_re: re.Pattern[str]
     road_landmark_suffix_re: re.Pattern[str]
     directional_landmark_suffix_re: re.Pattern[str]
     central_soe_hq_re: re.Pattern[str]
@@ -55,21 +106,16 @@ def _compiled() -> _CompiledRegions:
     provinces = dict(reg["provinces"])
     cities = dict(reg["cities"])
     counties = dict(reg["counties"])
+    ambiguous_counties = {k: tuple(v) for k, v in (reg.get("ambiguous_counties") or {}).items()}
     extract_codes = {**provinces, **cities, **counties}
 
-    def _alt_pattern(keys: dict[str, str]) -> str:
-        return "|".join(re.escape(k) for k in sorted(keys, key=len, reverse=True))
-
-    region_any = _alt_pattern(extract_codes)
-    cobrand_re = re.compile(
-        f"{reg['cobrand_prefix_pattern']}({region_any}){reg['cobrand_suffix_pattern']}"
-    )
     _CACHE = _CompiledRegions(
         special_codes=dict(reg["special_codes"]),
         macro_regions={k: tuple(v) for k, v in reg["macro_regions"].items()},
         provinces=provinces,
         cities=cities,
         counties=counties,
+        ambiguous_counties=ambiguous_counties,
         extract_codes=extract_codes,
         name_to_code=dict(reg["name_to_code"]),
         code_to_name=dict(reg["code_to_name"]),
@@ -77,10 +123,13 @@ def _compiled() -> _CompiledRegions:
         source_default_regions=dict(reg.get("source_default_regions") or {}),
         admin_unit_suffixes=tuple(reg["admin_unit_suffixes"]),
         admin_prefix_boundary=frozenset(reg["admin_prefix_boundary"]),
-        county_re=re.compile(_alt_pattern(counties)),
-        city_re=re.compile(_alt_pattern(cities)),
-        province_re=re.compile(_alt_pattern(provinces)),
-        cobrand_host_re=cobrand_re,
+        county_matcher=_RegionLiteralMatcher(counties),
+        ambiguous_county_matcher=_RegionLiteralMatcher(ambiguous_counties),
+        city_matcher=_RegionLiteralMatcher(cities),
+        province_matcher=_RegionLiteralMatcher(provinces),
+        extract_matcher=_RegionLiteralMatcher(extract_codes),
+        cobrand_prefix_end_re=re.compile(f"{reg['cobrand_prefix_pattern']}$"),
+        cobrand_suffix_start_re=re.compile(f"^(?:{reg['cobrand_suffix_pattern']})"),
         road_landmark_suffix_re=re.compile(reg["road_landmark_suffix_pattern"]),
         directional_landmark_suffix_re=re.compile(reg["directional_landmark_suffix_pattern"]),
         central_soe_hq_re=re.compile(reg["central_soe_hq_pattern"]),
@@ -93,62 +142,108 @@ def is_six_digits(value: str) -> bool:
     return isinstance(value, str) and len(value) == 6 and value.isascii() and value.isdigit()
 
 
-def _first_non_road_match(c: _CompiledRegions, pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
-    for m in pattern.finditer(text):
-        key = m.group(0)
-        tail = text[m.end():]
-        if not key.endswith(c.admin_unit_suffixes):
-            if tail.startswith(c.admin_unit_suffixes) or c.road_landmark_suffix_re.match(tail):
+def _valid_non_road_span(c: _CompiledRegions, text: str, start: int, end: int) -> bool:
+    key = text[start:end]
+    tail = text[end:]
+    if not key.endswith(c.admin_unit_suffixes):
+        if tail.startswith(c.admin_unit_suffixes) or c.road_landmark_suffix_re.match(tail):
+            return False
+    if (
+        not key.endswith(c.admin_unit_suffixes)
+        and key[-1] in ("东", "西", "南", "北")
+        and c.directional_landmark_suffix_re.match(tail)
+    ):
+        return False
+    if len(key) == 2 and key[-1] in ("县", "区", "市") and start > 0:
+        prev = text[start - 1]
+        if "\u4e00" <= prev <= "\u9fff" and prev not in c.admin_prefix_boundary:
+            return False
+    if not key.endswith(c.admin_unit_suffixes) and start > 0 and key[0] in ("镇", "乡", "村", "县", "区", "市"):
+        prev = text[start - 1]
+        if "\u4e00" <= prev <= "\u9fff" and prev not in c.admin_prefix_boundary:
+            return False
+    return True
+
+
+def _first_non_road_match(c: _CompiledRegions, matcher: _RegionLiteralMatcher, text: str) -> tuple[int, int] | None:
+    for start, end in matcher.find_all_matches(text):
+        if _valid_non_road_span(c, text, start, end):
+            return start, end
+    return None
+
+
+def _disambiguate_county_code(
+    key: str,
+    candidates: tuple[str, ...],
+    city_prefix4: str,
+    prov_prefix2: str,
+) -> str | None:
+    if city_prefix4:
+        hits = [code for code in candidates if code.startswith(city_prefix4)]
+        if len(hits) == 1:
+            return hits[0]
+    # Generic 2-char *区 names (e.g. 东区/西区/矿区) require explicit prefecture city context.
+    if len(key) == 2 and key.endswith("区"):
+        return None
+    if prov_prefix2:
+        hits = [code for code in candidates if code.startswith(prov_prefix2)]
+        if len(hits) == 1:
+            return hits[0]
+    return None
+
+
+def find_region_match_span_with_parent(text: str, parent_code: str = "") -> tuple[str, int, int] | None:
+    """Resolve the best sub-span (code, start, end) inside raw text, optionally constrained by parent_code."""
+    if not isinstance(text, str) or not text:
+        return None
+    c = _compiled()
+    last_host: tuple[str, int, int] | None = None
+    for r_start, r_end in c.extract_matcher.find_all_matches(text):
+        win_start = max(0, r_start - 36)
+        if c.cobrand_prefix_end_re.search(text[win_start:r_start]) and c.cobrand_suffix_start_re.match(text[r_end:]):
+            last_host = (c.extract_codes[text[r_start:r_end]], r_start, r_end)
+    if last_host is not None:
+        return last_host
+    if span := _first_non_road_match(c, c.county_matcher, text):
+        s, e = span
+        return c.counties[text[s:e]], s, e
+    city_span = _first_non_road_match(c, c.city_matcher, text)
+    prov_span = _first_non_road_match(c, c.province_matcher, text)
+    city_p4 = ""
+    prov_p2 = ""
+    if city_span is not None:
+        c_code = c.cities[text[city_span[0] : city_span[1]]]
+        prov_p2 = c_code[:2]
+        if not c_code.endswith("0000"):
+            city_p4 = c_code[:4]
+    elif prov_span is not None:
+        prov_p2 = c.provinces[text[prov_span[0] : prov_span[1]]][:2]
+    elif is_six_digits(parent_code) and parent_code not in ("000000", "100000"):
+        prov_p2 = parent_code[:2]
+        if not parent_code.endswith("0000"):
+            city_p4 = parent_code[:4]
+    if city_p4 or prov_p2:
+        for s, e in c.ambiguous_county_matcher.find_all_matches(text):
+            if not _valid_non_road_span(c, text, s, e):
                 continue
-        if (
-            not key.endswith(c.admin_unit_suffixes)
-            and key[-1] in ("东", "西", "南", "北")
-            and c.directional_landmark_suffix_re.match(tail)
-        ):
-            continue
-        if len(key) == 2 and key[-1] in ("县", "区", "市") and m.start() > 0:
-            prev = text[m.start() - 1]
-            if "\u4e00" <= prev <= "\u9fff" and prev not in c.admin_prefix_boundary:
-                continue
-        if not key.endswith(c.admin_unit_suffixes) and m.start() > 0 and key[0] in ("镇", "乡", "村", "县", "区", "市"):
-            prev = text[m.start() - 1]
-            if "\u4e00" <= prev <= "\u9fff" and prev not in c.admin_prefix_boundary:
-                continue
-        return m
+            key = text[s:e]
+            resolved = _disambiguate_county_code(key, c.ambiguous_counties.get(key, ()), city_p4, prov_p2)
+            if resolved:
+                return resolved, s, e
+    if city_span is not None:
+        cs, ce = city_span
+        return c.cities[text[cs:ce]], cs, ce
+    if prov_span is not None:
+        ps, pe = prov_span
+        return c.provinces[text[ps:pe]], ps, pe
+    if m := c.central_ministry_or_hq_re.search(text):
+        return "100000", m.start(), m.end()
     return None
 
 
 def find_region_match_span(text: str) -> tuple[str, int, int] | None:
     """Resolve the best sub-span (code, start, end) inside raw text, or None."""
-    if not isinstance(text, str) or not text:
-        return None
-    c = _compiled()
-    pos = 0
-    last_host: tuple[str, int, int] | None = None
-    while m := c.cobrand_host_re.search(text, pos):
-        key = m.group(1)
-        last_host = (c.extract_codes[key], m.start(1), m.end(1))
-        pos = m.start() + 1
-    if last_host is not None:
-        return last_host
-    if m := _first_non_road_match(c, c.county_re, text):
-        return c.counties[m.group(0)], m.start(), m.end()
-    if "北京" in text:
-        for dist_name, dist_code in _BEIJING_DISAMBIG_DISTRICTS:
-            idx = text.find(dist_name)
-            if idx >= 0:
-                return dist_code, idx, idx + len(dist_name)
-    elif "长春" in text or "吉林" in text:
-        idx = text.find("朝阳区")
-        if idx >= 0:
-            return "220104", idx, idx + len("朝阳区")
-    if m := _first_non_road_match(c, c.city_re, text):
-        return c.cities[m.group(0)], m.start(), m.end()
-    if m := _first_non_road_match(c, c.province_re, text):
-        return c.provinces[m.group(0)], m.start(), m.end()
-    if m := c.central_ministry_or_hq_re.search(text):
-        return "100000", m.start(), m.end()
-    return None
+    return find_region_match_span_with_parent(text)
 
 
 def is_central_soe_hq(text: str) -> bool:
@@ -396,20 +491,19 @@ def resolve_region_from_source_key(source_id: str | None, source_key: str | None
 def _refine_province_district(code: str, texts: tuple[str | None, ...]) -> str:
     if not is_six_digits(code) or not code.endswith("00"):
         return code
-    prov2 = code[:2]
-    if prov2 == "11":
-        for txt in texts:
-            if not isinstance(txt, str) or not txt:
+    c = _compiled()
+    prefix4 = "" if code.endswith("0000") else code[:4]
+    prefix2 = code[:2]
+    for txt in texts:
+        if not isinstance(txt, str) or not txt:
+            continue
+        for s, e in c.ambiguous_county_matcher.find_all_matches(txt):
+            if not _valid_non_road_span(c, txt, s, e):
                 continue
-            for dist_name, dist_code in _BEIJING_DISAMBIG_DISTRICTS:
-                if dist_name in txt:
-                    return dist_code
-    elif prov2 == "22":
-        for txt in texts:
-            if not isinstance(txt, str) or not txt:
-                continue
-            if "朝阳区" in txt and "北京" not in txt:
-                return "220104"
+            key = txt[s:e]
+            resolved = _disambiguate_county_code(key, c.ambiguous_counties.get(key, ()), prefix4, prefix2)
+            if resolved:
+                return resolved
     return code
 
 

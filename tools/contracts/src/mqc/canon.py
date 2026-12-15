@@ -113,6 +113,13 @@ def _build_code_to_region_name(regions_doc: dict, name_to_code: dict[str, str]) 
         cur = out.get(code)
         if cur is None or (any(name.endswith(s) for s in suffixes) and len(name) >= len(cur)):
             out[code] = name
+    for name, codes in (regions_doc.get("ambiguous_counties") or {}).items():
+        for raw_code in codes or ():
+            code = str(raw_code)
+            if code in ("000000", "100000"):
+                continue
+            if code not in out:
+                out[code] = str(name)
     return dict(sorted(out.items()))
 
 
@@ -130,6 +137,10 @@ def compile_canon_bundle(repo: Repo) -> dict:
     provinces = {str(k): str(v) for k, v in (regions_doc.get("provinces") or {}).items()}
     cities = {str(k): str(v) for k, v in (regions_doc.get("cities") or {}).items()}
     counties = {str(k): str(v) for k, v in (regions_doc.get("counties") or {}).items()}
+    ambiguous_counties = {
+        str(k): sorted({str(c) for c in (v or ())})
+        for k, v in sorted((regions_doc.get("ambiguous_counties") or {}).items())
+    }
     filter_only = {str(k): str(v) for k, v in (regions_doc.get("filter_only_aliases") or {}).items()}
 
     extract_region_codes = {**provinces, **cities, **counties}
@@ -142,6 +153,7 @@ def compile_canon_bundle(repo: Repo) -> dict:
     noise_exact: set[str] = {str(x) for x in (noise_cfg.get("exact") or ())}
     if noise_cfg.get("auto_include_regions", False):
         noise_exact.update(extract_region_codes.keys())
+        noise_exact.update(ambiguous_counties.keys())
 
     regions_out = {
         "special_codes": special_codes,
@@ -150,6 +162,7 @@ def compile_canon_bundle(repo: Repo) -> dict:
         "provinces": provinces,
         "cities": cities,
         "counties": counties,
+        "ambiguous_counties": ambiguous_counties,
         "filter_only_aliases": filter_only,
         "name_to_code": dict(sorted(name_to_code.items())),
         "code_to_name": code_to_name,
@@ -307,6 +320,18 @@ def compile_canon_bundle(repo: Repo) -> dict:
         },
         "disqualification_rules": disqualification_rules,
         "it_subcategory_rules": it_subcategory_rules,
+        "sme_policy_rules": dict(tax_doc.get("sme_policy_rules") or {}),
+        "oem_auth_rules": dict(tax_doc.get("oem_auth_rules") or {}),
+        "junk_lot_name_rules": dict(tax_doc.get("junk_lot_name_rules") or {}),
+        "catalog_code_mappings": [
+            {
+                "prefix": str(item["prefix"]),
+                "procurement_category": str(item["procurement_category"]),
+                "subject_categories": [str(sc) for sc in (item.get("subject_categories") or ())],
+            }
+            for item in (tax_doc.get("catalog_code_mappings") or ())
+        ],
+        "procurement_category_rules": dict(tax_doc.get("procurement_category_rules") or {}),
     }
 
     return {
@@ -421,11 +446,21 @@ def check_canon(repo: Repo) -> Report:
     provinces = regions_doc.get("provinces") or {}
     cities = regions_doc.get("cities") or {}
     counties = regions_doc.get("counties") or {}
+    ambiguous_counties = regions_doc.get("ambiguous_counties") or {}
     extract_codes = {**provinces, **cities, **counties}
     for tier_name, mapping in (("provinces", provinces), ("cities", cities), ("counties", counties)):
         for k, code in mapping.items():
             if not _SIX_DIGIT_RE.fullmatch(str(code)):
                 r.error("contracts/canon/regions.yaml", f"C0 {tier_name}[{k!r}] 非法行政区划编码：{code!r}")
+    for k, codes in ambiguous_counties.items():
+        if str(k) in counties:
+            r.error("contracts/canon/regions.yaml", f"C0 ambiguous_counties[{k!r}] 与 counties 冲突")
+        if not isinstance(codes, list) or not codes:
+            r.error("contracts/canon/regions.yaml", f"C0 ambiguous_counties[{k!r}] 必须为非空编码列表")
+            continue
+        norm_codes = [str(c) for c in codes]
+        if norm_codes != sorted(set(norm_codes)) or any(not _SIX_DIGIT_RE.fullmatch(c) for c in norm_codes):
+            r.error("contracts/canon/regions.yaml", f"C0 ambiguous_counties[{k!r}] 须为有序唯一6位编码：{codes!r}")
     for k, code in (regions_doc.get("source_fallback_overrides") or {}).items():
         if not _SIX_DIGIT_RE.fullmatch(str(code)):
             r.error("contracts/canon/regions.yaml", f"C0 source_fallback_overrides[{k!r}] 非法编码：{code!r}")
@@ -439,6 +474,7 @@ def check_canon(repo: Repo) -> Report:
     noise_exact = {str(x) for x in (noise_cfg.get("exact") or ())}
     if noise_cfg.get("auto_include_regions", False):
         noise_exact.update(extract_codes.keys())
+        noise_exact.update(str(k) for k in ambiguous_counties.keys())
     noise_folded = {" ".join(x.split()).lower(): x for x in noise_exact}
 
     seen_canonicals: set[str] = set()

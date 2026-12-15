@@ -672,7 +672,12 @@ def extract_award_lines(
                                 lot_brands.append(b_cand)
                 br_brands = list(dict.fromkeys([*own_br_brands, *oem_br_brands, *lot_brands]))
             else:
-                br_brands = own_br_brands or notice_brands
+                br_brands = _canon.filter_oem_single_winner_brands(
+                    own_br_brands or notice_brands,
+                    winner_names=[m[0] for m in members],
+                    awarded_item_brands=own_br_brands,
+                    is_maintenance=is_maintenance_notice,
+                )
             first_aw_name = _text_value(aw_items[0].get("name")) if aw_items else None
             first_aw_model = (_text_value(aw_items[0].get("model")) or _text_value(aw_items[0].get("spec"))) if aw_items else None
             br_brand_ev = _item_brand_ev(aw_items[0], is_awarded=True) if aw_items else None
@@ -773,7 +778,14 @@ def extract_award_lines(
             else:
                 use_explicit_items = items_sum <= MAX_CNY_AMOUNT
 
-        c_brands = _extract_items_brands(c_items, is_medical=is_medical, is_awarded=True) or notice_brands
+        own_c_brands = _extract_items_brands(c_items, is_medical=is_medical, is_awarded=True)
+        is_maintenance_notice = bool(_MAINTENANCE_SVC_RE.search(title or ""))
+        c_brands = _canon.filter_oem_single_winner_brands(
+            own_c_brands or notice_brands,
+            winner_names=[m[0] for m in members],
+            awarded_item_brands=own_c_brands,
+            is_maintenance=is_maintenance_notice,
+        )
 
         if not members:
             rows.append(_make_row(

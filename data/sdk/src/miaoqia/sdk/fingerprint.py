@@ -20,23 +20,6 @@ _JUNK_PROJECT_CODES = frozenset({
 })
 _PROJECT_CODE_CORE_RE = re.compile(r"[^A-Za-z0-9\u4e00-\u9fff]")
 
-WORKS_CONSTRUCTION_EXEMPT_RE = re.compile(
-    r"施工总承包|工程总承包|EPC|EPCO|施工招标|施工标段|施工采购|建筑安装|施工及监理|施工、监理|设计施工|设计[及、与+]施工(?:$|[^图])|勘察设计施工|采购施工"
-)
-EPC_TAIL_SERVICE_RE = re.compile(
-    r"(?:EPC|EPCO|工程总承包|施工总承包)[^。]{0,20}(?:监理|全过程(?:工程)?咨询|造价咨询|招标代理|工程检测|跟踪审计)"
-)
-JOINT_WORKS_SUP_RE = re.compile(r"施工[及、与]监理")
-
-_ANCILLARY_SUPERVISION_RE = re.compile(r"监理")
-_ANCILLARY_DESIGN_RE = re.compile(r"勘察|设计")
-_ANCILLARY_COST_AUDIT_RE = re.compile(r"造价|跟踪审计|审计|评估")
-_ANCILLARY_AGENCY_RE = re.compile(r"招标代理|代理服务|全过程(?:工程)?咨询|工程咨询|项目管理服务")
-_ANCILLARY_TESTING_RE = re.compile(r"检测|监测|测绘|图审|施工图审查")
-_ANCILLARY_ANY_RE = re.compile(
-    r"监理|造价|招标代理|代理服务|工程咨询|全过程(?:工程)?咨询|项目管理服务|检测|监测|测绘|勘察|设计|审计|评估|跟踪审计|图审|施工图审查"
-)
-
 _SUBPROJECT_CODE_RE = re.compile(r"(?:^|[-_/])(XM\d{1,6})(?:$|[-_/])")
 ALPHANUM_LOT_CODE_RE = re.compile(
     r"(?<![A-Za-z0-9])([A-Z]{2,8}(?:-[A-Z0-9]{1,8}){1,3}-?(?:SG|TJ|JL|BD|JD|LM|QL|SD|FZ|JA|ZB|GC|ZCB|EPC)[0-9]{1,3}[A-Z]?"
@@ -301,24 +284,7 @@ def dice_3gram(a: str, b: str) -> float:
 
 def classify_project_scope(title: str | None) -> str:
     """Partition ancillary procurement (supervision, design, audit, agency, testing) from main works/goods."""
-    t = title or ""
-    if not _ANCILLARY_ANY_RE.search(t):
-        return "main"
-    is_works_exempt = bool(WORKS_CONSTRUCTION_EXEMPT_RE.search(t))
-    epc_tail = bool(EPC_TAIL_SERVICE_RE.search(t) and not JOINT_WORKS_SUP_RE.search(t))
-    if is_works_exempt and not epc_tail:
-        return "main"
-    if _ANCILLARY_SUPERVISION_RE.search(t):
-        return "ancillary:supervision"
-    if _ANCILLARY_COST_AUDIT_RE.search(t):
-        return "ancillary:cost_audit"
-    if _ANCILLARY_DESIGN_RE.search(t):
-        return "ancillary:design"
-    if _ANCILLARY_TESTING_RE.search(t):
-        return "ancillary:testing"
-    if _ANCILLARY_AGENCY_RE.search(t):
-        return "ancillary:agency"
-    return "main"
+    return _canon.classify_project_scope_from_title(title)
 
 
 def _ends_with_year_or_date_token(stem: str) -> bool:
@@ -597,9 +563,6 @@ def region_compatible(r1: str | None, r2: str | None, *, allow_central_cross_pro
 
 
 __all__ = [
-    "EPC_TAIL_SERVICE_RE",
-    "JOINT_WORKS_SUP_RE",
-    "WORKS_CONSTRUCTION_EXEMPT_RE",
     "body_fingerprint_from_document",
     "body_fingerprint_from_notice",
     "classify_project_scope",

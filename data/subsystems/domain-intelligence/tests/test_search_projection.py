@@ -1249,12 +1249,17 @@ def test_wave5b_projection_hygiene_and_go_python_parity():
 
     go_src = (REPO / "services/cmd/platform/public_search_authority.go").read_text(encoding="utf-8")
     canon_json = (REPO / "services/contracts/canon/canon_bundle.json").read_text(encoding="utf-8")
-    for canon_lit in ("包件名称", "宝萝1号"):
+    for canon_lit in ("包件名称", "宝萝1号", "环境保护技术服务", "运动场"):
         assert canon_lit in canon_json
-    for auth_lit in ("canon.CleanOrgName(", "canon.ClassifyBrand(", "canon.IsPureGuardNotice("):
+    for auth_lit in (
+        "canon.CleanOrgName(",
+        "canon.ClassifyBrand(",
+        "canon.IsPureGuardNotice(",
+        "canon.IsPureAncillaryTitle(",
+        "canon.NormalizeProcurementCategory(",
+    ):
         assert auth_lit in go_src
-    for pattern_lit in ("环境保护技术服务", "运动场", "单价|费率"):
-        assert pattern_lit in go_src
+    assert "单价|费率" in go_src
 
     # 1. Pure supervision labeled "works" -> "services", missing proc_cat inferred, unit rate/tiny/school outlier suppressed
     sup_fact = {
@@ -3589,5 +3594,34 @@ def test_wave20_cluster_sibling_pid_and_reopened_stage_non_clobber_real_pg(plane
         assert mut_re["project_stage"] == "announced"
     finally:
         reader.close()
+
+
+def test_m21_sme_unreserved_negation_and_catalog_code_mapping():
+    """M2.1: 未预留 marks sme_reserved=False and gov-procurement-catalog A0232 maps to goods + medical_equipment."""
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_notice_current, extract_search_metadata_fields
+
+    fact = {
+        "id": "ntc_" + "9" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某市医院彩超采购项目招标公告"},
+        "observed_at": "2026-12-10T08:00:00Z",
+        "recorded_at": "2026-12-10T08:00:00Z",
+        "lots": [{
+            "lot_key": "1",
+            "conditions": {"sme_policy": {"value": "本项目未预留份额专门面向中小企业采购"}},
+            "items": [{
+                "name": {"value": "便携式彩超"},
+                "categories": [{"scheme": "gov-procurement-catalog", "code": "A023201"}],
+            }],
+        }],
+    }
+    meta = extract_search_metadata_fields(fact)
+    cur = extract_notice_current(fact, source_id="anhui-ggzy")
+    assert meta["sme_reserved"] is False
+    assert "sme_policies" not in meta
+    assert meta["procurement_category"] == cur["procurement_category"] == "goods"
+    assert "medical_equipment" in meta["categories"]
+    assert "medical_equipment" in cur["categories"]
 
 

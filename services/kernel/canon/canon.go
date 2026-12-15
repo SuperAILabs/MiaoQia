@@ -37,5 +37,6 @@ func ensureInit() {
 		initOrgs(b)
 		initBrands(b)
 		initTaxonomy(b)
+		initPolicy(b)
 	})
 }

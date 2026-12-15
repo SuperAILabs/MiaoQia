@@ -2193,7 +2193,7 @@ def test_wave17e_cross_portal_linking_and_multilot_candidate_retention_real_pg(p
     src_origin = "anhui-ggzy-construction"
     src_agg = "national-public-resources"
     sample_revs = {}
-    def _mk(rev_kind, src_id, key, *, ntype, code, buyer, title, lots=None, drop_buyer=False, pub_at="2026-11-10T08:00:00Z"):
+    def _mk(rev_kind, src_id, key, *, ntype, code, buyer, title, lots=None, drop_buyer=False, pub_at="2026-11-10T08:00:00Z", loc=("340100", "合肥市")):
         art = dataclasses.replace(
             corpus_artifact(CORPUS / f"official-building-{rev_kind}-20261026"),
             source_id=src_id,
@@ -2217,7 +2217,7 @@ def test_wave17e_cross_portal_linking_and_multilot_candidate_retention_real_pg(p
         else:
             f[0]["buyer"] = {"name_raw": buyer, "prov": prov}
         f[0]["title"] = {"value": title, "prov": prov}
-        f[0]["location"] = {"code": "340100", "name_raw": "合肥市", "prov": prov}
+        f[0]["location"] = {"code": loc[0], "name_raw": loc[1], "prov": prov}
         if lots is not None:
             f[0]["lots"] = lots
         f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
@@ -2274,15 +2274,16 @@ def test_wave17e_cross_portal_linking_and_multilot_candidate_retention_real_pg(p
     assert len(all_lot["candidates"]) == 10
 
     # 3. Buyerless codeless cross-portal cluster sibling adopts public-only pp_ cleanly on relink
-    n_cl_orig = _mk("tender", src_origin, "w17e-cl-t", ntype="tender", code="ZJGGZY-2026-CL09", buyer="平阳县人民医院医共体", title="平阳县人民医院医共体服务能力提升工程招标公告")
-    n_cl_agg = _mk("award", src_agg, "w17e-cl-c", ntype="candidate", code="", buyer="", drop_buyer=True, title="平阳县人民医院医共体服务能力提升工程中标候选人公示", pub_at="2026-11-26T08:00:00Z")
+    src_zj = "zhejiang-ggzy"
+    n_cl_orig = _mk("tender", src_zj, "w17e-cl-t", ntype="tender", code="ZJGGZY-2026-CL09", buyer="平阳县人民医院医共体", title="平阳县人民医院医共体服务能力提升工程招标公告", loc=("330326", "平阳县"))
+    n_cl_agg = _mk("award", src_agg, "w17e-cl-c", ntype="candidate", code="", buyer="", drop_buyer=True, title="平阳县人民医院医共体服务能力提升工程中标候选人公示", pub_at="2026-11-26T08:00:00Z", loc=("330326", "平阳县"))
     with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
         cl_pid = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :id"), {"id": n_cl_orig["id"]}).scalar_one()
         cid_shared = conn.execute(text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = :id"), {"id": n_cl_orig["id"]}).scalar_one_or_none()
         if cid_shared is None:
             cid_shared = ids.new("pcl")
-            conn.execute(text("INSERT INTO dom_project_clusters(cluster_id, scope, province_prefix, title_norm, member_count) VALUES (:c, 'main', '34', '平阳县人民医院医共体服务能力提升工程', 2) ON CONFLICT DO NOTHING"), {"c": cid_shared})
-            conn.execute(text("INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_rule, confidence) VALUES (:c, :f1, :s1, 'manual', 1.0), (:c, :f2, :s2, 'title', 0.95) ON CONFLICT DO NOTHING"), {"c": cid_shared, "f1": n_cl_orig["id"], "s1": src_origin, "f2": n_cl_agg["id"], "s2": src_agg})
+            conn.execute(text("INSERT INTO dom_project_clusters(cluster_id, scope, province_prefix, title_norm, member_count) VALUES (:c, 'main', '33', '平阳县人民医院医共体服务能力提升工程', 2) ON CONFLICT DO NOTHING"), {"c": cid_shared})
+            conn.execute(text("INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_rule, confidence) VALUES (:c, :f1, :s1, 'manual', 1.0), (:c, :f2, :s2, 'title', 0.95) ON CONFLICT DO NOTHING"), {"c": cid_shared, "f1": n_cl_orig["id"], "s1": src_zj, "f2": n_cl_agg["id"], "s2": src_agg})
     with reqctx.use(reqctx.service("domain-intelligence")):
         backfill_clusters(plane[1], batch_size=50)
         n_cl_agg_no_loc = copy.deepcopy(n_cl_agg)

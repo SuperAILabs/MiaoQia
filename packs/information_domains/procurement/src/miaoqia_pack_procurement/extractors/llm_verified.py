@@ -399,7 +399,6 @@ _AGENCY_FEE_CONTEXT_RE = re.compile(
 _AWARD_MONEY_CONTEXT_RE = re.compile(
     r"(?:中标金额|成交金额|中标价|成交价|中标（成交）金额|中标\(成交\)金额|合同金额|中标总价)"
 )
-_SUB_SERVICE_BUDGET_TITLE_RE = re.compile(r"监理|设计|勘察|造价|咨询|检测|代理|跟踪审计|技术服务|环境保护|环评|评估|审查|图审|可研|测绘")
 
 
 def _span_prefix_text(doc: Document, span) -> str:
@@ -749,7 +748,7 @@ def _is_inflated_total_investment_budget(budget: dict | None, max_price: dict | 
         return False
     if budget.get("currency") != "CNY" or max_price.get("currency") != "CNY":
         return False
-    if not _SUB_SERVICE_BUDGET_TITLE_RE.search(title_val or ""):
+    if not _canon.is_service_budget_title(title_val or ""):
         return False
     try:
         return Decimal(str(max_price["value"])) > 0 and Decimal(str(budget["value"])) > Decimal(str(max_price["value"])) * Decimal("20")
@@ -1062,12 +1061,6 @@ def _verify_lot_deadlines(
     return out
 
 
-_SME_PREFIX_STRIP_CHARS = "￡£R■□☑√✓●◆▪·þ¨▇ \t　"
-_SME_HAS_UNCHECKED_ONLY_RE = re.compile(r"[□]")
-_SME_HAS_CHECKED_BOX_RE = re.compile(r"[■☑✓√þ￡]|(?:^|[\s：:，,])R(?=(?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利))")
-_SME_NEG_WINDOW_RE = re.compile(r"(?:非|不|未|不是|不属于|不适宜|不宜)$")
-_SME_TITLE_SUFFIX_RE = re.compile(r"(?:项目|公告|公示)[。；，,！!]*$")
-_SME_POLICY_CUE_RE = re.compile(r"专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函")
 _UNIT_PRICE_TRAILING_RE = UNIT_RATE_SUFFIX_RE
 _SEMANTIC_TAG_CANONICAL = {
     "允许联合体": "接受联合体",
@@ -1089,8 +1082,7 @@ def _is_junk_brand(value: str | None) -> bool:
 
 
 def _is_title_leak_sme(value: str) -> bool:
-    compact = "".join(value.split())
-    return bool(_SME_TITLE_SUFFIX_RE.search(compact) and not _SME_POLICY_CUE_RE.search(compact))
+    return _canon.is_title_leak_sme_policy(value)
 
 
 def _verify_lot_items(
@@ -1370,9 +1362,9 @@ def _verify_lot_conditions(
             if sme_q is None:
                 continue
             raw_s = sme_q.strip()
-            if _SME_HAS_UNCHECKED_ONLY_RE.search(raw_s) and not _SME_HAS_CHECKED_BOX_RE.search(raw_s):
+            if _canon.is_sme_unchecked_only(raw_s):
                 continue
-            cleaned_sme = raw_s.lstrip(_SME_PREFIX_STRIP_CHARS)
+            cleaned_sme = _canon.clean_sme_policy(raw_s) or ""
             if not cleaned_sme or _is_title_leak_sme(cleaned_sme):
                 if cleaned_sme:
                     _warn(warnings, "UNVERIFIED_MODEL_SME_POLICY", f"{lot_path}/conditions/{field_name}",
@@ -1419,10 +1411,6 @@ _SEARCH_KEYWORD_STOPWORDS = frozenset({
 _AMENDMENT_TITLE_RE = re.compile(r"(?:更正|变更|延期|补充|修正)公告")
 _CLARIFICATION_TITLE_RE = re.compile(r"(?:澄清|答疑)公告")
 _TERMINATION_OR_FAILURE_TITLE_RE = re.compile(r"(?:终止|废标|流标)")
-_OEM_AUTH_POSITIVE_RE = re.compile(
-    r"(?:原厂|制造商|生产厂家|生产厂商|生产企业|生产商|厂商|品牌|产品|代理商|经销|总代理)(?:[^。；\n]{0,18})(?:授权书?|授权函|质保承诺|售后服务承诺|保修承诺)"
-    r"|品牌授权|产品授权|经销授权|代理授权"
-)
 _SOE_ORG_TITLE_RE = re.compile(
     r"(?:中国铁塔|铁塔能源|中国电信|中国移动|中国联通|南方电网|国家电网|中国石油|中国石化|中海油|中国邮政|光大环保|中国中铁|中国铁建|中国建筑|中国交建)"
 )
@@ -1517,7 +1505,7 @@ def _verify_semantic_tags(
         if tag == "专门面向中小企业":
             unit_txt = doc.blocks[span.block].get("text", "") if 0 <= span.block < len(doc.blocks) else ""
             pre_ctx = unit_txt[max(0, span.char_start - 10) : span.char_start]
-            if _SME_NEG_WINDOW_RE.search(pre_ctx) or any(m in (span.text or "") for m in ("非专门", "不专门", "未专门", "不是专门", "不属于专门")):
+            if _canon.is_sme_semantic_negated(span.text, pre_ctx):
                 _warn(warnings, "UNVERIFIED_MODEL_SEMANTIC_TAG", path, f"语义标签 {tag!r} 位于否定语境中，已跳过")
                 continue
         seen.add(tag)
@@ -2153,7 +2141,7 @@ def verify_model_extraction(
 
             if isinstance(raw_lot.get("authorization_required"), bool):
                 auth_val = raw_lot["authorization_required"]
-                if auth_val and not _OEM_AUTH_POSITIVE_RE.search(doc_full_text):
+                if auth_val and not _canon.has_oem_auth_positive_cue(doc_full_text):
                     _warn(warnings, "UNVERIFIED_MODEL_AUTH_FLAG", f"{lot_path}/authorization_required",
                           "未检出明确的原厂/制造商授权或原厂质保承诺依据，已重置 authorization_required=false")
                     auth_val = False
@@ -3303,7 +3291,7 @@ def extract_model_only_overlay(
             ol["consortium_allowed"] = lot["consortium_allowed"]
         if isinstance(lot.get("authorization_required"), bool):
             auth_val = lot["authorization_required"]
-            if auth_val and doc is not None and not _OEM_AUTH_POSITIVE_RE.search(doc_full_text):
+            if auth_val and doc is not None and not _canon.has_oem_auth_positive_cue(doc_full_text):
                 auth_val = False
             ol["authorization_required"] = auth_val
 
@@ -3506,7 +3494,7 @@ def sanitize_llm_only_fact(
             if _is_inflated_total_investment_budget(lot.get("budget"), lot.get("max_price") or sanitized.get("max_price"), str(lot_title or title_str)):
                 lot.pop("budget", None)
                 lots_changed = True
-            if lot.get("authorization_required") is True and doc is not None and not _OEM_AUTH_POSITIVE_RE.search(doc_full_text):
+            if lot.get("authorization_required") is True and doc is not None and not _canon.has_oem_auth_positive_cue(doc_full_text):
                 lot["authorization_required"] = False
                 lots_changed = True
             if isinstance(lot.get("items"), list):

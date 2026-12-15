@@ -36,9 +36,9 @@ def test_resolve_region_provinces_cities_and_composite_addresses():
     assert resolve_region("上海市南京东路100号") == "310000"
     assert resolve_region("北京市西安门大街1号") == "110000"
     assert resolve_region("天津市南京路88号") == "120000"
-    assert resolve_region("重庆市渝中区西安路12号") == "500000"
-    assert resolve_region("合肥市庐阳区亳州路街道社区卫生服务中心") == "340100"
-    assert resolve_region("庐阳区亳州路街道社区卫生服务中心") is None
+    assert resolve_region("重庆市渝中区西安路12号") == "500103"
+    assert resolve_region("合肥市庐阳区亳州路街道社区卫生服务中心") == "340103"
+    assert resolve_region("庐阳区亳州路街道社区卫生服务中心") == "340103"
     assert resolve_region("亳州路街道") is None
     assert resolve_region("中国电信股份有限公司万州分公司") == "500101"
     assert resolve_region("未知地点") is None
@@ -83,10 +83,10 @@ def test_find_region_span_priority_and_verbatim_provenance():
     doc1 = Document(html_to_document(html1, SNP))
     ctx1 = ExtractionContext(doc1, "proc.test@0.1.0")
     span1 = find_region_span(doc1, buyer_span=doc1.find_labeled(["招标人"]))
-    assert span1 is not None and span1.text == "芜湖市"
+    assert span1 is not None and span1.text == "镜湖区"
     loc1 = ctx1.region(span1)
-    assert loc1 is not None and loc1["code"] == "340200" and loc1["name_raw"] == "芜湖市"
-    assert doc1.quote(span1.locator()) == "芜湖市"
+    assert loc1 is not None and loc1["code"] == "340202" and loc1["name_raw"] == "镜湖区"
+    assert doc1.quote(span1.locator()) == "镜湖区"
     assert not validate_extraction(doc1, [{"location": loc1}], ctx1.evidence)
     assert not validate_field_quotes(doc1, [{"location": loc1}], ctx1.evidence, {"name_raw": ("prov", None)})
 
@@ -152,7 +152,8 @@ def test_find_region_span_priority_and_verbatim_provenance():
 
     # 7. Wave 5B: boundary disambiguation & newly added Sichuan/Jiangxi/Hunan/Jiangsu/Anhui counties.
     assert resolve_region("[永丰县]吉安市永丰县桥北中心城区排水系统提升改造工程") == "360825"
-    assert resolve_region("某省海丰县市政工程项目") is None
+    assert resolve_region("某省海丰县市政工程项目") == "441521"
+    assert resolve_region("某省兆丰县市政工程项目") is None
     assert resolve_region("江苏省徐州市丰县市政工程") == "320321"
     assert resolve_region("[丰县]某项目招标公告") == "320321"
     assert resolve_region("新邵县陈家坊镇等5个乡镇江村等25个村高标准农田建设项目") == "430522"
@@ -210,7 +211,7 @@ def test_find_region_span_priority_and_verbatim_provenance():
     """
     doc_multi = Document(html_to_document(html_multi_lbl, SNP))
     multi_sp = find_region_span(doc_multi)
-    assert multi_sp is not None and multi_sp.text == "烟台市" and doc_multi.quote(multi_sp.locator()) == "烟台市"
+    assert multi_sp is not None and multi_sp.text == "莱山区" and doc_multi.quote(multi_sp.locator()) == "莱山区"
 
 
 def test_wave20_project_code_source_key_chaoyang_and_agency_prefix_region():

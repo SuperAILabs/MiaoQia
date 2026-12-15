@@ -40,4 +40,32 @@ func TestPolicyHelpersAuthJunkLotAndOwnerBrands(t *testing.T) {
 	if got := OwnerBrandsExactOrBranch("上海联影医疗科技股份有限公司", false); !slices.Contains(got, "联影") {
 		t.Fatalf("expected 联影 owner brand, got %v", got)
 	}
+	if sole := ResolveSoleOEMBrands([]string{"飞利浦(中国)投资有限公司"}); !slices.Equal(sole, []string{"飞利浦"}) {
+		t.Fatalf("expected sole OEM 飞利浦, got %v", sole)
+	}
+	if filtered := FilterOEMSingleWinnerBrands([]string{"GE", "西门子", "飞利浦", "迈瑞"}, []string{"飞利浦(中国)投资有限公司"}, nil, false); !slices.Equal(filtered, []string{"飞利浦"}) {
+		t.Fatalf("expected sole OEM filter [飞利浦], got %v", filtered)
+	}
+	if dealer := FilterOEMSingleWinnerBrands([]string{"GE", "迈瑞"}, []string{"代理商甲有限公司"}, nil, false); !slices.Equal(dealer, []string{"GE", "迈瑞"}) {
+		t.Fatalf("expected non-OEM dealer passthrough, got %v", dealer)
+	}
+}
+
+func TestTaxonomyM21Helpers(t *testing.T) {
+	pcat, scs := ClassifyCatalogCode("A020808")
+	if pcat != "goods" || !slices.Equal(scs, []string{"security_weak_current"}) {
+		t.Fatalf("ClassifyCatalogCode(A020808) = (%q, %v)", pcat, scs)
+	}
+	if !IsEPCMaterialGoodsTitle("某EPC工程总承包项目商品混凝土框架采购公告") {
+		t.Fatalf("expected EPC concrete purchase true")
+	}
+	if IsEPCMaterialGoodsTitle("某EPC项目钢筋采购及安装工程") {
+		t.Fatalf("expected EPC purchase + installation false")
+	}
+	if got := StripAgencyAboutPrefix("【人工智能辅助招投标】某某招标代理有限公司关于XX采购公告"); got != "XX采购公告" {
+		t.Fatalf("StripAgencyAboutPrefix = %q", got)
+	}
+	if cats := ClassifyTitleSubjectCategories("某EPC总承包工程商品混凝土框架采购公告"); len(cats) != 0 && slices.Contains(cats, "construction_engineering") {
+		t.Fatalf("expected construction_engineering suppressed on EPC material purchase, got %v", cats)
+	}
 }

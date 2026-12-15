@@ -247,7 +247,7 @@ def test_wave18c_national_ggzy_html_myarea_fallback_and_precedence():
         html_to_document(rendered, "snp_" + "0" * 26, "https://www.ggzy.gov.cn/information/deal/html/a/610726/1")
     )
     (fact_url,) = ex.extract(doc_url, ExtractionContext(doc_url, f"{ex.id}@{ex.version}")).facts
-    assert fact_url["location"]["code"] == "610700"
+    assert fact_url["location"]["code"] == "610726"
     assert "name_raw" not in fact_url["location"]
     assert fact_url["location"]["prov"]["evidence_ref"].startswith("ev_")
 

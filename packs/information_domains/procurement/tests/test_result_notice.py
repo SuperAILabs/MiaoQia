@@ -476,7 +476,7 @@ def test_wave1b_tender_budget_max_price_ccgp_buyer_location_and_deadlines():
     assert fact["max_price"]["value"] == "3200000"
     assert fact["buyer"]["name_raw"] == "蚌埠市水务集团有限公司"
     assert fact["agency"]["name_raw"] == "安徽中技工程咨询有限公司"
-    assert fact["location"]["code"] == "340300" and fact["location"]["name_raw"] == "蚌埠市"
+    assert fact["location"]["code"] == "340303" and fact["location"]["name_raw"] == "蚌山区"
     assert fact["published_at"]["value"] == "2026-11-20T01:30:00Z"
     assert {d["type"] for d in fact["lots"][0]["deadlines"]} == {"bid_submission", "bid_opening"}
 
@@ -497,7 +497,7 @@ def test_wave1b_result_published_at_location_pending_pdf_and_wrapper_candidate()
     _validate_notice_model(fact1)
     assert fact1["published_at"]["value"] == "2026-11-18T16:00:00Z"
     assert fact1["published_at"]["precision"] == "day"
-    assert fact1["location"]["code"] == "340200"
+    assert fact1["location"]["code"] == "340202"
     assert fact1["result_details_pending"] is True
     assert any(w["code"] == "RESULT_DETAILS_PENDING" for w in fact1["quality"]["warnings"])
 

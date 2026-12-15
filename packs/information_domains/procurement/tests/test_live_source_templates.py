@@ -211,7 +211,7 @@ def test_llm_verified_verifies_max_price_published_at_location_and_pdf_pending()
     f = res.facts[0]
     assert f["max_price"]["value"] == "2500000"
     assert f["published_at"]["value"] == "2026-11-19T16:00:00Z"
-    assert f["location"]["code"] == "330100"
+    assert f["location"]["code"] == "330106"
 
     # Unparseable published_at / unresolvable location / invalid max_price must leave ZERO orphan ev_ refs
     bad_ext = ModelVerifiedNoticeExtractor(

@@ -16,6 +16,8 @@ from miaoqia.sdk.canon import (
     classify_title_subject_categories,
     clean_org_name,
     clean_org_surface,
+    detect_body_procurement_category,
+    detect_raw_procurement_category_label,
     has_real_org_suffix,
     is_bare_generic_org_suffix,
     is_blocked_medical_title,
@@ -1256,18 +1258,6 @@ _PCAT_LABELS = [
     "采购类别", "采购品目", "品目类型", "招标类型", "项目类型",
     "采购类型", "标的类别", "标的物类别", "交易类型", "工程类别",
 ]
-_PCAT_GOODS_LBL_RE = re.compile(r"货物|物资|设备采购|器材")
-_PCAT_GOODS_EXC_RE = re.compile(r"工程|施工|服务")
-_PCAT_SVC_LBL_RE = re.compile(r"服务|监理|勘察|设计|咨询|运维|物业|代理|检测|测绘|审计")
-_PCAT_SVC_EXC_RE = re.compile(r"工程总承包|施工总承包|施工")
-_PCAT_WORKS_LBL_RE = re.compile(r"工程总承包|施工总承包|施工|房建|市政|水利|交通|建筑工程|建设工程|工程类|工程")
-_PCAT_WORKS_EXC_RE = re.compile(r"工程咨询|工程监理|工程设计|工程勘察|工程检测|工程造价|工程大学|工程学院|工程职业|工程系|工程中心|工程研究院")
-_PCAT_BODY_WORKS_RE = re.compile(
-    r"建安工程造价|建筑安装工程费|建筑安装工程造价|交易公告\s*/\s*建设工程"
-    r"|工程建设\s*>\s*(?:房建市政|交通工程|水利工程|其他工程)|施工总承包|工程总承包|施工图预算|工程量清单"
-)
-_PCAT_BODY_GOODS_RE = re.compile(r"货物类|交货期[：:]|供货期[：:]|交货地点[：:]")
-_PCAT_BODY_SVC_RE = re.compile(r"服务类|服务期限[：:]|服务期[：:]|服务内容[：:]|服务地点[：:]|服务标准[：:]|合同期限[（(]服务期[)）][：:]")
 
 
 def extract_procurement_category(
@@ -1281,26 +1271,16 @@ def extract_procurement_category(
         val = re.sub(r"\s+", "", sp.text)
         if not val or PLACEHOLDER_TEXT.fullmatch(val):
             continue
-        if _PCAT_GOODS_LBL_RE.search(val) and not _PCAT_GOODS_EXC_RE.search(val):
-            raw_cat = "goods"
-            break
-        if _PCAT_SVC_LBL_RE.search(val) and not _PCAT_SVC_EXC_RE.search(val):
-            raw_cat = "services"
-            break
-        if _PCAT_WORKS_LBL_RE.search(val) and not _PCAT_WORKS_EXC_RE.search(val):
-            raw_cat = "works"
+        detected = detect_raw_procurement_category_label(val)
+        if detected is not None:
+            raw_cat = detected
             break
     if raw_cat is None:
         title_cat = normalize_procurement_category(None, title_text, subject_categories)
         if title_cat is not None:
             return title_cat
         hay = "\n".join(u.text for u in doc.units())[:4000]
-        if _PCAT_BODY_WORKS_RE.search(hay):
-            raw_cat = "works"
-        elif _PCAT_BODY_GOODS_RE.search(hay) and not re.search(r"施工|工程", hay[:400]):
-            raw_cat = "goods"
-        elif _PCAT_BODY_SVC_RE.search(hay) and not re.search(r"施工总承包|建安工程造价", hay):
-            raw_cat = "services"
+        raw_cat = detect_body_procurement_category(hay)
     return normalize_procurement_category(raw_cat, title_text, subject_categories)
 
 

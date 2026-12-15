@@ -1,86 +1,234 @@
 package canon
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	contractcanon "github.com/superailabs/miaoqia/services/contracts/canon"
 )
 
 var (
-	negatedSMEMarkers = []string{
-		"非专门面向",
-		"不属于专门面向",
-		"不专门面向",
-		"不是专门面向",
-		"未专门面向",
-		"未预留",
-		"未向中小企业预留",
-		"未给中小企业预留",
-		"没有预留",
-		"不预留",
-		"非面向中小企业",
-		"不面向中小企业",
-		"未面向中小企业",
-		"不适用",
-		"不宜专门面向",
-		"不适宜专门面向",
-		"是否专门面向中小企业：否",
-		"是否专门面向中小企业:否",
-		"专门面向中小企业：否",
-		"专门面向中小企业:否",
-		"是否专门面向中小企业采购：否",
-		"是否专门面向中小企业采购:否",
-		"专门面向中小企业采购：否",
-		"专门面向中小企业采购:否",
-		"是否专门面向中小企业采购项目：否",
-		"是否专门面向中小企业采购项目:否",
-	}
+	smeNegatedMarkers     []string
+	smeNonReservedMarkers []string
+	smePositiveCues       []string
+	smeOnlyLimitPrefixes  []string
+	smeOnlyLimitTargets   []string
+	smeOnlyLimitMaxGap    int
+	smeCheckedBoxChars    string
+	smeUncheckedBoxChars  string
+	smeStripGlyphChars    string
+	smeStandaloneRTargets []string
+	smeTitleSuffixRe      *regexp.Regexp
+	smePolicyCueRe        *regexp.Regexp
+	smeUncheckedClauseRe  *regexp.Regexp
 
-	nonReservedSMEMarkers = []string{
-		"预留采购份额或价格折扣",
-		"或价格折扣",
-		"价格评审优惠",
-		"评审价格扣除",
-		"享受价格扣除",
-	}
+	oemAuthReqPosRe *regexp.Regexp
+	oemAuthReqNegRe *regexp.Regexp
 
-	smeHasCheckedRe      = regexp.MustCompile(`[■☑✓√þ]|(?:^|[\s：:，,])R(?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利)`)
-	smeHasUncheckedRe    = regexp.MustCompile(`[□¨£￡]`)
-	smeUncheckedClauseRe = regexp.MustCompile(`[□¨£￡]\s*[^■☑✓√þ□¨£￡。；;，,\n]+`)
-	smeStandaloneRRe     = regexp.MustCompile(`(^|[\s：:，,])R((?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利))`)
-	smeSpaceRe           = regexp.MustCompile(`\s+`)
-	smeTitleSuffixRe     = regexp.MustCompile(`(?:项目|公告|公示)[。；，,！!]*$`)
-	smePolicyCueRe       = regexp.MustCompile(`专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函`)
-	smeReservedPosRe     = regexp.MustCompile(`专门面向|预留|仅限.{0,6}(?:中小|小微|小型|微型)|仅面向.{0,6}(?:中小|小微|小型|微型)`)
+	junkLotPrefixChars    string
+	junkLotClausePrefixes []string
+	junkLotClauseSubstrs  []string
 
-	oemAuthReqPosRe = regexp.MustCompile(`(?:原厂|制造商|生产厂家|生产厂商|生产企业|品牌|产品|代理商|经销|总代理|厂商)\s*(?:项目)?(?:专项)?(?:授权|售后服务承诺)|授权书|授权函|售后服务承诺函`)
-	oemAuthReqNegRe = regexp.MustCompile(`无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权`)
-
-	junkLotNamePrefixRe = regexp.MustCompile(`^[□■☑✓√¨£￡]`)
-	junkLotNameClauseRe = regexp.MustCompile(`^(?:允许进口|不允许进口|不接受进口|接受进口|是否允许进口|专门面向|非专门面向|是否专门面向|中标(?:人|供应商)|成交供应商|投标人)|(?:严格按合同约定|按招标文件要求|响应招标文件|详见(?:招标|采购|磋商|谈判)?文件|详见附件|未提供不分包声明)`)
-
+	smeSpaceRe        = regexp.MustCompile(`\s+`)
 	branchOrgSuffixRe = regexp.MustCompile(`(公司|集团|院|所)(?:[（(]?[\p{Han}A-Za-z0-9]{1,10}[）)]?)?(?:分公司|办事处|营业部|代表处)$`)
 )
 
+func initPolicy(b *contractcanon.Bundle) {
+	sme := b.Taxonomy.SMEPolicyRules
+	oem := b.Taxonomy.OEMAuthRules
+	junk := b.Taxonomy.JunkLotNameRules
+
+	smeNegatedMarkers = append([]string(nil), sme.NegatedMarkers...)
+	smeNonReservedMarkers = append([]string(nil), sme.NonReservedMarkers...)
+	smePositiveCues = append([]string(nil), sme.PositiveCues...)
+	if len(smePositiveCues) == 0 {
+		smePositiveCues = []string{"专门面向", "预留"}
+	}
+	smeOnlyLimitPrefixes = append([]string(nil), sme.OnlyLimitPrefixes...)
+	if len(smeOnlyLimitPrefixes) == 0 {
+		smeOnlyLimitPrefixes = []string{"仅限", "仅面向"}
+	}
+	smeOnlyLimitTargets = append([]string(nil), sme.OnlyLimitTargets...)
+	if len(smeOnlyLimitTargets) == 0 {
+		smeOnlyLimitTargets = []string{"中小", "小微", "小型", "微型"}
+	}
+	smeOnlyLimitMaxGap = sme.OnlyLimitMaxGap
+	if smeOnlyLimitMaxGap <= 0 {
+		smeOnlyLimitMaxGap = 6
+	}
+	smeCheckedBoxChars = sme.CheckedBoxChars
+	if smeCheckedBoxChars == "" {
+		smeCheckedBoxChars = "■☑✓√þ"
+	}
+	smeUncheckedBoxChars = sme.UncheckedBoxChars
+	if smeUncheckedBoxChars == "" {
+		smeUncheckedBoxChars = "□¨£￡"
+	}
+	smeStripGlyphChars = sme.StripGlyphChars
+	if smeStripGlyphChars == "" {
+		smeStripGlyphChars = "￡£■□☑√✓●◆▪·þ¨▇"
+	}
+	smeStandaloneRTargets = append([]string(nil), sme.StandaloneRTargets...)
+	slices.SortFunc(smeStandaloneRTargets, func(a, b string) int {
+		return cmp.Compare(utf8.RuneCountInString(b), utf8.RuneCountInString(a))
+	})
+
+	sfxQuoted := make([]string, 0, len(sme.TitleSuffixes))
+	for _, s := range sme.TitleSuffixes {
+		sfxQuoted = append(sfxQuoted, regexp.QuoteMeta(s))
+	}
+	if len(sfxQuoted) == 0 {
+		sfxQuoted = []string{"项目", "公告", "公示"}
+	}
+	smeTitleSuffixRe = regexp.MustCompile(`(?:` + strings.Join(sfxQuoted, "|") + `)[。；，,！!]*$`)
+
+	cueQuoted := make([]string, 0, len(sme.PolicyCues))
+	for _, c := range sme.PolicyCues {
+		cueQuoted = append(cueQuoted, regexp.QuoteMeta(c))
+	}
+	if len(cueQuoted) > 0 {
+		smePolicyCueRe = regexp.MustCompile(strings.Join(cueQuoted, "|"))
+	} else {
+		smePolicyCueRe = regexp.MustCompile(`专门面向`)
+	}
+	smeUncheckedClauseRe = regexp.MustCompile(
+		`[` + regexp.QuoteMeta(smeUncheckedBoxChars) + `]\s*[^` + regexp.QuoteMeta(smeCheckedBoxChars+smeUncheckedBoxChars) + `。；;，,\n]+`,
+	)
+
+	actorParts := make([]string, 0, len(oem.ActorCues))
+	for _, a := range oem.ActorCues {
+		actorParts = append(actorParts, regexp.QuoteMeta(a))
+	}
+	var modPat strings.Builder
+	for _, m := range oem.ScopeModifiers {
+		modPat.WriteString(`(?:`)
+		modPat.WriteString(regexp.QuoteMeta(m))
+		modPat.WriteString(`)?`)
+	}
+	nounParts := make([]string, 0, len(oem.AuthNouns))
+	for _, n := range oem.AuthNouns {
+		nounParts = append(nounParts, regexp.QuoteMeta(n))
+	}
+	standaloneParts := make([]string, 0, len(oem.StandaloneAuthCues))
+	for _, s := range oem.StandaloneAuthCues {
+		standaloneParts = append(standaloneParts, regexp.QuoteMeta(s))
+	}
+	oemAuthReqPosRe = regexp.MustCompile(`(?:` + strings.Join(actorParts, "|") + `)\s*` + modPat.String() + `(?:` + strings.Join(nounParts, "|") + `)|` + strings.Join(standaloneParts, "|"))
+
+	negParts := make([]string, 0, len(oem.NegCues))
+	for _, n := range oem.NegCues {
+		negParts = append(negParts, regexp.QuoteMeta(n))
+	}
+	if len(negParts) > 0 {
+		oemAuthReqNegRe = regexp.MustCompile(strings.Join(negParts, "|"))
+	} else {
+		oemAuthReqNegRe = regexp.MustCompile(`无需提供`)
+	}
+
+	junkLotPrefixChars = junk.PrefixGlyphs
+	if junkLotPrefixChars == "" {
+		junkLotPrefixChars = "□■☑✓√¨£￡"
+	}
+	junkLotClausePrefixes = append([]string(nil), junk.ClausePrefixes...)
+	junkLotClauseSubstrs = append([]string(nil), junk.ClauseSubstrings...)
+}
+
+func isStandaloneRBoundary(r rune) bool {
+	return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '：' || r == ':' || r == '，' || r == ','
+}
+
+func hasCheckedSMEMarker(text string) bool {
+	for _, r := range text {
+		if strings.ContainsRune(smeCheckedBoxChars, r) {
+			return true
+		}
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i] != 'R' {
+			continue
+		}
+		if i > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(text[:i])
+			if !isStandaloneRBoundary(prev) {
+				continue
+			}
+		}
+		after := text[i+1:]
+		for _, tgt := range smeStandaloneRTargets {
+			if strings.HasPrefix(after, tgt) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stripStandaloneR(text string) string {
+	var out strings.Builder
+	out.Grow(len(text))
+	for i := 0; i < len(text); {
+		if text[i] == 'R' {
+			okPrev := i == 0
+			if !okPrev {
+				prev, _ := utf8.DecodeLastRuneInString(text[:i])
+				okPrev = isStandaloneRBoundary(prev)
+			}
+			if okPrev {
+				after := text[i+1:]
+				matched := false
+				for _, tgt := range smeStandaloneRTargets {
+					if strings.HasPrefix(after, tgt) {
+						matched = true
+						break
+					}
+				}
+				if matched {
+					out.WriteByte(' ')
+					i++
+					continue
+				}
+			}
+		}
+		r, w := utf8.DecodeRuneInString(text[i:])
+		out.WriteRune(r)
+		i += w
+	}
+	return out.String()
+}
+
 // CleanSMEPolicy strips checkbox glyphs and unchecked boilerplate from an SME policy snippet.
 func CleanSMEPolicy(s string) string {
+	ensureInit()
 	cleaned := strings.TrimSpace(s)
 	if cleaned == "" {
 		return ""
 	}
-	if (strings.ContainsRune(cleaned, '□') || strings.ContainsRune(cleaned, '\uf06f')) && !smeHasCheckedRe.MatchString(cleaned) && !strings.ContainsRune(cleaned, '￡') {
+	hasChecked := hasCheckedSMEMarker(cleaned)
+	if (strings.ContainsRune(cleaned, '□') || strings.ContainsRune(cleaned, '\uf06f')) && !hasChecked && !strings.ContainsRune(cleaned, '￡') {
 		return ""
 	}
-	if smeHasCheckedRe.MatchString(cleaned) && smeHasUncheckedRe.MatchString(cleaned) {
-		cleaned = smeUncheckedClauseRe.ReplaceAllString(cleaned, " ")
+	if hasChecked {
+		hasUnchecked := false
+		for _, r := range cleaned {
+			if strings.ContainsRune(smeUncheckedBoxChars, r) {
+				hasUnchecked = true
+				break
+			}
+		}
+		if hasUnchecked {
+			cleaned = smeUncheckedClauseRe.ReplaceAllString(cleaned, " ")
+		}
 	}
 	cleaned = strings.Map(func(r rune) rune {
-		if strings.ContainsRune("￡£■□☑√✓●◆▪·þ¨▇", r) {
+		if strings.ContainsRune(smeStripGlyphChars, r) {
 			return ' '
 		}
 		return r
 	}, cleaned)
-	cleaned = smeStandaloneRRe.ReplaceAllString(cleaned, "${1} ${2}")
+	cleaned = stripStandaloneR(cleaned)
 	cleaned = strings.TrimLeft(cleaned, "R ")
 	cleaned = smeSpaceRe.ReplaceAllString(cleaned, " ")
 	cleaned = strings.ReplaceAll(cleaned, " ：", "：")
@@ -91,6 +239,7 @@ func CleanSMEPolicy(s string) string {
 
 // IsNegatedSMEPolicy returns true when an SME policy snippet negates or excludes SME reservation.
 func IsNegatedSMEPolicy(s string) bool {
+	ensureInit()
 	compact := strings.Join(strings.Fields(s), "")
 	if compact == "" {
 		return true
@@ -98,13 +247,13 @@ func IsNegatedSMEPolicy(s string) bool {
 	if smeTitleSuffixRe.MatchString(compact) && !smePolicyCueRe.MatchString(compact) {
 		return true
 	}
-	for _, marker := range negatedSMEMarkers {
+	for _, marker := range smeNegatedMarkers {
 		if strings.Contains(compact, marker) {
 			return true
 		}
 	}
 	if !strings.Contains(compact, "专门面向") {
-		for _, marker := range nonReservedSMEMarkers {
+		for _, marker := range smeNonReservedMarkers {
 			if strings.Contains(compact, marker) {
 				return true
 			}
@@ -115,6 +264,7 @@ func IsNegatedSMEPolicy(s string) bool {
 
 // ClassifySMEReserved returns (isReserved, hasSignal) for a raw SME policy text.
 func ClassifySMEReserved(raw string) (bool, bool) {
+	ensureInit()
 	cleaned := CleanSMEPolicy(raw)
 	if cleaned == "" {
 		return false, false
@@ -126,14 +276,34 @@ func ClassifySMEReserved(raw string) (bool, bool) {
 	if IsNegatedSMEPolicy(cleaned) {
 		return false, true
 	}
-	if smeReservedPosRe.MatchString(compact) {
-		return true, true
+	for _, cue := range smePositiveCues {
+		if strings.Contains(compact, cue) {
+			return true, true
+		}
+	}
+	for _, pref := range smeOnlyLimitPrefixes {
+		pos := 0
+		for {
+			idx := strings.Index(compact[pos:], pref)
+			if idx < 0 {
+				break
+			}
+			absEnd := pos + idx + len(pref)
+			after := sliceRunes(compact[absEnd:], 0, smeOnlyLimitMaxGap+4)
+			for _, tgt := range smeOnlyLimitTargets {
+				if tIdx := strings.Index(after, tgt); tIdx >= 0 && utf8.RuneCountInString(after[:tIdx]) <= smeOnlyLimitMaxGap {
+					return true, true
+				}
+			}
+			pos = absEnd
+		}
 	}
 	return false, false
 }
 
 // ExtractOEMAuthRequired inspects authorization requirement strings and returns (required, hasSignal).
 func ExtractOEMAuthRequired(texts []string) (bool, bool) {
+	ensureInit()
 	for _, raw := range texts {
 		t := strings.TrimSpace(raw)
 		if t != "" && oemAuthReqPosRe.MatchString(t) && !oemAuthReqNegRe.MatchString(t) {
@@ -145,12 +315,31 @@ func ExtractOEMAuthRequired(texts []string) (bool, bool) {
 
 // IsJunkLotName returns true when a parsed lot name is a checkbox glyph or clause fragment.
 func IsJunkLotName(name string) bool {
+	ensureInit()
 	s := strings.TrimSpace(name)
-	return s != "" && (junkLotNamePrefixRe.MatchString(s) || junkLotNameClauseRe.MatchString(s))
+	if s == "" {
+		return false
+	}
+	firstRune, _ := utf8.DecodeRuneInString(s)
+	if strings.ContainsRune(junkLotPrefixChars, firstRune) {
+		return true
+	}
+	for _, pref := range junkLotClausePrefixes {
+		if strings.HasPrefix(s, pref) {
+			return true
+		}
+	}
+	for _, sub := range junkLotClauseSubstrs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
 }
 
 // OwnerBrandsExactOrBranch returns canonical owned brands for an org name (optionally stripping branch suffixes).
 func OwnerBrandsExactOrBranch(orgName string, allowBranchStrip bool) []string {
+	ensureInit()
 	raw := strings.TrimSpace(orgName)
 	if raw == "" {
 		return nil
@@ -176,4 +365,117 @@ func OwnerBrandsExactOrBranch(orgName string, allowBranchStrip bool) []string {
 		}
 	}
 	return out
+}
+
+// ResolveSoleOEMBrands returns the shared OEM brand slice iff every winning bidder maps to the same non-empty OEM brand set.
+func ResolveSoleOEMBrands(winnerNames []string) []string {
+	ensureInit()
+	var cleanWinners []string
+	for _, w := range winnerNames {
+		if trimmed := strings.TrimSpace(w); trimmed != "" {
+			cleanWinners = append(cleanWinners, trimmed)
+		}
+	}
+	if len(cleanWinners) == 0 {
+		return nil
+	}
+	var firstSet map[string]bool
+	var orderedFirst []string
+	for _, w := range cleanWinners {
+		ob := OwnerBrandsExactOrBranch(w, true)
+		if len(ob) == 0 {
+			return nil
+		}
+		cur := make(map[string]bool, len(ob))
+		for _, b := range ob {
+			cur[b] = true
+		}
+		if firstSet == nil {
+			firstSet = cur
+			orderedFirst = ob
+			continue
+		}
+		if len(cur) != len(firstSet) {
+			return nil
+		}
+		for b := range cur {
+			if !firstSet[b] {
+				return nil
+			}
+		}
+	}
+	return orderedFirst
+}
+
+// FilterOEMSingleWinnerBrands isolates single-OEM winner notices from unrelated competitor brands bundled in titles.
+// Non-OEM dealers/integrators and mixed multi-brand awards are left untouched.
+func FilterOEMSingleWinnerBrands(brands, winnerNames, awardedItemBrands []string, isMaintenance bool) []string {
+	ensureInit()
+	soleOEM := ResolveSoleOEMBrands(winnerNames)
+	if len(soleOEM) == 0 {
+		out := make([]string, 0, len(brands))
+		for _, b := range brands {
+			if strings.TrimSpace(b) != "" {
+				out = append(out, b)
+			}
+		}
+		return out
+	}
+	oemSet := make(map[string]bool, len(soleOEM))
+	for _, b := range soleOEM {
+		oemSet[b] = true
+	}
+	itemSet := make(map[string]bool, len(awardedItemBrands))
+	for _, b := range awardedItemBrands {
+		if trimmed := strings.TrimSpace(b); trimmed != "" {
+			itemSet[trimmed] = true
+		}
+	}
+	if len(itemSet) > 0 {
+		var filtered []string
+		for _, b := range brands {
+			if itemSet[b] || oemSet[b] {
+				filtered = append(filtered, b)
+			}
+		}
+		if len(filtered) > 0 {
+			return filtered
+		}
+		sorted := make([]string, 0, len(itemSet))
+		for b := range itemSet {
+			sorted = append(sorted, b)
+		}
+		slices.Sort(sorted)
+		return sorted
+	}
+	var filtered []string
+	for _, b := range brands {
+		if oemSet[b] {
+			filtered = append(filtered, b)
+		}
+	}
+	if isMaintenance || len(filtered) > 0 {
+		return filtered
+	}
+	return append([]string(nil), soleOEM...)
+}
+
+func sliceRunes(s string, start, maxRunes int) string {
+	if start > 0 {
+		i := 0
+		for n := 0; n < start && i < len(s); n++ {
+			_, w := utf8.DecodeRuneInString(s[i:])
+			i += w
+		}
+		s = s[i:]
+	}
+	if maxRunes <= 0 {
+		return ""
+	}
+	i := 0
+	for n := 0; n < maxRunes && i < len(s); n++ {
+		_, w := utf8.DecodeRuneInString(s[i:])
+		i += w
+	}
+	return s[:i]
 }

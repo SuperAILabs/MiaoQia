@@ -103,3 +103,21 @@ def test_pack_kind_without_registered_extension_targets_fails(tmp_path):
     assert any('未登记包种类' in error for error in boundaries.check(tmp_path))
     (pack / 'pack.yaml').write_text(yaml.safe_dump({'pack': {'kind': 'information_domain'}}))
     assert not boundaries.check(tmp_path)
+
+
+def test_canon_table_isolation_rejects_duplicated_canon_tables_and_regexes():
+    bad_re = 'import re\n_SME_RE = re.compile(r"专门面向|预留")\n'
+    assert boundaries.check_canon_table_isolation(bad_re, "packs/information_domains/procurement/src/mod.py")
+    bad_codes = "_REG = {" + ", ".join(f'"{110100 + i}": "X"' for i in range(8)) + "}\n"
+    assert boundaries.check_canon_table_isolation(bad_codes, "data/subsystems/domain-intelligence/src/mod.py")
+    bad_neg = '_NEG = ("非专门面向", "不属于专门面向", "不专门面向", "不是专门面向", "未专门面向", "未预留")\n'
+    assert boundaries.check_canon_table_isolation(bad_neg, "data/sdk/src/miaoqia/sdk/fingerprint.py")
+    bad_runtime_re = 'import re\n_MED_RE = re.compile(r"医疗设备|医疗器械")\n'
+    assert boundaries.check_canon_table_isolation(bad_runtime_re, "data/runtimes/data/src/worker.py")
+
+
+def test_canon_table_isolation_allows_sdk_canon_and_normal_extractors():
+    bad_re = 'import re\n_SME_RE = re.compile(r"专门面向|预留")\n'
+    assert not boundaries.check_canon_table_isolation(bad_re, "data/sdk/src/miaoqia/sdk/canon/policy.py")
+    normal = 'import re\n_MONEY_RE = re.compile(r"(\\d+)\\s*万元")\n_SMALL = {"110101": "东城区"}\n'
+    assert not boundaries.check_canon_table_isolation(normal, "packs/information_domains/procurement/src/mod.py")

@@ -28,6 +28,7 @@ type RegionsBundle struct {
 	Provinces               map[string]string   `json:"provinces"`
 	Cities                  map[string]string   `json:"cities"`
 	Counties                map[string]string   `json:"counties"`
+	AmbiguousCounties       map[string][]string `json:"ambiguous_counties"`
 	FilterOnlyAliases       map[string]string   `json:"filter_only_aliases"`
 	NameToCode              map[string]string   `json:"name_to_code"`
 	CodeToName              map[string]string   `json:"code_to_name"`
@@ -155,19 +156,117 @@ type ITSubcategoryRules struct {
 	Tags               []ITSubcategoryTagSpec `json:"tags"`
 }
 
+// SMEPolicyRules holds unified SME reservation polarity markers and checkbox cues.
+type SMEPolicyRules struct {
+	NegatedMarkers      []string `json:"negated_markers"`
+	NonReservedMarkers  []string `json:"non_reserved_markers"`
+	PositiveCues        []string `json:"positive_cues"`
+	OnlyLimitPrefixes   []string `json:"only_limit_prefixes"`
+	OnlyLimitTargets    []string `json:"only_limit_targets"`
+	OnlyLimitMaxGap     int      `json:"only_limit_max_gap"`
+	CheckedBoxChars     string   `json:"checked_box_chars"`
+	UncheckedBoxChars   string   `json:"unchecked_box_chars"`
+	StripGlyphChars     string   `json:"strip_glyph_chars"`
+	StandaloneRTargets  []string `json:"standalone_r_targets"`
+	TitleSuffixes       []string `json:"title_suffixes"`
+	PolicyCues          []string `json:"policy_cues"`
+	SemanticNegPrefixes []string `json:"semantic_neg_prefixes"`
+}
+
+// OEMAuthRules holds canonical OEM authorization requirement cues.
+type OEMAuthRules struct {
+	ActorCues          []string `json:"actor_cues"`
+	ScopeModifiers     []string `json:"scope_modifiers"`
+	AuthNouns          []string `json:"auth_nouns"`
+	StandaloneAuthCues []string `json:"standalone_auth_cues"`
+	NegCues            []string `json:"neg_cues"`
+}
+
+// JunkLotNameRules holds canonical junk lot-name prefixes and clause fragments.
+type JunkLotNameRules struct {
+	PrefixGlyphs     string   `json:"prefix_glyphs"`
+	ClausePrefixes   []string `json:"clause_prefixes"`
+	ClauseSubstrings []string `json:"clause_substrings"`
+}
+
+// CatalogCodeRule maps a fiscal or GGZY catalog prefix to procurement & subject categories.
+type CatalogCodeRule struct {
+	Prefix              string   `json:"prefix"`
+	ProcurementCategory string   `json:"procurement_category"`
+	SubjectCategories   []string `json:"subject_categories"`
+}
+
+// StemSuffixRule defines a base stem combined with valid trailing action suffixes.
+type StemSuffixRule struct {
+	Stem     string   `json:"stem"`
+	Suffixes []string `json:"suffixes"`
+}
+
+// ProcurementCategoryRules holds unified structured lists for procurement_category inference & decoupling.
+type ProcurementCategoryRules struct {
+	NonITPrimaryTitleCats        []string          `json:"non_it_primary_title_cats"`
+	ITWorksAllowTerms            []string          `json:"it_works_allow_terms"`
+	ITExplicitSoftHWTerms        []string          `json:"it_explicit_soft_hw_terms"`
+	ITCivilHardTerms             []string          `json:"it_civil_hard_terms"`
+	CivilEPCScopeTerms           []string          `json:"civil_epc_scope_terms"`
+	CivilEPCRoleTerms            []string          `json:"civil_epc_role_terms"`
+	CivilRelocateOrgTerms        []string          `json:"civil_relocate_org_terms"`
+	CivilRelocateActionTerms     []string          `json:"civil_relocate_action_terms"`
+	AgencySuffixRoles            []string          `json:"agency_suffix_roles"`
+	PortalTitlePrefixes          []string          `json:"portal_title_prefixes"`
+	InstitutionalServiceCenters  []string          `json:"institutional_service_centers"`
+	InstitutionalOrgTails        []string          `json:"institutional_org_tails"`
+	ConstructionAgencySuffixes   []string          `json:"construction_agency_suffixes"`
+	GoodsSubjectCats             []string          `json:"goods_subject_cats"`
+	PureEngServiceTerms          []string          `json:"pure_eng_service_terms"`
+	PureEngActionPrefixes        []string          `json:"pure_eng_action_prefixes"`
+	PureEngActionSuffixes        []string          `json:"pure_eng_action_suffixes"`
+	PureEngMaintPrefixes         []string          `json:"pure_eng_maint_prefixes"`
+	PureEngMaintSuffixes         []string          `json:"pure_eng_maint_suffixes"`
+	PureEngDesignPrefixes        []string          `json:"pure_eng_design_prefixes"`
+	PureEngBarePrefixTails       []StemSuffixRule  `json:"pure_eng_bare_prefix_tails"`
+	PureEngSewagePrefixes        []string          `json:"pure_eng_sewage_prefixes"`
+	PureEngSewageSuffixes        []string          `json:"pure_eng_sewage_suffixes"`
+	WorksConstructionExemptTerms []string          `json:"works_construction_exempt_terms"`
+	EPCTailAnchors               []string          `json:"epc_tail_anchors"`
+	EPCTailServiceTerms          []string          `json:"epc_tail_service_terms"`
+	EPCTailDisqualifyTerms       []string          `json:"epc_tail_disqualify_terms"`
+	JointWorksSupTerms           []string          `json:"joint_works_sup_terms"`
+	PureMaterialGoodsTerms       []string          `json:"pure_material_goods_terms"`
+	MaterialPurchaseActionTerms  []string          `json:"material_purchase_action_terms"`
+	WorksMaterialExemptTerms     []string          `json:"works_material_exempt_terms"`
+	EPCMaterialGoodsTerms        []string          `json:"epc_material_goods_terms"`
+	EPCMaterialDisqualifyTails   []string          `json:"epc_material_disqualify_tails"`
+	CivilWorksSafeguardTerms     []string          `json:"civil_works_safeguard_terms"`
+	WorksInferTerms              []string          `json:"works_infer_terms"`
+	WorksInferConstructTargets   []string          `json:"works_infer_construct_targets"`
+	WorksInferRepairTargets      []string          `json:"works_infer_repair_targets"`
+	ExplicitGoodsPurchaseTerms   []string          `json:"explicit_goods_purchase_terms"`
+	PackagedSoftwareGoodsTerms   []string          `json:"packaged_software_goods_terms"`
+	CustomSoftwareDevTerms       []string          `json:"custom_software_dev_terms"`
+	ServicesInferTerms           []string          `json:"services_infer_terms"`
+	GoodsInferTerms              []string          `json:"goods_infer_terms"`
+	GoodsExcludeTerms            []string          `json:"goods_exclude_terms"`
+}
+
 // TaxonomyBundle holds all canonical procurement enum mappings and subject classifiers.
 type TaxonomyBundle struct {
-	NoticeTypes           EnumGroup              `json:"notice_types"`
-	ProcurementCategories EnumGroup              `json:"procurement_categories"`
-	Methods               EnumGroup              `json:"methods"`
-	MultiMethodAliases    map[string][]string    `json:"multi_method_aliases"`
-	MultiCategoryAliases  map[string][]string    `json:"multi_category_aliases"`
-	TradingSystems        EnumGroup              `json:"trading_systems"`
-	EvaluationMethods     EnumGroup              `json:"evaluation_methods"`
-	ProjectStages         EnumGroup              `json:"project_stages"`
-	SubjectCategories     SubjectCategoriesGroup `json:"subject_categories"`
-	DisqualificationRules DisqualificationRules  `json:"disqualification_rules"`
-	ITSubcategoryRules    ITSubcategoryRules     `json:"it_subcategory_rules"`
+	NoticeTypes              EnumGroup                `json:"notice_types"`
+	ProcurementCategories    EnumGroup                `json:"procurement_categories"`
+	Methods                  EnumGroup                `json:"methods"`
+	MultiMethodAliases       map[string][]string      `json:"multi_method_aliases"`
+	MultiCategoryAliases     map[string][]string      `json:"multi_category_aliases"`
+	TradingSystems           EnumGroup                `json:"trading_systems"`
+	EvaluationMethods        EnumGroup                `json:"evaluation_methods"`
+	ProjectStages            EnumGroup                `json:"project_stages"`
+	SubjectCategories        SubjectCategoriesGroup   `json:"subject_categories"`
+	DisqualificationRules    DisqualificationRules    `json:"disqualification_rules"`
+	ITSubcategoryRules       ITSubcategoryRules       `json:"it_subcategory_rules"`
+	SMEPolicyRules           SMEPolicyRules           `json:"sme_policy_rules"`
+	OEMAuthRules             OEMAuthRules             `json:"oem_auth_rules"`
+	JunkLotNameRules         JunkLotNameRules         `json:"junk_lot_name_rules"`
+	CatalogCodeMappings      []CatalogCodeRule        `json:"catalog_code_mappings"`
+	ProcurementCategoryRules ProcurementCategoryRules `json:"procurement_category_rules"`
 }
 
 var (

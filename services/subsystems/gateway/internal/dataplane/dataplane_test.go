@@ -2767,3 +2767,41 @@ func TestBatchAWinnerTotalPriceReplacesUnitPrice(t *testing.T) {
 	}
 }
 
+func TestM21AttachLotBrandsPhilipsDedupAndSoleOEMIsolation(t *testing.T) {
+	// Case 1: "飞利浦(PHILIPS)" must normalize cleanly to single canonical "飞利浦" without raw duplicate.
+	lot1 := map[string]any{
+		"name": map[string]any{"value": "超声设备采购"},
+		"items": []any{
+			map[string]any{"brand_required": map[string]any{"value": "飞利浦(PHILIPS)"}},
+		},
+	}
+	pp1 := map[string]any{"title": map[string]any{"value": "某医院彩超采购"}}
+	got1 := attachLotBrands(lot1, pp1, nil, true)
+	brands1, _ := got1["brands"].([]string)
+	if !slices.Equal(brands1, []string{"飞利浦"}) {
+		t.Fatalf("expected deduplicated [飞利浦], got %v", brands1)
+	}
+
+	// Case 2: Sole OEM winner isolates title competitor noise (GE/西门子/迈瑞/飞利浦 -> 飞利浦).
+	lot2 := map[string]any{
+		"name": map[string]any{"value": "CT维保采购"},
+		"winners": []any{
+			map[string]any{
+				"stage":     "award",
+				"is_winner": true,
+				"bidder":    map[string]any{"name_raw": "飞利浦(中国)投资有限公司"},
+			},
+		},
+	}
+	pp2 := map[string]any{"title": map[string]any{"value": "某医院GE、西门子、飞利浦、迈瑞CT维保及配件采购中标公告"}}
+	member := &fact{raw: map[string]any{
+		"title": map[string]any{"value": "某医院GE、西门子、飞利浦、迈瑞CT维保及配件采购中标公告"},
+		"lots":  []any{lot2},
+	}}
+	got2 := attachLotBrands(lot2, pp2, []*fact{member}, true)
+	brands2, _ := got2["brands"].([]string)
+	if !slices.Equal(brands2, []string{"飞利浦"}) {
+		t.Fatalf("expected sole-OEM isolated [飞利浦], got %v", brands2)
+	}
+}
+

@@ -30,17 +30,15 @@ from miaoqia.sdk.fingerprint import (
 )
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
+from miaoqia.sdk import canon as _canon
 from .award_line_sync import AwardLineProjectSyncService
 from ..domain.bidder_merge import BidderMergePolicy
 from ..domain.clustering import _STAGE_BUCKET_BY_TYPE, _extract_orig_ref_hints, _extract_sequence_batch_token
 from ..domain.project_lots import PLACEHOLDER_LOT_NAME_RE as _PLACEHOLDER_LOT_NAME_RE, LotKeyCanonicalizer
 from ..domain.notice_projection import (
-    _EPC_TAIL_SERVICE_RE,
-    _JOINT_WORKS_SUP_RE,
     _LOT1_OR_UNIT_RAW_RE,
     _RESULT_AMEND_TITLE_RE,
     _TOTAL_INVEST_RAW_RE,
-    _WORKS_CONSTRUCTION_EXEMPT_RE,
     TERMINAL_DEADLINE_NOTICE_TYPES,
     TERMINAL_PROJECT_STAGES,
     _cny_decimal,
@@ -209,20 +207,9 @@ _NOTICE_TYPE_TITLE_PRIORITY = {
     "contract": 4,
     "acceptance": 4,
 }
-_ENG_ANCILLARY_SPLIT_RE = re.compile(
-    r"监理|造价|招标代理|代理服务|工程咨询|全过程(?:工程)?咨询|工程检测|试验检测|质量检测|第三方检测"
-    r"|基坑监测|变形监测|监测|测绘|勘察|设计|图审|施工图审查|可研|可行性研究|审计|评估|跟踪审计"
-)
-
-
 def _is_pure_ancillary_title(title: str) -> bool:
     """Identify construction-engineering ancillary notices (supervision/design/survey/cost/testing/audit) for round isolation."""
-    t = title or ""
-    if not _ENG_ANCILLARY_SPLIT_RE.search(t):
-        return False
-    if not _WORKS_CONSTRUCTION_EXEMPT_RE.search(t):
-        return True
-    return bool(_EPC_TAIL_SERVICE_RE.search(t) and not _JOINT_WORKS_SUP_RE.search(t))
+    return _canon.is_ancillary_engineering_split_title(title)
 
 
 _ELIG_CONSORTIUM_RULE_CUE_RE = re.compile(

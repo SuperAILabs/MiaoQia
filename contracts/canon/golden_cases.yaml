@@ -22,9 +22,9 @@ region_resolve:
   - {id: reg_016, raw: "上海市南京东路100号", expected: "310000"}
   - {id: reg_017, raw: "北京市西安门大街1号", expected: "110000"}
   - {id: reg_018, raw: "天津市南京路88号", expected: "120000"}
-  - {id: reg_019, raw: "重庆市渝中区西安路12号", expected: "500000"}
-  - {id: reg_020, raw: "合肥市庐阳区亳州路街道社区卫生服务中心", expected: "340100"}
-  - {id: reg_021, raw: "庐阳区亳州路街道社区卫生服务中心", expected: null}
+  - {id: reg_019, raw: "重庆市渝中区西安路12号", expected: "500103"}
+  - {id: reg_020, raw: "合肥市庐阳区亳州路街道社区卫生服务中心", expected: "340103"}
+  - {id: reg_021, raw: "庐阳区亳州路街道社区卫生服务中心", expected: "340103"}
   - {id: reg_022, raw: "亳州路街道", expected: null}
   - {id: reg_023, raw: "中山路社区卫生服务中心采购项目", expected: null}
   - {id: reg_024, raw: "中国电信股份有限公司万州分公司", expected: "500101"}
@@ -41,7 +41,8 @@ region_resolve:
   - {id: reg_035, raw: "新疆维吾尔自治区·吐鲁番市·托克逊县", expected: "650422"}
   - {id: reg_036, raw: "北川羌族自治县卫生健康局设备采购", expected: "510726"}
   - {id: reg_037, raw: "胡杨河市基础设施建设项目", expected: "659010"}
-  - {id: reg_038, raw: "某省海丰县市政工程项目", expected: null}
+  - {id: reg_038, raw: "某省海丰县市政工程项目", expected: "441521"}
+  - {id: reg_038b, raw: "某省兆丰县市政工程项目", expected: null}
   - {id: reg_039, raw: "江苏省徐州市丰县市政工程", expected: "320321"}
   - {id: reg_040, raw: "[丰县]某项目招标公告", expected: "320321"}
   - {id: reg_041, raw: "射洪市2026年高标准农田建设项目（金华片区）（二次）", expected: "510981"}
@@ -68,6 +69,9 @@ region_resolve:
   - {id: reg_062, raw: "首都医科大学附属北京朝阳医院医疗设备采购", expected: "110000"}
   - {id: reg_063, raw: "北京朝阳区左家庄街道环境整治项目", expected: "110105"}
   - {id: reg_064, raw: "长春市朝阳区某学校信息化项目", expected: "220104"}
+  - {id: reg_065, raw: "攀枝花市东区医疗设备采购项目", expected: "510402"}
+  - {id: reg_066, raw: "平阳县人民医院CT设备采购项目", expected: "330326"}
+  - {id: reg_067, raw: "东区基础设施改造项目", expected: null}
 
 region_filter:
   - {id: rf_001, op: normalize_regions_slice, single: "全国", values: [], exp_single: "", exp_list: [], exp_conflict: false}
@@ -394,6 +398,11 @@ org_clean:
   - {id: oc_193, op: expand_aliases, raw: "中铁十二局", exp_contains: ["中铁十二局集团有限公司", "中铁十二局"]}
   - {id: oc_194, raw: "设计费中标价（元）", exp_clean: "", exp_key: "", exp_junk: true}
   - {id: oc_195, raw: "设计费中标价(元)", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_196, raw: "中国移动通信集团有限公司浙江分公司", exp_clean: "中国移动通信集团浙江有限公司", exp_key: "中国移动通信集团浙江有限公司", exp_junk: false}
+  - {id: oc_197, op: expand_org_query, raw: "奇安信", exp_contains: ["奇安信", "奇安信科技集团股份有限公司", "奇安信网神信息技术(北京)股份有限公司"]}
+  - {id: oc_198, op: expand_org_query, raw: "中国交建", exp_contains: ["中国交通建设股份有限公司", "中交一公局", "中交一航局", "中交路建"]}
+  - {id: oc_199, op: expand_org_query, raw: "中国电建", exp_contains: ["中国电力建设集团有限公司", "水电八局", "水电十六局"]}
+  - {id: oc_200, op: expand_aliases, raw: "西南医院", exp_contains: ["陆军军医大学第一附属医院", "西南医院"]}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}
@@ -524,4 +533,8 @@ taxonomy:
   - {id: tx_126, op: classify_title, title: "某大学2026年SCIE电子数据库续订项目", expected: []}
   - {id: tx_127, op: classify_title, title: "某科研院所智慧芽PatSnap专利数据库采购项目", expected: []}
   - {id: tx_128, op: classify_title, title: "招投标关于某单位数据库软件平台开发项目招标公告", expected: ["it_software"]}
+  - {id: tx_129, op: classify_title, title: "【人工智能辅助招投标】某单位防火墙及路由器采购项目", expected: ["it_software"]}
+  - {id: tx_130, op: classify_title, title: "某EPC总承包工程商品混凝土框架采购项目", expected: ["building_materials"]}
+  - {id: tx_131, op: classify_title, title: "某项目施工总承包工程规划调整方案招标公告", expected: ["consulting_design"]}
+  - {id: tx_132, op: classify_title, title: "某宠物医院动物疫病PET-CT医疗设备采购项目", expected: []}
   - {id: tx_129, op: classify_title, title: "亳州市疾控中心2026年传染病监测检测试剂耗材项目", expected: ["medical_consumables"]}

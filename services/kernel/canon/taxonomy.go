@@ -1,8 +1,10 @@
 package canon
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -33,12 +35,80 @@ var (
 	taxSubjectSpecs          []compiledSubjectSpec
 	taxSpecByCode            map[string]compiledSubjectSpec
 	taxDisqReasonRe          *regexp.Regexp
-	taxDisqHardCues          []string
-	taxDisqProspectiveCues   []string
-	taxITEligibleCats        map[string]bool
-	taxITCOTSDevBlockCues    []string
-	taxITTags                []contractcanon.ITSubcategoryTagSpec
+	taxDisqHardCues        []string
+	taxDisqProspectiveCues []string
+	taxITEligibleCats      map[string]bool
+	taxITCOTSDevBlockCues  []string
+	taxITTags              []contractcanon.ITSubcategoryTagSpec
+	taxCatalogMappings     []contractcanon.CatalogCodeRule
+	taxPCat                compiledPCatRules
 )
+
+type compiledBareTail struct {
+	stem     string
+	suffixes []string
+}
+
+type compiledPCatRules struct {
+	nonITPrimaryTitleCats      map[string]bool
+	itWorksAllowTerms          []string
+	itExplicitSoftHWTerms      []string
+	itCivilHardTerms           []string
+	civilEPCScopeTerms         []string
+	civilEPCRoleTerms          []string
+	civilRelocateOrgTerms      []string
+	civilRelocateActionTerms   []string
+	agencySuffixRoles          []string
+	portalTitlePrefixes        []string
+	institutionalStripTerms    []string
+	constructionAgencySuffixes []string
+	goodsSubjectCats           map[string]bool
+	pureEngServiceTermsLow     []string
+	pureEngActionCombosLow     []string
+	pureEngMaintCombosLow      []string
+	pureEngDesignPrefixes      []string
+	pureEngBarePrefixTails     []compiledBareTail
+	pureEngSewagePrefixes      []string
+	pureEngSewageSuffixes      []string
+	worksConstructionExempt    []string
+	epcTailAnchors             []string
+	epcTailServiceTerms        []string
+	epcTailDisqualifyTerms     []string
+	jointWorksSupTerms         []string
+	pureMaterialGoodsTerms     []string
+	materialPurchaseActionTerms []string
+	worksMaterialExemptTerms   []string
+	epcMaterialGoodsTerms      []string
+	epcMaterialDisqualifyTails []string
+	civilWorksSafeguardTerms   []string
+	worksInferTerms            []string
+	worksInferConstructTargets []string
+	worksInferRepairTargets    []string
+	explicitGoodsPurchaseTerms []string
+	packagedSoftwareLow        []string
+	customSoftwareDevLow       []string
+	servicesInferLow           []string
+	goodsInferLow              []string
+	goodsExcludeTerms          []string
+}
+
+func sortByRuneLenDesc(in []string) []string {
+	out := append([]string(nil), in...)
+	slices.SortFunc(out, func(a, b string) int {
+		return cmp.Compare(utf8.RuneCountInString(b), utf8.RuneCountInString(a))
+	})
+	return out
+}
+
+func toLowerSlice(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s != "" {
+			out = append(out, strings.ToLower(s))
+		}
+	}
+	return out
+}
 
 func buildCIMap(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in)*2)
@@ -108,6 +178,96 @@ func initTaxonomy(b *contractcanon.Bundle) {
 	}
 	taxITCOTSDevBlockCues = t.ITSubcategoryRules.COTSDevBlockCues
 	taxITTags = t.ITSubcategoryRules.Tags
+
+	taxCatalogMappings = make([]contractcanon.CatalogCodeRule, 0, len(t.CatalogCodeMappings))
+	for _, rule := range t.CatalogCodeMappings {
+		pref := strings.ToUpper(strings.TrimSpace(rule.Prefix))
+		if pref == "" {
+			continue
+		}
+		taxCatalogMappings = append(taxCatalogMappings, contractcanon.CatalogCodeRule{
+			Prefix:              pref,
+			ProcurementCategory: strings.TrimSpace(rule.ProcurementCategory),
+			SubjectCategories:   append([]string(nil), rule.SubjectCategories...),
+		})
+	}
+	slices.SortFunc(taxCatalogMappings, func(a, b contractcanon.CatalogCodeRule) int {
+		return cmp.Compare(len(b.Prefix), len(a.Prefix))
+	})
+
+	pr := t.ProcurementCategoryRules
+	nonIT := make(map[string]bool, len(pr.NonITPrimaryTitleCats))
+	for _, c := range pr.NonITPrimaryTitleCats {
+		nonIT[c] = true
+	}
+	goodsCats := make(map[string]bool, len(pr.GoodsSubjectCats))
+	for _, c := range pr.GoodsSubjectCats {
+		goodsCats[c] = true
+	}
+	instAll := make([]string, 0, len(pr.InstitutionalServiceCenters)+len(pr.InstitutionalOrgTails))
+	instAll = append(instAll, pr.InstitutionalServiceCenters...)
+	instAll = append(instAll, pr.InstitutionalOrgTails...)
+
+	actionCombos := make([]string, 0, len(pr.PureEngActionPrefixes)*len(pr.PureEngActionSuffixes))
+	for _, p := range pr.PureEngActionPrefixes {
+		for _, s := range pr.PureEngActionSuffixes {
+			actionCombos = append(actionCombos, strings.ToLower(p+s))
+		}
+	}
+	maintCombos := make([]string, 0, len(pr.PureEngMaintPrefixes)*len(pr.PureEngMaintSuffixes))
+	for _, p := range pr.PureEngMaintPrefixes {
+		for _, s := range pr.PureEngMaintSuffixes {
+			maintCombos = append(maintCombos, strings.ToLower(p+s))
+		}
+	}
+	bareTails := make([]compiledBareTail, 0, len(pr.PureEngBarePrefixTails))
+	for _, entry := range pr.PureEngBarePrefixTails {
+		if entry.Stem != "" {
+			bareTails = append(bareTails, compiledBareTail{stem: entry.Stem, suffixes: append([]string(nil), entry.Suffixes...)})
+		}
+	}
+	taxPCat = compiledPCatRules{
+		nonITPrimaryTitleCats:       nonIT,
+		itWorksAllowTerms:           append([]string(nil), pr.ITWorksAllowTerms...),
+		itExplicitSoftHWTerms:       append([]string(nil), pr.ITExplicitSoftHWTerms...),
+		itCivilHardTerms:            append([]string(nil), pr.ITCivilHardTerms...),
+		civilEPCScopeTerms:          append([]string(nil), pr.CivilEPCScopeTerms...),
+		civilEPCRoleTerms:           append([]string(nil), pr.CivilEPCRoleTerms...),
+		civilRelocateOrgTerms:       append([]string(nil), pr.CivilRelocateOrgTerms...),
+		civilRelocateActionTerms:    append([]string(nil), pr.CivilRelocateActionTerms...),
+		agencySuffixRoles:           sortByRuneLenDesc(pr.AgencySuffixRoles),
+		portalTitlePrefixes:         append([]string(nil), pr.PortalTitlePrefixes...),
+		institutionalStripTerms:     sortByRuneLenDesc(instAll),
+		constructionAgencySuffixes:  append([]string(nil), pr.ConstructionAgencySuffixes...),
+		goodsSubjectCats:            goodsCats,
+		pureEngServiceTermsLow:      toLowerSlice(pr.PureEngServiceTerms),
+		pureEngActionCombosLow:      actionCombos,
+		pureEngMaintCombosLow:       maintCombos,
+		pureEngDesignPrefixes:       append([]string(nil), pr.PureEngDesignPrefixes...),
+		pureEngBarePrefixTails:      bareTails,
+		pureEngSewagePrefixes:       append([]string(nil), pr.PureEngSewagePrefixes...),
+		pureEngSewageSuffixes:       append([]string(nil), pr.PureEngSewageSuffixes...),
+		worksConstructionExempt:     append([]string(nil), pr.WorksConstructionExemptTerms...),
+		epcTailAnchors:              append([]string(nil), pr.EPCTailAnchors...),
+		epcTailServiceTerms:         append([]string(nil), pr.EPCTailServiceTerms...),
+		epcTailDisqualifyTerms:      append([]string(nil), pr.EPCTailDisqualifyTerms...),
+		jointWorksSupTerms:          append([]string(nil), pr.JointWorksSupTerms...),
+		pureMaterialGoodsTerms:      sortByRuneLenDesc(pr.PureMaterialGoodsTerms),
+		materialPurchaseActionTerms: append([]string(nil), pr.MaterialPurchaseActionTerms...),
+		worksMaterialExemptTerms:    append([]string(nil), pr.WorksMaterialExemptTerms...),
+		epcMaterialGoodsTerms:       sortByRuneLenDesc(pr.EPCMaterialGoodsTerms),
+		epcMaterialDisqualifyTails:  append([]string(nil), pr.EPCMaterialDisqualifyTails...),
+		civilWorksSafeguardTerms:    append([]string(nil), pr.CivilWorksSafeguardTerms...),
+		worksInferTerms:             append([]string(nil), pr.WorksInferTerms...),
+		worksInferConstructTargets:  append([]string(nil), pr.WorksInferConstructTargets...),
+		worksInferRepairTargets:     append([]string(nil), pr.WorksInferRepairTargets...),
+		explicitGoodsPurchaseTerms:  append([]string(nil), pr.ExplicitGoodsPurchaseTerms...),
+		packagedSoftwareLow:         toLowerSlice(pr.PackagedSoftwareGoodsTerms),
+		customSoftwareDevLow:        toLowerSlice(pr.CustomSoftwareDevTerms),
+		servicesInferLow:            toLowerSlice(pr.ServicesInferTerms),
+		goodsInferLow:               toLowerSlice(pr.GoodsInferTerms),
+		goodsExcludeTerms:           append([]string(nil), pr.GoodsExcludeTerms...),
+	}
 }
 
 func mapScalar(raw string, table map[string]string) string {
@@ -472,59 +632,159 @@ func hasMedicalSpecMaskCue(text string) bool {
 	return matchesPositiveSubject(spec, text)
 }
 
-var (
-	taxAgencyAboutPrefixRe = regexp.MustCompile(`^[^。；;，,\n]{2,48}?(?:招标代理|工程咨询|造价咨询|项目管理|设备招标|工程招标|招投标|招标|咨询|代理|建设工程(?:咨询|项目管理|监理|招标)?)(?:有限)?(?:责任)?公司(?:[（(][^）)]{1,12}[）)])?(?:受[^。；;，,\n]{1,30}?委托)?关于`)
-	itWorksAllowRe         = regexp.MustCompile(`数据中心|智算|算力|信息化|软件|智慧校园|智慧医院|智慧城市|智慧政务|智慧园区|智慧交通|弱电|智能化|机房建设|机房工程`)
-	itExplicitSoftHWRe     = regexp.MustCompile(`软件|系统开发|算力设备|服务器|GPU|超节点|集群设备|信息化平台|数据平台|云平台|网络设备|网络安全|等保|信创`)
-	itCivilHardRe          = regexp.MustCompile(`土建|房建|主体工程|机电安装`)
-	civilEPCNonITRe        = regexp.MustCompile(`(?:高速公路|公路|市政道路|道路|桥梁|隧道|住宅|安置房|保障房|小区|产业园|工业园|厂房|水库|海堤|海塘|河道|航道|热力|供热|植物园|生态园|农业基地|科普基地|数据中心|智算中心|算力中心|云计算中心|大数据中心|学校|校区|校园|学院|大学|医院|场馆|大楼|大厦|园区|片区|基础设施|配套工程|土建|房建|机电安装).{0,48}(?:EPC|EPCO|工程总承包|施工总承包|总承包|施工|土建|机电安装|养护)|(?:学校|中学|小学|学院|大学|医院|校区).{0,12}(?:迁建|整体搬迁|新建校区)`)
-	nonITPrimaryTitleCats  = map[string]bool{
-		"medical_equipment":             true,
-		"medical_consumables":           true,
-		"consulting_design":             true,
-		"financial_legal_admin":         true,
-		"industrial_equipment":          true,
-		"education_research":            true,
-		"electrical_power":              true,
-		"transport_logistics":           true,
-		"construction_engineering":      true,
-		"municipal_infrastructure":      true,
-		"water_conservancy_agriculture": true,
-		"environmental_protection":      true,
-		"office_supplies":               true,
-		"food_catering":                 true,
-		"vehicles_fuel":                 true,
-		"building_materials":            true,
-		"property_service":              true,
-		"security_weak_current":         true,
+func hasPairWithin(text string, anchors, follows []string, maxGapRunes int) bool {
+	if text == "" {
+		return false
 	}
-)
+	for _, a := range anchors {
+		pos := 0
+		for {
+			idx := strings.Index(text[pos:], a)
+			if idx < 0 {
+				break
+			}
+			absEnd := pos + idx + len(a)
+			after := sliceRunes(text[absEnd:], 0, maxGapRunes+20)
+			if nl := strings.IndexByte(after, '\n'); nl >= 0 {
+				after = after[:nl]
+			}
+			for _, f := range follows {
+				if fIdx := strings.Index(after, f); fIdx >= 0 && utf8.RuneCountInString(after[:fIdx]) <= maxGapRunes {
+					return true
+				}
+			}
+			pos = absEnd
+		}
+	}
+	return false
+}
 
-// StripAgencyAboutPrefix removes a leading procurement-agency '...有限公司关于' prefix without erasing the core title.
+func matchesCivilEPCNonIT(text string) bool {
+	return hasPairWithin(text, taxPCat.civilEPCScopeTerms, taxPCat.civilEPCRoleTerms, 48) ||
+		hasPairWithin(text, taxPCat.civilRelocateOrgTerms, taxPCat.civilRelocateActionTerms, 12)
+}
+
+func stripInstitutionalSuffixes(text string) string {
+	out := text
+	for _, term := range taxPCat.institutionalStripTerms {
+		if strings.Contains(out, term) {
+			out = strings.ReplaceAll(out, term, "")
+		}
+	}
+	return out
+}
+
+func cleanWorkTitleCore(tCore string) string {
+	w := strings.ReplaceAll(tCore, "检验检测设备", "设备")
+	w = strings.ReplaceAll(w, "检验检测仪器", "仪器")
+	w = stripInstitutionalSuffixes(w)
+	if w == "" {
+		return tCore
+	}
+	return w
+}
+
+// StripAgencyAboutPrefix removes portal AI prefixes and a leading procurement-agency '...有限公司关于' prefix without erasing the core title.
 func StripAgencyAboutPrefix(title string) string {
+	ensureInit()
 	t := strings.TrimSpace(title)
 	if t == "" {
 		return ""
 	}
-	if loc := taxAgencyAboutPrefixRe.FindStringIndex(t); loc != nil && loc[0] == 0 {
-		if rest := strings.TrimSpace(t[loc[1]:]); rest != "" {
-			return rest
+	changed := true
+	for changed && t != "" {
+		changed = false
+		for _, pref := range taxPCat.portalTitlePrefixes {
+			if strings.HasPrefix(t, pref) {
+				t = strings.TrimSpace(strings.TrimPrefix(t, pref))
+				changed = true
+				break
+			}
+		}
+	}
+	pos := 0
+	for {
+		idx := strings.Index(t[pos:], "关于")
+		if idx < 0 {
+			break
+		}
+		sepPos := pos + idx
+		left := t[:sepPos]
+		runeSep := utf8.RuneCountInString(left)
+		pos = sepPos + len("关于")
+		if runeSep < 4 || runeSep > 110 {
+			continue
+		}
+		if strings.ContainsAny(left, "。；;\n") {
+			continue
+		}
+		companyPart := left
+		if strings.HasSuffix(left, "委托") {
+			eIdx := strings.LastIndex(left, "受")
+			if eIdx <= 0 || strings.Contains(left[eIdx:], "，") || strings.Contains(left[eIdx:], ",") {
+				continue
+			}
+			mid := left[eIdx+len("受") : len(left)-len("委托")]
+			midRunes := utf8.RuneCountInString(mid)
+			if midRunes < 1 || midRunes > 30 {
+				continue
+			}
+			companyPart = left[:eIdx]
+		}
+		if strings.ContainsAny(companyPart, "，,") {
+			continue
+		}
+		if strings.HasSuffix(companyPart, ")") || strings.HasSuffix(companyPart, "）") {
+			openIdx := max(strings.LastIndex(companyPart, "（"), strings.LastIndex(companyPart, "("))
+			if openIdx <= 0 {
+				continue
+			}
+			closeLen := len("）")
+			if strings.HasSuffix(companyPart, ")") {
+				closeLen = 1
+			}
+			openLen := 1
+			if companyPart[openIdx] != '(' {
+				openLen = len("（")
+			}
+			innerRunes := utf8.RuneCountInString(companyPart[openIdx+openLen : len(companyPart)-closeLen])
+			if innerRunes < 1 || innerRunes > 12 {
+				continue
+			}
+			companyPart = companyPart[:openIdx]
+		}
+		if !strings.HasSuffix(companyPart, "公司") {
+			continue
+		}
+		stem := strings.TrimSuffix(companyPart, "公司")
+		stem = strings.TrimSuffix(stem, "责任")
+		stem = strings.TrimSuffix(stem, "有限")
+		matchedRole := ""
+		for _, role := range taxPCat.agencySuffixRoles {
+			if strings.HasSuffix(stem, role) {
+				matchedRole = role
+				break
+			}
+		}
+		if matchedRole == "" {
+			continue
+		}
+		orgHeadRunes := utf8.RuneCountInString(strings.TrimSuffix(stem, matchedRole))
+		if orgHeadRunes >= 2 && orgHeadRunes <= 48 {
+			if rest := strings.TrimSpace(t[sepPos+len("关于"):]); rest != "" {
+				return rest
+			}
+			return t
 		}
 	}
 	return t
 }
 
-// MatchesPositiveSubject reports whether text matches the positive patterns/tokens of the given subject category code.
-func MatchesPositiveSubject(code, text string) bool {
+// CleanWorkTitle returns the prefix-stripped core title and the institutional-suffix-cleaned working title.
+func CleanWorkTitle(title string) (string, string) {
 	ensureInit()
-	if text == "" {
-		return false
-	}
-	spec, ok := taxSpecByCode[code]
-	if !ok {
-		return false
-	}
-	return matchesPositiveSubject(spec, text)
+	strippedCore := StripAgencyAboutPrefix(title)
+	return strippedCore, cleanWorkTitleCore(strippedCore)
 }
 
 func isAllowedSecurityCategory(title, stripped, procCat string) bool {
@@ -533,7 +793,7 @@ func isAllowedSecurityCategory(title, stripped, procCat string) bool {
 	}
 	spec, hasSpec := taxSpecByCode["security_weak_current"]
 	if procCat == "works" {
-		if civilEPCNonITRe.MatchString(stripped) {
+		if matchesCivilEPCNonIT(stripped) {
 			return false
 		}
 		return hasSpec && matchesPositiveSubject(spec, stripped)
@@ -550,8 +810,8 @@ func isAllowedITSoftwareCategory(title, stripped, procCat string, survivingOther
 	}
 	spec, hasSpec := taxSpecByCode["it_software"]
 	if procCat == "works" {
-		if civilEPCNonITRe.MatchString(stripped) {
-			if !(itExplicitSoftHWRe.MatchString(stripped) && !itCivilHardRe.MatchString(stripped)) {
+		if matchesCivilEPCNonIT(stripped) {
+			if !(containsAnyCanonSubstr(stripped, taxPCat.itExplicitSoftHWTerms) && !containsAnyCanonSubstr(stripped, taxPCat.itCivilHardTerms)) {
 				return false
 			}
 		}
@@ -565,9 +825,9 @@ func isAllowedITSoftwareCategory(title, stripped, procCat string, survivingOther
 				}
 			}
 		}
-		return itWorksAllowRe.MatchString(masked)
+		return containsAnyCanonSubstr(masked, taxPCat.itWorksAllowTerms)
 	}
-	if civilEPCNonITRe.MatchString(stripped) && !itExplicitSoftHWRe.MatchString(stripped) {
+	if matchesCivilEPCNonIT(stripped) && !containsAnyCanonSubstr(stripped, taxPCat.itExplicitSoftHWTerms) {
 		return false
 	}
 	if !hasSpec || !matchesPositiveSubject(spec, stripped) {
@@ -576,7 +836,7 @@ func isAllowedITSoftwareCategory(title, stripped, procCat string, survivingOther
 		}
 		if stripped != "" {
 			for _, sc := range survivingOther {
-				if nonITPrimaryTitleCats[sc] {
+				if taxPCat.nonITPrimaryTitleCats[sc] {
 					return false
 				}
 			}
@@ -584,7 +844,7 @@ func isAllowedITSoftwareCategory(title, stripped, procCat string, survivingOther
 				*titleCats = ClassifyTitleSubjectCategories(stripped)
 			}
 			for _, tc := range *titleCats {
-				if nonITPrimaryTitleCats[tc] {
+				if taxPCat.nonITPrimaryTitleCats[tc] {
 					return false
 				}
 			}
@@ -649,9 +909,14 @@ func IsBlockedMedicalConsumablesTitle(title, quote string) bool {
 func IsCategoryAllowedForNotice(code, title, procCat string) bool {
 	ensureInit()
 	stripped := StripAgencyAboutPrefix(title)
+	strippedWork := cleanWorkTitleCore(stripped)
 	switch code {
 	case "consulting_design":
-		if stripped != strings.TrimSpace(title) && !MatchesPositiveSubject("consulting_design", stripped) {
+		if strippedWork != strings.TrimSpace(title) && !MatchesPositiveSubject("consulting_design", strippedWork) {
+			return false
+		}
+	case "construction_engineering":
+		if IsPureAncillaryTitle(stripped) || IsEPCMaterialGoodsTitle(stripped) {
 			return false
 		}
 	case "it_software":
@@ -684,6 +949,7 @@ func FilterBlockedCategories(categories []string, title string) []string {
 func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat string) []string {
 	ensureInit()
 	stripped := StripAgencyAboutPrefix(title)
+	strippedWork := cleanWorkTitleCore(stripped)
 	rawTrimmed := strings.TrimSpace(title)
 	// Pass 1: filter non-IT categories first so Pass 2 sees surviving primary non-IT categories.
 	var pass1 []string
@@ -692,7 +958,11 @@ func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat stri
 	for _, c := range categories {
 		switch c {
 		case "consulting_design":
-			if stripped != rawTrimmed && !MatchesPositiveSubject("consulting_design", stripped) {
+			if strippedWork != rawTrimmed && !MatchesPositiveSubject("consulting_design", strippedWork) {
+				continue
+			}
+		case "construction_engineering":
+			if IsPureAncillaryTitle(stripped) || IsEPCMaterialGoodsTitle(stripped) {
 				continue
 			}
 		case "security_weak_current":
@@ -742,9 +1012,14 @@ func ClassifyTitleSubjectCategories(title string) []string {
 	if text == "" {
 		return nil
 	}
+	tWork := cleanWorkTitleCore(text)
 	var codes []string
 	for _, spec := range taxSubjectSpecs {
-		if !matchesPositiveSubject(spec, text) {
+		target := text
+		if spec.code == "consulting_design" {
+			target = tWork
+		}
+		if !matchesPositiveSubject(spec, target) {
 			continue
 		}
 		if spec.code == "medical_equipment" && IsBlockedMedicalTitle(text, "") {
@@ -762,12 +1037,28 @@ func ClassifyTitleSubjectCategories(title string) []string {
 		if spec.code == "office_supplies" && IsBlockedOfficeSuppliesTitle(text) {
 			continue
 		}
+		if spec.code == "construction_engineering" && (IsPureAncillaryTitle(tWork) || IsEPCMaterialGoodsTitle(tWork)) {
+			continue
+		}
 		codes = append(codes, spec.code)
 		if len(codes) >= 3 {
 			break
 		}
 	}
 	return codes
+}
+
+// MatchesPositiveSubject reports whether text matches the positive patterns/tokens of the given subject category code.
+func MatchesPositiveSubject(code, text string) bool {
+	ensureInit()
+	if text == "" {
+		return false
+	}
+	spec, ok := taxSpecByCode[code]
+	if !ok {
+		return false
+	}
+	return matchesPositiveSubject(spec, text)
 }
 
 // IsDisqualificationReasonText reports whether raw describes bidder disqualification rather than prospective eligibility.
@@ -843,4 +1134,336 @@ func DeriveITSubcategoryTags(title string, itemNames, categories []string, procu
 		}
 	}
 	return tags
+}
+
+func hasDesignAndConstructionJoint(text string) bool {
+	for _, sep := range []string{"及", "、", "与", "+"} {
+		pat := "设计" + sep + "施工"
+		pos := 0
+		for {
+			idx := strings.Index(text[pos:], pat)
+			if idx < 0 {
+				break
+			}
+			nxt := pos + idx + len(pat)
+			if nxt >= len(text) || !strings.HasPrefix(text[nxt:], "图") {
+				return true
+			}
+			pos = nxt
+		}
+	}
+	return false
+}
+
+func hasWorksConstructionExempt(text string) bool {
+	return containsAnyCanonSubstr(text, taxPCat.worksConstructionExempt) || hasDesignAndConstructionJoint(text)
+}
+
+func hasEPCTailService(text string) bool {
+	if containsAnyCanonSubstr(text, taxPCat.jointWorksSupTerms) {
+		return false
+	}
+	for _, anchor := range taxPCat.epcTailAnchors {
+		pos := 0
+		for {
+			idx := strings.Index(text[pos:], anchor)
+			if idx < 0 {
+				break
+			}
+			absEnd := pos + idx + len(anchor)
+			tail := sliceRunes(text[absEnd:], 0, 80)
+			if stop := strings.Index(tail, "。"); stop >= 0 {
+				tail = tail[:stop]
+			}
+			for _, svc := range taxPCat.epcTailServiceTerms {
+				sPos := 0
+				for {
+					sIdx := strings.Index(tail[sPos:], svc)
+					if sIdx < 0 {
+						break
+					}
+					if utf8.RuneCountInString(tail[:sPos+sIdx]) <= 64 {
+						after := tail[sPos+sIdx+len(svc):]
+						disq := false
+						for _, d := range taxPCat.epcTailDisqualifyTerms {
+							if strings.HasPrefix(after, d) {
+								disq = true
+								break
+							}
+						}
+						if !disq {
+							return true
+						}
+					}
+					sPos += sIdx + len(svc)
+				}
+			}
+			pos = absEnd
+		}
+	}
+	return false
+}
+
+func hasPureEngServiceTitle(text string) bool {
+	if text == "" {
+		return false
+	}
+	low := strings.ToLower(text)
+	if containsAnyCanonSubstr(low, taxPCat.pureEngServiceTermsLow) ||
+		containsAnyCanonSubstr(low, taxPCat.pureEngActionCombosLow) ||
+		containsAnyCanonSubstr(low, taxPCat.pureEngMaintCombosLow) {
+		return true
+	}
+	if hasPairWithin(text, taxPCat.pureEngSewagePrefixes, taxPCat.pureEngSewageSuffixes, 8) {
+		return true
+	}
+	for _, pref := range taxPCat.pureEngDesignPrefixes {
+		if strings.Contains(text, pref+"设计") {
+			return true
+		}
+	}
+	if strings.Contains(text, "设计") {
+		if strings.Contains(text, "（设计）") || strings.Contains(text, "(设计)") {
+			return true
+		}
+		designFollows := []string{"招标", "采购", "中标", "成交", "结果", "候选人", "合同", "比选", "竞争性", "公开", "邀请", "询价", "服务", "标段", "标包"}
+		designDirect := []string{"招标", "采购", "标段", "标包", "项目", "合同"}
+		pos := 0
+		for {
+			idx := strings.Index(text[pos:], "设计")
+			if idx < 0 {
+				break
+			}
+			absIdx := pos + idx
+			after := text[absIdx+len("设计"):]
+			for _, d := range designDirect {
+				if strings.HasPrefix(after, d) {
+					return true
+				}
+			}
+			before := strings.TrimRight(text[:absIdx], " \t\n\r")
+			before = strings.TrimSuffix(before, "）")
+			before = strings.TrimSuffix(before, ")")
+			for _, bHead := range []string{"工程", "项目", "标段", "一期", "二期", "三期"} {
+				if strings.HasSuffix(before, bHead) {
+					if after == "" || strings.HasPrefix(after, "/") || strings.HasPrefix(after, "／") ||
+						strings.HasPrefix(after, "、") || strings.HasPrefix(after, "，") || strings.HasPrefix(after, ",") ||
+						strings.HasPrefix(after, " ") || strings.HasPrefix(after, "\t") ||
+						strings.HasPrefix(after, "（") || strings.HasPrefix(after, "(") {
+						return true
+					}
+					for _, flw := range designFollows {
+						if strings.HasPrefix(after, flw) {
+							return true
+						}
+					}
+				}
+			}
+			pos = absIdx + len("设计")
+		}
+	}
+	for _, bt := range taxPCat.pureEngBarePrefixTails {
+		pos := 0
+		for {
+			idx := strings.Index(text[pos:], bt.stem)
+			if idx < 0 {
+				break
+			}
+			after := text[pos+idx+len(bt.stem):]
+			if (bt.stem == "勘察" || bt.stem == "化粪池") && after == "" {
+				return true
+			}
+			for _, suf := range bt.suffixes {
+				if strings.HasPrefix(after, suf) {
+					return true
+				}
+			}
+			pos += idx + len(bt.stem)
+		}
+	}
+	return false
+}
+
+// IsEPCMaterialGoodsTitle reports whether title describes material/equipment procurement under a construction/EPC envelope.
+func IsEPCMaterialGoodsTitle(title string) bool {
+	ensureInit()
+	tCore, tWork := CleanWorkTitle(title)
+	if tCore == "" {
+		return false
+	}
+	if hasPairWithin(tWork, []string{"含"}, []string{"设备", "材料", "物资"}, 8) {
+		return false
+	}
+	for _, mat := range taxPCat.epcMaterialGoodsTerms {
+		pos := 0
+		for {
+			idx := strings.Index(tWork[pos:], mat)
+			if idx < 0 {
+				break
+			}
+			absEnd := pos + idx + len(mat)
+			after := sliceRunes(tWork[absEnd:], 0, 24)
+			if nl := strings.IndexByte(after, '\n'); nl >= 0 {
+				after = after[:nl]
+			}
+			for _, act := range taxPCat.materialPurchaseActionTerms {
+				if aIdx := strings.Index(after, act); aIdx >= 0 && utf8.RuneCountInString(after[:aIdx]) <= 16 {
+					tail := tWork[absEnd:]
+					if !containsAnyCanonSubstr(tail, taxPCat.epcMaterialDisqualifyTails) {
+						return true
+					}
+				}
+			}
+			pos = absEnd
+		}
+	}
+	return false
+}
+
+func hasPureMaterialGoods(tWork string) bool {
+	if !hasPairWithin(tWork, taxPCat.pureMaterialGoodsTerms, []string{"采购", "招标", "供应", "供货"}, 16) {
+		return false
+	}
+	if hasWorksConstructionExempt(tWork) {
+		return false
+	}
+	if containsAnyCanonSubstr(tWork, taxPCat.worksMaterialExemptTerms) {
+		return false
+	}
+	if hasPairWithin(tWork, []string{"含"}, []string{"设备", "材料", "物资"}, 8) {
+		return false
+	}
+	return true
+}
+
+// MatchesWorksInferTitle reports whether a title implies construction works scope.
+func MatchesWorksInferTitle(title string) bool {
+	ensureInit()
+	_, tWork := CleanWorkTitle(title)
+	if containsAnyCanonSubstr(tWork, taxPCat.worksInferTerms) || hasDesignAndConstructionJoint(tWork) {
+		return true
+	}
+	for _, tgt := range taxPCat.worksInferConstructTargets {
+		if strings.Contains(tWork, tgt+"建设") {
+			return true
+		}
+	}
+	for _, tgt := range taxPCat.worksInferRepairTargets {
+		if strings.Contains(tWork, tgt+"维修") {
+			return true
+		}
+	}
+	pos := 0
+	for {
+		idx := strings.Index(tWork[pos:], "建设工程")
+		if idx < 0 {
+			break
+		}
+		after := tWork[pos+idx+len("建设工程"):]
+		isAgency := false
+		for _, suf := range taxPCat.constructionAgencySuffixes {
+			if strings.HasPrefix(after, suf) {
+				isAgency = true
+				break
+			}
+		}
+		if !isAgency {
+			return true
+		}
+		pos += idx + len("建设工程")
+	}
+	return false
+}
+
+// IsPureAncillaryTitle reports whether a procurement title represents pure ancillary/consulting/O&M/support services rather than works.
+func IsPureAncillaryTitle(title string) bool {
+	ensureInit()
+	_, stripped := CleanWorkTitle(title)
+	return hasPureEngServiceTitle(stripped) && (!hasWorksConstructionExempt(stripped) || hasEPCTailService(stripped))
+}
+
+// NormalizeProcurementCategory normalizes explicit procurement_category and infers unambiguous missing categories symmetrically.
+func NormalizeProcurementCategory(rawCat, title string, subjectCats []string) string {
+	ensureInit()
+	cat := strings.TrimSpace(rawCat)
+	_, strippedWork := CleanWorkTitle(title)
+	pureEngSvc := IsPureAncillaryTitle(title)
+	consultingOnlySvc := slices.Contains(subjectCats, "consulting_design") &&
+		!containsAnyCanonSubstr(strippedWork, taxPCat.civilWorksSafeguardTerms) &&
+		(strippedWork == strings.TrimSpace(title) || MatchesPositiveSubject("consulting_design", strippedWork))
+	worksInfer := MatchesWorksInferTitle(title)
+	tLow := strings.ToLower(title)
+	tWorkLow := strings.ToLower(strippedWork)
+	isPackagedSW := containsAnyCanonSubstr(tLow, taxPCat.packagedSoftwareLow) &&
+		!containsAnyCanonSubstr(tLow, taxPCat.customSoftwareDevLow) &&
+		!worksInfer
+	isPureMaterialGoods := hasPureMaterialGoods(strippedWork)
+	isExplicitGoodsNoCivil := containsAnyCanonSubstr(strippedWork, taxPCat.explicitGoodsPurchaseTerms) &&
+		!hasWorksConstructionExempt(strippedWork) &&
+		!containsAnyCanonSubstr(strippedWork, taxPCat.civilWorksSafeguardTerms) &&
+		!containsAnyCanonSubstr(tWorkLow, taxPCat.customSoftwareDevLow)
+
+	if cat == "works" && (pureEngSvc || (consultingOnlySvc && !isPackagedSW)) {
+		return "services"
+	}
+	if cat == "works" && (isPureMaterialGoods || isExplicitGoodsNoCivil || IsEPCMaterialGoodsTitle(title)) {
+		return "goods"
+	}
+	if cat == "services" && isPackagedSW && !pureEngSvc {
+		return "goods"
+	}
+	if cat == "goods" && pureEngSvc && !containsAnyCanonSubstr(strippedWork, taxPCat.explicitGoodsPurchaseTerms) {
+		return "services"
+	}
+	titleGoodsLow := strings.ToLower(strings.ReplaceAll(title, "无服务器", ""))
+	if cat == "goods" && !pureEngSvc && !consultingOnlySvc && !isPackagedSW && !isPureMaterialGoods && worksInfer &&
+		!containsAnyCanonSubstr(strippedWork, taxPCat.explicitGoodsPurchaseTerms) &&
+		!containsAnyCanonSubstr(titleGoodsLow, taxPCat.goodsInferLow) {
+		return "works"
+	}
+	if cat == "goods" || cat == "works" || cat == "services" {
+		return cat
+	}
+	if pureEngSvc || (consultingOnlySvc && !isPackagedSW) {
+		return "services"
+	}
+	if isPureMaterialGoods || isExplicitGoodsNoCivil {
+		return "goods"
+	}
+	if worksInfer {
+		return "works"
+	}
+	if isPackagedSW {
+		return "goods"
+	}
+	cleanedExc := strings.ReplaceAll(StripAgencyAboutPrefix(title), "服务器", "")
+	cleanedExc = cleanWorkTitleCore(cleanedExc)
+	goodsExcluded := containsAnyCanonSubstr(cleanedExc, taxPCat.goodsExcludeTerms)
+	if containsAnyCanonSubstr(titleGoodsLow, taxPCat.goodsInferLow) && !goodsExcluded {
+		return "goods"
+	}
+	if containsAnyCanonSubstr(tLow, taxPCat.servicesInferLow) {
+		return "services"
+	}
+	for _, sc := range subjectCats {
+		if taxPCat.goodsSubjectCats[sc] && !goodsExcluded {
+			return "goods"
+		}
+	}
+	return ""
+}
+
+// ClassifyCatalogCode maps an official CGP catalog prefix (e.g. A0201, B02, C16, GC) to (procurementCategory, subjectCategories).
+func ClassifyCatalogCode(rawCode string) (string, []string) {
+	ensureInit()
+	code := strings.ToUpper(strings.TrimSpace(rawCode))
+	if code == "" {
+		return "", nil
+	}
+	for _, entry := range taxCatalogMappings {
+		if strings.HasPrefix(code, entry.Prefix) {
+			return entry.ProcurementCategory, append([]string(nil), entry.SubjectCategories...)
+		}
+	}
+	return "", nil
 }

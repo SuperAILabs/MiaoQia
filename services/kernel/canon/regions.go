@@ -14,15 +14,6 @@ var (
 	regProjectCodeERe      = regexp.MustCompile(`^[Ee]([1-6]\d{5})[0-9A-Za-z]{8,}`)
 	regProjectCodeHyRe     = regexp.MustCompile(`^([1-6]\d{5})-202\d-`)
 	regNationalSourceKeyRe = regexp.MustCompile(`^notice:00([1-6]\d)[0-9a-fA-F]{16,}$`)
-	beijingDisambigDists   = []struct {
-		name string
-		code string
-	}{
-		{"朝阳区", "110105"},
-		{"东城区", "110101"},
-		{"西城区", "110102"},
-		{"通州区", "110112"},
-	}
 )
 
 type regionLiteralMatcher struct {
@@ -31,13 +22,14 @@ type regionLiteralMatcher struct {
 	minRunes map[rune]int
 }
 
-func newRegionLiteralMatcher(keys map[string]string) regionLiteralMatcher {
+func newRegionLiteralMatcher[V any](keys map[string]V) regionLiteralMatcher {
 	m := regionLiteralMatcher{
-		keys:     keys,
+		keys:     make(map[string]string, len(keys)),
 		maxRunes: make(map[rune]int, 512),
 		minRunes: make(map[rune]int, 512),
 	}
 	for k := range keys {
+		m.keys[k] = ""
 		first, _ := utf8.DecodeRuneInString(k)
 		if first == utf8.RuneError && len(k) == 0 {
 			continue
@@ -103,26 +95,29 @@ var (
 	regExtractCodes     map[string]string
 	regNameToCode       map[string]string
 	regCodeToName       map[string]string
-	regMacro            map[string][]string
-	regProvinces        map[string]string
-	regCities           map[string]string
-	regCounties         map[string]string
-	regSourceFallback   map[string]string
-	regSourceDefault    map[string]string
-	regAdminSuffixes    []string
-	regPrefixBoundary   map[rune]bool
-	regCountyMatcher    regionLiteralMatcher
-	regCityMatcher      regionLiteralMatcher
-	regProvinceMatcher  regionLiteralMatcher
-	regCountyRe         *regexp.Regexp
-	regCityRe           *regexp.Regexp
-	regProvinceRe       *regexp.Regexp
-	regCobrandPrefixRe  *regexp.Regexp
-	regCobrandHostRe       *regexp.Regexp
+	regMacro               map[string][]string
+	regProvinces           map[string]string
+	regCities              map[string]string
+	regCounties            map[string]string
+	regAmbiguousCounties   map[string][]string
+	regSourceFallback      map[string]string
+	regSourceDefault       map[string]string
+	regAdminSuffixes       []string
+	regPrefixBoundary      map[rune]bool
+	regCountyMatcher       regionLiteralMatcher
+	regAmbigCountyMatcher  regionLiteralMatcher
+	regCityMatcher         regionLiteralMatcher
+	regProvinceMatcher     regionLiteralMatcher
+	regExtractMatcher      regionLiteralMatcher
+	regCountyRe            *regexp.Regexp
+	regCityRe              *regexp.Regexp
+	regProvinceRe          *regexp.Regexp
+	regCobrandPrefixEndRe  *regexp.Regexp
+	regCobrandSuffixStartRe *regexp.Regexp
 	regRoadSuffixRe        *regexp.Regexp
 	regDirLandmarkSuffixRe *regexp.Regexp
 	regCentralSOERe        *regexp.Regexp
-	regCentralMinOrHQRe *regexp.Regexp
+	regCentralMinOrHQRe    *regexp.Regexp
 )
 
 func buildAltRegex(keys map[string]string) *regexp.Regexp {
@@ -149,6 +144,7 @@ func initRegions(b *contractcanon.Bundle) {
 	regProvinces = r.Provinces
 	regCities = r.Cities
 	regCounties = r.Counties
+	regAmbiguousCounties = r.AmbiguousCounties
 	regNameToCode = r.NameToCode
 	regCodeToName = r.CodeToName
 	regMacro = r.MacroRegions
@@ -175,31 +171,16 @@ func initRegions(b *contractcanon.Bundle) {
 	}
 
 	regCountyMatcher = newRegionLiteralMatcher(r.Counties)
+	regAmbigCountyMatcher = newRegionLiteralMatcher(r.AmbiguousCounties)
 	regCityMatcher = newRegionLiteralMatcher(r.Cities)
 	regProvinceMatcher = newRegionLiteralMatcher(r.Provinces)
+	regExtractMatcher = newRegionLiteralMatcher(regExtractCodes)
 	regCountyRe = buildAltRegex(r.Counties)
 	regCityRe = buildAltRegex(r.Cities)
 	regProvinceRe = buildAltRegex(r.Provinces)
 
-	anyKeys := make([]string, 0, len(regExtractCodes))
-	for k := range regExtractCodes {
-		anyKeys = append(anyKeys, k)
-	}
-	slices.SortFunc(anyKeys, func(a, b string) int {
-		ra, rb := utf8.RuneCountInString(a), utf8.RuneCountInString(b)
-		if ra != rb {
-			return rb - ra
-		}
-		return strings.Compare(a, b)
-	})
-	quoted := make([]string, len(anyKeys))
-	for i, k := range anyKeys {
-		quoted[i] = regexp.QuoteMeta(k)
-	}
-	regionAny := strings.Join(quoted, "|")
-
-	regCobrandPrefixRe = regexp.MustCompile(r.CobrandPrefixPat)
-	regCobrandHostRe = regexp.MustCompile(r.CobrandPrefixPat + "(" + regionAny + ")" + r.CobrandSuffixPat)
+	regCobrandPrefixEndRe = regexp.MustCompile(r.CobrandPrefixPat + "$")
+	regCobrandSuffixStartRe = regexp.MustCompile("^(?:" + r.CobrandSuffixPat + ")")
 	regRoadSuffixRe = regexp.MustCompile(r.RoadLandmarkSuffixPat)
 	regDirLandmarkSuffixRe = regexp.MustCompile(r.DirectionalLandmarkSuffixPat)
 	regCentralSOERe = regexp.MustCompile("^" + strings.TrimPrefix(strings.TrimSuffix(r.CentralSOEHQPat, "$"), "^") + "$")
@@ -237,40 +218,80 @@ func startsWithAdminSuffix(tail string) bool {
 	return false
 }
 
+func validNonRoadSpan(text string, start, end int) bool {
+	key := text[start:end]
+	tail := text[end:]
+	if !endsWithAdminSuffix(key) {
+		if startsWithAdminSuffix(tail) || regRoadSuffixRe.MatchString(tail) {
+			return false
+		}
+	}
+	runes := []rune(key)
+	if !endsWithAdminSuffix(key) && len(runes) > 0 && (runes[len(runes)-1] == '东' || runes[len(runes)-1] == '西' || runes[len(runes)-1] == '南' || runes[len(runes)-1] == '北') && regDirLandmarkSuffixRe.MatchString(tail) {
+		return false
+	}
+	if len(runes) == 2 && (runes[1] == '县' || runes[1] == '区' || runes[1] == '市') && start > 0 {
+		prev, _ := utf8.DecodeLastRuneInString(text[:start])
+		if isCJK(prev) && !regPrefixBoundary[prev] {
+			return false
+		}
+	}
+	if !endsWithAdminSuffix(key) && start > 0 && (runes[0] == '镇' || runes[0] == '乡' || runes[0] == '村' || runes[0] == '县' || runes[0] == '区' || runes[0] == '市') {
+		prev, _ := utf8.DecodeLastRuneInString(text[:start])
+		if isCJK(prev) && !regPrefixBoundary[prev] {
+			return false
+		}
+	}
+	return true
+}
+
 func firstNonRoadMatch(matcher regionLiteralMatcher, text string) (int, int, bool) {
 	locs := matcher.findAllMatches(text)
 	for _, loc := range locs {
-		start, end := loc[0], loc[1]
-		key := text[start:end]
-		tail := text[end:]
-		if !endsWithAdminSuffix(key) {
-			if startsWithAdminSuffix(tail) || regRoadSuffixRe.MatchString(tail) {
-				continue
-			}
+		if validNonRoadSpan(text, loc[0], loc[1]) {
+			return loc[0], loc[1], true
 		}
-		runes := []rune(key)
-		if !endsWithAdminSuffix(key) && len(runes) > 0 && (runes[len(runes)-1] == '东' || runes[len(runes)-1] == '西' || runes[len(runes)-1] == '南' || runes[len(runes)-1] == '北') && regDirLandmarkSuffixRe.MatchString(tail) {
-			continue
-		}
-		if len(runes) == 2 && (runes[1] == '县' || runes[1] == '区' || runes[1] == '市') && start > 0 {
-			prev, _ := utf8.DecodeLastRuneInString(text[:start])
-			if isCJK(prev) && !regPrefixBoundary[prev] {
-				continue
-			}
-		}
-		if !endsWithAdminSuffix(key) && start > 0 && (runes[0] == '镇' || runes[0] == '乡' || runes[0] == '村' || runes[0] == '县' || runes[0] == '区' || runes[0] == '市') {
-			prev, _ := utf8.DecodeLastRuneInString(text[:start])
-			if isCJK(prev) && !regPrefixBoundary[prev] {
-				continue
-			}
-		}
-		return start, end, true
 	}
 	return 0, 0, false
 }
 
-// FindRegionMatchSpan resolves the best sub-span (code, startByte, endByte, ok) inside text.
-func FindRegionMatchSpan(text string) (string, int, int, bool) {
+func disambiguateCountyCode(key string, candidates []string, cityPrefix4, provPrefix2 string) string {
+	if cityPrefix4 != "" {
+		match := ""
+		count := 0
+		for _, code := range candidates {
+			if strings.HasPrefix(code, cityPrefix4) {
+				match = code
+				count++
+			}
+		}
+		if count == 1 {
+			return match
+		}
+	}
+	// Generic 2-rune *区 names (e.g. 东区/西区/矿区) require explicit prefecture city context.
+	runes := []rune(key)
+	if len(runes) == 2 && runes[1] == '区' {
+		return ""
+	}
+	if provPrefix2 != "" {
+		match := ""
+		count := 0
+		for _, code := range candidates {
+			if strings.HasPrefix(code, provPrefix2) {
+				match = code
+				count++
+			}
+		}
+		if count == 1 {
+			return match
+		}
+	}
+	return ""
+}
+
+// FindRegionMatchSpanWithParent resolves the best sub-span (code, startByte, endByte, ok), optionally constrained by parentCode.
+func FindRegionMatchSpanWithParent(text, parentCode string) (string, int, int, bool) {
 	ensureInit()
 	if text == "" {
 		return "", 0, 0, false
@@ -278,23 +299,20 @@ func FindRegionMatchSpan(text string) (string, int, int, bool) {
 	var lastCode string
 	var lastStart, lastEnd int
 	hasLast := false
-	if regCobrandPrefixRe.MatchString(text) {
-		pos := 0
-		for pos < len(text) {
-			loc := regCobrandHostRe.FindStringSubmatchIndex(text[pos:])
-			if loc == nil {
-				break
+	for _, loc := range regExtractMatcher.findAllMatches(text) {
+		rStart, rEnd := loc[0], loc[1]
+		winStart := 0
+		if rStart > 72 {
+			winStart = rStart - 72
+			for winStart < len(text) && !utf8.RuneStart(text[winStart]) {
+				winStart++
 			}
-			key := text[pos+loc[2] : pos+loc[3]]
-			lastCode = regExtractCodes[key]
-			lastStart = pos + loc[2]
-			lastEnd = pos + loc[3]
+		}
+		if regCobrandPrefixEndRe.MatchString(text[winStart:rStart]) && regCobrandSuffixStartRe.MatchString(text[rEnd:]) {
+			lastCode = regExtractCodes[text[rStart:rEnd]]
+			lastStart = rStart
+			lastEnd = rEnd
 			hasLast = true
-			_, w := utf8.DecodeRuneInString(text[pos+loc[0]:])
-			if w <= 0 {
-				w = 1
-			}
-			pos += loc[0] + w
 		}
 	}
 	if hasLast {
@@ -303,27 +321,50 @@ func FindRegionMatchSpan(text string) (string, int, int, bool) {
 	if s, e, ok := firstNonRoadMatch(regCountyMatcher, text); ok {
 		return regCounties[text[s:e]], s, e, true
 	}
-	if strings.Contains(text, "北京") {
-		for _, item := range beijingDisambigDists {
-			if idx := strings.Index(text, item.name); idx >= 0 {
-				return item.code, idx, idx + len(item.name), true
+	cs, ce, hasCity := firstNonRoadMatch(regCityMatcher, text)
+	ps, pe, hasProv := firstNonRoadMatch(regProvinceMatcher, text)
+	cityP4, provP2 := "", ""
+	if hasCity {
+		cCode := regCities[text[cs:ce]]
+		provP2 = cCode[:2]
+		if !strings.HasSuffix(cCode, "0000") {
+			cityP4 = cCode[:4]
+		}
+	} else if hasProv {
+		provP2 = regProvinces[text[ps:pe]][:2]
+	} else if IsSixDigits(parentCode) && parentCode != "000000" && parentCode != "100000" {
+		provP2 = parentCode[:2]
+		if !strings.HasSuffix(parentCode, "0000") {
+			cityP4 = parentCode[:4]
+		}
+	}
+	if cityP4 != "" || provP2 != "" {
+		for _, loc := range regAmbigCountyMatcher.findAllMatches(text) {
+			s, e := loc[0], loc[1]
+			if !validNonRoadSpan(text, s, e) {
+				continue
+			}
+			key := text[s:e]
+			if resolved := disambiguateCountyCode(key, regAmbiguousCounties[key], cityP4, provP2); resolved != "" {
+				return resolved, s, e, true
 			}
 		}
-	} else if strings.Contains(text, "长春") || strings.Contains(text, "吉林") {
-		if idx := strings.Index(text, "朝阳区"); idx >= 0 {
-			return "220104", idx, idx + len("朝阳区"), true
-		}
 	}
-	if s, e, ok := firstNonRoadMatch(regCityMatcher, text); ok {
-		return regCities[text[s:e]], s, e, true
+	if hasCity {
+		return regCities[text[cs:ce]], cs, ce, true
 	}
-	if s, e, ok := firstNonRoadMatch(regProvinceMatcher, text); ok {
-		return regProvinces[text[s:e]], s, e, true
+	if hasProv {
+		return regProvinces[text[ps:pe]], ps, pe, true
 	}
 	if loc := regCentralMinOrHQRe.FindStringIndex(text); loc != nil {
 		return "100000", loc[0], loc[1], true
 	}
 	return "", 0, 0, false
+}
+
+// FindRegionMatchSpan resolves the best sub-span (code, startByte, endByte, ok) inside text.
+func FindRegionMatchSpan(text string) (string, int, int, bool) {
+	return FindRegionMatchSpanWithParent(text, "")
 }
 
 // ResolveRegion resolves a Chinese region name or address string to a 6-digit GB/T 2260 code.
@@ -651,25 +692,24 @@ func refineProvinceDistrict(code string, texts []string) string {
 	if !IsSixDigits(code) || !strings.HasSuffix(code, "00") {
 		return code
 	}
-	prov2 := code[:2]
-	if prov2 == "11" {
-		for _, txt := range texts {
-			if txt == "" {
-				continue
-			}
-			for _, item := range beijingDisambigDists {
-				if strings.Contains(txt, item.name) {
-					return item.code
-				}
-			}
+	ensureInit()
+	prefix4 := ""
+	if !strings.HasSuffix(code, "0000") {
+		prefix4 = code[:4]
+	}
+	prefix2 := code[:2]
+	for _, txt := range texts {
+		if txt == "" {
+			continue
 		}
-	} else if prov2 == "22" {
-		for _, txt := range texts {
-			if txt == "" {
+		for _, loc := range regAmbigCountyMatcher.findAllMatches(txt) {
+			s, e := loc[0], loc[1]
+			if !validNonRoadSpan(txt, s, e) {
 				continue
 			}
-			if strings.Contains(txt, "朝阳区") && !strings.Contains(txt, "北京") {
-				return "220104"
+			key := txt[s:e]
+			if resolved := disambiguateCountyCode(key, regAmbiguousCounties[key], prefix4, prefix2); resolved != "" {
+				return resolved
 			}
 		}
 	}

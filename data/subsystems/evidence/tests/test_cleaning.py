@@ -2480,7 +2480,7 @@ def test_wave18c_reextract_legacy_snapshots_with_snapshot_ids_and_national_adapt
             {"s": latest_sid},
         ).scalar_one()
         fact = rev[0]
-        assert fact["location"]["code"] == "610700"
+        assert fact["location"]["code"] == "610726"
         ev_id = fact["location"]["prov"]["evidence_ref"]
         assert ev_id.startswith("ev_")
         stored_refs = set(conn.execute(text("SELECT id FROM evd_evidence_refs WHERE snapshot_id = :s"), {"s": latest_sid}).scalars().all())

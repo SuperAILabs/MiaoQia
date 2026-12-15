@@ -276,6 +276,68 @@ canonical_write_aliases:
     aliases: [海南电网公司]
   - canonical: 中国建筑第一工程局有限公司
     aliases: ["中国建筑一局(集团)有限公司", "中国建筑一局（集团）有限公司"]
+  - canonical: 中国移动通信集团北京有限公司
+    aliases: [中国移动通信集团有限公司北京分公司]
+  - canonical: 中国移动通信集团天津有限公司
+    aliases: [中国移动通信集团有限公司天津分公司]
+  - canonical: 中国移动通信集团河北有限公司
+    aliases: [中国移动通信集团有限公司河北分公司]
+  - canonical: 中国移动通信集团山西有限公司
+    aliases: [中国移动通信集团有限公司山西分公司]
+  - canonical: 中国移动通信集团内蒙古有限公司
+    aliases: [中国移动通信集团有限公司内蒙古分公司]
+  - canonical: 中国移动通信集团辽宁有限公司
+    aliases: [中国移动通信集团有限公司辽宁分公司]
+  - canonical: 中国移动通信集团吉林有限公司
+    aliases: [中国移动通信集团有限公司吉林分公司]
+  - canonical: 中国移动通信集团黑龙江有限公司
+    aliases: [中国移动通信集团有限公司黑龙江分公司]
+  - canonical: 中国移动通信集团上海有限公司
+    aliases: [中国移动通信集团有限公司上海分公司]
+  - canonical: 中国移动通信集团江苏有限公司
+    aliases: [中国移动通信集团有限公司江苏分公司]
+  - canonical: 中国移动通信集团浙江有限公司
+    aliases: [中国移动通信集团有限公司浙江分公司]
+  - canonical: 中国移动通信集团安徽有限公司
+    aliases: [中国移动通信集团有限公司安徽分公司]
+  - canonical: 中国移动通信集团福建有限公司
+    aliases: [中国移动通信集团有限公司福建分公司]
+  - canonical: 中国移动通信集团江西有限公司
+    aliases: [中国移动通信集团有限公司江西分公司]
+  - canonical: 中国移动通信集团山东有限公司
+    aliases: [中国移动通信集团有限公司山东分公司]
+  - canonical: 中国移动通信集团河南有限公司
+    aliases: [中国移动通信集团有限公司河南分公司]
+  - canonical: 中国移动通信集团湖北有限公司
+    aliases: [中国移动通信集团有限公司湖北分公司]
+  - canonical: 中国移动通信集团湖南有限公司
+    aliases: [中国移动通信集团有限公司湖南分公司]
+  - canonical: 中国移动通信集团广东有限公司
+    aliases: [中国移动通信集团有限公司广东分公司]
+  - canonical: 中国移动通信集团广西有限公司
+    aliases: [中国移动通信集团有限公司广西分公司]
+  - canonical: 中国移动通信集团海南有限公司
+    aliases: [中国移动通信集团有限公司海南分公司]
+  - canonical: 中国移动通信集团重庆有限公司
+    aliases: [中国移动通信集团有限公司重庆分公司]
+  - canonical: 中国移动通信集团四川有限公司
+    aliases: [中国移动通信集团有限公司四川分公司]
+  - canonical: 中国移动通信集团贵州有限公司
+    aliases: [中国移动通信集团有限公司贵州分公司]
+  - canonical: 中国移动通信集团云南有限公司
+    aliases: [中国移动通信集团有限公司云南分公司]
+  - canonical: 中国移动通信集团西藏有限公司
+    aliases: [中国移动通信集团有限公司西藏分公司]
+  - canonical: 中国移动通信集团陕西有限公司
+    aliases: [中国移动通信集团有限公司陕西分公司]
+  - canonical: 中国移动通信集团甘肃有限公司
+    aliases: [中国移动通信集团有限公司甘肃分公司]
+  - canonical: 中国移动通信集团青海有限公司
+    aliases: [中国移动通信集团有限公司青海分公司]
+  - canonical: 中国移动通信集团宁夏有限公司
+    aliases: [中国移动通信集团有限公司宁夏分公司]
+  - canonical: 中国移动通信集团新疆有限公司
+    aliases: [中国移动通信集团有限公司新疆分公司]
 
 # Prefix canonicalizations applied on write/cleaning and expanded bidirectionally in queries.
 canonical_write_prefix_aliases:
@@ -379,10 +441,64 @@ canonical_org_aliases:
     aliases: [中铁城建集团有限公司, 中铁城建]
   - canonical: 中国交通建设股份有限公司
     aliases: [中国交通建设股份有限公司, 中国交建, 中交建, 中交]
+  - canonical: 中交第一公路工程局有限公司
+    aliases: [中交第一公路工程局有限公司, 中交一公局]
+  - canonical: 中交第二公路工程局有限公司
+    aliases: [中交第二公路工程局有限公司, 中交二公局]
+  - canonical: 中交第三公路工程局有限公司
+    aliases: [中交第三公路工程局有限公司, 中交三公局]
+  - canonical: 中交第四公路工程局有限公司
+    aliases: [中交第四公路工程局有限公司, 中交四公局]
+  - canonical: 中交第一航务工程局有限公司
+    aliases: [中交第一航务工程局有限公司, 中交一航局]
+  - canonical: 中交第二航务工程局有限公司
+    aliases: [中交第二航务工程局有限公司, 中交二航局]
+  - canonical: 中交第三航务工程局有限公司
+    aliases: [中交第三航务工程局有限公司, 中交三航局]
+  - canonical: 中交第四航务工程局有限公司
+    aliases: [中交第四航务工程局有限公司, 中交四航局]
+  - canonical: 中交路桥建设有限公司
+    aliases: [中交路桥建设有限公司, 中交路建]
   - canonical: 中国电力建设集团有限公司
     aliases: [中国电力建设集团有限公司, 中国电建, 中电建]
+  - canonical: 中国水利水电第三工程局有限公司
+    aliases: [中国水利水电第三工程局有限公司, 水电三局]
+  - canonical: 中国水利水电第四工程局有限公司
+    aliases: [中国水利水电第四工程局有限公司, 水电四局]
+  - canonical: 中国水利水电第五工程局有限公司
+    aliases: [中国水利水电第五工程局有限公司, 水电五局]
+  - canonical: 中国水利水电第六工程局有限公司
+    aliases: [中国水利水电第六工程局有限公司, 水电六局]
+  - canonical: 中国水利水电第七工程局有限公司
+    aliases: [中国水利水电第七工程局有限公司, 水电七局]
+  - canonical: 中国水利水电第八工程局有限公司
+    aliases: [中国水利水电第八工程局有限公司, 水电八局]
+  - canonical: 中国水利水电第九工程局有限公司
+    aliases: [中国水利水电第九工程局有限公司, 水电九局]
+  - canonical: 中国水利水电第十工程局有限公司
+    aliases: [中国水利水电第十工程局有限公司, 水电十局]
+  - canonical: 中国水利水电第十一工程局有限公司
+    aliases: [中国水利水电第十一工程局有限公司, 水电十一局]
+  - canonical: 中国水利水电第十二工程局有限公司
+    aliases: [中国水利水电第十二工程局有限公司, 水电十二局]
+  - canonical: 中国水利水电第十三工程局有限公司
+    aliases: [中国水利水电第十三工程局有限公司, 水电十三局]
+  - canonical: 中国水利水电第十四工程局有限公司
+    aliases: [中国水利水电第十四工程局有限公司, 水电十四局]
+  - canonical: 中国水利水电第十五工程局有限公司
+    aliases: [中国水利水电第十五工程局有限公司, 水电十五局]
+  - canonical: 中国水利水电第十六工程局有限公司
+    aliases: [中国水利水电第十六工程局有限公司, 水电十六局]
+  - canonical: 中国电建集团华东勘测设计研究院有限公司
+    aliases: [中国电建集团华东勘测设计研究院有限公司, 华东院]
+  - canonical: 中国电建集团中南勘测设计研究院有限公司
+    aliases: [中国电建集团中南勘测设计研究院有限公司, 中南院]
   - canonical: 中国能源建设集团有限公司
     aliases: [中国能源建设集团有限公司, 中国能建, 中能建]
+  - canonical: 中国葛洲坝集团股份有限公司
+    aliases: [中国葛洲坝集团股份有限公司, 葛洲坝, 中国葛洲坝集团]
+  - canonical: 中国葛洲坝集团第一工程有限公司
+    aliases: [中国葛洲坝集团第一工程有限公司, 葛洲坝一公司]
   - canonical: 国家电网有限公司
     aliases: [国家电网有限公司, 国家电网, 国网]
   - canonical: 中国南方电网有限责任公司
@@ -454,7 +570,9 @@ canonical_org_aliases:
   - canonical: 华为技术有限公司
     aliases: [华为技术有限公司, 华为, Huawei]
   - canonical: "奇安信网神信息技术(北京)股份有限公司"
-    aliases: ["奇安信网神信息技术(北京)股份有限公司", 奇安信科技集团股份有限公司, 奇安信]
+    aliases: ["奇安信网神信息技术(北京)股份有限公司", 奇安信网神]
+  - canonical: 奇安信科技集团股份有限公司
+    aliases: [奇安信科技集团股份有限公司, 奇安信集团]
   - canonical: 中移系统集成有限公司
     aliases: [中移系统集成有限公司, 中移系统集成]
   - canonical: 中电信数智科技有限公司
@@ -501,6 +619,62 @@ canonical_org_aliases:
     aliases: [空军军医大学第一附属医院, 西京医院]
   - canonical: 南京鼓楼医院
     aliases: [南京鼓楼医院, 南京大学医学院附属鼓楼医院, 鼓楼医院]
+  - canonical: 中南大学湘雅二医院
+    aliases: [中南大学湘雅二医院, 湘雅二医院, 湘雅二院]
+  - canonical: 中南大学湘雅三医院
+    aliases: [中南大学湘雅三医院, 湘雅三医院, 湘雅三院]
+  - canonical: 中国医科大学附属第一医院
+    aliases: [中国医科大学附属第一医院, 医大一院, 中国医大一院]
+  - canonical: 中国医科大学附属盛京医院
+    aliases: [中国医科大学附属盛京医院, 盛京医院]
+  - canonical: 南方医科大学南方医院
+    aliases: [南方医科大学南方医院, 南方医院]
+  - canonical: 广东省中医院
+    aliases: [广东省中医院, 广州中医药大学第二附属医院]
+  - canonical: 中山大学肿瘤防治中心
+    aliases: [中山大学肿瘤防治中心, 中山大学附属肿瘤医院, 中肿]
+  - canonical: 中山大学附属第三医院
+    aliases: [中山大学附属第三医院, 中山三院]
+  - canonical: 中山大学孙逸仙纪念医院
+    aliases: [中山大学孙逸仙纪念医院, 中山二院, 中山大学附属第二医院]
+  - canonical: 浙江省人民医院
+    aliases: [浙江省人民医院, 杭州医学院附属人民医院]
+  - canonical: 西安交通大学第一附属医院
+    aliases: [西安交通大学第一附属医院, 西交大一附院, 西交一附院]
+  - canonical: 重庆医科大学附属第一医院
+    aliases: [重庆医科大学附属第一医院, 重医附一院, 重医一院]
+  - canonical: 陆军军医大学第一附属医院
+    aliases: [陆军军医大学第一附属医院, 西南医院]
+  - canonical: 陆军军医大学第二附属医院
+    aliases: [陆军军医大学第二附属医院, 新桥医院]
+  - canonical: 福建医科大学附属协和医院
+    aliases: [福建医科大学附属协和医院, 福建协和医院]
+  - canonical: 福建医科大学附属第一医院
+    aliases: [福建医科大学附属第一医院, 福医附一院]
+  - canonical: 福建省立医院
+    aliases: [福建省立医院, 福州大学附属省立医院]
+  - canonical: 哈尔滨医科大学附属第一医院
+    aliases: [哈尔滨医科大学附属第一医院, 哈医大一院]
+  - canonical: 哈尔滨医科大学附属第二医院
+    aliases: [哈尔滨医科大学附属第二医院, 哈医大二院]
+  - canonical: 河南省人民医院
+    aliases: [河南省人民医院, 郑州大学人民医院]
+  - canonical: 武汉大学人民医院
+    aliases: [武汉大学人民医院, 湖北省人民医院]
+  - canonical: 武汉大学中南医院
+    aliases: [武汉大学中南医院, 中南医院]
+  - canonical: 南昌大学第一附属医院
+    aliases: [南昌大学第一附属医院, 南大一附院]
+  - canonical: 广西医科大学第一附属医院
+    aliases: [广西医科大学第一附属医院, 广西医科大一附院]
+  - canonical: 天津医科大学总医院
+    aliases: [天津医科大学总医院, 天津总医院]
+  - canonical: 山西白求恩医院
+    aliases: [山西白求恩医院, 山西医学科学院]
+  - canonical: 中日友好医院
+    aliases: [中日友好医院, 中日医院]
+  - canonical: 北京积水潭医院
+    aliases: [北京积水潭医院, 首都医科大学附属北京积水潭医院]
   - canonical: 深信服科技股份有限公司
     aliases: [深信服科技股份有限公司, 深信服, Sangfor]
   - canonical: 杭州海康威视数字技术股份有限公司
@@ -618,3 +792,58 @@ umbrella_org_query_aliases:
       - 中铁上海设计院
       - 中铁物资
     excludes: [中铁建工]
+  - triggers: [奇安信]
+    expands_to:
+      - 奇安信
+      - 奇安信科技集团股份有限公司
+      - "奇安信网神信息技术(北京)股份有限公司"
+    excludes: []
+  - triggers: [中国建筑集团有限公司, 中国建筑, 中建集团, 中建]
+    expands_to:
+      - 中国建筑集团有限公司
+      - 中建一局
+      - 中建二局
+      - 中建三局
+      - 中建四局
+      - 中建五局
+      - 中建六局
+      - 中建七局
+      - 中建八局
+    excludes: []
+  - triggers: [中国交通建设股份有限公司, 中国交建, 中交建, 中交]
+    expands_to:
+      - 中国交通建设股份有限公司
+      - 中交一公局
+      - 中交二公局
+      - 中交三公局
+      - 中交四公局
+      - 中交一航局
+      - 中交二航局
+      - 中交三航局
+      - 中交四航局
+      - 中交路建
+    excludes: []
+  - triggers: [中国电力建设集团有限公司, 中国电建, 中电建]
+    expands_to:
+      - 中国电力建设集团有限公司
+      - 水电三局
+      - 水电四局
+      - 水电五局
+      - 水电六局
+      - 水电七局
+      - 水电八局
+      - 水电九局
+      - 水电十局
+      - 水电十一局
+      - 水电十二局
+      - 水电十三局
+      - 水电十四局
+      - 水电十五局
+      - 水电十六局
+    excludes: []
+  - triggers: [中国能源建设集团有限公司, 中国能建, 中能建]
+    expands_to:
+      - 中国能源建设集团有限公司
+      - 中国葛洲坝集团股份有限公司
+      - 葛洲坝
+    excludes: []

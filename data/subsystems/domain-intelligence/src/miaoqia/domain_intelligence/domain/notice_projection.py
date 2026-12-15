@@ -13,9 +13,6 @@ import re
 
 from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.fingerprint import (
-    EPC_TAIL_SERVICE_RE as _EPC_TAIL_SERVICE_RE,
-    JOINT_WORKS_SUP_RE as _JOINT_WORKS_SUP_RE,
-    WORKS_CONSTRUCTION_EXEMPT_RE as _WORKS_CONSTRUCTION_EXEMPT_RE,
     extract_subproject_or_lot_token,
     is_junk_project_code,
 )
@@ -44,18 +41,11 @@ _UNIT_RATE_INLINE_RE = re.compile(
     r"(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\u4e00-\u9fff])",
     re.IGNORECASE,
 )
-_JUNK_LOT_NAME_PREFIX_RE = re.compile(r"^[□■☑✓√¨£￡]")
-_JUNK_LOT_NAME_CLAUSE_RE = re.compile(
-    r"^(?:允许进口|不允许进口|不接受进口|接受进口|是否允许进口|专门面向|非专门面向|是否专门面向|中标(?:人|供应商)|成交供应商|投标人)"
-    r"|(?:严格按合同约定|按招标文件要求|响应招标文件|详见(?:招标|采购|磋商|谈判)?文件|详见附件|未提供不分包声明)"
-)
-
-
 def _clean_lot_name(raw: str | None) -> str | None:
     if not isinstance(raw, str):
         return None
     s = raw.strip()
-    if not s or _JUNK_LOT_NAME_PREFIX_RE.match(s) or _JUNK_LOT_NAME_CLAUSE_RE.search(s):
+    if not s or _canon.is_junk_lot_name(s):
         return None
     return s
 _TOTAL_INVEST_RAW_RE = re.compile(r"总投资|概算总投资")
@@ -69,49 +59,6 @@ _TINY_UNIT_RATE_TITLE_RE = re.compile(r"推土机|挖掘机|装载机|机械|地
 _EMALL_SMALL_ORDER_RE = re.compile(
     r"网上超市|电子卖场|政采云超市|徽采云|竞价超市|定点直购"
 )
-_OEM_AUTH_REQ_POS_RE = re.compile(
-    r"(?:原厂|制造商|生产厂家|生产厂商|生产企业|品牌|产品|代理商|经销|总代理|厂商)\s*(?:项目)?(?:专项)?(?:授权|售后服务承诺)|授权书|授权函|售后服务承诺函"
-)
-_OEM_AUTH_REQ_NEG_RE = re.compile(r"无需提供|不要求提供|不得要求提供|不须提供|无需原厂授权")
-_NEGATED_SME_MARKERS = (
-    "非专门面向",
-    "不属于专门面向",
-    "不专门面向",
-    "不是专门面向",
-    "未专门面向",
-    "非面向中小企业",
-    "不面向中小企业",
-    "不适用",
-    "不宜专门面向",
-    "不适宜专门面向",
-    "是否专门面向中小企业：否",
-    "是否专门面向中小企业:否",
-    "专门面向中小企业：否",
-    "专门面向中小企业:否",
-    "是否专门面向中小企业采购：否",
-    "是否专门面向中小企业采购:否",
-    "专门面向中小企业采购：否",
-    "专门面向中小企业采购:否",
-    "是否专门面向中小企业采购项目：否",
-    "是否专门面向中小企业采购项目:否",
-)
-
-
-_NON_RESERVED_SME_MARKERS = (
-    "预留采购份额或价格折扣",
-    "或价格折扣",
-    "价格评审优惠",
-    "评审价格扣除",
-    "享受价格扣除",
-)
-_SME_HAS_CHECKED_RE = re.compile(r"[■☑✓√þ]|(?:^|[\s：:，,])R(?=(?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利))")
-_SME_HAS_UNCHECKED_RE = re.compile(r"[□¨£￡]")
-_SME_UNCHECKED_CLAUSE_RE = re.compile(r"[□¨£￡]\s*[^■☑✓√þ□¨£￡。；;，,\n]+")
-_SME_STANDALONE_R_RE = re.compile(r"(^|[\s：:，,])R(?=(?:专门)?(?:中小|小微|中型|小型|微型|监狱|福利))")
-_SME_GLYPH_TRANS = str.maketrans({ch: " " for ch in "￡£■□☑√✓●◆▪·þ¨▇"})
-_SME_TITLE_SUFFIX_RE = re.compile(r"(?:项目|公告|公示)[。；，,！!]*$")
-_SME_POLICY_CUE_RE = re.compile(r"专门面向|预留|价格扣除|价格评审|评审优惠|监狱企业|残疾人福利|政策|扶持|中小企业声明函")
-_SME_RESERVED_POS_RE = re.compile(r"专门面向|预留|仅限.{0,6}(?:中小|小微|小型|微型)|仅面向.{0,6}(?:中小|小微|小型|微型)")
 
 
 def _normalize_brand(raw: str, *, is_medical: bool = False) -> str:
@@ -123,47 +70,16 @@ def _matching_brands(text: str, *, is_medical: bool = False, strong_only: bool =
 
 
 def _clean_sme_policy(value: str | None) -> str | None:
-    if not isinstance(value, str):
-        return None
-    cleaned = value.strip()
-    if not cleaned:
-        return None
-    if ("□" in cleaned or "" in cleaned) and not _SME_HAS_CHECKED_RE.search(cleaned) and "￡" not in cleaned:
-        return None
-    if _SME_HAS_CHECKED_RE.search(cleaned) and _SME_HAS_UNCHECKED_RE.search(cleaned):
-        cleaned = _SME_UNCHECKED_CLAUSE_RE.sub(" ", cleaned)
-    cleaned = cleaned.translate(_SME_GLYPH_TRANS)
-    cleaned = _SME_STANDALONE_R_RE.sub(r"\1 ", cleaned).lstrip("R ")
-    cleaned = " ".join(cleaned.split()).replace(" ：", "：").replace("： ", "：").replace(" 。", "。")
-    return cleaned.strip() or None
+    return _canon.clean_sme_policy(value)
 
 
 def _is_negated_sme_policy(value: str | None) -> bool:
-    if not value:
-        return False
-    compact = "".join(value.split())
-    if _SME_TITLE_SUFFIX_RE.search(compact) and not _SME_POLICY_CUE_RE.search(compact):
-        return True
-    if any(marker in compact for marker in _NEGATED_SME_MARKERS):
-        return True
-    if "专门面向" not in compact and any(marker in compact for marker in _NON_RESERVED_SME_MARKERS):
-        return True
-    return False
+    return _canon.is_negated_sme_policy(value)
 
 
 def _classify_sme_reserved(raw: str | None) -> bool | None:
     """Deterministically classify whether an SME policy clause reserves procurement strictly for SMEs."""
-    cleaned = _clean_sme_policy(raw)
-    if not cleaned:
-        return None
-    compact = "".join(cleaned.split())
-    if _SME_TITLE_SUFFIX_RE.search(compact) and not _SME_POLICY_CUE_RE.search(compact):
-        return None
-    if _is_negated_sme_policy(cleaned):
-        return False
-    if _SME_RESERVED_POS_RE.search(compact):
-        return True
-    return None
+    return _canon.classify_sme_reserved(raw)
 
 
 def _is_junk_brand(value: str | None, *, is_medical: bool = False) -> bool:
@@ -821,32 +737,11 @@ _STRICT_NON_ELIGIBILITY_NOTICE_TYPES = frozenset({
     "candidate", "contract", "acceptance", "termination", "failure",
 })
 is_disqualification_reason_text = _canon.is_disqualification_reason_text
-_BRANCH_SUFFIX_STRIP_RE = re.compile(r"(公司|集团|院|所)(?:[（(]?[\u4e00-\u9fffA-Za-z0-9]{1,10}[）)]?)?(?:分公司|办事处|营业部|代表处)$")
-
-
 def _owner_brands_exact_or_branch(org: object, *, allow_branch_strip: bool = False) -> tuple[str, ...]:
     if not isinstance(org, dict):
         return ()
     raw = org.get("name_raw")
-    if not isinstance(raw, str) or not raw.strip():
-        return ()
-    candidates = [raw.strip()]
-    cleaned = _canon.clean_org_name(raw)
-    if cleaned and cleaned not in candidates:
-        candidates.append(cleaned)
-    if allow_branch_strip:
-        for base in list(candidates):
-            stripped = _BRANCH_SUFFIX_STRIP_RE.sub(r"\1", base).strip()
-            if stripped and stripped not in candidates:
-                candidates.append(stripped)
-    out: list[str] = []
-    seen: set[str] = set()
-    for c in candidates:
-        for ob in _canon.owner_brands_for_org(c):
-            if ob and ob not in seen:
-                seen.add(ob)
-                out.append(ob)
-    return tuple(out)
+    return _canon.owner_brands_exact_or_branch(raw if isinstance(raw, str) else None, allow_branch_strip=allow_branch_strip)
 
 
 def _collect_brand_mask_orgs(fact: dict) -> tuple[str, ...]:
@@ -1073,13 +968,21 @@ def extract_search_metadata_fields(fact: dict) -> dict:
 
     raw_brand_parts: list[str] = []
     raw_model_parts: list[str] = []
+    aw_brand_parts: list[str] = []
+    aw_item_names: list[str] = []
+    aw_model_parts: list[str] = []
 
     def _collect_item_fields(item: dict, *, is_awarded: bool) -> None:
-        _add_bounded_unique(item_names, seen_item_names, item_names_bytes, _text_value(item.get("name")))
+        item_name_val = _text_value(item.get("name"))
+        _add_bounded_unique(item_names, seen_item_names, item_names_bytes, item_name_val)
         _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("spec")))
         if is_awarded:
             brand_val = _text_value(item.get("brand"))
             model_val = _text_value(item.get("model"))
+            if item_name_val:
+                aw_item_names.append(item_name_val)
+            if model_val:
+                aw_model_parts.append(model_val)
         else:
             brand_val = _text_value(item.get("brand_required"))
             model_val = _text_value(item.get("model_required"))
@@ -1087,13 +990,26 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, model_val)
             raw_model_parts.append(model_val)
         if brand_val:
-            raw_brand_parts.extend(_split_brands_safe(brand_val))
+            parts = _split_brands_safe(brand_val)
+            raw_brand_parts.extend(parts)
+            if is_awarded:
+                aw_brand_parts.extend(parts)
         mfr_obj = item.get("manufacturer")
         if isinstance(mfr_obj, dict) and isinstance(mfr_obj.get("name_raw"), str) and mfr_obj["name_raw"].strip():
-            raw_brand_parts.extend(_split_brands_safe(mfr_obj["name_raw"].strip()))
+            m_parts = _split_brands_safe(mfr_obj["name_raw"].strip())
+            raw_brand_parts.extend(m_parts)
+            if is_awarded:
+                aw_brand_parts.extend(m_parts)
         for cat in item.get("categories") or []:
             if isinstance(cat, dict):
-                _add_unique(categories, seen_categories, cat.get("code"))
+                code_val = cat.get("code")
+                _add_unique(categories, seen_categories, code_val)
+                if cat.get("scheme") == "gov-procurement-catalog" and isinstance(code_val, str):
+                    pcat_mapped, subj_mapped = _canon.classify_catalog_code(code_val)
+                    if pcat_mapped:
+                        lot_proc_categories.add(pcat_mapped)
+                    for sc_mapped in subj_mapped:
+                        _add_unique(categories, seen_categories, sc_mapped)
 
     def _collect_conditions(cond: object) -> None:
         if not isinstance(cond, dict):
@@ -1135,7 +1051,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
                         continue
                     _add_bounded_unique(requirements, seen_requirements, requirements_bytes, rtext)
                     if req.get("kind") == "authorization" and rtext:
-                        if _OEM_AUTH_REQ_POS_RE.search(rtext) and not _OEM_AUTH_REQ_NEG_RE.search(rtext):
+                        oem_req, has_sig = _canon.extract_oem_auth_required((rtext,))
+                        if has_sig and oem_req:
                             auth_vals.add(True)
                     grade = _text_value(req.get("grade_required"))
                     if grade and (not rtext or grade not in rtext):
@@ -1289,18 +1206,18 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     contract_obj = fact.get("contract")
     if isinstance(contract_obj, dict):
-        for parent in _owner_brands_exact_or_branch(contract_obj.get("supplier"), allow_branch_strip=False):
+        for parent in _owner_brands_exact_or_branch(contract_obj.get("supplier"), allow_branch_strip=True):
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     for lot in fact.get("lots") or []:
         if not isinstance(lot, dict):
             continue
         for br in lot.get("bid_results") or []:
             if isinstance(br, dict) and (br.get("is_winner") is True or (br.get("stage") == "award" and br.get("is_winner") is not False)):
-                for parent in _owner_brands_exact_or_branch(br.get("bidder"), allow_branch_strip=False):
+                for parent in _owner_brands_exact_or_branch(br.get("bidder"), allow_branch_strip=True):
                     _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
         for br in lot.get("winners") or []:
             if isinstance(br, dict) and br.get("is_winner") is not False:
-                for parent in _owner_brands_exact_or_branch(br.get("bidder"), allow_branch_strip=False):
+                for parent in _owner_brands_exact_or_branch(br.get("bidder"), allow_branch_strip=True):
                     _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     for cleaned_c in canon_specs:
         _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, cleaned_c)
@@ -1319,6 +1236,27 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             if sv not in seen_sem_tags:
                 seen_sem_tags.add(sv)
                 merged_semantic_tags.append(sv)
+    eff_winner_names = list(winner_names)
+    if (
+        fact.get("notice_type") == "single_source"
+        and isinstance(single_source, dict)
+        and isinstance(single_source.get("name_raw"), str)
+        and single_source["name_raw"].strip()
+    ):
+        eff_winner_names.append(single_source["name_raw"].strip())
+    awarded_item_brands, _ = collect_canonical_brands_from_parts(
+        raw_brand_parts=aw_brand_parts,
+        item_names=aw_item_names,
+        raw_model_parts=aw_model_parts,
+        is_medical=is_medical,
+    )
+    is_maintenance = any(k in title_str for k in ("维保", "维修", "保养", "保修", "运维", "维护"))
+    brands = _canon.filter_oem_single_winner_brands(
+        brands,
+        winner_names=eff_winner_names,
+        awarded_item_brands=awarded_item_brands,
+        is_maintenance=is_maintenance,
+    )
     if not is_medical and "富士施乐" in brands and "富士" in brands:
         brands = [b for b in brands if b != "富士"]
 
@@ -2200,7 +2138,14 @@ def extract_notice_current(
             if isinstance(item, dict):
                 for cat in item.get("categories") or []:
                     if isinstance(cat, dict):
-                        _add_unique(categories, seen_categories, cat.get("code"))
+                        code_val = cat.get("code")
+                        _add_unique(categories, seen_categories, code_val)
+                        if cat.get("scheme") == "gov-procurement-catalog" and isinstance(code_val, str):
+                            pcat_mapped, subj_mapped = _canon.classify_catalog_code(code_val)
+                            if pcat_mapped:
+                                lot_proc_categories.add(pcat_mapped)
+                            for sc_mapped in subj_mapped:
+                                _add_unique(categories, seen_categories, sc_mapped)
         is_amend_notice = fact.get("notice_type") in ("amendment", "clarification")
         lot_bid_sub: datetime | None = None
         for ddl in lot.get("deadlines") or []:
