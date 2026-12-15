@@ -748,7 +748,15 @@ class TenderNoticeExtractor:
                     if nb["kind"] == "table" or _is_top_section_end(ntext, start_is_cn) or _TOP_REQ_HEADING_RE.match(ntext):
                         break
                     nstripped = ntext.strip()
-                    if not nstripped or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped) or any(k in nstripped[:24] for k in _disq_stop_heads):
+                    if (
+                        not nstripped
+                        or _UNCHECKED_BOX_RE.match(nstripped)
+                        or _DECIMAL_CLAUSE_RE.match(nstripped)
+                        or _CN_SUBHEADING_RE.match(nstripped)
+                        or re.match(r"^[（(]\s*\d+\s*[）)]", nstripped)
+                        or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped)
+                        or any(k in nstripped[:24] for k in _disq_stop_heads)
+                    ):
                         break
                     if _is_disq(nstripped):
                         break
@@ -868,7 +876,16 @@ class TenderNoticeExtractor:
                         if nb["kind"] == "table" or _is_top_section_end(ntext, start_is_cn) or _ZCY_REQ_HEADING_RE.match(ntext.strip()):
                             break
                         nstripped = ntext.strip()
-                        if not nstripped or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped) or _is_disq(nstripped) or any(k in nstripped[:24] for k in _disq_stop_heads):
+                        if (
+                            not nstripped
+                            or _TOP_REQ_HEADING_RE.match(nstripped)
+                            or _UNCHECKED_BOX_RE.match(nstripped)
+                            or _DECIMAL_CLAUSE_RE.match(nstripped)
+                            or _CN_SUBHEADING_RE.match(nstripped)
+                            or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped)
+                            or _is_disq(nstripped)
+                            or any(k in nstripped[:24] for k in _disq_stop_heads)
+                        ):
                             break
                         if _SUB_REQ_BLOCK_RE.match(nstripped) or len(nstripped) >= 6:
                             end_block = nb["index"]

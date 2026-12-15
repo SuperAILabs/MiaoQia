@@ -116,6 +116,8 @@ def test_zhejiang_ggzy_checkbox_and_colonless_epc_eligibility():
     <p>☑3.2 具备有效的企业安全生产许可证，企业主要负责人（法定代表人、企业经理、企业分管安全生产的副经理、企业技术负责人）具有对应有效的安全生产考核合格证书；</p>
     <p>□3.3 自 年 月 日以来□承接过/□完成过 业绩；</p>
     <p>3.4 本次招标□接受/☑不接受联合体投标。</p>
+    <p>（4）拟派项目主要成员的委派要求：</p>
+    <p>（5） 联合体投标的其他要求</p>
     <p>□3.5 （招标人需要增加的、符合法律法规的其他要求）；</p>
     <p>□3.6 面向中小企业招标的，投标人（或联合体中的中小企业）须为中小企业，并提供《</p>
     <p>中小企业声明函》。</p>
@@ -144,6 +146,13 @@ def test_zhejiang_ggzy_checkbox_and_colonless_epc_eligibility():
     assert any(k == "credit" and "建筑市场严重失信名单" in t for k, t in reqs)
     assert any(k == "credit" and "无行贿犯罪记录" in t for k, t in reqs)
 
-    # Unchecked template clauses must never be emitted or glued onto active clauses.
-    assert not any("自 年 月 日以来" in t or "招标人需要增加的" in t or "中小企业声明函" in t for _, t in reqs)
+    # Unchecked template clauses and empty sibling headings must never be emitted or glued onto active clauses.
+    assert not any(
+        "自 年 月 日以来" in t
+        or "招标人需要增加的" in t
+        or "中小企业声明函" in t
+        or "拟派项目主要成员的委派要求" in t
+        or "联合体投标的其他要求" in t
+        for _, t in reqs
+    )
     assert len(reqs) == 7
