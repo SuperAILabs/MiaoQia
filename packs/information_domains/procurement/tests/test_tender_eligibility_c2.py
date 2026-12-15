@@ -156,3 +156,48 @@ def test_zhejiang_ggzy_checkbox_and_colonless_epc_eligibility():
         for _, t in reqs
     )
     assert len(reqs) == 7
+
+
+def test_csg_colspan_banner_eligibility_tables_no_header_bloat():
+    """Regression: colspan banner rows (通用资格要求 / 专用资格要求) must not emit header/seq cells or leak across lots."""
+    html = """
+    <h1>某省电网2026年第三批工程类公开框架招标采购项目招标公告</h1>
+    <p>招标人：某省电网建设有限责任公司</p>
+    <table>
+      <tr><th>序号</th><th>标的名称</th><th>标段号</th><th>标段名称</th><th>预计采购金额（万元）</th></tr>
+      <tr><td>1</td><td>500kV线路工程(地基基础)</td><td>1-1</td><td>一标段500kV线路工程(地基基础)</td><td>5000</td></tr>
+      <tr><td>1</td><td>500kV线路工程(地基基础)</td><td>1-2</td><td>二标段500kV线路工程(地基基础)</td><td>5000</td></tr>
+      <tr><td>2</td><td>220kV生产项目施工</td><td>2-1</td><td>三标段220kV生产项目施工</td><td>3000</td></tr>
+    </table>
+    <p>三、投标人资格要求</p>
+    <table>
+      <tr><td colspan="2">通用资格要求</td></tr>
+      <tr><td>序号</td><td>内容</td></tr>
+      <tr><td>1</td><td>在中华人民共和国境内注册，持有合法有效的企业法人营业执照。</td></tr>
+      <tr><td>2</td><td>未在国家企业信用信息公示系统中列入严重违法失信企业名单。</td></tr>
+    </table>
+    <table>
+      <tr><td colspan="3">专用资格要求</td></tr>
+      <tr><td>序号</td><td>内容</td><td>关联标的/标包/标段</td></tr>
+      <tr><td>1</td><td>必须持有合法有效的输变电工程专业承包一级资质或地基基础专业承包三级资质。</td><td>500kV线路工程(地基基础)</td></tr>
+      <tr><td>2</td><td>持有合法有效的电力工程施工总承包二级及以上资质与安全生产许可证。</td><td>220kV生产项目施工</td></tr>
+    </table>
+    <p>四、招标文件的获取</p>
+    <p>获取时间：2026年12月10日至2026年12月17日</p>
+    """
+    fact = _run(html, "snp_" + "c" * 25 + "1")
+    lots = {l["lot_key"]: [r["text"]["value"] for r in (l.get("requirements") or [])] for l in fact["lots"]}
+    assert set(lots) == {"1-1", "1-2", "2-1"}
+
+    forbidden = {"序号", "内容", "关联标的/标包/标段", "1", "2"}
+    for lkey, texts in lots.items():
+        assert len(texts) == 3, (lkey, texts)
+        assert not (set(texts) & forbidden), (lkey, texts)
+        assert any("企业法人营业执照" in t for t in texts)
+        assert any("严重违法失信企业名单" in t for t in texts)
+
+    for lkey in ("1-1", "1-2"):
+        assert any("输变电工程专业承包一级资质" in t for t in lots[lkey])
+        assert not any("电力工程施工总承包二级" in t for t in lots[lkey])
+    assert any("电力工程施工总承包二级" in t for t in lots["2-1"])
+    assert not any("输变电工程专业承包一级资质" in t for t in lots["2-1"])

@@ -115,8 +115,17 @@ _DECIMAL_CLAUSE_RE = re.compile(r"^[☑✓✔√■]?\s*(\d+\.\d+(?:\.\d+)*)\s*(
 _CN_SUBHEADING_RE = re.compile(r"^[（(][一二三四五六七八九十]+[）)]")
 _PROCEDURAL_ELIG_RE = re.compile(r"^(?:本次招标)?资格审查(?:方式)?(?:采用|实行|为)?\s*资格(?:后审|预审)(?:的方式)?[。；;]?$")
 _ZCY_REQ_HEADING_RE = re.compile(r"^(\d+)[.．、](?!\d)\s*(.+)$")
-_ELIG_TABLE_LOT_HDR_RE = re.compile(r"^(?:包号|标段|标段号|标包|标包号|分包|分包号|采购包)$")
+_ELIG_TABLE_LOT_HDR_RE = re.compile(
+    r"^(?:包号|标段|标段号|标包|标包号|分包|分包号|采购包"
+    r"|关联标的(?:/标包)?(?:/标段)?|适用标段|适用标包|对应标段|对应标包|标的/标包/标段)$"
+)
 _ELIG_TABLE_REQ_HDR_RE = re.compile(r"资格|资质|条件|要求|业绩|信用|信誉|项目经理|项目负责人|财务")
+_ELIG_TABLE_SEQ_HDR_RE = re.compile(r"^(?:序号|编号|项号|条目)$")
+_ELIG_TABLE_CONTENT_HDR_RE = re.compile(r"^(?:内容|具体内容|要求内容|资格要求内容|主要内容|具体要求)$")
+_ELIG_TABLE_ALL_LOTS_RE = re.compile(r"^(?:全部|所有|全部标段|全部标包|所有标段|所有标包|通用|均适用|/|—|-)$")
+_ELIG_TABLE_JUNK_CELL_RE = re.compile(
+    r"^(?:\d+(?:\.\d+)?|序号|编号|项号|内容|要求|备注|说明|标的|标段|标包|关联标的(?:/标包)?(?:/标段)?)$"
+)
 _DEADLINE_SECTION_ALT_RE = re.compile(r"^(?:【[^】]{2,30}】|（[一二三四五六七八九十]+）\s*\S|[一二三四五六七八九十]+\s*[、.．]\s*\S)")
 _PARA_LOT_BLOCK_RE = re.compile(
     r"^\s*(?:第\s*([一二三四五六七八九十\d]+)\s*(?:采购包|包件|标段|标包|分包|包)"
@@ -159,7 +168,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.19"
+    version = "0.5.20"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -574,9 +583,53 @@ class TenderNoticeExtractor:
                                 break
         return out
 
-    def _requirements(self, doc: Document, ctx: ExtractionContext, lot_key: str) -> list[dict]:
+    def _requirements(
+        self, doc: Document, ctx: ExtractionContext, lot_key: str, lot_obj: dict | None = None
+    ) -> list[dict]:
         """资格要求章节中的条目：支持 (n)类别、3.1.1/3.3/3.4、政采 1./2./3. 及表格资格要求。"""
         _disq_stop_heads = disqualification_stop_headings()
+
+        lot_group_num = lot_key.split("-", 1)[0] if "-" in lot_key else lot_key
+        lot_scope_tokens: set[str] = set()
+
+        def _add_scope_token(raw_tok: object) -> None:
+            if not isinstance(raw_tok, str):
+                return
+            norm_tok = re.sub(r"\s+", "", raw_tok)
+            if not norm_tok:
+                return
+            lot_scope_tokens.add(norm_tok)
+            stripped_tag = re.sub(r"^【[^】]+】", "", norm_tok)
+            if stripped_tag:
+                lot_scope_tokens.add(stripped_tag)
+
+        if isinstance(lot_obj, dict):
+            _add_scope_token((lot_obj.get("name") or {}).get("value") if isinstance(lot_obj.get("name"), dict) else None)
+            for it in lot_obj.get("items") or ():
+                if isinstance(it, dict) and isinstance(it.get("name"), dict):
+                    _add_scope_token(it["name"].get("value"))
+
+        def _matches_lot_scope(raw_lk: str) -> bool:
+            raw_norm = re.sub(r"\s+", "", raw_lk)
+            if not raw_norm or _ELIG_TABLE_ALL_LOTS_RE.fullmatch(raw_norm):
+                return True
+            if not is_footnote_or_junk_lot_key(raw_lk) and (
+                _TENDER_LOT_KEY_STRIP_RE.fullmatch(raw_norm)
+                or ALPHANUM_LOT_CODE_RE.fullmatch(raw_norm.upper() if raw_norm.isascii() else raw_norm)
+                or re.fullmatch(r"\d+(?:-\d+)?", raw_norm)
+            ):
+                norm_k = _normalize_tender_lot_key(raw_lk)
+                return norm_k == lot_key or ("-" in lot_key and norm_k == lot_group_num)
+            m_tag = re.match(r"^【\s*(\d+)\s*】", raw_norm)
+            if m_tag and lot_group_num.isdigit():
+                return m_tag.group(1) == lot_group_num
+            if not lot_scope_tokens:
+                return True
+            return any(
+                raw_norm == tok
+                or (len(raw_norm) >= 4 and len(tok) >= 4 and (raw_norm in tok or tok in raw_norm))
+                for tok in lot_scope_tokens
+            )
 
         def _is_disq(txt: str) -> bool:
             return is_tender_disqualification_block(txt) or is_disqualification_reason_text(txt)
@@ -608,40 +661,65 @@ class TenderNoticeExtractor:
             if not pgrid.rows:
                 return []
             tbl_reqs: list[dict] = []
+            r0_cells = [c for c in pgrid.rows[0] if c is not None and c.text.strip()]
+            r0_origins = {(c.origin_row, c.origin_col) for c in r0_cells}
+            banner_text = ""
+            hdr_row_idx = 0
+            if len(r0_origins) == 1 and len(pgrid.rows[0]) >= 2 and len(pgrid.rows) >= 3:
+                banner_text = _clean_kv_label(r0_cells[0].text)
+                hdr_row_idx = 1
+            data_start = hdr_row_idx + 1
+
             # 1. Check horizontal multi-column eligibility table (header row with req/lot columns)
-            hdr_row = pgrid.rows[0]
+            hdr_row = pgrid.rows[hdr_row_idx]
             hdr_texts = [_clean_kv_label(c.text) if c is not None else "" for c in hdr_row]
             all_th = bool(hdr_row) and all(c.is_header for c in hdr_row if c is not None and c.text.strip())
             lot_col = next((i for i, h in enumerate(hdr_texts) if _ELIG_TABLE_LOT_HDR_RE.fullmatch(h)), None)
-            req_cols = [
-                (i, hdr_row[i].text.strip())
-                for i, h in enumerate(hdr_texts)
-                if i != lot_col and h and _ELIG_TABLE_REQ_HDR_RE.search(h)
-            ]
-            if req_cols and (len(hdr_texts) >= 3 or all_th or lot_col is not None) and len(pgrid.rows) >= 2:
+            banner_has_req = bool(banner_text and _ELIG_TABLE_REQ_HDR_RE.search(banner_text))
+            req_cols: list[tuple[int, str]] = []
+            for i, h in enumerate(hdr_texts):
+                if i == lot_col or not h or _ELIG_TABLE_SEQ_HDR_RE.fullmatch(h):
+                    continue
+                if _ELIG_TABLE_REQ_HDR_RE.search(h):
+                    cell = hdr_row[i]
+                    if cell is not None:
+                        req_cols.append((i, cell.text.strip()))
+                elif banner_has_req and _ELIG_TABLE_CONTENT_HDR_RE.fullmatch(h):
+                    req_cols.append((i, banner_text))
+
+            if (
+                req_cols
+                and (len(hdr_texts) >= 3 or all_th or lot_col is not None or bool(banner_text))
+                and len(pgrid.rows) >= data_start + 1
+            ):
                 # Guard against KV table row0 where right cell of a req label is a long sentence
                 looks_kv_row = (
-                    not all_th
+                    not banner_text
+                    and not all_th
                     and lot_col is None
                     and len(hdr_texts) == 2
                     and _ELIG_TABLE_REQ_HDR_RE.search(hdr_texts[0]) is not None
                 )
                 if not looks_kv_row:
-                    for r in range(1, len(pgrid.rows)):
+                    for r in range(data_start, len(pgrid.rows)):
                         row = pgrid.rows[r]
-                        row_lot = None
                         if lot_col is not None and lot_col < len(row) and row[lot_col] is not None:
                             raw_lk = row[lot_col].text.strip()
-                            if raw_lk and not is_footnote_or_junk_lot_key(raw_lk):
-                                row_lot = _normalize_tender_lot_key(raw_lk)
-                        if row_lot is not None and row_lot != lot_key:
-                            continue
+                            if raw_lk and not _matches_lot_scope(raw_lk):
+                                continue
                         for ci, hdr_lbl in req_cols:
                             cell = row[ci] if ci < len(row) else None
                             if cell is None or cell.origin_row != r or cell.origin_col != ci:
                                 continue
                             val = cell.text.strip()
-                            if not val or _EMPTY_REQ_TAIL_RE.fullmatch(val) or _is_disq(hdr_lbl) or _is_disq(val):
+                            if (
+                                not val
+                                or len(val) <= 2
+                                or _EMPTY_REQ_TAIL_RE.fullmatch(val)
+                                or _ELIG_TABLE_JUNK_CELL_RE.fullmatch(val)
+                                or _is_disq(hdr_lbl)
+                                or _is_disq(val)
+                            ):
                                 continue
                             tbl_reqs.append({
                                 "id": ctx.new_id("req", lot_key, f"{table_block['index']}_{r}_{ci}"),
@@ -649,6 +727,9 @@ class TenderNoticeExtractor:
                                 "text": ctx.text(cell.span, confidence=0.88),
                             })
                     return tbl_reqs
+
+            if banner_text:
+                return []
 
             # 2. KV eligibility table (2-col or multi-pair KV rows)
             for r, c, k_cell, v_cell in KvTableReader.iter_kv_pairs(pgrid):
@@ -1255,7 +1336,7 @@ class TenderNoticeExtractor:
                 lot["consortium_allowed"] = consortium
             if (dl := self._deadlines(doc, ctx, key)):
                 lot["deadlines"] = dl
-            if (rq := self._requirements(doc, ctx, key)):
+            if (rq := self._requirements(doc, ctx, key, lot)):
                 lot["requirements"] = rq
         return list(lots.values())
 
