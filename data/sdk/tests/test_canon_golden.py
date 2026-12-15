@@ -704,6 +704,21 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
         "（12）信誉要求：①投标人被国家、江苏本省省级有关部门暂停招投标或市场准入资格且在公示处罚期内的；⑤企业受到有关部门行政处罚的，资格审查不予通过。"
     ) is False
     assert canon.is_disqualification_reason_text("须提供类似业绩合同，未提供者不得分") is False
+    assert canon.is_disqualification_reason_text(
+        "至投标截止时间前，投标人若被人民法院列为失信被执行人的，其投标将被否决。"
+    ) is False
+    assert canon.is_disqualification_reason_text(
+        "各投标企业提供《不参加围标串标承诺书》"
+    ) is False
+    assert canon.is_disqualification_reason_text(
+        "拟投入的上述所有人员须为本单位人员并提供查询截图，不满足上述要求的均为无效投标。"
+    ) is False
+    assert canon.is_disqualification_reason_text(
+        "未提供审计财务报表的不属于否决条款。"
+    ) is False
+    assert canon.is_disqualification_reason_text("该投标人在初步评审中被否决") is True
+    assert canon.is_disqualification_reason_text("未提供管理人员无挂证承诺，不符合招标文件要求") is True
+    assert canon.is_disqualification_reason_text("项目经理不符合第二章投标人须知规定：社保不足6个月") is True
     assert "IT-商用成品软件" in canon.derive_it_subcategory_tags(
         "某厅2026年WPS正版软件及达梦数据库采购项目", [], ["it_software"], "goods"
     )

@@ -532,13 +532,24 @@ def reextract_rule_upgrades(
                 rows = conn.execute(
                     text("""
                         WITH latest AS (
-                            SELECT DISTINCT ON (s.source_id, s.source_key)
-                                s.id, s.source_id, s.source_key, s.document_ref,
-                                s.media_type, s.rights_tags, s.observed_at
+                            SELECT s.id, s.source_id, s.source_key, s.document_ref,
+                                   s.media_type, s.rights_tags, s.observed_at
                             FROM evd_snapshots s
-                            WHERE (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
-                              AND (CAST(:sids AS text[]) IS NULL OR s.id = ANY(CAST(:sids AS text[])))
-                            ORDER BY s.source_id, s.source_key, s.seq DESC
+                            WHERE CAST(:sids AS text[]) IS NOT NULL
+                              AND (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
+                              AND s.id = ANY(CAST(:sids AS text[]))
+                            UNION ALL
+                            SELECT d.id, d.source_id, d.source_key, d.document_ref,
+                                   d.media_type, d.rights_tags, d.observed_at
+                            FROM (
+                                SELECT DISTINCT ON (s.source_id, s.source_key)
+                                    s.id, s.source_id, s.source_key, s.document_ref,
+                                    s.media_type, s.rights_tags, s.observed_at
+                                FROM evd_snapshots s
+                                WHERE CAST(:sids AS text[]) IS NULL
+                                  AND (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
+                                ORDER BY s.source_id, s.source_key, s.seq DESC
+                            ) d
                         ),
                         pending AS (
                             SELECT l.id, l.source_id, l.source_key, l.document_ref, l.media_type,

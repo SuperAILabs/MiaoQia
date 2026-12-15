@@ -3076,6 +3076,21 @@ def test_wave20_reextract_rule_upgrades_revalidates_llm_head_and_sanitizes_llm_o
                 {"id": ids.new("exr"), "s": sid_x, "f": json.dumps([fact_x], ensure_ascii=False), "ts": t_future},
             )
 
+    # Also ingest a newer empty seq=2 snapshot for snap_b's (source_id, source_key) so explicit snapshot_ids=[snap_b] still targets seq=1
+    _ingest(
+        database,
+        bare_pipeline,
+        Artifact(
+            source_id="national-public-resources",
+            source_key="notice:w20-llm-only-cand",
+            media_type="text/html",
+            raw=b"<html><body><p>\xe7\xa9\xba\xe5\xbf\xab\xe7\x85\xa7\xe5\x8d\xa0\xe4\xbd\x8d</p></body></html>",
+            rights_tags=("public:national-public-resources",),
+            observed_at=obs_ts + timedelta(seconds=3),
+            source_url="https://www.ggzy.gov.cn/information/html/a/340000/9999/w20-cand.html",
+        ),
+    )
+
     res_bc = reextract_rule_upgrades(
         database, store, pipeline, packs_dir=PACKS, include_unmatched=True,
         snapshot_ids=[snap_b.snapshot_ref, snap_c.snapshot_ref], limit=10,
