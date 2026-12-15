@@ -1001,4 +1001,52 @@ def test_wave20_relink_pending_force_recheck_and_drift_repair_real_pg(plane, mon
     assert p3_cur == p2_pid and p3_dep == 1
 
 
+def test_validate_source_and_relink_tolerate_m13b_stripped_search_enrichments(plane, monkeypatch):
+    """M1.3b strips search_keywords/flexible_attributes/decision_brief/semantic_tags from dom_fact_versions; validate_source must allow that while catching core tampering."""
+    from miaoqia.domain_intelligence.application import backfill
+    from miaoqia.domain_intelligence.application.facts import fact_version
+    from miaoqia.domain_intelligence.application.source import validate_source
+    from miaoqia.kernel import ids, reqctx
+    from test_projects import _materialize, _revisions
+
+    tender, _award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+    f = copy.deepcopy(list(tender.facts))
+    f[0]["buyer"] = None
+    f[0]["decision_brief"] = {"summary": "摘要测试文本", "prov": prov}
+    f[0]["search_keywords"] = [{"keyword": "设备", "prov": prov}]
+    f[0]["flexible_attributes"] = [{"key": "交货期", "value": "30天", "prov": prov}]
+    f[0]["semantic_tags"] = [{"tag": "采购", "prov": prov}]
+
+    rev = dataclasses.replace(
+        tender,
+        id=ids.new("exr"),
+        source_id="anhui-ggzy-construction",
+        source_key="m13b-validate-source-1",
+        rights_tags=("public:anhui-ggzy-construction",),
+        facts=tuple(f),
+    )
+    mat = _materialize(plane, rev)[0]
+    ext_reader = types.SimpleNamespace(revision=lambda ref: rev if ref == rev.id else plane[3].extractions.revision(ref))
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        notice = fact_version(conn, mat["id"])
+        row = conn.execute(
+            text("SELECT id, info_domain, object_type, source_id, source_key, ordinal FROM dom_facts WHERE id = :id"),
+            {"id": mat["id"]},
+        ).mappings().one()
+        assert "decision_brief" not in notice and "search_keywords" not in notice
+        validate_source(notice, types.SimpleNamespace(**row), rev)
+
+        tampered = copy.deepcopy(notice)
+        tampered["title"]["value"] = "被篡改的核心标题"
+        with pytest.raises(ValueError, match="不一致"):
+            validate_source(tampered, types.SimpleNamespace(**row), rev)
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        out = backfill.relink_pending_notices(plane[1], ext_reader, batch_size=50, force_recheck=True)
+        assert out["scanned"] >= 1
+
+
+
 

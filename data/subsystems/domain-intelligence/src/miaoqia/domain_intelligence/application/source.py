@@ -2,6 +2,7 @@
 import copy
 from datetime import datetime
 from ..domain.versions import META, stabilize_result_ids, value_hash
+from .search_enrichments import SEARCH_ENRICHMENT_FIELDS, strip_search_enrichments
 
 
 def validate_source(notice, row, revision):
@@ -13,5 +14,9 @@ def validate_source(notice, row, revision):
         raise ValueError(f"公告与真实解析修订不一致：{notice["id"]}")
     extracted = stabilize_result_ids(notice, copy.deepcopy(revision.facts[row.ordinal]))
     body = {k: v for k, v in notice.items() if k not in META}
+    if not any(k in body for k in SEARCH_ENRICHMENT_FIELDS) and any(k in extracted for k in SEARCH_ENRICHMENT_FIELDS):
+        extracted_cmp = strip_search_enrichments(extracted)
+        if value_hash(extracted_cmp) == value_hash(notice) and extracted_cmp == body:
+            return
     if value_hash(extracted) != value_hash(notice) or extracted != body:
         raise ValueError(f"公告字段/证据与解析修订不一致：{notice["id"]}")
