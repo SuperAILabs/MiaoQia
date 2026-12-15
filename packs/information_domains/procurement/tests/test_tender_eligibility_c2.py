@@ -103,3 +103,47 @@ def test_table_based_epc_and_zcy_eligibility_extraction():
     assert any("第二十二条" in t for t in reqs3)
     assert any("专门面向中小企业" in t for t in reqs3)
     assert any("信息安全服务资质认证" in t for t in reqs3)
+
+
+def test_zhejiang_ggzy_checkbox_and_colonless_epc_eligibility():
+    """Provenance: ntc_01M9KQ8V6XER75CJ27S3VRSD61 (snp_01M9KQ93CXDMFG200HBF0GZGE4) & ntc_01M9NBH7E9RJK6X4KAKT929643 (snp_01M9NBHAKZGP0PNE0Z600VWSYF)."""
+    zj_html = """
+    <h1>某省市政道路照明及机电安装工程施工招标公告</h1>
+    <p>招标人：某市城市建设投资有限公司</p>
+    <p>3. 投标人资格要求</p>
+    <p>☑3.1 具备 城市及道路照明工程专业承包贰级及以上 资质；（对应资质应在“浙江省建</p>
+    <p>筑市场监管公共服务系统”上资质动态核查结果处于“合格”状态）</p>
+    <p>☑3.2 具备有效的企业安全生产许可证，企业主要负责人（法定代表人、企业经理、企业分管安全生产的副经理、企业技术负责人）具有对应有效的安全生产考核合格证书；</p>
+    <p>□3.3 自 年 月 日以来□承接过/□完成过 业绩；</p>
+    <p>3.4 本次招标□接受/☑不接受联合体投标。</p>
+    <p>□3.5 （招标人需要增加的、符合法律法规的其他要求）；</p>
+    <p>□3.6 面向中小企业招标的，投标人（或联合体中的中小企业）须为中小企业，并提供《</p>
+    <p>中小企业声明函》。</p>
+    <p>（二）拟派项目负责人：</p>
+    <p>3.7 拟派项目负责人具有注册在投标人单位的 机电工程二级及以上注册 建造师执业资格</p>
+    <p>□拟派项目负责人自 年 月 日以来□承接过/□完成过 业绩；</p>
+    <p>☑3.9 拟派施工现场专职安全生产管理人员，具有对应有效的安全生产考核合格证书，人数符合住房和城乡建设部相关规定要求；</p>
+    <p>3.10 投标人及其拟派项目负责人未被列入建筑市场严重失信名单（以全国建筑市场监管公共服务平台黑名单记录、失信联合惩戒记录和浙江省建筑市场监管公共服务系统严重失信名单的信息为准）；</p>
+    <p>3.11 投标人及其拟派项目负责人自 2023年07月01日 起至投标截止日止无行贿犯罪记录；</p>
+    <p>4. 招标文件的获取</p>
+    <p>获取招标文件时间：2026年12月01日至2026年12月08日</p>
+    """
+    fact = _run(zj_html, "snp_" + "z" * 25 + "1")
+    lot = fact["lots"][0]
+    assert lot.get("consortium_allowed") is False
+    reqs = [(r["kind"], r["text"]["value"]) for r in (lot.get("requirements") or [])]
+
+    assert any(
+        k == "qualification" and "城市及道路照明工程专业承包贰级及以上" in t and "合格”状态）" in t
+        for k, t in reqs
+    )
+    assert any(k == "qualification" and "企业安全生产许可证" in t for k, t in reqs)
+    assert any(k == "consortium" and "不接受联合体投标" in t and "□3.5" not in t and "□3.6" not in t for k, t in reqs)
+    assert any(k == "personnel" and "机电工程二级及以上注册 建造师执业资格" in t for k, t in reqs)
+    assert any(k == "personnel" and "专职安全生产管理人员" in t for k, t in reqs)
+    assert any(k == "credit" and "建筑市场严重失信名单" in t for k, t in reqs)
+    assert any(k == "credit" and "无行贿犯罪记录" in t for k, t in reqs)
+
+    # Unchecked template clauses must never be emitted or glued onto active clauses.
+    assert not any("自 年 月 日以来" in t or "招标人需要增加的" in t or "中小企业声明函" in t for _, t in reqs)
+    assert len(reqs) == 7

@@ -71,28 +71,33 @@ SECTION = re.compile(r"^(?:[一二三四五六七八九十]+|\d+)[.．、](?!\d)
 METHODS = [("邀请招标", "invited_tender"), ("公开招标", "open_tender"), ("竞争性谈判", "negotiation"),
            ("竞争性磋商", "consultation"), ("询价", "inquiry"), ("单一来源", "single_source")]
 REQ_KINDS = [
+    ("联合体", "consortium"),
+    ("失信", "credit"),
+    ("行贿", "credit"),
+    ("犯罪记录", "credit"),
+    ("信用", "credit"),
+    ("信誉", "credit"),
     ("设计资质", "qualification"),
     ("施工资质", "qualification"),
     ("营业范围", "qualification"),
-    ("资质", "qualification"),
-    ("许可证", "qualification"),
     ("特定资格", "qualification"),
-    ("资格", "qualification"),
-    ("财务", "financial"),
-    ("质量", "quality"),
-    ("安全", "quality"),
-    ("信用", "credit"),
-    ("信誉", "credit"),
-    ("失信", "credit"),
-    ("业绩", "performance"),
+    ("安全生产许可证", "qualification"),
+    ("项目总负责人", "personnel"),
     ("项目负责人", "personnel"),
     ("项目经理", "personnel"),
     ("设计负责人", "personnel"),
     ("施工负责人", "personnel"),
     ("建造师", "personnel"),
+    ("专职安全生产管理人员", "personnel"),
+    ("业绩", "performance"),
+    ("财务", "financial"),
+    ("质量", "quality"),
+    ("安全", "quality"),
+    ("资质", "qualification"),
+    ("许可证", "qualification"),
+    ("资格", "qualification"),
     ("人员", "personnel"),
     ("授权", "authorization"),
-    ("联合体", "consortium"),
 ]
 MOBILE = re.compile(r"1[3-9]\d{9}|0\d{2,3}-?\d{7,8}")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -105,7 +110,10 @@ _SUB_REQ_BLOCK_RE = re.compile(
 _TOP_REQ_HEADING_RE = re.compile(r"^[（(]\s*\d+\s*[）)]\s*[^：:]{2,14}[：:]")
 _CN_TOP_SECTION_RE = re.compile(r"^[一二三四五六七八九十]+[、.．]\s*\S")
 _BRACKET_ELIG_SECTION_RE = re.compile(r"^【[^】]*资格[^】]*】")
-_DECIMAL_REQ_HEADING_RE = re.compile(r"^(\d+\.\d+(?:\.\d+)*)\s*([^\n：:]{1,24}?)(?:\s*[：:]\s*(.*))?$")
+_UNCHECKED_BOX_RE = re.compile(r"^[□☐]\s*")
+_DECIMAL_CLAUSE_RE = re.compile(r"^[☑✓✔√■]?\s*(\d+\.\d+(?:\.\d+)*)\s*(.+)$")
+_CN_SUBHEADING_RE = re.compile(r"^[（(][一二三四五六七八九十]+[）)]")
+_PROCEDURAL_ELIG_RE = re.compile(r"^(?:本次招标)?资格审查(?:方式)?(?:采用|实行|为)?\s*资格(?:后审|预审)(?:的方式)?[。；;]?$")
 _ZCY_REQ_HEADING_RE = re.compile(r"^(\d+)[.．、](?!\d)\s*(.+)$")
 _ELIG_TABLE_LOT_HDR_RE = re.compile(r"^(?:包号|标段|标段号|标包|标包号|分包|分包号|采购包)$")
 _ELIG_TABLE_REQ_HDR_RE = re.compile(r"资格|资质|条件|要求|业绩|信用|信誉|项目经理|项目负责人|财务")
@@ -151,7 +159,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.18"
+    version = "0.5.19"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -694,6 +702,28 @@ class TenderNoticeExtractor:
             if any(k in stripped[:24] for k in _disq_stop_heads):
                 break
 
+            # Skip unchecked checkbox template clauses ("□3.3 ...", "□3.5 ...", "□3.6 ...《\n中小企业声明函》。")
+            if _UNCHECKED_BOX_RE.match(stripped):
+                idx += 1
+                while idx < len(blocks):
+                    nb = blocks[idx]
+                    ntext = nb.get("text", "")
+                    nstripped = ntext.strip()
+                    if (
+                        nb["kind"] == "table"
+                        or not nstripped
+                        or _is_top_section_end(ntext, start_is_cn)
+                        or _UNCHECKED_BOX_RE.match(nstripped)
+                        or _DECIMAL_CLAUSE_RE.match(nstripped)
+                        or _CN_SUBHEADING_RE.match(nstripped)
+                        or _TOP_REQ_HEADING_RE.match(nstripped)
+                        or _ZCY_REQ_HEADING_RE.match(nstripped)
+                        or any(k in nstripped[:24] for k in _disq_stop_heads)
+                    ):
+                        break
+                    idx += 1
+                continue
+
             # Pattern 1: （n）类别：... or (n) 类别：...
             m_paren = re.match(r"^[（(]\s*\d+\s*[）)]\s*([^：:]{2,14})[：:]", stripped)
             if m_paren:
@@ -737,34 +767,44 @@ class TenderNoticeExtractor:
                     idx += 1
                 continue
 
-            # Pattern 2: Decimal clauses (e.g. 3.1.1 设计资质：..., 3.3 项目负责人资格要求：..., 3.4 信用要求)
-            m_dec = _DECIMAL_REQ_HEADING_RE.match(stripped)
+            # Pattern 2: Decimal clauses (e.g. ☑3.1 ..., 3.1.1 设计资质：..., 3.7 拟派项目负责人... (colonless))
+            m_dec = _DECIMAL_CLAUSE_RE.match(stripped)
             if m_dec:
-                sec_num, dec_label, dec_tail = m_dec.group(1), (m_dec.group(2) or "").strip(), (m_dec.group(3) or "").strip()
-                if _is_disq(dec_label) or _is_disq(stripped):
+                sec_num, body = m_dec.group(1), (m_dec.group(2) or "").strip()
+                c_indices = [p for ch in ("：", ":") if (p := body.find(ch)) >= 0]
+                colon_pos = min(c_indices) if c_indices else -1
+                if 0 < colon_pos <= 24:
+                    dec_label = body[:colon_pos].strip()
+                    dec_tail = body[colon_pos + 1 :].strip()
+                else:
+                    colon_pos = -1
+                    dec_label = body
+                    dec_tail = ""
+                if _is_disq(dec_label) or _is_disq(stripped) or _PROCEDURAL_ELIG_RE.match(body):
                     idx += 1
                     continue
                 next_blk = blocks[idx + 1] if idx + 1 < len(blocks) else None
                 next_str = next_blk.get("text", "").strip() if isinstance(next_blk, dict) and next_blk.get("kind") != "table" else ""
-                m_next_dec = _DECIMAL_REQ_HEADING_RE.match(next_str)
-                # Skip parent wrapper headings like "3.1 投标人须具备：" or "4.1 ... 4.2 要求投标人须具备以下条件："
+                m_next_dec = _DECIMAL_CLAUSE_RE.match(next_str)
+                # Skip parent wrapper headings ("3.1 投标人须具备：" / "4.2 要求投标人须具备以下条件：")
                 if (
                     (m_next_dec and m_next_dec.group(1).startswith(sec_num + "."))
                     or (
                         stripped.endswith(("：", ":"))
                         and (
-                            bool(re.match(r"^[（(]\s*\d+\s*[）)]\s*[^：:]{2,14}[：:]", next_str))
+                            bool(_TOP_REQ_HEADING_RE.match(next_str))
                             or bool(re.search(r"(?:具备|满足|符合)(?:以下|下列|如下)(?:条件|要求|资格)[：:]$", stripped))
+                            or (not dec_tail and bool(_CN_SUBHEADING_RE.match(next_str)))
                         )
                     )
                 ):
                     idx += 1
                     continue
-                if dec_tail and _EMPTY_REQ_TAIL_RE.fullmatch(dec_tail):
+                if colon_pos > 0 and dec_tail and _EMPTY_REQ_TAIL_RE.fullmatch(dec_tail):
                     idx += 1
                     continue
                 kind = _classify_req_kind(dec_label, stripped)
-                # Gather continuation child blocks (e.g., ①②③, (1)(2), or credit requirement bullets) up to 8 blocks
+                # Gather continuation child blocks (e.g., ①②③ or wrapped PDF lines like [39]+[40]) up to 8 blocks
                 end_block = b["index"]
                 scan = idx + 1
                 while scan < len(blocks) and (scan - idx) <= 8:
@@ -775,8 +815,9 @@ class TenderNoticeExtractor:
                     nstripped = ntext.strip()
                     if (
                         not nstripped
-                        or _DECIMAL_REQ_HEADING_RE.match(nstripped)
-                        or re.match(r"^\d+\.\d+(?:\.\d+)*\s*\S", nstripped)
+                        or _UNCHECKED_BOX_RE.match(nstripped)
+                        or _DECIMAL_CLAUSE_RE.match(nstripped)
+                        or _CN_SUBHEADING_RE.match(nstripped)
                         or _TOP_REQ_HEADING_RE.match(nstripped)
                         or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped)
                         or any(k in nstripped[:24] for k in _disq_stop_heads)
@@ -787,7 +828,7 @@ class TenderNoticeExtractor:
                     if (
                         nstripped.startswith("注")
                         or _SUB_REQ_BLOCK_RE.match(nstripped)
-                        or (len(nstripped) >= 6 and (dec_tail or scan == idx + 1))
+                        or (len(nstripped) >= 4 and (dec_tail or colon_pos == -1 or scan == idx + 1))
                     ):
                         if nstripped.startswith("注") and scan > idx + 1:
                             break
@@ -797,7 +838,10 @@ class TenderNoticeExtractor:
                         break
                 span = doc.block_span(b["index"]) if end_block == b["index"] else doc.join_blocks(b["index"], end_block)
                 # Ensure non-empty substance beyond a bare stub heading
-                has_substance = bool(dec_tail and not _EMPTY_REQ_TAIL_RE.fullmatch(dec_tail)) or end_block > b["index"]
+                if colon_pos > 0:
+                    has_substance = bool(dec_tail and not _EMPTY_REQ_TAIL_RE.fullmatch(dec_tail)) or end_block > b["index"]
+                else:
+                    has_substance = (len(body) >= 10 and not _EMPTY_REQ_TAIL_RE.fullmatch(body)) or end_block > b["index"]
                 if has_substance and not _is_disq(span.text):
                     out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
                                 "text": ctx.text(span, confidence=0.88)})
@@ -851,8 +895,9 @@ class TenderNoticeExtractor:
                     if (
                         _ZCY_REQ_HEADING_RE.match(nstripped)
                         or _TOP_REQ_HEADING_RE.match(nstripped)
-                        or _DECIMAL_REQ_HEADING_RE.match(nstripped)
-                        or re.match(r"^\d+\.\d+(?:\.\d+)*\s*\S", nstripped)
+                        or _UNCHECKED_BOX_RE.match(nstripped)
+                        or _DECIMAL_CLAUSE_RE.match(nstripped)
+                        or _CN_SUBHEADING_RE.match(nstripped)
                     ):
                         break
                     if not nstripped or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped) or _is_disq(nstripped) or any(k in nstripped[:24] for k in _disq_stop_heads):
@@ -934,7 +979,9 @@ class TenderNoticeExtractor:
         answers = set()
         for unit in doc.units():
             text = re.sub(r"\s+", "", unit.text).rstrip("。；;.")
-            if match := re.fullmatch(r"(?:本项目)?是否接受联合体(?:投标|响应)?[：:](是|否|接受|不接受)", text):
+            if match := re.search(r"[☑✓✔√■]\s*(不接受|接受)联合体(?:投标|响应)?", text):
+                answers.add(match[1] == "接受")
+            elif match := re.fullmatch(r"(?:本项目)?是否接受联合体(?:投标|响应)?[：:](是|否|接受|不接受)", text):
                 answers.add(match[1] in {"是", "接受"})
             elif match := re.search(r"(?:^|[。；;、.．：:])(?:本项目|本次招标|本次采购)?(不接受|接受)联合体(?:投标|响应)?$", text):
                 answers.add(match[1] == "接受")
