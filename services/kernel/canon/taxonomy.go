@@ -1142,7 +1142,8 @@ func DeriveITSubcategoryTags(title string, itemNames, categories []string, procu
 	for _, spec := range taxITTags {
 		matched := containsAnyCanonSubstr(hayLow, spec.Cues) || containsAnyCanonASCIIToken(hayRaw, hayLow, spec.ASCIITokens)
 		if spec.BlockOnDevCue {
-			if (matched && !hasDevCue) || (spec.GoodsSoftwareFallback && procurementCategory == "goods" && strings.Contains(hayRaw, "软件") && !hasDevCue) {
+			haySWFallback := strings.ReplaceAll(hayRaw, "软件无线电", "")
+			if (matched && !hasDevCue) || (spec.GoodsSoftwareFallback && procurementCategory == "goods" && strings.Contains(haySWFallback, "软件") && !hasDevCue) {
 				tags = append(tags, spec.Tag)
 			}
 		} else if matched {

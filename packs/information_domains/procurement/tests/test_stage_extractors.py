@@ -692,7 +692,7 @@ def test_wave16b_tender_mof_section_deadlines_and_narrative_clause():
     )
     mres, _ = _run_and_validate(TenderNoticeExtractor(), mof_doc)
     ddls = {d["type"]: d["at"]["value"] for d in mres.facts[0]["lots"][0]["deadlines"]}
-    assert ddls["doc_obtain_end"] == "2026-12-07T16:00:00Z"
+    assert ddls["doc_obtain_end"] == "2026-12-08T15:59:59Z"
     assert ddls["bid_submission"] == "2026-12-22T01:30:00Z"
     assert ddls["bid_opening"] == "2026-12-22T01:30:00Z"
 
@@ -906,7 +906,7 @@ def test_wave17b1_doc_obtain_end_eligibility_stubs_and_amendment_paired_changes(
     t_res, _ = _run_and_validate(TenderNoticeExtractor(), tender_doc)
     tfact = t_res.facts[0]
     ddls = {d["type"]: d["at"]["value"] for d in tfact["lots"][0]["deadlines"]}
-    assert ddls["doc_obtain_end"] == "2026-04-07T16:00:00Z"
+    assert ddls["doc_obtain_end"] == "2026-04-08T15:59:59Z"
     reqs = [r["text"]["value"] for r in tfact["lots"][0]["requirements"]]
     assert len(reqs) == 2
     assert "一般资格要求：具有独立承担民事责任的能力" in reqs[0]
@@ -961,7 +961,7 @@ def test_wave18b_active_tender_deadlines_multilot_and_single_source():
     tfact = t_res.facts[0]
     assert len(tfact["lots"]) == 2
     ddls = {d["type"]: d["at"]["value"] for d in tfact["lots"][0]["deadlines"]}
-    assert ddls["doc_obtain_end"] == "2026-06-07T16:00:00Z"
+    assert ddls["doc_obtain_end"] == "2026-06-08T15:59:59Z"
     assert ddls["bid_submission"] == "2026-06-15T01:30:00Z"
 
     ss_doc = _doc(
@@ -1079,7 +1079,7 @@ def test_wave20_tender_footnote_lot_rejection_no_orphan_evidence():
     from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
 
     ex = TenderNoticeExtractor()
-    assert ex.version == "0.5.20"
+    assert ex.version == "0.5.21"
     doc = _doc(
         "<h1>某医院医疗设备采购招标公告</h1>"
         "<p>采购人：某医院</p>"
@@ -1099,7 +1099,7 @@ def test_wave20_tender_disqualification_reason_dropped():
     from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
 
     ex = TenderNoticeExtractor()
-    assert ex.version == "0.5.20"
+    assert ex.version == "0.5.21"
     doc = _doc(
         "<h1>某医院医疗设备采购招标公告</h1>"
         "<p>采购人：某医院</p>"
@@ -1121,3 +1121,31 @@ def test_wave20_tender_disqualification_reason_dropped():
     assert any("项目负责人资格条件" in t and "注册建造师" in t for t in req_texts)
     assert any("信誉要求" in t and "资格审查不予通过" in t for t in req_texts)
     assert not any("未提供不分包声明" in t or "否决投标" in t or "不是一级注册建造师" in t for t in req_texts)
+
+
+def test_batch_e_tender_doc_obtain_end_junk_req_consortium_and_sme_guard():
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    ex = TenderNoticeExtractor()
+    doc = _doc(
+        "<h1>某医院医疗设备采购招标公告</h1>"
+        "<p>采购人：某医院</p>"
+        "<p>获取招标文件时间：2026年12月1日至2026年12月10日（节假日除外）。</p>"
+        "<p>二、申请人的资格要求：</p>"
+        "<p>1. 本项目的特定资格要求：</p>"
+        "<p>3.2</p>"
+        "<p>（1）具有医疗器械经营许可证；</p>"
+        "<p>（2）本项目（含包1）是否接受联合体投标：不接受（仅限独立投标人）。</p>"
+        "<p>（3）落实政府采购政策需满足的资格要求：本项目非专门面向中小企业，但如属于专门面向中小微企业情况按声明函评审。</p>"
+    )
+    res, _ = _run_and_validate(ex, doc)
+    fact = res.facts[0]
+    lot = fact["lots"][0]
+    doc_end = next(d for d in lot["deadlines"] if d["type"] == "doc_obtain_end")
+    # Day-precision doc_obtain_end promotes to 23:59:59+08:00 == 15:59:59Z
+    assert doc_end["at"]["value"] == "2026-12-10T15:59:59Z"
+    assert lot.get("consortium_allowed") is False
+    req_texts = [(r.get("text") or {}).get("value", "") for r in (lot.get("requirements") or ())]
+    assert not any(t in ("3.2", "本项目的特定资格要求：") for t in req_texts)
+    assert any("具有医疗器械经营许可证" in t for t in req_texts)
+    assert "专门面向中小微企业" not in (fact.get("tags") or ())

@@ -2362,11 +2362,33 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 				}
 			}
 		}
+		if okTime && dtype == "doc_obtain_end" {
+			prec := ""
+			if mAt, ok := atObj.(map[string]any); ok {
+				prec, _ = mAt["precision"].(string)
+			}
+			if norm := canon.NormalizeDayPrecisionDocObtainEnd(atTime, prec); !norm.Equal(atTime) {
+				atTime = norm
+				normStr := norm.Format(time.RFC3339)
+				if mAt, ok := atObj.(map[string]any); ok {
+					copied := make(map[string]any, len(mAt))
+					for k, v := range mAt {
+						copied[k] = v
+					}
+					copied["value"] = normStr
+					atObj = copied
+				} else {
+					atObj = normStr
+				}
+			}
+		}
 		if okTime && hasBodyPub && isForwardScheduleDeadline(dtype) && atTime.Before(bodyPubAt.Add(-24*time.Hour)) {
 			return
 		}
 		atKey := fmt.Sprint(atObj)
-		if mAt, ok := atObj.(map[string]any); ok {
+		if okTime {
+			atKey = atTime.UTC().Format(time.RFC3339Nano)
+		} else if mAt, ok := atObj.(map[string]any); ok {
 			if v, ok := mAt["value"].(string); ok {
 				atKey = strings.TrimSpace(v)
 			}
@@ -2565,7 +2587,7 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 			} else if ts, ok := rm["text"].(string); ok {
 				tv = ts
 			}
-			if isEmptyEligibilityStub(tv) || isDisqualificationReasonText(tv) {
+			if isEmptyEligibilityStub(tv) || isDisqualificationReasonText(tv) || canon.IsJunkRequirementText(tv) {
 				continue
 			}
 			cleanReqs = append(cleanReqs, rm)
@@ -2600,9 +2622,21 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 				ctVal = ctv
 			}
 			for _, ck := range []string{"sme_policy", "consortium_terms", "imported_products", "agent_participation"} {
-				if _, ok := conds[ck]; ok {
+				if vCond, ok := conds[ck]; ok && vCond != nil {
 					if ck == "consortium_terms" && isWinningConsortiumRoster(ctVal) {
 						continue
+					}
+					if ck == "imported_products" {
+						var impVal string
+						switch iv := vCond.(type) {
+						case map[string]any:
+							impVal, _ = iv["value"].(string)
+						case string:
+							impVal = iv
+						}
+						if canon.CleanCheckboxPolicy(impVal) == "" {
+							continue
+						}
 					}
 					hasSignal = true
 					break
@@ -2714,9 +2748,71 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 						if isWinningConsortiumRoster(ctVal) {
 							continue
 						}
+					} else if ck == "imported_products" {
+						switch iv := v.(type) {
+						case map[string]any:
+							rawImp, _ := iv["value"].(string)
+							cleaned := canon.CleanCheckboxPolicy(rawImp)
+							if cleaned == "" {
+								continue
+							}
+							if cleaned != strings.TrimSpace(rawImp) {
+								copied := make(map[string]any, len(iv))
+								for mk, mv := range iv {
+									copied[mk] = mv
+								}
+								copied["value"] = cleaned
+								v = copied
+							}
+						case string:
+							cleaned := canon.CleanCheckboxPolicy(iv)
+							if cleaned == "" {
+								continue
+							}
+							v = cleaned
+						default:
+							continue
+						}
 					}
 					if _, exists := entry[ck]; !exists {
 						entry[ck] = v
+					}
+				}
+			}
+			if _, exists := entry["consortium_allowed"]; !exists {
+				if ctRaw, ok := conds["consortium_terms"]; ok {
+					ctVal := dpTextVal(ctRaw)
+					if ctVal != "" && !isWinningConsortiumRoster(ctVal) {
+						if ca, okCA := canon.DeriveConsortiumFromText(ctVal); okCA {
+							entry["consortium_allowed"] = ca
+						}
+					}
+				}
+			}
+		}
+		if len(cleanReqs) > 0 {
+			for _, rr := range cleanReqs {
+				rm, ok := rr.(map[string]any)
+				if !ok {
+					continue
+				}
+				tv := strings.TrimSpace(dpTextVal(rm["text"]))
+				if tv == "" {
+					continue
+				}
+				if _, exists := entry["sme_reserved"]; !exists {
+					if smeRes, okSME := canon.ClassifySMEReserved(tv); okSME {
+						entry["sme_reserved"] = smeRes
+						if _, hasPol := entry["sme_policy"]; !hasPol {
+							if cleaned := canon.CleanSMEPolicy(tv); cleaned != "" {
+								entry["sme_policy"] = cleaned
+							}
+						}
+					}
+				}
+				if _, exists := entry["consortium_allowed"]; !exists {
+					if ca, okCA := canon.DeriveConsortiumFromText(tv); okCA {
+						entry["consortium_allowed"] = ca
 					}
 				}
 			}

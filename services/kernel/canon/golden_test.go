@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -848,5 +849,31 @@ func TestWave20RegionProjectCodeSourceKeyAndSpacedBrands(t *testing.T) {
 	}
 	if cls := ClassifyBrand("卡尔史 托斯", true); cls.Canonical != "卡尔史托斯" || cls.Tier != "A" {
 		t.Fatalf("spaced CJK brand classify = %+v, want 卡尔史托斯 Tier A", cls)
+	}
+}
+
+func TestBatchECanonHelpers(t *testing.T) {
+	if got := CleanCheckboxPolicy("□接受 ■不接受"); got != "不接受" {
+		t.Fatalf("CleanCheckboxPolicy = %q, want 不接受", got)
+	}
+	if got := CleanCheckboxPolicy("□允许进口"); got != "" {
+		t.Fatalf("CleanCheckboxPolicy unchecked = %q, want empty", got)
+	}
+	if !IsJunkRequirementText("3.2") || !IsJunkRequirementText("本项目的特定资格要求：") || IsJunkRequirementText("具有独立承担民事责任的能力") {
+		t.Fatalf("unexpected IsJunkRequirementText classification")
+	}
+	if ca, ok := DeriveConsortiumFromText("本项目不接受联合体投标。"); !ok || ca {
+		t.Fatalf("DeriveConsortiumFromText negative = (%v, %v)", ca, ok)
+	}
+	if ca, ok := DeriveConsortiumFromText("是否接受联合体投标：是"); !ok || !ca {
+		t.Fatalf("DeriveConsortiumFromText QA = (%v, %v)", ca, ok)
+	}
+	dayZero := time.Date(2026, 12, 10, 16, 0, 0, 0, time.UTC)
+	if got := NormalizeDayPrecisionDocObtainEnd(dayZero, "day"); got.Format(time.RFC3339) != "2026-12-11T15:59:59Z" {
+		t.Fatalf("NormalizeDayPrecisionDocObtainEnd = %s", got.Format(time.RFC3339))
+	}
+	nonMidnight := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	if got := NormalizeDayPrecisionDocObtainEnd(nonMidnight, "day"); !got.Equal(nonMidnight) {
+		t.Fatalf("expected non-midnight unchanged, got %s", got.Format(time.RFC3339))
 	}
 }

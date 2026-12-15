@@ -21,6 +21,7 @@ from miaoqia.sdk.canon import (
     disqualification_stop_headings,
     is_disqualification_reason_text,
     is_junk_org,
+    is_junk_requirement_text,
     is_tender_disqualification_block,
 )
 from miaoqia.sdk.document import Span, TextUnit
@@ -105,7 +106,7 @@ DATE_ONLY = re.compile(r"^(?:\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\
 _RANGE_SEPS = ("至", "到", "~", "～", "—", "–", "-")
 _EMPTY_REQ_TAIL_RE = re.compile(r"^[/／;；。、,，\-—_无暂无略详见附件\s]*$")
 _SUB_REQ_BLOCK_RE = re.compile(
-    r"^(?:\d+\.\d+(?:\.\d+)?|\d+[)）]|[\u2460-\u2473]|[a-zA-Z][)）.]|[（(][一二三四五六七八九十甲乙丙丁][）)])"
+    r"^(?:\d+\.\d+(?:\.\d+)?|\d+[)）]|[\u2460-\u2473]|[a-zA-Z][)）.]|[（(](?:[一二三四五六七八九十甲乙丙丁]+|\d+)[）)])"
 )
 _TOP_REQ_HEADING_RE = re.compile(r"^[（(]\s*\d+\s*[）)]\s*[^：:]{2,14}[：:]")
 _CN_TOP_SECTION_RE = re.compile(r"^[一二三四五六七八九十]+[、.．]\s*\S")
@@ -114,7 +115,7 @@ _UNCHECKED_BOX_RE = re.compile(r"^[□☐]\s*")
 _DECIMAL_CLAUSE_RE = re.compile(r"^[☑✓✔√■]?\s*(\d+\.\d+(?:\.\d+)*)\s*(.+)$")
 _CN_SUBHEADING_RE = re.compile(r"^[（(][一二三四五六七八九十]+[）)]")
 _PROCEDURAL_ELIG_RE = re.compile(r"^(?:本次招标)?资格审查(?:方式)?(?:采用|实行|为)?\s*资格(?:后审|预审)(?:的方式)?[。；;]?$")
-_ZCY_REQ_HEADING_RE = re.compile(r"^(\d+)[.．、](?!\d)\s*(.+)$")
+_ZCY_REQ_HEADING_RE = re.compile(r"^(\d+)[.．、](?!\d)\s*(.+)$", re.DOTALL)
 _ELIG_TABLE_LOT_HDR_RE = re.compile(
     r"^(?:包号|标段|标段号|标包|标包号|分包|分包号|采购包"
     r"|关联标的(?:/标包)?(?:/标段)?|适用标段|适用标包|对应标段|对应标包|标的/标包/标段)$"
@@ -168,7 +169,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.20"
+    version = "0.5.21"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -466,7 +467,7 @@ class TenderNoticeExtractor:
             ),
         ):
             for s in iter_labeled(doc, labels):
-                if (t := ctx.instant(s, pick_last=(typ == "doc_obtain_end"))):
+                if (t := ctx.instant(s, pick_last=(typ == "doc_obtain_end"), end_of_day=(typ == "doc_obtain_end"))):
                     out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": t})
                     found_types.add(typ)
                     break
@@ -484,7 +485,7 @@ class TenderNoticeExtractor:
                 "文件下载时间",
             ]):
                 if any(sep in s.text for sep in _RANGE_SEPS):
-                    if (t := ctx.instant(s, pick_last=True)):
+                    if (t := ctx.instant(s, pick_last=True, end_of_day=True)):
                         out.append({"id": ctx.new_id("ddl", lot_key, "doc_obtain_end"), "type": "doc_obtain_end", "at": t})
                         found_types.add("doc_obtain_end")
                         break
@@ -510,7 +511,7 @@ class TenderNoticeExtractor:
                                 pos_in_line = line.find(inline_txt)
                                 if pos_in_line >= 0:
                                     inline_span = unit.span(offset_base + pos_in_line, offset_base + pos_in_line + len(inline_txt))
-                                    if (t := ctx.instant(inline_span, pick_last=True)):
+                                    if (t := ctx.instant(inline_span, pick_last=True, end_of_day=True)):
                                         out.append({"id": ctx.new_id("ddl", lot_key, "doc_obtain_end"), "type": "doc_obtain_end", "at": t})
                                         found_types.add("doc_obtain_end")
                     elif re.search(r"(?:提交(?:投标|响应)?文件|递交(?:投标|响应)?文件|响应文件递交|投标文件递交|开启|开标)(?:[、/及与]?(?:开启|开标|截止时间))?", stripped):
@@ -557,7 +558,7 @@ class TenderNoticeExtractor:
                             has_range = any(sep in val_span.text for sep in _RANGE_SEPS)
                             if not has_range and any(k in val_span.text for k in ("起", "开始", "发售开始")) and not any(k in val_span.text for k in ("止", "截止", "结束")):
                                 continue
-                            if t := ctx.instant(val_span, pick_last=has_range):
+                            if t := ctx.instant(val_span, pick_last=has_range, end_of_day=True):
                                 out.append({"id": ctx.new_id("ddl", lot_key, "doc_obtain_end"), "type": "doc_obtain_end", "at": t})
                                 found_types.add("doc_obtain_end")
                     elif section_mode == "bid":
@@ -633,6 +634,9 @@ class TenderNoticeExtractor:
 
         def _is_disq(txt: str) -> bool:
             return is_tender_disqualification_block(txt) or is_disqualification_reason_text(txt)
+
+        def _is_bad_req(txt: str) -> bool:
+            return _is_disq(txt) or is_junk_requirement_text(txt)
 
         def _classify_req_kind(label: str, full_text: str = "") -> str:
             for word, k in REQ_KINDS:
@@ -718,7 +722,7 @@ class TenderNoticeExtractor:
                                 or _EMPTY_REQ_TAIL_RE.fullmatch(val)
                                 or _ELIG_TABLE_JUNK_CELL_RE.fullmatch(val)
                                 or _is_disq(hdr_lbl)
-                                or _is_disq(val)
+                                or _is_bad_req(val)
                             ):
                                 continue
                             tbl_reqs.append({
@@ -739,7 +743,7 @@ class TenderNoticeExtractor:
                 if not any(w in lbl for w in ("资格", "资质", "条件", "要求", "业绩", "信用", "信誉", "负责人", "项目经理", "财务", "联合体", "安全")):
                     continue
                 val = v_cell.text.strip()
-                if not val or _EMPTY_REQ_TAIL_RE.fullmatch(val) or _is_disq(val):
+                if not val or _EMPTY_REQ_TAIL_RE.fullmatch(val) or _is_bad_req(val):
                     continue
                 tbl_reqs.append({
                     "id": ctx.new_id("req", lot_key, f"{table_block['index']}_{r}_{c}"),
@@ -816,7 +820,7 @@ class TenderNoticeExtractor:
                 tail = stripped[m_paren.end():].strip()
                 if tail and not _EMPTY_REQ_TAIL_RE.fullmatch(tail):
                     sp = doc.block_span(b["index"])
-                    if not _is_disq(sp.text):
+                    if not _is_bad_req(sp.text):
                         out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
                                     "text": ctx.text(sp, confidence=0.9)})
                     idx += 1
@@ -848,7 +852,7 @@ class TenderNoticeExtractor:
                         break
                 if end_block > b["index"]:
                     joined_span = doc.join_blocks(b["index"], end_block)
-                    if not _is_disq(joined_span.text):
+                    if not _is_bad_req(joined_span.text):
                         out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
                                     "text": ctx.text(joined_span, confidence=0.88)})
                     idx = scan
@@ -931,26 +935,31 @@ class TenderNoticeExtractor:
                     has_substance = bool(dec_tail and not _EMPTY_REQ_TAIL_RE.fullmatch(dec_tail)) or end_block > b["index"]
                 else:
                     has_substance = (len(body) >= 10 and not _EMPTY_REQ_TAIL_RE.fullmatch(body)) or end_block > b["index"]
-                if has_substance and not _is_disq(span.text):
+                if has_substance and not _is_bad_req(span.text):
                     out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
                                 "text": ctx.text(span, confidence=0.88)})
                 idx = scan if end_block > b["index"] else idx + 1
                 continue
 
-            # Pattern 3: Chinese-section ZCY Arabic clauses ("1. 满足...", "2. 落实...", "3. 本项目的特定资格要求：...")
-            m_zcy = _ZCY_REQ_HEADING_RE.match(stripped) if start_is_cn else None
+            # Pattern 3: ZCY/bracket eligibility Arabic clauses ("1. 满足...", "2. 落实...", "3. 本项目的特定资格要求：...")
+            allow_zcy = start_is_cn or bool(_BRACKET_ELIG_SECTION_RE.match(start_block.get("text", "").strip()))
+            m_zcy = _ZCY_REQ_HEADING_RE.match(stripped) if allow_zcy else None
             if m_zcy:
                 zcy_body = m_zcy.group(2).strip()
                 if not zcy_body or _EMPTY_REQ_TAIL_RE.fullmatch(zcy_body) or _is_disq(zcy_body):
                     idx += 1
                     continue
-                lbl_part, _, tail_part = zcy_body.partition("：")
-                if not _:
-                    lbl_part, _, tail_part = zcy_body.partition(":")
+                lbl_part, colon_sep, tail_part = zcy_body.partition("：")
+                if not colon_sep:
+                    lbl_part, colon_sep, tail_part = zcy_body.partition(":")
                 kind = _classify_req_kind(lbl_part, zcy_body)
-                if tail_part and _EMPTY_REQ_TAIL_RE.fullmatch(tail_part):
+                tail_s = tail_part.strip()
+                is_empty_colon_head = bool(colon_sep) and (not tail_s or bool(_EMPTY_REQ_TAIL_RE.fullmatch(tail_s)))
+                if is_empty_colon_head:
                     end_block = b["index"]
                     scan = idx + 1
+                    # If tail is explicit placeholder ("：无" / "：/"), only extend for numbered sub-bullets, never prose
+                    explicit_placeholder = bool(tail_s) and bool(_EMPTY_REQ_TAIL_RE.fullmatch(tail_s))
                     while scan < len(blocks) and (scan - idx) <= 8:
                         nb = blocks[scan]
                         ntext = nb.get("text", "")
@@ -962,20 +971,19 @@ class TenderNoticeExtractor:
                             or _TOP_REQ_HEADING_RE.match(nstripped)
                             or _UNCHECKED_BOX_RE.match(nstripped)
                             or _DECIMAL_CLAUSE_RE.match(nstripped)
-                            or _CN_SUBHEADING_RE.match(nstripped)
                             or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped)
                             or _is_disq(nstripped)
                             or any(k in nstripped[:24] for k in _disq_stop_heads)
                         ):
                             break
-                        if _SUB_REQ_BLOCK_RE.match(nstripped) or len(nstripped) >= 6:
+                        if _SUB_REQ_BLOCK_RE.match(nstripped) or (not explicit_placeholder and len(nstripped) >= 6):
                             end_block = nb["index"]
                             scan += 1
                         else:
                             break
                     if end_block > b["index"]:
                         joined_span = doc.join_blocks(b["index"], end_block)
-                        if not _is_disq(joined_span.text):
+                        if not _is_bad_req(joined_span.text):
                             out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
                                         "text": ctx.text(joined_span, confidence=0.88)})
                         idx = scan
@@ -995,7 +1003,6 @@ class TenderNoticeExtractor:
                         or _TOP_REQ_HEADING_RE.match(nstripped)
                         or _UNCHECKED_BOX_RE.match(nstripped)
                         or _DECIMAL_CLAUSE_RE.match(nstripped)
-                        or _CN_SUBHEADING_RE.match(nstripped)
                     ):
                         break
                     if not nstripped or _EMPTY_REQ_TAIL_RE.fullmatch(nstripped) or _is_disq(nstripped) or any(k in nstripped[:24] for k in _disq_stop_heads):
@@ -1006,7 +1013,7 @@ class TenderNoticeExtractor:
                     else:
                         break
                 span = doc.block_span(b["index"]) if end_block == b["index"] else doc.join_blocks(b["index"], end_block)
-                if not _is_disq(span.text):
+                if not _is_bad_req(span.text):
                     out.append({"id": ctx.new_id("req", lot_key, str(b["index"])), "kind": kind,
                                 "text": ctx.text(span, confidence=0.88)})
                 idx = scan if end_block > b["index"] else idx + 1
@@ -1077,12 +1084,18 @@ class TenderNoticeExtractor:
         answers = set()
         for unit in doc.units():
             text = re.sub(r"\s+", "", unit.text).rstrip("。；;.")
-            if match := re.search(r"[☑✓✔√■]\s*(不接受|接受)联合体(?:投标|响应)?", text):
-                answers.add(match[1] == "接受")
-            elif match := re.fullmatch(r"(?:本项目)?是否接受联合体(?:投标|响应)?[：:](是|否|接受|不接受)", text):
-                answers.add(match[1] in {"是", "接受"})
-            elif match := re.search(r"(?:^|[。；;、.．：:])(?:本项目|本次招标|本次采购)?(不接受|接受)联合体(?:投标|响应)?$", text):
-                answers.add(match[1] == "接受")
+            if match := re.search(r"[☑✓✔√■]\s*(不接受|接受|不允许|允许)联合体(?:投标|响应|参与)?", text):
+                answers.add(match[1] in {"接受", "允许"})
+            elif match := re.search(r"(?:^|[。；;、.．：①②③④⑤⑥⑦⑧⑨⑩)\d])(?:本项目|本标段)?是否接受联合体(?:投标|响应|参与)?[：:]\s*(是|否|接受|不接受|允许|不允许)(?=$|[（(，,。；;、])", text):
+                answers.add(match[1] in {"是", "接受", "允许"})
+            elif match := re.search(r"(?:^|[。；;、.．：:①②③④⑤⑥⑦⑧⑨⑩)\d])(?:本项目|本次招标|本次采购|本标段)?(不接受|不允许|接受|允许)联合体(?:投标|响应|参与)?(?=$|[（(，,。；;、])", text):
+                answers.add(match[1] in {"接受", "允许"})
+        for s in iter_labeled(doc, ["是否接受联合体投标", "是否接受联合体响应", "是否接受联合体", "联合体投标"]):
+            v = re.sub(r"\s+", "", s.text).rstrip("。；;.")
+            if re.fullmatch(r"(是|接受|允许)(?:[（(].*)?", v):
+                answers.add(True)
+            elif re.fullmatch(r"(否|不接受|不允许)(?:[（(].*)?", v):
+                answers.add(False)
         return answers.pop() if len(answers) == 1 else None
 
     def _lots(self, doc: Document, ctx: ExtractionContext, res: ExtractionResult) -> list[dict]:

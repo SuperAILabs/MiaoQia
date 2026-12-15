@@ -20,8 +20,8 @@ const (
 	maxAnalyticsTopN           = 100
 	analyticsProbeSize         = minPublicAuthChunk
 	maxAnalyticsTrendBuckets   = 1000
-	analyticsPrecisionThresh   = 1000
-	analyticsMinTermsShardSize = 120
+	analyticsPrecisionThresh   = 256
+	analyticsMinTermsShardSize = 60
 )
 
 var analyticsChinaTZ = time.FixedZone("CST", 8*3600)
@@ -147,10 +147,10 @@ func analyticsTermsAgg(field string, size int, include, exclude string, rankBy a
 	switch rankBy {
 	case api.PublicRankByAmount:
 		termsSpec["order"] = map[string]string{"amount_sum": "desc"}
-		termsSpec["shard_size"] = max(size*3, analyticsMinTermsShardSize)
+		termsSpec["shard_size"] = max(size*2, analyticsMinTermsShardSize)
 	case api.PublicRankByProjects:
 		termsSpec["order"] = map[string]string{"project_count": "desc"}
-		termsSpec["shard_size"] = max(size*3, analyticsMinTermsShardSize)
+		termsSpec["shard_size"] = max(size*2, analyticsMinTermsShardSize)
 	default:
 		termsSpec["collect_mode"] = "breadth_first"
 	}
@@ -267,10 +267,10 @@ func nestedCandidateRank1Agg(size int, rankBy api.PublicAnalyticsRankBy) map[str
 	switch rankBy {
 	case api.PublicRankByAmount:
 		termsSpec["order"] = map[string]string{"total_price>amount_sum": "desc"}
-		termsSpec["shard_size"] = max(size*3, analyticsMinTermsShardSize)
+		termsSpec["shard_size"] = max(size*2, analyticsMinTermsShardSize)
 	case api.PublicRankByProjects:
 		termsSpec["order"] = map[string]string{"notices>project_count": "desc"}
-		termsSpec["shard_size"] = max(size*3, analyticsMinTermsShardSize)
+		termsSpec["shard_size"] = max(size*2, analyticsMinTermsShardSize)
 	default:
 		termsSpec["collect_mode"] = "breadth_first"
 		termsSpec["shard_size"] = max(fetchSize*2, analyticsMinTermsShardSize)
@@ -409,10 +409,10 @@ func buildNestedEntityAgg(path, termField, sumField string, filters []any, size 
 	switch rankBy {
 	case api.PublicRankByAmount:
 		termsSpec["order"] = map[string]string{"amount_sum": "desc"}
-		termsSpec["shard_size"] = max(size*3, analyticsMinTermsShardSize)
+		termsSpec["shard_size"] = max(size*2, analyticsMinTermsShardSize)
 	case api.PublicRankByProjects:
 		termsSpec["order"] = map[string]string{"notices>project_count": "desc"}
-		termsSpec["shard_size"] = max(size*3, analyticsMinTermsShardSize)
+		termsSpec["shard_size"] = max(size*2, analyticsMinTermsShardSize)
 	default:
 		termsSpec["collect_mode"] = "breadth_first"
 		termsSpec["shard_size"] = max(fetchSize*2, analyticsMinTermsShardSize)
@@ -711,7 +711,6 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		aggs["notice_type_breakdown"] = noticeTypeBreakdownAgg
 	} else {
 		stageAggs := map[string]any{
-			"total_projects":        map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 40000}},
 			"notice_type_breakdown": noticeTypeBreakdownAgg,
 		}
 		if dedupMode == api.PublicDedupModeProject {

@@ -184,8 +184,10 @@ _RANGE_TAIL_MONTH_DAY_RE = re.compile(
 )
 
 
-def parse_datetime(text: str, tz: str = "+08:00", *, pick_last: bool = False) -> tuple[str, str, str] | None:
-    """返回 (UTC 时间 RFC 3339, 精度 day|minute|second, 原始时区)。精度为日时取原始时区当日零点。"""
+def parse_datetime(
+    text: str, tz: str = "+08:00", *, pick_last: bool = False, end_of_day: bool = False
+) -> tuple[str, str, str] | None:
+    """返回 (UTC 时间 RFC 3339, 精度 day|minute|second, 原始时区)。精度为日时默认取原始时区当日零点，end_of_day=True 取 23:59:59。"""
     sign = 1 if tz[0] == "+" else -1
     offset = timezone(sign * timedelta(hours=int(tz[1:3]), minutes=int(tz[4:6])))
     m = None
@@ -223,7 +225,10 @@ def parse_datetime(text: str, tz: str = "+08:00", *, pick_last: bool = False) ->
         ampm = hh = mm = ss = None
     try:
         if hh is None:
-            local = datetime(y, mo, d, tzinfo=offset)
+            if end_of_day:
+                local = datetime(y, mo, d, 23, 59, 59, tzinfo=offset)
+            else:
+                local = datetime(y, mo, d, tzinfo=offset)
             precision = "day"
         else:
             h = int(hh)

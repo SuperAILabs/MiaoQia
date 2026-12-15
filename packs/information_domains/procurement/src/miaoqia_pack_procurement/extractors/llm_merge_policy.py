@@ -526,23 +526,30 @@ def merge_verified_fact(
                     if not isinstance(llm_cond, dict) or not llm_cond:
                         continue
                     if "conditions" not in target_lot or not isinstance(target_lot["conditions"], dict):
-                        cleaned_cond = {
-                            k: copy.deepcopy(v) for k, v in llm_cond.items()
-                            if not (k == "consortium_terms" and (
+                        cleaned_cond = {}
+                        for k, v in llm_cond.items():
+                            cv_val = v.get("value") if isinstance(v, dict) else v
+                            if k == "consortium_terms" and (
                                 notice_type in _NON_ELIGIBILITY_NOTICE_TYPES
-                                or _is_winning_consortium_roster(v.get("value") if isinstance(v, dict) else v)
-                            ))
-                        }
+                                or _is_winning_consortium_roster(cv_val)
+                            ):
+                                continue
+                            if k == "imported_products" and isinstance(cv_val, str) and not _canon.clean_checkbox_policy(cv_val):
+                                continue
+                            cleaned_cond[k] = copy.deepcopy(v)
                         if cleaned_cond:
                             target_lot["conditions"] = cleaned_cond
                             lot_meta_added.add("lots.conditions")
                     else:
                         cond_added = False
                         for ck, cv in llm_cond.items():
+                            cv_val = cv.get("value") if isinstance(cv, dict) else cv
                             if ck == "consortium_terms" and (
                                 notice_type in _NON_ELIGIBILITY_NOTICE_TYPES
-                                or _is_winning_consortium_roster(cv.get("value") if isinstance(cv, dict) else cv)
+                                or _is_winning_consortium_roster(cv_val)
                             ):
+                                continue
+                            if ck == "imported_products" and isinstance(cv_val, str) and not _canon.clean_checkbox_policy(cv_val):
                                 continue
                             if ck not in target_lot["conditions"]:
                                 target_lot["conditions"][ck] = copy.deepcopy(cv)
@@ -573,7 +580,9 @@ def merge_verified_fact(
                         continue
                     llm_list = [
                         r for r in (llm_lot[lf] if isinstance(llm_lot[lf], list) else [])
-                        if isinstance(r, dict) and not _is_disqualification_reason((r.get("text") or {}).get("value"))
+                        if isinstance(r, dict)
+                        and not _is_disqualification_reason((r.get("text") or {}).get("value"))
+                        and not _canon.is_junk_requirement_text((r.get("text") or {}).get("value"))
                     ]
                     if not llm_list:
                         continue
@@ -1030,6 +1039,7 @@ def extract_model_only_overlay(
                 if isinstance(r, dict)
                 and _is_model_prov_obj(r.get("text"))
                 and not _is_disqualification_reason((r.get("text") or {}).get("value"))
+                and not _canon.is_junk_requirement_text((r.get("text") or {}).get("value"))
             ]
             if reqs:
                 ol["requirements"] = reqs
@@ -1045,6 +1055,8 @@ def extract_model_only_overlay(
                     notice_type in _NON_ELIGIBILITY_NOTICE_TYPES
                     or _is_winning_consortium_roster(cv.get("value"))
                 ):
+                    continue
+                if ck == "imported_products" and isinstance(cv.get("value"), str) and not _canon.clean_checkbox_policy(cv["value"]):
                     continue
                 cond_out[ck] = copy.deepcopy(cv)
             if cond_out:
@@ -1220,7 +1232,9 @@ def sanitize_llm_only_fact(
                 else:
                     reqs = [
                         r for r in lot["requirements"]
-                        if isinstance(r, dict) and not _is_disqualification_reason((r.get("text") or {}).get("value"))
+                        if isinstance(r, dict)
+                        and not _is_disqualification_reason((r.get("text") or {}).get("value"))
+                        and not _canon.is_junk_requirement_text((r.get("text") or {}).get("value"))
                     ]
                     if len(reqs) != len(lot["requirements"]):
                         lots_changed = True
@@ -1238,6 +1252,9 @@ def sanitize_llm_only_fact(
                     or _is_winning_consortium_roster(cond["consortium_terms"].get("value"))
                 ):
                     cond.pop("consortium_terms", None)
+                    lots_changed = True
+                if isinstance(cond.get("imported_products"), dict) and not _canon.clean_checkbox_policy(str(cond["imported_products"].get("value") or "")):
+                    cond.pop("imported_products", None)
                     lots_changed = True
                 if not cond:
                     lot.pop("conditions", None)

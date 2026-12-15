@@ -173,11 +173,29 @@ class _CompiledOrgs:
     write_prefix_rules: tuple[tuple[str, tuple[str, ...]], ...]
     region_exact_names: frozenset[str]
     region_prefixes: tuple[str, ...]
+    region_branch_tokens: tuple[str, ...]
+    he_region_prefixes: tuple[str, ...]
 
 
 _CACHE: _CompiledOrgs | None = None
 _BARE_GEO_ZONE_END_RE = re.compile(
     r"(?:湖|山|河|江|海|湾|岛|港|镇|区|县|市|洲|城|园|谷|岭|坡|坝|桥|路|街|道|片区|新区|开发区|高新区|经开区|示范区|合作区|自贸区|度假区|风景名胜区|风景区|旅游区)$"
+)
+_ADMIN_STEM_STRIP_RE = re.compile(
+    r"(?:蒙古自治县|自治县|自治州|自治旗|自治区|地区|特别行政区|林区|矿区|特区|新区|省|市|县|区|盟|旗)$"
+)
+_BARE_BRANCH_END_RE = re.compile(
+    r"(?:中心支公司|支公司|分公司|营业部|办事处|中心支行|分行|支行|营销部|经营部|分中心|营业厅)$"
+)
+_BARE_BRANCH_ORDINAL_RE = re.compile(r"^(?:\d+团|第?[一二三四五六七八九十0-9]+)$")
+_BARE_BRANCH_ADMIN_TAIL_RE = re.compile(
+    r"^(?:[一-龥]?(?:自治州|自治区|自治县|特别行政区|地区|省|市|区|县)|直属|本部|本级|路桥|政采)$"
+)
+_CONJ_BRANCH_TAIL_RE = re.compile(
+    r"(?:中心支公司|支公司|分公司|营业部|办事处|中心支行|分行|支行|营销部|经营部|分中心|分院|分校|管理处|营业厅)(?:[（(][^（()）]{1,24}[）)])?$"
+)
+_CORP_ANCHOR_RE = re.compile(
+    r"(?:公司|集团|银行|医院|大学|学院|研究院|设计院|研究所|事务所|中心|局|厂|院|所|校|政府|合作社)"
 )
 _VALID_SHORT_PUBLIC_ORG_END_RE = re.compile(
     r"(?:[一二三四五六七八九十\d]+中|附中|附小|实小|职高|技校|幼|党校|体校|卫校|农校|商校|军区|战区|武警|海关|边检|海事|消防|公安|法院|检察院|纪委|监委|人大|政协|党委|市委|区委|县委|省委|团委|妇联|残联|科协|文联|侨联|工商联|总工会|红十字|社保|医保|公积金)$"
@@ -193,11 +211,21 @@ def _compiled() -> _CompiledOrgs:
     cfg = bundle["orgs"]
     pats = cfg["patterns"]
     reg_cfg = bundle.get("regions") or {}
+    amb_counties = reg_cfg.get("ambiguous_counties") or {}
+    macro_regs = reg_cfg.get("macro_regions") or {}
     reg_exact = {
         *(str(k) for k in (reg_cfg.get("provinces") or {})),
         *(str(k) for k in (reg_cfg.get("cities") or {})),
         *(str(k) for k in (reg_cfg.get("counties") or {})),
+        *(str(k) for k in amb_counties),
     }
+    reg_branch_set = set(reg_exact) | {str(k) for k in macro_regs if len(str(k)) >= 2}
+    for name in list(reg_exact):
+        stem = _ADMIN_STEM_STRIP_RE.sub("", name)
+        if len(stem) >= 2:
+            reg_branch_set.add(stem)
+    reg_branch_tokens = tuple(sorted((t for t in reg_branch_set if len(t) >= 2), key=len, reverse=True))
+    he_prefixes = tuple(sorted((t for t in reg_branch_set if t.startswith("和") and len(t) >= 2), key=len, reverse=True))
     reg_prefs = tuple(
         sorted(
             {
@@ -315,6 +343,8 @@ def _compiled() -> _CompiledOrgs:
         write_prefix_rules=tuple(prefix_rules),
         region_exact_names=frozenset(reg_exact),
         region_prefixes=reg_prefs,
+        region_branch_tokens=reg_branch_tokens,
+        he_region_prefixes=he_prefixes,
     )
     return _CACHE
 
@@ -435,6 +465,39 @@ def _unwrap_single_org_newlines(raw: str) -> str | None:
     return joined
 
 
+def is_bare_region_branch_stub(raw: str | None) -> bool:
+    """Return True if raw is a bare region/truncated-admin branch stub without a parent org name."""
+    if not isinstance(raw, str):
+        return False
+    cleaned = strip_cjk_inner_spaces(raw).strip()
+    m = _BARE_BRANCH_END_RE.search(cleaned)
+    if not m:
+        return False
+    stem = cleaned[: m.start()].strip()
+    if not stem:
+        return True
+    if _BARE_BRANCH_ORDINAL_RE.fullmatch(stem) or _BARE_BRANCH_ADMIN_TAIL_RE.fullmatch(stem):
+        return True
+    c = _compiled()
+    rem = stem
+    stripped_any = False
+    for _ in range(3):
+        matched = next((tok for tok in c.region_branch_tokens if rem.startswith(tok)), None)
+        if matched is None:
+            break
+        stripped_any = True
+        rem = rem[len(matched) :].strip()
+        for suf in ("省", "市", "自治区", "自治州", "地区", "盟", "县", "区", "旗"):
+            if rem.startswith(suf):
+                rem = rem[len(suf) :].strip()
+                break
+        if not rem:
+            return True
+    if stripped_any and (not rem or _BARE_BRANCH_ADMIN_TAIL_RE.fullmatch(rem)):
+        return True
+    return False
+
+
 def is_junk_org(raw: str | None) -> bool:
     if not isinstance(raw, str):
         return True
@@ -448,6 +511,8 @@ def is_junk_org(raw: str | None) -> bool:
     if c.dirty_circled_or_kv_re.search(cleaned):
         return True
     if c.invalid_re.search(cleaned) or c.clause_re.search(cleaned) or c.prose_re.search(cleaned):
+        return True
+    if is_bare_region_branch_stub(cleaned):
         return True
     if c.person_contact_re.fullmatch(cleaned):
         return True
@@ -613,6 +678,15 @@ def _split_top_level(text: str, pattern: re.Pattern[str], *, require_entity_befo
             seg_before = text[last:start].strip()
             if not seg_before or not c.entity_end_re.search(seg_before):
                 continue
+            if sep.strip() == "和":
+                tail_from_conj = text[start:].strip()
+                if any(tail_from_conj.startswith(pref) for pref in c.he_region_prefixes):
+                    continue
+                rhs = text[end:].strip()
+                if m_br := _CONJ_BRANCH_TAIL_RE.search(rhs):
+                    pre_branch = rhs[: m_br.start()].strip()
+                    if len(pre_branch) <= 6 and not _CORP_ANCHOR_RE.search(pre_branch):
+                        continue
         parts.append(text[last:start])
         last = end
     parts.append(text[last:])

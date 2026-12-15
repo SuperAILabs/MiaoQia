@@ -160,14 +160,14 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 	for _, want := range []string{
 		`"ref.kind":"notice"`, `"withdrawn":false`, `"active_award_amount_cny"`, `"award_amount_cny"`,
 		`"calendar_interval":"week"`, `"include":"[0-9]{2}0000"`, `"exclude":"[0-9]{2}0000"`,
-		`"order":{"amount_sum":"desc"}`, `"shard_size":120`, `"size":5`,
+		`"order":{"amount_sum":"desc"}`, `"shard_size":60`, `"size":5`,
 		`"超声"`, `"彩超"`, `"维保"`,
 		`"nested":{"path":"winner_entries"}`, `"field":"winner_entries.winner_name.raw"`, `"field":"winner_entries.pro_rata_amount_cny"`,
 		`"nested":{"path":"buyer_entities"}`, `"field":"buyer_entities.buyer_name.raw"`, `"field":"buyer_entities.award_amount_cny"`,
 		`"nested":{"path":"brand_entries"}`, `"field":"brand_entries.brand"`, `"field":"brand_entries.award_amount_cny"`,
 		`"nested":{"path":"bid_entries"}`, `"term":{"bid_entries.rank":1}`, `"field":"bid_entries.bidder_name"`,
 		`"reverse_nested":{}`, `"field":"bid_entries.price_cny"`,
-		`"precision_threshold":1000`,
+		`"precision_threshold":256`,
 	} {
 		if !strings.Contains(string(rawJSON), want) {
 			t.Fatalf("missing %s in OpenSearch analytics request: %s", want, rawJSON)
@@ -228,7 +228,7 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 		t.Fatalf("encode count request: %v", err)
 	}
 	rawCount := rawCountBuf.String()
-	for _, want := range []string{`"collect_mode":"breadth_first"`, `"precision_threshold":1000`, `"project_group_key"`} {
+	for _, want := range []string{`"collect_mode":"breadth_first"`, `"precision_threshold":256`, `"project_group_key"`} {
 		if !strings.Contains(rawCount, want) {
 			t.Fatalf("missing %s in count analytics request: %s", want, rawCount)
 		}

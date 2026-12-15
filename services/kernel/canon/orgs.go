@@ -68,8 +68,16 @@ var (
 	orgWritePrefixRules     []orgPrefixAliasRule
 	orgRegionExactNames     map[string]bool
 	orgRegionPrefixes       []string
+	orgRegionBranchTokens   []string
+	orgHeRegionPrefixes     []string
 	orgBareGeoZoneEndRe     = regexp.MustCompile(`(?:湖|山|河|江|海|湾|岛|港|镇|区|县|市|洲|城|园|谷|岭|坡|坝|桥|路|街|道|片区|新区|开发区|高新区|经开区|示范区|合作区|自贸区|度假区|风景名胜区|风景区|旅游区)$`)
 	orgValidShortPublicRe   = regexp.MustCompile(`(?:[一二三四五六七八九十\d]+中|附中|附小|实小|职高|技校|幼|党校|体校|卫校|农校|商校|军区|战区|武警|海关|边检|海事|消防|公安|法院|检察院|纪委|监委|人大|政协|党委|市委|区委|县委|省委|团委|妇联|残联|科协|文联|侨联|工商联|总工会|红十字|社保|医保|公积金)$`)
+	orgAdminStemStripRe     = regexp.MustCompile(`(?:蒙古自治县|自治县|自治州|自治旗|自治区|地区|特别行政区|林区|矿区|特区|新区|省|市|县|区|盟|旗)$`)
+	orgBareBranchEndRe      = regexp.MustCompile(`(?:中心支公司|支公司|分公司|营业部|办事处|中心支行|分行|支行|营销部|经营部|分中心|营业厅)$`)
+	orgBareBranchOrdinalRe  = regexp.MustCompile(`^(?:\d+团|第?[一二三四五六七八九十0-9]+)$`)
+	orgBareBranchAdminTailRe = regexp.MustCompile(`^(?:\p{Han}?(?:自治州|自治区|自治县|特别行政区|地区|省|市|区|县)|直属|本部|本级|路桥|政采)$`)
+	orgConjBranchTailRe     = regexp.MustCompile(`(?:中心支公司|支公司|分公司|营业部|办事处|中心支行|分行|支行|营销部|经营部|分中心|分院|分校|管理处|营业厅)(?:[（(][^（()）]{1,24}[）)])?$`)
+	orgCorpAnchorRe         = regexp.MustCompile(`(?:公司|集团|银行|医院|大学|学院|研究院|设计院|研究所|事务所|中心|局|厂|院|所|校|政府|合作社)`)
 )
 
 type orgPrefixAliasRule struct {
@@ -265,23 +273,64 @@ func initOrgs(b *contractcanon.Bundle) {
 			})
 		}
 	}
-	orgRegionExactNames = make(map[string]bool, len(b.Regions.Provinces)+len(b.Regions.Cities)+len(b.Regions.Counties))
+	orgRegionExactNames = make(map[string]bool, len(b.Regions.Provinces)+len(b.Regions.Cities)+len(b.Regions.Counties)+len(b.Regions.AmbiguousCounties))
 	regPrefSet := make(map[string]bool, len(b.Regions.Provinces)+len(b.Regions.Cities))
+	regBranchSet := make(map[string]bool, len(b.Regions.Provinces)+len(b.Regions.Cities)+len(b.Regions.Counties)+len(b.Regions.AmbiguousCounties))
+	addBranchToken := func(name string) {
+		if utf8.RuneCountInString(name) >= 2 {
+			regBranchSet[name] = true
+		}
+		if stem := orgAdminStemStripRe.ReplaceAllString(name, ""); utf8.RuneCountInString(stem) >= 2 {
+			regBranchSet[stem] = true
+		}
+	}
 	for k := range b.Regions.Provinces {
 		orgRegionExactNames[k] = true
+		addBranchToken(k)
 		if utf8.RuneCountInString(k) >= 2 {
 			regPrefSet[k] = true
 		}
 	}
 	for k := range b.Regions.Cities {
 		orgRegionExactNames[k] = true
+		addBranchToken(k)
 		if utf8.RuneCountInString(k) >= 2 {
 			regPrefSet[k] = true
 		}
 	}
 	for k := range b.Regions.Counties {
 		orgRegionExactNames[k] = true
+		addBranchToken(k)
 	}
+	for k := range b.Regions.AmbiguousCounties {
+		orgRegionExactNames[k] = true
+		addBranchToken(k)
+	}
+	for k := range b.Regions.MacroRegions {
+		if utf8.RuneCountInString(k) >= 2 {
+			regBranchSet[k] = true
+		}
+	}
+	orgRegionBranchTokens = make([]string, 0, len(regBranchSet))
+	orgHeRegionPrefixes = make([]string, 0, 24)
+	for k := range regBranchSet {
+		orgRegionBranchTokens = append(orgRegionBranchTokens, k)
+		if strings.HasPrefix(k, "和") {
+			orgHeRegionPrefixes = append(orgHeRegionPrefixes, k)
+		}
+	}
+	slices.SortFunc(orgRegionBranchTokens, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
+	slices.SortFunc(orgHeRegionPrefixes, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
 	orgRegionPrefixes = make([]string, 0, len(regPrefSet))
 	for k := range regPrefSet {
 		orgRegionPrefixes = append(orgRegionPrefixes, k)
@@ -428,6 +477,46 @@ func cleanOrgSurface(raw string) string {
 	return cleaned
 }
 
+func isBareRegionBranchStub(cleaned string) bool {
+	loc := orgBareBranchEndRe.FindStringIndex(cleaned)
+	if loc == nil {
+		return false
+	}
+	stem := strings.TrimSpace(cleaned[:loc[0]])
+	if stem == "" {
+		return true
+	}
+	if orgBareBranchOrdinalRe.MatchString(stem) || orgBareBranchAdminTailRe.MatchString(stem) {
+		return true
+	}
+	rem := stem
+	strippedAny := false
+	for range 3 {
+		matched := ""
+		for _, tok := range orgRegionBranchTokens {
+			if strings.HasPrefix(rem, tok) {
+				matched = tok
+				break
+			}
+		}
+		if matched == "" {
+			break
+		}
+		strippedAny = true
+		rem = strings.TrimSpace(rem[len(matched):])
+		for _, suf := range []string{"省", "市", "自治区", "自治州", "地区", "盟", "县", "区", "旗"} {
+			if strings.HasPrefix(rem, suf) {
+				rem = strings.TrimSpace(rem[len(suf):])
+				break
+			}
+		}
+		if rem == "" {
+			return true
+		}
+	}
+	return strippedAny && (rem == "" || orgBareBranchAdminTailRe.MatchString(rem))
+}
+
 func isJunkOrgSurface(cleaned string) bool {
 	if utf8.RuneCountInString(cleaned) < 2 || len(cleaned) > MaxOrgNameBytes {
 		return true
@@ -436,6 +525,9 @@ func isJunkOrgSurface(cleaned string) bool {
 		return true
 	}
 	if orgInvalidRe.MatchString(cleaned) || orgClauseRe.MatchString(cleaned) || orgProseRe.MatchString(cleaned) {
+		return true
+	}
+	if isBareRegionBranchStub(cleaned) {
 		return true
 	}
 	if orgPersonContactRe.MatchString(cleaned) {
@@ -608,6 +700,26 @@ func splitTopLevel(text string, re *regexp.Regexp, requireEntityBeforeConj bool)
 			segBefore := strings.TrimSpace(text[last:start])
 			if segBefore == "" || !orgEntityEndRe.MatchString(segBefore) {
 				continue
+			}
+			if strings.TrimSpace(sep) == "和" {
+				tailFromConj := strings.TrimSpace(text[start:])
+				isHePlace := false
+				for _, pref := range orgHeRegionPrefixes {
+					if strings.HasPrefix(tailFromConj, pref) {
+						isHePlace = true
+						break
+					}
+				}
+				if isHePlace {
+					continue
+				}
+				rhs := strings.TrimSpace(text[end:])
+				if mBr := orgConjBranchTailRe.FindStringIndex(rhs); mBr != nil {
+					preBranch := strings.TrimSpace(rhs[:mBr[0]])
+					if utf8.RuneCountInString(preBranch) <= 6 && !orgCorpAnchorRe.MatchString(preBranch) {
+						continue
+					}
+				}
 			}
 		}
 		parts = append(parts, text[last:start])

@@ -1138,10 +1138,11 @@ def derive_it_subcategory_tags(
             _token_matches_with_boundaries(hay_raw, hay_low, tok) for tok in spec.ascii_tokens
         )
         if spec.block_on_dev_cue:
+            hay_sw_fallback = hay_raw.replace("软件无线电", "")
             if (matched and not has_dev_cue) or (
                 spec.goods_software_fallback
                 and procurement_category == "goods"
-                and "软件" in hay_raw
+                and "软件" in hay_sw_fallback
                 and not has_dev_cue
             ):
                 tags.append(spec.tag)

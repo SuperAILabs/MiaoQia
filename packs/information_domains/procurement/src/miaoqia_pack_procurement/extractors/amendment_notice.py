@@ -402,7 +402,7 @@ class AmendmentNoticeExtractor:
                     if rtrim > ltrim:
                         sub_span = unit.span(m.start(1) + ltrim, m.start(1) + rtrim)
                         use_last = any(tok in sub_span.text for tok in ("至", "~", "～", "到"))
-                        if (t := ctx.instant(sub_span, pick_last=use_last)) is not None:
+                        if (t := ctx.instant(sub_span, pick_last=use_last, end_of_day=(typ == "doc_obtain_end"))) is not None:
                             last_t = t
             if last_t is not None:
                 out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": last_t})
@@ -423,7 +423,7 @@ class AmendmentNoticeExtractor:
             if typ in found_types:
                 continue
             s = cls._find_amended_labeled_deadline(doc, labels)
-            if s and (t := ctx.instant(s, pick_last=True)):
+            if s and (t := ctx.instant(s, pick_last=True, end_of_day=(typ == "doc_obtain_end"))):
                 out.append({"id": ctx.new_id("ddl", lot_key, typ), "type": typ, "at": t})
                 found_types.add(typ)
         return out

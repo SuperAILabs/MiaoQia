@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	contractcanon "github.com/superailabs/miaoqia/services/contracts/canon"
@@ -32,8 +33,13 @@ var (
 	junkLotClausePrefixes []string
 	junkLotClauseSubstrs  []string
 
-	smeSpaceRe        = regexp.MustCompile(`\s+`)
-	branchOrgSuffixRe = regexp.MustCompile(`(公司|集团|院|所)(?:[（(]?[\p{Han}A-Za-z0-9]{1,10}[）)]?)?(?:分公司|办事处|营业部|代表处)$`)
+	smeSpaceRe          = regexp.MustCompile(`\s+`)
+	branchOrgSuffixRe   = regexp.MustCompile(`(公司|集团|院|所)(?:[（(]?[\p{Han}A-Za-z0-9]{1,10}[）)]?)?(?:分公司|办事处|营业部|代表处)$`)
+	reqJunkHeaderRe          = regexp.MustCompile(`^(?:(?:\d+[.．、]?|[（(][一二三四五六七八九十\d]+[）)])\s*)?(?:投标人|申请人|供应商)?(?:基本|特定|一般|通用|专用)?(?:资格|资质|业绩|信誉|信用|财务|项目经理|项目负责人|人员|设备|其他|落实政府采购政策需满足的资格|本项目的特定资格)(?:要求|条件|审查)?[：:。；;]*$`)
+	reqPureNumRe             = regexp.MustCompile(`^\d+(?:\.\d+)*$`)
+	consortiumReqQARe        = regexp.MustCompile(`是否接受联合体(?:投标|响应|参与)?[：:]\s*(是|否|接受|不接受|允许|不允许)(?:$|[（(，,。；;、])`)
+	consortiumReqClauseRe    = regexp.MustCompile(`(?:^|[。；;、.．：:①②③④⑤⑥⑦⑧⑨⑩\d])(?:本项目|本次招标|本次采购|本标段)?(?:是否)?(不接受|不允许|接受|允许)联合体(?:投标|响应|参与)?(?:$|[（(，,。；;、\s])`)
+	canonChinaTZ             = time.FixedZone("CST", 8*3600)
 )
 
 func initPolicy(b *contractcanon.Bundle) {
@@ -199,6 +205,101 @@ func stripStandaloneR(text string) string {
 	return out.String()
 }
 
+// CleanCheckboxPolicy strips checkbox glyphs and unchecked clauses from condition strings.
+func CleanCheckboxPolicy(s string) string {
+	ensureInit()
+	cleaned := strings.TrimSpace(s)
+	if cleaned == "" {
+		return ""
+	}
+	hasChecked := false
+	for _, r := range cleaned {
+		if strings.ContainsRune(smeCheckedBoxChars, r) {
+			hasChecked = true
+			break
+		}
+	}
+	if (strings.ContainsRune(cleaned, '□') || strings.ContainsRune(cleaned, '\uf06f')) && !hasChecked && !strings.ContainsRune(cleaned, '￡') {
+		return ""
+	}
+	if hasChecked {
+		hasUnchecked := false
+		for _, r := range cleaned {
+			if strings.ContainsRune(smeUncheckedBoxChars, r) {
+				hasUnchecked = true
+				break
+			}
+		}
+		if hasUnchecked {
+			cleaned = smeUncheckedClauseRe.ReplaceAllString(cleaned, " ")
+		}
+	}
+	cleaned = strings.Map(func(r rune) rune {
+		if strings.ContainsRune(smeStripGlyphChars, r) {
+			return ' '
+		}
+		return r
+	}, cleaned)
+	cleaned = smeSpaceRe.ReplaceAllString(cleaned, " ")
+	cleaned = strings.ReplaceAll(cleaned, " ：", "：")
+	cleaned = strings.ReplaceAll(cleaned, "： ", "：")
+	cleaned = strings.ReplaceAll(cleaned, " 。", "。")
+	return strings.TrimSpace(cleaned)
+}
+
+// IsJunkRequirementText returns true if a requirement clause is a bare header, pure section code, empty colon stub, or <=4-rune fragment.
+func IsJunkRequirementText(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return true
+	}
+	compact := smeSpaceRe.ReplaceAllString(s, "")
+	if utf8.RuneCountInString(compact) <= 4 {
+		return true
+	}
+	if reqPureNumRe.MatchString(compact) {
+		return true
+	}
+	if strings.HasSuffix(compact, "：") || strings.HasSuffix(compact, ":") {
+		return true
+	}
+	return reqJunkHeaderRe.MatchString(compact)
+}
+
+// DeriveConsortiumFromText extracts consortium allowance (allowed, ok) from requirement or condition clauses.
+func DeriveConsortiumFromText(raw string) (bool, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false, false
+	}
+	compact := smeSpaceRe.ReplaceAllString(trimmed, "")
+	if compact == "" || strings.HasPrefix(compact, "□") || strings.HasPrefix(compact, "\uf06f") {
+		return false, false
+	}
+	if m := consortiumReqQARe.FindStringSubmatch(compact); len(m) == 2 {
+		return m[1] == "是" || m[1] == "接受" || m[1] == "允许", true
+	}
+	if m := consortiumReqClauseRe.FindStringSubmatch(compact); len(m) == 2 {
+		return m[1] == "接受" || m[1] == "允许", true
+	}
+	return false, false
+}
+
+// NormalizeDayPrecisionDocObtainEnd promotes midnight-CST day-precision doc_obtain_end instants to 23:59:59+08:00 UTC.
+func NormalizeDayPrecisionDocObtainEnd(t time.Time, precision string) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	if precision != "" && precision != "day" {
+		return t
+	}
+	local := t.In(canonChinaTZ)
+	if local.Hour() == 0 && local.Minute() == 0 && local.Second() == 0 && local.Nanosecond() == 0 {
+		return time.Date(local.Year(), local.Month(), local.Day(), 23, 59, 59, 0, canonChinaTZ).UTC()
+	}
+	return t
+}
+
 // CleanSMEPolicy strips checkbox glyphs and unchecked boilerplate from an SME policy snippet.
 func CleanSMEPolicy(s string) string {
 	ensureInit()
@@ -244,17 +345,18 @@ func IsNegatedSMEPolicy(s string) bool {
 	if compact == "" {
 		return false
 	}
+	norm := strings.ReplaceAll(strings.ReplaceAll(compact, "中小微企业", "中小企业"), "小微企业", "中小企业")
 	if smeTitleSuffixRe.MatchString(compact) && !smePolicyCueRe.MatchString(compact) {
 		return true
 	}
 	for _, marker := range smeNegatedMarkers {
-		if strings.Contains(compact, marker) {
+		if strings.Contains(compact, marker) || strings.Contains(norm, marker) {
 			return true
 		}
 	}
 	if !strings.Contains(compact, "专门面向") {
 		for _, marker := range smeNonReservedMarkers {
-			if strings.Contains(compact, marker) {
+			if strings.Contains(compact, marker) || strings.Contains(norm, marker) {
 				return true
 			}
 		}

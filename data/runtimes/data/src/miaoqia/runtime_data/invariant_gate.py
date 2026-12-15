@@ -33,6 +33,8 @@ from miaoqia.domain_intelligence.domain.notice_projection import (
 from miaoqia.kernel import reqctx
 from miaoqia.sdk.canon import (
     clean_org_name,
+    is_bare_region_branch_stub,
+    is_junk_requirement_text,
     normalize_procurement_category,
     resolve_region,
     split_consortium_orgs,
@@ -107,6 +109,7 @@ def _is_false_emptied_real_org(raw: str) -> bool:
         or _FALSE_EMPTY_EXPLICIT_HEADER_RE.match(s)
         or _FALSE_EMPTY_COMMITTEE_RE.fullmatch(s)
         or _FALSE_EMPTY_EXEMPT_RE.search(s)
+        or is_bare_region_branch_stub(s)
     ):
         return False
     if clean_org_name(s) != "" or split_consortium_orgs(s):
@@ -1543,6 +1546,8 @@ def check_inv05_yield_and_classification(
     # Wave 20 INV-05 checks: header/junk project codes & stale disqualification requirements
     header_project_code_count = 0
     stale_disqualification_req_count = 0
+    junk_requirement_count = 0
+    junk_requirement_samples: list[str] = []
     with dom_db.tx() as inv5_conn:
         inv5_conn.execute(text("SET TRANSACTION READ ONLY"))
         for (pcode_val,) in inv5_conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
@@ -1572,8 +1577,14 @@ def check_inv05_yield_and_classification(
         ):
             for el in req_texts or ():
                 rtext = el.get("value") if isinstance(el, dict) else el
-                if isinstance(rtext, str) and is_disqualification_reason_text(rtext):
+                if not isinstance(rtext, str):
+                    continue
+                if is_disqualification_reason_text(rtext):
                     stale_disqualification_req_count += 1
+                if is_junk_requirement_text(rtext):
+                    junk_requirement_count += 1
+                    if len(junk_requirement_samples) < 10:
+                        junk_requirement_samples.append(rtext)
 
     passed = (
         amount_outliers == 0
@@ -1581,6 +1592,7 @@ def check_inv05_yield_and_classification(
         and not sw_services_leak_samples
         and header_project_code_count == 0
         and stale_disqualification_req_count == 0
+        and junk_requirement_count == 0
         and buyer_yield >= min_buyer_yield
         and pcat_yield >= min_pcat_yield
         and award_priced_yield >= min_award_priced_yield
@@ -1600,10 +1612,12 @@ def check_inv05_yield_and_classification(
             "packaged_software_services_leak_count": len(sw_services_leak_samples),
             "header_project_code_count": header_project_code_count,
             "stale_disqualification_req_count": stale_disqualification_req_count,
+            "junk_requirement_count": junk_requirement_count,
         },
         "samples": {
             "works_leakage": works_leak_samples,
             "packaged_software_services_leak": sw_services_leak_samples,
+            "junk_requirement_samples": junk_requirement_samples,
         },
     }
 
@@ -3029,6 +3043,7 @@ def run_stress_gate(
         ("search", "POST", "/v1/search", {"query": {"kind": "notice", "procurement_category": "works"}, "sort": "high_value", "page_size": 50}),
         ("search", "POST", "/v1/search", {"query": {"kind": "notice", "text": "服务器"}, "page_size": 30}),
         ("analytics", "POST", "/v1/search/analytics", {"query": {"kind": "notice", "category": "medical_equipment"}, "top_n": 20}),
+        ("analytics", "POST", "/v1/search/analytics", {"query": {"kind": "notice", "procurement_categories": ["works"]}, "rank_by": "projects", "top_n": 20}),
         ("large_project", "GET", "/v1/objects/pp_01M9BWW9D5VA0QRTGTXX0YA8DJ", None),
         ("parent_projects", "GET", "/v1/objects/pp_01M9BWW9D5VA0QRTGTXX0YA8DJ/sections/parent_projects", None),
         ("lookup", "GET", f"/v1/organizations/lookup?q={quote('华为')}&limit=5", None),

@@ -307,3 +307,70 @@ def test_m22_fold_same_rank_candidate_shared_price_policy():
         {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "乙设计院有限公司"}, "price": {"value": "5900000", "currency": "CNY"}},
     ]
     assert len(BidderMergePolicy.fold_same_rank_candidate_consortiums(distinct_cands)) == 2
+
+
+def test_batch_e_project_stage_awarded_threshold_and_eligibility_hygiene():
+    from miaoqia.domain_intelligence.application.projects import (
+        _sanitize_lot_conditions,
+        compute_project_stage,
+    )
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+
+    # 1. Multi-lot tender budget ~ 99.95% covered by award stays "awarded", while unbudgeted stays "announced".
+    members = [
+        {
+            "id": "ntc_01JAAAAAAAAAAAAAAAAAAAAA01",
+            "notice_type": "tender",
+            "budget": {"value": "441600000", "currency": "CNY"},
+            "lots": [{"lot_key": "标段一"}, {"lot_key": "标段二"}],
+        },
+        {
+            "id": "ntc_01JAAAAAAAAAAAAAAAAAAAAA02",
+            "notice_type": "award",
+            "award_amount": {"value": "441400000", "currency": "CNY"},
+            "lots": [{"lot_key": "标段一", "status": "awarded"}],
+        },
+    ]
+    assert compute_project_stage(members) == "awarded"
+
+    unbudgeted = [
+        {"id": "ntc_01JAAAAAAAAAAAAAAAAAAAAA03", "notice_type": "tender", "lots": [{"lot_key": "标段一"}, {"lot_key": "标段二"}]},
+        {"id": "ntc_01JAAAAAAAAAAAAAAAAAAAAA04", "notice_type": "award", "lots": [{"lot_key": "标段一", "status": "awarded"}]},
+    ]
+    assert compute_project_stage(unbudgeted, merged_lots=[
+        {"lot_key": "标段一", "status": "awarded"},
+        {"lot_key": "标段二", "status": "open"},
+    ]) == "announced"
+
+    # 2. _sanitize_lot_conditions cleans imported_products checkboxes and drops empty unchecked boilerplate.
+    cleaned = _sanitize_lot_conditions(
+        {"imported_products": {"value": "□允许 ■不允许", "currency": "ignored"}},
+        notice_type="tender",
+    )
+    assert cleaned is not None and cleaned["imported_products"]["value"] == "不允许"
+    dropped = _sanitize_lot_conditions(
+        {"imported_products": {"value": "□允许进口"}},
+        notice_type="tender",
+    )
+    assert dropped is None
+
+    # 3. extract_search_metadata_fields promotes day-precision midnight doc_obtain_end + derives consortium/SME from requirements.
+    proj = extract_search_metadata_fields({
+        "notice_type": "tender",
+        "title": {"value": "某医院检验设备采购招标公告"},
+        "lots": [{
+            "lot_key": "1",
+            "deadlines": [{
+                "type": "doc_obtain_end",
+                "at": {"value": "2026-12-10T16:00:00Z", "precision": "day"},
+            }],
+            "requirements": [
+                {"text": {"value": "3.2"}},
+                {"text": {"value": "本项目不接受联合体投标。"}},
+                {"text": {"value": "本项目专门面向中小企业采购。"}},
+            ],
+        }],
+    })
+    assert proj["doc_obtain_end_at"].isoformat() == "2026-12-11T15:59:59+00:00"
+    assert proj["consortium_allowed"] is False
+    assert proj["sme_reserved"] is True

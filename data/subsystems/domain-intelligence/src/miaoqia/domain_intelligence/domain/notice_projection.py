@@ -308,8 +308,10 @@ def derive_project_effective_deadlines(stage: str | None, members: list[dict] | 
                     continue
                 if dtype == "bid_submission" and (lot_bid_sub is None or at > lot_bid_sub):
                     lot_bid_sub = at
-                elif dtype == "doc_obtain_end" and (lot_doc_end is None or at > lot_doc_end):
-                    lot_doc_end = at
+                elif dtype == "doc_obtain_end":
+                    end_at = _doc_obtain_end_dt(ddl.get("at"))
+                    if end_at is not None and not _is_inverted_deadline(end_at, pub_dt) and (lot_doc_end is None or end_at > lot_doc_end):
+                        lot_doc_end = end_at
             if lot_bid_sub is not None and (bid_sub is None or (lot_bid_sub > bid_sub if is_amend else lot_bid_sub < bid_sub)):
                 bid_sub = lot_bid_sub
             if lot_doc_end is not None and (doc_end is None or (lot_doc_end > doc_end if is_amend else lot_doc_end < doc_end)):
@@ -1044,12 +1046,23 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             if isinstance(item, dict):
                 _collect_item_fields(item, is_awarded=False)
         if fact.get("notice_type") not in _STRICT_NON_ELIGIBILITY_NOTICE_TYPES:
+            if not isinstance(lot.get("consortium_allowed"), bool):
+                conds_l = lot.get("conditions")
+                if isinstance(conds_l, dict):
+                    if (ca := _derive_consortium_from_text(_text_value(conds_l.get("consortium_terms")))) is not None:
+                        consortium_vals.add(ca)
             for req in lot.get("requirements") or []:
                 if isinstance(req, dict):
                     rtext = _text_value(req.get("text"))
-                    if rtext and is_disqualification_reason_text(rtext):
+                    if rtext and (is_disqualification_reason_text(rtext) or _canon.is_junk_requirement_text(rtext)):
                         continue
                     _add_bounded_unique(requirements, seen_requirements, requirements_bytes, rtext)
+                    if rtext:
+                        if not isinstance(lot.get("consortium_allowed"), bool):
+                            if (ca := _derive_consortium_from_text(rtext)) is not None:
+                                consortium_vals.add(ca)
+                        if (rsme := _classify_sme_reserved(rtext)) is not None and not sme_reserved_vals:
+                            sme_reserved_vals.add(rsme)
                     if req.get("kind") == "authorization" and rtext:
                         oem_req, has_sig = _canon.extract_oem_auth_required((rtext,))
                         if has_sig and oem_req:
@@ -1065,7 +1078,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             if not isinstance(ddl, dict):
                 continue
             dtype = ddl.get("type")
-            at = _instant_dt(ddl.get("at"))
+            at = _doc_obtain_end_dt(ddl.get("at")) if dtype == "doc_obtain_end" else _instant_dt(ddl.get("at"))
             if at is None or _is_inverted_deadline(at, eff_pub_for_deadline, body_published=(published_at_dt is not None)):
                 continue
             if dtype == "bid_submission" and (lot_bid_sub is None or at > lot_bid_sub):
@@ -1621,6 +1634,36 @@ def _instant_dt(obj: object) -> datetime | None:
             return datetime.fromisoformat(v.replace("Z", "+00:00"))
     elif isinstance(obj, str) and obj.strip():
         return datetime.fromisoformat(obj.replace("Z", "+00:00"))
+    return None
+
+
+def _doc_obtain_end_dt(obj: object) -> datetime | None:
+    """Resolve doc_obtain_end instant, upgrading legacy midnight-CST day-precision dates to 23:59:59+08:00."""
+    at = _instant_dt(obj)
+    if at is None:
+        return None
+    if isinstance(obj, dict) and obj.get("precision") == "day":
+        local = at.astimezone(_CHINA_TZ)
+        if local.hour == 0 and local.minute == 0 and local.second == 0:
+            return local.replace(hour=23, minute=59, second=59).astimezone(timezone.utc)
+    return at
+
+
+_CONSORTIUM_REQUIREMENT_RE = re.compile(
+    r"(?:^|[。；;、.．：:①②③④⑤⑥⑦⑧⑨⑩\d])(?:本项目|本次招标|本次采购|本标段)?(?:是否)?(不接受|不允许|接受|允许)联合体(?:投标|响应|参与)?(?=$|[（(，,。；;、\s])"
+)
+
+
+def _derive_consortium_from_text(text: str | None) -> bool | None:
+    if not isinstance(text, str) or not text.strip():
+        return None
+    compact = re.sub(r"\s+", "", text)
+    if not compact or compact.startswith(("□", "")):
+        return None
+    if m_qa := re.search(r"是否接受联合体(?:投标|响应|参与)?[：:]\s*(是|否|接受|不接受|允许|不允许)(?=$|[（(，,。；;、])", compact):
+        return m_qa.group(1) in ("是", "接受", "允许")
+    if m := _CONSORTIUM_REQUIREMENT_RE.search(compact):
+        return m.group(1) in ("接受", "允许")
     return None
 
 

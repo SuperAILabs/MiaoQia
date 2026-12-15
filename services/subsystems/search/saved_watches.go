@@ -1,6 +1,7 @@
 package search
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1153,6 +1154,7 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 			}
 		}
 		query := cur.Query
+		queryChanged := false
 		if in.Query != nil {
 			candidate := *in.Query
 			if in.PatchMask != nil {
@@ -1162,6 +1164,19 @@ func (s *savedWatchService) Update(ctx context.Context, watchID string, in updat
 			}
 			query, err = normalizeSavedWatchQuery(candidate)
 			if err != nil {
+				return err
+			}
+			normCur, normErr := normalizeSavedWatchQuery(cur.Query)
+			if normErr != nil {
+				queryChanged = true
+			} else {
+				curRaw, _ := json.Marshal(normCur)
+				newRaw, _ := json.Marshal(query)
+				queryChanged = !bytes.Equal(curRaw, newRaw)
+			}
+		}
+		if queryChanged {
+			if _, err := tx.Exec(ctx, `DELETE FROM sea_watch_hits WHERE tenant_id = $1 AND watch_id = $2`, rc.Tenant, watchID); err != nil {
 				return err
 			}
 		}
@@ -1319,7 +1334,16 @@ WHERE EXISTS (
 	SELECT 1 FROM sea_saved_watches
 	WHERE id = $3 AND tenant_id = $2 AND status = 'active'
 )
-ON CONFLICT (watch_id, fact_id) DO NOTHING`,
+ON CONFLICT (watch_id, fact_id) DO UPDATE SET
+	fact_version = EXCLUDED.fact_version,
+	title = EXCLUDED.title,
+	amount_cny = EXCLUDED.amount_cny,
+	decision_brief = EXCLUDED.decision_brief,
+	deadline_at = EXCLUDED.deadline_at,
+	matched_at = EXCLUDED.matched_at,
+	status = 'active',
+	updated_at = now()
+WHERE sea_watch_hits.status = 'retracted'`,
 				ids.New("swh"), rc.Tenant, watchID, hit.FactID, hit.FactVersion,
 				hit.FactType, hit.NoticeType, hit.Title, hit.Region, hit.BuyerName, hit.WinnerName,
 				hit.AmountCNY, hit.DecisionBrief, ppID, hit.DeadlineAt, matchedAt); err != nil {

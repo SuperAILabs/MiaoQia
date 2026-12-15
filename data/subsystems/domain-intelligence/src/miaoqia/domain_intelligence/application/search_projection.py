@@ -1446,6 +1446,11 @@ class Projection:
                     fallback_stage = derive_fallback_project_stage(fact)
                     if fallback_stage:
                         mutation["project_stage"] = fallback_stage
+                if (
+                    fact.get("notice_type") == "award"
+                    and mutation.get("project_stage") in ("announced", "amended", "candidate_published")
+                ):
+                    mutation["project_stage"] = "awarded"
 
                 if cluster_state is not None:
                     c_id, is_rep, is_dup, c_stage = cluster_state

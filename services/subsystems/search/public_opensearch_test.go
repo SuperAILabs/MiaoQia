@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -587,5 +588,52 @@ func TestWave17C2BrandEntriesMappingAndSerialization(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"brand_entries":[{"brand":"迈瑞","attribution_basis":"item"`) {
 		t.Fatalf("expected brand_entries in serialized OpenSearch doc, got %s", raw)
+	}
+}
+
+func TestPublicOpenSearchCallRawRetriesTransientCircuitBreaker(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n <= 2 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"type":"circuit_breaking_exception","reason":"Data too large"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"took":1,"timed_out":false,"_shards":{"total":1,"successful":1,"skipped":0,"failed":0},"hits":{"total":{"value":0},"hits":[]}}`))
+	}))
+	defer srv.Close()
+
+	idx, err := NewPublicOpenSearch(srv.URL, "miaoqia-public", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	status, err := idx.call(context.Background(), http.MethodPost, "/miaoqia-public-gen/_search", nil, map[string]any{"size": 1}, &out)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("expected retry to recover 200 OK, got status=%d err=%v", status, err)
+	}
+	if attempts.Load() != 3 {
+		t.Fatalf("expected 3 attempts (2 retries), got %d", attempts.Load())
+	}
+
+	// Non-retryable 400 must fail immediately without retries.
+	attempts.Store(0)
+	srv400 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"type":"parsing_exception"}}`))
+	}))
+	defer srv400.Close()
+	idx400, err := NewPublicOpenSearch(srv400.URL, "miaoqia-public", srv400.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := idx400.call(context.Background(), http.MethodPost, "/miaoqia-public-gen/_search", nil, map[string]any{"size": 1}, &out); err == nil || st != http.StatusBadRequest {
+		t.Fatalf("expected immediate 400 error, got status=%d err=%v", st, err)
+	}
+	if attempts.Load() != 1 {
+		t.Fatalf("expected 1 attempt on 400, got %d", attempts.Load())
 	}
 }

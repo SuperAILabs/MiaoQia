@@ -106,3 +106,31 @@ def test_orgs_expansions_qianxin_mobile_bureaus_and_hospitals():
     assert {"中交一公局", "中交一航局", "中交路建"}.issubset(set(canon.expand_org_query("中交")[0]))
     assert {"水电三局", "水电十六局"}.issubset(set(canon.expand_org_query("中国电建")[0]))
     assert "中国葛洲坝集团股份有限公司" in canon.expand_org_query("中国能建")[0]
+
+
+def test_batch_e_orgs_checkbox_junk_req_and_sdr_taxonomy():
+    # Region-branch stub & "和*" region prefix guard inside split_consortium_orgs
+    assert canon.is_bare_region_branch_stub("湛江市分公司")
+    assert canon.is_bare_region_branch_stub("本级营业部")
+    assert not canon.is_bare_region_branch_stub("中国电信股份有限公司湛江分公司")
+
+    assert canon.split_consortium_orgs("中国电信股份有限公司和田地区分公司") == [
+        "中国电信股份有限公司和田地区分公司"
+    ]
+    assert canon.split_consortium_orgs("中国工商银行股份有限公司和县支行") == [
+        "中国工商银行股份有限公司和县支行"
+    ]
+
+    # Checkbox policy cleaner & junk requirement detector
+    assert canon.clean_checkbox_policy("□接受 ■不接受") == "不接受"
+    assert canon.clean_checkbox_policy("□允许进口") is None
+    assert canon.is_junk_requirement_text("3.2")
+    assert canon.is_junk_requirement_text("本项目的特定资格要求：")
+    assert not canon.is_junk_requirement_text("具有独立承担民事责任的能力")
+
+    # 软件无线电 routes to education_research, not commercial packaged software
+    tags = canon.classify_title_subject_categories("某高校软件无线电教学实验平台采购招标公告")
+    assert "education_research" in tags
+    assert "it_software" not in tags
+    it_tags = canon.derive_it_subcategory_tags("某高校软件无线电教学实验平台采购")
+    assert "IT-商用成品软件" not in it_tags

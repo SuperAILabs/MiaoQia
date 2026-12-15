@@ -403,6 +403,13 @@ org_clean:
   - {id: oc_198, op: expand_org_query, raw: "中国交建", exp_contains: ["中国交通建设股份有限公司", "中交一公局", "中交一航局", "中交路建"]}
   - {id: oc_199, op: expand_org_query, raw: "中国电建", exp_contains: ["中国电力建设集团有限公司", "水电八局", "水电十六局"]}
   - {id: oc_200, op: expand_aliases, raw: "西南医院", exp_contains: ["陆军军医大学第一附属医院", "西南医院"]}
+  - {id: oc_201, op: split_consortium, raw: "中国电信股份有限公司和田地区分公司", expected: ["中国电信股份有限公司和田地区分公司"]}
+  - {id: oc_202, op: split_consortium, raw: "中国农业银行股份有限公司和安县支行", expected: ["中国农业银行股份有限公司和安县支行"]}
+  - {id: oc_203, op: split_consortium, raw: "中国农业银行股份有限公司和康县支行", expected: ["中国农业银行股份有限公司和康县支行"]}
+  - {id: oc_204, raw: "湛江市分公司", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_205, raw: "广东省湛江市分公司", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_206, raw: "田地区分公司", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_207, raw: "中国电信忠县分公司", exp_clean: "中国电信忠县分公司", exp_key: "中国电信忠县分公司", exp_junk: false}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}
@@ -538,3 +545,7 @@ taxonomy:
   - {id: tx_131, op: classify_title, title: "某项目施工总承包工程规划调整方案招标公告", expected: ["consulting_design"]}
   - {id: tx_132, op: classify_title, title: "某宠物医院动物疫病PET-CT医疗设备采购项目", expected: []}
   - {id: tx_129, op: classify_title, title: "亳州市疾控中心2026年传染病监测检测试剂耗材项目", expected: ["medical_consumables"]}
+  - {id: tx_133, op: classify_title, title: "深圳大学城图书馆2027年CAS SciFinder Discovery Platform 数据库采购项目（A）招标公告", expected: []}
+  - {id: tx_134, op: classify_title, title: "南山门户区商住地块项目（景观、精装修及智能化工程等）招标公告", expected: ["construction_engineering"]}
+  - {id: tx_135, op: classify_title, title: "某市老旧供热管网更新改造及智能化工程招标公告", expected: ["municipal_infrastructure"]}
+  - {id: tx_136, op: classify_title, title: "浙江求是招标代理有限公司关于浙江交通职业技术学院多通道软件无线电基站实训系统设备更新的公开招标公告", expected: ["education_research"]}

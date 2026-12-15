@@ -132,6 +132,49 @@ def _strip_standalone_r(c: _CompiledPolicy, text: str) -> str:
     return "".join(out)
 
 
+def clean_checkbox_policy(value: str | None) -> str | None:
+    """Strip checkbox glyphs and unchecked clauses without SME-specific 'R' stripping."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    c = _compiled()
+    has_checked = any(ch in c.checked_chars for ch in cleaned)
+    if ("□" in cleaned or "" in cleaned) and not has_checked and "￡" not in cleaned:
+        return None
+    if has_checked and any(ch in c.unchecked_chars for ch in cleaned):
+        cleaned = c.unchecked_clause_re.sub(" ", cleaned)
+    cleaned = cleaned.translate(c.strip_trans)
+    cleaned = " ".join(cleaned.split()).replace(" ：", "：").replace("： ", "：").replace(" 。", "。")
+    return cleaned.strip() or None
+
+
+_REQ_JUNK_HEADER_RE = re.compile(
+    r"^(?:(?:\d+[.．、]?|[（(][一二三四五六七八九十\d]+[）)])\s*)?"
+    r"(?:投标人|申请人|供应商)?(?:基本|特定|一般|通用|专用)?(?:资格|资质|业绩|信誉|信用|财务|项目经理|项目负责人|人员|设备|其他|"
+    r"落实政府采购政策需满足的资格|本项目的特定资格)(?:要求|条件|审查)?[：:。；;]*$"
+)
+_REQ_PURE_NUM_RE = re.compile(r"^\d+(?:\.\d+)*$")
+
+
+def is_junk_requirement_text(value: object) -> bool:
+    """Return True if a requirement clause is a bare header, pure section code, empty colon stub, or <=4-char fragment."""
+    if not isinstance(value, str):
+        return True
+    s = value.strip()
+    if not s:
+        return True
+    compact = re.sub(r"\s+", "", s)
+    if len(compact) <= 4:
+        return True
+    if _REQ_PURE_NUM_RE.fullmatch(compact):
+        return True
+    if compact.endswith(("：", ":")):
+        return True
+    return bool(_REQ_JUNK_HEADER_RE.fullmatch(compact))
+
+
 def clean_sme_policy(value: str | None) -> str | None:
     """Strip checkbox glyphs and unchecked boilerplate from an SME policy snippet."""
     if not isinstance(value, str):
@@ -156,12 +199,13 @@ def is_negated_sme_policy(value: str | None) -> bool:
     if not value:
         return False
     compact = "".join(value.split())
+    norm = compact.replace("中小微企业", "中小企业").replace("小微企业", "中小企业")
     c = _compiled()
     if c.title_suffix_re.search(compact) and not c.policy_cue_re.search(compact):
         return True
-    if any(marker in compact for marker in c.negated_markers):
+    if any(marker in compact or marker in norm for marker in c.negated_markers):
         return True
-    if "专门面向" not in compact and any(marker in compact for marker in c.non_reserved_markers):
+    if "专门面向" not in compact and any(marker in compact or marker in norm for marker in c.non_reserved_markers):
         return True
     return False
 

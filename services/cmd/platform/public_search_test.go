@@ -4534,3 +4534,58 @@ func TestWave20EffectiveProjectStageChronologicalAndContractUpgrade(t *testing.T
 	}
 }
 
+func TestBatchEAuthorityEligibilityDocObtainEndAndAwardStageParity(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: testPublicNotice, Version: "1"}
+	var f publicFactFields
+	raw := `{
+		"info_domain": "INF-PROC",
+		"classification": "public",
+		"rights_tags": ["public:ccgp"],
+		"notice_type": "tender",
+		"title": {"value": "某单位医疗设备采购招标公告"},
+		"published_at": {"value": "2026-12-01T00:00:00Z", "precision": "second"},
+		"lots": [{
+			"deadlines": [{
+				"type": "doc_obtain_end",
+				"at": {"value": "2026-12-10T16:00:00Z", "precision": "day"}
+			}],
+			"requirements": [
+				{"text": {"value": "3.2"}},
+				{"text": {"value": "本项目不接受联合体投标。"}},
+				{"text": {"value": "本项目专门面向中小企业采购。"}}
+			]
+		}]
+	}`
+	if err := json.Unmarshal([]byte(raw), &f); err != nil {
+		t.Fatal(err)
+	}
+	hit := buildNoticeHit(ref, f)
+	if hit.Summary == nil || hit.Summary.DocObtainEndAt == nil || hit.Summary.DocObtainEndAt.Format(time.RFC3339) != "2026-12-11T15:59:59Z" {
+		t.Fatalf("expected day-precision doc_obtain_end 2026-12-11T15:59:59Z, got %+v", hit.Summary)
+	}
+	if hit.Summary.ConsortiumAllowed == nil || *hit.Summary.ConsortiumAllowed {
+		t.Fatalf("expected consortium_allowed=false from requirement fallback, got %v", hit.Summary.ConsortiumAllowed)
+	}
+	if hit.Summary.SMEReserved == nil || !*hit.Summary.SMEReserved {
+		t.Fatalf("expected sme_reserved=true from requirement fallback, got %v", hit.Summary.SMEReserved)
+	}
+	for _, r := range f.requirements() {
+		if r == "3.2" {
+			t.Fatalf("expected junk requirement '3.2' filtered, got %v", f.requirements())
+		}
+	}
+
+	caFalse := false
+	if !f.matches(searchapi.PublicQuery{ConsortiumAllowed: &caFalse}, ref, map[string]bool{"public:ccgp": true}) {
+		t.Fatalf("expected ConsortiumAllowed=false filter to match derived requirement")
+	}
+
+	awardLink := publicFactFields{
+		NoticeType:  "award",
+		ProjectLink: &dataapi.FactProjectLink{Stage: "announced"},
+	}
+	if got := awardLink.effectiveProjectStage(); got != "awarded" {
+		t.Fatalf("expected award notice never downgraded to announced, got %q", got)
+	}
+}
+

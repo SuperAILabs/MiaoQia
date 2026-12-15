@@ -16,6 +16,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jackc/pgx/v5"
 	searchcontract "github.com/superailabs/miaoqia/services/contracts/apis/search"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/kernel/runtime"
@@ -935,5 +936,120 @@ func TestMilestoneB2WatchBackfillParallelAndTimeout(t *testing.T) {
 	}
 	if len(hits) != 4 || calls.Load() != 4 {
 		t.Fatalf("expected 4 hits from 4 parallel searches, got len=%d calls=%d", len(hits), calls.Load())
+	}
+}
+
+func TestSavedWatchPatchQueryChangeClearsStaleHitsAndUnretractsBackfill(t *testing.T) {
+	_, _, _, handle := setupSearchTestDB(t)
+	ctx := context.Background()
+	tenant := "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX9"
+	userCtx := reqctx.With(ctx, reqctx.Context{
+		Cell: "cell-01", Tenant: tenant,
+		Principal: reqctx.Principal{Kind: "user", ID: "usr_patch"}, Purpose: "interactive",
+	})
+
+	backfillID := "ntc_01JA8ZXXXXXXXXXXXXXXXXXX81"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{
+			"hits": [{
+				"ref": {"kind": "notice", "domain": "INF-PROC", "id": %q, "version": "1"},
+				"title": "新条件命中的彩超采购",
+				"summary": {"notice_type": "tender", "region": "330100", "published_at": "2026-06-01T08:00:00Z"}
+			}]
+		}`, backfillID)
+	}))
+	defer srv.Close()
+
+	backfiller := newHTTPWatchBackfiller(srv.URL+"/v1/search", srv.Client(), nil)
+	svc := newSavedWatchService(handle, withWatchBackfiller(backfiller))
+	contractSrv, err := searchcontract.NewServer(&watchServer{svc: svc}, watchSecurity{}, searchcontract.WithErrorHandler(writeWatchProtocolError))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	for _, pattern := range savedWatchRoutes {
+		mux.Handle(pattern, contractSrv)
+	}
+
+	// 1. Create watch -> gets backfill hit, plus record an old hit matching old query.
+	rec := doWatchHTTP(mux, userCtx, true, http.MethodPost, "/v1/search/watches", map[string]any{
+		"name":  "旧条件订阅",
+		"query": map[string]any{"keywords_any": []string{"MRI"}},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var w searchcontract.SavedSearchWatch
+	_ = json.Unmarshal(rec.Body.Bytes(), &w)
+
+	oldHitID := "ntc_01JA8ZXXXXXXXXXXXXXXXXXX80"
+	amt := int64(500000)
+	if err := newPercolator(handle).RecordSavedWatchHits(
+		percolatorContext(tenant, "svc:det", "service"),
+		api.Fact{
+			Cell: "cell-01", FactID: oldHitID, Version: 1,
+			Units: []api.FactUnit{{
+				FactType: "tendering.bid_notice", Region: "330100",
+				Title: "旧MRI公告", NoticeType: "tender", AmountCNY: &amt,
+			}},
+		},
+		[]api.WatchMatch{{Kind: api.WatchKindSavedSearch, TenantID: tenant, WatchID: w.ID}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	preRec := doWatchHTTP(mux, userCtx, true, http.MethodGet, "/v1/search/watches/"+w.ID+"/hits", nil)
+	var prePage searchcontract.SavedSearchWatchHitPage
+	_ = json.Unmarshal(preRec.Body.Bytes(), &prePage)
+	if len(prePage.Hits) != 2 {
+		t.Fatalf("expected 2 initial hits before patch, got %+v", prePage.Hits)
+	}
+
+	// 1b. No-op PATCH with identical query must NOT purge recorded hits.
+	rec = doWatchHTTP(mux, userCtx, true, http.MethodPatch, "/v1/search/watches/"+w.ID, map[string]any{
+		"name":  "旧条件订阅-重命名",
+		"query": map[string]any{"keywords_any": []string{"MRI"}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("no-op patch failed: %d %s", rec.Code, rec.Body.String())
+	}
+	noopPageRec := doWatchHTTP(mux, userCtx, true, http.MethodGet, "/v1/search/watches/"+w.ID+"/hits", nil)
+	var noopPage searchcontract.SavedSearchWatchHitPage
+	_ = json.Unmarshal(noopPageRec.Body.Bytes(), &noopPage)
+	if len(noopPage.Hits) != 2 {
+		t.Fatalf("expected no-op patch to preserve both hits, got %+v", noopPage.Hits)
+	}
+
+	// 2. Patch query -> oldHitID must be deleted inside tx and backfillID retained/inserted.
+	rec = doWatchHTTP(mux, userCtx, true, http.MethodPatch, "/v1/search/watches/"+w.ID, map[string]any{
+		"query": map[string]any{"keywords_any": []string{"彩超"}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch failed: %d %s", rec.Code, rec.Body.String())
+	}
+	pageRec := doWatchHTTP(mux, userCtx, true, http.MethodGet, "/v1/search/watches/"+w.ID+"/hits", nil)
+	if pageRec.Code != http.StatusOK {
+		t.Fatalf("get hits failed: %d %s", pageRec.Code, pageRec.Body.String())
+	}
+	var page searchcontract.SavedSearchWatchHitPage
+	_ = json.Unmarshal(pageRec.Body.Bytes(), &page)
+	if len(page.Hits) != 1 || page.Hits[0].FactID != backfillID {
+		t.Fatalf("expected stale hit purged and only %s retained, got %+v", backfillID, page.Hits)
+	}
+
+	// 3. Mark the hit retracted and re-trigger resume/backfill -> must restore status='active'.
+	if err := handle.Tx(userCtx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(userCtx, `UPDATE sea_watch_hits SET status = 'retracted' WHERE watch_id = $1 AND fact_id = $2`, w.ID, backfillID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = doWatchHTTP(mux, userCtx, true, http.MethodPatch, "/v1/search/watches/"+w.ID, map[string]any{"status": "paused"})
+	_ = doWatchHTTP(mux, userCtx, true, http.MethodPatch, "/v1/search/watches/"+w.ID, map[string]any{"status": "active"})
+	pageRec = doWatchHTTP(mux, userCtx, true, http.MethodGet, "/v1/search/watches/"+w.ID+"/hits", nil)
+	var page2 searchcontract.SavedSearchWatchHitPage
+	_ = json.Unmarshal(pageRec.Body.Bytes(), &page2)
+	if len(page2.Hits) != 1 || page2.Hits[0].FactID != backfillID {
+		t.Fatalf("expected retracted backfill hit reactivated, got %+v", page2.Hits)
 	}
 }

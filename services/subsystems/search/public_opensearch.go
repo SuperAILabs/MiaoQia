@@ -766,38 +766,78 @@ func (s *PublicOpenSearch) call(ctx context.Context, method, path string, query 
 	return s.callRaw(ctx, method, path, query, contentType, payload, result)
 }
 
-func (s *PublicOpenSearch) callRaw(ctx context.Context, method, path string, query url.Values, contentType string, payload []byte, result any) (int, error) {
-	u := *s.base
-	u.Path = strings.TrimRight(u.Path, "/") + path
-	u.RawPath = ""
-	u.RawQuery = query.Encode()
+func isTransientOpenSearchFailure(status int, body []byte) bool {
+	if status == http.StatusTooManyRequests {
+		return true
+	}
+	if status >= 500 {
+		msg := strings.ToLower(string(body))
+		return strings.Contains(msg, "circuit_breaking_exception") ||
+			strings.Contains(msg, "es_rejected_execution_exception")
+	}
+	return false
+}
+
+func (s *PublicOpenSearch) callRawOnce(ctx context.Context, targetURL, method, contentType string, payload []byte) (int, []byte, error) {
 	var input io.Reader
 	if payload != nil {
 		input = bytes.NewReader(payload)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), input)
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, input)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
 	res, err := s.client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxPublicIndexResponse+1))
 	if err != nil || len(raw) > maxPublicIndexResponse {
-		return res.StatusCode, errors.New("search: invalid OpenSearch response")
+		return res.StatusCode, raw, errors.New("search: invalid OpenSearch response")
 	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return res.StatusCode, fmt.Errorf("search: OpenSearch status %d", res.StatusCode)
-	}
-	if result != nil {
-		if err := json.Unmarshal(raw, result); err != nil {
-			return res.StatusCode, errors.New("search: invalid OpenSearch response")
+	return res.StatusCode, raw, nil
+}
+
+func (s *PublicOpenSearch) callRaw(ctx context.Context, method, path string, query url.Values, contentType string, payload []byte, result any) (int, error) {
+	u := *s.base
+	u.Path = strings.TrimRight(u.Path, "/") + path
+	u.RawPath = ""
+	u.RawQuery = query.Encode()
+	targetURL := u.String()
+
+	const maxAttempts = 3
+	baseBackoffs := []time.Duration{120 * time.Millisecond, 260 * time.Millisecond}
+	var lastStatus int
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		status, raw, err := s.callRawOnce(ctx, targetURL, method, contentType, payload)
+		if err != nil {
+			return status, err
 		}
+		lastStatus = status
+		if status >= 200 && status < 300 {
+			if result != nil {
+				if err := json.Unmarshal(raw, result); err != nil {
+					return status, errors.New("search: invalid OpenSearch response")
+				}
+			}
+			return status, nil
+		}
+		if attempt+1 < maxAttempts && isTransientOpenSearchFailure(status, raw) {
+			wait := baseBackoffs[attempt] + time.Duration(time.Now().UnixNano()%40)*time.Millisecond
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return status, ctx.Err()
+			case <-timer.C:
+			}
+			continue
+		}
+		return status, fmt.Errorf("search: OpenSearch status %d", status)
 	}
-	return res.StatusCode, nil
+	return lastStatus, fmt.Errorf("search: OpenSearch status %d", lastStatus)
 }

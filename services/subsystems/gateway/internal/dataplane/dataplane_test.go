@@ -2945,3 +2945,51 @@ func TestM13DeterministicDecisionBriefFallback(t *testing.T) {
 	}
 }
 
+func TestBatchEDataplaneDocObtainEndCheckboxAndFallback(t *testing.T) {
+	f := &fact{
+		raw: map[string]any{
+			"stage": "announced",
+			"lots": []any{
+				map[string]any{
+					"lot_key": "1",
+					"deadlines": []any{
+						map[string]any{
+							"type": "doc_obtain_end",
+							"at":   map[string]any{"value": "2026-12-10T16:00:00Z", "precision": "day"},
+						},
+					},
+					"conditions": map[string]any{
+						"imported_products": map[string]any{"value": "□允许 ■不接受进口"},
+					},
+					"requirements": []any{
+						map[string]any{"text": map[string]any{"value": "3.2"}},
+						map[string]any{"text": map[string]any{"value": "本项目不接受联合体投标。"}},
+						map[string]any{"text": map[string]any{"value": "本项目专门面向中小企业采购。"}},
+					},
+				},
+			},
+		},
+	}
+	sched := extractBidSchedule(f, nil)
+	if len(sched) != 1 {
+		t.Fatalf("expected 1 schedule entry, got %+v", sched)
+	}
+	if atMap, ok := sched[0]["at"].(map[string]any); !ok || atMap["value"] != "2026-12-11T15:59:59Z" {
+		t.Fatalf("expected doc_obtain_end promoted to 2026-12-11T15:59:59Z, got %+v", sched[0]["at"])
+	}
+	elig := extractEligibility(f, nil)
+	if len(elig) != 1 {
+		t.Fatalf("expected 1 eligibility lot, got %+v", elig)
+	}
+	if imp, ok := elig[0]["imported_products"].(map[string]any); !ok || imp["value"] != "不接受进口" {
+		t.Fatalf("expected cleaned imported_products='不接受进口', got %+v", elig[0]["imported_products"])
+	}
+	if elig[0]["consortium_allowed"] != false || elig[0]["sme_reserved"] != true {
+		t.Fatalf("expected consortium_allowed=false and sme_reserved=true, got %+v", elig[0])
+	}
+	reqs, _ := elig[0]["requirements"].([]any)
+	if len(reqs) != 2 {
+		t.Fatalf("expected junk '3.2' filtered leaving 2 requirements, got %+v", reqs)
+	}
+}
+

@@ -524,6 +524,7 @@ def _verify_instant(
     warnings: list[dict],
     *,
     pick_last: bool = False,
+    end_of_day: bool = False,
 ) -> dict | None:
     quote, hb = _unwrap_quote(raw, hint_block)
     if quote is None:
@@ -532,7 +533,7 @@ def _verify_instant(
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选时间未在原文逐字命中：{quote!r}")
         return None
-    parsed = ctx.instant(span, confidence=confidence, method="model", pick_last=pick_last)
+    parsed = ctx.instant(span, confidence=confidence, method="model", pick_last=pick_last, end_of_day=end_of_day)
     if parsed is None:
         _warn(warnings, "UNVERIFIED_MODEL_DATE", field_path, f"模型候选时间无法确定性解析：{span.text!r}")
         return None
@@ -778,6 +779,7 @@ def _verify_lot_deadlines(
             doc, ctx, item.get("at_quote"), _hint_block(item, "at"),
             f"{lot_path}/deadlines/{idx}/at", confidence, warnings,
             pick_last=(dtype == "doc_obtain_end"),
+            end_of_day=(dtype == "doc_obtain_end"),
         )
         if at is None:
             continue
@@ -936,7 +938,7 @@ def _verify_lot_requirements(
             _warn(warnings, "UNVERIFIED_DISQUALIFICATION_REQUIREMENT", f"{req_path}/text",
                   f"跳过废标/否决原因误入资格要求：{rq_text_peek!r}")
             continue
-        if isinstance(raw_rq, str) and _EMPTY_REQ_STUB_RE.fullmatch(raw_rq.strip()):
+        if isinstance(raw_rq, str) and (_EMPTY_REQ_STUB_RE.fullmatch(raw_rq.strip()) or _canon.is_junk_requirement_text(rq_text_peek or raw_rq)):
             _warn(warnings, "UNVERIFIED_EMPTY_REQUIREMENT_STUB", f"{req_path}/text",
                   f"跳过空资格要求小节标题：{raw_rq!r}")
             continue
@@ -951,7 +953,7 @@ def _verify_lot_requirements(
             _warn(warnings, "UNVERIFIED_DISQUALIFICATION_REQUIREMENT", f"{req_path}/text",
                   f"跳过废标/否决原因误入资格要求：{req_text['value']!r}")
             continue
-        if _EMPTY_REQ_STUB_RE.fullmatch(req_text["value"].strip()):
+        if _EMPTY_REQ_STUB_RE.fullmatch(req_text["value"].strip()) or _canon.is_junk_requirement_text(req_text["value"]):
             ctx.evidence.pop((req_text.get("prov") or {}).get("evidence_ref"), None)
             _warn(warnings, "UNVERIFIED_EMPTY_REQUIREMENT_STUB", f"{req_path}/text",
                   f"跳过空资格要求小节标题：{req_text['value']!r}")
@@ -1107,6 +1109,14 @@ def _verify_lot_conditions(
                           f"模型候选 sme_policy 疑似误抓项目标题：{cleaned_sme!r}")
                 continue
             raw_val = {"quote": cleaned_sme, "hint_block": sme_hb} if sme_hb is not None else cleaned_sme
+        if field_name == "imported_products":
+            imp_q, imp_hb = _unwrap_quote(raw_val, _hint_block(raw_cond, field_name))
+            if imp_q is None:
+                continue
+            cleaned_imp = _canon.clean_checkbox_policy(imp_q.strip()) or ""
+            if not cleaned_imp:
+                continue
+            raw_val = {"quote": cleaned_imp, "hint_block": imp_hb} if imp_hb is not None else cleaned_imp
         if (val := _verify_text(
             doc, ctx, raw_val, _hint_block(raw_cond, field_name),
             f"{lot_path}/conditions/{field_name}", confidence, warnings,
@@ -1217,7 +1227,7 @@ def _verify_semantic_tags(
         if span is None:
             _warn(warnings, "UNVERIFIED_MODEL_SEMANTIC_TAG", path, f"语义标签 {tag!r} 无法在原文锚定：{ev_quote!r}")
             continue
-        if tag == "专门面向中小企业":
+        if tag in ("专门面向中小企业", "专门面向中小微企业"):
             unit_txt = doc.blocks[span.block].get("text", "") if 0 <= span.block < len(doc.blocks) else ""
             pre_ctx = unit_txt[max(0, span.char_start - 10) : span.char_start]
             if _canon.is_sme_semantic_negated(span.text, pre_ctx):

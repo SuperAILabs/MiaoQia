@@ -239,6 +239,16 @@ def _sanitize_lot_conditions(conds: object, *, notice_type: str | None) -> dict 
         ct_val = ct.get("value") if isinstance(ct, dict) else (ct if isinstance(ct, str) else "")
         if notice_type in _NON_ELIGIBILITY_NOTICE_TYPES or _is_winning_consortium_roster(ct_val):
             out.pop("consortium_terms", None)
+    imp = out.get("imported_products")
+    if imp is not None:
+        imp_val = imp.get("value") if isinstance(imp, dict) else (imp if isinstance(imp, str) else "")
+        cleaned_imp = _canon.clean_checkbox_policy(imp_val) if isinstance(imp_val, str) else None
+        if not cleaned_imp:
+            out.pop("imported_products", None)
+        elif isinstance(imp, dict):
+            out["imported_products"] = {**imp, "value": cleaned_imp}
+        else:
+            out["imported_products"] = cleaned_imp
     return out or None
 
 
@@ -858,7 +868,10 @@ def _merge_lot_member_fields(
     ):
         clean_reqs = [
             r for r in req_vals
-            if isinstance(r, dict) and not (_requirement_text(r) and is_disqualification_reason_text(_requirement_text(r)))
+            if isinstance(r, dict) and not (
+                _requirement_text(r)
+                and (is_disqualification_reason_text(_requirement_text(r)) or _canon.is_junk_requirement_text(_requirement_text(r)))
+            )
         ]
         if clean_reqs:
             entry["requirements"] = clean_reqs
@@ -1854,6 +1867,27 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
                     if l.get("status") == "open"
                 )
                 if not (has_all_awarded and all_open_echo):
+                    award_total = Decimal("0")
+                    for m in eff_members:
+                        if m.get("notice_type") == "award" and isinstance(m.get("award_amount"), dict):
+                            aw = _cny_decimal(m.get("award_amount"))
+                            if aw is not None and aw > award_total:
+                                award_total = aw
+                    lot_aw_sum = Decimal("0")
+                    for l in (merged_lots or ()):
+                        if isinstance(l, dict) and l.get("lot_key") != "all":
+                            aw = _cny_decimal(l.get("award_amount"))
+                            if aw is not None:
+                                lot_aw_sum += aw
+                    eff_award = max(award_total, lot_aw_sum)
+                    tender_budget = Decimal("0")
+                    for m in eff_members:
+                        if m.get("notice_type") in ("tender", "amendment") and isinstance(m.get("budget"), dict):
+                            b = _cny_decimal(m.get("budget"))
+                            if b is not None and b > tender_budget:
+                                tender_budget = b
+                    if tender_budget > Decimal("0") and eff_award >= tender_budget * Decimal("0.9"):
+                        return "awarded"
                     return "amended" if (types & {"amendment", "clarification"}) else "announced"
         return "awarded"
     if types & {"termination", "failure"}:

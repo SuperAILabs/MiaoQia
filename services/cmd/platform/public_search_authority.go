@@ -643,6 +643,7 @@ type publicRequirementFields struct {
 type publicConditionsFields struct {
 	Scope            contracts.Text `json:"scope"`
 	SMEPolicy        contracts.Text `json:"sme_policy"`
+	ConsortiumTerms  contracts.Text `json:"consortium_terms"`
 	DeliveryLocation contracts.Text `json:"delivery_location"`
 	SubmissionPlace  contracts.Text `json:"submission_place"`
 	OpeningPlace     contracts.Text `json:"opening_place"`
@@ -2265,11 +2266,15 @@ func (f publicFactFields) earliestDeadline(kind string) (time.Time, bool) {
 		lotFound := false
 		for _, ddl := range lot.Deadlines {
 			if ddl.Type == kind && ddl.At != nil && !ddl.At.Value.IsZero() {
-				if hasPublished && ddl.At.Value.Before(pubAt.Add(-ddlTolerance)) {
+				ddlVal := ddl.At.Value
+				if kind == "doc_obtain_end" {
+					ddlVal = canon.NormalizeDayPrecisionDocObtainEnd(ddlVal, string(ddl.At.Precision))
+				}
+				if hasPublished && ddlVal.Before(pubAt.Add(-ddlTolerance)) {
 					continue
 				}
-				if !lotFound || ddl.At.Value.After(lotBest) {
-					lotBest = ddl.At.Value
+				if !lotFound || ddlVal.After(lotBest) {
+					lotBest = ddlVal
 					lotFound = true
 				}
 			}
@@ -2299,6 +2304,7 @@ func (f publicFactFields) earliestDeadline(kind string) (time.Time, bool) {
 			}
 		case "doc_obtain_end":
 			if ts, ok := f.ProjectLink.DocObtainEndAt.Get(); ok && !ts.IsZero() {
+				ts = canon.NormalizeDayPrecisionDocObtainEnd(ts, "")
 				if !found || f.ProjectLink.Stage == "amended" || ts.UTC().After(earliest) {
 					return ts.UTC(), true
 				}
@@ -2657,7 +2663,7 @@ func (f publicFactFields) requirements() []string {
 	var out []string
 	for _, lot := range f.Lots {
 		for _, req := range lot.Requirements {
-			if t := strings.TrimSpace(req.Text.Value); t != "" && !canon.IsDisqualificationReasonText(t) {
+			if t := strings.TrimSpace(req.Text.Value); t != "" && !canon.IsDisqualificationReasonText(t) && !canon.IsJunkRequirementText(t) {
 				out = append(out, t)
 			}
 			if g := strings.TrimSpace(req.GradeRequired.Value); g != "" {
@@ -2712,6 +2718,55 @@ func (f publicFactFields) smeReserved() (bool, bool) {
 		return true, true
 	}
 	if sawFalse {
+		return false, true
+	}
+	for _, lot := range f.Lots {
+		for _, req := range lot.Requirements {
+			if res, ok := classifySMEReserved(req.Text.Value); ok {
+				if res {
+					return true, true
+				}
+				sawFalse = true
+			}
+		}
+	}
+	if sawFalse {
+		return false, true
+	}
+	return false, false
+}
+
+func (f publicFactFields) consortiumAllowed() (bool, bool) {
+	if ca, ok := f.lotBoolFlag(func(l publicLotFields) *bool { return l.ConsortiumAllowed }); ok {
+		return ca, true
+	}
+	hasTrue, hasFalse := false, false
+	record := func(raw string) {
+		if val, ok := canon.DeriveConsortiumFromText(raw); ok {
+			if val {
+				hasTrue = true
+			} else {
+				hasFalse = true
+			}
+		}
+	}
+	for _, lot := range f.Lots {
+		if lot.Conditions != nil {
+			record(lot.Conditions.ConsortiumTerms.Value)
+		}
+	}
+	if f.Contract != nil && f.Contract.Conditions != nil {
+		record(f.Contract.Conditions.ConsortiumTerms.Value)
+	}
+	for _, lot := range f.Lots {
+		for _, req := range lot.Requirements {
+			record(req.Text.Value)
+		}
+	}
+	if hasTrue {
+		return true, true
+	}
+	if hasFalse {
 		return false, true
 	}
 	return false, false
@@ -3025,7 +3080,7 @@ func buildNoticeHitForQuery(ref searchapi.PublicRef, f *publicFactFields, query 
 	if ef, ok := f.deriveEffectiveAmountCNY(); ok {
 		summary.EffectiveAmountCNY = &ef
 	}
-	if ca, ok := f.lotBoolFlag(func(l publicLotFields) *bool { return l.ConsortiumAllowed }); ok {
+	if ca, ok := f.consortiumAllowed(); ok {
 		summary.ConsortiumAllowed = &ca
 	}
 	if ar, ok := f.effectiveAuthorizationRequired(); ok {
@@ -3446,7 +3501,7 @@ func (f *publicFactFields) matchesQueryFilters(q searchapi.PublicQuery, ref sear
 		return false
 	}
 	if q.ConsortiumAllowed != nil {
-		val, ok := f.lotBoolFlag(func(l publicLotFields) *bool { return l.ConsortiumAllowed })
+		val, ok := f.consortiumAllowed()
 		if !ok || val != *q.ConsortiumAllowed {
 			return false
 		}
@@ -3749,6 +3804,10 @@ func projectStageRank(stage string) int {
 
 func (f publicFactFields) baseProjectStage() string {
 	if f.ProjectLink != nil && f.ProjectLink.Stage != "" {
+		if f.NoticeType == "award" &&
+			(f.ProjectLink.Stage == "announced" || f.ProjectLink.Stage == "amended" || f.ProjectLink.Stage == "candidate_published") {
+			return "awarded"
+		}
 		return f.ProjectLink.Stage
 	}
 	switch string(f.NoticeType) {
