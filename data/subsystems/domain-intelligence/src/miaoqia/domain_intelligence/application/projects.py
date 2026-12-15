@@ -3294,7 +3294,7 @@ def _resolve_fallback_project_id(
             if p and _is_public_only_project(fact_version(conn, p))
         ]
         if (pid := _pick_unique(code_pids, max_days=365.0, allow_cross_source_public=True)) is not None:
-            return pid, "identifier_match", 0.94, "tier1b_cross_source_high_entropy_code"
+            return pid, "project_code", 0.94, "tier1b_cross_source_high_entropy_code"
 
     # Tier 2a-cross: Pure-public notice sharing a cluster with a unique public-only pp_
     if use_ck and (len(core_title) >= 12 or is_he):

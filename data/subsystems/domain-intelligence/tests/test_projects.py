@@ -2742,7 +2742,10 @@ def test_wave20_p0_tier1b_cross_and_cluster_bootstrap_real_pg(plane, monkeypatch
         else:
             f[0]["buyer"] = {"name_raw": buyer, "prov": prov}
         f[0]["title"] = {"value": title, "prov": prov}
-        f[0]["location"] = {"code": region, "name_raw": "合肥市", "prov": prov}
+        if region == "000000":
+            f[0]["location"] = {"code": "000000", "name_raw": "全国", "prov": prov}
+        else:
+            f[0]["location"] = {"code": region, "name_raw": "合肥市", "prov": prov}
         f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
         rev = dataclasses.replace(tpl, id=ids.new("exr"), source_id=src_id, source_key=key, rights_tags=(f"public:{src_id}",), facts=tuple(f))
         revs_map[rev.id] = rev
@@ -2767,6 +2770,38 @@ def test_wave20_p0_tier1b_cross_and_cluster_bootstrap_real_pg(plane, monkeypatch
         ).all()
     a_pids = dict(rows)
     assert a_pids[a1["id"]] is not None and a_pids[a1["id"]] == a_pids[a2["id"]]
+    # Cross-province/wildcard-region buyerless high-entropy code hits tier1b_cross_source_high_entropy_code directly
+    t1b_code_wild = "E3401002026T1BCROSS02"
+    a3_anchor = _ingest_raw(
+        tender, "anhui-ggzy-construction", "p0-t1bc-anchor2",
+        ntype="tender", code=t1b_code_wild, buyer="合肥市中心医院", title="合肥市中心医院手术室净化二期采购招标公告",
+    )
+    a3 = _ingest_raw(
+        award, "national-public-resources", "p0-t1bc-3",
+        ntype="award", code=t1b_code_wild, buyer=None, title="手术室净化二期采购中标公告",
+        region="000000", pub_at="2026-10-13T08:00:00Z",
+    )
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        a3_anchor_pid = conn.execute(
+            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
+            {"fid": a3_anchor["id"]},
+        ).scalar_one()
+        a3_pid = conn.execute(
+            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
+            {"fid": a3["id"]},
+        ).scalar_one()
+        a3_reason = conn.execute(
+            text("SELECT reason FROM dom_notice_links WHERE notice_id = :nid ORDER BY notice_version DESC LIMIT 1"),
+            {"nid": a3["id"]},
+        ).scalar_one()
+    assert a3_anchor_pid is not None and a3_pid == a3_anchor_pid, f"a3_pid={a3_pid}, a3_reason={a3_reason}"
+    assert a3_reason.get("fallback_rule") == "tier1b_cross_source_high_entropy_code", a3_reason
+    linked_events = [
+        e for e in _events(plane[1], "tendering.project.linked.v1")
+        if e["data"]["notice_id"] == a3["id"]
+    ]
+    assert len(linked_events) == 1
+    assert linked_events[0]["data"]["method"] == "project_code"
 
     # 2. Cluster bootstrap with buyerless siblings sharing high-entropy code in same cluster,
     #    plus subproject isolation (EPC1 pairs vs EPC2 singleton) -> valid 1.5.0 buyerless pp_*
