@@ -761,6 +761,10 @@ def _clean_work_title(t_core: str, rules: _CompiledProcurementCategoryRules) -> 
     return cleaned or t_core
 
 
+_MEDICAL_CONSUMABLES_SERVICES_ALLOW_RE = re.compile(r"体外诊断|检[测验]试剂|医用试剂|医用耗材|血液透析")
+_EPC_MATERIAL_RESULT_TAILS = ("中标结果", "中标候选人", "中标公告", "中标公示", "成交结果", "成交公告", "结果公告", "结果公示")
+
+
 def filter_blocked_categories(
     categories: list[str] | tuple[str, ...],
     title: str | None,
@@ -809,7 +813,9 @@ def filter_blocked_categories(
                 if med_spec is None or not _matches_positive(med_spec, masked):
                     continue
         elif c == "medical_consumables":
-            if is_blocked_medical_consumables_title(t) or procurement_category in ("works", "services"):
+            if is_blocked_medical_consumables_title(t) or procurement_category == "works":
+                continue
+            if procurement_category == "services" and not _MEDICAL_CONSUMABLES_SERVICES_ALLOW_RE.search(t):
                 continue
         elif c == "office_supplies":
             if is_blocked_office_supplies_title(t) or procurement_category == "works":
@@ -924,10 +930,15 @@ def _has_pure_eng_service_title(text: str, rules: _CompiledProcurementCategoryRu
             if after.startswith(("招标", "采购", "标段", "标包", "项目", "合同")):
                 return True
             before = text[:idx].rstrip()
-            if before.endswith((")", "）")):
+            in_open_paren = before.endswith(("(", "（"))
+            if before.endswith((")", "）", "(", "（")):
                 before = before[:-1]
             if before.endswith(("工程", "项目", "标段", "一期", "二期", "三期")):
-                if not after or after[0] in "/／、，, \t（(" or after.startswith(
+                if in_open_paren:
+                    close_rel = min((p for p in (after.find(")"), after.find("）")) if p >= 0), default=-1)
+                    if 0 <= close_rel <= 12 and not _has_works_construction_exempt(after[:close_rel], rules):
+                        return True
+                elif not after or after[0] in "/／、，, \t（(" or after.startswith(
                     ("招标", "采购", "中标", "成交", "结果", "候选人", "合同", "比选", "竞争性", "公开", "邀请", "询价", "服务", "标段", "标包")
                 ):
                     return True
@@ -963,6 +974,12 @@ def is_epc_material_goods_title(title: str | None) -> bool:
                 if 0 <= a_idx <= 16:
                     tail = t[idx + len(mat) :]
                     if not any(dt in tail for dt in rules.epc_material_disqualify_tails):
+                        return True
+            for rtail in _EPC_MATERIAL_RESULT_TAILS:
+                r_idx = after.find(rtail)
+                if 0 <= r_idx <= 4:
+                    tail = t[idx + len(mat) :]
+                    if not any(dt in tail for dt in rules.epc_material_disqualify_tails) and not _contains_any(after[:r_idx], ("施工", "安装", "工程", "维保", "维修")):
                         return True
             pos = idx + len(mat)
     for verb in rules.epc_material_verb_prefixes:

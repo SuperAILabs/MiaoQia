@@ -1077,7 +1077,10 @@ func IsCategoryAllowedForNotice(code, title, procCat string) bool {
 			return false
 		}
 	case "medical_consumables":
-		if IsBlockedMedicalConsumablesTitle(title, "") || procCat == "works" || procCat == "services" {
+		if IsBlockedMedicalConsumablesTitle(title, "") || procCat == "works" {
+			return false
+		}
+		if procCat == "services" && !taxMedicalConsumablesServicesAllowRe.MatchString(title) {
 			return false
 		}
 	case "office_supplies":
@@ -1091,6 +1094,11 @@ func IsCategoryAllowedForNotice(code, title, procCat string) bool {
 	}
 	return true
 }
+
+var (
+	taxMedicalConsumablesServicesAllowRe = regexp.MustCompile(`体外诊断|检[测验]试剂|医用试剂|医用耗材|血液透析`)
+	epcMaterialResultTails               = []string{"中标结果", "中标候选人", "中标公告", "中标公示", "成交结果", "成交公告", "结果公告", "结果公示"}
+)
 
 // FilterBlockedCategories filters out blocked categories using title guards.
 func FilterBlockedCategories(categories []string, title string) []string {
@@ -1142,7 +1150,10 @@ func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat stri
 				continue
 			}
 		case "medical_consumables":
-			if IsBlockedMedicalConsumablesTitle(title, "") || procCat == "works" || procCat == "services" {
+			if IsBlockedMedicalConsumablesTitle(title, "") || procCat == "works" {
+				continue
+			}
+			if procCat == "services" && !taxMedicalConsumablesServicesAllowRe.MatchString(title) {
 				continue
 			}
 		case "office_supplies":
@@ -1415,19 +1426,34 @@ func hasPureEngServiceTitle(text string) bool {
 				}
 			}
 			before := strings.TrimRight(text[:absIdx], " \t\n\r")
+			inOpenParen := strings.HasSuffix(before, "(") || strings.HasSuffix(before, "（")
 			before = strings.TrimSuffix(before, "）")
 			before = strings.TrimSuffix(before, ")")
+			before = strings.TrimSuffix(before, "（")
+			before = strings.TrimSuffix(before, "(")
 			for _, bHead := range []string{"工程", "项目", "标段", "一期", "二期", "三期"} {
 				if strings.HasSuffix(before, bHead) {
-					if after == "" || strings.HasPrefix(after, "/") || strings.HasPrefix(after, "／") ||
-						strings.HasPrefix(after, "、") || strings.HasPrefix(after, "，") || strings.HasPrefix(after, ",") ||
-						strings.HasPrefix(after, " ") || strings.HasPrefix(after, "\t") ||
-						strings.HasPrefix(after, "（") || strings.HasPrefix(after, "(") {
-						return true
-					}
-					for _, flw := range designFollows {
-						if strings.HasPrefix(after, flw) {
+					if inOpenParen {
+						closeRel := -1
+						for _, parenChar := range []string{")", "）"} {
+							if c := strings.Index(after, parenChar); c >= 0 && (closeRel < 0 || c < closeRel) {
+								closeRel = c
+							}
+						}
+						if closeRel >= 0 && utf8.RuneCountInString(after[:closeRel]) <= 12 && !hasWorksConstructionExempt(after[:closeRel]) {
 							return true
+						}
+					} else {
+						if after == "" || strings.HasPrefix(after, "/") || strings.HasPrefix(after, "／") ||
+							strings.HasPrefix(after, "、") || strings.HasPrefix(after, "，") || strings.HasPrefix(after, ",") ||
+							strings.HasPrefix(after, " ") || strings.HasPrefix(after, "\t") ||
+							strings.HasPrefix(after, "（") || strings.HasPrefix(after, "(") {
+							return true
+						}
+						for _, flw := range designFollows {
+							if strings.HasPrefix(after, flw) {
+								return true
+							}
 						}
 					}
 				}
@@ -1483,6 +1509,14 @@ func IsEPCMaterialGoodsTitle(title string) bool {
 				if aIdx := strings.Index(after, act); aIdx >= 0 && utf8.RuneCountInString(after[:aIdx]) <= 16 {
 					tail := tWork[absEnd:]
 					if !containsAnyCanonSubstr(tail, taxPCat.epcMaterialDisqualifyTails) {
+						return true
+					}
+				}
+			}
+			for _, rtail := range epcMaterialResultTails {
+				if rIdx := strings.Index(after, rtail); rIdx >= 0 && utf8.RuneCountInString(after[:rIdx]) <= 4 {
+					tail := tWork[absEnd:]
+					if !containsAnyCanonSubstr(tail, taxPCat.epcMaterialDisqualifyTails) && !containsAnyCanonSubstr(after[:rIdx], []string{"施工", "安装", "工程", "维保", "维修"}) {
 						return true
 					}
 				}

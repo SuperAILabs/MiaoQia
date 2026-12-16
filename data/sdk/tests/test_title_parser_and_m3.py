@@ -207,3 +207,30 @@ def test_taxonomy_m3_precision_guards_and_tags():
     assert normalize_procurement_category("", "广西全州农村合作银行劳务外包项目流标公告", ["financial_legal_admin"]) == "services"
     assert normalize_procurement_category("", "安庆市社会治理一体化平台项目（五包）终止公告", ["it_software"]) == "services"
     assert normalize_procurement_category("", "南通技术中心分析实验室Sciex液质维修终止公告", []) == "services"
+
+    # M4.5a: taxonomy precision guards & works demotion
+    assert "medical_consumables" in filter_blocked_categories(
+        ["medical_consumables"], "某医院检验科体外诊断试剂配送服务项目", procurement_category="services"
+    )
+    assert "medical_equipment" not in classify_title_subject_categories("上海市水生野生动植物保护研究中心养殖池康复诊疗升降平台的公开招标公告")
+    assert "medical_equipment" not in classify_title_subject_categories("[公开]北京农业职业学院动物超声影像实训室建设项目中标公告")
+    assert "medical_equipment" not in classify_title_subject_categories("江苏大学大口径核磁共振成像分析仪中标公告采购包1")
+    assert "medical_equipment" not in classify_title_subject_categories("杭州市中医院6号楼7层病房装修医用气体系统项目中标(成交)结果公告")
+    assert "medical_equipment" not in classify_title_subject_categories("门诊手术室、内科楼四楼乳腺中心及配套手术室装修项目(二次)结果公告")
+    assert "medical_consumables" not in classify_title_subject_categories("2026年度DNA、理化实验室案件检测试剂耗材（进口）项目招标公告")
+    assert "security_weak_current" not in classify_title_subject_categories("某市污染源自动监控系统建设监理项目")
+    assert "municipal_infrastructure" not in classify_title_subject_categories("某市路灯节能改造能源托管服务")
+    assert "it_software" not in classify_title_subject_categories("某职业学院数字化教材开发建设采购项目")
+
+    assert normalize_procurement_category("works", "G205旌德段美丽公路建设项目（补充设计）中标结果公示", []) == "services"
+    assert normalize_procurement_category("works", "厦门市湖里区2026P13地块及配套工程（设计“评定分离”）中标结果公示", []) == "services"
+    assert normalize_procurement_category("works", "坪山大道综合改造工程（北段）评估服务项目招标失败公告", []) == "services"
+    assert normalize_procurement_category("works", "临海市高标准农田建设工程质量和管护保险项目的公开招标公告", []) == "services"
+    assert normalize_procurement_category("works", "广西南方丘陵山地带历史遗留废弃矿山生态修复工程项目-贵港子项目详细勘查竞争性磋商公告", []) == "services"
+    assert normalize_procurement_category("works", "某市路灯节能改造能源托管服务", []) == "services"
+    assert normalize_procurement_category("works", "东方枢纽上海东站站场区上盖开发A2-N2地块新建工程电缆材料中标结果公示", []) == "goods"
+    assert normalize_procurement_category("", "某单位机电设备维保中标结果公示", []) != "goods"
+    assert "medical_equipment" in filter_blocked_categories(["medical_equipment"], "某公安医院医疗设备采购项目", procurement_category="goods")
+    assert "medical_consumables" in filter_blocked_categories(["medical_consumables"], "某公安医院体外诊断试剂采购项目", procurement_category="goods")
+    assert "medical_equipment" in filter_blocked_categories(["medical_equipment"], "深圳市宝安区空海医院自动发药系统等设备采购项目中标（成交）结果公告", procurement_category="goods")
+    assert "medical_equipment" in filter_blocked_categories(["medical_equipment"], "某医院X射线机采购项目", procurement_category="goods")

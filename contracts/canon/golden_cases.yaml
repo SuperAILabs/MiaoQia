@@ -555,3 +555,18 @@ taxonomy:
   - {id: tx_140, op: classify_title, title: "某灌区信息化改造及渠道施工总承包项目", expected: ["water_conservancy_agriculture", "construction_engineering"]}
   - {id: tx_141, op: classify_title, title: "某高校中国知网与北大法宝数据库续订项目", expected: []}
   - {id: tx_142, op: classify_title, title: "某医院骨科植入类耗材及体外诊断试剂采购项目", expected: ["medical_consumables"]}
+  - {id: tx_143, op: classify_title, title: "上海市水生野生动植物保护研究中心养殖池康复诊疗升降平台的公开招标公告", expected: []}
+  - {id: tx_144, op: classify_title, title: "[公开]北京农业职业学院动物超声影像实训室建设项目中标公告", expected: ["education_research"]}
+  - {id: tx_145, op: classify_title, title: "2026年度DNA、理化实验室案件检测试剂耗材（进口）项目招标公告", expected: []}
+  - {id: tx_146, op: classify_title, title: "省公安厅毒品实验室购置毒品检测化验大型仪器装备项目—毒品检测化验大型仪器", expected: []}
+  - {id: tx_147, op: classify_title, title: "杭州广厦建筑咨询有限公司关于杭州市中医院6号楼7层病房装修医用气体系统项目中标(成交)结果公告", expected: []}
+  - {id: tx_148, op: classify_title, title: "门诊手术室、内科楼四楼乳腺中心及配套手术室装修项目(二次)结果公告", expected: []}
+  - {id: tx_149, op: classify_title, title: "江苏大学大口径核磁共振成像分析仪中标公告采购包1", expected: []}
+  - {id: tx_150, op: classify_title, title: "东方枢纽上海东站站场区上盖开发A2-N2地块新建工程电缆材料中标结果公示", expected: []}
+  - {id: tx_151, op: classify_title, title: "某市污染源自动监控系统建设监理项目", expected: []}
+  - {id: tx_152, op: classify_title, title: "某市路灯节能改造能源托管服务", expected: []}
+  - {id: tx_153, op: classify_title, title: "某职业学院数字化教材开发建设采购项目", expected: ["education_research"]}
+  - {id: tx_154, op: classify_title, title: "某公安医院医疗设备采购项目", expected: ["medical_equipment"]}
+  - {id: tx_155, op: classify_title, title: "某公安医院体外诊断试剂采购项目", expected: ["medical_consumables"]}
+  - {id: tx_156, op: classify_title, title: "深圳市宝安区空海医院自动发药系统等医疗设备采购项目中标（成交）结果公告", expected: ["medical_equipment"]}
+  - {id: tx_157, op: classify_title, title: "某医院X射线机采购项目", expected: ["medical_equipment"]}

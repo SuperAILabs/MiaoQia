@@ -234,6 +234,7 @@ func TestTaxonomyM21Helpers(t *testing.T) {
 		title string
 		pcat  string
 	}{
+		{"medical_consumables", "某医院检验科体外诊断试剂配送服务项目", "services"},
 		{"medical_equipment", "浙江省医疗器械检验研究院高分辨质谱液相色谱质谱联用仪项目中标结果公告", "goods"},
 		{"security_weak_current", "防城港市大气污染应急管控视频监控系统建设成交公告", "services"},
 		{"it_software", "综合布线、安防设备及广播等信息化建设结果公告", "services"},
@@ -243,28 +244,55 @@ func TestTaxonomyM21Helpers(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
+		raw   string
 		title string
 		cats  []string
 		want  string
 	}{
-		{"大连市金州区第二人民医院诊疗服务能力提升项目-全自动生化分析仪采购中标结果公告", []string{"medical_equipment"}, "goods"},
-		{"核酸检测试剂（TMA-化学发光法）合同公告", []string{"medical_consumables"}, "goods"},
-		{"靖宇县疾病预防控制中心购置用电及取暖设备项目中标结果公告", nil, "goods"},
-		{"三亚中央商务区地块项目精装工程（二标段）终止公告", nil, "works"},
-		{"二矿区深部开采工程废标公示", nil, "works"},
-		{"北京市2026年中央财政国土绿化项目中标候选人公示", nil, "works"},
-		{"大连新机场空管工程塔台业务区建筑工程中标结果公示", []string{"construction_engineering"}, "works"},
-		{"绥阳县公安局“三中心”建设项目合同公告", nil, "works"},
-		{"双甸镇镇宗线、石曙线维修工程", nil, "works"},
-		{"广西全州农村合作银行劳务外包项目流标公告", []string{"financial_legal_admin"}, "services"},
-		{"安庆市社会治理一体化平台项目（五包）终止公告", []string{"it_software"}, "services"},
-		{"南通技术中心分析实验室Sciex液质维修终止公告", nil, "services"},
+		{"", "大连市金州区第二人民医院诊疗服务能力提升项目-全自动生化分析仪采购中标结果公告", []string{"medical_equipment"}, "goods"},
+		{"", "核酸检测试剂（TMA-化学发光法）合同公告", []string{"medical_consumables"}, "goods"},
+		{"", "靖宇县疾病预防控制中心购置用电及取暖设备项目中标结果公告", nil, "goods"},
+		{"", "三亚中央商务区地块项目精装工程（二标段）终止公告", nil, "works"},
+		{"", "二矿区深部开采工程废标公示", nil, "works"},
+		{"", "北京市2026年中央财政国土绿化项目中标候选人公示", nil, "works"},
+		{"", "大连新机场空管工程塔台业务区建筑工程中标结果公示", []string{"construction_engineering"}, "works"},
+		{"", "绥阳县公安局“三中心”建设项目合同公告", nil, "works"},
+		{"", "双甸镇镇宗线、石曙线维修工程", nil, "works"},
+		{"", "广西全州农村合作银行劳务外包项目流标公告", []string{"financial_legal_admin"}, "services"},
+		{"", "安庆市社会治理一体化平台项目（五包）终止公告", []string{"it_software"}, "services"},
+		{"", "南通技术中心分析实验室Sciex液质维修终止公告", nil, "services"},
+		{"works", "G205旌德段美丽公路建设项目（补充设计）中标结果公示", nil, "services"},
+		{"works", "厦门市湖里区2026P13地块及配套工程（设计“评定分离”）中标结果公示", nil, "services"},
+		{"works", "坪山大道综合改造工程（北段）评估服务项目招标失败公告", nil, "services"},
+		{"works", "临海市高标准农田建设工程质量和管护保险项目的公开招标公告", nil, "services"},
+		{"works", "广西南方丘陵山地带历史遗留废弃矿山生态修复工程项目-贵港子项目详细勘查竞争性磋商公告", nil, "services"},
+		{"works", "某市路灯节能改造能源托管服务", nil, "services"},
+		{"works", "东方枢纽上海东站站场区上盖开发A2-N2地块新建工程电缆材料中标结果公示", nil, "goods"},
 	} {
-		if got := NormalizeProcurementCategory("", tc.title, tc.cats); got != tc.want {
-			t.Fatalf("NormalizeProcurementCategory(\"\", %q) = %q, want %q", tc.title, got, tc.want)
+		if got := NormalizeProcurementCategory(tc.raw, tc.title, tc.cats); got != tc.want {
+			t.Fatalf("NormalizeProcurementCategory(%q, %q) = %q, want %q", tc.raw, tc.title, got, tc.want)
 		}
 	}
 	if got := NormalizeProcurementCategory("", "2026年第三批铁路建设项目钢轨联合采购项目招标公告", nil); got == "works" {
 		t.Fatalf("expected rail goods procurement NOT works, got %q", got)
+	}
+	if !IsCategoryAllowedForNotice("medical_consumables", "某医院检验科体外诊断试剂配送服务项目", "services") {
+		t.Fatalf("expected IVD reagent delivery service to remain allowed for medical_consumables")
+	}
+	if got := NormalizeProcurementCategory("", "某单位机电设备维保中标结果公示", nil); got == "goods" {
+		t.Fatalf("expected equipment maintenance result NOT goods, got %q", got)
+	}
+	for _, tc := range []struct {
+		code  string
+		title string
+	}{
+		{"medical_equipment", "某公安医院医疗设备采购项目"},
+		{"medical_consumables", "某公安医院体外诊断试剂采购项目"},
+		{"medical_equipment", "深圳市宝安区空海医院自动发药系统等设备采购项目中标（成交）结果公告"},
+		{"medical_equipment", "某医院X射线机采购项目"},
+	} {
+		if !IsCategoryAllowedForNotice(tc.code, tc.title, "goods") {
+			t.Fatalf("expected %q allowed on %q", tc.code, tc.title)
+		}
 	}
 }
