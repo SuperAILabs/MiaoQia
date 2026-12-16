@@ -2669,9 +2669,9 @@ def test_m3_inv10_metamorphic_cross_surface_mock_http(gate_dbs):
             (t_ntc, "sha256:" + "f" * 64, seeded["snp_id"], ids.new("exr"), now, now),
         )
         dc.execute(
-            "INSERT INTO dom_proc_notices_current (fact_id, current_version, source_id, notice_type, procurement_category, project_stage, title, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
-            "VALUES (%s, 1, 'shenzhen-ggzy', 'tender', 'goods', 'announced', '测试招标公告', %s, %s, %s, %s, 'notice_body', false)",
-            (t_ntc, now, now, now, now),
+            "INSERT INTO dom_proc_notices_current (fact_id, current_version, source_id, project_id, notice_type, procurement_category, project_stage, title, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+            "VALUES (%s, 1, 'shenzhen-ggzy', %s, 'tender', 'goods', 'announced', '测试招标公告', %s, %s, %s, %s, 'notice_body', false)",
+            (t_ntc, pp_id, now, now, now, now),
         )
         pp_doc = {
             "id": pp_id,
@@ -2686,7 +2686,7 @@ def test_m3_inv10_metamorphic_cross_surface_mock_http(gate_dbs):
             "title": {"value": "深圳市医疗器械采购中标公告", "prov": {"evidence_ref": seeded["ev_win"]}},
             "buyer": {"name_raw": "深圳市南山区财政局", "prov": {"evidence_ref": seeded["ev_win"]}},
             "notice_refs": [{"id": ntc_id, "version": 1}],
-            "lots": [],
+            "lots": [{"lot_key": "1", "name": {"value": "第一包", "prov": {"evidence_ref": seeded["ev_win"]}}}],
         }
         dc.execute(
             "INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
@@ -2749,10 +2749,24 @@ def test_m3_inv10_metamorphic_cross_surface_mock_http(gate_dbs):
                 self.wfile.write(raw_err)
                 return
 
+            if "/v1/objects/ntc_" in parsed.path:
+                raw_err = json.dumps({"status": 400, "detail": "object_id must be pp_/prj_/org_"}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw_err)))
+                self.end_headers()
+                self.wfile.write(raw_err)
+                return
+
             if "/sections/eligibility" in parsed.path:
                 req_txt = "https://ggzy.gz.gov.cn/leaked" if state["leak_elig"] else "具备医疗器械经营许可证"
                 items = [{"lot_key": "1", "requirements": [{"kind": "general", "text": {"value": req_txt}}]}]
                 resp = {"status": "ok", "items": items}
+            elif parsed.path.startswith("/v1/notices/"):
+                resp = {
+                    "notice_id": t_ntc,
+                    "notice": {"lots": [{"lot_key": "1", "requirements": [{"kind": "general", "text": {"value": "具备医疗器械经营许可证"}}]}]},
+                }
             elif "/sections/lots" in parsed.path:
                 resp = {"status": "ok", "items": [{"lot_key": "1", "winners": [{"bidder": {"name_raw": "迈瑞"}, "price": {"value": "2400000", "currency": "CNY"}}]}]}
             elif "/sections/summary" in parsed.path:

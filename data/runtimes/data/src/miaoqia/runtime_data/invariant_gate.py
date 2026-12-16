@@ -3011,8 +3011,8 @@ def check_inv10_metamorphic_cross_surface(
     filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
     failures: list[str] = []
     analytics_modes: dict[str, Any] = {}
-    tender_ids: list[str] = []
-    project_rows: list[tuple[str, bool]] = []
+    tender_rows: list[tuple[str, str]] = []
+    proj_rows: list[tuple[str, bool]] = []
     monthly_medical_counts: dict[str, dict[str, int]] = {"medical_equipment": {}, "medical_consumables": {}}
     eligibility_leaks: list[dict[str, Any]] = []
     project_section_failures: list[dict[str, Any]] = []
@@ -3034,15 +3034,17 @@ def check_inv10_metamorphic_cross_surface(
                 failures.append(f"candidate_dup_award_lines={cand_dup_count}")
 
         if gateway_url and bearer:
-            tender_ids = [
-                str(r[0])
+            tender_rows = [
+                (str(r[0]), str(r[1]))
                 for r in conn.execute(
                     text(f"""
-                        SELECT c.fact_id
+                        SELECT c.fact_id, c.project_id
                         FROM dom_proc_notices_current c
                         JOIN dom_facts f ON f.id = c.fact_id
                         WHERE {filt_sql}
                           AND c.notice_type IN ('tender', 'prequalification', 'negotiation', 'consultation')
+                          AND c.project_id IS NOT NULL
+                          AND c.project_id LIKE 'pp_%'
                           AND NOT EXISTS (
                               SELECT 1 FROM dom_fact_retractions fr
                               WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
@@ -3079,6 +3081,16 @@ def check_inv10_metamorphic_cross_surface(
                               SELECT 1 FROM dom_proc_notices_current c
                               WHERE {filt_sql}
                                 AND c.project_id = f.id
+                          )
+                          AND (
+                              jsonb_array_length(COALESCE(v.content->'lots', '[]'::jsonb)) > 0
+                              OR EXISTS (
+                                  SELECT 1 FROM dom_proc_notices_current c
+                                  WHERE {filt_sql}
+                                    AND c.project_id = f.id
+                                    AND c.award_amount_cny IS NOT NULL
+                                    AND c.award_amount_cny > 0
+                              )
                           )
                         ORDER BY f.id DESC
                         LIMIT 30
@@ -3172,24 +3184,41 @@ def check_inv10_metamorphic_cross_surface(
             if dup_labels:
                 failures.append(f"analytics dedup_mode={mode} duplicate top_cities labels: {dup_labels}")
 
-        # (b) 20 sampled tenders /sections/eligibility slot hygiene
-        for ntc_id in tender_ids:
-            st_el, el_items, _ = _fetch_section_pages(
-                base_url,
-                ntc_id,
-                "eligibility",
+        # (b) 20 sampled tenders /sections/eligibility (via parent pp_) + /v1/notices/{ntc_id} slot hygiene
+        checked_elig_pps: set[str] = set()
+        for ntc_id, pp_id in tender_rows:
+            if pp_id not in checked_elig_pps:
+                checked_elig_pps.add(pp_id)
+                st_el, el_items, _ = _fetch_section_pages(
+                    base_url,
+                    pp_id,
+                    "eligibility",
+                    headers=headers,
+                    ssl_context=gateway_ssl,
+                    limit=20,
+                    max_pages=3,
+                )
+                if st_el != 200:
+                    failures.append(f"GET /v1/objects/{pp_id}/sections/eligibility HTTP {st_el}")
+                else:
+                    for item in el_items:
+                        for txt in _iter_eligibility_texts(item):
+                            if is_non_eligibility_slot_text(txt):
+                                eligibility_leaks.append({"project_id": pp_id, "notice_id": ntc_id, "text": txt[:120]})
+
+            st_n, n_body = http_json(
+                "GET",
+                f"{base_url}/v1/notices/{ntc_id}",
                 headers=headers,
                 ssl_context=gateway_ssl,
-                limit=20,
-                max_pages=3,
             )
-            if st_el != 200:
-                failures.append(f"GET /v1/objects/{ntc_id}/sections/eligibility HTTP {st_el}")
+            if st_n != 200 or not isinstance(n_body, dict):
+                failures.append(f"GET /v1/notices/{ntc_id} HTTP {st_n}")
                 continue
-            for item in el_items:
-                for txt in _iter_eligibility_texts(item):
-                    if is_non_eligibility_slot_text(txt):
-                        eligibility_leaks.append({"notice_id": ntc_id, "text": txt[:120]})
+            ntc_lots = ((n_body.get("notice") or {}).get("lots")) or ()
+            for txt in _iter_eligibility_texts(ntc_lots):
+                if is_non_eligibility_slot_text(txt):
+                    eligibility_leaks.append({"notice_id": ntc_id, "text": txt[:120]})
         if eligibility_leaks:
             failures.append(f"eligibility non-eligibility slot leaks={len(eligibility_leaks)}")
 
@@ -3288,7 +3317,7 @@ def check_inv10_metamorphic_cross_surface(
         "metrics": {
             "stuck_award_announced_projects": stuck_projects_count,
             "candidate_dup_award_lines": cand_dup_count,
-            "tenders_eligibility_checked": len(tender_ids),
+            "tenders_eligibility_checked": len(tender_rows),
             "eligibility_leaks_count": len(eligibility_leaks),
             "projects_checked": len(proj_rows),
             "project_section_failures_count": len(project_section_failures),
