@@ -1912,24 +1912,42 @@ def _finalize_tier_map(
     raw_map: dict[str, Decimal],
     target_brands: list[str],
     total_dec: Decimal,
+    *,
+    non_target_priced_sum: Decimal = Decimal(0),
 ) -> dict[str, float] | None:
     if not raw_map or total_dec <= Decimal(0):
         return None
     tier_sum = sum(raw_map.values(), Decimal(0))
+    covered_total = tier_sum + max(Decimal(0), non_target_priced_sum)
     # Require >= 85% coverage (and <= 105% upper bound) so partial item prices cannot dump huge residuals onto uncovered brands.
-    if tier_sum < total_dec * Decimal("0.85") or tier_sum > total_dec * Decimal("1.05"):
+    if covered_total < total_dec * Decimal("0.85") or covered_total > total_dec * Decimal("1.05"):
         return None
     uncovered = [b for b in target_brands if b not in raw_map]
-    scale = (total_dec / tier_sum) if (tier_sum > total_dec or not uncovered) else Decimal(1)
-    dec_out: dict[str, Decimal] = {}
-    for b, amt in raw_map.items():
-        dec_out[b] = amt * scale
-    if uncovered:
-        covered_sum = sum(dec_out.values(), Decimal(0))
-        residual = max(Decimal(0), total_dec - covered_sum)
-        per_uncovered = residual / Decimal(len(uncovered))
-        for b in uncovered:
-            dec_out[b] = per_uncovered
+    if non_target_priced_sum > Decimal(0):
+        target_pool = total_dec - non_target_priced_sum
+        if target_pool <= Decimal(0):
+            return None
+        scale = (target_pool / tier_sum) if tier_sum > target_pool else Decimal(1)
+        dec_out: dict[str, Decimal] = {}
+        for b, amt in raw_map.items():
+            dec_out[b] = amt * scale
+        if uncovered:
+            covered_sum = sum(dec_out.values(), Decimal(0))
+            residual = max(Decimal(0), target_pool - covered_sum)
+            per_uncovered = residual / Decimal(len(uncovered))
+            for b in uncovered:
+                dec_out[b] = per_uncovered
+    else:
+        scale = (total_dec / tier_sum) if (tier_sum > total_dec or not uncovered) else Decimal(1)
+        dec_out = {}
+        for b, amt in raw_map.items():
+            dec_out[b] = amt * scale
+        if uncovered:
+            covered_sum = sum(dec_out.values(), Decimal(0))
+            residual = max(Decimal(0), total_dec - covered_sum)
+            per_uncovered = residual / Decimal(len(uncovered))
+            for b in uncovered:
+                dec_out[b] = per_uncovered
     quant_out: dict[str, float] = {}
     for b in target_brands:
         q = _quantize_cny(dec_out.get(b, Decimal(0)))
@@ -1962,8 +1980,9 @@ def extract_brand_entries(
     target_set = set(target_brands)
     lots = fact.get("lots") if isinstance(fact.get("lots"), list) else []
 
-    def _attribute_items_tier(items_list: list[dict], *, is_awarded: bool) -> dict[str, Decimal]:
+    def _attribute_items_tier(items_list: list[dict], *, is_awarded: bool) -> tuple[dict[str, Decimal], Decimal]:
         acc: dict[str, Decimal] = {}
+        non_target_sum = Decimal(0)
         for it in items_list:
             if not isinstance(it, dict):
                 continue
@@ -1974,13 +1993,17 @@ def extract_brand_entries(
             it_total = unit_p * qty
             if it_total <= Decimal(0):
                 continue
-            it_brands = [b for b in _extract_items_brands([it], is_medical=is_medical, is_awarded=is_awarded) if b in target_set]
+            raw_it_brands = _extract_items_brands([it], is_medical=is_medical, is_awarded=is_awarded)
+            it_brands = [b for b in raw_it_brands if b in target_set]
             if not it_brands:
+                bkey = "brand" if is_awarded else "brand_required"
+                if raw_it_brands or _text_value(it.get(bkey)) or _text_value(it.get("manufacturer")):
+                    non_target_sum += it_total
                 continue
             share = it_total / Decimal(len(it_brands))
             for b in it_brands:
                 acc[b] = acc.get(b, Decimal(0)) + share
-        return acc
+        return acc, non_target_sum
 
     def _collect_awarded_items() -> list[dict]:
         collected: list[dict] = []
@@ -2017,8 +2040,9 @@ def extract_brand_entries(
                         collected.append(it)
         return collected
 
-    def _attribute_award_bid_result_tier() -> dict[str, Decimal]:
+    def _attribute_award_bid_result_tier() -> tuple[dict[str, Decimal], Decimal]:
         acc: dict[str, Decimal] = {}
+        non_target_sum = Decimal(0)
         priced_entries = 0
         for lot in lots:
             if not isinstance(lot, dict):
@@ -2049,19 +2073,24 @@ def extract_brand_entries(
                 if not br_brands and len(win_brs) == 1:
                     br_brands = lot_fallback_brands
                 if not br_brands:
+                    non_target_sum += br_price
                     continue
                 share = br_price / Decimal(len(br_brands))
                 for b in br_brands:
                     acc[b] = acc.get(b, Decimal(0)) + share
-            if not win_brs and lot_aw is not None and lot_aw > Decimal(0) and lot_fallback_brands:
+            if not win_brs and lot_aw is not None and lot_aw > Decimal(0):
                 priced_entries += 1
-                share = lot_aw / Decimal(len(lot_fallback_brands))
-                for b in lot_fallback_brands:
-                    acc[b] = acc.get(b, Decimal(0)) + share
-        return acc if priced_entries >= 2 else {}
+                if lot_fallback_brands:
+                    share = lot_aw / Decimal(len(lot_fallback_brands))
+                    for b in lot_fallback_brands:
+                        acc[b] = acc.get(b, Decimal(0)) + share
+                else:
+                    non_target_sum += lot_aw
+        return (acc, non_target_sum) if priced_entries >= 2 else ({}, Decimal(0))
 
-    def _attribute_lot_field_tier(field_name: str) -> dict[str, Decimal]:
+    def _attribute_lot_field_tier(field_name: str) -> tuple[dict[str, Decimal], Decimal]:
         acc: dict[str, Decimal] = {}
+        non_target_sum = Decimal(0)
         priced_lots = 0
         for lot in lots:
             if not isinstance(lot, dict):
@@ -2084,11 +2113,12 @@ def extract_brand_entries(
                     raw_fb.extend(extract_awarded_item_brands(br.get("awarded_items"), is_medical=is_medical))
             lot_brands = [b for b in dict.fromkeys(raw_fb) if b in target_set]
             if not lot_brands:
+                non_target_sum += lot_amt
                 continue
             share = lot_amt / Decimal(len(lot_brands))
             for b in lot_brands:
                 acc[b] = acc.get(b, Decimal(0)) + share
-        return acc if priced_lots >= 2 else {}
+        return (acc, non_target_sum) if priced_lots >= 2 else ({}, Decimal(0))
 
     def _attribute_amount_by_tiers(total_val: float | None, *, mode: str) -> tuple[dict[str, float], str]:
         if total_val is None:
@@ -2097,23 +2127,23 @@ def extract_brand_entries(
         if total_dec is None or total_dec <= Decimal(0):
             return {b: 0.0 for b in target_brands}, "equal_split"
         if mode == "award":
-            t1_raw = _attribute_items_tier(_collect_awarded_items(), is_awarded=True)
-            t1_fin = _finalize_tier_map(t1_raw, target_brands, total_dec)
+            t1_raw, t1_non_target = _attribute_items_tier(_collect_awarded_items(), is_awarded=True)
+            t1_fin = _finalize_tier_map(t1_raw, target_brands, total_dec, non_target_priced_sum=t1_non_target)
             if t1_fin is not None:
-                return ({target_brands[0]: float(total_val)}, "item") if len(target_brands) == 1 else (t1_fin, "item")
-            t2_raw = _attribute_award_bid_result_tier()
-            t2_fin = _finalize_tier_map(t2_raw, target_brands, total_dec)
+                return ({target_brands[0]: float(total_val)}, "item") if (len(target_brands) == 1 and t1_non_target == Decimal(0)) else (t1_fin, "item")
+            t2_raw, t2_non_target = _attribute_award_bid_result_tier()
+            t2_fin = _finalize_tier_map(t2_raw, target_brands, total_dec, non_target_priced_sum=t2_non_target)
             if t2_fin is not None:
-                return ({target_brands[0]: float(total_val)}, "bid_result") if len(target_brands) == 1 else (t2_fin, "bid_result")
+                return ({target_brands[0]: float(total_val)}, "bid_result") if (len(target_brands) == 1 and t2_non_target == Decimal(0)) else (t2_fin, "bid_result")
         elif mode in ("budget", "max_price"):
-            t1_raw = _attribute_items_tier(_collect_req_items(), is_awarded=False)
-            t1_fin = _finalize_tier_map(t1_raw, target_brands, total_dec)
+            t1_raw, t1_non_target = _attribute_items_tier(_collect_req_items(), is_awarded=False)
+            t1_fin = _finalize_tier_map(t1_raw, target_brands, total_dec, non_target_priced_sum=t1_non_target)
             if t1_fin is not None:
-                return ({target_brands[0]: float(total_val)}, "item") if len(target_brands) == 1 else (t1_fin, "item")
-            t2_raw = _attribute_lot_field_tier(mode)
-            t2_fin = _finalize_tier_map(t2_raw, target_brands, total_dec)
+                return ({target_brands[0]: float(total_val)}, "item") if (len(target_brands) == 1 and t1_non_target == Decimal(0)) else (t1_fin, "item")
+            t2_raw, t2_non_target = _attribute_lot_field_tier(mode)
+            t2_fin = _finalize_tier_map(t2_raw, target_brands, total_dec, non_target_priced_sum=t2_non_target)
             if t2_fin is not None:
-                return ({target_brands[0]: float(total_val)}, "bid_result") if len(target_brands) == 1 else (t2_fin, "bid_result")
+                return ({target_brands[0]: float(total_val)}, "bid_result") if (len(target_brands) == 1 and t2_non_target == Decimal(0)) else (t2_fin, "bid_result")
 
         if len(target_brands) == 1:
             return {target_brands[0]: float(total_val)}, "equal_split"

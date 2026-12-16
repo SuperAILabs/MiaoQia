@@ -1753,3 +1753,94 @@ def test_batch_e5_sole_alnum_lot_supersedes_unpartitioned_1_and_negative_control
     out_neg = resolve_cluster_line_activity(rows_neg)
     assert out_neg[0]["is_project_active"] is True
     assert out_neg[1]["is_project_active"] is True
+
+
+def test_e_parity_per_bucket_content_dup_and_brand_lot_attribution():
+    """E-parity: cross-lot non-dup never kills dup lots, and Fujian CT isolates non-target brands onto true lot_key."""
+    from miaoqia.domain_intelligence.domain.award_lines import _safe_org_id
+
+    ev_w = ids.new("ev")
+
+    # 1. Suqian Hospital: lot 1/2/4 flagged content_dup=True and lot 3 content_dup=False -> all 4 buckets stay active.
+    suqian_rows = [
+        {"line_id": "al_1", "fact_id": "ntc_1", "source_id": "js-zfcg", "stage": "award", "stage_rank": 2, "lot_key_norm": "1", "lot_name": "采购包1", "is_content_dup": True, "is_lead": True, "winner_name": "上海合汇心怡", "effective_amount_cny": Decimal("6770000"), "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
+        {"line_id": "al_2", "fact_id": "ntc_2", "source_id": "js-zfcg", "stage": "award", "stage_rank": 2, "lot_key_norm": "2", "lot_name": "采购包2", "is_content_dup": True, "is_lead": True, "winner_name": "江苏苏豪", "effective_amount_cny": Decimal("14480000"), "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
+        {"line_id": "al_3", "fact_id": "ntc_3", "source_id": "js-zfcg", "stage": "award", "stage_rank": 2, "lot_key_norm": "3", "lot_name": "采购包3", "is_content_dup": False, "is_lead": True, "winner_name": "上海圣泽", "effective_amount_cny": Decimal("16870000"), "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
+        {"line_id": "al_4", "fact_id": "ntc_4", "source_id": "js-zfcg", "stage": "award", "stage_rank": 2, "lot_key_norm": "4", "lot_name": "采购包4", "is_content_dup": True, "is_lead": True, "winner_name": "江苏天威虎", "effective_amount_cny": Decimal("19490000"), "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
+    ]
+    res_sq = {r["lot_key_norm"]: r for r in resolve_cluster_line_activity(suqian_rows)}
+    assert all(res_sq[k]["is_project_active"] is True for k in ("1", "2", "3", "4"))
+    assert sum(res_sq[k]["effective_amount_cny"] for k in ("1", "2", "3", "4")) == Decimal("57610000")
+
+    # 2. Fujian CT: lot 1 安科 (4111.8万) + lot 3 GE (1.614亿) -> GE stays on lot 3 with 161,400,000 (not 202,518,000 on lot 1).
+    fujian_fact = _base_fact(
+        notice_type="award",
+        title="福建省立医院CT集采中标结果公告",
+        award_amount="202518000",
+        lots=[
+            {
+                "lot_key": "1",
+                "name": {"value": "合同包1", "prov": {"evidence_ref": ev_w}},
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "price": {"value": "41118000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "bidder": {"name_raw": "深圳安科高技术股份有限公司", "prov": {"evidence_ref": ev_w}},
+                }],
+            },
+            {
+                "lot_key": "3",
+                "name": {"value": "合同包3 GE超高端CT", "prov": {"evidence_ref": ev_w}},
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "price": {"value": "161400000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "bidder": {"name_raw": "福建国药器械有限公司", "prov": {"evidence_ref": ev_w}},
+                    "awarded_items": [{"name": {"value": "GE超高端CT", "prov": {"evidence_ref": ev_w}}, "brand": {"value": "GE", "prov": {"evidence_ref": ev_w}}}],
+                }],
+            },
+        ],
+    )
+    fujian_out = extract_award_lines(fujian_fact, source_id="fj-zfcg", cluster_id="pcl_fj_ct")
+    fujian_bl = extract_award_brand_lines(fujian_fact, source_id="fj-zfcg", cluster_id="pcl_fj_ct", outcome_rows=fujian_out)
+    assert len(fujian_bl) == 1
+    assert fujian_bl[0]["brand"] == "GE"
+    assert fujian_bl[0]["lot_key_norm"] == "3"
+    assert fujian_bl[0]["effective_amount_cny"] == Decimal("161400000.00")
+    assert fujian_bl[0]["award_amount_cny"] == Decimal("161400000.00")
+    assert fujian_bl[0]["winner_org_ids"] == [_safe_org_id("福建国药器械有限公司", None)]
+
+    # 3. Multi-lot same brand (GE across lot 1=60万 and lot 2=140万) splits proportionally onto both lot_key_norms.
+    multi_lot_ge = _base_fact(
+        notice_type="award",
+        title="某医院GE影像设备采购中标公告",
+        award_amount="2000000",
+        lots=[
+            {
+                "lot_key": "1",
+                "bid_results": [{
+                    "stage": "award", "is_winner": True, "price_kind": "total",
+                    "price": {"value": "600000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "bidder": {"name_raw": "供应商甲", "prov": {"evidence_ref": ev_w}},
+                    "awarded_items": [{"name": {"value": "GE彩超", "prov": {"evidence_ref": ev_w}}, "brand": {"value": "GE", "prov": {"evidence_ref": ev_w}}}],
+                }],
+            },
+            {
+                "lot_key": "2",
+                "bid_results": [{
+                    "stage": "award", "is_winner": True, "price_kind": "total",
+                    "price": {"value": "1400000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "bidder": {"name_raw": "供应商乙", "prov": {"evidence_ref": ev_w}},
+                    "awarded_items": [{"name": {"value": "GE CT", "prov": {"evidence_ref": ev_w}}, "brand": {"value": "GE", "prov": {"evidence_ref": ev_w}}}],
+                }],
+            },
+        ],
+    )
+    ml_out = extract_award_lines(multi_lot_ge, source_id="fj-zfcg", cluster_id="pcl_ml_ge")
+    ml_bl = extract_award_brand_lines(multi_lot_ge, source_id="fj-zfcg", cluster_id="pcl_ml_ge", outcome_rows=ml_out)
+    assert {r["lot_key_norm"]: r["effective_amount_cny"] for r in ml_bl} == {
+        "1": Decimal("600000.00"),
+        "2": Decimal("1400000.00"),
+    }

@@ -3034,6 +3034,60 @@ def test_batch_e4_e5_sole_alnum_lot_merge_and_repeated_broadcast_suppression():
     assert all(l["status"] == "awarded" for l in merged_bc if l["lot_key"] != "all")
 
 
+def test_e_parity_suzhou_rail_explicit_alnum_lot_merges_into_two_lots():
+    """Suzhou North Rail: project_code=='DCS-TJ-SG01' must NOT erase explicit DCS-TJ-SG01标段 lot key."""
+    from miaoqia.domain_intelligence.application.projects import _collect_group_project_lots
+
+    ev = {"evidence_ref": "ev_01JAAAAAAAAAAAAAAAAAAAA001"}
+    m_tender_sg01 = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA301",
+        "notice_type": "tender",
+        "project_code": {"value": "DCS-TJ-SG01", "prov": ev},
+        "title": {"value": "苏州北站综合交通枢纽工程DCS-TJ-SG01标段施工招标公告", "prov": ev},
+        "lots": [{
+            "lot_key": "1",
+            "name": {"value": "苏州北站综合交通枢纽工程DCS-TJ-SG01标段", "prov": ev},
+            "max_price": {"value": "1048000000", "currency": "CNY", "prov": ev},
+        }],
+    }
+    m_cand_sg01 = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA302",
+        "notice_type": "candidate",
+        "project_code": {"value": "E3205010304000123", "prov": ev},
+        "title": {"value": "苏州北站综合交通枢纽工程DCS-TJ-SG01标段中标候选人公示", "prov": ev},
+        "lots": [{
+            "lot_key": "1",
+            "name": {"value": "DCS-TJ-SG01标段", "prov": ev},
+            "bid_results": [{
+                "stage": "candidate", "rank": 1, "is_winner": True,
+                "bidder": {"name_raw": "中铁某局集团有限公司", "prov": ev},
+                "price": {"value": "1048000000", "currency": "CNY", "prov": ev},
+                "price_kind": "total",
+            }],
+        }],
+    }
+    m_cand_sg02 = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA303",
+        "notice_type": "candidate",
+        "project_code": {"value": "E3205010304000123", "prov": ev},
+        "title": {"value": "苏州北站综合交通枢纽工程DCS-TJ-SG02标段中标候选人公示", "prov": ev},
+        "lots": [{
+            "lot_key": "1",
+            "name": {"value": "DCS-TJ-SG02标段", "prov": ev},
+            "bid_results": [{
+                "stage": "candidate", "rank": 1, "is_winner": True,
+                "bidder": {"name_raw": "中交某局集团有限公司", "prov": ev},
+                "price": {"value": "984000000", "currency": "CNY", "prov": ev},
+                "price_kind": "total",
+            }],
+        }],
+    }
+    lots_merged, _, _ = _collect_group_project_lots([m_tender_sg01, m_cand_sg01, m_cand_sg02], "pp_suzhou_rail", 1)
+    assert [l["lot_key"] for l in lots_merged] == ["DCS-TJ-SG01", "DCS-TJ-SG02"]
+    assert lots_merged[0]["max_price"]["value"] == "1048000000"
+    assert lots_merged[0]["status"] == "candidate_published"
+
+
 
 
 

@@ -2206,3 +2206,74 @@ def test_wave20_cluster_retender_reopen_and_unify_project_clusters_real_pg(plane
     assert len(cids) == 1
 
 
+def test_e_parity_cluster_dup_reset_and_subproject_guard_real_pg(plane):
+    """E-parity: different subproject_tokens never mark content_dup, and re-clustering can reset True -> False."""
+    _, award = _revisions(plane)
+    rev_lot1 = _clone_rev(
+        award,
+        source_id="js-zfcg",
+        source_key="suqian-lot1",
+        title="宿迁某医院医疗设备采购项目中标公告采购包1",
+        project_code="JSZC-321300-2026-001",
+        buyer_name="宿迁市第一人民医院",
+        buyer_uscc=None,
+        region_code="321300",
+        award_amount_val="6770000",
+    )
+    rev_lot3 = _clone_rev(
+        award,
+        source_id="js-zfcg",
+        source_key="suqian-lot3",
+        title="宿迁某医院医疗设备采购项目中标公告采购包3",
+        project_code="JSZC-321300-2026-001",
+        buyer_name="宿迁市第一人民医院",
+        buyer_uscc=None,
+        region_code="321300",
+        award_amount_val="16870000",
+    )
+    # Force identical body/simhash payload on both revisions (mirroring same full-table announcement page)
+    f3 = _materialize(plane, rev_lot3)[0]["id"]
+    f1 = _materialize(plane, rev_lot1)[0]["id"]
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        # Must NOT mark lot 1 as content_dup of lot 3 because subproject_token differs (seg:1 vs seg:3).
+        dups = dict(
+            conn.execute(
+                text("SELECT fact_id, is_content_dup FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"),
+                {"fids": [f1, f3]},
+            ).all()
+        )
+        assert dups[f1] is False and dups[f3] is False
+
+        # Simulate stale True in all 4 tables, then verify re-running cluster_notice resets True -> False.
+        conn.execute(text("UPDATE dom_notice_canonical_keys SET is_content_dup = true, content_dup_of = :f3 WHERE fact_id = :f1"), {"f1": f1, "f3": f3})
+        conn.execute(text("UPDATE dom_project_cluster_members SET is_content_dup = true WHERE fact_id = :f1"), {"f1": f1})
+        conn.execute(text("UPDATE dom_award_lines SET is_content_dup = true, is_stage_active = false, is_project_active = false WHERE fact_id = :f1"), {"f1": f1})
+        if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
+            conn.execute(text("UPDATE dom_award_brand_lines SET is_content_dup = true, is_stage_active = false, is_project_active = false WHERE fact_id = :f1"), {"f1": f1})
+
+        row_f1 = conn.execute(
+            text("""
+                SELECT f.source_id, f.source_key, v.content, cur.project_id, cur.published_at, cur.published_at_source
+                FROM dom_facts f
+                JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = f.id
+                WHERE f.id = :fid
+            """),
+            {"fid": f1},
+        ).mappings().one()
+        res = clusters.cluster_notice(
+            conn,
+            row_f1["content"],
+            source_id=row_f1["source_id"],
+            source_key=row_f1["source_key"],
+            project_id=row_f1["project_id"],
+            effective_pub_at=row_f1["published_at"],
+            published_at_source=row_f1["published_at_source"] or "observed_fallback",
+        )
+        assert res["is_content_dup"] is False
+        assert bool(conn.execute(text("SELECT is_content_dup FROM dom_notice_canonical_keys WHERE fact_id = :f"), {"f": f1}).scalar_one()) is False
+        assert bool(conn.execute(text("SELECT is_content_dup FROM dom_project_cluster_members WHERE fact_id = :f"), {"f": f1}).scalar_one()) is False
+        assert bool(conn.execute(text("SELECT bool_or(is_content_dup) FROM dom_award_lines WHERE fact_id = :f"), {"f": f1}).scalar_one()) is False
+
+

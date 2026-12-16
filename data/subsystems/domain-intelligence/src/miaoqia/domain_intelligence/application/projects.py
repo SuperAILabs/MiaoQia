@@ -389,6 +389,7 @@ def _extract_explicit_lot_discriminator(m: dict) -> str | None:
             match.group(1)
             for match in ALPHANUM_LOT_CODE_RE.finditer(upper_text)
             if not any(match.group(1) == oc or match.group(1) in oc for oc in own_codes)
+            or re.match(r"^\s*(?:标段|标包|包件|分包|标项)", upper_text[match.end():])
         }
         if len(code_hits) == 1:
             return f"code:{next(iter(code_hits))}"

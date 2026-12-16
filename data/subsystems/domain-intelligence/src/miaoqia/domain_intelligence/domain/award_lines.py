@@ -1236,17 +1236,37 @@ def extract_award_brand_lines(
     all_winner_org_ids: set[str] = set()
     winners_by_brand: dict[str, set[str]] = {}
     winners_by_lot: dict[str, set[str]] = {}
+    winners_by_brand_lot: dict[tuple[str, str], set[str]] = {}
     brands_by_lot: dict[str, set[str]] = {}
+    lots_by_brand: dict[str, list[str]] = {}
+    amount_by_lot: dict[str, Decimal] = {}
+    amount_by_brand_lot: dict[tuple[str, str], Decimal] = {}
+
+    def _add_brand_lot(brand_val: str, lk_val: str) -> None:
+        lst = lots_by_brand.setdefault(brand_val, [])
+        if lk_val not in lst:
+            lst.append(lk_val)
+
     for r in outcomes:
         woid = r.get("winner_org_id")
         rk = str(r.get("lot_key_norm") or "")
+        row_amt = _dec_or_none(r.get("pro_rata_amount_cny")) or _dec_or_none(r.get("effective_amount_cny")) or _dec_or_none(r.get("award_amount_cny"))
+        if rk and row_amt is not None and row_amt > 0:
+            amount_by_lot[rk] = amount_by_lot.get(rk, Decimal(0)) + row_amt
         if isinstance(woid, str) and woid:
             all_winner_org_ids.add(woid)
             if rk:
                 winners_by_lot.setdefault(rk, set()).add(woid)
         for rb in r.get("brands") or ():
-            if isinstance(rb, str) and rb and isinstance(woid, str) and woid:
-                winners_by_brand.setdefault(rb, set()).add(woid)
+            if isinstance(rb, str) and rb:
+                if isinstance(woid, str) and woid:
+                    winners_by_brand.setdefault(rb, set()).add(woid)
+                    if rk:
+                        winners_by_brand_lot.setdefault((rb, rk), set()).add(woid)
+                if rk:
+                    _add_brand_lot(rb, rk)
+                    if row_amt is not None and row_amt > 0:
+                        amount_by_brand_lot[(rb, rk)] = amount_by_brand_lot.get((rb, rk), Decimal(0)) + row_amt
     for lot in lots:
         lk_i = _effective_lot_key_for_notice(
             lot.get("lot_key"),
@@ -1255,10 +1275,30 @@ def extract_award_brand_lines(
             project_code=project_code,
             lot_name=_text_value(lot.get("name")),
         )
+        if lk_i not in amount_by_lot:
+            for field_cand in ("award_amount", "budget", "max_price"):
+                fdec = _cny_decimal(lot.get(field_cand), allow_multi_lot=True)
+                if fdec is not None and fdec > 0:
+                    amount_by_lot[lk_i] = fdec
+                    break
+        if lname_i := _text_value(lot.get("name")):
+            for lb in _canon.extract_brands_from_text(lname_i, is_medical=is_medical, strong_only=True):
+                brands_by_lot.setdefault(lk_i, set()).add(lb)
+                _add_brand_lot(lb, lk_i)
         for item_obj in lot.get("items") or ():
             if isinstance(item_obj, dict):
                 for lb in _extract_items_brands([item_obj], is_medical=is_medical, is_awarded=False):
                     brands_by_lot.setdefault(lk_i, set()).add(lb)
+                    _add_brand_lot(lb, lk_i)
+        for k in ("bid_results", "winners"):
+            for br in lot.get(k) or ():
+                if not isinstance(br, dict):
+                    continue
+                if br.get("is_winner") is False or br.get("result_kind") == "framework_shortlist":
+                    continue
+                for lb in _extract_items_brands(br.get("awarded_items"), is_medical=is_medical, is_awarded=True):
+                    brands_by_lot.setdefault(lk_i, set()).add(lb)
+                    _add_brand_lot(lb, lk_i)
     winner_org_ids = sorted(all_winner_org_ids)
     multi_winner = len(all_winner_org_ids) > 1
     pub_at = published_at_override if isinstance(published_at_override, datetime) else proj["published_at"]
@@ -1268,27 +1308,96 @@ def extract_award_brand_lines(
     default_ev = ev_map.get("__default__")
     has_budget = stage == "tender" and not is_content_dup and (budget_cny is not None or max_price_cny is not None)
 
+    def _split_dec_weights(total: Decimal | None, weights: list[Decimal]) -> list[Decimal | None]:
+        if total is None:
+            return [None] * len(weights)
+        wsum = sum(weights, Decimal(0))
+        if wsum <= 0:
+            return [None] * len(weights)
+        parts: list[Decimal | None] = []
+        acc = Decimal(0)
+        for idx, w in enumerate(weights):
+            if idx == len(weights) - 1:
+                parts.append(max(Decimal(0), total - acc).quantize(Decimal("0.01")))
+            else:
+                share = (total * w / wsum).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+                acc += share
+                parts.append(share)
+        return parts
+
+    def _winner_ids_for(brand_name: str, lk_target: str | None = None) -> list[str]:
+        if not multi_winner:
+            return winner_org_ids
+        if lk_target is not None:
+            if (brand_name, lk_target) in winners_by_brand_lot:
+                return sorted(winners_by_brand_lot[(brand_name, lk_target)])
+            if lk_target in winners_by_lot:
+                return sorted(winners_by_lot[lk_target])
+        if brand_name in winners_by_brand:
+            return sorted(winners_by_brand[brand_name])
+        matching_lots = [
+            lk_m
+            for lk_m, bs in brands_by_lot.items()
+            if brand_name in bs and len(winners_by_lot.get(lk_m, ())) == 1
+        ]
+        return (
+            sorted({w for lk_m in matching_lots for w in winners_by_lot[lk_m]})
+            if len(matching_lots) == 1
+            else []
+        )
+
     brand_rows: list[dict] = []
     for ent in entries:
         b = str(ent["brand"])
-        if multi_winner:
-            if b in winners_by_brand:
-                row_winner_org_ids = sorted(winners_by_brand[b])
-            else:
-                matching_lots = [
-                    lk_m
-                    for lk_m, bs in brands_by_lot.items()
-                    if b in bs and len(winners_by_lot.get(lk_m, ())) == 1
-                ]
-                row_winner_org_ids = (
-                    sorted({w for lk_m in matching_lots for w in winners_by_lot[lk_m]})
-                    if len(matching_lots) == 1
-                    else []
-                )
-        else:
-            row_winner_org_ids = winner_org_ids
+        b_lots = lots_by_brand.get(b, [])
+        weights: list[Decimal] = []
+        if len(b_lots) >= 2:
+            weights = [
+                amount_by_brand_lot.get((b, lk_m)) or amount_by_lot.get(lk_m) or Decimal(0)
+                for lk_m in b_lots
+            ]
+        if len(b_lots) >= 2 and all(w > 0 for w in weights):
+            b_splits = _split_dec_weights(_dec_or_none(ent.get("budget_cny")), weights)
+            mp_splits = _split_dec_weights(_dec_or_none(ent.get("max_price_cny")), weights)
+            aw_splits = _split_dec_weights(_dec_or_none(ent.get("award_amount_cny")), weights)
+            eff_splits = _split_dec_weights(_dec_or_none(ent.get("effective_amount_cny")), weights)
+            cr1_splits = _split_dec_weights(_dec_or_none(ent.get("candidate_rank1_amount_cny")), weights)
+            for idx, lk_m in enumerate(b_lots):
+                brand_rows.append({
+                    "line_id": award_brand_line_id_for(fact_id, lk_m, b),
+                    "fact_id": fact_id,
+                    "fact_version": fact_version,
+                    "source_id": source_id,
+                    "notice_type": notice_type,
+                    "project_id": project_id,
+                    "cluster_id": cluster_id,
+                    "is_content_dup": bool(is_content_dup),
+                    "lot_key_norm": lk_m,
+                    "stage": stage,
+                    "stage_rank": stage_rank,
+                    "is_stage_active": not bool(is_content_dup),
+                    "is_project_active": not bool(is_content_dup),
+                    "is_budget_active": has_budget,
+                    "brand": b,
+                    "attribution_basis": str(ent.get("attribution_basis") or "equal_split"),
+                    "buyer_org_id": buyer_org_id,
+                    "winner_org_ids": _winner_ids_for(b, lk_m),
+                    "budget_cny": b_splits[idx],
+                    "max_price_cny": mp_splits[idx],
+                    "award_amount_cny": aw_splits[idx],
+                    "effective_amount_cny": eff_splits[idx],
+                    "candidate_rank1_amount_cny": cr1_splits[idx],
+                    "brand_evidence_ref": ev_map.get(b) or default_ev,
+                    "published_at": pub_at,
+                    "observed_at": obs_at,
+                    "rights_tags": rights_tags,
+                })
+            continue
+
+        row_lkey = b_lots[0] if len(b_lots) >= 1 else lkey
+        row_winner_org_ids = _winner_ids_for(b, b_lots[0] if len(b_lots) == 1 else None)
         brand_rows.append({
-            "line_id": award_brand_line_id_for(fact_id, lkey, b),
+            "line_id": award_brand_line_id_for(fact_id, row_lkey, b),
             "fact_id": fact_id,
             "fact_version": fact_version,
             "source_id": source_id,
@@ -1296,7 +1405,7 @@ def extract_award_brand_lines(
             "project_id": project_id,
             "cluster_id": cluster_id,
             "is_content_dup": bool(is_content_dup),
-            "lot_key_norm": lkey,
+            "lot_key_norm": row_lkey,
             "stage": stage,
             "stage_rank": stage_rank,
             "is_stage_active": not bool(is_content_dup),
@@ -1447,29 +1556,39 @@ def resolve_cluster_line_activity(
         else:
             eligible.append(r)
 
-    # Promote the best eligible content_dup per canonical stage ONLY when its canonical non-dup donor was excluded.
+    # Promote best eligible content_dup per (canonical stage, effective lot bucket) ONLY when that bucket has no non-dup donor.
     non_dup: list[dict] = []
     by_eligible_stage: dict[str, list[dict]] = {}
     for r in eligible:
         by_eligible_stage.setdefault(str(r["stage"]), []).append(r)
     for stg_eligible in by_eligible_stage.values():
-        if any(not r.get("is_content_dup") for r in stg_eligible):
-            for r in stg_eligible:
-                if r.get("is_content_dup"):
-                    r["superseded_reason"] = "content_dup"
-                else:
-                    non_dup.append(r)
-        else:
-            by_f_dup: dict[str, list[dict]] = {}
-            for r in stg_eligible:
-                by_f_dup.setdefault(str(r["fact_id"]), []).append(r)
-            win_dup_fid = _best_fact_id(by_f_dup)
-            for fid, frows in by_f_dup.items():
-                if fid == win_dup_fid:
-                    non_dup.extend(frows)
-                else:
-                    for r in frows:
+        probe_buckets = _intra_stage_lot_buckets([dict(r) for r in stg_eligible])
+        bucket_of_lid = {
+            str(r["line_id"]): bkey
+            for bkey, blines in probe_buckets.items()
+            for r in blines
+        }
+        by_eligible_bucket: dict[str, list[dict]] = {}
+        for r in stg_eligible:
+            by_eligible_bucket.setdefault(bucket_of_lid.get(str(r["line_id"]), str(r.get("lot_key_norm") or "1")), []).append(r)
+        for bucket_eligible in by_eligible_bucket.values():
+            if any(not r.get("is_content_dup") for r in bucket_eligible):
+                for r in bucket_eligible:
+                    if r.get("is_content_dup"):
                         r["superseded_reason"] = "content_dup"
+                    else:
+                        non_dup.append(r)
+            else:
+                by_f_dup: dict[str, list[dict]] = {}
+                for r in bucket_eligible:
+                    by_f_dup.setdefault(str(r["fact_id"]), []).append(r)
+                win_dup_fid = _best_fact_id(by_f_dup)
+                for fid, frows in by_f_dup.items():
+                    if fid == win_dup_fid:
+                        non_dup.extend(frows)
+                    else:
+                        for r in frows:
+                            r["superseded_reason"] = "content_dup"
 
     if not non_dup:
         return out

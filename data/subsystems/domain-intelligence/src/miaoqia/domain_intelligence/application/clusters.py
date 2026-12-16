@@ -345,10 +345,10 @@ def _sync_award_lines_cluster_state(
         text("""
             UPDATE dom_award_lines
             SET cluster_id = :target,
-                is_content_dup = CASE WHEN is_content_dup THEN true ELSE :dup END,
+                is_content_dup = :dup,
                 updated_at = now()
             WHERE fact_id = :fid
-              AND (cluster_id IS DISTINCT FROM :target OR (NOT is_content_dup AND :dup))
+              AND (cluster_id IS DISTINCT FROM :target OR is_content_dup IS DISTINCT FROM :dup)
         """),
         {"target": target_cid, "dup": is_content_dup, "fid": fact_id},
     )
@@ -357,10 +357,10 @@ def _sync_award_lines_cluster_state(
             text("""
                 UPDATE dom_award_brand_lines
                 SET cluster_id = :target,
-                    is_content_dup = CASE WHEN is_content_dup THEN true ELSE :dup END,
+                    is_content_dup = :dup,
                     updated_at = now()
                 WHERE fact_id = :fid
-                  AND (cluster_id IS DISTINCT FROM :target OR (NOT is_content_dup AND :dup))
+                  AND (cluster_id IS DISTINCT FROM :target OR is_content_dup IS DISTINCT FROM :dup)
             """),
             {"target": target_cid, "dup": is_content_dup, "fid": fact_id},
         )
@@ -642,11 +642,16 @@ def cluster_notice(
         and c["stage_bucket"] == rec["stage_bucket"]
         and (
             ev[1] == "same_source_repeated_award_table"
-            or c["body_sha256"] == rec["body_sha256"]
             or (
-                simhash_hamming(int(c["body_simhash"]), int(rec["body_simhash"])) <= 2
-                and c["core_title_norm"]
-                and c["core_title_norm"] == rec["core_title_norm"]
+                (c.get("subproject_token") or None) == (rec.get("subproject_token") or None)
+                and (
+                    c["body_sha256"] == rec["body_sha256"]
+                    or (
+                        simhash_hamming(int(c["body_simhash"]), int(rec["body_simhash"])) <= 2
+                        and c["core_title_norm"]
+                        and c["core_title_norm"] == rec["core_title_norm"]
+                    )
+                )
             )
         )
     ]
@@ -697,11 +702,8 @@ def cluster_notice(
                 simhash_b1 = EXCLUDED.simhash_b1,
                 simhash_b2 = EXCLUDED.simhash_b2,
                 simhash_b3 = EXCLUDED.simhash_b3,
-                is_content_dup = CASE
-                    WHEN dom_notice_canonical_keys.is_content_dup THEN true
-                    ELSE EXCLUDED.is_content_dup
-                END,
-                content_dup_of = COALESCE(dom_notice_canonical_keys.content_dup_of, EXCLUDED.content_dup_of),
+                is_content_dup = EXCLUDED.is_content_dup,
+                content_dup_of = EXCLUDED.content_dup_of,
                 completeness_score = EXCLUDED.completeness_score,
                 effective_pub_at = EXCLUDED.effective_pub_at,
                 has_amount = EXCLUDED.has_amount,
@@ -729,8 +731,8 @@ def cluster_notice(
                 OR dom_notice_canonical_keys.title_stem_len IS DISTINCT FROM EXCLUDED.title_stem_len
                 OR dom_notice_canonical_keys.body_sha256 IS DISTINCT FROM EXCLUDED.body_sha256
                 OR dom_notice_canonical_keys.body_simhash IS DISTINCT FROM EXCLUDED.body_simhash
-                OR (NOT dom_notice_canonical_keys.is_content_dup AND EXCLUDED.is_content_dup)
-                OR (dom_notice_canonical_keys.content_dup_of IS NULL AND EXCLUDED.content_dup_of IS NOT NULL)
+                OR dom_notice_canonical_keys.is_content_dup IS DISTINCT FROM EXCLUDED.is_content_dup
+                OR dom_notice_canonical_keys.content_dup_of IS DISTINCT FROM EXCLUDED.content_dup_of
                 OR dom_notice_canonical_keys.completeness_score IS DISTINCT FROM EXCLUDED.completeness_score
                 OR dom_notice_canonical_keys.effective_pub_at IS DISTINCT FROM EXCLUDED.effective_pub_at
                 OR dom_notice_canonical_keys.has_amount IS DISTINCT FROM EXCLUDED.has_amount
@@ -1001,7 +1003,7 @@ def cluster_notice(
             conn.execute(
                 text("""
                     UPDATE dom_project_cluster_members
-                    SET is_content_dup = CASE WHEN is_content_dup THEN true ELSE :dup END
+                    SET is_content_dup = :dup
                     WHERE fact_id = :fid
                 """),
                 {"dup": rec["is_content_dup"], "fid": fact_id},
@@ -1174,7 +1176,7 @@ def cluster_notice(
         conn.execute(
             text("""
                 UPDATE dom_project_cluster_members
-                SET is_content_dup = CASE WHEN is_content_dup THEN true ELSE :dup END
+                SET is_content_dup = :dup
                 WHERE fact_id = :fid
             """),
             {"dup": rec["is_content_dup"], "fid": fact_id},
@@ -1208,7 +1210,7 @@ def cluster_notice(
         and not merged_away
         and not key_changed
         and target_row.get("rep_fact_id") is not None
-        and (not rec["is_content_dup"] or existing_was_dup)
+        and (bool(rec["is_content_dup"]) == existing_was_dup)
     ):
         return {
             "cluster_id": target_cid,
@@ -1227,10 +1229,7 @@ def cluster_notice(
         conn.execute(
             text("""
                 UPDATE dom_project_cluster_members
-                SET is_content_dup = CASE
-                    WHEN is_content_dup THEN true
-                    ELSE :dup
-                END
+                SET is_content_dup = :dup
                 WHERE fact_id = :fid
             """),
             {"dup": rec["is_content_dup"], "fid": fact_id},
@@ -1246,10 +1245,7 @@ def cluster_notice(
                     match_tier = EXCLUDED.match_tier,
                     match_rule = EXCLUDED.match_rule,
                     confidence = EXCLUDED.confidence,
-                    is_content_dup = CASE
-                        WHEN dom_project_cluster_members.is_content_dup THEN true
-                        ELSE EXCLUDED.is_content_dup
-                    END
+                    is_content_dup = EXCLUDED.is_content_dup
             """),
             {
                 "cid": target_cid,

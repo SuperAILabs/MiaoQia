@@ -6,6 +6,7 @@ from miaoqia.sdk.fingerprint import (
     body_fingerprint_from_notice,
     classify_project_scope,
     dice_3gram,
+    extract_explicit_lot_key,
     extract_subproject_or_lot_token,
     is_junk_core_title,
     is_junk_project_code,
@@ -196,4 +197,8 @@ def test_e1_3digit_ggzy_lot_suffix_and_compound_parent_title_normalization():
     assert is_plausible_uscc("914403007084678371", require_checksum=True) is True
     assert is_valid_gb32100_checksum("914403007084678371") is True
     assert is_plausible_uscc("990204012101002010") is False
+
+    # Explicit lot marker suffix (e.g. DCS-TJ-SG01标段) exempts lot code from own-project-code suppression
+    assert extract_explicit_lot_key("苏州北站综合交通枢纽工程DCS-TJ-SG01标段中标公告", "DCS-TJ-SG01") == "code:DCS-TJ-SG01"
+    assert extract_subproject_or_lot_token("DCS-TJ-SG01", "苏州北站综合交通枢纽工程DCS-TJ-SG01标段中标公告") == "code:DCS-TJ-SG01"
 

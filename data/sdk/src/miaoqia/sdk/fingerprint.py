@@ -361,6 +361,9 @@ def _normalize_lot_num(raw: str) -> str:
     return s
 
 
+_EXPLICIT_LOT_SUFFIX_AFTER_CODE_RE = re.compile(r"^\s*(?:标段|标包|包件|分包|标项)")
+
+
 def extract_explicit_lot_key(title: str | None, code_norm: str | None = None, lot_name: str | None = None) -> str | None:
     """Extract an unambiguous single-lot segment/code key without falling back to XM project codes."""
     texts = [s for s in (title, lot_name) if isinstance(s, str) and s.strip()]
@@ -377,7 +380,8 @@ def extract_explicit_lot_key(title: str | None, code_norm: str | None = None, lo
     for text in texts:
         t = _canon.to_halfwidth_ascii(text).upper()
         for m in ALPHANUM_LOT_CODE_RE.finditer(t):
-            if code_upper and m.group(1) == code_upper:
+            has_lot_suffix = bool(_EXPLICIT_LOT_SUFFIX_AFTER_CODE_RE.match(t[m.end():]))
+            if code_upper and m.group(1) == code_upper and not has_lot_suffix:
                 continue
             alnum_hits.add(m.group(1))
     if len(alnum_hits) == 1:
@@ -398,6 +402,7 @@ def extract_subproject_or_lot_token(code_norm: str | None, title: str | None) ->
             m.group(1)
             for m in ALPHANUM_LOT_CODE_RE.finditer(t)
             if not (code_upper and m.group(1) == code_upper)
+            or _EXPLICIT_LOT_SUFFIX_AFTER_CODE_RE.match(t[m.end():])
         }
         if len(alnum_hits) == 1:
             return f"code:{next(iter(alnum_hits))}"

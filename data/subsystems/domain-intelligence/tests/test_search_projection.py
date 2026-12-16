@@ -3625,3 +3625,45 @@ def test_m21_sme_unreserved_negation_and_catalog_code_mapping():
     assert "medical_equipment" in cur["categories"]
 
 
+def test_e_parity_non_target_lot_amount_never_inflates_single_target_brand():
+    """Fujian CT: lot 1 (安科 4111.8万, non-target) + lot 3 (GE 1.614亿) -> GE gets 161,400,000, not 202,518,000."""
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_search_metadata_fields
+
+    fact = {
+        "id": "ntc_" + "8" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "福建省医疗设备集采中标结果公告"},
+        "subject_categories": [{"category": {"code": "medical_equipment"}}],
+        "award_amount": {"value": "202518000", "currency": "CNY"},
+        "lots": [
+            {
+                "lot_key": "1",
+                "name": {"value": "合同包1 16排CT（安科）"},
+                "bid_results": [{
+                    "stage": "award", "is_winner": True, "price_kind": "total",
+                    "price": {"value": "41118000", "currency": "CNY"},
+                    "bidder": {"name_raw": "深圳安科高技术股份有限公司"},
+                }],
+            },
+            {
+                "lot_key": "3",
+                "name": {"value": "合同包3 超高端CT"},
+                "bid_results": [{
+                    "stage": "award", "is_winner": True, "price_kind": "total",
+                    "price": {"value": "161400000", "currency": "CNY"},
+                    "bidder": {"name_raw": "福建国药器械有限公司"},
+                    "awarded_items": [{"name": {"value": "CT机"}, "brand": {"value": "GE"}}],
+                }],
+            },
+        ],
+    }
+    meta = extract_search_metadata_fields(fact)
+    assert len(meta["brand_entries"]) == 1
+    ge_ent = meta["brand_entries"][0]
+    assert ge_ent["brand"] == "GE"
+    assert ge_ent["attribution_basis"] == "bid_result"
+    assert ge_ent["award_amount_cny"] == 161400000.0
+    assert ge_ent["effective_amount_cny"] == 161400000.0
+
+
