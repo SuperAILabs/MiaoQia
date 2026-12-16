@@ -1755,20 +1755,40 @@ def test_batch_e5_sole_alnum_lot_supersedes_unpartitioned_1_and_negative_control
     assert out_neg[1]["is_project_active"] is True
 
 
-def test_e_parity_per_bucket_content_dup_and_brand_lot_attribution():
-    """E-parity: cross-lot non-dup never kills dup lots, and Fujian CT isolates non-target brands onto true lot_key."""
+def test_e_parity_stage_scoped_content_dup_and_brand_lot_attribution():
+    """E-parity: stage-scoped content_dup suppression, clean multi-lot activation, and Fujian CT brand isolation."""
     from miaoqia.domain_intelligence.domain.award_lines import _safe_org_id
 
     ev_w = ids.new("ev")
 
-    # 1. Suqian Hospital: lot 1/2/4 flagged content_dup=True and lot 3 content_dup=False -> all 4 buckets stay active.
-    suqian_rows = [
-        {"line_id": "al_1", "fact_id": "ntc_1", "source_id": "js-zfcg", "stage": "award", "stage_rank": 2, "lot_key_norm": "1", "lot_name": "采购包1", "is_content_dup": True, "is_lead": True, "winner_name": "上海合汇心怡", "effective_amount_cny": Decimal("6770000"), "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
-        {"line_id": "al_2", "fact_id": "ntc_2", "source_id": "js-zfcg", "stage": "award", "stage_rank": 2, "lot_key_norm": "2", "lot_name": "采购包2", "is_content_dup": True, "is_lead": True, "winner_name": "江苏苏豪", "effective_amount_cny": Decimal("14480000"), "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
-        {"line_id": "al_3", "fact_id": "ntc_3", "source_id": "js-zfcg", "stage": "award", "stage_rank": 2, "lot_key_norm": "3", "lot_name": "采购包3", "is_content_dup": False, "is_lead": True, "winner_name": "上海圣泽", "effective_amount_cny": Decimal("16870000"), "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
-        {"line_id": "al_4", "fact_id": "ntc_4", "source_id": "js-zfcg", "stage": "award", "stage_rank": 2, "lot_key_norm": "4", "lot_name": "采购包4", "is_content_dup": True, "is_lead": True, "winner_name": "江苏天威虎", "effective_amount_cny": Decimal("19490000"), "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
+    # 1a. Repeated multi-winner award table (e.g. nanjing-ggzy 采购包1/2/3/4):
+    #     lot 1/2/4 flagged content_dup=True and lot 3 content_dup=False -> lot 1/2/4 stay suppressed.
+    repeated_table_rows = [
+        {"line_id": "al_1", "fact_id": "ntc_1", "source_id": "nanjing-ggzy", "stage": "award", "stage_rank": 2, "lot_key_norm": "1", "lot_name": "采购包1", "is_content_dup": True, "is_lead": True, "winner_name": "供应商甲", "effective_amount_cny": Decimal("1000000"), "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
+        {"line_id": "al_2", "fact_id": "ntc_2", "source_id": "nanjing-ggzy", "stage": "award", "stage_rank": 2, "lot_key_norm": "2", "lot_name": "采购包2", "is_content_dup": True, "is_lead": True, "winner_name": "供应商乙", "effective_amount_cny": Decimal("2000000"), "published_at": datetime(2026, 12, 2, tzinfo=timezone.utc)},
+        {"line_id": "al_3", "fact_id": "ntc_3", "source_id": "donor-excl", "stage": "award", "stage_rank": 2, "lot_key_norm": "3", "lot_name": "采购包3", "is_content_dup": False, "is_lead": True, "winner_name": "供应商丙", "effective_amount_cny": Decimal("3000000"), "published_at": datetime(2026, 12, 3, tzinfo=timezone.utc)},
+        {"line_id": "al_4", "fact_id": "ntc_4", "source_id": "nanjing-ggzy", "stage": "award", "stage_rank": 2, "lot_key_norm": "4", "lot_name": "采购包4", "is_content_dup": True, "is_lead": True, "winner_name": "供应商丁", "effective_amount_cny": Decimal("4000000"), "published_at": datetime(2026, 12, 4, tzinfo=timezone.utc)},
     ]
-    res_sq = {r["lot_key_norm"]: r for r in resolve_cluster_line_activity(suqian_rows)}
+    res_rep = {r["fact_id"]: r for r in resolve_cluster_line_activity(repeated_table_rows)}
+    assert res_rep["ntc_3"]["is_project_active"] is True
+    for dup_fid in ("ntc_1", "ntc_2", "ntc_4"):
+        assert res_rep[dup_fid]["is_project_active"] is False
+        assert res_rep[dup_fid]["superseded_reason"] == "content_dup"
+
+    # When non-dup donor (ntc_3) is excluded, failover promotes strictly ONE copy, not all 3.
+    res_failover = [r for r in resolve_cluster_line_activity(repeated_table_rows, excluded_sources={"donor-excl"}) if r["fact_id"] != "ntc_3"]
+    active_failover = [r for r in res_failover if r["is_project_active"]]
+    assert len(active_failover) == 1
+    assert sum(1 for r in res_failover if r["superseded_reason"] == "content_dup") == 2
+
+    # 1b. Suqian Hospital clean cluster (clusters.py:646 clears false content_dup when subproject_token differs):
+    suqian_clean_rows = [
+        {"line_id": "al_1", "fact_id": "ntc_1", "source_id": "js-zfcg", "stage": "award", "stage_rank": 2, "lot_key_norm": "1", "lot_name": "采购包1", "is_content_dup": False, "is_lead": True, "winner_name": "上海合汇心怡", "effective_amount_cny": Decimal("6770000"), "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
+        {"line_id": "al_2", "fact_id": "ntc_2", "source_id": "js-zfcg", "stage": "award", "stage_rank": 2, "lot_key_norm": "2", "lot_name": "采购包2", "is_content_dup": False, "is_lead": True, "winner_name": "江苏苏豪", "effective_amount_cny": Decimal("14480000"), "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
+        {"line_id": "al_3", "fact_id": "ntc_3", "source_id": "js-zfcg", "stage": "award", "stage_rank": 2, "lot_key_norm": "3", "lot_name": "采购包3", "is_content_dup": False, "is_lead": True, "winner_name": "上海圣泽", "effective_amount_cny": Decimal("16870000"), "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
+        {"line_id": "al_4", "fact_id": "ntc_4", "source_id": "js-zfcg", "stage": "award", "stage_rank": 2, "lot_key_norm": "4", "lot_name": "采购包4", "is_content_dup": False, "is_lead": True, "winner_name": "江苏天威虎", "effective_amount_cny": Decimal("19490000"), "published_at": datetime(2026, 12, 1, tzinfo=timezone.utc)},
+    ]
+    res_sq = {r["lot_key_norm"]: r for r in resolve_cluster_line_activity(suqian_clean_rows)}
     assert all(res_sq[k]["is_project_active"] is True for k in ("1", "2", "3", "4"))
     assert sum(res_sq[k]["effective_amount_cny"] for k in ("1", "2", "3", "4")) == Decimal("57610000")
 

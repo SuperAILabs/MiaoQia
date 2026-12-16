@@ -1556,39 +1556,29 @@ def resolve_cluster_line_activity(
         else:
             eligible.append(r)
 
-    # Promote best eligible content_dup per (canonical stage, effective lot bucket) ONLY when that bucket has no non-dup donor.
+    # Promote the best eligible content_dup per canonical stage ONLY when its canonical non-dup donor was excluded.
     non_dup: list[dict] = []
     by_eligible_stage: dict[str, list[dict]] = {}
     for r in eligible:
         by_eligible_stage.setdefault(str(r["stage"]), []).append(r)
     for stg_eligible in by_eligible_stage.values():
-        probe_buckets = _intra_stage_lot_buckets([dict(r) for r in stg_eligible])
-        bucket_of_lid = {
-            str(r["line_id"]): bkey
-            for bkey, blines in probe_buckets.items()
-            for r in blines
-        }
-        by_eligible_bucket: dict[str, list[dict]] = {}
-        for r in stg_eligible:
-            by_eligible_bucket.setdefault(bucket_of_lid.get(str(r["line_id"]), str(r.get("lot_key_norm") or "1")), []).append(r)
-        for bucket_eligible in by_eligible_bucket.values():
-            if any(not r.get("is_content_dup") for r in bucket_eligible):
-                for r in bucket_eligible:
-                    if r.get("is_content_dup"):
+        if any(not r.get("is_content_dup") for r in stg_eligible):
+            for r in stg_eligible:
+                if r.get("is_content_dup"):
+                    r["superseded_reason"] = "content_dup"
+                else:
+                    non_dup.append(r)
+        else:
+            by_f_dup: dict[str, list[dict]] = {}
+            for r in stg_eligible:
+                by_f_dup.setdefault(str(r["fact_id"]), []).append(r)
+            win_dup_fid = _best_fact_id(by_f_dup)
+            for fid, frows in by_f_dup.items():
+                if fid == win_dup_fid:
+                    non_dup.extend(frows)
+                else:
+                    for r in frows:
                         r["superseded_reason"] = "content_dup"
-                    else:
-                        non_dup.append(r)
-            else:
-                by_f_dup: dict[str, list[dict]] = {}
-                for r in bucket_eligible:
-                    by_f_dup.setdefault(str(r["fact_id"]), []).append(r)
-                win_dup_fid = _best_fact_id(by_f_dup)
-                for fid, frows in by_f_dup.items():
-                    if fid == win_dup_fid:
-                        non_dup.extend(frows)
-                    else:
-                        for r in frows:
-                            r["superseded_reason"] = "content_dup"
 
     if not non_dup:
         return out
