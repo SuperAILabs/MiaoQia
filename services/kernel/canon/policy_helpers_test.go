@@ -295,4 +295,29 @@ func TestTaxonomyM21Helpers(t *testing.T) {
 			t.Fatalf("expected %q allowed on %q", tc.code, tc.title)
 		}
 	}
+
+	// M4.2 symmetric helpers: ${...} unwrap/strip, trailing 等 & geo brand/model cleaning, HTML tag strip in orgs
+	gotImp := CleanCheckboxPolicy("产品应是来自中华人民共和国${或是与中华人民共和国有正常贸易与往来的国家或地区}的成熟稳定的产品。")
+	wantImp := "产品应是来自中华人民共和国或是与中华人民共和国有正常贸易与往来的国家或地区的成熟稳定的产品。"
+	if gotImp != wantImp {
+		t.Fatalf("CleanCheckboxPolicy CJK template = %q, want %q", gotImp, wantImp)
+	}
+	if gotASCII := CleanCheckboxPolicy("进口产品：${isImport}不允许"); gotASCII != "进口产品：不允许" {
+		t.Fatalf("CleanCheckboxPolicy ASCII template = %q", gotASCII)
+	}
+	if gotB := NormalizeBrand("天津 索维等"); gotB != "索维" {
+		t.Fatalf("NormalizeBrand(天津 索维等) = %q, want 索维", gotB)
+	}
+	if gotB2 := NormalizeBrand("苏州迈瑞"); gotB2 != "迈瑞" {
+		t.Fatalf("NormalizeBrand(苏州迈瑞) = %q, want 迈瑞", gotB2)
+	}
+	if gotB3 := NormalizeBrand("北京同仁堂"); gotB3 != "北京同仁堂" {
+		t.Fatalf("NormalizeBrand(北京同仁堂) = %q, want 北京同仁堂", gotB3)
+	}
+	if gotM := CleanModelSurface("SW-2100等"); gotM != "SW-2100" {
+		t.Fatalf("CleanModelSurface(SW-2100等) = %q, want SW-2100", gotM)
+	}
+	if gotOrg := CleanOrgName(`<span style="font-weight:normal">某科技有限公司</span>`); gotOrg != "某科技有限公司" {
+		t.Fatalf("CleanOrgName(span) = %q", gotOrg)
+	}
 }

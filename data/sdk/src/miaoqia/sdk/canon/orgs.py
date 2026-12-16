@@ -8,6 +8,7 @@ import re
 from .bundle import load_bundle
 
 MAX_ORG_NAME_BYTES = 1024
+_HTML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9]*(?:\s[^<>]{0,200})?/?>")
 _USCC_KEY_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
 _CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _GB32100_ALPHABET = "0123456789ABCDEFGHJKLMNPQRTUWXY"
@@ -397,6 +398,8 @@ def clean_org_surface(raw: str, *, normalize_inner_spaces: bool = True) -> str:
     cleaned = raw
     for _ in range(3):
         prev = cleaned
+        if "<" in cleaned:
+            cleaned = _HTML_TAG_RE.sub("", cleaned)
         cleaned = cleaned.strip().lstrip(">＞·•:：、，,;；/／ ").rstrip("、，,;；/／:： ")
         cleaned = c.eseal_re.sub("", cleaned)
         if m := c.outer_contract_role_re.match(cleaned):

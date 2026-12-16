@@ -5,6 +5,7 @@ from .brands import (
     BrandClassification,
     brand_owner_orgs,
     classify_brand,
+    clean_model_surface,
     expand_brand_aliases,
     extract_brands_from_text,
     is_junk_brand,

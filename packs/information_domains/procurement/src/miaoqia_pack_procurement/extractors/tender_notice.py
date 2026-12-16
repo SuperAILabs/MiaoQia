@@ -48,6 +48,7 @@ from ._common import (
     block_clause_prefix_before_span,
     clean_org_span,
     extract_emall_method,
+    extract_lot_key_from_title_single,
     extract_narrative_buyer,
     extract_published_at,
     extract_title_bracket_project_code,
@@ -56,6 +57,7 @@ from ._common import (
     is_implausible_service_budget,
     is_unit_rate_price,
     iter_labeled,
+    narrow_code_span,
     parse_multi_lot_money_cny_with_unit,
     resolve_fallback_location,
     sanitize_lot_name,
@@ -213,15 +215,16 @@ class TenderNoticeExtractor:
             res.warnings.append({"code": "MISSING_KEY_FIELD", "message": "未识别标题"})
             return res
         fact: dict = {"notice_type": "tender", "title": ctx.text(title)}
+        target_lot_key = extract_lot_key_from_title_single(title.text)
         attach_title_subject_categories(ctx, fact, title)
         attach_procurement_category(doc, fact, title)
-        if self._valid_code(code := self._notice_code(doc)):
+        if self._valid_code(code := narrow_code_span(self._notice_code(doc))):
             fact["notice_code"] = ctx.text(code)
         if (method := self._method(doc, title)) is not None:
             fact["method"] = method
-        code_span = doc.find_labeled(["采购项目编号", "项目编号", "采购编号", "工程编号", "交易编号"], skip_horizontal_table_headers=True)
+        code_span = narrow_code_span(doc.find_labeled(["采购项目编号", "项目编号", "采购编号", "工程编号", "交易编号"], skip_horizontal_table_headers=True))
         if not self._valid_code(code_span):
-            code_span = extract_title_bracket_project_code(doc)
+            code_span = narrow_code_span(extract_title_bracket_project_code(doc))
         if self._valid_code(code_span):
             fact["project_code"] = ctx.text(code_span)
         buyer_span: Span | None = None
@@ -301,17 +304,17 @@ class TenderNoticeExtractor:
                 attach_org_uscc(doc, ctx, fact["single_source_supplier"], span=cleaned_sup, confidence=0.9)
                 break
         max_price_obj = None
-        mp_span, mp_unit = find_labeled_money(doc, MAX_PRICE_LABELS, allow_multi_lot=True)
+        mp_span, mp_unit = find_labeled_money(doc, MAX_PRICE_LABELS, allow_multi_lot=True, target_lot_key=target_lot_key)
         if mp_span is not None and not is_unit_rate_price(mp_span.text, block_prefix=block_clause_prefix_before_span(doc, mp_span)) and (mp := _extract_money_or_multi_lot(ctx, mp_span, mp_unit)) is not None:
             fact["max_price"] = mp
             max_price_obj = mp
-        bgt_span, bgt_unit = find_labeled_money(doc, TIER1_BUDGET_LABELS, allow_multi_lot=True)
+        bgt_span, bgt_unit = find_labeled_money(doc, TIER1_BUDGET_LABELS, allow_multi_lot=True, target_lot_key=target_lot_key)
         bgt_is_macro = False
         if bgt_span is None:
-            bgt_span, bgt_unit = find_labeled_money(doc, TIER2_BUDGET_LABELS, allow_multi_lot=True)
+            bgt_span, bgt_unit = find_labeled_money(doc, TIER2_BUDGET_LABELS, allow_multi_lot=True, target_lot_key=target_lot_key)
             bgt_is_macro = bgt_span is not None
         if bgt_span is None:
-            bgt_span, bgt_unit = find_labeled_money(doc, TIER3_BUDGET_LABELS, allow_multi_lot=True)
+            bgt_span, bgt_unit = find_labeled_money(doc, TIER3_BUDGET_LABELS, allow_multi_lot=True, target_lot_key=target_lot_key)
             bgt_is_macro = bgt_span is not None
         if bgt_span is not None and not is_unit_rate_price(bgt_span.text, block_prefix=block_clause_prefix_before_span(doc, bgt_span)) and (m := _extract_money_or_multi_lot(ctx, bgt_span, bgt_unit)) is not None:
             reject_macro = False
@@ -1488,7 +1491,9 @@ class TenderNoticeExtractor:
             if para_lots:
                 lots = para_lots
         if not lots:
-            lots["1"] = {"lot_key": "1"}
+            title_sp = self._title(doc)
+            fallback_lk = extract_lot_key_from_title_single(title_sp.text if title_sp is not None else "") or "1"
+            lots[fallback_lk] = {"lot_key": fallback_lk}
         for key, lot in lots.items():
             if consortium is not None:
                 lot["consortium_allowed"] = consortium

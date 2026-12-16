@@ -506,9 +506,11 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
                 p_item["name"] = {"value": item["name"]["value"]}
             raw_brand = _text_value(item.get("brand_required"))
             if raw_brand and not _canon.is_junk_brand(raw_brand, is_medical=is_medical):
-                p_item["brand_required"] = {"value": raw_brand}
+                p_item["brand_required"] = {"value": _canon.normalize_brand(raw_brand, is_medical=is_medical) or raw_brand}
             if isinstance(item.get("model_required"), dict) and isinstance(item["model_required"].get("value"), str):
-                p_item["model_required"] = {"value": item["model_required"]["value"]}
+                cleaned_m = _canon.clean_model_surface(item["model_required"]["value"])
+                if cleaned_m:
+                    p_item["model_required"] = {"value": cleaned_m}
             if isinstance(item.get("spec"), dict) and isinstance(item["spec"].get("value"), str):
                 p_item["spec"] = {"value": item["spec"]["value"]}
             if p_item:

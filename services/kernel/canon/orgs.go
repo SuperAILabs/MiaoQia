@@ -53,6 +53,7 @@ var (
 	orgNoConsortiumSuffixRe *regexp.Regexp
 	orgBidForProjectRe      *regexp.Regexp
 	orgPunctSplitRe           *regexp.Regexp
+	orgHTMLTagRe              = regexp.MustCompile(`</?[A-Za-z][A-Za-z0-9]*(?:\s[^<>]{0,200})?/?>`)
 	orgSuffixSplitRe          *regexp.Regexp
 	orgDashSplitRe            *regexp.Regexp
 	orgDashSplitEntityEndRe   *regexp.Regexp
@@ -425,6 +426,9 @@ func cleanOrgSurface(raw string) string {
 	cleaned := raw
 	for i := 0; i < 3; i++ {
 		prev := cleaned
+		if strings.ContainsRune(cleaned, '<') {
+			cleaned = orgHTMLTagRe.ReplaceAllString(cleaned, "")
+		}
 		cleaned = strings.TrimRight(strings.TrimLeft(strings.TrimSpace(cleaned), ">＞·•:：、，,;；/／ "), "、，,;；/／:： ")
 		cleaned = orgEsealRe.ReplaceAllString(cleaned, "")
 		if m := orgOuterContractRoleRe.FindStringSubmatch(cleaned); len(m) == 2 {

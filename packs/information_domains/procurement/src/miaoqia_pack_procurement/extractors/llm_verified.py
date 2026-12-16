@@ -33,7 +33,9 @@ from miaoqia.sdk import (
     verify_quote_span,
     verify_quote_span_lenient,
 )
+from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE, is_footnote_or_junk_lot_key
+from miaoqia.sdk.normalize import STRICT_HTML_TAG_RE
 from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import UNITS as MONEY_UNITS, parse_money
 
@@ -51,12 +53,15 @@ from ._common import (
     _HEADER_CODE_NOISE_RE,
     block_clause_prefix_before_span,
     extract_emall_method,
+    extract_lot_key_from_title_single,
+    extract_single_lot_allocation_span,
     find_approval_code_span,
     has_strong_body_termination,
     is_bare_generic_org_suffix,
     is_blocked_medical_title,
     is_blocked_security_or_it_title,
     is_junk_org_name,
+    narrow_code_span,
     normalize_procurement_category,
     resolve_fallback_location,
     sanitize_lot_name,
@@ -474,6 +479,86 @@ def _fold_same_rank_candidate_consortiums_facts(bid_results: list[dict]) -> list
     return [br for idx, br in enumerate(bid_results) if idx not in skip_indices]
 
 
+_TRAILING_DENG_EXEMPT_STEMS = frozenset({
+    "一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
+    "特", "优", "同", "平", "中", "初", "高", "上", "下", "低",
+})
+
+
+def _strip_trailing_deng_quote(q: str) -> str:
+    s = q.strip()
+    if s.endswith("等品牌") and len(s) >= 5:
+        return s[:-3].strip()
+    if s.endswith("等") and len(s) >= 3:
+        stem = s[:-1].strip()
+        if len(stem) >= 2 and stem not in _TRAILING_DENG_EXEMPT_STEMS and not (
+            len(stem) == 1
+        ):
+            return stem
+    return q
+
+
+def _extend_span_across_template_var(doc: Document, span: Span) -> Span:
+    """When a quote stops right before inline `${...}`, extend verbatim span to clause end."""
+    if getattr(span, "block_end", None) is not None or not (0 <= span.block < len(doc.blocks)):
+        return span
+    blk = doc.blocks[span.block]
+    unit_text: str | None = None
+    if blk.get("kind") == "table":
+        r_i, c_i = getattr(span, "row", None), getattr(span, "col", None)
+        rows = blk.get("rows") or []
+        if r_i is not None and c_i is not None and 0 <= r_i < len(rows) and 0 <= c_i < len(rows[r_i]):
+            unit_text = rows[r_i][c_i].get("text")
+    else:
+        unit_text = blk.get("text")
+    if not isinstance(unit_text, str) or not unit_text[span.char_end :].lstrip().startswith("${"):
+        return span
+    end = span.char_end
+    n = len(unit_text)
+    while end < n and unit_text[end] not in "。；;\n\r":
+        end += 1
+    if end < n and unit_text[end] in "。；;":
+        end += 1
+    if end <= span.char_end:
+        return span
+    ext = Span(
+        text=unit_text[span.char_start : end],
+        block=span.block,
+        char_start=span.char_start,
+        char_end=end,
+        row=getattr(span, "row", None),
+        col=getattr(span, "col", None),
+    )
+    if doc.quote(ext.locator()) == ext.text:
+        return ext
+    return span
+
+
+def _narrow_span_for_single_lot_budget(doc: Document, span: Span, target_lot_key: str | None) -> Span:
+    """When single-lot title sees total budget + parenthetical lot breakdown, narrow to target lot Span."""
+    if not target_lot_key or getattr(span, "block_end", None) is not None or not (0 <= span.block < len(doc.blocks)):
+        return span
+    blk = doc.blocks[span.block]
+    unit_text: str | None = None
+    row_i, col_i = getattr(span, "row", None), getattr(span, "col", None)
+    if blk.get("kind") == "table":
+        rows = blk.get("rows") or []
+        if row_i is not None and col_i is not None and 0 <= row_i < len(rows) and 0 <= col_i < len(rows[row_i]):
+            unit_text = rows[row_i][col_i].get("text")
+    else:
+        unit_text = blk.get("text")
+    if not isinstance(unit_text, str):
+        return span
+    tail_end = unit_text.find("\n", span.char_start)
+    if tail_end < 0:
+        tail_end = min(len(unit_text), span.char_start + 180)
+    unit = TextUnit(unit_text, span.block, row=row_i, col=col_i)
+    lot_sp, _ = extract_single_lot_allocation_span(unit, span.char_start, tail_end, None, target_lot_key)
+    if lot_sp is not None and doc.quote(lot_sp.locator()) == lot_sp.text:
+        return lot_sp
+    return span
+
+
 def _verify_money(
     doc: Document,
     ctx: ExtractionContext,
@@ -487,6 +572,7 @@ def _verify_money(
     unit_rate_flag: list[bool] | None = None,
     reject_total_investment: bool = False,
     reject_agency_fee: bool = False,
+    target_lot_key: str | None = None,
 ) -> dict | None:
     quote, hb = _unwrap_quote(raw, hint_block)
     if quote is None:
@@ -495,6 +581,8 @@ def _verify_money(
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选金额未在原文逐字命中：{quote!r}")
         return None
+    if target_lot_key:
+        span = _narrow_span_for_single_lot_budget(doc, span, target_lot_key)
     if "%" in span.text or "％" in span.text or _span_followed_by_rate_marker(doc, span):
         _warn(warnings, "UNVERIFIED_MODEL_MONEY", field_path, f"百分比或费率不可写入金额字段：{span.text!r}")
         return None
@@ -870,6 +958,12 @@ def _verify_lot_items(
             ("unit_price_unit", "unit_price_unit_quote"),
         ):
             raw_val = item.get(quote_key)
+            if field_name in ("brand_required", "model_required"):
+                q_str, q_hb = _unwrap_quote(raw_val, _hint_block(item, field_name))
+                if q_str is not None:
+                    trimmed_q = _strip_trailing_deng_quote(q_str)
+                    if trimmed_q != q_str:
+                        raw_val = {"quote": trimmed_q, "hint_block": q_hb} if q_hb is not None else trimmed_q
             if field_name == "brand_required":
                 brand_q, _ = _unwrap_quote(raw_val)
                 if brand_q is not None and _is_junk_brand(brand_q):
@@ -1018,6 +1112,12 @@ def _verify_awarded_items(
             ("model", "model_quote"),
         ):
             raw_val = item.get(quote_key)
+            if field_name in ("brand", "model"):
+                q_str, q_hb = _unwrap_quote(raw_val, _hint_block(item, field_name))
+                if q_str is not None:
+                    trimmed_q = _strip_trailing_deng_quote(q_str)
+                    if trimmed_q != q_str:
+                        raw_val = {"quote": trimmed_q, "hint_block": q_hb} if q_hb is not None else trimmed_q
             if field_name == "brand":
                 brand_q, _ = _unwrap_quote(raw_val)
                 if brand_q is not None and _is_junk_brand(brand_q):
@@ -1125,10 +1225,17 @@ def _verify_lot_conditions(
             imp_q, imp_hb = _unwrap_quote(raw_val, _hint_block(raw_cond, field_name))
             if imp_q is None:
                 continue
-            cleaned_imp = _canon.clean_checkbox_policy(imp_q.strip()) or ""
-            if not cleaned_imp:
-                continue
-            raw_val = {"quote": cleaned_imp, "hint_block": imp_hb} if imp_hb is not None else cleaned_imp
+            imp_span = verify_quote_span(doc, imp_q, hint_block=imp_hb) or verify_quote_span_lenient(doc, imp_q, hint_block=imp_hb)
+            if imp_span is not None:
+                imp_span = _extend_span_across_template_var(doc, imp_span)
+                if not _canon.clean_checkbox_policy(imp_span.text):
+                    continue
+                val = ctx.text(imp_span, confidence=confidence, method="model")
+                cond[field_name] = val
+            else:
+                _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"{lot_path}/conditions/{field_name}",
+                      f"模型候选文本未在原文逐字命中：{imp_q!r}")
+            continue
         if (val := _verify_text(
             doc, ctx, raw_val, _hint_block(raw_cond, field_name),
             f"{lot_path}/conditions/{field_name}", confidence, warnings,
@@ -1408,9 +1515,25 @@ def verify_model_extraction(
         ("approval_code", "approval_code_quote"),
         ("funding_source", "funding_source_quote"),
     ):
-        if (val := _verify_text(doc, staged, candidate.get(quote_key), _hint_block(candidate, field_name),
+        raw_fld = candidate.get(quote_key)
+        fld_hb = _hint_block(candidate, field_name)
+        if field_name in ("project_code", "notice_code"):
+            q_str, q_hb = _unwrap_quote(raw_fld, fld_hb)
+            if q_str is not None:
+                sp = verify_quote_span(doc, q_str, hint_block=q_hb) or verify_quote_span_lenient(doc, q_str, hint_block=q_hb)
+                if sp is not None:
+                    sp = narrow_code_span(sp)
+                    if sp is None or STRICT_HTML_TAG_RE.search(sp.text):
+                        continue
+                    fact[field_name] = staged.text(sp, confidence=confidence, method="model")
+                    continue
+        if (val := _verify_text(doc, staged, raw_fld, fld_hb,
                                 f"/{field_name}", confidence, warnings)) is not None:
+            if field_name in ("project_code", "notice_code") and STRICT_HTML_TAG_RE.search(val["value"]):
+                continue
             fact[field_name] = val
+
+    target_lot_key = extract_lot_key_from_title_single((fact.get("title") or {}).get("value") or "")
 
     for field_name in ("buyer", "agency", "project_owner", "single_source_supplier"):
         if (org := _verify_org(
@@ -1429,6 +1552,7 @@ def verify_model_extraction(
             allow_unit_price=False,
             reject_total_investment=(field_name == "budget"),
             reject_agency_fee=(field_name == "award_amount"),
+            target_lot_key=(target_lot_key if field_name == "budget" else None),
         )) is not None:
             fact[field_name] = money
 
@@ -1437,6 +1561,7 @@ def verify_model_extraction(
         doc, max_price_scratch, candidate.get("max_price_quote"),
         _hint_block(candidate, "max_price"),
         "/max_price", confidence, warnings, allow_unit_price=False,
+        target_lot_key=target_lot_key,
     )) is not None:
         if _is_implausible_unit_max_price(mp_money, fact.get("budget")):
             _warn(warnings, "UNVERIFIED_MODEL_UNIT_PRICE", "/max_price",

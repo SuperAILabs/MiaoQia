@@ -12,10 +12,8 @@ from decimal import Decimal, InvalidOperation
 import re
 
 from miaoqia.sdk import canon as _canon
-from miaoqia.sdk.fingerprint import (
-    extract_subproject_or_lot_token,
-    is_junk_project_code,
-)
+from miaoqia.sdk.fingerprint import extract_subproject_or_lot_token, is_junk_project_code
+from miaoqia.sdk.normalize import STRICT_HTML_TAG_RE, clean_project_code_surface, strip_html_tags
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
 from .lifecycle import stage_from_notice_type
@@ -459,7 +457,8 @@ def _safe_project_code(obj: object) -> str | None:
     cleaned = _text_value(obj)
     if cleaned is None:
         return None
-    if "\n" in cleaned or "\r" in cleaned:
+    cleaned = clean_project_code_surface(cleaned)
+    if not cleaned or "\n" in cleaned or "\r" in cleaned or STRICT_HTML_TAG_RE.search(cleaned):
         return None
     if len(cleaned) > MAX_PROJECT_CODE_CHARS or len(cleaned.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
         return None
@@ -621,7 +620,7 @@ def _derive_budget_cny(fact: dict) -> Decimal | None:
     val = _derive_lot_sum_cny(fact, "budget")
     if val is None or val < Decimal(1000):
         return None
-    title = _text_value(fact.get("title")) or ""
+    title = strip_html_tags(_text_value(fact.get("title")) or "").strip()
     lots = fact.get("lots")
     if (
         fact.get("budget") is not None
@@ -685,7 +684,7 @@ def _derive_max_price_cny(fact: dict) -> Decimal | None:
     mp = _derive_lot_sum_cny(fact, "max_price")
     if mp is None:
         return None
-    title = _text_value(fact.get("title")) or ""
+    title = strip_html_tags(_text_value(fact.get("title")) or "").strip()
     if _is_implausible_small_facility_amount(mp, title) or _is_implausible_tiny_unit_rate(mp, title):
         return None
     return mp
@@ -967,14 +966,14 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("spec")))
         if is_awarded:
             brand_val = _text_value(item.get("brand"))
-            model_val = _text_value(item.get("model"))
+            model_val = _canon.clean_model_surface(_text_value(item.get("model")))
             if item_name_val:
                 aw_item_names.append(item_name_val)
             if model_val:
                 aw_model_parts.append(model_val)
         else:
             brand_val = _text_value(item.get("brand_required"))
-            model_val = _text_value(item.get("model_required"))
+            model_val = _canon.clean_model_surface(_text_value(item.get("model_required")))
         if model_val:
             _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, model_val)
             raw_model_parts.append(model_val)
@@ -1550,7 +1549,7 @@ def _cny_decimal(obj: object, *, allow_multi_lot: bool = False) -> Decimal | Non
 
 
 def _derive_award_amount_cny(fact: dict) -> Decimal | None:
-    title = _text_value(fact.get("title")) or ""
+    title = strip_html_tags(_text_value(fact.get("title")) or "").strip()
     if fact.get("award_amount") is not None:
         val = _cny_decimal(fact.get("award_amount"))
         if val is None or val <= Decimal(0):
@@ -1796,7 +1795,7 @@ def extract_bid_entries(fact: dict) -> list[dict]:
     """Extract normalized per-bidder structured candidate bid_entries bounded for OpenSearch nested agg."""
     if fact.get("notice_type") != "candidate":
         return []
-    title = _text_value(fact.get("title")) or ""
+    title = strip_html_tags(_text_value(fact.get("title")) or "").strip()
     min_amount = _works_bid_floor(fact, title)
     out: list[dict] = []
     for lot in fact.get("lots") or []:
@@ -1864,7 +1863,7 @@ def derive_candidate_rank1_amount_cny(fact: dict) -> Decimal | None:
     """Derive Rank-1 candidate total bid amount (CNY) across candidate lots without mixing competing losers."""
     if fact.get("notice_type") != "candidate" or fact.get("result_details_pending") is True:
         return None
-    title = _text_value(fact.get("title")) or ""
+    title = strip_html_tags(_text_value(fact.get("title")) or "").strip()
     min_amount = _works_bid_floor(fact, title)
     lot_totals: list[Decimal] = []
     for lot in fact.get("lots") or []:
@@ -2273,7 +2272,7 @@ def extract_notice_current(
     if isinstance(contract, dict) and fact.get("notice_type") == "contract":
         _collect_org(contract.get("supplier"), winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
 
-    title = _text_value(fact.get("title")) or ""
+    title = strip_html_tags(_text_value(fact.get("title")) or "").strip()
     categories = _filter_blocked_categories(categories, title)
     raw_proc_cat = fact.get("procurement_category")
     if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()) and len(lot_proc_categories) == 1:

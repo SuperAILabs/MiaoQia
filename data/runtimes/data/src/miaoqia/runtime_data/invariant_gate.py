@@ -44,6 +44,7 @@ from miaoqia.sdk.canon import (
 )
 from miaoqia.sdk.canon.taxonomy import strip_agency_about_prefix
 
+from miaoqia.sdk.normalize import STRICT_HTML_TAG_RE
 from .quality_common import (
     build_ssl_context,
     check_brand_list_hygiene,
@@ -907,15 +908,23 @@ def check_inv04_canon_and_org_dossiers(
                 params,
             ).all()
         ]
+        html_tag_residue_notices_count = 0
+        html_tag_residue_notices: list[dict[str, str]] = []
+        html_tag_residue_org_profiles_count = 0
         nc_stream = conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
             text(f"""
-                SELECT c.fact_id, c.buyer_name, c.winner_names
+                SELECT c.fact_id, c.project_code, c.title, c.buyer_name, c.winner_names
                 FROM dom_proc_notices_current c
                 WHERE {filt_sql}
             """),
             filt_params,
         )
-        for fid, bname, wnames in nc_stream:
+        for fid, pcode, ntitle, bname, wnames in nc_stream:
+            for fld, val in (("project_code", pcode), ("title", ntitle), ("buyer", bname)):
+                if isinstance(val, str) and val and STRICT_HTML_TAG_RE.search(val):
+                    html_tag_residue_notices_count += 1
+                    if len(html_tag_residue_notices) < 20:
+                        html_tag_residue_notices.append({"fact_id": str(fid), "field": fld, "raw": val[:120]})
             if isinstance(bname, str) and bname:
                 nc_orgs_checked += 1
                 cn = clean_org_name(bname)
@@ -925,6 +934,10 @@ def check_inv04_canon_and_org_dossiers(
                         bad_nc_orgs.append({"fact_id": str(fid), "role": "buyer", "raw": bname, "cleaned": cn})
             for w in wnames or ():
                 if isinstance(w, str) and w:
+                    if STRICT_HTML_TAG_RE.search(w):
+                        html_tag_residue_notices_count += 1
+                        if len(html_tag_residue_notices) < 20:
+                            html_tag_residue_notices.append({"fact_id": str(fid), "field": "winner", "raw": w[:120]})
                     nc_orgs_checked += 1
                     cn = clean_org_name(w)
                     if not cn or cn != w or is_junk_procurement_org(w) or _DIRTY_ORG_KV_RE.search(w):
@@ -1066,6 +1079,8 @@ def check_inv04_canon_and_org_dossiers(
                     for pk, disp in p_rows:
                         p_after = pk
                         ent_profiles_checked += 1
+                        if isinstance(disp, str) and STRICT_HTML_TAG_RE.search(disp):
+                            html_tag_residue_org_profiles_count += 1
                         if not isinstance(disp, str) or is_junk_procurement_org(disp):
                             bad_org_profiles.append(str(disp))
                         else:
@@ -1448,6 +1463,8 @@ def check_inv04_canon_and_org_dossiers(
         and not bad_al_orgs
         and not bad_nc_orgs
         and not bad_os_orgs
+        and html_tag_residue_notices_count == 0
+        and html_tag_residue_org_profiles_count == 0
         and emptied_real_orgs_total == 0
         and null_public_org_id == 0
         and consortium_org_profiles == 0
@@ -1461,7 +1478,7 @@ def check_inv04_canon_and_org_dossiers(
     )
     return {
         "id": "INV-04",
-        "severity": "P0" if (all_errors or bad_al_orgs or bad_nc_orgs or bad_os_orgs or emptied_real_orgs_total > 0) else "P1",
+        "severity": "P0" if (all_errors or bad_al_orgs or bad_nc_orgs or bad_os_orgs or html_tag_residue_notices_count > 0 or html_tag_residue_org_profiles_count > 0 or emptied_real_orgs_total > 0) else "P1",
         "status": "PASS" if passed else "FAIL",
         "metrics": {
             "top_buyers_checked": len(top_buyers),
@@ -1482,6 +1499,8 @@ def check_inv04_canon_and_org_dossiers(
             "bad_al_orgs_count": bad_al_orgs_total,
             "bad_nc_orgs_count": bad_nc_orgs_total,
             "bad_os_orgs_count": bad_os_orgs_total,
+            "html_tag_residue_notices_count": html_tag_residue_notices_count,
+            "html_tag_residue_org_profiles_count": html_tag_residue_org_profiles_count,
             "consortium_org_profiles_count": consortium_org_profiles,
             "null_public_org_id_count": null_public_org_id,
             "max_ent_lookup_ms": round(max_ent_lookup_ms_seen, 2),
@@ -1501,6 +1520,7 @@ def check_inv04_canon_and_org_dossiers(
             "bad_al_orgs": bad_al_orgs[:10],
             "bad_nc_orgs": bad_nc_orgs[:10],
             "bad_os_orgs": bad_os_orgs[:10],
+            "html_tag_residue_notices": html_tag_residue_notices[:10],
             "emptied_real_orgs": emptied_real_orgs[:20],
             "brand_hygiene": brand_hygiene,
             "gateway_errors": all_errors,

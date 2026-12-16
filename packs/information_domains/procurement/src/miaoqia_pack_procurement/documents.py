@@ -11,7 +11,7 @@ import re
 
 from miaoqia.acquisition.api.handlers import SourceBlocked
 from miaoqia.sdk.canon import is_plausible_uscc, is_six_digits, region_display_name
-from miaoqia.sdk.normalize import decode_html_bytes
+from miaoqia.sdk.normalize import decode_html_bytes, maybe_unescape_embedded_html
 from miaoqia.sdk.source_html import HtmlElement, parse_document, serialize
 
 _CHINA_TZ = timezone(timedelta(hours=8))
@@ -146,6 +146,7 @@ class ZcyJsonEnvelopeStrategy(SourceEnvelopeStrategy):
                 pub_str = datetime.fromtimestamp(raw_ts / 1000.0, tz=_CHINA_TZ).strftime("%Y-%m-%d %H:%M:%S")
             elif isinstance(data.get("publishDateString"), str) and data["publishDateString"].strip():
                 pub_str = data["publishDateString"].strip()
+        content = maybe_unescape_embedded_html(content)
         env_rows = extract_json_envelope_rows(data) if isinstance(data, dict) else []
         return assemble_notice_html(body_html=content, title=title, published_at=pub_str, envelope_rows=env_rows)
 
@@ -188,6 +189,7 @@ class GenericJsonEnvelopeStrategy(SourceEnvelopeStrategy):
             if raw_p:
                 pub_time = raw_p
                 break
+        content = maybe_unescape_embedded_html(content)
         doc = _parse_checked_dom(f"<div>{content}</div>")
         if self.strip_xpath:
             for unwanted in doc.xpath(self.strip_xpath):
@@ -248,6 +250,16 @@ class HtmlContainerEnvelopeStrategy(SourceEnvelopeStrategy):
                 parent = unwanted.getparent()
                 if parent is not None:
                     parent.remove(unwanted)
+        body_html = serialize(body, with_tail=False)
+        unescaped_body_html = maybe_unescape_embedded_html(body_html)
+        if unescaped_body_html != body_html:
+            body = _parse_checked_dom(unescaped_body_html)
+            if self.strip_xpaths:
+                for unwanted in body.xpath("|".join(self.strip_xpaths)):
+                    parent = unwanted.getparent()
+                    if parent is not None:
+                        parent.remove(unwanted)
+            body_html = serialize(body, with_tail=False)
         body_text = _visible_text(body)
         if not body_text:
             raise ValueError(f"empty {self.source_label} notice body container")
@@ -266,7 +278,7 @@ class HtmlContainerEnvelopeStrategy(SourceEnvelopeStrategy):
                     suffix_html = f"<p>{escape(cand)}</p>"
                     break
         return assemble_notice_html(
-            body_html=serialize(body, with_tail=False),
+            body_html=body_html,
             title=heading,
             suffix_html=suffix_html,
             wrap_article=self.wrap_article,

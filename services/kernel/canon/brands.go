@@ -44,15 +44,98 @@ var (
 	brandMinRunes           int
 	brandMaxRunes           int
 	brandMaxBytes           int
+	brandGeoPrefixSet       map[string]bool
+	brandDengExemptStems    = map[string]bool{
+		"一": true, "二": true, "三": true, "四": true, "五": true,
+		"六": true, "七": true, "八": true, "九": true, "十": true,
+		"特": true, "优": true, "同": true, "平": true, "中": true,
+		"初": true, "高": true, "上": true, "下": true, "低": true,
+	}
+	brandGenericGeoRemNouns = map[string]bool{
+		"公司": true, "医疗": true, "器械": true, "设备": true, "仪器": true, "科技": true,
+		"生物": true, "系统": true, "电子": true, "产品": true, "品牌": true, "国产品牌": true,
+	}
+	brandGeoSepRe = regexp.MustCompile(`^([^\s/／·\-—]{2,8})[\s/／·\-—]+(.+)$`)
 )
 
-func cleanBrandSurface(raw string) string {
-	cleaned := StripCJKInnerSpaces(raw)
-	if utf8.RuneCountInString(cleaned) >= 3 && strings.HasSuffix(cleaned, "牌") &&
-		!strings.HasSuffix(cleaned, "品牌") && !brandPaiExempt[cleaned] {
-		cleaned = StripCJKInnerSpaces(strings.TrimSuffix(cleaned, "牌"))
+func stripBrandDengAndPai(raw string) string {
+	s := strings.TrimSpace(raw)
+	for i := 0; i < 2; i++ {
+		prev := s
+		if strings.HasSuffix(s, "等品牌") && utf8.RuneCountInString(s) >= 5 {
+			s = strings.TrimSpace(strings.TrimSuffix(s, "等品牌"))
+		} else if strings.HasSuffix(s, "等") && utf8.RuneCountInString(s) >= 3 {
+			stem := strings.TrimSpace(strings.TrimSuffix(s, "等"))
+			if utf8.RuneCountInString(stem) >= 2 && !brandDengExemptStems[stem] {
+				s = stem
+			}
+		}
+		if utf8.RuneCountInString(s) >= 3 && strings.HasSuffix(s, "牌") &&
+			!strings.HasSuffix(s, "品牌") && !brandPaiExempt[s] {
+			s = strings.TrimSpace(strings.TrimSuffix(s, "牌"))
+		}
+		if s == prev {
+			break
+		}
 	}
-	return cleaned
+	return s
+}
+
+func cleanBrandSurface(raw string) string {
+	spaced := strings.Join(strings.Fields(ToHalfwidthASCII(raw)), " ")
+	base := stripBrandDengAndPai(spaced)
+	if base == "" {
+		return ""
+	}
+	compact := StripCJKInnerSpaces(base)
+	if _, ok := brandTierAExact[strings.ToLower(compact)]; ok {
+		return compact
+	}
+	if m := brandGeoSepRe.FindStringSubmatch(base); len(m) == 3 {
+		if brandGeoPrefixSet[m[1]] {
+			rem := StripCJKInnerSpaces(stripBrandDengAndPai(m[2]))
+			if utf8.RuneCountInString(rem) >= 2 && !brandGenericGeoRemNouns[rem] {
+				return rem
+			}
+		}
+	}
+	compactRunes := utf8.RuneCountInString(compact)
+	for _, pref := range orgRegionPrefixes {
+		if compactRunes > utf8.RuneCountInString(pref)+1 && strings.HasPrefix(compact, pref) {
+			tail := strings.TrimPrefix(compact, pref)
+			if _, ok := brandTierAExact[strings.ToLower(tail)]; ok {
+				return tail
+			}
+		}
+	}
+	return compact
+}
+
+// CleanModelSurface strips trailing enumeration suffixes ('等'/'等型号') from model strings.
+func CleanModelSurface(raw string) string {
+	s := strings.Join(strings.Fields(raw), " ")
+	if s == "" {
+		return ""
+	}
+	if strings.HasSuffix(s, "等型号") && utf8.RuneCountInString(s) >= 5 {
+		return strings.TrimSpace(strings.TrimSuffix(s, "等型号"))
+	}
+	if strings.HasSuffix(s, "等") && utf8.RuneCountInString(s) >= 3 {
+		stem := strings.TrimSpace(strings.TrimSuffix(s, "等"))
+		if stem != "" && !brandDengExemptStems[stem] {
+			hasASCIIAlnum := false
+			for i := 0; i < len(stem); i++ {
+				if isASCIIAlnum(stem[i]) {
+					hasASCIIAlnum = true
+					break
+				}
+			}
+			if hasASCIIAlnum || utf8.RuneCountInString(stem) >= 3 {
+				return stem
+			}
+		}
+	}
+	return s
 }
 
 func sortAliasesLongestFirst(in []string) []string {
@@ -164,6 +247,10 @@ func initBrands(b *contractcanon.Bundle) {
 	brandMinRunes = cfg.TierCPolicy.MinRunes
 	brandMaxRunes = cfg.TierCPolicy.MaxRunes
 	brandMaxBytes = cfg.TierCPolicy.MaxBytes
+	brandGeoPrefixSet = make(map[string]bool, len(orgRegionPrefixes))
+	for _, p := range orgRegionPrefixes {
+		brandGeoPrefixSet[p] = true
+	}
 }
 
 // NormalizeBrand canonicalizes a brand string to its Tier A canonical name when known.

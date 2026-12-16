@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from miaoqia.sdk.canon import (
     classify_title_subject_categories,
+    clean_checkbox_policy,
+    clean_model_surface,
     clean_org_name,
     derive_it_subcategory_tags,
     extract_oem_auth_required,
@@ -10,6 +12,7 @@ from miaoqia.sdk.canon import (
     has_oem_auth_positive_cue,
     is_epc_material_goods_title,
     is_non_eligibility_slot_text,
+    normalize_brand,
     normalize_procurement_category,
     strip_agency_about_prefix,
 )
@@ -234,3 +237,16 @@ def test_taxonomy_m3_precision_guards_and_tags():
     assert "medical_consumables" in filter_blocked_categories(["medical_consumables"], "某公安医院体外诊断试剂采购项目", procurement_category="goods")
     assert "medical_equipment" in filter_blocked_categories(["medical_equipment"], "深圳市宝安区空海医院自动发药系统等设备采购项目中标（成交）结果公告", procurement_category="goods")
     assert "medical_equipment" in filter_blocked_categories(["medical_equipment"], "某医院X射线机采购项目", procurement_category="goods")
+
+    # M4.2: template vars (${...}), trailing 等 & geo brand/model cleaning, HTML org stripping
+    assert (
+        clean_checkbox_policy("产品应是来自中华人民共和国${或是与中华人民共和国有正常贸易与往来的国家或地区}的成熟稳定的产品。")
+        == "产品应是来自中华人民共和国或是与中华人民共和国有正常贸易与往来的国家或地区的成熟稳定的产品。"
+    )
+    assert clean_checkbox_policy("进口产品：${isImport}不允许") == "进口产品：不允许"
+    assert normalize_brand("天津 索维等") == "索维"
+    assert normalize_brand("苏州迈瑞") == "迈瑞"
+    assert normalize_brand("北京同仁堂") == "北京同仁堂"
+    assert normalize_brand("一等") == "一等"
+    assert clean_model_surface("SW-2100等") == "SW-2100"
+    assert clean_org_name('<span style="font-weight:normal">某科技有限公司</span>') == "某科技有限公司"

@@ -9,6 +9,7 @@ Preserves contracts/schemas/evidence/normalized-document.schema.json invariants:
 """
 from __future__ import annotations
 
+from html import unescape as _html_unescape
 import io
 import posixpath
 import re
@@ -32,6 +33,15 @@ CELL_BREAK_TAGS = frozenset({"p", "div", "li", "tr", "dt", "dd", "h1", "h2", "h3
 
 _HSPACE = re.compile(r"[ \t\r\f\v\u00a0]+")
 _XML_DECL = re.compile(r"^\s*<\?xml[^>]*\?>\s*", re.I)
+STRICT_HTML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9]*(?:\s[^<>]{0,200})?/?>")
+_EMBEDDED_STRUCTURAL_HTML_RE = re.compile(
+    r"</?(?:meta|table|tbody|thead|tr|td|th|div|p|span|style|br|html|body|section|article|ul|ol|li|h[1-6])(?:\s[^<>]{0,200})?/?>",
+    re.IGNORECASE,
+)
+_ESCAPED_STRUCTURAL_HTML_RE = re.compile(
+    r"(?:&lt;|&#0*60;|&#x0*3c;)/?(?:meta|table|tbody|thead|tr|td|th|div|p|span|style|br|html|body|section|article|ul|ol|li|h[1-6])(?:\s[^&<>]{0,200})?(?:&gt;|&#0*62;|&#x0*3e;)",
+    re.IGNORECASE,
+)
 _META_CHARSET = re.compile(rb'<meta[^>]+charset\s*=\s*["\']?\s*([A-Za-z0-9._-]+)', re.I)
 _ANY_CHARSET = re.compile(rb'charset\s*=\s*["\']?\s*([A-Za-z0-9._-]+)', re.I)
 _BLOCK_DESCENDANT_XPATH = etree.XPath(
@@ -106,10 +116,55 @@ def _clean_inline(raw: str) -> str:
     return _HSPACE.sub(" ", raw.replace("\n", " ")).strip()
 
 
-def _cell_text(td) -> str:
+def maybe_unescape_embedded_html(text: str) -> str:
+    """Decode HTML-entity-escaped structural HTML payloads (preserving single literal inline tags)."""
+    if not text or "&" not in text:
+        return text
+    if not _ESCAPED_STRUCTURAL_HTML_RE.search(text):
+        return text
+    cur = text
+    for _ in range(2):
+        nxt = _html_unescape(cur)
+        if nxt == cur or not _EMBEDDED_STRUCTURAL_HTML_RE.search(nxt):
+            break
+        cur = nxt
+    return cur
+
+
+def strip_html_tags(text: str) -> str:
+    """Strip strict HTML tags while preserving numeric inequalities like '<50万元'."""
+    if not text or "<" not in text:
+        return text
+    return STRICT_HTML_TAG_RE.sub("", text)
+
+
+def clean_project_code_surface(text: str) -> str:
+    """Strip residual HTML tags and paired outer angle brackets from project_code strings."""
+    cleaned = strip_html_tags(text or "").strip()
+    while len(cleaned) >= 6 and (
+        (cleaned.startswith("<") and cleaned.endswith(">"))
+        or (cleaned.startswith("＜") and cleaned.endswith("＞"))
+    ):
+        inner = cleaned[1:-1].strip()
+        if not inner:
+            break
+        cleaned = inner
+    return " ".join(cleaned.split())
+
+
+def _cell_text(td, *, _depth: int = 0) -> str:
     buf: list[str] = []
     _collect_text(td, buf, preserve_block_breaks=True)
-    return _clean_multiline("".join(buf))
+    raw = "".join(buf)
+    if _depth < 2 and "<" in raw and _EMBEDDED_STRUCTURAL_HTML_RE.search(raw):
+        try:
+            frag = lxml_html.fromstring(f"<div>{raw}</div>".encode("utf-8"), parser=lxml_html.HTMLParser(encoding="utf-8"))
+            frag_buf: list[str] = []
+            _collect_text(frag, frag_buf, preserve_block_breaks=True)
+            return _clean_multiline("".join(frag_buf))
+        except (etree.ParserError, etree.XMLSyntaxError, ValueError):
+            pass
+    return _clean_multiline(raw)
 
 
 def _span(td, attr: str, limit: int) -> int:
@@ -204,13 +259,23 @@ def html_to_document(
         block["index"] = len(blocks)
         blocks.append(block)
 
-    def emit_lines(raw_text: str, kind: str) -> None:
+    def emit_lines(raw_text: str, kind: str, *, _depth: int = 0) -> None:
+        if _depth < 2 and kind != "pre" and "<" in raw_text and _EMBEDDED_STRUCTURAL_HTML_RE.search(raw_text):
+            try:
+                frag = lxml_html.fromstring(
+                    f"<div>{raw_text}</div>".encode("utf-8"),
+                    parser=lxml_html.HTMLParser(encoding="utf-8"),
+                )
+                walk(frag, kind, _depth=_depth + 1)
+                return
+            except (etree.ParserError, etree.XMLSyntaxError, ValueError):
+                pass
         for line in re.split(r"\n+", raw_text):
             cleaned = _HSPACE.sub(" ", line).strip()
             if cleaned:
                 add({"kind": kind, "text": cleaned})
 
-    def walk_table(table_el) -> None:
+    def walk_table(table_el, *, _depth: int = 0) -> None:
         trs = _direct_rows(table_el)
         if not trs:
             return
@@ -236,19 +301,19 @@ def html_to_document(
             else:
                 for tr in plain_chunk:
                     for td in tr.xpath("./td|./th"):
-                        walk_container(td, "paragraph")
+                        walk_container(td, "paragraph", _depth=_depth)
             plain_chunk.clear()
 
         for tr in trs:
             if tr.xpath(".//table"):
                 flush_chunk()
                 for td in tr.xpath("./td|./th"):
-                    walk_container(td, "paragraph")
+                    walk_container(td, "paragraph", _depth=_depth)
             else:
                 plain_chunk.append(tr)
         flush_chunk()
 
-    def walk_container(el, default_kind: str) -> None:
+    def walk_container(el, default_kind: str, *, _depth: int = 0) -> None:
         tag = _tag_name(el)
         item_kind = "list_item" if tag == "li" else default_kind
         buf: list[str] = []
@@ -256,7 +321,7 @@ def html_to_document(
         def flush() -> None:
             if not buf:
                 return
-            emit_lines("".join(buf), item_kind)
+            emit_lines("".join(buf), item_kind, _depth=_depth)
             buf.clear()
 
         if el.text:
@@ -274,7 +339,7 @@ def html_to_document(
                 continue
             if ctag in BLOCK_TAGS or _has_block_descendant(child):
                 flush()
-                walk(child, item_kind)
+                walk(child, item_kind, _depth=_depth)
                 if child.tail:
                     buf.append(child.tail)
             else:
@@ -283,21 +348,24 @@ def html_to_document(
                     buf.append(child.tail)
         flush()
 
-    def walk(el, default_kind: str = "paragraph") -> None:
+    def walk(el, default_kind: str = "paragraph", *, _depth: int = 0) -> None:
         tag = _tag_name(el)
         if not tag or tag in SKIP_TAGS or tag == "hr":
             return
         if tag in HEADING_TAGS:
             buf: list[str] = []
             _collect_text(el, buf)
-            t = _clean_inline("".join(buf))
+            raw_h = "".join(buf)
+            if "<" in raw_h and _EMBEDDED_STRUCTURAL_HTML_RE.search(raw_h):
+                raw_h = strip_html_tags(raw_h)
+            t = _clean_inline(raw_h)
             if t:
                 add({"kind": "heading", "level": HEADING_TAGS[tag], "text": t})
             return
         if tag == "table":
-            walk_table(el)
+            walk_table(el, _depth=_depth)
             return
-        walk_container(el, default_kind)
+        walk_container(el, default_kind, _depth=_depth)
 
     body = root.find("body")
     walk(body if body is not None else root)

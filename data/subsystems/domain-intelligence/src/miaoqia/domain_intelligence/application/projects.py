@@ -285,12 +285,26 @@ def _scrub_bid_result_entry(br: dict, *, is_medical: bool = False) -> dict:
                 continue
             b_obj = ai.get("brand")
             b_val = b_obj.get("value") if isinstance(b_obj, dict) else (b_obj if isinstance(b_obj, str) else "")
+            m_obj = ai.get("model")
+            m_val = m_obj.get("value") if isinstance(m_obj, dict) else (m_obj if isinstance(m_obj, str) else "")
+            ai_work = dict(ai)
+            ai_dirty = False
             if b_obj is not None and _canon.is_junk_brand(b_val, is_medical=is_medical):
-                ai_copy = {k: v for k, v in ai.items() if k != "brand"}
-                new_ai.append(ai_copy)
+                ai_work.pop("brand", None)
+                ai_dirty = True
+            elif isinstance(b_obj, dict) and b_val:
+                nb = _canon.normalize_brand(b_val, is_medical=is_medical)
+                if nb and nb != b_val:
+                    ai_work["brand"] = {**b_obj, "value": nb}
+                    ai_dirty = True
+            if isinstance(m_obj, dict) and m_val:
+                cm = _canon.clean_model_surface(m_val)
+                if cm and cm != m_val:
+                    ai_work["model"] = {**m_obj, "value": cm}
+                    ai_dirty = True
+            new_ai.append(ai_work if ai_dirty else ai)
+            if ai_dirty:
                 changed_ai = True
-            else:
-                new_ai.append(ai)
         if changed_ai:
             cleaned_aitems = new_ai
     if (

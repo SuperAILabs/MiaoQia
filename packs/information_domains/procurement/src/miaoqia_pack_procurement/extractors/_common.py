@@ -36,6 +36,7 @@ from miaoqia.sdk.document import (
     _first_nonempty_line_span,
 )
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
+from miaoqia.sdk.normalize import STRICT_HTML_TAG_RE, strip_html_tags
 from miaoqia.sdk.zh import UNITS as ZH_UNITS, parse_money, parse_multi_lot_money
 
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, TitleKind, classify_title_text, primary_title
@@ -139,6 +140,57 @@ _HEADER_CODE_NOISE_RE = re.compile(
 )
 
 
+def narrow_code_span(span: Span | None) -> Span | None:
+    """Shrink leading/trailing HTML tags or paired outer angle brackets off a verbatim code Span."""
+    if span is None:
+        return None
+    raw = span.text
+    s = 0
+    e = len(raw)
+    for _ in range(4):
+        while s < e and raw[s].isspace():
+            s += 1
+        while e > s and raw[e - 1].isspace():
+            e -= 1
+        changed = False
+        sub = raw[s:e]
+        if (m_open := re.match(r"^(?:<[A-Za-z][A-Za-z0-9]*(?:\s[^<>]{0,200})?/?>)+", sub)):
+            s += m_open.end()
+            changed = True
+            sub = raw[s:e]
+        if (m_close := re.search(r"(?:</[A-Za-z][A-Za-z0-9]*>)+$", sub)):
+            e -= len(m_close.group(0))
+            changed = True
+            sub = raw[s:e]
+        if len(sub) >= 6 and (
+            (sub.startswith("<") and sub.endswith(">") and ">" not in sub[1:-1])
+            or (sub.startswith("＜") and sub.endswith("＞"))
+        ):
+            s += 1
+            e -= 1
+            changed = True
+        if not changed:
+            break
+    while s < e and raw[s].isspace():
+        s += 1
+    while e > s and raw[e - 1].isspace():
+        e -= 1
+    if s >= e:
+        return None
+    if s == 0 and e == len(raw):
+        return span
+    if span.block_end is not None:
+        return None
+    return Span(
+        text=raw[s:e],
+        block=span.block,
+        char_start=span.char_start + s,
+        char_end=span.char_start + e,
+        row=span.row,
+        col=span.col,
+    )
+
+
 def valid_code(span: Span | None) -> bool:
     if span is None:
         return False
@@ -146,6 +198,10 @@ def valid_code(span: Span | None) -> bool:
     if not cleaned or PLACEHOLDER_TEXT.fullmatch(cleaned) or _HEADER_CODE_NOISE_RE.fullmatch(re.sub(r"\s+", "", cleaned)):
         return False
     if "\n" in cleaned or "\r" in cleaned:
+        return False
+    if STRICT_HTML_TAG_RE.search(cleaned):
+        return False
+    if (cleaned.startswith("<") and cleaned.endswith(">")) or (cleaned.startswith("＜") and cleaned.endswith("＞")):
         return False
     if not re.search(r"[A-Za-z0-9]", cleaned):
         return False
@@ -450,16 +506,33 @@ def extract_title_bracket_project_code(doc: Document) -> Span | None:
     return None
 
 
+def extract_lot_key_from_title_single(title_text: str) -> str | None:
+    """Return normalized lot key ONLY when title names a single unambiguous lot (never '一包、二包')."""
+    if not title_text:
+        return None
+    if (am := ALPHANUM_LOT_CODE_RE.search(title_text)):
+        return am.group(1)
+    keys: list[str] = []
+    for m in TITLE_LOT_RE.finditer(title_text):
+        raw = next((g for g in m.groups() if g), None)
+        if not raw:
+            continue
+        k = str(CN_NUM[raw]) if raw in CN_NUM else (str(int(raw)) if raw.isdigit() else raw.upper())
+        if k not in keys:
+            keys.append(k)
+    return keys[0] if len(keys) == 1 else None
+
+
 def extract_project_code(doc: Document) -> Span | None:
-    code = doc.find_labeled(PROJECT_CODE_LABELS, skip_horizontal_table_headers=True)
+    code = narrow_code_span(doc.find_labeled(PROJECT_CODE_LABELS, skip_horizontal_table_headers=True))
     if valid_code(code):
         return code
     for unit in doc.units():
         if match := BRACKETED_CODE.search(unit.text):
-            span = unit.span(*match.span(1))
+            span = narrow_code_span(unit.span(*match.span(1)))
             if valid_code(span):
                 return span
-    return extract_title_bracket_project_code(doc)
+    return narrow_code_span(extract_title_bracket_project_code(doc))
 
 
 def section_org(doc: Document, start_pat: str, stop_pat: str) -> Span | None:
@@ -743,6 +816,66 @@ _PLAIN_NUMBER_MATCH_RE = re.compile(
 )
 _EXPLICIT_UNIT_RE = re.compile(r"(?:亿元|万元|元)")
 _AFTER_NUM_EXPLICIT_UNIT_RE = re.compile(r"^\s*(?:\(\s*(?:人民币)?\s*(?:亿元|万元|元)\s*\)|亿元|万元|元)")
+_INLINE_LOT_ALLOC_RE = re.compile(
+    r"(?:^|[\s(（，,;；:：其中各包分包及、])\s*"
+    r"(?:第?\s*([一二三四五六七八九十0-9]+|[A-Za-z])\s*[包标]段?|包\s*([一二三四五六七八九十0-9]+|[A-Za-z]))"
+    r"\s*(?:预算(?:金额)?|最高限价|控制价)?\s*[：:为—\-]?\s*"
+)
+
+
+def _norm_alloc_lot_key(raw: str) -> str:
+    s = (raw or "").strip()
+    if s in CN_NUM:
+        return str(CN_NUM[s])
+    if s.isdigit():
+        return str(int(s))
+    return s.upper()
+
+
+def extract_single_lot_allocation_span(
+    unit: TextUnit,
+    tail_start: int,
+    tail_end: int,
+    header_unit: str | None,
+    target_lot_key: str | None,
+) -> tuple[Span | None, str | None]:
+    """Slice exact sub-lot money Span when a single-lot title sees >=2 explicit lot allocations."""
+    if not target_lot_key:
+        return None, None
+    want = _norm_alloc_lot_key(target_lot_key)
+    raw_tail = unit.text[tail_start:tail_end]
+    if not raw_tail:
+        return None, None
+    norm_tail = raw_tail.replace("，", ",").replace("（", "(").replace("）", ")")
+    matches = list(_INLINE_LOT_ALLOC_RE.finditer(norm_tail))
+    if len(matches) < 2:
+        return None, None
+    allocs: dict[str, tuple[Span, str | None]] = {}
+    for idx, lm in enumerate(matches):
+        tok = lm.group(1) or lm.group(2) or ""
+        lk = _norm_alloc_lot_key(tok)
+        seg_s = lm.end()
+        seg_e = matches[idx + 1].start() if idx + 1 < len(matches) else len(norm_tail)
+        seg = norm_tail[seg_s:seg_e]
+        lstrip_len = len(seg) - len(seg.lstrip())
+        seg_clean = seg.lstrip()
+        if (mm := _EXPLICIT_MONEY_MATCH_RE.match(seg_clean)):
+            ms_rel = seg_s + lstrip_len + mm.start()
+            me_rel = seg_s + lstrip_len + mm.end()
+            if not is_unit_rate_price(raw_tail, me_rel):
+                sp = unit.span(tail_start + ms_rel, tail_start + me_rel)
+                if parse_money(sp.text) is not None:
+                    allocs.setdefault(lk, (sp, None))
+        elif header_unit is not None and (pm := _PLAIN_NUMBER_MATCH_RE.match(seg_clean)):
+            ms_rel = seg_s + lstrip_len + pm.start(1)
+            me_rel = seg_s + lstrip_len + pm.end(1)
+            if not is_unit_rate_price(raw_tail, me_rel):
+                sp = unit.span(tail_start + ms_rel, tail_start + me_rel)
+                if parse_money(sp.text, default_unit=header_unit) is not None:
+                    allocs.setdefault(lk, (sp, header_unit))
+    if len(allocs) >= 2 and want in allocs:
+        return allocs[want]
+    return None, None
 
 
 def parse_multi_lot_money_cny_with_unit(text: str, default_unit: str | None = None) -> tuple[str, str] | None:
@@ -798,10 +931,17 @@ def _narrow_money_span(
     header_unit: str | None,
     *,
     allow_multi_lot: bool,
+    target_lot_key: str | None = None,
 ) -> tuple[Span | None, str | None]:
     raw_tail = unit.text[tail_start:tail_end]
     if not raw_tail:
         return None, None
+    if target_lot_key:
+        lot_sp, lot_unit = extract_single_lot_allocation_span(
+            unit, tail_start, tail_end, header_unit, target_lot_key,
+        )
+        if lot_sp is not None:
+            return lot_sp, lot_unit
     stripped_for_multi = _MULTI_LOT_LEAD_STRIP_RE.sub("", raw_tail.strip(), count=1).strip()
     lot_markers = list(_MULTI_LOT_MARKER_RE.finditer(stripped_for_multi))
     if len(lot_markers) >= 2 and lot_markers[0].start() == 0:
@@ -869,6 +1009,7 @@ def find_labeled_money(
     *,
     allow_multi_lot: bool = False,
     allow_next_block: bool = False,
+    target_lot_key: str | None = None,
 ) -> tuple[Span | None, str | None]:
     """查找带可选括号单位（如“预算金额（元）：”）的金额字段；仅当取值无显式单位时返回 default_unit。"""
     alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
@@ -889,8 +1030,11 @@ def find_labeled_money(
                 continue
             start = m.end()
             end = len(unit.text)
-            if (nxt := _NEXT_LABELED_FIELD_RE.search(unit.text[start:])):
-                end = start + nxt.start()
+            for nxt in _NEXT_LABELED_FIELD_RE.finditer(unit.text, start):
+                seg = unit.text[start : nxt.start()]
+                if (seg.count("（") + seg.count("(")) <= (seg.count("）") + seg.count(")")):
+                    end = nxt.start()
+                    break
             if 0 <= (nl := unit.text.find("\n", start)) < end:
                 end = nl
             while start < end and unit.text[start] in " \t\u3000":
@@ -899,7 +1043,9 @@ def find_labeled_money(
                 end -= 1
             if end > start:
                 found, eff_unit = _narrow_money_span(
-                    unit, start, end, header_unit, allow_multi_lot=allow_multi_lot,
+                    unit, start, end, header_unit,
+                    allow_multi_lot=allow_multi_lot,
+                    target_lot_key=target_lot_key,
                 )
                 if found is not None:
                     fwd_ctx = unit.text[found.char_end : min(len(unit.text), found.char_end + 12)]

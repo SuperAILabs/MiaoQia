@@ -6,7 +6,7 @@ import re
 from typing import Literal
 
 from .bundle import load_bundle
-from .orgs import strip_cjk_inner_spaces, to_halfwidth_ascii
+from .orgs import _compiled as _compiled_orgs, strip_cjk_inner_spaces, to_halfwidth_ascii
 
 
 @dataclass(frozen=True)
@@ -38,23 +38,91 @@ class _CompiledBrands:
     noise_substrings: tuple[str, ...]
     noise_patterns: tuple[re.Pattern[str], ...]
     pai_exempt: frozenset[str]
+    geo_prefixes: tuple[str, ...]
+    geo_prefix_set: frozenset[str]
     min_runes: int
     max_runes: int
     max_bytes: int
 
 
 _CACHE: _CompiledBrands | None = None
+_DENG_EXEMPT_STEMS = frozenset({
+    "一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
+    "特", "优", "同", "平", "中", "初", "高", "上", "下", "低",
+})
+_GENERIC_GEO_REM_NOUNS = frozenset({
+    "公司", "医疗", "器械", "设备", "仪器", "科技", "生物", "系统", "电子", "产品", "品牌", "国产品牌",
+})
+_BRAND_GEO_SEP_RE = re.compile(r"^([^\s/／·\-—]{2,8})[\s/／·\-—]+(.+)$")
 
 
 def _is_ascii_alnum(ch: str) -> bool:
     return ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9")
 
 
-def _clean_brand_surface(raw: str, *, pai_exempt: frozenset[str]) -> str:
-    cleaned = strip_cjk_inner_spaces(raw)
-    if len(cleaned) >= 3 and cleaned.endswith("牌") and not cleaned.endswith("品牌") and cleaned not in pai_exempt:
-        cleaned = strip_cjk_inner_spaces(cleaned[:-1])
-    return cleaned
+def _strip_deng_and_pai(text: str, pai_exempt: frozenset[str]) -> str:
+    s = text.strip()
+    for _ in range(2):
+        prev = s
+        if s.endswith("等品牌") and len(s) >= 5:
+            s = s[:-3].strip()
+        elif s.endswith("等") and len(s) >= 3:
+            stem = s[:-1].strip()
+            if len(stem) >= 2 and stem not in _DENG_EXEMPT_STEMS:
+                s = stem
+        if len(s) >= 3 and s.endswith("牌") and not s.endswith("品牌") and s not in pai_exempt:
+            s = s[:-1].strip()
+        if s == prev:
+            break
+    return s
+
+
+def _clean_brand_surface(
+    raw: str,
+    *,
+    pai_exempt: frozenset[str],
+    tier_a_exact: dict[str, str] | None = None,
+    geo_prefix_set: frozenset[str] = frozenset(),
+    geo_prefixes: tuple[str, ...] = (),
+) -> str:
+    spaced = " ".join(to_halfwidth_ascii(raw).split())
+    base = _strip_deng_and_pai(spaced, pai_exempt)
+    if not base:
+        return ""
+    compact = strip_cjk_inner_spaces(base)
+    if tier_a_exact and compact.lower() in tier_a_exact:
+        return compact
+    if geo_prefix_set and (gm := _BRAND_GEO_SEP_RE.match(base)):
+        left, right = gm.group(1), gm.group(2)
+        if left in geo_prefix_set:
+            rem = strip_cjk_inner_spaces(_strip_deng_and_pai(right, pai_exempt))
+            if len(rem) >= 2 and rem not in _GENERIC_GEO_REM_NOUNS:
+                return rem
+    if tier_a_exact and geo_prefixes:
+        for pref in geo_prefixes:
+            if len(compact) > len(pref) + 1 and compact.startswith(pref):
+                tail = compact[len(pref) :]
+                if tail.lower() in tier_a_exact:
+                    return tail
+    return compact
+
+
+def clean_model_surface(raw: str | None) -> str | None:
+    """Strip trailing enumeration suffix ('等'/'等型号') from product model strings."""
+    if not isinstance(raw, str):
+        return None
+    s = " ".join(raw.split())
+    if not s:
+        return None
+    if s.endswith("等型号") and len(s) >= 5:
+        s = s[:-3].strip()
+    elif s.endswith("等") and len(s) >= 3:
+        stem = s[:-1].strip()
+        if stem and stem not in _DENG_EXEMPT_STEMS and (
+            any(_is_ascii_alnum(ch) for ch in stem) or len(stem) >= 3
+        ):
+            s = stem
+    return s or None
 
 
 def _compiled() -> _CompiledBrands:
@@ -115,6 +183,7 @@ def _compiled() -> _CompiledBrands:
         strip_cjk_inner_spaces(x).lower() for x in cfg["tier_b_noise_exact"]
     )
     policy = cfg["tier_c_policy"]
+    geo_prefs = _compiled_orgs().region_prefixes
     _CACHE = _CompiledBrands(
         tier_a_exact=tier_a_exact,
         tier_a_medical_exact=tier_a_medical_exact,
@@ -126,6 +195,8 @@ def _compiled() -> _CompiledBrands:
         noise_substrings=tuple(x.lower() for x in cfg["tier_b_noise_substrings"]),
         noise_patterns=tuple(re.compile(p, re.IGNORECASE) for p in cfg["tier_b_noise_patterns"]),
         pai_exempt=pai_exempt,
+        geo_prefixes=geo_prefs,
+        geo_prefix_set=frozenset(geo_prefs),
         min_runes=int(policy["min_runes"]),
         max_runes=int(policy["max_runes"]),
         max_bytes=int(policy["max_bytes"]),
@@ -138,7 +209,13 @@ def normalize_brand(raw: str, *, is_medical: bool = False) -> str:
     if not isinstance(raw, str):
         return ""
     c = _compiled()
-    cleaned = _clean_brand_surface(raw, pai_exempt=c.pai_exempt)
+    cleaned = _clean_brand_surface(
+        raw,
+        pai_exempt=c.pai_exempt,
+        tier_a_exact=c.tier_a_exact,
+        geo_prefix_set=c.geo_prefix_set,
+        geo_prefixes=c.geo_prefixes,
+    )
     if not cleaned:
         return ""
     low = cleaned.lower()
@@ -154,7 +231,13 @@ def classify_brand(raw: str | None, *, is_medical: bool = False) -> BrandClassif
     if not isinstance(raw, str):
         return BrandClassification("B", None, "")
     c = _compiled()
-    cleaned = _clean_brand_surface(raw, pai_exempt=c.pai_exempt)
+    cleaned = _clean_brand_surface(
+        raw,
+        pai_exempt=c.pai_exempt,
+        tier_a_exact=c.tier_a_exact,
+        geo_prefix_set=c.geo_prefix_set,
+        geo_prefixes=c.geo_prefixes,
+    )
     if not cleaned:
         return BrandClassification("B", None, raw)
     low = cleaned.lower()

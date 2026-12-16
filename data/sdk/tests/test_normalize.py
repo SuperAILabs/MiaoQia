@@ -603,3 +603,27 @@ def test_xlsx_parser_merges_limits_xxe_traversal_and_format_detection():
     assert detect_document_format(DOCX_MEDIA_TYPE, None, b"") == "docx"
     assert detect_document_format(XLSX_MEDIA_TYPE, None, b"") == "xlsx"
     assert detect_document_format("application/octet-stream", "old.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64) is None
+
+
+def test_m42_double_escaped_structural_html_unwrapped_without_breaking_inline_text():
+    from miaoqia.sdk.normalize import clean_project_code_surface, maybe_unescape_embedded_html, strip_html_tags
+
+    escaped = (
+        "&lt;meta charset=\"utf-8\"&gt;&lt;table&gt;&lt;tr&gt;"
+        "&lt;td&gt;项目编号：&lt;span style=\"font-weight: normal;\"&gt;BACG2026000413&lt;/span&gt;&lt;/td&gt;"
+        "&lt;td&gt;采购人：&lt;span&gt;深圳市宝安区空海医院&lt;/span&gt;&lt;/td&gt;"
+        "&lt;/tr&gt;&lt;/table&gt;"
+    )
+    unwrapped = maybe_unescape_embedded_html(escaped)
+    assert "<table" in unwrapped and "<span" in unwrapped
+    doc = _norm(f"<div>{escaped}</div>")
+    table = next(b for b in doc.blocks if b["kind"] == "table")
+    assert table["rows"][0][0]["text"] == "项目编号：BACG2026000413"
+    assert table["rows"][0][1]["text"] == "采购人：深圳市宝安区空海医院"
+    assert "<span" not in json.dumps(doc.data, ensure_ascii=False)
+
+    # Single literal inline <b> tag stays untouched; numeric inequalities preserved
+    assert maybe_unescape_embedded_html("<p>&lt;b&gt;作为文本&lt;/b&gt;</p>") == "<p>&lt;b&gt;作为文本&lt;/b&gt;</p>"
+    assert strip_html_tags("预算<50万元且<span style='x'>合格</span>") == "预算<50万元且合格"
+    assert clean_project_code_surface('<span style="font-weight: normal;">BACG2026000413</span></span>') == "BACG2026000413"
+    assert clean_project_code_surface("<4290062026-SZ0085002001>") == "4290062026-SZ0085002001"

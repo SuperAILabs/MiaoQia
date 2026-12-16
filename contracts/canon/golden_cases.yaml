@@ -164,6 +164,10 @@ brand_classify:
   - {id: bc_055, raw: "新锐科技牌未知品牌X", exp_tier: "C", exp_canonical: null}
   - {id: bc_056, raw: "麒麟", exp_tier: "A", exp_canonical: "麒麟"}
   - {id: bc_057, raw: "卡尔史 托斯", exp_tier: "A", exp_canonical: "卡尔史托斯"}
+  - {id: bc_058, raw: "EMS等", exp_tier: "B", exp_canonical: null}
+  - {id: bc_059, raw: "苏州迈瑞", exp_tier: "A", exp_canonical: "迈瑞"}
+  - {id: bc_060, raw: "北京同仁堂", exp_tier: "C", exp_canonical: null}
+  - {id: bc_061, raw: "天津 索维等", exp_tier: "C", exp_canonical: null}
 
 brand_extract_text:
   - {id: be_001, text: "某医院采购卡尔蔡司手术显微镜一台", strong_only: false, medical: true, expected: ["蔡司"]}
@@ -410,6 +414,7 @@ org_clean:
   - {id: oc_205, raw: "广东省湛江市分公司", exp_clean: "", exp_key: "", exp_junk: true}
   - {id: oc_206, raw: "田地区分公司", exp_clean: "", exp_key: "", exp_junk: true}
   - {id: oc_207, raw: "中国电信忠县分公司", exp_clean: "中国电信忠县分公司", exp_key: "中国电信忠县分公司", exp_junk: false}
+  - {id: oc_208, raw: "<span style=\"font-weight:normal\">某科技有限公司</span>", exp_clean: "某科技有限公司", exp_key: "某科技有限公司", exp_junk: false}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}

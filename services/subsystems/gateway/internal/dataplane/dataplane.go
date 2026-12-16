@@ -1866,13 +1866,41 @@ func scrubAwardedItemJunkBrands(raw any) ([]any, bool) {
 					cloned[k] = v
 				}
 			}
-			out = append(out, cloned)
+			it = cloned
 			changed = true
-		} else {
-			out = append(out, it)
+		} else if bm, ok := bObj.(map[string]any); ok && bVal != "" {
+			if nb := canon.NormalizeBrand(bVal); nb != "" && nb != bVal {
+				cloned := mapsCopyShallow(it)
+				bmCopy := mapsCopyShallow(bm)
+				bmCopy["value"] = nb
+				cloned["brand"] = bmCopy
+				it = cloned
+				changed = true
+			}
 		}
+		if mObj, ok := it["model"].(map[string]any); ok {
+			if mVal, _ := mObj["value"].(string); mVal != "" {
+				if cm := canon.CleanModelSurface(mVal); cm != "" && cm != mVal {
+					cloned := mapsCopyShallow(it)
+					mCopy := mapsCopyShallow(mObj)
+					mCopy["value"] = cm
+					cloned["model"] = mCopy
+					it = cloned
+					changed = true
+				}
+			}
+		}
+		out = append(out, it)
 	}
 	return out, changed
+}
+
+func mapsCopyShallow(src map[string]any) map[string]any {
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
 }
 
 func stampLotMetadataOnBidRows(rows []any, lotKey, lotName string) []any {

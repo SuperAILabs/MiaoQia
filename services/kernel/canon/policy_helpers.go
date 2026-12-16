@@ -225,10 +225,28 @@ func stripStandaloneR(text string) string {
 	return out.String()
 }
 
-// CleanCheckboxPolicy strips checkbox glyphs and unchecked clauses from condition strings.
+var (
+	smeTemplateVarRe = regexp.MustCompile(`\$\{([^{}]{1,200})\}`)
+	smeHanCharRe     = regexp.MustCompile(`\p{Han}`)
+)
+
+func unwrapTemplateVars(s string) string {
+	if !strings.Contains(s, "${") {
+		return s
+	}
+	return smeTemplateVarRe.ReplaceAllStringFunc(s, func(match string) string {
+		inner := match[2 : len(match)-1]
+		if smeHanCharRe.MatchString(inner) {
+			return inner
+		}
+		return ""
+	})
+}
+
+// CleanCheckboxPolicy strips checkbox glyphs, unchecked clauses, and inline CMS ${...} placeholders from condition strings.
 func CleanCheckboxPolicy(s string) string {
 	ensureInit()
-	cleaned := strings.TrimSpace(s)
+	cleaned := strings.TrimSpace(unwrapTemplateVars(s))
 	if cleaned == "" {
 		return ""
 	}

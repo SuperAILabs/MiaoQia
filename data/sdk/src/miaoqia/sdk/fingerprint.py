@@ -9,6 +9,7 @@ from hashlib import blake2b, sha256
 import re
 
 from . import canon as _canon
+from .normalize import STRICT_HTML_TAG_RE
 
 _VOLATILE_UI_LINE_RE = re.compile(
     r"^(?:打印|关闭|返回|收藏|分享|下载|上一篇|下一篇|阅读次数\s*[：:].*|浏览次数\s*[：:].*|来源\s*[：:].*)$"
@@ -115,6 +116,10 @@ def is_junk_project_code(code: str | None) -> bool:
         return True
     cleaned = code.strip()
     if not cleaned or cleaned.lower() in _JUNK_PROJECT_CODES:
+        return True
+    if STRICT_HTML_TAG_RE.search(cleaned):
+        return True
+    if (cleaned.startswith("<") and cleaned.endswith(">")) or (cleaned.startswith("＜") and cleaned.endswith("＞")):
         return True
     core = _PROJECT_CODE_CORE_RE.sub("", cleaned)
     if len(core) < 4 or len(set(core)) == 1:

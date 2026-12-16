@@ -132,11 +132,21 @@ def _strip_standalone_r(c: _CompiledPolicy, text: str) -> str:
     return "".join(out)
 
 
+_TEMPLATE_VAR_RE = re.compile(r"\$\{([^{}]{1,200})\}")
+_HAN_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _unwrap_template_vars(text: str) -> str:
+    if "${" not in text:
+        return text
+    return _TEMPLATE_VAR_RE.sub(lambda m: m.group(1) if _HAN_CHAR_RE.search(m.group(1)) else "", text)
+
+
 def clean_checkbox_policy(value: str | None) -> str | None:
-    """Strip checkbox glyphs and unchecked clauses without SME-specific 'R' stripping."""
+    """Strip checkbox glyphs, unchecked clauses, and inline CMS ${...} placeholders cleanly."""
     if not isinstance(value, str):
         return None
-    cleaned = value.strip()
+    cleaned = _unwrap_template_vars(value).strip()
     if not cleaned:
         return None
     c = _compiled()

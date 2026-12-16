@@ -79,6 +79,35 @@ def _resolve_single_lot_winner(
     return _single_unambiguous_winner(lots.get(resolved_key))
 
 
+_DENG_EXEMPT_STEMS = frozenset({"一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "特", "优", "同", "平", "中", "初", "高", "上", "下", "低"})
+
+
+def _trim_trailing_deng_span(span: Span) -> Span:
+    raw = span.text
+    end = len(raw)
+    while end > 0 and raw[end - 1].isspace():
+        end -= 1
+    sub = raw[:end]
+    if sub.endswith("等品牌") and len(sub) >= 5:
+        end -= 3
+    elif sub.endswith("等") and len(sub) >= 3:
+        stem = sub[:-1].rstrip()
+        if len(stem) >= 2 and stem not in _DENG_EXEMPT_STEMS:
+            end = len(stem)
+    while end > 0 and raw[end - 1].isspace():
+        end -= 1
+    if end == len(raw) or end <= 0 or getattr(span, "block_end", None) is not None:
+        return span
+    return Span(
+        text=raw[:end],
+        block=span.block,
+        char_start=span.char_start,
+        char_end=span.char_start + end,
+        row=getattr(span, "row", None),
+        col=getattr(span, "col", None),
+    )
+
+
 def extract_table_awarded_item(
     ctx: ExtractionContext,
     row: list[Span | None],
@@ -106,6 +135,7 @@ def extract_table_awarded_item(
         return None
     entry: dict = {"name": ctx.text(item_cell)}
     if brand_col is not None and brand_col < len(row) and (bcell := row[brand_col]) is not None:
+        bcell = _trim_trailing_deng_span(bcell)
         bt = bcell.text.strip()
         if (
             bt
@@ -115,6 +145,7 @@ def extract_table_awarded_item(
         ):
             entry["brand"] = ctx.text(bcell)
     if model_col is not None and model_col < len(row) and (mcell := row[model_col]) is not None:
+        mcell = _trim_trailing_deng_span(mcell)
         mt = mcell.text.strip()
         if (
             mt
@@ -419,7 +450,7 @@ def _attach_inline_awarded_items(doc: Document, ctx: ExtractionContext, lots: di
             raw_brand = unit.text[b_s:b_e]
             if suffix_m := _BRAND_ORIGIN_SUFFIX_RE.search(raw_brand):
                 b_e = b_s + suffix_m.start()
-            brand_sp = unit.span(b_s, b_e)
+            brand_sp = _trim_trailing_deng_span(unit.span(b_s, b_e))
             brand_val = brand_sp.text.strip()
             if (
                 not brand_val
@@ -433,7 +464,7 @@ def _attach_inline_awarded_items(doc: Document, ctx: ExtractionContext, lots: di
 
             entry: dict = {"name": ctx.text(name_sp), "brand": ctx.text(brand_sp)}
             if m.group(4):
-                model_sp = unit.span(m.start(4), m.end(4))
+                model_sp = _trim_trailing_deng_span(unit.span(m.start(4), m.end(4)))
                 model_val = model_sp.text.strip()
                 if (
                     model_val

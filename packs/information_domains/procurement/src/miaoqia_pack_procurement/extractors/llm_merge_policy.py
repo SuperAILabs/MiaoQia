@@ -63,6 +63,9 @@ _JUNK_PROJECT_CODES_MERGE = frozenset({
 })
 
 
+from miaoqia.sdk.normalize import STRICT_HTML_TAG_RE
+
+
 def _is_junk_project_code_merge(val: object) -> bool:
     if not isinstance(val, dict):
         return True
@@ -71,6 +74,10 @@ def _is_junk_project_code_merge(val: object) -> bool:
         return True
     s = raw.strip()
     if not s or s.lower() in _JUNK_PROJECT_CODES_MERGE or _HEADER_CODE_NOISE_RE.fullmatch(re.sub(r"\s+", "", s)):
+        return True
+    if STRICT_HTML_TAG_RE.search(s):
+        return True
+    if (s.startswith("<") and s.endswith(">")) or (s.startswith("＜") and s.endswith("＞")):
         return True
     if not re.search(r"[A-Za-z0-9]", s):
         return True

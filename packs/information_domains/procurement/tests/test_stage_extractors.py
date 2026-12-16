@@ -1263,3 +1263,83 @@ def test_batch_e_fix_budget_tiering_and_sz_ggzy_semicolon_requirements():
     em_res, _ = _run_and_validate(TenderNoticeExtractor(), em_doc)
     assert em_res.facts[0]["method"] == "e_mall"
 
+
+def test_m42_double_escaped_envelope_single_lot_budget_and_template_var_extend():
+    import json as _json
+    from miaoqia_pack_procurement.documents import GenericJsonEnvelopeStrategy
+    from miaoqia_pack_procurement.extractors.llm_verified import verify_model_extraction
+    from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    # 1. Double-escaped JSON envelope renders clean DOM without <meta>/<span> residue
+    strat = GenericJsonEnvelopeStrategy(source_label="test-sz")
+    payload = _json.dumps({
+        "data": {
+            "title": "深圳市宝安区空海医院CT采购项目中标结果公告",
+            "txt": (
+                "&lt;meta charset='utf-8'&gt;&lt;table&gt;&lt;tr&gt;"
+                "&lt;td&gt;项目编号：&lt;span style='font-weight: normal;'&gt;BACG2026000413&lt;/span&gt;&lt;/td&gt;"
+                "&lt;/tr&gt;&lt;/table&gt;"
+            ),
+            "releaseTime": "2026-12-16 10:00:00",
+        }
+    }).encode("utf-8")
+    rendered = strat.render(payload)
+    assert "&lt;" not in rendered
+    assert "BACG2026000413" in rendered
+
+    # 2. Single-lot title binds sub-lot budget (2650万元) instead of parenthetical total (4850万元)
+    lot2_doc = _doc(
+        "<h1>安徽省公共卫生临床中心（阜阳）项目3·0T医用磁共振（MRI）成像系统采购项目二包公开招标公告</h1>"
+        "<p>采购人：安徽省公共卫生临床中心</p>"
+        "<p>预算金额：4850万元（其中一包：2200万元；二包：2650万元）</p>"
+        "<p>最高限价：4850万元（其中一包：2200万元；二包：2650万元）</p>"
+    )
+    lot2_res, _ = _run_and_validate(TenderNoticeExtractor(), lot2_doc)
+    lot2_fact = lot2_res.facts[0]
+    assert lot2_fact["budget"]["value"] == "26500000"
+    assert lot2_fact["max_price"]["value"] == "26500000"
+    assert [l["lot_key"] for l in lot2_fact["lots"]] == ["2"]
+
+    # 3. LLM imported_products truncated right before ${...} extends across full verbatim clause & unwraps CJK
+    imp_doc = _doc(
+        "<h1>某F5维保项目询比公告</h1>"
+        "<p>采购人：某电信分公司</p>"
+        "<p>产品应是来自中华人民共和国${或是与中华人民共和国有正常贸易与往来的国家或地区}的成熟稳定的产品。</p>"
+    )
+    cand = {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "某F5维保项目询比公告",
+        "buyer_quote": "某电信分公司",
+        "lots": [
+            {
+                "lot_key": "1",
+                "conditions": {
+                    "imported_products_quote": "产品应是来自中华人民共和国",
+                },
+            }
+        ],
+    }
+    from miaoqia.sdk.canon import clean_checkbox_policy
+    imp_ctx = ExtractionContext(imp_doc, "proc.llm-cleaner@0.8.0")
+    h_res = verify_model_extraction(imp_doc, imp_ctx, cand, default_confidence=0.85)
+    assert validate_extraction(imp_doc, h_res.facts, imp_ctx.evidence, semantic_validator=validate) == []
+    imp_val = h_res.facts[0]["lots"][0]["conditions"]["imported_products"]["value"]
+    assert "${" in imp_val and "的成熟稳定的产品。" in imp_val
+    assert clean_checkbox_policy(imp_val) == "产品应是来自中华人民共和国或是与中华人民共和国有正常贸易与往来的国家或地区的成熟稳定的产品。"
+
+    # 4. Awarded item trailing 等 trimmed cleanly on brand and model without breaking quote integrity
+    aw_doc = _doc(
+        "<h1>某医院医疗设备采购中标公告</h1>"
+        "<p>采购人：某医院</p>"
+        "<table>"
+        "  <tr><th>中标供应商</th><th>货物名称</th><th>品牌</th><th>规格型号</th><th>中标金额（万元）</th></tr>"
+        "  <tr><td>甲医疗公司</td><td>眼底照相机</td><td>天津 索维等</td><td>SW-2100等</td><td>120</td></tr>"
+        "</table>"
+    )
+    aw_res, _ = _run_and_validate(ResultNoticeExtractor(), aw_doc)
+    aitem = aw_res.facts[0]["lots"][0]["bid_results"][0]["awarded_items"][0]
+    assert aitem["brand"]["value"] == "天津 索维"
+    assert aitem["model"]["value"] == "SW-2100"
+

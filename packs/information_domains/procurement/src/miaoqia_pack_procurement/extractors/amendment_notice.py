@@ -16,6 +16,8 @@ from ._common import (
     PLACEHOLDER_TEXT,
     attach_common_metadata,
     extract_lot_key_from_title,
+    extract_lot_key_from_title_single,
+    extract_single_lot_allocation_span,
     extract_title_span,
     find_labeled_money,
     has_strong_body_termination,
@@ -430,6 +432,7 @@ class AmendmentNoticeExtractor:
 
     @staticmethod
     def _amended_amounts(doc: Document, ctx: ExtractionContext, title_text: str = "") -> tuple[dict | None, dict | None]:
+        target_lot_key = extract_lot_key_from_title_single(title_text)
         budget_span: Span | None = None
         max_price_span: Span | None = None
         max_price_unit: str | None = None
@@ -451,6 +454,15 @@ class AmendmentNoticeExtractor:
                 if not is_budget and not is_max_price:
                     continue
                 amt_span = unit.span(m.start("amount"), m.end("amount"))
+                if target_lot_key:
+                    tail_end = text.find("\n", m.start("amount"))
+                    if tail_end < 0:
+                        tail_end = len(text)
+                    lot_sp, _ = extract_single_lot_allocation_span(
+                        unit, m.start("amount"), tail_end, None, target_lot_key,
+                    )
+                    if lot_sp is not None:
+                        amt_span = lot_sp
                 if parse_money(amt_span.text) is None:
                     continue
                 if is_budget:
@@ -458,7 +470,10 @@ class AmendmentNoticeExtractor:
                 if is_max_price:
                     max_price_span = amt_span
         if max_price_span is None and any(k in title_text for k in ("最高限价", "招标控制价", "控制价")):
-            mp_sp, mp_unit = find_labeled_money(doc, ["最高投标限价", "最高限价", "招标控制价", "最高控制价", "控制价"])
+            mp_sp, mp_unit = find_labeled_money(
+                doc, ["最高投标限价", "最高限价", "招标控制价", "最高控制价", "控制价"],
+                target_lot_key=target_lot_key,
+            )
             if mp_sp is not None and parse_money(mp_sp.text, default_unit=mp_unit) is not None:
                 max_price_span = mp_sp
                 max_price_unit = mp_unit
