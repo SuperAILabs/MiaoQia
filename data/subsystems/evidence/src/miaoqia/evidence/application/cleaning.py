@@ -53,8 +53,9 @@ from .pipeline import (
 log = logging.getLogger("miaoqia.evidence.cleaning")
 
 LEGACY_PIPELINE_VERSION = "doc.html-dev@0.1.0"
-DEFAULT_CLEANER_VERSION = "proc.llm-cleaner@0.8.0"
+DEFAULT_CLEANER_VERSION = "proc.llm-cleaner@0.9.0"
 VALID_CLEAN_MODES = ("dev", "prod")
+VALID_SELECTIVE_MODES = ("off", "waste-only", "strict")
 DEFAULT_DAILY_TOKEN_BUDGET = 2_000_000
 DEFAULT_ESTIMATED_TOKENS_PER_CALL = 2500
 DEFAULT_DEV_LIMIT = 25
@@ -957,6 +958,28 @@ def _daily_tokens_used(conn: Connection) -> int:
     return int(val)
 
 
+def _normalize_selective_mode(selective: bool | str | None) -> str:
+    if selective is False or selective is None:
+        return "off"
+    if selective is True:
+        return "strict"
+    if isinstance(selective, str) and selective in VALID_SELECTIVE_MODES:
+        return selective
+    raise ValueError(f"selective must be bool or one of {VALID_SELECTIVE_MODES}, got {selective!r}")
+
+
+def _doc_block_chars(block: dict) -> int:
+    if block.get("kind") == "table":
+        return sum(
+            len(str(cell.get("text") or ""))
+            for row in (block.get("rows") or ())
+            if isinstance(row, list)
+            for cell in row
+            if isinstance(cell, dict) and not cell.get("covered_by")
+        )
+    return len(str(block.get("text") or ""))
+
+
 def _reserve_daily_budget(
     conn: Connection,
     *,
@@ -966,6 +989,7 @@ def _reserve_daily_budget(
     owner_id: str,
     estimated_tokens: int = DEFAULT_ESTIMATED_TOKENS_PER_CALL,
     ttl_seconds: int = DEFAULT_LEASE_TTL_SECONDS,
+    allow_partial: bool = False,
 ) -> tuple[str | None, int]:
     """Atomically reserve tokens for today's daily_token_budget under PG advisory xact lock."""
     conn.execute(
@@ -997,10 +1021,16 @@ def _reserve_daily_budget(
             """)
         ).scalar_one()
     )
+    need = max(1, int(estimated_tokens))
     remaining = int(daily_token_budget) - (used + inflight)
     if remaining <= 0:
         return None, 0
-    reserve_amt = min(max(1, int(estimated_tokens)), remaining)
+    if remaining < need:
+        if not (allow_partial and inflight == 0):
+            return None, 0
+        reserve_amt = remaining
+    else:
+        reserve_amt = need
     reservation_id = f"bdg_{uuid.uuid4().hex[:26]}"
     conn.execute(
         text("""
@@ -1644,15 +1674,20 @@ def _claim_candidates(
                                         CASE WHEN jsonb_typeof(lr.facts->0->'lots') = 'array' THEN lr.facts->0->'lots' ELSE '[]'::jsonb END
                                     ) lot
                                     WHERE (lot->>'authorization_required') = 'true'
-                                ) THEN 2
+                                )
+                                     AND (lr.extractor IS NULL OR lr.extractor !~ '^proc\\.llm-cleaner@(0\\.[89]|[1-9][0-9]*\\.)')
+                                     THEN 2
                                 WHEN EXISTS (
                                     SELECT 1 FROM jsonb_array_elements(
                                         CASE WHEN jsonb_typeof(lr.facts->0->'subject_categories') = 'array' THEN lr.facts->0->'subject_categories' ELSE '[]'::jsonb END
                                     ) sc
                                     WHERE sc->'category'->>'code' = 'medical_equipment'
-                                ) THEN 2
+                                )
+                                     AND (lr.extractor IS NULL OR lr.extractor !~ '^proc\\.llm-cleaner@(0\\.[89]|[1-9][0-9]*\\.)')
+                                     THEN 2
                                 WHEN lr.facts->0->>'notice_type' = 'tender'
                                      AND (lr.facts->0->'title'->>'value') ~ '(更正|变更|延期|补充|修正|澄清|答疑)公告'
+                                     AND (lr.extractor IS NULL OR lr.extractor !~ '^proc\\.llm-cleaner@(0\\.[89]|[1-9][0-9]*\\.)')
                                      THEN 2
                                 WHEN lr.facts->0->'buyer' IS NULL
                                      OR lr.facts->0->'subject_categories' IS NULL
@@ -1731,6 +1766,23 @@ def _claim_candidates(
                           )
                           AND (
                               CAST(:snapshot_ids AS text[]) IS NOT NULL
+                              OR (
+                                  COALESCE(lr.extractor, '') NOT LIKE '%+retract.%'
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM jsonb_array_elements(
+                                          CASE WHEN jsonb_typeof(lr.warnings) = 'array' THEN lr.warnings ELSE '[]'::jsonb END
+                                      ) w_np
+                                      WHERE w_np->>'code' IN ('NON_PROCUREMENT_DOCUMENT', 'NON_PROCUREMENT_SUPERSEDED')
+                                  )
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM evd_cleaning_runs cr_np
+                                      WHERE cr_np.snapshot_id = ls.id
+                                        AND cr_np.status = 'non_procurement'
+                                  )
+                              )
+                          )
+                          AND (
+                              CAST(:snapshot_ids AS text[]) IS NOT NULL
                               OR lr.rev_id IS NULL
                               OR lr.quality_status = 'suspect'
                               OR jsonb_typeof(lr.facts) <> 'array'
@@ -1774,21 +1826,26 @@ def _claim_candidates(
                                          OR (jsonb_typeof(lot->'conditions') = 'object' AND lot->'conditions' <> '{}'::jsonb)
                                   )
                               )
-                              OR EXISTS (
-                                  SELECT 1 FROM jsonb_array_elements(
-                                      CASE WHEN jsonb_typeof(lr.facts->0->'lots') = 'array' THEN lr.facts->0->'lots' ELSE '[]'::jsonb END
-                                  ) lot
-                                  WHERE (lot->>'authorization_required') = 'true'
-                              )
-                              OR EXISTS (
-                                  SELECT 1 FROM jsonb_array_elements(
-                                      CASE WHEN jsonb_typeof(lr.facts->0->'subject_categories') = 'array' THEN lr.facts->0->'subject_categories' ELSE '[]'::jsonb END
-                                  ) sc
-                                  WHERE sc->'category'->>'code' = 'medical_equipment'
-                              )
                               OR (
-                                  lr.facts->0->>'notice_type' = 'tender'
-                                  AND (lr.facts->0->'title'->>'value') ~ '(更正|变更|延期|补充|修正|澄清|答疑)公告'
+                                  (lr.extractor IS NULL OR lr.extractor !~ '^proc\\.llm-cleaner@(0\\.[89]|[1-9][0-9]*\\.)')
+                                  AND (
+                                      EXISTS (
+                                          SELECT 1 FROM jsonb_array_elements(
+                                              CASE WHEN jsonb_typeof(lr.facts->0->'lots') = 'array' THEN lr.facts->0->'lots' ELSE '[]'::jsonb END
+                                          ) lot
+                                          WHERE (lot->>'authorization_required') = 'true'
+                                      )
+                                      OR EXISTS (
+                                          SELECT 1 FROM jsonb_array_elements(
+                                              CASE WHEN jsonb_typeof(lr.facts->0->'subject_categories') = 'array' THEN lr.facts->0->'subject_categories' ELSE '[]'::jsonb END
+                                          ) sc
+                                          WHERE sc->'category'->>'code' = 'medical_equipment'
+                                      )
+                                      OR (
+                                          lr.facts->0->>'notice_type' = 'tender'
+                                          AND (lr.facts->0->'title'->>'value') ~ '(更正|变更|延期|补充|修正|澄清|答疑)公告'
+                                      )
+                                  )
                               )
                               OR lr.facts->0->'decision_brief' IS NULL
                               OR lr.facts->0->'semantic_tags' IS NULL
@@ -1903,7 +1960,8 @@ def _process_candidate(
     budget_lock: threading.Lock,
     budget_stop: threading.Event,
     lease_ttl_seconds: int = DEFAULT_LEASE_TTL_SECONDS,
-    selective: bool = False,
+    selective: bool | str = False,
+    batch_reserved_count: list[int] | None = None,
 ) -> _ItemOutcome:
     with reqctx.use(reqctx.service(NAME)):
         snap_id, src_id, src_key, document_ref, rights_tags, rev_id, facts, rev_q, _rev_w, _prio = row[:10]
@@ -1972,7 +2030,15 @@ def _process_candidate(
             else None
         )
         focus_keywords = tuple(gap_diag.get("focus_keywords") or ()) if isinstance(gap_diag, dict) else ()
-        if selective and isinstance(gap_diag, dict) and not gap_diag.get("should_invoke_llm", True):
+        selective_mode = _normalize_selective_mode(selective)
+        diag_name = str(gap_diag.get("diagnosis") or "") if isinstance(gap_diag, dict) else ""
+        should_skip = False
+        if isinstance(gap_diag, dict):
+            if selective_mode == "strict":
+                should_skip = not gap_diag.get("should_invoke_llm", True)
+            elif selective_mode == "waste-only":
+                should_skip = diag_name in ("scanned_no_text", "attachment_pending")
+        if should_skip:
             with database.tx() as conn:
                 _record_cleaning_run(
                     conn,
@@ -1988,13 +2054,14 @@ def _process_candidate(
 
         reservation_id: str | None = None
         if daily_token_budget is not None and daily_token_budget >= 0:
-            doc_chars = sum(len(str(b.get("text") or "")) for b in doc.blocks)
+            doc_chars = sum(_doc_block_chars(b) for b in doc.blocks if isinstance(b, dict))
             est_tokens = max(500, min(DEFAULT_ESTIMATED_TOKENS_PER_CALL, doc_chars // 2 + 1200))
             with budget_lock:
                 if budget_stop.is_set():
                     with database.tx() as conn:
                         _release_lease(conn, snapshot_id=snap_id, cleaner_version=cleaner_version, owner_id=owner_id)
                     return _ItemOutcome(status="budget_exhausted")
+                allow_partial = batch_reserved_count is None or batch_reserved_count[0] == 0
                 with database.tx() as conn:
                     reservation_id, _ = _reserve_daily_budget(
                         conn,
@@ -2004,11 +2071,14 @@ def _process_candidate(
                         owner_id=owner_id,
                         estimated_tokens=est_tokens,
                         ttl_seconds=lease_ttl_seconds,
+                        allow_partial=allow_partial,
                     )
                     if reservation_id is None:
                         budget_stop.set()
                         _release_lease(conn, snapshot_id=snap_id, cleaner_version=cleaner_version, owner_id=owner_id)
                         return _ItemOutcome(status="budget_exhausted")
+                    if batch_reserved_count is not None:
+                        batch_reserved_count[0] += 1
 
         # 3. Call LLM proposer OUTSIDE any DB transaction (atomic reservation committed above).
         try:
@@ -2329,12 +2399,13 @@ def clean_snapshots_with_llm(
     workers: int = DEFAULT_CLEANER_WORKERS,
     lease_ttl_seconds: int = DEFAULT_LEASE_TTL_SECONDS,
     owner_id: str | None = None,
-    selective: bool = False,
+    selective: bool | str = False,
     snapshot_ids: Sequence[str] | None = None,
 ) -> CleaningSummary:
     """阶段 B：分布式租约抢占待清洗快照 → 单次全量 LLM 提取 → 逐字核验 → 安全合并 → 落库修订与计量日志。"""
     if mode not in VALID_CLEAN_MODES:
         raise ValueError(f"mode must be one of {VALID_CLEAN_MODES}, got {mode!r}")
+    selective_mode = _normalize_selective_mode(selective)
     if type(workers) is not int or not (1 <= workers <= MAX_CLEANER_WORKERS):
         raise ValueError(f"workers must be an integer in 1..{MAX_CLEANER_WORKERS}")
     if type(lease_ttl_seconds) is not int or not (MIN_LEASE_TTL_SECONDS <= lease_ttl_seconds <= MAX_LEASE_TTL_SECONDS):
@@ -2385,6 +2456,7 @@ def clean_snapshots_with_llm(
         claimed_ids = [str(r[0]) for r in candidates]
         budget_lock = threading.Lock()
         budget_stop = threading.Event()
+        batch_reserved_count = [0]
 
         try:
             if workers == 1 or len(candidates) == 1:
@@ -2402,7 +2474,8 @@ def clean_snapshots_with_llm(
                         budget_lock=budget_lock,
                         budget_stop=budget_stop,
                         lease_ttl_seconds=lease_ttl_seconds,
-                        selective=selective,
+                        selective=selective_mode,
+                        batch_reserved_count=batch_reserved_count,
                     )
                     _merge_item_outcome(summary, field_counter, item)
                     if item.status == "budget_exhausted":
@@ -2431,7 +2504,8 @@ def clean_snapshots_with_llm(
                             budget_lock=budget_lock,
                             budget_stop=budget_stop,
                             lease_ttl_seconds=lease_ttl_seconds,
-                            selective=selective,
+                            selective=selective_mode,
+                            batch_reserved_count=batch_reserved_count,
                         )
                         with summary_lock:
                             _merge_item_outcome(summary, field_counter, item)
@@ -2456,24 +2530,28 @@ def clean_snapshots_with_llm(
 
 
 def _next_overlay_version(conn: Connection, snap_id: str) -> str:
-    """Select an unused strict-semver proc.llm-cleaner@0.8.<patch> tag for auto-preserved rule upgrades."""
+    """Select an unused strict-semver <name>@<major>.<minor>.<patch> tag derived from DEFAULT_CLEANER_VERSION."""
+    name_part, _, ver_part = DEFAULT_CLEANER_VERSION.partition("@")
+    ver_parts = ver_part.split(".")
+    major_minor = f"{ver_parts[0]}.{ver_parts[1]}" if len(ver_parts) >= 2 else "0.9"
+    prefix = f"{name_part}@{major_minor}."
     existing = {
         str(r[0])
         for r in conn.execute(
             text("""
                 SELECT extractor FROM evd_extraction_revisions
-                WHERE snapshot_id = :s AND extractor LIKE 'proc.llm-cleaner@%'
+                WHERE snapshot_id = :s AND extractor LIKE :p
                 UNION
                 SELECT cleaner_version FROM evd_cleaning_runs
-                WHERE snapshot_id = :s AND cleaner_version LIKE 'proc.llm-cleaner@%'
+                WHERE snapshot_id = :s AND cleaner_version LIKE :p
             """),
-            {"s": snap_id},
+            {"s": snap_id, "p": f"{name_part}@%"},
         ).all()
     }
     patch = 1
-    while f"proc.llm-cleaner@0.8.{patch}" in existing:
+    while f"{prefix}{patch}" in existing:
         patch += 1
-    return f"proc.llm-cleaner@0.8.{patch}"
+    return f"{prefix}{patch}"
 
 
 def _merge_and_persist_overlay(
@@ -2840,10 +2918,38 @@ class _ReplayPackExtractor:
     """Thin append-only ref override for forced snapshot replay without mutating base extractors."""
 
     ref: str
+    prov_ref: str
     extractor: Any
     pack_id: str
     pack_version: str
     semantic_validator: Any
+
+
+def _next_available_cleaner_version(conn: Connection, snap_id: str, base_version: str) -> str:
+    """Pick an unused strict-semver cleaner_version for forced replay on one snapshot."""
+    name_part, _, ver_part = base_version.partition("@")
+    parts = ver_part.split(".")
+    if len(parts) == 3 and all(p.isdigit() for p in parts):
+        major, minor, base_patch = parts[0], parts[1], int(parts[2])
+        prefix = f"{name_part}@{major}.{minor}."
+        existing = {
+            str(r[0])
+            for r in conn.execute(
+                text("""
+                    SELECT extractor FROM evd_extraction_revisions
+                    WHERE snapshot_id = :s AND extractor LIKE :p
+                    UNION
+                    SELECT cleaner_version FROM evd_cleaning_runs
+                    WHERE snapshot_id = :s AND cleaner_version LIKE :p
+                """),
+                {"s": snap_id, "p": f"{prefix}%"},
+            ).all()
+        }
+        patch = base_patch
+        while f"{prefix}{patch}" in existing:
+            patch += 1
+        return f"{prefix}{patch}"
+    return base_version
 
 
 def _load_snapshot_context(conn: Connection, snapshot_id: str) -> dict[str, Any]:
@@ -3072,8 +3178,15 @@ def replay_snapshot(
                             attachments=_load_attachments(conn, snapshot_id),
                         )
                         for pe in applicable:
+                            name_part, sep, ver_part = pe.ref.partition("@")
+                            replay_ref = (
+                                f"{name_part}.replay.{uuid.uuid4().hex[:8]}@{ver_part}"
+                                if sep and ver_part
+                                else f"{pe.ref}.replay"
+                            )
                             replay_pe = _ReplayPackExtractor(
-                                ref=f"{pe.ref}+replay.{uuid.uuid4().hex[:8]}",
+                                ref=replay_ref,
+                                prov_ref=pe.ref,
                                 extractor=pe.extractor,
                                 pack_id=pe.pack_id,
                                 pack_version=pe.pack_version,
@@ -3090,19 +3203,9 @@ def replay_snapshot(
         effective_cleaner_version = cleaner_version
         if force_replay:
             with reqctx.use(reqctx.service(NAME)), database.tx() as conn:
-                exists_clean = conn.execute(
-                    text("""
-                        SELECT 1 FROM evd_extraction_revisions
-                        WHERE snapshot_id = :s AND extractor = :ver
-                        UNION
-                        SELECT 1 FROM evd_cleaning_runs
-                        WHERE snapshot_id = :s AND cleaner_version = :ver
-                        LIMIT 1
-                    """),
-                    {"s": snapshot_id, "ver": cleaner_version},
-                ).first()
-            if exists_clean is not None:
-                effective_cleaner_version = f"{cleaner_version}+replay.{uuid.uuid4().hex[:8]}"
+                effective_cleaner_version = _next_available_cleaner_version(
+                    conn, snapshot_id, cleaner_version
+                )
         llm_res = clean_snapshots_with_llm(
             database,
             store,

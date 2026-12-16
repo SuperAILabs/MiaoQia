@@ -1388,7 +1388,7 @@ def test_slice2b_priority5_audit_diff_and_dev_prod_mode(cleaning_env, monkeypatc
     assert stats["rule_llm_audit"]["llm_fill"] >= 1
     assert stats["verification_tiers"]["l2"]["accepted"] == 1
     assert stats["verification_tiers"]["l3"]["accepted"] == 3
-    assert DEFAULT_CLEANER_VERSION == "proc.llm-cleaner@0.8.0"
+    assert DEFAULT_CLEANER_VERSION == "proc.llm-cleaner@0.9.0"
 
 
 def test_priority2_dirty_legacy_reclean_and_priority4_expanded_verticals(cleaning_env):
@@ -2133,30 +2133,30 @@ def test_clean_080_uses_rule_base_over_070_and_retracts_pure_llm_non_procurement
         }
 
     summary = clean_snapshots_with_llm(
-        database, store, PACKS, _wave4_proposer, limit=10, mode="prod", cleaner_version="proc.llm-cleaner@0.8.0"
+        database, store, PACKS, _wave4_proposer, limit=10, mode="prod", cleaner_version="proc.llm-cleaner@0.9.0"
     )
     assert summary.cleaned == 1
     assert summary.non_procurement == 1
 
     with reqctx.use(reqctx.service("test")), database.tx() as conn:
-        # Check Case A: 0.8.0 superseded 0.7.0 cleanly, pruned medical_equipment, kept rule base + it_software
+        # Check Case A: 0.9.0 superseded 0.7.0 cleanly, pruned medical_equipment, kept rule base + it_software
         rev_a = conn.execute(
             text("SELECT extractor, facts, quality_status FROM evd_extraction_revisions WHERE snapshot_id = :s ORDER BY created_at DESC, id DESC LIMIT 1"),
             {"s": s_rule_and_070.snapshot_ref},
         ).one()
-        assert rev_a[0] == "proc.llm-cleaner@0.8.0"
+        assert rev_a[0] == "proc.llm-cleaner@0.9.0"
         codes_a = [sc["category"]["code"] for sc in rev_a[1][0]["subject_categories"]]
         assert "medical_equipment" not in codes_a and "it_software" in codes_a
 
-        # Check Case B: 0.8.0 superseded pure-0.7.0 non-procurement with facts=[], quality_status='suspect'
+        # Check Case B: 0.9.0 superseded pure-0.7.0 non-procurement with facts=[], quality_status='suspect'
         rev_b = conn.execute(
             text("SELECT extractor, facts, quality_status FROM evd_extraction_revisions WHERE snapshot_id = :s ORDER BY created_at DESC, id DESC LIMIT 1"),
             {"s": s_pure_070.snapshot_ref},
         ).one()
-        assert rev_b[0] == "proc.llm-cleaner@0.8.0"
+        assert rev_b[0] == "proc.llm-cleaner@0.9.0"
         assert rev_b[1] == []
         assert rev_b[2] == "suspect"
-        assert cleaning_mod.DEFAULT_CLEANER_VERSION == "proc.llm-cleaner@0.8.0"
+        assert cleaning_mod.DEFAULT_CLEANER_VERSION == "proc.llm-cleaner@0.9.0"
 
 
 def test_wave6_restore_llm_overlays_zero_tokens_and_cli(cleaning_env, monkeypatch):
@@ -2348,7 +2348,7 @@ def test_wave7b_reextract_rule_upgrades_auto_preserves_llm_overlay(cleaning_env)
             text("SELECT extractor, facts, created_at FROM evd_extraction_revisions WHERE snapshot_id = :s ORDER BY created_at DESC, id DESC LIMIT 2"),
             {"s": sid},
         ).all()
-        assert rows[0][0] == "proc.llm-cleaner@0.8.1"
+        assert rows[0][0] == "proc.llm-cleaner@0.9.1"
         assert rows[0][2] > rows[1][2]
         lf = rows[0][1][0]
         assert lf["decision_brief"]["summary"] == "机关事务管理局保安服务中标，成交80万元。"
@@ -2985,7 +2985,7 @@ def test_wave20_reextract_rule_upgrades_revalidates_llm_head_and_sanitizes_llm_o
             text("SELECT extractor, facts FROM evd_extraction_revisions WHERE snapshot_id = :s ORDER BY created_at DESC, id DESC LIMIT 1"),
             {"s": sid_a},
         ).one()
-        assert head_a[0] == "proc.llm-cleaner@0.8.1"
+        assert head_a[0] == "proc.llm-cleaner@0.9.1"
         fa = head_a[1][0]
         assert fa["decision_brief"]["summary"] == "合肥市第一人民医院采购MRI设备，预算200万元。"
         assert not any("未提供不分包声明" in (r.get("text") or {}).get("value", "") for l in (fa.get("lots") or ()) for r in (l.get("requirements") or ()))
@@ -3102,7 +3102,7 @@ def test_wave20_reextract_rule_upgrades_revalidates_llm_head_and_sanitizes_llm_o
                 text("SELECT extractor, facts, created_at FROM evd_extraction_revisions WHERE snapshot_id = :s ORDER BY created_at DESC, id DESC LIMIT 2"),
                 {"s": sid_x},
             ).all()
-            assert rows_x[0][0] == "proc.llm-cleaner@0.8.1"
+            assert rows_x[0][0] == "proc.llm-cleaner@0.9.1"
             assert rows_x[0][2] > rows_x[1][2]
             fx = rows_x[0][1][0]
             assert "requirements" not in fx["lots"][0]
@@ -3212,6 +3212,152 @@ def test_atomic_budget_reservation_prevents_concurrent_stampede_and_0008_roundtr
         ).all()
     assert len(res_rows) == 1
     assert res_rows[0] == ("settled", 1000, 2000)
+
+
+def test_p1_1_tail_clamping_blocked_for_second_call_and_0_9_claim_guards(cleaning_env):
+    """P1-1 + P1-3: tail-clamping cannot run 80+80>100, _next_overlay_version yields 0.9.1 past 0.8.x, and 0.9.0 skips complete 0.8.0 rows."""
+    from miaoqia.evidence.application import cleaning as cleaning_mod
+    from miaoqia.evidence.application.cleaning import _claim_candidates, _next_overlay_version, clean_snapshots_with_llm
+    from miaoqia.evidence.application.pipeline import Artifact, Pipeline
+    from miaoqia.evidence.infrastructure.llm_proposer import ProposalOutcome
+    from miaoqia.sdk import Document
+    from miaoqia.kernel import ids, reqctx
+
+    database, store, pipeline, _dsns = cleaning_env
+    now = datetime(2026, 12, 16, 6, 0, tzinfo=timezone.utc)
+    snaps = []
+    for i in range(3):
+        snaps.append(_ingest(
+            database,
+            pipeline,
+            Artifact(
+                source_id="ccgp-central",
+                source_key=f"notice:p1-1-tail-{i}",
+                media_type="text/html",
+                raw=f"<html><body><h1>2026年{i}号实验室设备公开招标公告</h1><p>采购人：某研究所{i}</p><p>预算金额：100万元</p></body></html>".encode("utf-8"),
+                rights_tags=("public-official-review",),
+                observed_at=now,
+                source_url=f"https://example.gov.cn/p11/{i}",
+            ),
+        ))
+
+    calls = 0
+    call_lock = threading.Lock()
+
+    class EightyTokenProposer:
+        model = "gpt-6.1-terra"
+
+        def propose_with_usage(self, doc: Document) -> ProposalOutcome:
+            nonlocal calls
+            with call_lock:
+                calls += 1
+            heading = doc.blocks[0]["text"]
+            return ProposalOutcome(
+                candidate={
+                    "is_procurement_notice": True,
+                    "notice_type": "tender",
+                    "title_quote": heading,
+                    "subject_categories": [{"code": "medical_equipment", "evidence_quote": "实验室设备"}],
+                },
+                status="ok",
+                model=self.model,
+                prompt_tokens=60,
+                completion_tokens=20,
+                latency_ms=5,
+            )
+
+    for wk in (1, 2):
+        with reqctx.use(reqctx.service("test")), database.tx() as conn:
+            conn.execute(text("DELETE FROM evd_cleaning_budget_reservations"))
+            conn.execute(text("DELETE FROM evd_cleaning_runs"))
+            conn.execute(text("DELETE FROM evd_cleaning_leases"))
+        calls = 0
+        res = clean_snapshots_with_llm(
+            database, store, PACKS, EightyTokenProposer(), limit=3, workers=wk, daily_token_budget=100,
+        )
+        assert calls == 1, f"workers={wk} expected 1 call, got {calls}"
+        assert res.prompt_tokens + res.completion_tokens == 80
+        assert res.budget_exhausted is True
+
+    # Verify _next_overlay_version emits proc.llm-cleaner@0.9.1 even when 0.8.1..0.8.10 exist,
+    # and _claim_candidates at 0.9.0 does NOT re-claim complete 0.8.0 medical_equipment/auth/amendment rows or non_procurement rows.
+    s_complete_080 = snaps[0].snapshot_ref
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        base_row = conn.execute(
+            text("SELECT id, facts FROM evd_extraction_revisions WHERE snapshot_id = :s ORDER BY created_at DESC LIMIT 1"),
+            {"s": s_complete_080},
+        ).one()
+        ev_id = base_row[1][0]["title"]["prov"]["evidence_ref"]
+        complete_fact = {
+            **base_row[1][0],
+            "procurement_category": "goods",
+            "trading_system": "government_procurement",
+            "buyer": {"name_raw": "某研究所0", "prov": {"evidence_ref": ev_id, "method": "rule", "confidence": 1.0, "extractor": "proc.tender-notice@0.5.22"}},
+            "budget": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": ev_id, "method": "rule", "confidence": 1.0, "extractor": "proc.tender-notice@0.5.22"}},
+            "subject_categories": [{"category": {"scheme": "miaoqia:procurement-subject", "scheme_version": "1.0.0", "code": "medical_equipment", "confidence": 0.9}, "prov": {"evidence_ref": ev_id, "method": "model", "confidence": 0.9, "extractor": "proc.llm-cleaner@0.8.0"}, "scope": "notice_subject", "source_field": "/title/value"}],
+            "decision_brief": {"summary": "某研究所0采购实验室设备，预算100万元。", "prov": {"evidence_ref": ev_id, "method": "model", "confidence": 0.9, "extractor": "proc.llm-cleaner@0.8.0"}},
+            "semantic_tags": [{"category": "GENERAL", "value": "实验室", "prov": {"evidence_ref": ev_id, "method": "model", "confidence": 0.9, "extractor": "proc.llm-cleaner@0.8.0"}}],
+            "search_keywords": [{"keyword": "实验室", "prov": {"evidence_ref": ev_id, "method": "model", "confidence": 0.9, "extractor": "proc.llm-cleaner@0.8.0"}}],
+            "lots": [{"lot_key": "1", "authorization_required": True, "items": [{"name": {"value": "设备", "prov": {"evidence_ref": ev_id, "method": "rule", "confidence": 1.0, "extractor": "proc.tender-notice@0.5.22"}}}]}],
+        }
+        conn.execute(
+            text("INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings) VALUES (:id, :s, 'proc.llm-cleaner@0.8.0', 'INF-PROC', '1.10.10', CAST(:f AS jsonb), 'ok', '[]'::jsonb)"),
+            {"id": ids.new("exr"), "s": s_complete_080, "f": json.dumps([complete_fact], ensure_ascii=False)},
+        )
+        conn.execute(
+            text("INSERT INTO evd_cleaning_runs (snapshot_id, cleaner_version, status, run_mode) VALUES (:s, 'proc.llm-cleaner@0.8.5', 'cleaned', 'prod')"),
+            {"s": s_complete_080},
+        )
+        assert _next_overlay_version(conn, s_complete_080) == "proc.llm-cleaner@0.9.1"
+
+        conn.execute(
+            text("INSERT INTO evd_cleaning_runs (snapshot_id, cleaner_version, status, run_mode) VALUES (:s, 'proc.llm-cleaner@0.8.0', 'non_procurement', 'prod')"),
+            {"s": snaps[1].snapshot_ref},
+        )
+
+    snap_fresh = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:p1-3-fresh-claim",
+            media_type="text/html",
+            raw="<html><body><h1>2026年新鲜待清洗医疗器械采购公开招标公告</h1><p>采购人：某中心医院</p><p>预算金额：200万元</p></body></html>".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/p13/fresh",
+        ),
+    )
+    snap_retracted = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:p1-3-retracted-skip",
+            media_type="text/html",
+            raw="<html><body><h1>2026年已撤回采购公开招标公告</h1><p>采购人：某机构</p></body></html>".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/p13/retracted",
+        ),
+    )
+    cleaning_mod.retract_snapshot(database, snapshot_id=snap_retracted.snapshot_ref, packs_dir=PACKS, reason_code="manual_bad_source")
+
+    with reqctx.use(reqctx.service("test")):
+        claimed = _claim_candidates(
+            database,
+            limit=10,
+            cleaner_version=cleaning_mod.DEFAULT_CLEANER_VERSION,
+            retry_errors=False,
+            source_id=None,
+            owner_id="test-owner",
+            lease_ttl_seconds=60,
+        )
+    claimed_sids = {str(r[0]) for r in claimed}
+    assert s_complete_080 not in claimed_sids
+    assert snaps[1].snapshot_ref not in claimed_sids
+    assert snap_retracted.snapshot_ref not in claimed_sids
+    assert snap_fresh.snapshot_ref in claimed_sids
 
 
 

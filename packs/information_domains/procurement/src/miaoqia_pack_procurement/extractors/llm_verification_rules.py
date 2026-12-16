@@ -21,7 +21,8 @@ from miaoqia.sdk.canon import (
     is_blocked_medical_title,
     is_disqualification_reason_text as _is_disqualification_reason_text,
 )
-from miaoqia.sdk.document import Span
+from miaoqia.sdk.document import Span, TextUnit
+from miaoqia.sdk.extraction import _lenient_norm_with_map
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
 from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import UNITS as MONEY_UNITS
@@ -33,11 +34,15 @@ from .table_grid import (
     DOMTableGridParser,
     KV_AWARD_WINNER,
     KV_CANDIDATE_LABEL,
+    LotKeyCellSpec,
     ParsedTableGrid,
     USCC_EXACT,
     _KV_CONSORTIUM_MEMBER_RE,
     _clean_kv_label,
+    _detect_lot_cols,
     has_real_org_suffix,
+    is_footnote_or_junk_lot_key,
+    is_lot_header,
     normalize_lot_key,
 )
 
@@ -227,10 +232,13 @@ _LEVEL3_WARN_CODES = frozenset({
 _BRIEF_NUMERIC_TOLERANCE = Decimal("1")
 _MAX_DECISION_BRIEF_BYTES = 1536
 _QUAL_CLAIM_RE = re.compile(
-    r"(?:特级|一级|二级|三级|甲级|乙级|丙级)(?:及以上)?资质|ISO\s*\d{4,5}|三级甲等"
+    r"(?:特级|一级|二级|三级|甲级|乙级|丙级)(?:及以上)?资质|ISO\s*\d{4,5}|三级甲等|三甲"
+    r"|医疗器械(?:生产|经营)许可证|安全生产许可证|许可证|备案凭证|备案证"
+    r"|(?:一级|二级|注册)?建造师|执业资格|GMP|GSP|CMA|CNAS|CMMI\s*\d|等保[一二三四]级"
 )
 _BRIEF_AUTH_CLAIM_PHRASES = ("原厂专项授权", "原厂授权", "厂家授权")
 _BRIEF_SME_CLAIM_PHRASE = "专门面向中小企业"
+_MAX_DECISION_BRIEF_CITATIONS = 6
 
 
 def _validate_confidence(value: float) -> float:
@@ -300,19 +308,109 @@ def _canonicalize_llm_lot_key(raw: object, default: str) -> str:
     s = re.sub(r"\s+", "", str(raw)).rstrip("：:")
     if not s:
         return default
-    stripped_unit = re.sub(r"(?:标段|标包|分包|包件|标项|包)+$", "", s)
+    stripped_unit = re.sub(r"(?:采购包|标段|标包|分包|包件|标项|包|标)+$", "", s)
     if stripped_unit and (am := ALPHANUM_LOT_CODE_RE.fullmatch(stripped_unit.upper() if stripped_unit.isascii() else stripped_unit)):
         return am.group(1)
-    if (m := _LLM_LOT_KEY_STRIP_RE.fullmatch(s)):
-        tok = next((g for g in m.groups() if g), s)
-        if tok.isdigit():
-            return str(int(tok))
-        if tok in _LLM_LOT_CN_NUM:
-            return str(_LLM_LOT_CN_NUM[tok])
-        return tok.upper() if tok.isascii() else tok
-    if s in _LLM_LOT_CN_NUM:
-        return str(_LLM_LOT_CN_NUM[s])
-    return s
+    norm = normalize_lot_key(s)
+    if norm:
+        return norm
+    return default
+
+
+def _verify_quote_in_block_row(
+    doc: Document,
+    quote: object,
+    *,
+    block_index: int,
+    row_index: int | None = None,
+) -> Span | None:
+    """Strictly verify quote inside doc.blocks[block_index] (and rows[row_index] when provided) without whole-doc fallback."""
+    if not isinstance(quote, str) or not quote.strip():
+        return None
+    if isinstance(block_index, bool) or not isinstance(block_index, int) or not (0 <= block_index < len(doc.blocks)):
+        return None
+    blk = doc.blocks[block_index]
+    if not isinstance(blk, dict):
+        return None
+    units: list[TextUnit] = []
+    if blk.get("kind") != "table":
+        if row_index is not None:
+            return None
+        btext = str(blk.get("text") or "")
+        if btext:
+            units.append(TextUnit(btext, block_index))
+    else:
+        rows = blk.get("rows")
+        if not isinstance(rows, list):
+            return None
+        seen_origins: set[tuple[int, int]] = set()
+        if row_index is not None:
+            if isinstance(row_index, bool) or not isinstance(row_index, int) or not (0 <= row_index < len(rows)):
+                return None
+            target_rows = [(row_index, rows[row_index])]
+        else:
+            target_rows = list(enumerate(rows))
+        for r_i, row in target_rows:
+            if not isinstance(row, list):
+                continue
+            for c_i, cell in enumerate(row):
+                if not isinstance(cell, dict):
+                    continue
+                cov = cell.get("covered_by")
+                if isinstance(cov, dict) and isinstance(cov.get("row"), int) and isinstance(cov.get("col"), int):
+                    orig_r, orig_c = cov["row"], cov["col"]
+                else:
+                    orig_r, orig_c = r_i, c_i
+                if (orig_r, orig_c) in seen_origins:
+                    continue
+                seen_origins.add((orig_r, orig_c))
+                if not (0 <= orig_r < len(rows)) or not isinstance(rows[orig_r], list) or not (0 <= orig_c < len(rows[orig_r])):
+                    continue
+                orig_cell = rows[orig_r][orig_c]
+                if not isinstance(orig_cell, dict) or orig_cell.get("covered_by"):
+                    continue
+                ctext = str(orig_cell.get("text") or "")
+                if ctext:
+                    units.append(TextUnit(ctext, block_index, orig_r, orig_c))
+
+    if not units:
+        return None
+    for unit in units:
+        pos = unit.text.find(quote)
+        if pos >= 0:
+            span = unit.span(pos, pos + len(quote))
+            if doc.quote(span.locator()) == quote:
+                return span
+    norm_quote, _ = _lenient_norm_with_map(quote)
+    if not norm_quote:
+        return None
+    for unit in units:
+        norm_unit, idx_map = _lenient_norm_with_map(unit.text)
+        pos = norm_unit.find(norm_quote)
+        if pos >= 0:
+            orig_start = idx_map[pos]
+            orig_end = idx_map[pos + len(norm_quote) - 1] + 1
+            span = unit.span(orig_start, orig_end)
+            if span.text == unit.text[orig_start:orig_end] and doc.quote(span.locator()) == span.text:
+                return span
+    return None
+
+
+def _doc_has_substantive_body(doc: Document, anchor_title_locator: dict | None) -> bool:
+    title_block = anchor_title_locator.get("block") if isinstance(anchor_title_locator, dict) else None
+    if not isinstance(title_block, int) or isinstance(title_block, bool):
+        return False
+    return any(u.block != title_block and bool(u.text and u.text.strip()) for u in doc.units())
+
+
+def _locator_is_title_only(loc: dict | None, anchor_title_locator: dict | None) -> bool:
+    if not isinstance(loc, dict) or not isinstance(anchor_title_locator, dict):
+        return False
+    lb = loc.get("block")
+    tb = anchor_title_locator.get("block")
+    if not isinstance(lb, int) or not isinstance(tb, int) or lb != tb:
+        return False
+    return loc.get("row") is None and loc.get("col") is None
 
 
 def _is_winning_consortium_roster(value: object) -> bool:
@@ -503,8 +601,15 @@ def _brief_claims_grounded(
             if not isinstance(fobj, dict):
                 continue
             for lot in fobj.get("lots") or ():
-                if isinstance(lot, dict) and lot.get(key) is True:
+                if not isinstance(lot, dict):
+                    continue
+                if lot.get(key) is True:
                     return True
+                if key == "sme_reserved":
+                    cond = lot.get("conditions")
+                    if isinstance(cond, dict) and isinstance(cond.get("sme_policy"), dict):
+                        if _canon.classify_sme_reserved(cond["sme_policy"].get("value")) is True:
+                            return True
         return False
 
     if _BRIEF_SME_CLAIM_PHRASE in summary and _BRIEF_SME_CLAIM_PHRASE not in compact_doc and not _has_flag("sme_reserved"):
@@ -526,7 +631,7 @@ def _verify_decision_brief(
     confidence: float,
     warnings: list[dict],
 ) -> dict | None:
-    """Level 3 招采决策摘要：必须带原文逐字证据（废除标题假锚定）+ 金额/资质防幻觉护栏。"""
+    """Level 3 招采决策摘要：必须带原文逐字证据（正文结构化引用 + 废除标题假锚定）+ 金额/资质防幻觉护栏。"""
     if raw_brief is None:
         return None
     if not isinstance(raw_brief, dict):
@@ -557,12 +662,49 @@ def _verify_decision_brief(
         _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", claim_err)
         return None
 
-    ev_quote, hint_block = _unwrap_quote(raw_brief.get("evidence_quote"), _hint_block(raw_brief, "evidence"))
-    span = verify_quote_span_lenient(doc, ev_quote, hint_block=hint_block) if ev_quote else None
-    if span is None:
-        _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要缺少原文逐字锚定证据（已禁止回退标题锚定）")
-        return None
-    return {"summary": summary, "prov": ctx.prov(span, confidence, method="model")}
+    has_body = _doc_has_substantive_body(doc, _anchor_title_locator)
+    primary_span: Span | None = None
+    if "citations" in raw_brief and raw_brief.get("citations") is not None:
+        raw_cits = raw_brief.get("citations")
+        if not isinstance(raw_cits, list) or not (1 <= len(raw_cits) <= _MAX_DECISION_BRIEF_CITATIONS):
+            _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要必须提供 1 到 6 条结构化正文引用")
+            return None
+        verified_spans: list[Span] = []
+        for idx, cit in enumerate(raw_cits):
+            if not isinstance(cit, dict):
+                _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用格式非法")
+                return None
+            claim_txt = _clean_single_line(cit.get("claim"), min_len=1, max_len=200)
+            b_idx = cit.get("block_index")
+            r_idx = cit.get("row_index")
+            ev_q = cit.get("evidence_quote")
+            if claim_txt is None or (r_idx is not None and (isinstance(r_idx, bool) or not isinstance(r_idx, int))):
+                _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用字段缺失或行号非法")
+                return None
+            sp = _verify_quote_in_block_row(doc, ev_q, block_index=b_idx, row_index=r_idx)
+            if sp is None:
+                _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用未在对应正文块/行逐字命中：{ev_q!r}")
+                return None
+            verified_spans.append(sp)
+        non_title_spans = [
+            sp for sp in verified_spans
+            if not _locator_is_title_only(sp.locator(), _anchor_title_locator)
+        ]
+        if has_body and not non_title_spans:
+            _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "存在正文块时禁止决策摘要仅锚定标题")
+            return None
+        primary_span = non_title_spans[0] if non_title_spans else verified_spans[0]
+    else:
+        ev_quote, hint_block = _unwrap_quote(raw_brief.get("evidence_quote"), _hint_block(raw_brief, "evidence"))
+        span = verify_quote_span_lenient(doc, ev_quote, hint_block=hint_block) if ev_quote else None
+        if span is None:
+            _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要缺少原文逐字锚定证据（已禁止回退标题锚定）")
+            return None
+        if has_body and _locator_is_title_only(span.locator(), _anchor_title_locator):
+            _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "存在正文块时禁止决策摘要仅锚定标题")
+            return None
+        primary_span = span
+    return {"summary": summary, "prov": ctx.prov(primary_span, confidence, method="model")}
 
 
 def _fmt_cny_summary(money_obj: object) -> str | None:
@@ -636,7 +778,15 @@ def synthesize_verified_decision_brief(fact: dict) -> dict | None:
     if award_str:
         parts.append(f"成交金额{award_str}")
 
-    if any(lot.get("sme_reserved") is True for lot in lots):
+    if any(
+        lot.get("sme_reserved") is True
+        or (
+            isinstance(lot.get("conditions"), dict)
+            and isinstance(lot["conditions"].get("sme_policy"), dict)
+            and _canon.classify_sme_reserved(lot["conditions"]["sme_policy"].get("value")) is True
+        )
+        for lot in lots
+    ):
         parts.append("专门面向中小企业")
     if any(lot.get("authorization_required") is True for lot in lots):
         parts.append("需原厂授权")
@@ -712,8 +862,33 @@ _KV_CARD_ENTITY_LABELS = frozenset({
 })
 
 
+_HORIZONTAL_LOT_TABLE_VALUE_HEADER_RE = re.compile(
+    r"(?:预算|最高限价|限价|控制价|保证金|文件费|标书费|采购内容|设备名称|货物名称|产品名称|服务名称|标的|数量|单价|品牌|规格|型号|金额|价格)"
+)
+_EXPLICIT_LOT_CELL_RE = re.compile(
+    r"^(?:第\s*)?(?:采购包|标段|标包|分包|包件|标项|包)?\s*(?:[0-9]{1,3}|[一二三四五六七八九十]{1,3}|[A-Za-z]|[A-Za-z]{1,6}[-_]?\d{1,3}[A-Za-z]?)\s*(?:采购包|标段|标包|分包|包件|标项|包|标)?$"
+)
+_INLINE_PARA_LOT_RE = re.compile(
+    r"^(?:第\s*([一二三四五六七八九十\d]+|[A-Za-z]{1,6}[-_]?\d{1,3}[A-Za-z]?)\s*(?:采购包|包件|标段|标包|分包|包|标)"
+    r"|(?:采购包|包件|标段|标包|分包|包)\s*([一二三四五六七八九十\dA-Za-z]+))"
+)
+
+
+@dataclass(frozen=True)
+class _HorizontalLotTableBinding:
+    header_rows: tuple[int, ...]
+    lot_col: int
+    lot_name_col: int | None
+    price_col: int | None
+    is_descriptive_lot_col: bool
+
+    @property
+    def data_start_row(self) -> int:
+        return self.header_rows[-1] + 1
+
+
 class TableRowLocalityRule(VerificationRule):
-    """Enforce 2D table-row / rowspan-group / vertical-KV-card locality across BidResult fields."""
+    """Enforce 2D table-row / rowspan-group / vertical-KV-card & cross-lot locality across BidResult, lot fields, and items."""
 
     name = "table_row_locality"
 
@@ -779,24 +954,50 @@ class TableRowLocalityRule(VerificationRule):
         if aw is not None and not aw.is_kv:
             return aw
         cand = CandidateTableColumnStrategy.bind(pgrid)
-        if cand is None:
-            return None
-        h0 = cand.header_rows[0]
-        row0 = pgrid.rows[h0] if 0 <= h0 < len(pgrid.rows) else ()
-        all_th = bool(row0) and all(c.is_header for c in row0 if c is not None and c.text.strip())
-        if not all_th:
-            if (
-                cand.rank_col is None
-                and cand.price_col is None
-                and cand.uscc_col is None
-                and cand.lot_col is None
-            ):
-                return None
-            if cand.name_col + 1 < len(row0) and row0[cand.name_col + 1] is not None:
-                adj = row0[cand.name_col + 1].text.strip()
-                if has_real_org_suffix(adj) or USCC_EXACT.fullmatch(adj):
-                    return None
-        return cand
+        if cand is not None:
+            h0 = cand.header_rows[0]
+            row0 = pgrid.rows[h0] if 0 <= h0 < len(pgrid.rows) else ()
+            all_th = bool(row0) and all(c.is_header for c in row0 if c is not None and c.text.strip())
+            if not all_th:
+                if (
+                    cand.rank_col is None
+                    and cand.price_col is None
+                    and cand.uscc_col is None
+                    and cand.lot_col is None
+                ):
+                    cand = None
+                elif cand.name_col + 1 < len(row0) and row0[cand.name_col + 1] is not None:
+                    adj = row0[cand.name_col + 1].text.strip()
+                    if has_real_org_suffix(adj) or USCC_EXACT.fullmatch(adj):
+                        cand = None
+            if cand is not None:
+                return cand
+        # Fallback for horizontal tender/budget/item tables (no bidder/winner columns).
+        for r in range(min(3, max(0, len(pgrid.rows) - 1))):
+            row = pgrid.rows[r]
+            texts = [c.text.strip() if c is not None else "" for c in row]
+            non_empty = [t for t in texts if t]
+            if len(non_empty) < 2:
+                continue
+            if any(len(t) > 28 or ":" in t or "：" in t for t in non_empty):
+                continue
+            lot_col, lot_name_col = _detect_lot_cols(texts)
+            if lot_col is None:
+                continue
+            has_val_col = any(
+                c_idx != lot_col and _HORIZONTAL_LOT_TABLE_VALUE_HEADER_RE.search(re.sub(r"\s+", "", t))
+                for c_idx, t in enumerate(texts)
+                if t
+            )
+            if has_val_col:
+                return _HorizontalLotTableBinding(
+                    header_rows=(r,),
+                    lot_col=lot_col,
+                    lot_name_col=lot_name_col,
+                    price_col=None,
+                    is_descriptive_lot_col=(lot_col == lot_name_col),
+                )
+        return None
 
     @staticmethod
     def _transposed_data_start(pgrid: ParsedTableGrid) -> int | None:
@@ -816,20 +1017,47 @@ class TableRowLocalityRule(VerificationRule):
         return None
 
     @staticmethod
-    def _kv_card_ids(pgrid: ParsedTableGrid, *, stop_row: int | None = None) -> list[int]:
+    def _extract_lot_keys_from_text(text: str, *, is_descriptive_col: bool = False) -> list[str]:
+        raw = re.sub(r"\s+", "", text or "").rstrip("：:")
+        if not raw or is_footnote_or_junk_lot_key(raw):
+            return []
+        if is_descriptive_col:
+            if (m := _PARA_LOT_HEAD_RE.match(text.strip())) or (m := _INLINE_PARA_LOT_RE.match(text.strip())):
+                tok = next((g for g in m.groups() if g), "")
+                nk = normalize_lot_key(tok) if tok else ""
+                return [nk] if nk and not is_footnote_or_junk_lot_key(nk) else []
+            if _EXPLICIT_LOT_CELL_RE.fullmatch(raw):
+                nk = normalize_lot_key(raw)
+                return [nk] if nk and not is_footnote_or_junk_lot_key(nk) else []
+            return []
+        if (m := _PARA_LOT_HEAD_RE.match(text.strip())) or (m := _INLINE_PARA_LOT_RE.match(text.strip())):
+            tok = next((g for g in m.groups() if g), "")
+            if tok:
+                nk = normalize_lot_key(tok)
+                if nk and not is_footnote_or_junk_lot_key(nk):
+                    return [nk]
+        sp = Span(text=raw, block=0, char_start=0, char_end=len(raw))
+        keys = [k for k in LotKeyCellSpec.extract_lot_keys(sp, fallback="") if k]
+        return [k for k in keys if _EXPLICIT_LOT_CELL_RE.fullmatch(k) or ALPHANUM_LOT_CODE_RE.fullmatch(k.upper()) or k.isdigit()]
+
+    @classmethod
+    def _kv_card_info(
+        cls, pgrid: ParsedTableGrid, *, stop_row: int | None = None
+    ) -> tuple[list[int], list[list[str]]]:
         limit = len(pgrid.rows) if stop_row is None else min(max(stop_row, 0), len(pgrid.rows))
         card_ids: list[int] = []
+        card_lots: list[list[str]] = []
         card_id = 0
         has_entity = False
         card_has_content = False
-        current_lot: str | None = None
+        current_lots: list[str] = []
 
         def _bump() -> None:
-            nonlocal card_id, has_entity, card_has_content, current_lot
+            nonlocal card_id, has_entity, card_has_content, current_lots
             card_id += 1
             has_entity = False
             card_has_content = False
-            current_lot = None
+            current_lots = []
 
         for r in range(limit):
             row = pgrid.rows[r]
@@ -847,6 +1075,10 @@ class TableRowLocalityRule(VerificationRule):
                         bumped_row = True
                     if KV_CANDIDATE_LABEL.fullmatch(_clean_kv_label(txt)):
                         has_entity = True
+                    if _PARA_LOT_HEAD_RE.match(txt):
+                        banner_lots = cls._extract_lot_keys_from_text(txt, is_descriptive_col=True)
+                        if banner_lots:
+                            current_lots = banner_lots
 
             for c, cell in enumerate(row):
                 if cell is None or cell.origin_row != r or cell.col != cell.origin_col:
@@ -864,14 +1096,16 @@ class TableRowLocalityRule(VerificationRule):
                     continue
                 if _KV_TABLE_LOT_LABEL_RE.fullmatch(lbl):
                     raw_lot = v_cell.text.strip()
-                    lot_val = (normalize_lot_key(raw_lot) if raw_lot else "") or raw_lot
+                    lot_keys = cls._extract_lot_keys_from_text(
+                        raw_lot, is_descriptive_col=lbl.endswith("名称"),
+                    )
                     if not bumped_row and (
-                        has_entity or (current_lot is not None and bool(lot_val) and lot_val != current_lot)
+                        has_entity or (current_lots and lot_keys and lot_keys != current_lots)
                     ):
                         _bump()
                         bumped_row = True
-                    if lot_val:
-                        current_lot = lot_val
+                    if lot_keys:
+                        current_lots = lot_keys
                 elif KV_CANDIDATE_LABEL.fullmatch(lbl):
                     if card_has_content and not bumped_row:
                         _bump()
@@ -884,8 +1118,14 @@ class TableRowLocalityRule(VerificationRule):
                     has_entity = True
 
             card_ids.append(card_id)
+            card_lots.append(list(current_lots))
             if unique_cells:
                 card_has_content = True
+        return card_ids, card_lots
+
+    @classmethod
+    def _kv_card_ids(cls, pgrid: ParsedTableGrid, *, stop_row: int | None = None) -> list[int]:
+        card_ids, _ = cls._kv_card_info(pgrid, stop_row=stop_row)
         return card_ids
 
     @staticmethod
@@ -1076,22 +1316,179 @@ class TableRowLocalityRule(VerificationRule):
             return False, None
         return True, None
 
+    def _row_lots_for_table_row(
+        self,
+        pgrid: ParsedTableGrid,
+        h_binding,
+        row_idx: int,
+        col_idx: int,
+        card_lots: list[list[str]] | None = None,
+    ) -> tuple[list[str], bool]:
+        if h_binding is not None and row_idx >= h_binding.data_start_row:
+            lot_col = getattr(h_binding, "lot_col", None)
+            if lot_col is None:
+                return [], False
+            r_start, r_end = self._cell_row_group(pgrid, row_idx, col_idx)
+            is_desc = bool(
+                getattr(h_binding, "is_descriptive_lot_col", False)
+                or lot_col == getattr(h_binding, "lot_name_col", None)
+            )
+            collected: list[str] = []
+            for rr in range(max(h_binding.data_start_row, r_start), min(r_end, len(pgrid.rows))):
+                cell = pgrid.rows[rr][lot_col] if 0 <= lot_col < len(pgrid.rows[rr]) else None
+                if cell is None or not cell.text.strip():
+                    continue
+                for lk in self._extract_lot_keys_from_text(cell.text, is_descriptive_col=is_desc):
+                    if lk not in collected:
+                        collected.append(lk)
+            return collected, True
+        if card_lots is not None and 0 <= row_idx < len(card_lots):
+            return card_lots[row_idx], True
+        return [], False
+
+    @classmethod
+    def _para_lot_keys_for_block(cls, doc: Document, block_idx: int) -> list[str]:
+        if not (0 <= block_idx < len(doc.blocks)):
+            return []
+        for idx in range(block_idx, -1, -1):
+            blk = doc.blocks[idx]
+            if not isinstance(blk, dict):
+                continue
+            if blk.get("kind") == "table":
+                break
+            lines = [ln.strip() for ln in str(blk.get("text") or "").splitlines() if ln.strip()]
+            for ln in reversed(lines) if idx == block_idx else lines:
+                keys = cls._extract_lot_keys_from_text(ln, is_descriptive_col=True)
+                if keys:
+                    return keys
+        return []
+
+    def _locator_compatible_with_lot(
+        self,
+        state: VerificationState,
+        grids: dict[int, ParsedTableGrid],
+        bindings: dict[int, object],
+        loc: dict | None,
+        lot_key: str,
+        *,
+        total_lots: int,
+    ) -> tuple[bool, bool]:
+        """Return (is_compatible, has_explicit_row_lot) for loc against expected lot_key."""
+        if loc is None:
+            return True, False
+        exp_key = normalize_lot_key(lot_key)
+        b_idx = loc.get("block")
+        if not isinstance(b_idx, int) or isinstance(b_idx, bool) or not (0 <= b_idx < len(state.doc.blocks)):
+            return True, False
+        blk = state.doc.blocks[b_idx]
+        if isinstance(blk, dict) and blk.get("kind") == "table":
+            r_idx, c_idx = loc.get("row"), loc.get("col")
+            if not isinstance(r_idx, int) or not isinstance(c_idx, int):
+                return True, False
+            pgrid = grids.setdefault(b_idx, DOMTableGridParser.parse_block(state.doc, b_idx))
+            if b_idx not in bindings:
+                bindings[b_idx] = self._horizontal_binding(pgrid)
+            h_binding = bindings[b_idx]
+            stop_row = h_binding.header_rows[0] if h_binding is not None else None
+            _, card_lots = self._kv_card_info(pgrid, stop_row=stop_row)
+            row_lots, has_slot = self._row_lots_for_table_row(pgrid, h_binding, r_idx, c_idx, card_lots=card_lots)
+            if row_lots:
+                return (exp_key in row_lots), True
+            return True, has_slot
+        if total_lots >= 2:
+            para_lots = self._para_lot_keys_for_block(state.doc, b_idx)
+            if para_lots:
+                return (exp_key in para_lots), True
+        return True, False
+
+    def _find_quote_in_matching_lot(
+        self,
+        state: VerificationState,
+        grids: dict[int, ParsedTableGrid],
+        bindings: dict[int, object],
+        loc: dict,
+        lot_key: str,
+        quote_text: str,
+        *,
+        lot_anchor: dict | None = None,
+    ) -> Span | None:
+        if not quote_text:
+            return None
+        exp_key = normalize_lot_key(lot_key)
+        b_idx = loc.get("block")
+        if isinstance(lot_anchor, dict) and lot_anchor.get("block") == b_idx:
+            blk = state.doc.blocks[b_idx] if isinstance(b_idx, int) and 0 <= b_idx < len(state.doc.blocks) else None
+            if isinstance(blk, dict) and blk.get("kind") == "table":
+                pgrid = grids.setdefault(b_idx, DOMTableGridParser.parse_block(state.doc, b_idx))
+                ra, ca = lot_anchor.get("row"), lot_anchor.get("col")
+                if isinstance(ra, int) and isinstance(ca, int):
+                    if b_idx not in bindings:
+                        bindings[b_idx] = self._horizontal_binding(pgrid)
+                    h_binding = bindings[b_idx]
+                    if h_binding is not None and ra >= h_binding.data_start_row:
+                        r_start, r_end = self._cell_row_group(pgrid, ra, ca)
+                        if (found := self._find_quote_in_row_group(pgrid, b_idx, r_start, r_end, quote_text)) is not None:
+                            return found
+        if isinstance(b_idx, int) and 0 <= b_idx < len(state.doc.blocks):
+            blk = state.doc.blocks[b_idx]
+            if isinstance(blk, dict) and blk.get("kind") == "table":
+                pgrid = grids.setdefault(b_idx, DOMTableGridParser.parse_block(state.doc, b_idx))
+                if b_idx not in bindings:
+                    bindings[b_idx] = self._horizontal_binding(pgrid)
+                h_binding = bindings[b_idx]
+                stop_row = h_binding.header_rows[0] if h_binding is not None else None
+                _, card_lots = self._kv_card_info(pgrid, stop_row=stop_row)
+                for rr in range(len(pgrid.rows)):
+                    row_lots, _ = self._row_lots_for_table_row(pgrid, h_binding, rr, 0, card_lots=card_lots)
+                    if row_lots and exp_key in row_lots:
+                        if (found := self._find_quote_in_row_group(pgrid, b_idx, rr, rr + 1, quote_text)) is not None:
+                            return found
+        return None
+
     def apply(self, state: VerificationState) -> None:
         grids: dict[int, ParsedTableGrid] = {}
         bindings: dict[int, object] = {}
+        lots_list = [l for l in (state.fact.get("lots") or ()) if isinstance(l, dict)]
+        total_lots = len(lots_list)
         for lot_idx, lot in enumerate(state.fact.get("lots") or ()):
             if not isinstance(lot, dict):
                 continue
+            lot_key = str(lot.get("lot_key") or "1")
+            lot_path = f"/lots/{lot_idx}"
+            surviving_brs: list[dict] = []
             for br_idx, br in enumerate(lot.get("bid_results") or ()):
                 if not isinstance(br, dict):
                     continue
                 bidder = br.get("bidder")
                 if not isinstance(bidder, dict):
+                    surviving_brs.append(br)
                     continue
                 loc_a = self._resolve_locator(state, bidder.get("prov"))
+                br_path = f"{lot_path}/bid_results/{br_idx}"
+                if loc_a is not None:
+                    lot_ok, _ = self._locator_compatible_with_lot(
+                        state, grids, bindings, loc_a, lot_key, total_lots=total_lots,
+                    )
+                    if not lot_ok:
+                        re_span = self._find_quote_in_matching_lot(
+                            state, grids, bindings, loc_a, lot_key, str(bidder.get("name_raw") or state.doc.quote(loc_a) or ""),
+                        )
+                        if re_span is not None:
+                            _, new_b_prov = self._reanchor_prov(state, bidder.get("prov"), re_span)
+                            if new_b_prov is not None:
+                                bidder["prov"] = new_b_prov
+                                loc_a = self._resolve_locator(state, new_b_prov)
+                        else:
+                            _warn(
+                                state.warnings,
+                                "TABLE_ROW_LOCALITY_CONFLICT",
+                                f"{br_path}/bidder",
+                                f"中标/候选人主体所属标段与 lot_key={lot_key!r} 冲突，已拦截",
+                            )
+                            continue
                 if loc_a is None:
+                    surviving_brs.append(br)
                     continue
-                br_path = f"/lots/{lot_idx}/bid_results/{br_idx}"
 
                 if "uscc_prov" in bidder:
                     ok, new_prov = self._check_locality(
@@ -1190,6 +1587,148 @@ class TableRowLocalityRule(VerificationRule):
                     else:
                         br.pop("awarded_items", None)
 
+                surviving_brs.append(br)
+
+            if isinstance(lot.get("bid_results"), list):
+                if surviving_brs:
+                    lot["bid_results"] = surviving_brs
+                else:
+                    lot.pop("bid_results", None)
+
+            # Determine canonical lot anchor (first surviving compatible bidder or lot name).
+            lot_anchor: dict | None = None
+            for sbr in surviving_brs:
+                if isinstance(sbr, dict) and isinstance(sbr.get("bidder"), dict):
+                    cand_loc = self._resolve_locator(state, sbr["bidder"].get("prov"))
+                    if cand_loc is not None:
+                        lot_anchor = cand_loc
+                        break
+            if isinstance(lot.get("name"), dict):
+                name_loc = self._resolve_locator(state, lot["name"].get("prov"))
+                if name_loc is not None:
+                    name_ok, _ = self._locator_compatible_with_lot(
+                        state, grids, bindings, name_loc, lot_key, total_lots=total_lots,
+                    )
+                    if not name_ok:
+                        re_sp = self._find_quote_in_matching_lot(
+                            state, grids, bindings, name_loc, lot_key,
+                            str(lot["name"].get("value") or state.doc.quote(name_loc) or ""),
+                            lot_anchor=lot_anchor,
+                        )
+                        if re_sp is not None:
+                            _, new_n_prov = self._reanchor_prov(state, lot["name"].get("prov"), re_sp)
+                            if new_n_prov is not None:
+                                lot["name"]["prov"] = new_n_prov
+                                name_loc = self._resolve_locator(state, new_n_prov)
+                        else:
+                            lot.pop("name", None)
+                            name_loc = None
+                            _warn(state.warnings, "TABLE_ROW_LOCALITY_CONFLICT", f"{lot_path}/name", f"标段名称所属标段与 lot_key={lot_key!r} 冲突，已拦截")
+                    if lot_anchor is None and name_loc is not None:
+                        lot_anchor = name_loc
+
+            # Check lot-level monetary fields (budget, max_price, bid_bond, document_fee).
+            for mf in ("budget", "max_price", "bid_bond", "document_fee"):
+                mval = lot.get(mf)
+                if not isinstance(mval, dict):
+                    continue
+                mloc = self._resolve_locator(state, mval.get("prov"))
+                if mloc is None:
+                    continue
+                q_fb = str(mval.get("raw") or mval.get("value") or "")
+                lot_ok, _ = self._locator_compatible_with_lot(
+                    state, grids, bindings, mloc, lot_key, total_lots=total_lots,
+                )
+                if not lot_ok:
+                    re_sp = self._find_quote_in_matching_lot(
+                        state, grids, bindings, mloc, lot_key, q_fb, lot_anchor=lot_anchor,
+                    )
+                    if re_sp is not None:
+                        _, new_m_prov = self._reanchor_prov(state, mval.get("prov"), re_sp)
+                        if new_m_prov is not None:
+                            mval["prov"] = new_m_prov
+                            mloc = self._resolve_locator(state, new_m_prov)
+                    else:
+                        lot.pop(mf, None)
+                        _warn(state.warnings, "TABLE_ROW_LOCALITY_CONFLICT", f"{lot_path}/{mf}", f"标段字段 {mf} 所属标段与 lot_key={lot_key!r} 冲突，已拦截")
+                        continue
+                if lot_anchor is not None and mloc is not None:
+                    ok, new_prov = self._check_locality(
+                        state, grids, bindings, lot_anchor, mval.get("prov"), raw_quote_fallback=q_fb, field_kind=mf,
+                    )
+                    if not ok:
+                        lot.pop(mf, None)
+                        _warn(state.warnings, "TABLE_ROW_LOCALITY_CONFLICT", f"{lot_path}/{mf}", f"标段字段 {mf} 与标段主体不在同一逻辑表行，已拦截")
+                    elif new_prov is not None:
+                        mval["prov"] = new_prov
+
+            # Check lot items against lot_key, lot_anchor, and per-item row locality.
+            if isinstance(lot.get("items"), list):
+                kept_items: list[dict] = []
+                for it_idx, it in enumerate(lot["items"]):
+                    if not isinstance(it, dict):
+                        continue
+                    it_path = f"{lot_path}/items/{it_idx}"
+                    it_anchor_obj = it.get("name") if isinstance(it.get("name"), dict) else None
+                    it_anchor_prov = it_anchor_obj.get("prov") if it_anchor_obj else None
+                    it_q_fb = str(it_anchor_obj.get("value") or "") if it_anchor_obj else ""
+                    if it_anchor_prov is None:
+                        for fk in ("brand_required", "model_required", "spec", "unit_price", "quantity"):
+                            if isinstance(it.get(fk), dict) and isinstance(it[fk].get("prov"), dict):
+                                it_anchor_prov = it[fk]["prov"]
+                                it_q_fb = str(it[fk].get("value") or it[fk].get("raw") or "")
+                                break
+                    it_loc = self._resolve_locator(state, it_anchor_prov)
+                    if it_loc is not None:
+                        it_lot_ok, it_has_explicit = self._locator_compatible_with_lot(
+                            state, grids, bindings, it_loc, lot_key, total_lots=total_lots,
+                        )
+                        if not it_lot_ok:
+                            re_sp = self._find_quote_in_matching_lot(
+                                state, grids, bindings, it_loc, lot_key, it_q_fb, lot_anchor=lot_anchor,
+                            )
+                            if re_sp is not None and it_anchor_obj is not None:
+                                _, new_it_prov = self._reanchor_prov(state, it_anchor_prov, re_sp)
+                                if new_it_prov is not None:
+                                    it_anchor_obj["prov"] = new_it_prov
+                                    it_anchor_prov = new_it_prov
+                                    it_loc = self._resolve_locator(state, new_it_prov)
+                            else:
+                                _warn(state.warnings, "TABLE_ROW_LOCALITY_CONFLICT", it_path, f"采购货物明细所属标段与 lot_key={lot_key!r} 冲突，已拦截")
+                                continue
+                        # Multi-item table sharing same explicit lot_col/KV-card lot is valid; check row locality only when lot column didn't explicitly bind multiple rows.
+                        if lot_anchor is not None and it_loc is not None and not it_has_explicit:
+                            ok_it, new_it_prov = self._check_locality(
+                                state, grids, bindings, lot_anchor, it_anchor_prov, raw_quote_fallback=it_q_fb, field_kind="item",
+                            )
+                            if not ok_it:
+                                _warn(state.warnings, "TABLE_ROW_LOCALITY_CONFLICT", it_path, "采购货物明细与标段主体不在同一逻辑表行，已拦截")
+                                continue
+                            if new_it_prov is not None and it_anchor_obj is not None:
+                                it_anchor_obj["prov"] = new_it_prov
+                                it_loc = self._resolve_locator(state, new_it_prov)
+
+                    # Intra-item subfield row locality against item.name
+                    if it_loc is not None and it_anchor_obj is not None:
+                        for sub_k in ("spec", "brand_required", "model_required", "quantity", "unit_price"):
+                            sval = it.get(sub_k)
+                            if not isinstance(sval, dict) or not isinstance(sval.get("prov"), dict):
+                                continue
+                            sub_q = str(sval.get("raw") or sval.get("value") or "")
+                            ok_sub, new_sub_prov = self._check_locality(
+                                state, grids, bindings, it_loc, sval.get("prov"), raw_quote_fallback=sub_q, field_kind=sub_k,
+                            )
+                            if not ok_sub:
+                                it.pop(sub_k, None)
+                                _warn(state.warnings, "TABLE_ROW_LOCALITY_CONFLICT", f"{it_path}/{sub_k}", f"品目属性 {sub_k} 与品目名称不在同一逻辑表行，已拦截")
+                            elif new_sub_prov is not None:
+                                sval["prov"] = new_sub_prov
+                    kept_items.append(it)
+                if kept_items:
+                    lot["items"] = kept_items
+                else:
+                    lot.pop("items", None)
+
 
 class StageCompatibilityRule(VerificationRule):
     """Enforce notice_type <-> stage / is_winner invariants across all bid_results."""
@@ -1263,6 +1802,18 @@ class DecisionBriefGroundingRule(VerificationRule):
         if not isinstance(prov, dict) or not isinstance(prov.get("evidence_ref"), str):
             state.fact.pop("decision_brief", None)
             _warn(state.warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要缺少证据引用")
+            return
+        title_obj = state.fact.get("title") or (state.base_fact or {}).get("title")
+        title_ref = ((title_obj.get("prov") or {}).get("evidence_ref")) if isinstance(title_obj, dict) else None
+        title_loc = None
+        if isinstance(title_ref, str):
+            tev = state.ctx.evidence.get(title_ref) or (state.base_evidence or {}).get(title_ref)
+            if isinstance(tev, dict) and isinstance(tev.get("locator"), dict):
+                title_loc = tev["locator"]
+        db_loc = TableRowLocalityRule._resolve_locator(state, prov)
+        if _doc_has_substantive_body(state.doc, title_loc) and _locator_is_title_only(db_loc, title_loc):
+            state.fact.pop("decision_brief", None)
+            _warn(state.warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "存在正文块时禁止决策摘要仅锚定标题")
             return
         if (claim_err := _brief_claims_grounded(summary, state.doc, state.fact, state.base_fact)) is not None:
             state.fact.pop("decision_brief", None)

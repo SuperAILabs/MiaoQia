@@ -237,11 +237,20 @@ class SearchKeywordCandidate(BaseModel):
     evidence_quote: str
 
 
+class DecisionBriefCitationCandidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    claim: str
+    block_index: int
+    row_index: int | None
+    evidence_quote: str
+
+
 class DecisionBriefCandidate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     summary: str
-    evidence_quote: str
+    citations: list[DecisionBriefCitationCandidate]
 
 
 class ProcurementExtractionCandidate(BaseModel):
@@ -339,7 +348,7 @@ TIERED EXTRACTION RULES:
 11. LEVEL 3 (`semantic_tags`, `search_keywords`, `decision_brief`):
    - `semantic_tags` (up to 8 canonical binary/policy tags): e.g. `不接受联合体`, `接受联合体`, `允许进口产品`, `不接受进口产品`, `专门面向中小企业`, `综合评分法`, `原厂授权` (each with `evidence_quote`).
    - `search_keywords` (10 to 25 high-signal atomic business keywords, each anchored with a short verbatim `evidence_quote` from the notice): optimize for downstream keyword-list retrieval by covering (a) concrete equipment/product/system names plus standard industry aliases and abbreviations mentioned or implied by those items (e.g., `磁共振`/`核磁共振`/`MRI`, `超声`/`彩超`, `内窥镜`/`内镜`, `视频监控`/`安防监控`, `信创`/`国产化`), AND whenever emitting a compound phrase (e.g. `彩色多普勒超声诊断仪`, `3.0T超导磁共振`, `信息系统等保三级测评`, `国产化算力服务器`), you MUST ALSO emit its short atomic core noun/acronym separately (`超声`, `彩超`, `磁共振`, `MRI`, `等保`, `服务器`, `信创`), (b) concrete brands with standard Chinese/English aliases (`海康威视`/`海康`/`HIKVISION`, `迈瑞`, `华为`, `新华三`/`H3C`, `联影`), (c) key specs/grades (`3.0T`, `等保三级`, `三甲医院`), and (d) commercial/qualification terms (`原厂授权`, `允许进口`, `不接受进口`, `维保服务`). NEVER output generic template stopwords (`招标公告`, `采购项目`, `供应商`, `有限公司`, `政府采购`, `公开招标`, `竞争性磋商`, `中标公示`, `项目`, `采购`, `服务`).
-   - `decision_brief`: 80-350 Chinese chars (max 1536 UTF-8 bytes) business-dense summary anchored to a body passage or title, covering buyer & region, core items/lots, brands & key specs, budget/max_price/award amount/winners, and key authorization/import/delivery terms without inventing numbers.
+   - `decision_brief`: 80-350 Chinese chars (max 1536 UTF-8 bytes) business-dense summary backed by 1 to 6 structured `citations` (`claim`, exact integer `block_index`, `row_index` shown as `[row R]` for table blocks or `null` for non-table blocks, and verbatim `evidence_quote` from that exact body block/row), covering buyer & region, core items/lots, brands & key specs, budget/max_price/award amount/winners, and key authorization/import/delivery terms; NEVER cite only the title when body blocks exist and NEVER mention numbers, qualifications, permits, or flags absent from the cited body passages.
 """
 
 
@@ -370,10 +379,10 @@ def _format_block(block: dict) -> str:
     idx = block["index"]
     if block["kind"] == "table":
         row_parts = []
-        for row in block.get("rows", []):
+        for r_idx, row in enumerate(block.get("rows", [])):
             cells = [c["text"] for c in row if c.get("text")]
             if cells:
-                row_parts.append(" | ".join(cells))
+                row_parts.append(f"[row {r_idx}] " + " | ".join(cells))
         if not row_parts:
             return ""
         return f"[block {idx} table]\n" + "\n".join(row_parts)
@@ -387,10 +396,10 @@ def _truncate_table_block(block: dict, *, max_rows: int = 24, max_chars: int = 4
     """Truncate oversized tables while preserving header, unit subheader, and summary total row."""
     idx = block["index"]
     row_lines: list[str] = []
-    for row in block.get("rows", []):
+    for r_idx, row in enumerate(block.get("rows", [])):
         cells = [c["text"] for c in row if c.get("text")]
         if cells:
-            row_lines.append(" | ".join(cells))
+            row_lines.append(f"[row {r_idx}] " + " | ".join(cells))
     if not row_lines:
         return "", False
     prefix = f"[block {idx} table]\n"

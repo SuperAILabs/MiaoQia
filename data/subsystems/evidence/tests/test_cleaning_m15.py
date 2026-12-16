@@ -352,3 +352,83 @@ def test_preview_replay_retract_end_to_end_and_cli(m15_env):
     )
     sel_out = json.loads(p_sel.stdout)
     assert sel_out["skipped"] == 1 and sel_out["cleaned"] == 0 and sel_out["errors"] == 0
+
+    # P1-3: --selective waste-only skips ONLY scanned_no_text & attachment_pending, keeping complete notices needing brief/keywords.
+    complete_cli = _ingest(
+        database,
+        pipeline,
+        Artifact(
+            source_id="ccgp-central",
+            source_key="notice:m15-cli-waste-only-complete",
+            media_type="text/html",
+            raw="""<html><body>
+              <h1>某医院全自动生化分析仪采购中标公告</h1>
+              <p>采购人：某县人民医院</p>
+              <p>中标供应商：江苏某医疗设备有限公司</p>
+              <p>中标金额：120万元</p>
+            </body></html>""".encode("utf-8"),
+            rights_tags=("public-official-review",),
+            observed_at=now,
+            source_url="https://example.gov.cn/m15/cli-waste-complete",
+        ),
+    )
+    res_waste = clean_snapshots_with_llm(
+        database,
+        store,
+        PACKS,
+        _CleanProposer(),
+        snapshot_ids=[complete_cli.snapshot_ref],
+        limit=1,
+        workers=1,
+        cleaner_version="proc.llm-cleaner@0.9.8",
+        selective="waste-only",
+    )
+    assert res_waste.cleaned == 1 and res_waste.skipped == 0
+
+    # P0-3: Every provenance extractor and revision extractor from replay_snapshot(--force-replay) satisfies Notice semver contract.
+    import re
+    from miaoqia.contracts import models
+
+    strict_semver_re = re.compile(r"^[a-z0-9_.-]+@[0-9]+\.[0-9]+\.[0-9]+$")
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        revs = conn.execute(
+            text("SELECT extractor, facts FROM evd_extraction_revisions WHERE snapshot_id = :s"),
+            {"s": sid},
+        ).all()
+        assert revs
+        for rev_ext, rev_facts in revs:
+            base_ext = rev_ext.split("+retract.", 1)[0]
+            if "+retract." not in rev_ext:
+                assert strict_semver_re.fullmatch(rev_ext), rev_ext
+            else:
+                assert strict_semver_re.fullmatch(base_ext), rev_ext
+            for fobj in rev_facts or ():
+                stack = [fobj]
+                while stack:
+                    cur = stack.pop()
+                    if isinstance(cur, dict):
+                        if "extractor" in cur and cur["extractor"] is not None:
+                            assert strict_semver_re.fullmatch(cur["extractor"]), cur["extractor"]
+                        stack.extend(cur.values())
+                    elif isinstance(cur, list):
+                        stack.extend(cur)
+        # Latest forced rule revision must validate as a canonical Notice contract when hydrated.
+        latest_rev_ext, latest_facts = conn.execute(
+            text("SELECT extractor, facts FROM evd_extraction_revisions WHERE id = :id"),
+            {"id": rep["forced_rule_revision_id"]},
+        ).one()
+        assert strict_semver_re.fullmatch(latest_rev_ext)
+        full_notice = {
+            **latest_facts[0],
+            "id": "ntc_" + "1" * 26,
+            "schema_version": "1.10.10",
+            "version": 1,
+            "info_domain": "INF-PROC",
+            "snapshot_ref": sid,
+            "revision_ref": rep["forced_rule_revision_id"],
+            "rights_tags": ["public-official-review"],
+            "classification": "public",
+            "observed_at": "2026-12-15T09:00:00Z",
+            "recorded_at": "2026-12-15T09:01:00Z",
+        }
+        models.Notice.model_validate(full_notice)

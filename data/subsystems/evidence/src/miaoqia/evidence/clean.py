@@ -104,8 +104,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="Optional comma-separated notice_type filter for --reextract-rules (e.g. award,contract)")
     ap.add_argument("--clean-llm", action="store_true",
                     help="Stage 1: run decoupled Extract-then-Verify full-field LLM cleaning via OpenAI Responses API")
-    ap.add_argument("--selective", action="store_true",
-                    help="With --clean-llm, skip snapshots where gap_diagnosis recommends not invoking LLM")
+    ap.add_argument("--selective", nargs="?", const="strict", default="off",
+                    choices=("off", "waste-only", "strict"),
+                    help="With --clean-llm, skip snapshots by gap_diagnosis mode (waste-only=scanned/attachment_pending, strict=non-invoking, bare flag=strict)")
     ap.add_argument("--preview", metavar="SNAPSHOT_ID",
                     help="Read-only preview of gap diagnosis, prompt block selection, and rule re-extract diff")
     ap.add_argument("--replay", metavar="SNAPSHOT_ID",

@@ -447,7 +447,8 @@ class Pipeline:
 
     @staticmethod
     def _evaluate(doc: Document, art: Artifact, pe: PackExtractor, *, parse_warnings: list[dict] | tuple[dict, ...] = ()):
-        ectx = ExtractionContext(doc, pe.ref, region_resolver=resolve_region)
+        prov_ref = getattr(pe, "prov_ref", None) or pe.ref
+        ectx = ExtractionContext(doc, prov_ref, region_resolver=resolve_region)
         result = pe.extractor.extract(doc, ectx)
         if parse_warnings:
             result.warnings.extend(parse_warnings)

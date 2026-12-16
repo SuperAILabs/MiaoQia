@@ -494,3 +494,211 @@ def test_table_row_locality_4col_double_pair_kv_card():
     assert br_lot2["price"]["value"] == "42000000"
     assert len([w for w in res2.warnings if w["code"] == "TABLE_ROW_LOCALITY_CONFLICT"]) == 2
     assert set(ctx2.evidence) == {ref for _, ref in evidence_links(res2.facts)}
+
+
+def test_p0_1_structured_decision_brief_citations_and_hospital_license_guard():
+    """P0-1: structured (block_index, row_index, evidence_quote) citations + expanded qual claim guard."""
+    from miaoqia.evidence.infrastructure.llm_proposer import (
+        ProcurementExtractionCandidate,
+        _format_block,
+        _truncate_table_block,
+    )
+    from openai.lib._pydantic import to_strict_json_schema
+
+    schema = to_strict_json_schema(ProcurementExtractionCandidate)
+    assert schema["additionalProperties"] is False
+    db_schema = schema["$defs"]["DecisionBriefCandidate"]
+    cit_schema = schema["$defs"]["DecisionBriefCitationCandidate"]
+    assert db_schema["required"] == ["summary", "citations"]
+    assert cit_schema["required"] == ["claim", "block_index", "row_index", "evidence_quote"]
+
+    doc = Document({
+        "doc_id": "doc_p0_1",
+        "snapshot_ref": "snp_" + "h" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某市人民医院3.0T超导磁共振设备采购招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：某市人民医院；预算金额：1800万元。"},
+            {
+                "index": 2,
+                "kind": "table",
+                "rows": [
+                    [{"text": "包号"}, {"text": "核心产品"}, {"text": "预算"}],
+                    [{"text": "01"}, {"text": "3.0T超导磁共振"}, {"text": "1800万元"}],
+                ],
+            },
+        ],
+    })
+    assert "[row 1] 01 | 3.0T超导磁共振 | 1800万元" in _format_block(doc.blocks[2])
+    trunc_txt, _ = _truncate_table_block(doc.blocks[2])
+    assert "[row 0] 包号 | 核心产品 | 预算" in trunc_txt
+
+    base_ctx = ExtractionContext(doc, "proc.tender-notice@0.5.20")
+    t_sp = verify_quote_span(doc, "某市人民医院3.0T超导磁共振设备采购招标公告")
+    base_fact = {"notice_type": "tender", "title": base_ctx.text(t_sp, method="rule"), "lots": [{"lot_key": "1"}]}
+
+    # 1. Hallucinated 医疗器械经营许可证 in summary -> REJECTED even with valid body citations.
+    c1 = ExtractionContext(doc, "proc.llm-cleaner@0.9.0")
+    r1 = verify_model_extraction(
+        doc,
+        c1,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "decision_brief": {
+                "summary": "某市人民医院采购3.0T超导磁共振，预算1800万元，投标人须具备医疗器械经营许可证。",
+                "citations": [{"claim": "预算1800万元", "block_index": 1, "row_index": None, "evidence_quote": "预算金额：1800万元"}],
+            },
+        },
+        base_fact=base_fact,
+        base_evidence=base_ctx.evidence,
+    )
+    assert "decision_brief" not in r1.facts[0]
+    assert any(w["code"] == "UNVERIFIED_MODEL_DECISION_BRIEF" for w in r1.warnings)
+    assert set(c1.evidence) == {ref for _, ref in evidence_links(r1.facts)}
+
+    # 2. Citation pointing to wrong row_index -> REJECTED (no cross-row fallback).
+    c2 = ExtractionContext(doc, "proc.llm-cleaner@0.9.0")
+    r2 = verify_model_extraction(
+        doc,
+        c2,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "decision_brief": {
+                "summary": "某市人民医院采购3.0T超导磁共振，预算1800万元。",
+                "citations": [{"claim": "核心产品", "block_index": 2, "row_index": 0, "evidence_quote": "3.0T超导磁共振"}],
+            },
+        },
+        base_fact=base_fact,
+        base_evidence=base_ctx.evidence,
+    )
+    assert "decision_brief" not in r2.facts[0]
+
+    # 3. Title-only citation on multi-block doc -> REJECTED.
+    c3 = ExtractionContext(doc, "proc.llm-cleaner@0.9.0")
+    r3 = verify_model_extraction(
+        doc,
+        c3,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "decision_brief": {
+                "summary": "某市人民医院采购3.0T超导磁共振设备。",
+                "citations": [{"claim": "项目名称", "block_index": 0, "row_index": None, "evidence_quote": "某市人民医院3.0T超导磁共振设备采购招标公告"}],
+            },
+        },
+        base_fact=base_fact,
+        base_evidence=base_ctx.evidence,
+    )
+    assert "decision_brief" not in r3.facts[0]
+
+    # 4. Valid structured multi-citation on body + table row -> ACCEPTED and anchored onto body block.
+    c4 = ExtractionContext(doc, "proc.llm-cleaner@0.9.0")
+    r4 = verify_model_extraction(
+        doc,
+        c4,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "decision_brief": {
+                "summary": "某市人民医院采购3.0T超导磁共振，预算1800万元。",
+                "citations": [
+                    {"claim": "预算", "block_index": 1, "row_index": None, "evidence_quote": "预算金额：1800万元"},
+                    {"claim": "核心产品", "block_index": 2, "row_index": 1, "evidence_quote": "3.0T超导磁共振"},
+                ],
+            },
+        },
+        base_fact=base_fact,
+        base_evidence=base_ctx.evidence,
+    )
+    assert "decision_brief" in r4.facts[0]
+    ev_ref = r4.facts[0]["decision_brief"]["prov"]["evidence_ref"]
+    assert c4.evidence[ev_ref]["locator"]["block"] == 1
+    assert set(c4.evidence) == {ref for _, ref in evidence_links(r4.facts)}
+
+
+def test_p0_2_cross_lot_bid_result_and_lot_budget_item_locality():
+    """P0-2: TableRowLocalityRule blocks cross-lot bid_results, lot budget theft, and cross-row item attributes."""
+    # 1. Row 1 (lot_col='01', bidder+price coherent in Row 1) misassigned to lot_key='02' -> blocked.
+    award_html = """
+    <h1>某医院设备分包采购中标公告</h1>
+    <table>
+      <tr><th>包号</th><th>中标供应商</th><th>中标金额</th></tr>
+      <tr><td>01</td><td>甲医疗有限公司</td><td>100万元</td></tr>
+      <tr><td>02</td><td>乙医疗有限公司</td><td>200万元</td></tr>
+    </table>
+    """
+    doc1 = Document(html_to_document(award_html, "snp_" + "q" * 26))
+    ctx1 = ExtractionContext(doc1, "proc.llm-cleaner@0.9.0")
+    res1 = verify_model_extraction(
+        doc1,
+        ctx1,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "award",
+            "title_quote": "某医院设备分包采购中标公告",
+            "lots": [
+                {
+                    "lot_key": "01",
+                    "bid_results": [{
+                        "stage": "award", "is_winner": True,
+                        "bidder_quote": "甲医疗有限公司", "price_quote": "100万元", "price_kind": "total",
+                    }],
+                },
+                {
+                    "lot_key": "02",
+                    "bid_results": [{
+                        "stage": "award", "is_winner": True,
+                        "bidder_quote": "甲医疗有限公司", "price_quote": "100万元", "price_kind": "total",
+                    }],
+                },
+            ],
+        },
+    )
+    assert len(res1.facts[0]["lots"][0]["bid_results"]) == 1
+    assert "bid_results" not in res1.facts[0]["lots"][1]
+    assert any(w["code"] == "TABLE_ROW_LOCALITY_CONFLICT" for w in res1.warnings)
+    assert set(ctx1.evidence) == {ref for _, ref in evidence_links(res1.facts)}
+
+    # 2. Tender budget table: lot_key='02' steals budget_quote='120万元' from Row 1 ('01') -> stripped;
+    #    meanwhile duplicate '150万元' across Row 1 and Row 2 re-anchors cleanly onto Row 2!
+    tender_html = """
+    <h1>某医院双包设备采购招标公告</h1>
+    <table>
+      <tr><th>包号</th><th>标包名称</th><th>预算金额</th><th>品目名称</th><th>数量</th></tr>
+      <tr><td>01</td><td>包1超声</td><td>120万元</td><td>彩超A</td><td>2台</td></tr>
+      <tr><td>02</td><td>包2监护</td><td>180万元</td><td>监护仪B</td><td>5台</td></tr>
+    </table>
+    """
+    doc2 = Document(html_to_document(tender_html, "snp_" + "r" * 26))
+    ctx2 = ExtractionContext(doc2, "proc.llm-cleaner@0.9.0")
+    res2 = verify_model_extraction(
+        doc2,
+        ctx2,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "title_quote": "某医院双包设备采购招标公告",
+            "lots": [
+                {
+                    "lot_key": "01",
+                    "name_quote": "包1超声",
+                    "budget_quote": "120万元",
+                    "items": [{"name_quote": "彩超A", "quantity_quote": "2台"}],
+                },
+                {
+                    "lot_key": "02",
+                    "name_quote": "包2监护",
+                    "budget_quote": "120万元",
+                    "items": [{"name_quote": "彩超A", "quantity_quote": "5台"}],
+                },
+            ],
+        },
+    )
+    assert res2.facts[0]["lots"][0]["budget"]["value"] == "1200000"
+    assert len(res2.facts[0]["lots"][0]["items"]) == 1
+    assert "budget" not in res2.facts[0]["lots"][1]
+    assert "items" not in res2.facts[0]["lots"][1]
+    assert len([w for w in res2.warnings if w["code"] == "TABLE_ROW_LOCALITY_CONFLICT"]) >= 2
+    assert set(ctx2.evidence) == {ref for _, ref in evidence_links(res2.facts)}

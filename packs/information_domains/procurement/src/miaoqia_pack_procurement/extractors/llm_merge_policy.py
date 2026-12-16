@@ -41,6 +41,7 @@ from .llm_verification_rules import (
     _NON_ELIGIBILITY_NOTICE_TYPES,
     _STRICT_NON_ELIGIBILITY_NOTICE_TYPES,
     _body_cat_blocked_by_primary_title,
+    _brief_claims_grounded,
     _canonicalize_llm_lot_key,
     _clean_awarded_items_brands,
     _doc_full_text,
@@ -1286,6 +1287,15 @@ def sanitize_llm_only_fact(
         if lots_changed:
             changed_fields.append("lots")
             sanitized["lots"] = kept_lots
+
+    if isinstance(sanitized.get("decision_brief"), dict) and doc is not None:
+        db = sanitized["decision_brief"]
+        db_prov = db.get("prov") if isinstance(db.get("prov"), dict) else None
+        if isinstance(db_prov, dict) and db_prov.get("method") != "rule":
+            db_summary = str(db.get("summary") or "")
+            if _brief_claims_grounded(db_summary, doc, sanitized, None) is not None:
+                sanitized.pop("decision_brief", None)
+                changed_fields.append("decision_brief")
 
     used_refs = {ref for _, ref in evidence_links([sanitized])}
     pruned_ev = {k: copy.deepcopy(v) for k, v in (llm_evidence or {}).items() if k in used_refs}
