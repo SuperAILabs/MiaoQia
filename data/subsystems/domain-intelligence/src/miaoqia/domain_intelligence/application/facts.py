@@ -150,51 +150,46 @@ class Materializer:
             )
             old_cids: list[str] = []
             if pack_id == "INF-PROC" and object_type == "tendering.notice":
-                if conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None:
-                    old_cids = sorted(
-                        {
-                            str(r[0])
-                            for r in conn.execute(
-                                text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = :f"),
-                                {"f": fact_id},
-                            ).all()
-                            if r[0]
-                        }
-                    )
-                if conn.execute(text("SELECT to_regclass('public.dom_notice_canonical_keys')")).scalar_one() is not None:
-                    dup_fids = [
-                        str(r)
+                old_cids = sorted(
+                    {
+                        str(r[0])
                         for r in conn.execute(
-                            text("SELECT fact_id FROM dom_notice_canonical_keys WHERE content_dup_of = :f"),
+                            text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = :f"),
                             {"f": fact_id},
-                        ).scalars().all()
-                        if r
-                    ]
-                    if dup_fids:
-                        conn.execute(
-                            text("""
-                                UPDATE dom_notice_canonical_keys
-                                SET is_content_dup = false,
-                                    content_dup_of = NULL
-                                WHERE fact_id = ANY(:fids)
-                            """),
-                            {"fids": dup_fids},
-                        )
-                        if conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None:
-                            conn.execute(
-                                text("UPDATE dom_project_cluster_members SET is_content_dup = false WHERE fact_id = ANY(:fids) AND is_content_dup"),
-                                {"fids": dup_fids},
-                            )
-                        if conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
-                            conn.execute(
-                                text("UPDATE dom_award_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
-                                {"fids": dup_fids},
-                            )
-                        if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
-                            conn.execute(
-                                text("UPDATE dom_award_brand_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
-                                {"fids": dup_fids},
-                            )
+                        ).all()
+                        if r[0]
+                    }
+                )
+                dup_fids = [
+                    str(r)
+                    for r in conn.execute(
+                        text("SELECT fact_id FROM dom_notice_canonical_keys WHERE content_dup_of = :f"),
+                        {"f": fact_id},
+                    ).scalars().all()
+                    if r
+                ]
+                if dup_fids:
+                    conn.execute(
+                        text("""
+                            UPDATE dom_notice_canonical_keys
+                            SET is_content_dup = false,
+                                content_dup_of = NULL
+                            WHERE fact_id = ANY(:fids)
+                        """),
+                        {"fids": dup_fids},
+                    )
+                    conn.execute(
+                        text("UPDATE dom_project_cluster_members SET is_content_dup = false WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                        {"fids": dup_fids},
+                    )
+                    conn.execute(
+                        text("UPDATE dom_award_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                        {"fids": dup_fids},
+                    )
+                    conn.execute(
+                        text("UPDATE dom_award_brand_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                        {"fids": dup_fids},
+                    )
                 for stmt in (
                     "DELETE FROM dom_proc_notices_current WHERE fact_id = :f",
                     "DELETE FROM dom_award_lines WHERE fact_id = :f",
