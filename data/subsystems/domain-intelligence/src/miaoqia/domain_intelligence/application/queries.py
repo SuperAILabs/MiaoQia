@@ -1139,13 +1139,29 @@ class Queries:
                            ) AS project_id
                     FROM targets t
                 )
-                SELECT res.notice_id, res.project_id, pv.content
+                SELECT res.notice_id, res.project_id,
+                       jsonb_build_object(
+                           'classification', pv.content->'classification',
+                           'project_code', pv.content->'project_code',
+                           'rights_tags', pv.content->'rights_tags',
+                           'stage', pv.content->'stage',
+                           'notice_ids', pv.content->'notice_ids',
+                           'notice_refs', CASE
+                               WHEN COALESCE(pv.content->>'stage', '') = ANY(CAST(:term_stages AS text[]))
+                               THEN NULL
+                               ELSE pv.content->'notice_refs'
+                           END
+                       ) AS content
                 FROM resolved res
                 JOIN dom_facts pf ON pf.id = res.project_id
                 JOIN dom_fact_versions pv ON pv.fact_id = pf.id AND pv.version = pf.current_version
                 WHERE res.project_id IS NOT NULL
             """),
-            {"ids": notice_ids, "vers": notice_versions},
+            {
+                "ids": notice_ids,
+                "vers": notice_versions,
+                "term_stages": sorted(TERMINAL_PROJECT_STAGES),
+            },
         ).all()
 
     @staticmethod

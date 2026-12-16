@@ -201,7 +201,11 @@ def test_read_authorization_requires_active_user_and_confirms_same_request():
     with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
         confirm = auth.prepare("data.get_fact", INPUTS, 10.0)
         confirm(9.0)
-    assert calls[-1] == ("confirm", {"operation": "fact_read", "inputs": INPUTS, "receipt": "r"}, 9.0)
+    assert ("confirm", {"operation": "fact_read", "inputs": INPUTS, "receipt": "r"}, 9.0) in calls
+    assert sum(1 for c in calls if c[0] == "identity") == 2
+    assert sum(1 for c in calls if c[0] == "status") == 2
+    assert sum(1 for c in calls if c[0] == "resolve") == 1
+    assert sum(1 for c in calls if c[0] == "confirm") == 1
     with reqctx.use(reqctx.Context(reqctx.Principal("svc", "service"), "tenant", "cell", "interactive")):
         with pytest.raises(PermissionError):
             auth.prepare("data.get_fact", [], 10.0)
@@ -3683,6 +3687,102 @@ def test_prepare_subset_confirm_parallel_revocation_and_error_precedence():
         with pytest.raises(Problem) as exc3:
             confirm(dl)
         assert exc3.value.code == "confirm_down"
+
+
+def test_read_authorization_prepare_parallel_error_precedence_and_fail_closed():
+    """Verify ReadAuthorization.prepare & confirm run parallel RPCs, enforce identity > status > resolve precedence, and fail closed."""
+    import time
+
+    class _Identity:
+        def __init__(self):
+            self.calls = 0
+            self.err = None
+
+        def resolve(self, *, deadline):
+            self.calls += 1
+            if self.err is not None:
+                raise self.err
+            return {"ok": True}
+
+    class _Rights:
+        def __init__(self):
+            self.status_calls = 0
+            self.resolve_calls = 0
+            self.confirm_calls = 0
+            self.status_err = None
+            self.resolve_err = None
+            self.confirm_err = None
+            self.denied = False
+            self.revoked = False
+
+        def status(self, *, deadline):
+            self.status_calls += 1
+            if self.status_err is not None:
+                raise self.status_err
+            return {"domain_service": "not_live"}
+
+        def resolve(self, request, *, deadline):
+            self.resolve_calls += 1
+            if self.resolve_err is not None:
+                raise self.resolve_err
+            if self.denied:
+                return {"allowed": False, "display": "none", "redistribution": False, "epoch": 1}
+            return {"allowed": True, "display": "full_text", "redistribution": False, "epoch": 1, "receipt": {"k": 1}}
+
+        def confirm(self, request, *, deadline):
+            self.confirm_calls += 1
+            if self.confirm_err is not None:
+                raise self.confirm_err
+            if self.revoked:
+                return {"allowed": False, "display": "none", "redistribution": False, "epoch": 1}
+            return {"allowed": True, "display": "full_text", "redistribution": False, "epoch": 1}
+
+    identity = _Identity()
+    rights = _Rights()
+    authz = ReadAuthorization(rights, identity)
+    dl = time.monotonic() + 10.0
+    user_ctx = reqctx.Context(reqctx.Principal("u_prep", "user"), "tenant", "cell", "interactive")
+
+    with reqctx.use(user_ctx):
+        confirm = authz.prepare("data.get_fact", INPUTS, dl)
+        assert identity.calls == 1
+        assert rights.status_calls == 1
+        assert rights.resolve_calls == 1
+
+        confirm(dl)
+        assert identity.calls == 2
+        assert rights.status_calls == 2
+        assert rights.confirm_calls == 1
+
+        # Mid-flight revocation fails closed on confirm().
+        rights.revoked = True
+        with pytest.raises(PermissionError, match="revoked"):
+            confirm(dl)
+        rights.revoked = False
+
+        # Denial fails closed on prepare().
+        rights.denied = True
+        with pytest.raises(PermissionError, match="denied"):
+            authz.prepare("data.get_fact", INPUTS, dl)
+        rights.denied = False
+
+        # Error precedence in prepare(): identity > status > resolve.
+        identity.err = Problem(401, "id_fail")
+        rights.status_err = Problem(503, "status_down")
+        rights.resolve_err = Problem(503, "resolve_down")
+        with pytest.raises(Problem) as exc1:
+            authz.prepare("data.get_fact", INPUTS, dl)
+        assert exc1.value.code == "id_fail"
+
+        identity.err = None
+        with pytest.raises(Problem) as exc2:
+            authz.prepare("data.get_fact", INPUTS, dl)
+        assert exc2.value.code == "status_down"
+
+        rights.status_err = None
+        with pytest.raises(Problem) as exc3:
+            authz.prepare("data.get_fact", INPUTS, dl)
+        assert exc3.value.code == "resolve_down"
 
 
 def test_wave20_direct_admitted_sources_5tier_ranking_and_brand_award_count():

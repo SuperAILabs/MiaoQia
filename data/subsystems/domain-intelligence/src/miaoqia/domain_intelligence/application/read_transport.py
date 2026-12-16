@@ -44,7 +44,7 @@ RIGHTS_OPERATIONS = {
 }
 
 _admitted = ContextVar("miaoqia_admitted_evidence", default=(frozenset(), "none"))
-_READ_IO_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="mq-read-io")
+_READ_IO_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="mq-read-io")
 _DENIED_HINT_TTL_SECONDS = 300.0
 _DENIED_HINT_MAX_ENTRIES = 256
 
@@ -122,12 +122,6 @@ class ReadAuthorization:
             for sid in sids:
                 self._recently_denied.pop(sid, None)
 
-    def _confirm_with_current(self, current, confirm_req: dict, display: str, remaining_deadline) -> None:
-        current(remaining_deadline)
-        result = self.rights.confirm(confirm_req, deadline=remaining_deadline)
-        if result.get("allowed") is not True or result.get("display") != display:
-            raise PermissionError("authorization expired or revoked")
-
     def _confirm_subset_parallel(
         self, confirm_req: dict, display: str, is_interactive: bool, remaining_deadline
     ) -> None:
@@ -183,8 +177,10 @@ class ReadAuthorization:
 
     def prepare(self, operation, inputs, deadline):
         _admitted.set((frozenset(), "none"))
-        current = self._validate_and_current(operation, deadline, check_current=True)
+        current = self._validate_and_current(operation, deadline, check_current=False)
+        is_interactive = reqctx.current().purpose == INTERACTIVE
         if not inputs:
+            current(deadline)
             return current
 
         try:
@@ -192,7 +188,21 @@ class ReadAuthorization:
         except ValueError:
             raise Problem(503) from None
         request = {"operation": RIGHTS_OPERATIONS[operation], "inputs": [source.dto() for source in groups]}
-        decision = self.rights.resolve(request, deadline=deadline)
+        status_fut = _submit_with_ctx(self.rights.status, deadline=deadline)
+        resolve_fut = _submit_with_ctx(self.rights.resolve, request, deadline=deadline)
+        if is_interactive:
+            try:
+                self.identity.resolve(deadline=deadline)
+            except Exception:
+                status_fut.cancel()
+                resolve_fut.cancel()
+                raise
+        try:
+            status_fut.result()
+        except Exception:
+            resolve_fut.cancel()
+            raise
+        decision = resolve_fut.result()
         if decision.get("allowed") is not True:
             raise PermissionError("source groups denied")
         display = decision.get("display")
@@ -207,7 +217,7 @@ class ReadAuthorization:
         confirm_req = {**request, "receipt": decision["receipt"]}
 
         def confirm(remaining_deadline):
-            self._confirm_with_current(current, confirm_req, display, remaining_deadline)
+            self._confirm_subset_parallel(confirm_req, display, is_interactive, remaining_deadline)
 
         return confirm
 
