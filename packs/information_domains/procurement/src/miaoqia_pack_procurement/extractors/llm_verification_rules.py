@@ -12,6 +12,7 @@ import re
 from miaoqia.sdk import (
     Document,
     ExtractionContext,
+    verify_quote_span,
     verify_quote_span_lenient,
 )
 from miaoqia.sdk import canon as _canon
@@ -396,6 +397,77 @@ def _verify_quote_in_block_row(
     return None
 
 
+def _block_row_text(doc: Document, block_index: int, row_index: int | None = None) -> str:
+    if isinstance(block_index, bool) or not isinstance(block_index, int) or not (0 <= block_index < len(doc.blocks)):
+        return ""
+    blk = doc.blocks[block_index]
+    if not isinstance(blk, dict):
+        return ""
+    if blk.get("kind") != "table":
+        return str(blk.get("text") or "") if row_index is None else ""
+    rows = blk.get("rows")
+    if not isinstance(rows, list):
+        return ""
+    target_rows = (
+        [(row_index, rows[row_index])]
+        if row_index is not None and not isinstance(row_index, bool) and isinstance(row_index, int) and 0 <= row_index < len(rows)
+        else list(enumerate(rows))
+    )
+    parts: list[str] = []
+    seen_origins: set[tuple[int, int]] = set()
+    for r_i, row in target_rows:
+        if not isinstance(row, list):
+            continue
+        for c_i, cell in enumerate(row):
+            if not isinstance(cell, dict):
+                continue
+            cov = cell.get("covered_by")
+            orig_r, orig_c = (
+                (cov["row"], cov["col"])
+                if isinstance(cov, dict) and isinstance(cov.get("row"), int) and isinstance(cov.get("col"), int)
+                else (r_i, c_i)
+            )
+            if (orig_r, orig_c) in seen_origins:
+                continue
+            seen_origins.add((orig_r, orig_c))
+            if 0 <= orig_r < len(rows) and isinstance(rows[orig_r], list) and 0 <= orig_c < len(rows[orig_r]):
+                orig_cell = rows[orig_r][orig_c]
+                if isinstance(orig_cell, dict) and not orig_cell.get("covered_by"):
+                    ctext = str(orig_cell.get("text") or "").strip()
+                    if ctext:
+                        parts.append(ctext)
+    return " ".join(parts)
+
+
+def _resolve_title_locator(
+    doc: Document,
+    anchor_title_locator: dict | None,
+    anchor_title_text: str | None = None,
+    *,
+    fact: dict | None = None,
+    base_fact: dict | None = None,
+    evidence: dict[str, dict] | None = None,
+    base_evidence: dict[str, dict] | None = None,
+) -> dict | None:
+    if isinstance(anchor_title_locator, dict) and isinstance(anchor_title_locator.get("block"), int) and not isinstance(anchor_title_locator.get("block"), bool):
+        return anchor_title_locator
+    title_obj = (fact or {}).get("title") or (base_fact or {}).get("title")
+    if isinstance(title_obj, dict):
+        title_ref = (title_obj.get("prov") or {}).get("evidence_ref") if isinstance(title_obj.get("prov"), dict) else None
+        if isinstance(title_ref, str):
+            tev = (evidence or {}).get(title_ref) or (base_evidence or {}).get(title_ref)
+            if isinstance(tev, dict) and isinstance(tev.get("locator"), dict):
+                return tev["locator"]
+    title_txt = anchor_title_text or (title_obj.get("value") if isinstance(title_obj, dict) else None)
+    if isinstance(title_txt, str) and title_txt.strip():
+        sp = verify_quote_span(doc, title_txt.strip())
+        if sp is not None:
+            return sp.locator()
+    if doc.blocks and isinstance(doc.blocks[0], dict) and doc.blocks[0].get("kind") == "heading":
+        return {"block": 0}
+    return None
+
+
 def _doc_has_substantive_body(doc: Document, anchor_title_locator: dict | None) -> bool:
     title_block = anchor_title_locator.get("block") if isinstance(anchor_title_locator, dict) else None
     if not isinstance(title_block, int) or isinstance(title_block, bool):
@@ -549,7 +621,7 @@ def _is_inflated_total_investment_budget(budget: dict | None, max_price: dict | 
         return False
 
 
-def _collect_doc_and_fact_amounts(doc: Document, facts: list[dict | None]) -> list[Decimal]:
+def _collect_text_and_fact_amounts(texts: list[str], facts: list[dict | None]) -> list[Decimal]:
     amounts: list[Decimal] = []
 
     def _add_cny(m: object) -> None:
@@ -574,13 +646,33 @@ def _collect_doc_and_fact_amounts(doc: Document, facts: list[dict | None]) -> li
                 for br in lot.get("bid_results") or []:
                     if isinstance(br, dict):
                         _add_cny(br.get("price"))
-    for unit in doc.units():
-        for m in _MONEY_MENTION_RE.finditer(unit.text):
+    for txt in texts:
+        for m in _MONEY_MENTION_RE.finditer(txt):
             try:
-                amounts.append(Decimal(m.group(1).replace(",", "")) * _BRIEF_MONEY_UNITS[m.group(2)])
+                amounts.append(Decimal(re.sub(r"[,\s]+", "", m.group(1))) * _BRIEF_MONEY_UNITS[m.group(2)])
             except (InvalidOperation, KeyError):
                 pass
     return amounts
+
+
+def _collect_doc_and_fact_amounts(doc: Document, facts: list[dict | None]) -> list[Decimal]:
+    return _collect_text_and_fact_amounts([u.text for u in doc.units()], facts)
+
+
+def _fact_requirement_texts(facts: list[dict | None]) -> str:
+    parts: list[str] = []
+    for fobj in facts:
+        if not isinstance(fobj, dict):
+            continue
+        for lot in fobj.get("lots") or ():
+            if not isinstance(lot, dict):
+                continue
+            for req in lot.get("requirements") or ():
+                if isinstance(req, dict):
+                    desc = req.get("description")
+                    if isinstance(desc, dict) and isinstance(desc.get("value"), str):
+                        parts.append(desc["value"])
+    return " ".join(parts)
 
 
 def _brief_claims_grounded(
@@ -588,13 +680,20 @@ def _brief_claims_grounded(
     doc: Document,
     verified_fact: dict,
     base_fact: dict | None,
+    *,
+    cited_text: str | None = None,
 ) -> str | None:
     """Reject summary containing fabricated qualification, SME, or OEM-authorization claims."""
-    compact_doc = re.sub(r"\s+", "", _doc_full_text(doc)).upper()
+    source_scope = (
+        f"{cited_text} {_fact_requirement_texts([verified_fact, base_fact])}"
+        if cited_text is not None
+        else _doc_full_text(doc)
+    )
+    compact_scope = re.sub(r"\s+", "", source_scope).upper()
     for m in _QUAL_CLAIM_RE.finditer(summary):
         tok = re.sub(r"\s+", "", m.group(0)).upper()
-        if tok not in compact_doc:
-            return f"决策摘要包含原文未核验的资质/认证声明：{m.group(0)!r}"
+        if tok not in compact_scope:
+            return f"决策摘要包含未在引用来源核验的资质/认证声明：{m.group(0)!r}"
 
     def _has_flag(key: str) -> bool:
         for fobj in (verified_fact, base_fact):
@@ -612,11 +711,11 @@ def _brief_claims_grounded(
                             return True
         return False
 
-    if _BRIEF_SME_CLAIM_PHRASE in summary and _BRIEF_SME_CLAIM_PHRASE not in compact_doc and not _has_flag("sme_reserved"):
-        return f"决策摘要包含原文未核验的政策声明：{_BRIEF_SME_CLAIM_PHRASE!r}"
+    if _BRIEF_SME_CLAIM_PHRASE in summary and _BRIEF_SME_CLAIM_PHRASE not in compact_scope and not _has_flag("sme_reserved"):
+        return f"决策摘要包含未在引用来源核验的政策声明：{_BRIEF_SME_CLAIM_PHRASE!r}"
     for phrase in _BRIEF_AUTH_CLAIM_PHRASES:
-        if phrase in summary and phrase not in compact_doc and not _has_flag("authorization_required"):
-            return f"决策摘要包含原文未核验的授权声明：{phrase!r}"
+        if phrase in summary and phrase not in compact_scope and not _has_flag("authorization_required"):
+            return f"决策摘要包含未在引用来源核验的授权声明：{phrase!r}"
     return None
 
 
@@ -658,11 +757,15 @@ def _verify_decision_brief(
                 )
                 return None
 
-    if (claim_err := _brief_claims_grounded(summary, doc, verified_fact, base_fact)) is not None:
-        _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", claim_err)
-        return None
-
-    has_body = _doc_has_substantive_body(doc, _anchor_title_locator)
+    resolved_title_loc = _resolve_title_locator(
+        doc,
+        _anchor_title_locator,
+        _anchor_title_text,
+        fact=verified_fact,
+        base_fact=base_fact,
+        evidence=ctx.evidence,
+    )
+    has_body = _doc_has_substantive_body(doc, resolved_title_loc)
     primary_span: Span | None = None
     if "citations" in raw_brief and raw_brief.get("citations") is not None:
         raw_cits = raw_brief.get("citations")
@@ -670,6 +773,7 @@ def _verify_decision_brief(
             _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要必须提供 1 到 6 条结构化正文引用")
             return None
         verified_spans: list[Span] = []
+        cited_texts: list[str] = []
         for idx, cit in enumerate(raw_cits):
             if not isinstance(cit, dict):
                 _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用格式非法")
@@ -685,22 +789,49 @@ def _verify_decision_brief(
             if sp is None:
                 _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用未在对应正文块/行逐字命中：{ev_q!r}")
                 return None
+            unit_txt = _block_row_text(doc, b_idx, r_idx)
+            cited_texts.append(unit_txt)
+            if (cit_claim_err := _brief_claims_grounded(
+                claim_txt, doc, verified_fact, base_fact, cited_text=unit_txt,
+            )) is not None:
+                _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用论断与该块原文不符：{cit_claim_err}")
+                return None
+            claim_money = list(_MONEY_MENTION_RE.finditer(claim_txt))
+            if claim_money:
+                cit_amounts = _collect_text_and_fact_amounts([unit_txt], [verified_fact, base_fact])
+                for cm in claim_money:
+                    try:
+                        cval = Decimal(re.sub(r"[,\s]+", "", cm.group(1))) * _BRIEF_MONEY_UNITS[cm.group(2)]
+                    except (InvalidOperation, KeyError):
+                        _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用包含不可解析金额：{cm.group(0)!r}")
+                        return None
+                    if not any(abs(cval - k) <= _BRIEF_NUMERIC_TOLERANCE for k in cit_amounts):
+                        _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用金额未在该引用块核验：{cm.group(0)!r}")
+                        return None
             verified_spans.append(sp)
         non_title_spans = [
             sp for sp in verified_spans
-            if not _locator_is_title_only(sp.locator(), _anchor_title_locator)
+            if not _locator_is_title_only(sp.locator(), resolved_title_loc)
         ]
         if has_body and not non_title_spans:
             _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "存在正文块时禁止决策摘要仅锚定标题")
             return None
+        if (claim_err := _brief_claims_grounded(
+            summary, doc, verified_fact, base_fact, cited_text=" ".join(cited_texts),
+        )) is not None:
+            _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", claim_err)
+            return None
         primary_span = non_title_spans[0] if non_title_spans else verified_spans[0]
     else:
+        if (claim_err := _brief_claims_grounded(summary, doc, verified_fact, base_fact)) is not None:
+            _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", claim_err)
+            return None
         ev_quote, hint_block = _unwrap_quote(raw_brief.get("evidence_quote"), _hint_block(raw_brief, "evidence"))
         span = verify_quote_span_lenient(doc, ev_quote, hint_block=hint_block) if ev_quote else None
         if span is None:
             _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要缺少原文逐字锚定证据（已禁止回退标题锚定）")
             return None
-        if has_body and _locator_is_title_only(span.locator(), _anchor_title_locator):
+        if has_body and _locator_is_title_only(span.locator(), resolved_title_loc):
             _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "存在正文块时禁止决策摘要仅锚定标题")
             return None
         primary_span = span
@@ -1803,13 +1934,14 @@ class DecisionBriefGroundingRule(VerificationRule):
             state.fact.pop("decision_brief", None)
             _warn(state.warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", "决策摘要缺少证据引用")
             return
-        title_obj = state.fact.get("title") or (state.base_fact or {}).get("title")
-        title_ref = ((title_obj.get("prov") or {}).get("evidence_ref")) if isinstance(title_obj, dict) else None
-        title_loc = None
-        if isinstance(title_ref, str):
-            tev = state.ctx.evidence.get(title_ref) or (state.base_evidence or {}).get(title_ref)
-            if isinstance(tev, dict) and isinstance(tev.get("locator"), dict):
-                title_loc = tev["locator"]
+        title_loc = _resolve_title_locator(
+            state.doc,
+            None,
+            fact=state.fact,
+            base_fact=state.base_fact,
+            evidence=state.ctx.evidence,
+            base_evidence=state.base_evidence,
+        )
         db_loc = TableRowLocalityRule._resolve_locator(state, prov)
         if _doc_has_substantive_body(state.doc, title_loc) and _locator_is_title_only(db_loc, title_loc):
             state.fact.pop("decision_brief", None)

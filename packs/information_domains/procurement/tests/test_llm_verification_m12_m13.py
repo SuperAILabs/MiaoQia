@@ -617,6 +617,75 @@ def test_p0_1_structured_decision_brief_citations_and_hospital_license_guard():
     assert c4.evidence[ev_ref]["locator"]["block"] == 1
     assert set(c4.evidence) == {ref for _, ref in evidence_links(r4.facts)}
 
+    # 5. Title-only citation when base_evidence is omitted (None) -> still resolved & REJECTED!
+    c5 = ExtractionContext(doc, "proc.llm-cleaner@0.9.0")
+    r5 = verify_model_extraction(
+        doc,
+        c5,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "decision_brief": {
+                "summary": "某市人民医院采购3.0T超导磁共振设备。",
+                "citations": [{"claim": "项目名称", "block_index": 0, "row_index": None, "evidence_quote": "某市人民医院3.0T超导磁共振设备采购招标公告"}],
+            },
+        },
+        base_fact=base_fact,
+        base_evidence=None,
+    )
+    assert "decision_brief" not in r5.facts[0]
+
+    # 6. Citation claim mismatching its cited block OR summary laundering qualification from an uncited boilerplate block -> REJECTED!
+    doc_boiler = Document({
+        "doc_id": "doc_p0_1_boiler",
+        "snapshot_ref": "snp_" + "j" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某市人民医院设备采购招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：某市人民医院；预算金额：500万元。"},
+            {"index": 2, "kind": "paragraph", "text": "友情提示：其他工程类项目曾因未提供安全生产许可证被退回，本项目为货物采购不适用。"},
+        ],
+    })
+    cb_ctx = ExtractionContext(doc_boiler, "proc.tender-notice@0.5.20")
+    tb_sp = verify_quote_span(doc_boiler, "某市人民医院设备采购招标公告")
+    base_boiler = {"notice_type": "tender", "title": cb_ctx.text(tb_sp, method="rule"), "lots": [{"lot_key": "1"}]}
+
+    # 6a: Uncited block 2 mentions 安全生产许可证, summary claims it while only citing block 1 -> REJECTED!
+    c6a = ExtractionContext(doc_boiler, "proc.llm-cleaner@0.9.0")
+    r6a = verify_model_extraction(
+        doc_boiler,
+        c6a,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "decision_brief": {
+                "summary": "某市人民医院采购设备，预算500万元，投标人须具备安全生产许可证。",
+                "citations": [{"claim": "预算500万元", "block_index": 1, "row_index": None, "evidence_quote": "预算金额：500万元"}],
+            },
+        },
+        base_fact=base_boiler,
+        base_evidence=cb_ctx.evidence,
+    )
+    assert "decision_brief" not in r6a.facts[0]
+
+    # 6b: Citation claim itself asserts 安全生产许可证 against block 1 -> REJECTED!
+    c6b = ExtractionContext(doc_boiler, "proc.llm-cleaner@0.9.0")
+    r6b = verify_model_extraction(
+        doc_boiler,
+        c6b,
+        {
+            "is_procurement_notice": True,
+            "notice_type": "tender",
+            "decision_brief": {
+                "summary": "某市人民医院采购设备，预算500万元。",
+                "citations": [{"claim": "须具备安全生产许可证", "block_index": 1, "row_index": None, "evidence_quote": "预算金额：500万元"}],
+            },
+        },
+        base_fact=base_boiler,
+        base_evidence=cb_ctx.evidence,
+    )
+    assert "decision_brief" not in r6b.facts[0]
+
 
 def test_p0_2_cross_lot_bid_result_and_lot_budget_item_locality():
     """P0-2: TableRowLocalityRule blocks cross-lot bid_results, lot budget theft, and cross-row item attributes."""

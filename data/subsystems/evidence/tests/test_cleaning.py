@@ -3279,6 +3279,38 @@ def test_p1_1_tail_clamping_blocked_for_second_call_and_0_9_claim_guards(cleanin
         assert res.prompt_tokens + res.completion_tokens == 80
         assert res.budget_exhausted is True
 
+    # Cross-invocation / cross-cron guard: two separate CLI/cron runs (limit=1 each) under daily_token_budget=100
+    # must NOT charge 80 + 80 = 160 across runs; Run 2 must execute 0 LLM calls and set budget_exhausted=True!
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        conn.execute(text("DELETE FROM evd_cleaning_budget_reservations"))
+        conn.execute(text("DELETE FROM evd_cleaning_runs"))
+        conn.execute(text("DELETE FROM evd_cleaning_leases"))
+    calls = 0
+    r_cron1 = clean_snapshots_with_llm(
+        database, store, PACKS, EightyTokenProposer(), limit=1, workers=1, daily_token_budget=100,
+        cleaner_version="proc.llm-cleaner@0.9.9",
+    )
+    assert calls == 1 and r_cron1.prompt_tokens + r_cron1.completion_tokens == 80
+    r_cron2 = clean_snapshots_with_llm(
+        database, store, PACKS, EightyTokenProposer(), limit=1, workers=1, daily_token_budget=100,
+        cleaner_version="proc.llm-cleaner@0.9.9",
+    )
+    assert calls == 1
+    assert r_cron2.scanned == 0 and r_cron2.budget_exhausted is True
+
+    # Final-item exhaustion in limit=1: when the sole candidate in limit=1 settles >= daily_token_budget,
+    # summary.budget_exhausted must immediately report True!
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        conn.execute(text("DELETE FROM evd_cleaning_budget_reservations"))
+        conn.execute(text("DELETE FROM evd_cleaning_runs"))
+        conn.execute(text("DELETE FROM evd_cleaning_leases"))
+    calls = 0
+    r_last = clean_snapshots_with_llm(
+        database, store, PACKS, EightyTokenProposer(), limit=1, workers=1, daily_token_budget=60,
+        cleaner_version="proc.llm-cleaner@0.9.10",
+    )
+    assert calls == 1 and r_last.budget_exhausted is True
+
     # Verify _next_overlay_version emits proc.llm-cleaner@0.9.1 even when 0.8.1..0.8.10 exist,
     # and _claim_candidates at 0.9.0 does NOT re-claim complete 0.8.0 medical_equipment/auth/amendment rows or non_procurement rows.
     s_complete_080 = snaps[0].snapshot_ref

@@ -1026,7 +1026,17 @@ def _reserve_daily_budget(
     if remaining <= 0:
         return None, 0
     if remaining < need:
-        if not (allow_partial and inflight == 0):
+        settled_today = int(
+            conn.execute(
+                text("""
+                    SELECT count(*)
+                    FROM evd_cleaning_budget_reservations
+                    WHERE budget_day = CURRENT_DATE
+                      AND status = 'settled'
+                """)
+            ).scalar_one()
+        )
+        if not (allow_partial and inflight == 0 and settled_today == 0):
             return None, 0
         reserve_amt = remaining
     else:
@@ -2524,6 +2534,21 @@ def clean_snapshots_with_llm(
                 cleaner_version=cleaner_version,
                 owner_id=lease_owner,
             )
+        if daily_token_budget is not None and daily_token_budget >= 0 and not summary.budget_exhausted:
+            with database.tx() as conn:
+                inflight_end = int(
+                    conn.execute(
+                        text("""
+                            SELECT coalesce(sum(reserved_tokens), 0)
+                            FROM evd_cleaning_budget_reservations
+                            WHERE budget_day = CURRENT_DATE
+                              AND status = 'reserved'
+                              AND expires_at > now()
+                        """)
+                    ).scalar_one()
+                )
+                if _daily_tokens_used(conn) + inflight_end >= daily_token_budget:
+                    summary.budget_exhausted = True
 
     summary.fields_added = dict(field_counter)
     return summary

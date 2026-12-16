@@ -149,6 +149,7 @@ class Materializer:
                 },
             )
             old_cids: list[str] = []
+            promoted_dup_fids: list[str] = []
             if pack_id == "INF-PROC" and object_type == "tendering.notice":
                 old_cids = sorted(
                     {
@@ -160,36 +161,97 @@ class Materializer:
                         if r[0]
                     }
                 )
-                dup_fids = [
-                    str(r)
+                dup_rows = [
+                    dict(r)
                     for r in conn.execute(
-                        text("SELECT fact_id FROM dom_notice_canonical_keys WHERE content_dup_of = :f"),
-                        {"f": fact_id},
-                    ).scalars().all()
-                    if r
-                ]
-                if dup_fids:
-                    conn.execute(
                         text("""
-                            UPDATE dom_notice_canonical_keys
-                            SET is_content_dup = false,
-                                content_dup_of = NULL
-                            WHERE fact_id = ANY(:fids)
+                            SELECT k.fact_id, k.fact_version, k.source_id, k.stage_bucket, k.subproject_token,
+                                   k.body_sha256, k.body_simhash, k.core_title_norm, k.effective_pub_at
+                            FROM dom_notice_canonical_keys k
+                            WHERE k.content_dup_of = :f
+                            ORDER BY k.effective_pub_at ASC NULLS LAST, k.fact_id ASC
                         """),
-                        {"fids": dup_fids},
-                    )
-                    conn.execute(
-                        text("UPDATE dom_project_cluster_members SET is_content_dup = false WHERE fact_id = ANY(:fids) AND is_content_dup"),
-                        {"fids": dup_fids},
-                    )
-                    conn.execute(
-                        text("UPDATE dom_award_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
-                        {"fids": dup_fids},
-                    )
-                    conn.execute(
-                        text("UPDATE dom_award_brand_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
-                        {"fids": dup_fids},
-                    )
+                        {"f": fact_id},
+                    ).mappings().all()
+                    if r.get("fact_id")
+                ]
+                if dup_rows:
+                    from ..domain.clustering import simhash_hamming
+                    from .clusters import _extract_multi_winner_table_sig
+
+                    sig_cache: dict[str, object] = {}
+
+                    def _multi_sig(row_d: dict):
+                        fid_k = str(row_d["fact_id"])
+                        if fid_k not in sig_cache:
+                            cnt = conn.execute(
+                                text("SELECT content FROM dom_fact_versions WHERE fact_id = :f AND version = :v"),
+                                {"f": fid_k, "v": int(row_d["fact_version"])},
+                            ).scalar_one_or_none()
+                            sig_cache[fid_k] = _extract_multi_winner_table_sig(cnt) if isinstance(cnt, dict) else None
+                        return sig_cache[fid_k]
+
+                    promoted_primaries: list[dict] = []
+                    repointed_dups: list[tuple[str, str]] = []
+                    for drow in dup_rows:
+                        matched_primary: str | None = None
+                        for prim in promoted_primaries:
+                            if prim["source_id"] != drow["source_id"] or prim["stage_bucket"] != drow["stage_bucket"]:
+                                continue
+                            same_sub = (prim.get("subproject_token") or None) == (drow.get("subproject_token") or None)
+                            is_body_dup = same_sub and (
+                                prim["body_sha256"] == drow["body_sha256"]
+                                or (
+                                    bool(prim["core_title_norm"])
+                                    and prim["core_title_norm"] == drow["core_title_norm"]
+                                    and simhash_hamming(int(prim["body_simhash"]), int(drow["body_simhash"])) <= 2
+                                )
+                            )
+                            if not is_body_dup:
+                                p_sig = _multi_sig(prim)
+                                is_body_dup = p_sig is not None and p_sig == _multi_sig(drow)
+                            if is_body_dup:
+                                matched_primary = str(prim["fact_id"])
+                                break
+                        if matched_primary is None:
+                            promoted_primaries.append(drow)
+                        else:
+                            repointed_dups.append((str(drow["fact_id"]), matched_primary))
+
+                    promoted_dup_fids = [str(p["fact_id"]) for p in promoted_primaries]
+                    if promoted_dup_fids:
+                        conn.execute(
+                            text("""
+                                UPDATE dom_notice_canonical_keys
+                                SET is_content_dup = false,
+                                    content_dup_of = NULL,
+                                    updated_at = now()
+                                WHERE fact_id = ANY(:fids)
+                            """),
+                            {"fids": promoted_dup_fids},
+                        )
+                        conn.execute(
+                            text("UPDATE dom_project_cluster_members SET is_content_dup = false WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                            {"fids": promoted_dup_fids},
+                        )
+                        conn.execute(
+                            text("UPDATE dom_award_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                            {"fids": promoted_dup_fids},
+                        )
+                        conn.execute(
+                            text("UPDATE dom_award_brand_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                            {"fids": promoted_dup_fids},
+                        )
+                    for child_fid, new_prim_fid in repointed_dups:
+                        conn.execute(
+                            text("""
+                                UPDATE dom_notice_canonical_keys
+                                SET content_dup_of = :prim,
+                                    updated_at = now()
+                                WHERE fact_id = :fid
+                            """),
+                            {"fid": child_fid, "prim": new_prim_fid},
+                        )
                 for stmt in (
                     "DELETE FROM dom_proc_notices_current WHERE fact_id = :f",
                     "DELETE FROM dom_award_lines WHERE fact_id = :f",
@@ -219,14 +281,51 @@ class Materializer:
                     revision_ref=revision_ref,
                     reason_code=reason_code,
                 )
+                refresh_notice_fids: set[str] = set(promoted_dup_fids)
                 if old_cids:
                     from .award_lines import recompute_cluster_award_lines
                     from .clusters import _advisory_lock_keys, _recompute_or_delete_cluster
 
                     _advisory_lock_keys(conn, "pcl:", old_cids)
                     for cid in old_cids:
-                        if _recompute_or_delete_cluster(conn, cid) is not None:
+                        recomputed = _recompute_or_delete_cluster(conn, cid)
+                        if recomputed is not None:
                             recompute_cluster_award_lines(conn, cid)
+                            rep_fid = recomputed.get("rep_fact_id")
+                            if isinstance(rep_fid, str) and rep_fid:
+                                refresh_notice_fids.add(rep_fid)
+                refresh_notice_fids.discard(fact_id)
+                if refresh_notice_fids:
+                    surv_rows = conn.execute(
+                        text("""
+                            SELECT f.id, v.version, v.schema_version, v.snapshot_ref, v.revision_ref, v.changed_fields, v.rights_tags
+                            FROM dom_facts f
+                            JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                            WHERE f.id = ANY(:fids)
+                              AND f.info_domain = :d
+                              AND f.object_type = 'tendering.notice'
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM dom_fact_retractions fr
+                                  WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                              )
+                            ORDER BY f.id
+                        """),
+                        {"fids": sorted(refresh_notice_fids), "d": pack_id},
+                    ).all()
+                    for srow in surv_rows:
+                        refresh_data = {
+                            "info_domain": pack_id,
+                            "fact_id": str(srow[0]),
+                            "fact_version": int(srow[1]),
+                            "schema_version": srow[2],
+                            "snapshot_ref": srow[3],
+                            "revision_ref": srow[4],
+                            "changed_fields": list(srow[5] or ()),
+                            "rights_tags": list(srow[6] or ()),
+                            "object_type": "tendering.notice",
+                        }
+                        payloads.validator(FACT_UPSERTED, {}).validate(refresh_data)
+                        writer.append(conn, outbox.Event(type=FACT_UPSERTED, subject=str(srow[0]), partition_key=str(srow[0]), data=refresh_data))
             retracted.append(fact_id)
         return retracted
 

@@ -375,8 +375,9 @@ def test_multi_notice_project_retraction_convergence_and_revival(plane):
         assert conn.execute(text("SELECT count(*) FROM dom_fact_retractions")).scalar_one() == 0
 
 
-def test_retracting_cluster_rep_reactives_content_dup_and_award_lines(plane):
+def test_retracting_cluster_rep_reactives_content_dup_and_award_lines(plane, export):
     evd_db, dom_db, _, _, _ = plane
+    proj_handler, _, _ = export
     source_id = "official-qzygjy"
     _ingest_corpus_sample(
         plane,
@@ -392,20 +393,29 @@ def test_retracting_cluster_rep_reactives_content_dup_and_award_lines(plane):
         url="https://example.invalid/retract/dup-2",
     )
     rev_idx, ret_idx = _deliver_new_evidence_events(plane, revised_from=rev_idx, retracted_from=ret_idx)
+    _ingest_corpus_sample(
+        plane,
+        "official-building-award-20261026",
+        source_id=source_id,
+        url="https://example.invalid/retract/dup-3",
+    )
+    rev_idx, ret_idx = _deliver_new_evidence_events(plane, revised_from=rev_idx, retracted_from=ret_idx)
 
     with reqctx.use(reqctx.service("test")), dom_db.tx() as conn:
         key_rows = conn.execute(
             text("""
                 SELECT fact_id, is_content_dup, content_dup_of
                 FROM dom_notice_canonical_keys
-                ORDER BY is_content_dup ASC, fact_id ASC
+                ORDER BY is_content_dup ASC, effective_pub_at ASC NULLS LAST, fact_id ASC
             """)
         ).all()
-        assert len(key_rows) == 2
+        assert len(key_rows) == 3
         rep_id = key_rows[0].fact_id
         dup_id = key_rows[1].fact_id
+        dup3_id = key_rows[2].fact_id
         assert key_rows[0].is_content_dup is False
         assert key_rows[1].is_content_dup is True and key_rows[1].content_dup_of == rep_id
+        assert key_rows[2].is_content_dup is True and key_rows[2].content_dup_of == rep_id
         assert conn.execute(
             text("SELECT bool_or(is_project_active) FROM dom_award_lines WHERE fact_id = :fid"),
             {"fid": dup_id},
@@ -414,14 +424,19 @@ def test_retracting_cluster_rep_reactives_content_dup_and_award_lines(plane):
             text("SELECT snapshot_ref FROM dom_fact_versions WHERE fact_id = :f AND version = 1"),
             {"f": rep_id},
         ).scalar_one()
+        dup2_snap = conn.execute(
+            text("SELECT snapshot_ref FROM dom_fact_versions WHERE fact_id = :f AND version = 1"),
+            {"f": dup_id},
+        ).scalar_one()
 
+    up_before = len(_events(dom_db, "domain.fact.upserted.v1"))
     retract_snapshot(
         evd_db,
         snapshot_id=rep_snap,
         packs_dir=PACKS_DIR,
         reason_code="non_procurement_directory",
     )
-    _deliver_new_evidence_events(plane, revised_from=rev_idx, retracted_from=ret_idx)
+    rev_idx, ret_idx = _deliver_new_evidence_events(plane, revised_from=rev_idx, retracted_from=ret_idx)
 
     with reqctx.use(reqctx.service("test")), dom_db.tx() as conn:
         surv = conn.execute(
@@ -429,15 +444,29 @@ def test_retracting_cluster_rep_reactives_content_dup_and_award_lines(plane):
             {"fid": dup_id},
         ).one()
         assert surv.is_content_dup is False and surv.content_dup_of is None
+        surv3 = conn.execute(
+            text("SELECT is_content_dup, content_dup_of FROM dom_notice_canonical_keys WHERE fact_id = :fid"),
+            {"fid": dup3_id},
+        ).one()
+        # 3rd identical copy must remain is_content_dup=True and re-point to dup_id (never double-activated!).
+        assert surv3.is_content_dup is True and surv3.content_dup_of == dup_id
         mem_dup = conn.execute(
             text("SELECT is_content_dup FROM dom_project_cluster_members WHERE fact_id = :fid"),
             {"fid": dup_id},
         ).scalar_one()
         assert mem_dup is False
         assert conn.execute(
+            text("SELECT is_content_dup FROM dom_project_cluster_members WHERE fact_id = :fid"),
+            {"fid": dup3_id},
+        ).scalar_one() is True
+        assert conn.execute(
             text("SELECT bool_and(is_project_active) AND bool_and(is_stage_active) FROM dom_award_lines WHERE fact_id = :fid"),
             {"fid": dup_id},
         ).scalar_one() is True
+        assert conn.execute(
+            text("SELECT bool_or(is_project_active) OR bool_or(is_stage_active) FROM dom_award_lines WHERE fact_id = :fid"),
+            {"fid": dup3_id},
+        ).scalar_one() is False
         cluster_rep = conn.execute(
             text("""
                 SELECT c.rep_fact_id
@@ -448,3 +477,36 @@ def test_retracting_cluster_rep_reactives_content_dup_and_award_lines(plane):
             {"fid": dup_id},
         ).scalar_one()
         assert cluster_rep == dup_id
+
+    # Verify FACT_UPSERTED was emitted for the surviving cluster rep so search_projection updates OpenSearch INV-07 fields!
+    new_ups = _events(dom_db, "domain.fact.upserted.v1")[up_before:]
+    dup_up = next((e for e in new_ups if e["subject"] == dup_id), None)
+    assert dup_up is not None
+    proj_muts = {m["ref"]["id"]: m for m in _mutations(proj_handler, dup_up)}
+    assert proj_muts[dup_id]["withdrawn"] is False
+    assert proj_muts[dup_id]["is_content_dup"] is False
+    assert proj_muts[dup_id]["is_cluster_rep"] is True
+    assert proj_muts[dup3_id]["is_content_dup"] is True
+    assert proj_muts[dup3_id]["is_cluster_rep"] is False
+
+    # Chained second retraction: retracting dup_id now promotes dup3_id cleanly and re-projects it in OpenSearch!
+    up_before_2 = len(_events(dom_db, "domain.fact.upserted.v1"))
+    retract_snapshot(
+        evd_db,
+        snapshot_id=dup2_snap,
+        packs_dir=PACKS_DIR,
+        reason_code="non_procurement_directory",
+    )
+    _deliver_new_evidence_events(plane, revised_from=rev_idx, retracted_from=ret_idx)
+    with reqctx.use(reqctx.service("test")), dom_db.tx() as conn:
+        fin3 = conn.execute(
+            text("SELECT is_content_dup, content_dup_of FROM dom_notice_canonical_keys WHERE fact_id = :fid"),
+            {"fid": dup3_id},
+        ).one()
+        assert fin3.is_content_dup is False and fin3.content_dup_of is None
+    new_ups_2 = _events(dom_db, "domain.fact.upserted.v1")[up_before_2:]
+    dup3_up = next((e for e in new_ups_2 if e["subject"] == dup3_id), None)
+    assert dup3_up is not None
+    proj_muts_2 = {m["ref"]["id"]: m for m in _mutations(proj_handler, dup3_up)}
+    assert proj_muts_2[dup3_id]["is_content_dup"] is False
+    assert proj_muts_2[dup3_id]["is_cluster_rep"] is True
