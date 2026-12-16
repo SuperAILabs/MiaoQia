@@ -33,9 +33,10 @@ def main(argv=None):
     parser.add_argument("--limit", type=int, default=0, help="最多扫描条数（0表示全量扫描）")
     parser.add_argument("--after", default="", help="断点起始标识")
     parser.add_argument("--categories", default="", help="仅用于--refresh-current-notices：逗号分隔品类过滤")
+    parser.add_argument("--emit-search-refresh", action="store_true", help="仅用于--refresh-current-notices：仅为字段发生变化的公告补发OpenSearch投影刷新事件")
     args = parser.parse_args(argv)
-    if args.categories and not args.refresh_current_notices:
-        parser.error("--categories 仅能与 --refresh-current-notices 联合使用")
+    if (args.categories or args.emit_search_refresh) and not args.refresh_current_notices:
+        parser.error("--categories / --emit-search-refresh 仅能与 --refresh-current-notices 联合使用")
     if (args.force_recheck or args.mint_singleton_optional_buyer) and not args.relink_pending:
         parser.error("--force-recheck / --mint-singleton-optional-buyer 仅能与 --relink-pending 联合使用")
     mode_count = sum(
@@ -77,7 +78,12 @@ def main(argv=None):
             elif args.refresh_current_notices:
                 cats = [c.strip() for c in args.categories.split(",") if c.strip()] if args.categories else None
                 results = refresh_current_notices(
-                    database, batch_size=args.batch_size, limit=args.limit, after=args.after, categories=cats,
+                    database,
+                    batch_size=args.batch_size,
+                    limit=args.limit,
+                    after=args.after,
+                    categories=cats,
+                    emit_search_refresh=args.emit_search_refresh,
                 )
             elif args.consolidate_splits:
                 results = consolidate_split_projects(

@@ -455,6 +455,7 @@ def refresh_current_notices(
     limit: int = 0,
     after: str = "",
     categories: list[str] | tuple[str, ...] | None = None,
+    emit_search_refresh: bool = False,
 ) -> dict:
     """Re-project existing dom_proc_notices_current rows from current dom_fact_versions zero-token."""
     if not 1 <= batch_size <= 2000:
@@ -467,10 +468,37 @@ def refresh_current_notices(
 
     scanned = 0
     updated = 0
+    purged_retracted = 0
+    search_refreshed = 0
     cursor = after
 
     cat_join = "JOIN dom_proc_notices_current c ON c.fact_id = f.id" if norm_cats else ""
     cat_where = "AND c.categories && CAST(:categories AS text[])" if norm_cats else ""
+
+    if not after and not norm_cats:
+        with database.tx() as conn:
+            del_res = conn.execute(
+                text("""
+                    DELETE FROM dom_proc_notices_current cur
+                    USING dom_facts f, dom_fact_retractions fr
+                    WHERE cur.fact_id = f.id
+                      AND fr.fact_id = f.id
+                      AND fr.fact_version >= f.current_version
+                """)
+            )
+            purged_retracted = int(del_res.rowcount or 0)
+
+    def _proj_sig(r) -> tuple:
+        return (
+            r.method,
+            r.procurement_category,
+            tuple(r.categories or ()),
+            r.region_code,
+            r.budget_cny,
+            r.award_amount_cny,
+            r.candidate_rank1_amount_cny,
+            r.bid_submission_at,
+        )
 
     while limit == 0 or scanned < limit:
         fetch = batch_size if limit == 0 else min(batch_size, limit - scanned)
@@ -486,6 +514,10 @@ def refresh_current_notices(
                     {cat_join}
                     WHERE f.info_domain = 'INF-PROC'
                       AND f.object_type = 'tendering.notice'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                      )
                       AND f.id COLLATE "C" > :after
                       {cat_where}
                     ORDER BY f.id COLLATE "C"
@@ -495,17 +527,53 @@ def refresh_current_notices(
             ).all()
             if not rows:
                 break
+            batch_ids = [str(r.id) for r in rows]
+            before_sigs: dict[str, tuple] = {}
+            if emit_search_refresh:
+                before_sigs = {
+                    str(sr.fact_id): _proj_sig(sr)
+                    for sr in conn.execute(
+                        text("""
+                            SELECT fact_id, method, procurement_category, categories, region_code,
+                                   budget_cny, award_amount_cny, candidate_rank1_amount_cny, bid_submission_at
+                            FROM dom_proc_notices_current
+                            WHERE fact_id = ANY(:fids)
+                        """),
+                        {"fids": batch_ids},
+                    ).all()
+                }
             for row in rows:
                 upsert_proc_notice_current(conn, row.content, source_id=row.source_id, source_key=row.source_key, force=True)
                 updated += 1
+            if emit_search_refresh:
+                after_sigs = {
+                    str(sr.fact_id): _proj_sig(sr)
+                    for sr in conn.execute(
+                        text("""
+                            SELECT fact_id, method, procurement_category, categories, region_code,
+                                   budget_cny, award_amount_cny, candidate_rank1_amount_cny, bid_submission_at
+                            FROM dom_proc_notices_current
+                            WHERE fact_id = ANY(:fids)
+                        """),
+                        {"fids": batch_ids},
+                    ).all()
+                }
+                changed_fids = [fid for fid in batch_ids if before_sigs.get(fid) != after_sigs.get(fid)]
+                if changed_fids:
+                    search_refreshed += _emit_fact_upserted_outbox(conn, changed_fids)
         scanned += len(rows)
         cursor = rows[-1].id
 
-    return {
+    out = {
         "scanned": scanned,
         "updated": updated,
         "last_notice_id": cursor,
     }
+    if purged_retracted:
+        out["purged_retracted"] = purged_retracted
+    if emit_search_refresh:
+        out["search_refreshed"] = search_refreshed
+    return out
 
 
 def _sorted_project_members(members: list[dict]) -> list[dict]:
@@ -530,7 +598,7 @@ def _project_needs_refresh(prev: dict, members: list[dict], project_id: str) -> 
     new_body = _build_project_body(ordered, project_id, prev=prev)
     if not (
         isinstance((new_body.get("title") or {}).get("value"), str)
-        and isinstance(new_body.get("buyer"), dict)
+        and (isinstance(new_body.get("buyer"), dict) or not isinstance(prev.get("buyer"), dict))
     ):
         return False, None
     old_body = {k: v for k, v in prev.items() if k not in META}

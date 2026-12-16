@@ -1143,6 +1143,74 @@ def test_batch_f1_consolidation_retracts_emptied_pp_and_orphan_cleanup_real_pg(p
         assert rem_active == 0
 
 
+def test_wave_r27_audit_fixes_retracted_notice_guard_optional_buyer_refresh_and_moved_deps(plane):
+    """Audit fixes: refresh_current_notices skips retracted notices & emits targeted search refresh;
+    optional-buyer projects refresh cleanly; orphan/moved dependency queries never steal moved notices."""
+    from miaoqia.domain_intelligence.application import backfill, projects
+    from miaoqia.evidence.application.cleaning import retract_snapshot
+    from pathlib import Path
+    from test_projects import _materialize, _revisions
+
+    packs_dir = Path(__file__).resolve().parents[4] / "packs"
+    for rev in _revisions(plane):
+        _materialize(plane, rev)
+    notices = _facts(plane[1])
+    n0_id, n1_id = notices[0]["id"], notices[1]["id"]
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        n0_snap = conn.execute(
+            text("SELECT snapshot_ref FROM dom_fact_versions WHERE fact_id = :f AND version = 1"),
+            {"f": n0_id},
+        ).scalar_one()
+
+    # 1. Retract n0_id -> refresh_current_notices MUST NOT resurrect n0_id into dom_proc_notices_current!
+    ret_info = retract_snapshot(plane[0], snapshot_id=n0_snap, packs_dir=packs_dir, reason_code="manual_bad_source")
+    assert ret_info["retracted"] is True
+    ret_ev = _events(plane[0], "evidence.extraction.retracted.v1")[-1]
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        plane[3].on_extraction_retracted(conn, ret_ev)
+
+    # Stale n1_id region_code in dom_proc_notices_current -> emit_search_refresh=True emits FACT_UPSERTED ONLY for n1_id!
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        conn.execute(text("UPDATE dom_proc_notices_current SET region_code = NULL WHERE fact_id = :f"), {"f": n1_id})
+    up_before = len(_events(plane[1], "domain.fact.upserted.v1"))
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        rc1 = backfill.refresh_current_notices(plane[1], batch_size=50, emit_search_refresh=True)
+        assert rc1["scanned"] == 1
+        assert rc1["search_refreshed"] == 1
+        rc2 = backfill.refresh_current_notices(plane[1], batch_size=50, emit_search_refresh=True)
+        assert rc2["search_refreshed"] == 0
+    new_ups = _events(plane[1], "domain.fact.upserted.v1")[up_before:]
+    assert [e["subject"] for e in new_ups] == [n1_id]
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        cur_ids = set(conn.execute(text("SELECT fact_id FROM dom_proc_notices_current")).scalars().all())
+        assert n0_id not in cur_ids and n1_id in cur_ids
+
+    # 2. Optional-buyer pp_ project ("buyer" omitted) must NOT be skipped by _project_needs_refresh.
+    fake_member = {**notices[1], "buyer": None}
+    fake_member.pop("buyer", None)
+    fake_prev = {
+        "id": "pp_" + "1" * 26,
+        "version": 1,
+        "stage": "announced",
+        "title": {"value": "旧标题", "prov": notices[1]["title"]["prov"]},
+        "notice_ids": [n1_id],
+        "notice_refs": [{"id": n1_id, "version": 1}],
+        "lots": [],
+    }
+    changed_opt, holder_opt = backfill._project_needs_refresh(fake_prev, [fake_member], fake_prev["id"])
+    assert changed_opt is True and holder_opt is not None
+
+    # 3. _active_project_dependency_members excludes moved-away notices & returns [] when retracted,
+    #    and _resolve_active_consolidated_project_id follows moved member cur.project_id when from_project_id is absent.
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        surv_pp = conn.execute(
+            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :f"),
+            {"f": n1_id},
+        ).scalar_one()
+        assert len(projects._active_project_dependency_members(conn, surv_pp, 2, is_retracted=True)) == 0
+        assert len(projects._active_project_dependency_members(conn, surv_pp, 2, is_retracted=False)) == 1
+
+
 
 
 

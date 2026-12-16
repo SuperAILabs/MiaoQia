@@ -2310,9 +2310,49 @@ def _resolve_active_consolidated_project_id(conn, project_id: str | None) -> str
             {"p": cur_pid},
         ).scalar_one_or_none()
         if not successor:
+            successor = conn.execute(
+                text("""
+                    SELECT cur.project_id
+                    FROM dom_project_dependencies d
+                    JOIN dom_facts pf ON pf.id = d.project_id AND pf.current_version = d.project_version
+                    JOIN dom_proc_notices_current cur ON cur.fact_id = d.notice_id
+                    WHERE d.project_id = :p
+                      AND cur.project_id IS NOT NULL
+                      AND cur.project_id <> :p
+                    ORDER BY cur.fact_id ASC
+                    LIMIT 1
+                """),
+                {"p": cur_pid},
+            ).scalar_one_or_none()
+        if not successor:
             return None
         cur_pid = str(successor)
     return None
+
+
+def _active_project_dependency_members(conn, project_id: str, project_version: int, *, is_retracted: bool) -> list[dict]:
+    """Load current active member notices for a project, excluding retracted or moved-away notices."""
+    if is_retracted:
+        return []
+    return list(
+        conn.execute(
+            text("""
+                SELECT v.content
+                FROM dom_project_dependencies d
+                JOIN dom_facts mf ON mf.id = d.notice_id
+                JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
+                LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = d.notice_id
+                WHERE d.project_id = :p
+                  AND d.project_version = :v
+                  AND (cur.fact_id IS NULL OR cur.project_id = :p)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                  )
+            """),
+            {"p": project_id, "v": project_version},
+        ).scalars().all()
+    )
 
 
 def _lookup_project_keys(conn, namespace: str, cand_bks: list[str], code: str) -> list:
@@ -3879,38 +3919,42 @@ def _bootstrap_cluster_project(
         if len(raw_cot.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
             raw_cot = "h:" + hashlib.sha256(raw_cot.encode("utf-8")).hexdigest()[:32]
         code_or_title_key = raw_cot
+        orphan_key_redirect = False
         if target_pid is None:
             conn.execute(
                 text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
                 {"k": f"pp:ckey:{ns_key}:{bk_key}:{code_or_title_key}"},
             )
-            existing_row = conn.execute(
-                text("""
-                    SELECT project_id FROM dom_project_keys
-                    WHERE namespace = :n AND buyer_key = :b AND project_code = :c
-                """),
-                {"n": ns_key, "b": bk_key, "c": code_or_title_key},
-            ).first()
-            if existing_row is not None:
-                ex_pid = _resolve_active_consolidated_project_id(conn, existing_row.project_id)
+            key_matches = sorted(
+                _lookup_project_keys(conn, ns_key, [bk_key], code_or_title_key),
+                key=lambda r: getattr(r, "src_prio", 1),
+            )
+            if key_matches:
+                ex_pid = None
+                for km in key_matches:
+                    cand_ex = _resolve_active_consolidated_project_id(conn, km.project_id)
+                    if cand_ex:
+                        ex_pid = cand_ex
+                        break
                 if not ex_pid:
-                    continue
-                ex_prev = fact_version(conn, ex_pid)
-                if (
-                    _is_public_only_project(ex_prev)
-                    and _no_conflicting_uscc(conn, ex_pid, notice)
-                    and _is_project_compatible_for_stitch(
-                        ex_prev,
-                        notice,
-                        notice_scope=n_attrs["scope"],
-                        notice_sub=n_attrs["eff_sub"],
-                        max_days=365.0,
-                        allow_cross_source_public=True,
-                    )
-                ):
-                    target_pid = ex_pid
+                    orphan_key_redirect = True
                 else:
-                    continue
+                    ex_prev = fact_version(conn, ex_pid)
+                    if (
+                        _is_public_only_project(ex_prev)
+                        and _no_conflicting_uscc(conn, ex_pid, notice)
+                        and _is_project_compatible_for_stitch(
+                            ex_prev,
+                            notice,
+                            notice_scope=n_attrs["scope"],
+                            notice_sub=n_attrs["eff_sub"],
+                            max_days=365.0,
+                            allow_cross_source_public=True,
+                        )
+                    ):
+                        target_pid = ex_pid
+                    else:
+                        continue
 
         if target_pid is not None:
             conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + target_pid})
@@ -3924,19 +3968,9 @@ def _bootstrap_cluster_project(
                     {"p": target_pid, "v": prev["version"]},
                 ).first()
             )
-            members = conn.execute(
-                text("""
-                    SELECT v.content FROM dom_project_dependencies d
-                    JOIN dom_facts mf ON mf.id = d.notice_id
-                    JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
-                    WHERE d.project_id = :p AND d.project_version = :v
-                      AND NOT EXISTS (
-                          SELECT 1 FROM dom_fact_retractions fr
-                          WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
-                      )
-                """),
-                {"p": target_pid, "v": prev["version"]},
-            ).scalars().all()
+            members = _active_project_dependency_members(
+                conn, target_pid, int(prev["version"]), is_retracted=target_retracted
+            )
             members = [m for m in members if m["id"] != notice["id"]] + [notice]
             written = _write_project(
                 conn,
@@ -3970,6 +4004,8 @@ def _bootstrap_cluster_project(
             """),
             {"n": ns_key, "b": bk_key, "c": code_or_title_key, "p": target_pid, "r": RULE},
         )
+        if orphan_key_redirect:
+            _record_project_key_alias(conn, ns_key, bk_key, code_or_title_key, target_pid)
         _sync_notices_current_project(conn, target_pid, written, members=cohort_contents)
         base_res_rule = resolution_rule or RULE
         for m in cohort:
@@ -4476,17 +4512,11 @@ def aggregate_notice(
             ).first()
         )
         existing_sk = conn.execute(text("SELECT source_key FROM dom_facts WHERE id=:p"), {"p": project_id}).scalar_one_or_none()
-        members = []
-        if prev:
-            members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d
-                JOIN dom_facts mf ON mf.id = d.notice_id
-                JOIN dom_fact_versions v ON v.fact_id=d.notice_id AND v.version=d.notice_version
-                WHERE d.project_id=:p AND d.project_version=:v
-                  AND NOT EXISTS (
-                      SELECT 1 FROM dom_fact_retractions fr
-                      WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
-                  )"""),
-                {"p": project_id, "v": prev["version"]}).scalars().all()
+        members = (
+            _active_project_dependency_members(conn, project_id, int(prev["version"]), is_retracted=proj_retracted)
+            if prev
+            else []
+        )
         anchor_proj = (None if proj_retracted else prev) or {
             "id": project_id,
             "title": notice.get("title"),
@@ -4683,17 +4713,13 @@ def aggregate_notice(
                         ).first()
                     )
                     existing_sk = conn.execute(text("SELECT source_key FROM dom_facts WHERE id=:p"), {"p": project_id}).scalar_one_or_none()
-                    members = []
-                    if prev:
-                        members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d
-                            JOIN dom_facts mf ON mf.id = d.notice_id
-                            JOIN dom_fact_versions v ON v.fact_id=d.notice_id AND v.version=d.notice_version
-                            WHERE d.project_id=:p AND d.project_version=:v
-                              AND NOT EXISTS (
-                                  SELECT 1 FROM dom_fact_retractions fr
-                                  WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
-                              )"""),
-                            {"p": project_id, "v": prev["version"]}).scalars().all()
+                    members = (
+                        _active_project_dependency_members(
+                            conn, project_id, int(prev["version"]), is_retracted=proj_t_retracted
+                        )
+                        if prev
+                        else []
+                    )
                     anchor_t = (None if proj_t_retracted else prev) or {
                         "id": project_id,
                         "title": notice.get("title"),
