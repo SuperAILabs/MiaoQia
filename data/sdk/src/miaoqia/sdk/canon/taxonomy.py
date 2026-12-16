@@ -736,6 +736,21 @@ def _is_allowed_it_software_category(
 
 
 _HOST_WORKS_SUBCONTRACT_CUES: tuple[str, ...] = ("劳务分包", "专业分包", "工程分包")
+_BUILDING_AGENCY_SUFFIXES: tuple[str, ...] = (
+    "有限公司", "有限责任公司", "集团", "公司", "咨询", "监理", "代理", "设计", "学院", "项目管理", "管理", "事务所", "中心"
+)
+_GOODS_EXC_STRIP_TERMS: tuple[str, ...] = (
+    "服务器", "检测试剂", "检测系统", "服务能力提升", "强基工程", "诊疗服务能力", "综合服务能力"
+)
+_GOODS_ACQUIRE_VERBS: tuple[str, ...] = ("购置",)
+_GOODS_ACQUIRE_TARGETS: tuple[str, ...] = ("设备", "仪器", "物资", "货物", "车辆")
+_SERVICES_FALLBACK_CATS: frozenset[str] = frozenset({"it_software", "property_service", "financial_legal_admin"})
+_SERVICES_FALLBACK_BLOCK_CUES: tuple[str, ...] = ("用具", "装备", "器材", "修缮", "工作餐", "蓄电池")
+_WORKS_FALLBACK_BLOCK_CUES: tuple[str, ...] = ("采购项目", "招标采购", "波纹管", "涂料")
+_CIVIL_PROJECT_NON_WORKS_CUES: tuple[str, ...] = (
+    "信息化", "信息系统", "软件", "平台", "数据", "能力建设", "品牌", "文化",
+    "课程", "学科", "物资", "材料", "设备", "备件", "耗材", "联合采购",
+)
 
 
 def _clean_work_title(t_core: str, rules: _CompiledProcurementCategoryRules) -> str:
@@ -753,7 +768,13 @@ def filter_blocked_categories(
     procurement_category: str | None = None,
 ) -> list[str]:
     t = title or ""
+    raw_trimmed = t.strip()
     buyer_stripped = strip_buyer_or_agency_about_prefix(t)
+    stripped_prefix = (
+        raw_trimmed[: len(raw_trimmed) - len(buyer_stripped)]
+        if buyer_stripped and len(raw_trimmed) > len(buyer_stripped) and raw_trimmed.endswith(buyer_stripped)
+        else ""
+    )
     masked = _mask_non_subject_buyer_prefix(buyer_stripped)
     t_work, host_isolated = extract_core_subject_title_with_meta(masked)
     host_isolated_non_works = host_isolated and not _contains_any(t_work, _HOST_WORKS_SUBCONTRACT_CUES)
@@ -764,7 +785,7 @@ def filter_blocked_categories(
         if c == "consulting_design":
             if procurement_category == "works":
                 continue
-            if t_work_inst != t.strip():
+            if t_work_inst != raw_trimmed:
                 cs_spec = _compiled().spec_by_code.get("consulting_design")
                 if cs_spec is None or not _matches_positive(cs_spec, t_work_inst):
                     continue
@@ -781,8 +802,10 @@ def filter_blocked_categories(
         elif c == "medical_equipment":
             if is_blocked_medical_title(t) or procurement_category in ("works", "services"):
                 continue
-            if masked != buyer_stripped:
-                med_spec = _compiled().spec_by_code.get("medical_equipment")
+            med_spec = _compiled().spec_by_code.get("medical_equipment")
+            if masked != buyer_stripped or (
+                stripped_prefix and med_spec is not None and _matches_positive(med_spec, stripped_prefix)
+            ):
                 if med_spec is None or not _matches_positive(med_spec, masked):
                     continue
         elif c == "medical_consumables":
@@ -985,6 +1008,12 @@ def _matches_works_infer_title(t_work: str, rules: _CompiledProcurementCategoryR
         if not any(after.startswith(suf) for suf in rules.construction_agency_suffixes):
             return True
         pos = idx + 4
+    pos = 0
+    while (idx := t_work.find("建筑工程", pos)) >= 0:
+        after = t_work[idx + 4 :]
+        if not any(after.startswith(suf) for suf in _BUILDING_AGENCY_SUFFIXES):
+            return True
+        pos = idx + 4
     return False
 
 
@@ -1085,17 +1114,26 @@ def normalize_procurement_category(
         return "works"
     if is_packaged_sw:
         return "goods"
-    t_exc = _strip_institutional_suffixes(
-        t_core.replace("服务器", "").replace("检验检测设备", "设备").replace("检验检测仪器", "仪器"),
-        rules,
-    )
+    t_exc = t_core.replace("检验检测设备", "设备").replace("检验检测仪器", "仪器")
+    for s in _GOODS_EXC_STRIP_TERMS:
+        t_exc = t_exc.replace(s, "")
+    t_exc = _strip_institutional_suffixes(t_exc, rules)
     goods_excluded = _contains_any(t_exc, rules.goods_exclude_terms)
-    if any(k in t_goods_low for k in rules.goods_infer_terms) and not goods_excluded:
+    if (
+        any(k in t_goods_low for k in rules.goods_infer_terms)
+        or _has_pair_within(t_core, _GOODS_ACQUIRE_VERBS, _GOODS_ACQUIRE_TARGETS, 10)
+    ) and not goods_excluded:
         return "goods"
     if any(k in t_low for k in rules.services_infer_terms):
         return "services"
     if any(sc in rules.goods_subject_cats for sc in subject_categories) and not goods_excluded:
         return "goods"
+    if any(sc in _SERVICES_FALLBACK_CATS for sc in subject_categories) and not _contains_any(t_core, _SERVICES_FALLBACK_BLOCK_CUES):
+        return "services"
+    if "construction_engineering" in subject_categories and not _contains_any(t_work, _WORKS_FALLBACK_BLOCK_CUES):
+        return "works"
+    if "建设项目" in t_work and not _contains_any(t_work, _CIVIL_PROJECT_NON_WORKS_CUES):
+        return "works"
     return None
 
 

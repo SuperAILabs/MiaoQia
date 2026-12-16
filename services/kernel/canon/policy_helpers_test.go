@@ -188,4 +188,83 @@ func TestTaxonomyM21Helpers(t *testing.T) {
 			t.Fatalf("NormalizeProcurementCategory(works, %q) = %q, want goods", gt, got)
 		}
 	}
+
+	// Commit G: taxonomy precision guards & missing procurement_category convergence parity
+	if cats := ClassifyTitleSubjectCategories("某公安局DNA实验室法医耗材及基因检测试剂采购"); slices.Contains(cats, "medical_consumables") {
+		t.Fatalf("expected police DNA lab blocked from medical_consumables, got %v", cats)
+	}
+	if cats := ClassifyTitleSubjectCategories("某人民医院临床基因检测试剂及体外诊断耗材采购"); !slices.Contains(cats, "medical_consumables") {
+		t.Fatalf("expected clinical IVD reagents in medical_consumables, got %v", cats)
+	}
+	medSW := "上海市医疗器械检验研究院关于杀毒软件的网上超市采购项目成交公告"
+	if got := FilterBlockedCategoriesWithProcCat([]string{"medical_equipment", "it_software"}, medSW, "goods"); !slices.Equal(got, []string{"it_software"}) {
+		t.Fatalf("FilterBlockedCategoriesWithProcCat(%q) = %v, want [it_software]", medSW, got)
+	}
+	if IsCategoryAllowedForNotice("medical_equipment", medSW, "goods") {
+		t.Fatalf("IsCategoryAllowedForNotice(medical_equipment, %q) = true, want false", medSW)
+	}
+	if got := FilterBlockedCategoriesWithProcCat([]string{"medical_equipment"}, "某市政府采购中心关于一批设备采购项目中标公告", "goods"); !slices.Equal(got, []string{"medical_equipment"}) {
+		t.Fatalf("expected generic buyer prefix preserved: got %v", got)
+	}
+	for _, blocked := range []struct {
+		code  string
+		cats  []string
+		title string
+		pcat  string
+	}{
+		{"medical_equipment", []string{"medical_equipment", "it_software"}, "浙江省中医院医疗设备管理系统多院区协同升级项目", "goods"},
+		{"medical_equipment", []string{"medical_equipment"}, "2026年医疗设备采购（三十）动物专用多普勒超声成像系统公开招标公告", "goods"},
+		{"medical_equipment", []string{"medical_equipment"}, "关于安吉县人民医院基于CT肿瘤AI早筛查项目的竞争性磋商公告", "goods"},
+		{"medical_equipment", []string{"medical_equipment", "education_research"}, "滁州城市职业学院医学院教学设备购置（二次）更正公告", "goods"},
+		{"medical_equipment", []string{"medical_equipment"}, "上海中医药大学多组学超高分辨率液质联用仪采购结果公告", "goods"},
+		{"medical_consumables", []string{"medical_consumables"}, "市质检院2026年课题研究类采购项目——试剂耗材采购项目竞争性磋商公告", "goods"},
+		{"medical_consumables", []string{"medical_consumables"}, "保定市动物疫病预防控制中心2026年监测试剂耗材采购结果公告", "goods"},
+		{"medical_consumables", []string{"medical_consumables"}, "温岭市公安局毛发毒品检测-试剂耗材采购中标结果公告", "goods"},
+		{"security_weak_current", []string{"security_weak_current"}, "新邵县大新镇三级公路弱电杆线迁移工程", "works"},
+		{"security_weak_current", []string{"security_weak_current", "environmental_protection"}, "来宾市2026年大气污染防治监控平台服务采购项目比选公告", "services"},
+		{"it_software", []string{"it_software"}, "中国铁塔广西分公司2026年百色政企客户网络通讯工程综合布线服务采购项目比选公告", "services"},
+		{"it_software", []string{"it_software"}, "关于仙居县人工智能创新发展思路研究的竞争性磋商公告", "services"},
+	} {
+		if got := FilterBlockedCategoriesWithProcCat(blocked.cats, blocked.title, blocked.pcat); slices.Contains(got, blocked.code) {
+			t.Fatalf("expected %q blocked on %q, got %v", blocked.code, blocked.title, got)
+		}
+	}
+	for _, kept := range []struct {
+		code  string
+		title string
+		pcat  string
+	}{
+		{"medical_equipment", "浙江省医疗器械检验研究院高分辨质谱液相色谱质谱联用仪项目中标结果公告", "goods"},
+		{"security_weak_current", "防城港市大气污染应急管控视频监控系统建设成交公告", "services"},
+		{"it_software", "综合布线、安防设备及广播等信息化建设结果公告", "services"},
+	} {
+		if got := FilterBlockedCategoriesWithProcCat([]string{kept.code}, kept.title, kept.pcat); !slices.Contains(got, kept.code) {
+			t.Fatalf("expected %q kept on %q, got %v", kept.code, kept.title, got)
+		}
+	}
+	for _, tc := range []struct {
+		title string
+		cats  []string
+		want  string
+	}{
+		{"大连市金州区第二人民医院诊疗服务能力提升项目-全自动生化分析仪采购中标结果公告", []string{"medical_equipment"}, "goods"},
+		{"核酸检测试剂（TMA-化学发光法）合同公告", []string{"medical_consumables"}, "goods"},
+		{"靖宇县疾病预防控制中心购置用电及取暖设备项目中标结果公告", nil, "goods"},
+		{"三亚中央商务区地块项目精装工程（二标段）终止公告", nil, "works"},
+		{"二矿区深部开采工程废标公示", nil, "works"},
+		{"北京市2026年中央财政国土绿化项目中标候选人公示", nil, "works"},
+		{"大连新机场空管工程塔台业务区建筑工程中标结果公示", []string{"construction_engineering"}, "works"},
+		{"绥阳县公安局“三中心”建设项目合同公告", nil, "works"},
+		{"双甸镇镇宗线、石曙线维修工程", nil, "works"},
+		{"广西全州农村合作银行劳务外包项目流标公告", []string{"financial_legal_admin"}, "services"},
+		{"安庆市社会治理一体化平台项目（五包）终止公告", []string{"it_software"}, "services"},
+		{"南通技术中心分析实验室Sciex液质维修终止公告", nil, "services"},
+	} {
+		if got := NormalizeProcurementCategory("", tc.title, tc.cats); got != tc.want {
+			t.Fatalf("NormalizeProcurementCategory(\"\", %q) = %q, want %q", tc.title, got, tc.want)
+		}
+	}
+	if got := NormalizeProcurementCategory("", "2026年第三批铁路建设项目钢轨联合采购项目招标公告", nil); got == "works" {
+		t.Fatalf("expected rail goods procurement NOT works, got %q", got)
+	}
 }

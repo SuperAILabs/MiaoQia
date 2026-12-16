@@ -110,7 +110,10 @@ def test_taxonomy_m3_precision_guards_and_tags():
     # Academic databases must NOT be misclassified as it_software, while real IT DB platforms ARE
     assert "it_software" not in classify_title_subject_categories("清华大学2026年ACM及IEL外文数据库采购项目")
     assert "it_software" in classify_title_subject_categories("清华大学智慧校园大数据应用平台及软件系统开发项目")
-    assert "medical_consumables" in classify_title_subject_categories("某公安局DNA实验室法医耗材及基因检测试剂采购")
+    # Forensic/police labs without clinical cues are excluded from clinical medical_consumables;
+    # hospital IVD/clinical gene reagents remain medical_consumables.
+    assert "medical_consumables" not in classify_title_subject_categories("某公安局DNA实验室法医耗材及基因检测试剂采购")
+    assert "medical_consumables" in classify_title_subject_categories("某人民医院临床基因检测试剂及体外诊断耗材采购")
     assert "medical_consumables" not in classify_title_subject_categories("某市政府办公耗材硒鼓墨盒粉盒定点采购")
 
     # Construction engineering vs ancillary supervision/mapping
@@ -164,3 +167,43 @@ def test_taxonomy_m3_precision_guards_and_tags():
     assert normalize_procurement_category("works", host_goods_1, ["construction_engineering"]) == "goods"
     assert normalize_procurement_category("works", host_goods_2, ["construction_engineering"]) == "goods"
     assert normalize_procurement_category("works", host_goods_3, ["construction_engineering"]) == "goods"
+
+    # Commit G: taxonomy precision guards & missing procurement_category convergence
+    med_sw = "上海市医疗器械检验研究院关于杀毒软件的网上超市采购项目成交公告"
+    assert "medical_equipment" not in classify_title_subject_categories(med_sw)
+    assert filter_blocked_categories(["medical_equipment", "it_software"], med_sw, procurement_category="goods") == ["it_software"]
+    # Body-derived medical_equipment on a non-medical-agency generic title is preserved
+    assert filter_blocked_categories(["medical_equipment"], "某市政府采购中心关于一批设备采购项目中标公告", procurement_category="goods") == ["medical_equipment"]
+
+    assert "medical_equipment" not in filter_blocked_categories(["medical_equipment", "it_software"], "浙江省中医院医疗设备管理系统多院区协同升级项目", procurement_category="goods")
+    assert "medical_equipment" not in filter_blocked_categories(["medical_equipment"], "2026年医疗设备采购（三十）动物专用多普勒超声成像系统公开招标公告", procurement_category="goods")
+    assert "medical_equipment" not in filter_blocked_categories(["medical_equipment"], "关于安吉县人民医院基于CT肿瘤AI早筛查项目的竞争性磋商公告", procurement_category="goods")
+    assert "medical_equipment" not in filter_blocked_categories(["medical_equipment", "education_research"], "滁州城市职业学院医学院教学设备购置（二次）更正公告", procurement_category="goods")
+    assert "medical_equipment" not in filter_blocked_categories(["medical_equipment"], "上海中医药大学多组学超高分辨率液质联用仪采购结果公告", procurement_category="goods")
+    assert "medical_equipment" in filter_blocked_categories(["medical_equipment"], "浙江省医疗器械检验研究院高分辨质谱液相色谱质谱联用仪项目中标结果公告", procurement_category="goods")
+
+    assert "medical_consumables" not in filter_blocked_categories(["medical_consumables"], "市质检院2026年课题研究类采购项目——试剂耗材采购项目竞争性磋商公告", procurement_category="goods")
+    assert "medical_consumables" not in filter_blocked_categories(["medical_consumables"], "保定市动物疫病预防控制中心2026年监测试剂耗材采购结果公告", procurement_category="goods")
+    assert "medical_consumables" not in filter_blocked_categories(["medical_consumables"], "温岭市公安局毛发毒品检测-试剂耗材采购中标结果公告", procurement_category="goods")
+
+    assert "security_weak_current" not in filter_blocked_categories(["security_weak_current"], "新邵县大新镇三级公路弱电杆线迁移工程", procurement_category="works")
+    assert "security_weak_current" not in filter_blocked_categories(["security_weak_current", "environmental_protection"], "来宾市2026年大气污染防治监控平台服务采购项目比选公告", procurement_category="services")
+    assert "security_weak_current" in filter_blocked_categories(["security_weak_current"], "防城港市大气污染应急管控视频监控系统建设成交公告", procurement_category="services")
+
+    assert "it_software" not in filter_blocked_categories(["it_software"], "中国铁塔广西分公司2026年百色政企客户网络通讯工程综合布线服务采购项目比选公告", procurement_category="services")
+    assert "it_software" not in filter_blocked_categories(["it_software"], "关于仙居县人工智能创新发展思路研究的竞争性磋商公告", procurement_category="services")
+    assert "it_software" in filter_blocked_categories(["it_software"], "综合布线、安防设备及广播等信息化建设结果公告", procurement_category="services")
+
+    assert normalize_procurement_category("", "大连市金州区第二人民医院诊疗服务能力提升项目-全自动生化分析仪采购中标结果公告", ["medical_equipment"]) == "goods"
+    assert normalize_procurement_category("", "核酸检测试剂（TMA-化学发光法）合同公告", ["medical_consumables"]) == "goods"
+    assert normalize_procurement_category("", "靖宇县疾病预防控制中心购置用电及取暖设备项目中标结果公告", []) == "goods"
+    assert normalize_procurement_category("", "三亚中央商务区地块项目精装工程（二标段）终止公告", []) == "works"
+    assert normalize_procurement_category("", "二矿区深部开采工程废标公示", []) == "works"
+    assert normalize_procurement_category("", "北京市2026年中央财政国土绿化项目中标候选人公示", []) == "works"
+    assert normalize_procurement_category("", "大连新机场空管工程塔台业务区建筑工程中标结果公示", ["construction_engineering"]) == "works"
+    assert normalize_procurement_category("", "绥阳县公安局“三中心”建设项目合同公告", []) == "works"
+    assert normalize_procurement_category("", "2026年第三批铁路建设项目钢轨联合采购项目招标公告", []) != "works"
+    assert normalize_procurement_category("", "双甸镇镇宗线、石曙线维修工程", []) == "works"
+    assert normalize_procurement_category("", "广西全州农村合作银行劳务外包项目流标公告", ["financial_legal_admin"]) == "services"
+    assert normalize_procurement_category("", "安庆市社会治理一体化平台项目（五包）终止公告", ["it_software"]) == "services"
+    assert normalize_procurement_category("", "南通技术中心分析实验室Sciex液质维修终止公告", []) == "services"

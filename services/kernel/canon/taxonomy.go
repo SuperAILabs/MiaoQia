@@ -1044,14 +1044,19 @@ func IsBlockedMedicalConsumablesTitle(title, quote string) bool {
 // IsCategoryAllowedForNotice reports whether category code survives all title/prefix/procurement_category guards.
 func IsCategoryAllowedForNotice(code, title, procCat string) bool {
 	ensureInit()
-	stripped := StripAgencyAboutPrefix(title)
+	buyerStripped, masked, stripped, _ := classificationSubjectTitleWithMeta(title)
+	rawTrimmed := strings.TrimSpace(title)
+	strippedPrefix := ""
+	if buyerStripped != "" && len(rawTrimmed) > len(buyerStripped) && strings.HasSuffix(rawTrimmed, buyerStripped) {
+		strippedPrefix = rawTrimmed[:len(rawTrimmed)-len(buyerStripped)]
+	}
 	strippedWork := cleanWorkTitleCore(stripped)
 	switch code {
 	case "consulting_design":
 		if procCat == "works" {
 			return false
 		}
-		if strippedWork != strings.TrimSpace(title) && !MatchesPositiveSubject("consulting_design", strippedWork) {
+		if strippedWork != rawTrimmed && !MatchesPositiveSubject("consulting_design", strippedWork) {
 			return false
 		}
 	case "construction_engineering":
@@ -1065,6 +1070,10 @@ func IsCategoryAllowedForNotice(code, title, procCat string) bool {
 		return isAllowedSecurityCategory(title, stripped, procCat)
 	case "medical_equipment":
 		if IsBlockedMedicalTitle(title, "") || procCat == "works" || procCat == "services" {
+			return false
+		}
+		if (masked != buyerStripped || (strippedPrefix != "" && MatchesPositiveSubject("medical_equipment", strippedPrefix))) &&
+			!MatchesPositiveSubject("medical_equipment", masked) {
 			return false
 		}
 	case "medical_consumables":
@@ -1095,6 +1104,10 @@ func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat stri
 	hostIsolatedNonWorks := hostIsolated && !containsAnyCanonSubstr(stripped, hostWorksSubcontractCues)
 	strippedWork := cleanWorkTitleCore(stripped)
 	rawTrimmed := strings.TrimSpace(title)
+	strippedPrefix := ""
+	if buyerStripped != "" && len(rawTrimmed) > len(buyerStripped) && strings.HasSuffix(rawTrimmed, buyerStripped) {
+		strippedPrefix = rawTrimmed[:len(rawTrimmed)-len(buyerStripped)]
+	}
 	// Pass 1: filter non-IT categories first so Pass 2 sees surviving primary non-IT categories.
 	var pass1 []string
 	var survivingOther []string
@@ -1124,7 +1137,8 @@ func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat stri
 			if IsBlockedMedicalTitle(title, "") || procCat == "works" || procCat == "services" {
 				continue
 			}
-			if masked != buyerStripped && !MatchesPositiveSubject("medical_equipment", masked) {
+			if (masked != buyerStripped || (strippedPrefix != "" && MatchesPositiveSubject("medical_equipment", strippedPrefix))) &&
+				!MatchesPositiveSubject("medical_equipment", masked) {
 				continue
 			}
 		case "medical_consumables":
@@ -1518,6 +1532,17 @@ func hasPureMaterialGoods(tWork string) bool {
 	return true
 }
 
+var (
+	buildingAgencySuffixes     = []string{"有限公司", "有限责任公司", "集团", "公司", "咨询", "监理", "代理", "设计", "学院", "项目管理", "管理", "事务所", "中心"}
+	goodsExcStripTerms         = []string{"服务器", "检测试剂", "检测系统", "服务能力提升", "强基工程", "诊疗服务能力", "综合服务能力"}
+	goodsAcquireVerbs          = []string{"购置"}
+	goodsAcquireTargets        = []string{"设备", "仪器", "物资", "货物", "车辆"}
+	servicesFallbackCats       = map[string]bool{"it_software": true, "property_service": true, "financial_legal_admin": true}
+	servicesFallbackBlockCues  = []string{"用具", "装备", "器材", "修缮", "工作餐", "蓄电池"}
+	worksFallbackBlockCues     = []string{"采购项目", "招标采购", "波纹管", "涂料"}
+	civilProjectNonWorksCues   = []string{"信息化", "信息系统", "软件", "平台", "数据", "能力建设", "品牌", "文化", "课程", "学科", "物资", "材料", "设备", "备件", "耗材", "联合采购"}
+)
+
 func matchesWorksInferCore(tWork string) bool {
 	if containsAnyCanonSubstr(tWork, taxPCat.worksInferTerms) || hasDesignAndConstructionJoint(tWork) {
 		return true
@@ -1550,6 +1575,25 @@ func matchesWorksInferCore(tWork string) bool {
 			return true
 		}
 		pos += idx + len("建设工程")
+	}
+	pos = 0
+	for {
+		idx := strings.Index(tWork[pos:], "建筑工程")
+		if idx < 0 {
+			break
+		}
+		after := tWork[pos+idx+len("建筑工程"):]
+		isAgency := false
+		for _, suf := range buildingAgencySuffixes {
+			if strings.HasPrefix(after, suf) {
+				isAgency = true
+				break
+			}
+		}
+		if !isAgency {
+			return true
+		}
+		pos += idx + len("建筑工程")
 	}
 	return false
 }
@@ -1636,10 +1680,14 @@ func NormalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 	if isPackagedSW {
 		return "goods"
 	}
-	cleanedExc := strings.ReplaceAll(coreTitle, "服务器", "")
+	cleanedExc := coreTitle
+	for _, term := range goodsExcStripTerms {
+		cleanedExc = strings.ReplaceAll(cleanedExc, term, "")
+	}
 	cleanedExc = cleanWorkTitleCore(cleanedExc)
 	goodsExcluded := containsAnyCanonSubstr(cleanedExc, taxPCat.goodsExcludeTerms)
-	if containsAnyCanonSubstr(titleGoodsLow, taxPCat.goodsInferLow) && !goodsExcluded {
+	if (containsAnyCanonSubstr(titleGoodsLow, taxPCat.goodsInferLow) ||
+		hasPairWithin(coreTitle, goodsAcquireVerbs, goodsAcquireTargets, 10)) && !goodsExcluded {
 		return "goods"
 	}
 	if containsAnyCanonSubstr(tLow, taxPCat.servicesInferLow) {
@@ -1649,6 +1697,19 @@ func NormalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 		if taxPCat.goodsSubjectCats[sc] && !goodsExcluded {
 			return "goods"
 		}
+	}
+	if !containsAnyCanonSubstr(coreTitle, servicesFallbackBlockCues) {
+		for _, sc := range subjectCats {
+			if servicesFallbackCats[sc] {
+				return "services"
+			}
+		}
+	}
+	if slices.Contains(subjectCats, "construction_engineering") && !containsAnyCanonSubstr(strippedWork, worksFallbackBlockCues) {
+		return "works"
+	}
+	if strings.Contains(strippedWork, "建设项目") && !containsAnyCanonSubstr(strippedWork, civilProjectNonWorksCues) {
+		return "works"
 	}
 	return ""
 }
