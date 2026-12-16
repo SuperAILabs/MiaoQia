@@ -709,8 +709,6 @@ class ResultNoticeExtractor:
             self._award_inline_labeled(doc, ctx, lots, fact, warnings)
         self._consortium(doc, ctx, lots)
         self._voided(doc, ctx, lots)
-        _attach_awarded_item_manufacturers_impl(doc, ctx, lots)
-        _attach_awarded_items_by_lot_impl(doc, ctx, lots, money_fn=self._money)
         title_text = (
             fact["title"]["value"]
             if isinstance(fact.get("title"), dict) and isinstance(fact["title"].get("value"), str)
@@ -720,8 +718,9 @@ class ResultNoticeExtractor:
             len(lots) >= 2
             and title_text
             and not re.search(
-                r"(?:[、,，至~～\-—及和与/／]\s*(?:(?:第\s*)?[一二三四五六七八九十0-9]+\s*(?:标段|标包|包件|分包|包)|(?:标段|标包|包件|分包|包)\s*[0-9]+)"
-                r"|(?:第\s*)?[一二三四五六七八九十0-9]+\s*[、,，至~～\-—及和与/／]\s*[一二三四五六七八九十0-9]+\s*(?:标段|标包|包件|分包|包))",
+                r"(?:[、,，至~～\-—及和与/／]\s*(?:(?:第\s*)?[一二三四五六七八九十0-9]+\s*(?:标段|标包|包件|分包|包)|(?:采购包|合同包|标段|标包|包件|分包|标项|包)\s*[0-9]+)"
+                r"|(?:第\s*)?[一二三四五六七八九十0-9]+\s*[、,，至~～\-—及和与/／]\s*[一二三四五六七八九十0-9]+\s*(?:标段|标包|包件|分包|包)"
+                r"|(?:采购包|合同包|标段|标包|包件|分包|标项|包)\s*[一二三四五六七八九十0-9A-Za-z]+\s*[、,，至~～\-—及和与/／]\s*[一二三四五六七八九十0-9A-Za-z]+)",
                 title_text,
             )
         ):
@@ -738,6 +737,8 @@ class ResultNoticeExtractor:
                 if title_lot and title_lot in lots and lots[title_lot].get("bid_results"):
                     lots = {title_lot: lots[title_lot]}
                     fact.pop("award_amount", None)
+        _attach_awarded_item_manufacturers_impl(doc, ctx, lots)
+        _attach_awarded_items_by_lot_impl(doc, ctx, lots, money_fn=self._money)
         if len(lots) == 1 and "1" in lots and title_text:
             alnum_matches = list(ALPHANUM_LOT_CODE_RE.finditer(title_text))
             if len(alnum_matches) == 1:

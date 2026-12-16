@@ -7,7 +7,7 @@ from typing import Callable
 
 from miaoqia.sdk import Document, ExtractionContext
 from miaoqia.sdk.canon import is_junk_brand
-from miaoqia.sdk.document import Span
+from miaoqia.sdk.document import Span, TextUnit
 
 from .table_grid import (
     DOMTableGridParser,
@@ -30,6 +30,53 @@ from .table_grid import (
     is_major_section_reset,
     normalize_lot_key as _lot_key,
 )
+
+
+_INLINE_AWARDED_ITEM_RE = re.compile(
+    r"(?:(?:采购包|合同包|标段|标包|包件|分包|标项|包)\s*([0-9A-Za-z一二三四五六七八九十]+)\s*[：:]\s*)?"
+    r"(?:品目|货物|产品|标的)?名称\s*[：:]\s*([^\s；;，,。]+)"
+    r"(?:(?!名称\s*[：:]).){0,120}?"
+    r"品牌\s*[：:]\s*([^\s；;，,。]+)"
+    r"(?:(?:(?!名称\s*[：:]).){0,40}?规格型号\s*[：:]\s*([^\s；;，,。]+(?:\s+[A-Za-z0-9._/\-]+)*?)(?=\s+(?:数量|单价|总价|服务|合同|采购包|合同包|标段|标包|名称)|[；;，,。]|$))?",
+    re.S,
+)
+_BRAND_ORIGIN_SUFFIX_RE = re.compile(
+    r"[/／](?:中国|国产|进口|美国|德国|日本|荷兰|瑞典|瑞士|韩国|英国|法国|以色列|意大利|芬兰|奥地利)$"
+)
+
+
+def _single_unambiguous_winner(lot: dict | None) -> dict | None:
+    brs = (lot or {}).get("bid_results") or []
+    winners = [x for x in brs if x.get("is_winner") is True]
+    return winners[0] if len(winners) == 1 else None
+
+
+def _resolve_single_lot_winner(
+    lots: dict[str, dict],
+    *,
+    lot_cell: Span | None,
+    current_heading_lot: str | None,
+) -> dict | None:
+    """Resolve unambiguous winner by explicit lot cell, preceding heading, parent X-Y lot, or single-lot fallback."""
+    resolved_key: str | None = None
+    if lot_cell is not None:
+        lk = _lot_key(lot_cell.text)
+        if lk in lots:
+            resolved_key = lk
+        elif current_heading_lot and current_heading_lot in lots:
+            resolved_key = current_heading_lot
+        elif re.fullmatch(r"\d+-\d+", lk):
+            parent_lk = lk.split("-", 1)[0]
+            if parent_lk in lots:
+                resolved_key = parent_lk
+    elif current_heading_lot:
+        if current_heading_lot in lots:
+            resolved_key = current_heading_lot
+    elif len(lots) == 1:
+        resolved_key = next(iter(lots))
+    if resolved_key is None:
+        return None
+    return _single_unambiguous_winner(lots.get(resolved_key))
 
 
 def extract_table_awarded_item(
@@ -168,23 +215,8 @@ def attach_awarded_item_manufacturers(doc: Document, ctx: ExtractionContext, lot
                 or not _is_valid_legal_manufacturer(mfr_span.text)
             ):
                 continue
-            target_br: dict | None = None
-            if lot_col is not None and lot_col < len(row) and row[lot_col] is not None:
-                lk = _lot_key(row[lot_col].text)
-                l_brs = (lots.get(lk) or {}).get("bid_results") or []
-                winners = [x for x in l_brs if x.get("is_winner") is True]
-                if len(winners) == 1:
-                    target_br = winners[0]
-            elif current_heading_lot and current_heading_lot in lots:
-                l_brs = (lots.get(current_heading_lot) or {}).get("bid_results") or []
-                winners = [x for x in l_brs if x.get("is_winner") is True]
-                if len(winners) == 1:
-                    target_br = winners[0]
-            elif len(lots) == 1:
-                only_lot = next(iter(lots.values()))
-                winners = [x for x in (only_lot.get("bid_results") or []) if x.get("is_winner") is True]
-                if len(winners) == 1:
-                    target_br = winners[0]
+            lot_cell = row[lot_col] if (lot_col is not None and lot_col < len(row)) else None
+            target_br = _resolve_single_lot_winner(lots, lot_cell=lot_cell, current_heading_lot=current_heading_lot)
             if target_br is None:
                 continue
             aitems = target_br.setdefault("awarded_items", [])
@@ -302,20 +334,8 @@ def attach_awarded_items_by_lot(
                 lot_is_1_to_n = lot_vals == expected_seq
 
         for idx, (r, row, item_cell) in enumerate(valid_rows):
-            target_br: dict | None = None
-            if lot_col is not None and lot_col < len(row) and row[lot_col] is not None:
-                lk = _lot_key(row[lot_col].text)
-                l_brs = (lots.get(lk) or {}).get("bid_results") or []
-                winners = [x for x in l_brs if x.get("is_winner") is True]
-                if len(winners) == 1:
-                    target_br = winners[0]
-            elif current_heading_lot and current_heading_lot in lots:
-                l_brs = (lots.get(current_heading_lot) or {}).get("bid_results") or []
-                winners = [x for x in l_brs if x.get("is_winner") is True]
-                if len(winners) == 1:
-                    target_br = winners[0]
-            elif len(lots) == 1 and len(only_winners) == 1:
-                target_br = only_winners[0]
+            lot_cell = row[lot_col] if (lot_col is not None and lot_col < len(row)) else None
+            target_br = _resolve_single_lot_winner(lots, lot_cell=lot_cell, current_heading_lot=current_heading_lot)
 
             if target_br is None and len(lots) == 1 and len(only_winners) > 1:
                 if price_col is not None and price_col < len(row) and row[price_col] is not None:
@@ -350,3 +370,107 @@ def attach_awarded_items_by_lot(
             )
             if entry is not None and any(k in entry for k in ("brand", "model", "manufacturer", "quantity", "unit_price")):
                 target_br.setdefault("awarded_items", []).append(entry)
+    _attach_inline_awarded_items(doc, ctx, lots)
+
+
+def _attach_inline_awarded_items(doc: Document, ctx: ExtractionContext, lots: dict[str, dict]) -> None:
+    """Attach verbatim item name/brand/model from inline key-value 主要标的信息 blocks when structured tables missed them."""
+    if not lots:
+        return
+    if not any((w := _single_unambiguous_winner(lot)) is not None and not w.get("awarded_items") for lot in lots.values()):
+        return
+
+    in_item_section = False
+    current_heading_lot: str | None = None
+
+    def _scan_unit(unit: TextUnit) -> None:
+        for m in _INLINE_AWARDED_ITEM_RE.finditer(unit.text):
+            pkg_tok = m.group(1)
+            if pkg_tok:
+                target_lk = _lot_key(pkg_tok)
+                if target_lk not in lots:
+                    continue
+            elif current_heading_lot:
+                if current_heading_lot not in lots:
+                    continue
+                target_lk = current_heading_lot
+            elif len(lots) == 1:
+                target_lk = next(iter(lots))
+            else:
+                continue
+
+            target_br = _single_unambiguous_winner(lots.get(target_lk))
+            if target_br is None:
+                continue
+
+            name_sp = unit.span(m.start(2), m.end(2))
+            name_val = name_sp.text.strip()
+            if (
+                not name_val
+                or _is_header_noise_org(name_val)
+                or PLACEHOLDER_ORG.fullmatch(name_val)
+                or PENDING.search(name_val)
+            ):
+                continue
+            if any((ai.get("name") or {}).get("value") == name_val for ai in (target_br.get("awarded_items") or [])):
+                continue
+
+            b_s, b_e = m.start(3), m.end(3)
+            raw_brand = unit.text[b_s:b_e]
+            if suffix_m := _BRAND_ORIGIN_SUFFIX_RE.search(raw_brand):
+                b_e = b_s + suffix_m.start()
+            brand_sp = unit.span(b_s, b_e)
+            brand_val = brand_sp.text.strip()
+            if (
+                not brand_val
+                or PLACEHOLDER_ORG.fullmatch(brand_val)
+                or re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", brand_val)
+                or is_junk_brand(brand_val)
+                or doc.quote(brand_sp.locator()) != brand_sp.text
+                or doc.quote(name_sp.locator()) != name_sp.text
+            ):
+                continue
+
+            entry: dict = {"name": ctx.text(name_sp), "brand": ctx.text(brand_sp)}
+            if m.group(4):
+                model_sp = unit.span(m.start(4), m.end(4))
+                model_val = model_sp.text.strip()
+                if (
+                    model_val
+                    and not PLACEHOLDER_ORG.fullmatch(model_val)
+                    and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", model_val)
+                    and not re.search(r"^(?:详见|见附件|报价明细|见报价)", model_val)
+                    and doc.quote(model_sp.locator()) == model_sp.text
+                ):
+                    entry["model"] = ctx.text(model_sp)
+            target_br.setdefault("awarded_items", []).append(entry)
+
+    for b in doc.blocks:
+        if b["kind"] != "table":
+            btxt = b.get("text", "")
+            if is_major_section_reset(btxt):
+                current_heading_lot = None
+                in_item_section = "主要标的信息" in btxt
+            elif "主要标的信息" in btxt:
+                in_item_section = True
+            elif (hlk := extract_standalone_lot_heading(btxt)) is not None:
+                current_heading_lot = hlk
+            if in_item_section and "名称" in btxt and "品牌" in btxt:
+                _scan_unit(TextUnit(btxt, b["index"]))
+            continue
+
+        rows = b.get("rows") or []
+        if not rows:
+            continue
+        is_narrow_inline_table = len(rows[0]) <= 2 and any(
+            "名称" in (c.get("text") or "") and "品牌" in (c.get("text") or "")
+            for row in rows
+            for c in row
+        )
+        if not (in_item_section or is_narrow_inline_table):
+            continue
+        for r, row in enumerate(rows):
+            for c, cell in enumerate(row):
+                ctxt = cell.get("text") or ""
+                if "名称" in ctxt and "品牌" in ctxt:
+                    _scan_unit(TextUnit(ctxt, b["index"], r, c))

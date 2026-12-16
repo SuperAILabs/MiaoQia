@@ -2442,4 +2442,100 @@ def test_batch_e_fix_standalone_preceding_lot_headings_and_awarded_items():
     assert [it["name"]["value"] for it in w3.get("awarded_items", [])] == ["彩色多普勒超声"]
 
 
+def test_p0_4b_prefix_multi_lot_title_pinmu_hao_and_inline_awarded_items():
+    from miaoqia.sdk.testing import html_to_document as prod_html
+    from miaoqia.sdk.validation import evidence_links
+
+    ex = ResultNoticeExtractor()
+
+    # 1. Fujian CT: prefix multi-lot title （采购包1、3） must NOT prune lot 3,
+    #    and 品目号 1-1 / 3-1 item rows must fall back to current_heading_lot / parent lot.
+    fj_html = """
+    <h1>福建省2025-2026年度CT医用设备集采结果公告（采购包1、3）</h1>
+    <p>采购人：福建省财政厅</p>
+    <p>四、中标（成交）信息</p>
+    <p>采购包1:</p>
+    <table>
+      <tr><th>供应商名称</th><th>供应商地址</th><th>中标金额（元）</th></tr>
+      <tr><td>深圳安科高技术股份有限公司</td><td>深圳市</td><td>41118000</td></tr>
+    </table>
+    <p>采购包3:</p>
+    <table>
+      <tr><th>供应商名称</th><th>供应商地址</th><th>中标金额（元）</th></tr>
+      <tr><td>国药控股福建有限公司</td><td>福州市</td><td>161400000</td></tr>
+    </table>
+    <p>五、主要标的信息</p>
+    <p>合同包1:</p>
+    <table>
+      <tr><th>品目号</th><th>品目名称</th><th>采购标的</th><th>报价明细内容</th><th>品牌</th><th>规格型号</th><th>数量（单位）</th><th>单价(元)</th><th>总价(元)</th></tr>
+      <tr><td>1-1</td><td>X射线计算机断层摄影设备(CT)</td><td>CT</td><td>核心设备</td><td>安科</td><td>ANATOM P428</td><td>21(台)</td><td>1958000</td><td>41118000</td></tr>
+    </table>
+    <p>合同包3:</p>
+    <table>
+      <tr><th>品目号</th><th>品目名称</th><th>采购标的</th><th>报价明细内容</th><th>品牌</th><th>规格型号</th><th>数量（单位）</th><th>单价(元)</th><th>总价(元)</th></tr>
+      <tr><td>3-1</td><td>256排X射线计算机断层摄影设备(CT)</td><td>CT</td><td>核心设备</td><td>GE 医疗</td><td>Revolution Apex Essential</td><td>20(台)</td><td>8070000</td><td>161400000</td></tr>
+    </table>
+    """
+    fj_doc = Document(prod_html(fj_html, "snp_" + "G" * 26))
+    fj_ctx = ExtractionContext(fj_doc, f"{ex.id}@{ex.version}")
+    fj_res = ex.extract(fj_doc, fj_ctx)
+    assert not validate_extraction(fj_doc, fj_res.facts, fj_ctx.evidence)
+    fj_fact = fj_res.facts[0]
+    by_lot = {lot["lot_key"]: lot["bid_results"][0] for lot in fj_fact["lots"]}
+    assert set(by_lot) == {"1", "3"}
+    assert by_lot["1"]["awarded_items"][0]["brand"]["value"] == "安科"
+    assert by_lot["1"]["awarded_items"][0]["model"]["value"] == "ANATOM P428"
+    assert by_lot["3"]["awarded_items"][0]["brand"]["value"] == "GE 医疗"
+    assert by_lot["3"]["awarded_items"][0]["model"]["value"] == "Revolution Apex Essential"
+    assert set(fj_ctx.evidence) == {ref for _, ref in evidence_links(fj_res.facts)}
+
+    # 2. Jiangsu Suqian single-lot pruned title + single-column inline 主要标的信息 table:
+    #    only lot 1 survives with 联影 / uCT 860 and zero orphan ev_* from pruned lots.
+    sq_html = """
+    <h1>宿迁市某医院大型医用设备采购中标公告采购包1</h1>
+    <p>采购人：宿迁市某医院</p>
+    <p>四、中标（成交）信息</p>
+    <p>采购包1:</p>
+    <table>
+      <tr><th>供应商名称</th><th>中标金额（元）</th></tr>
+      <tr><td>上海合汇心怡医疗科技有限公司</td><td>6770000</td></tr>
+    </table>
+    <p>采购包2:</p>
+    <table>
+      <tr><th>供应商名称</th><th>中标金额（元）</th></tr>
+      <tr><td>南京乙医疗有限公司</td><td>14480000</td></tr>
+    </table>
+    <p>五、主要标的信息</p>
+    <table>
+      <tr><th>货物类</th></tr>
+      <tr><td>采购包1： 名称：CT01 品牌：联影/中国 规格型号：uCT 860 数量：1套 单价：6770000元 采购包2： 名称：CT02 品牌：西门子/中国 规格型号：SOMATOM Force 数量：1套 单价：14480000元</td></tr>
+    </table>
+    """
+    sq_doc = Document(prod_html(sq_html, "snp_" + "H" * 26))
+    sq_ctx = ExtractionContext(sq_doc, f"{ex.id}@{ex.version}")
+    sq_res = ex.extract(sq_doc, sq_ctx)
+    assert not validate_extraction(sq_doc, sq_res.facts, sq_ctx.evidence)
+    sq_fact = sq_res.facts[0]
+    assert [l["lot_key"] for l in sq_fact["lots"]] == ["1"]
+    sq_items = sq_fact["lots"][0]["bid_results"][0]["awarded_items"]
+    assert [(it["name"]["value"], it["brand"]["value"], it["model"]["value"]) for it in sq_items] == [
+        ("CT01", "联影", "uCT 860"),
+    ]
+    assert set(sq_ctx.evidence) == {ref for _, ref in evidence_links(sq_res.facts)}
+
+    # 3. Multi-lot Jiangsu inline table when both lots survive: each lot binds its own inline brand.
+    sq_multi_html = sq_html.replace("中标公告采购包1", "中标公告（采购包1、2）")
+    sqm_doc = Document(prod_html(sq_multi_html, "snp_" + "I" * 26))
+    sqm_ctx = ExtractionContext(sqm_doc, f"{ex.id}@{ex.version}")
+    sqm_res = ex.extract(sqm_doc, sqm_ctx)
+    assert not validate_extraction(sqm_doc, sqm_res.facts, sqm_ctx.evidence)
+    sqm_by_lot = {lot["lot_key"]: lot["bid_results"][0] for lot in sqm_res.facts[0]["lots"]}
+    assert set(sqm_by_lot) == {"1", "2"}
+    assert sqm_by_lot["1"]["awarded_items"][0]["brand"]["value"] == "联影"
+    assert sqm_by_lot["2"]["awarded_items"][0]["brand"]["value"] == "西门子"
+    assert sqm_by_lot["2"]["awarded_items"][0]["model"]["value"] == "SOMATOM Force"
+    assert set(sqm_ctx.evidence) == {ref for _, ref in evidence_links(sqm_res.facts)}
+
+
+
 
