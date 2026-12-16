@@ -35,6 +35,7 @@ from miaoqia.sdk.canon import (
     clean_org_name,
     is_bare_region_branch_stub,
     is_junk_requirement_text,
+    is_non_eligibility_slot_text,
     normalize_procurement_category,
     resolve_region,
     split_consortium_orgs,
@@ -47,6 +48,8 @@ from .quality_common import (
     check_brand_list_hygiene,
     check_org_list_hygiene,
     collect_ev_refs,
+    find_candidate_dup_award_fact_ids,
+    find_stuck_award_announced_projects,
     http_json,
     is_junk_procurement_org,
     load_source_catalog_sets,
@@ -598,8 +601,17 @@ def check_inv02_clustering_hygiene(
                 """)
             ).scalar_one()
         )
+        stuck_award_announced = find_stuck_award_announced_projects(
+            conn, excluded_sources=excluded_sources, limit=25,
+        )
 
-    passed = unclustered == 0 and not cross_scope_merges and not high_entropy_splits and orphan_active_projects == 0
+    passed = (
+        unclustered == 0
+        and not cross_scope_merges
+        and not high_entropy_splits
+        and orphan_active_projects == 0
+        and not stuck_award_announced
+    )
     return {
         "id": "INV-02",
         "severity": "P1",
@@ -614,10 +626,12 @@ def check_inv02_clustering_hygiene(
             "content_dup_count": content_dups,
             "multi_member_clusters": multi_stage_clusters,
             "orphan_active_projects": orphan_active_projects,
+            "stuck_award_announced_projects": len(stuck_award_announced),
         },
         "samples": {
             "cross_scope_merges": cross_scope_merges,
             "high_entropy_code_splits": high_entropy_splits,
+            "stuck_award_announced_projects": stuck_award_announced[:20],
         },
     }
 
@@ -1769,6 +1783,7 @@ def check_inv07_parity_replay_and_smoke(
     award_lines_orphan_clusters: int | None = None
     award_lines_project_id_drift: int | None = None
     award_brand_lines_project_id_drift: int | None = None
+    candidate_dup_award_lines: int | None = None
     pg_active_count = 0
     pg_deduped_count = 0
     pg_stage_deduped_count = 0
@@ -2035,12 +2050,19 @@ def check_inv07_parity_replay_and_smoke(
             failures.append(f"dom_award_lines project_id_drift={award_lines_project_id_drift}")
         if award_brand_lines_project_id_drift is not None and award_brand_lines_project_id_drift > 0:
             failures.append(f"dom_award_brand_lines project_id_drift={award_brand_lines_project_id_drift}")
+        if has_al:
+            candidate_dup_award_lines = len(
+                find_candidate_dup_award_fact_ids(conn, excluded_sources=excluded_sources)
+            )
+            if candidate_dup_award_lines > 0:
+                failures.append(f"dom_award_lines candidate_dup_award_lines={candidate_dup_award_lines}")
     pg_deduped_count = pg_active_count - pg_effective_content_dups
 
     os_active_count: int | None = None
     os_stage_rep_count: int | None = None
     gw_active_count: int | None = None
     gw_stage_deduped_count: int | None = None
+    gw_auto_total_notices: int | None = None
     replay_conflicts: int | None = None
     historical_replay_conflicts: int | None = None
     replay_gaps: int | None = None
@@ -2143,6 +2165,22 @@ def check_inv07_parity_replay_and_smoke(
     project_parity_slices: dict[str, dict[str, Any]] = {}
     if gateway_url and bearer:
         headers = {"Authorization": f"Bearer {bearer}"}
+        st_stage, stage_body = http_json(
+            "POST",
+            f"{gateway_url.rstrip('/')}/v1/search/analytics",
+            payload={"query": {"kind": "notice"}, "dedup_mode": "stage", "top_n": 10},
+            headers=headers,
+            ssl_context=gateway_ssl,
+        )
+        if st_stage != 200 or not isinstance(stage_body, dict):
+            failures.append(f"/v1/search/analytics dedup_mode=stage HTTP {st_stage}")
+        else:
+            gw_stage_deduped_count = int(stage_body.get("total_notices") or 0)
+            if abs(gw_stage_deduped_count - pg_stage_deduped_count) > max_parity_drift:
+                failures.append(
+                    f"PG stage_deduped ({pg_stage_deduped_count}) != Gateway analytics stage ({gw_stage_deduped_count})"
+                )
+
         st_an, an_body = http_json(
             "POST",
             f"{gateway_url.rstrip('/')}/v1/search/analytics",
@@ -2153,10 +2191,10 @@ def check_inv07_parity_replay_and_smoke(
         if st_an != 200 or not isinstance(an_body, dict):
             failures.append(f"/v1/search/analytics HTTP {st_an}")
         else:
-            gw_stage_deduped_count = int(an_body.get("total_notices") or 0)
-            if abs(gw_stage_deduped_count - pg_stage_deduped_count) > max_parity_drift:
+            gw_auto_total_notices = int(an_body.get("total_notices") or 0)
+            if abs(gw_auto_total_notices - pg_stage_deduped_count) > max_parity_drift:
                 failures.append(
-                    f"PG stage_deduped ({pg_stage_deduped_count}) != Gateway analytics auto ({gw_stage_deduped_count})"
+                    f"PG stage_deduped ({pg_stage_deduped_count}) != Gateway analytics auto ({gw_auto_total_notices})"
                 )
             if an_body.get("total_projects") is not None:
                 global_analytics_total_projects = int(an_body["total_projects"])
@@ -2474,10 +2512,12 @@ def check_inv07_parity_replay_and_smoke(
             "award_lines_orphan_clusters": award_lines_orphan_clusters,
             "award_lines_project_id_drift": award_lines_project_id_drift,
             "award_brand_lines_project_id_drift": award_brand_lines_project_id_drift,
+            "candidate_dup_award_lines": candidate_dup_award_lines,
             "opensearch_active_notices": os_active_count,
             "opensearch_stage_rep_notices": os_stage_rep_count,
             "gateway_active_notices": gw_active_count,
             "gateway_stage_deduped_notices": gw_stage_deduped_count,
+            "gateway_auto_total_notices": gw_auto_total_notices,
             "global_pg_distinct_clusters": global_pg_distinct_clusters,
             "global_analytics_total_projects": global_analytics_total_projects,
             "global_hll_precision_threshold": _GLOBAL_HLL_EXACT_THRESHOLD,
@@ -2889,6 +2929,300 @@ def check_inv09_extreme_values(
     }
 
 
+def _analytics_breakdown_sum(buckets: Any) -> int:
+    if not isinstance(buckets, list):
+        return 0
+    return sum(int(b.get("notice_count") or 0) for b in buckets if isinstance(b, dict))
+
+
+def _iter_eligibility_texts(node: Any) -> list[str]:
+    texts: list[str] = []
+    if isinstance(node, dict):
+        for k in ("text", "text_raw", "value", "label", "requirement", "requirement_text", "name"):
+            v = node.get(k)
+            if isinstance(v, str) and v.strip():
+                texts.append(v.strip())
+    elif isinstance(node, str) and node.strip():
+        texts.append(node.strip())
+    return texts
+
+
+def check_inv10_metamorphic_cross_surface(
+    dom_db,
+    *,
+    excluded_sources: set[str],
+    gateway_url: str | None = None,
+    bearer: str | None = None,
+    gateway_ssl: ssl.SSLContext | None = None,
+    require_180d_depth: bool = False,
+    min_monthly_medical_count: int = 25,
+) -> dict[str, Any]:
+    """INV-10 (P0): Cross-surface metamorphic consistency across analytics, detail sections, eligibility, and 180d depth."""
+    filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
+    failures: list[str] = []
+    analytics_modes: dict[str, Any] = {}
+    tender_ids: list[str] = []
+    project_rows: list[tuple[str, bool]] = []
+    monthly_medical_counts: dict[str, dict[str, int]] = {"medical_equipment": {}, "medical_consumables": {}}
+    eligibility_leaks: list[dict[str, Any]] = []
+    project_section_failures: list[dict[str, Any]] = []
+    sme_true_latency_ms: float | None = None
+    sme_true_leaks = 0
+    stuck_projects_count = 0
+    cand_dup_count = 0
+
+    with dom_db.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        stuck_list = find_stuck_award_announced_projects(conn, excluded_sources=excluded_sources, limit=25)
+        stuck_projects_count = len(stuck_list)
+        if stuck_projects_count > 0:
+            failures.append(f"stuck_award_announced_projects={stuck_projects_count}")
+
+        if _safe_table_exists(conn, "public.dom_award_lines"):
+            cand_dup_count = len(find_candidate_dup_award_fact_ids(conn, excluded_sources=excluded_sources))
+            if cand_dup_count > 0:
+                failures.append(f"candidate_dup_award_lines={cand_dup_count}")
+
+        if gateway_url and bearer:
+            tender_ids = [
+                str(r[0])
+                for r in conn.execute(
+                    text(f"""
+                        SELECT c.fact_id
+                        FROM dom_proc_notices_current c
+                        JOIN dom_facts f ON f.id = c.fact_id
+                        WHERE {filt_sql}
+                          AND c.notice_type IN ('tender', 'prequalification', 'negotiation', 'consultation')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                          )
+                        ORDER BY c.published_at DESC NULLS LAST, c.fact_id DESC
+                        LIMIT 20
+                    """),
+                    filt_params,
+                ).all()
+            ]
+            proj_rows = [
+                (str(r[0]), bool(r[1]))
+                for r in conn.execute(
+                    text("""
+                        SELECT f.id,
+                               EXISTS (
+                                   SELECT 1
+                                   FROM dom_proc_notices_current c
+                                   WHERE c.project_id = f.id
+                                     AND c.award_amount_cny IS NOT NULL
+                                     AND c.award_amount_cny > 0
+                               ) AS has_member_award
+                        FROM dom_facts f
+                        JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                        WHERE f.info_domain = 'INF-PROC'
+                          AND f.object_type = 'tendering.procurement_project'
+                          AND v.content->>'stage' IN ('awarded', 'contracted')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                          )
+                          AND EXISTS (
+                              SELECT 1 FROM dom_proc_notices_current c
+                              WHERE c.project_id = f.id
+                          )
+                        ORDER BY f.id DESC
+                        LIMIT 30
+                    """)
+                ).all()
+            ]
+
+        if require_180d_depth:
+            target_months = ("2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11", "2026-12")
+            for cat in ("medical_equipment", "medical_consumables"):
+                rows_m = conn.execute(
+                    text(f"""
+                        SELECT to_char(c.published_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM') AS ym,
+                               count(*)::bigint AS cnt
+                        FROM dom_proc_notices_current c
+                        JOIN dom_facts f ON f.id = c.fact_id
+                        WHERE {filt_sql}
+                          AND c.categories @> ARRAY[:cat]::text[]
+                          AND c.published_at >= '2026-05-31 16:00:00+00'::timestamptz
+                          AND c.published_at < '2027-01-01 00:00:00+00'::timestamptz
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                          )
+                        GROUP BY 1
+                    """),
+                    {**filt_params, "cat": cat},
+                ).all()
+                counts_map = {str(r[0]): int(r[1] or 0) for r in rows_m if r[0]}
+                for ym in target_months:
+                    cnt = counts_map.get(ym, 0)
+                    monthly_medical_counts[cat][ym] = cnt
+                    if cnt < min_monthly_medical_count:
+                        failures.append(f"{cat} month {ym} count={cnt} < {min_monthly_medical_count}")
+
+    if gateway_url and bearer:
+        base_url = gateway_url.rstrip("/")
+        headers = {"Authorization": f"Bearer {bearer}"}
+
+        # (a) 4-mode analytics identity & zero duplicate top_cities labels
+        for mode in ("auto", "project", "stage", "raw"):
+            st_m, body_m = http_json(
+                "POST",
+                f"{base_url}/v1/search/analytics",
+                payload={"query": {"kind": "notice"}, "dedup_mode": mode, "top_n": 30},
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
+            if st_m != 200 or not isinstance(body_m, dict):
+                failures.append(f"analytics dedup_mode={mode} HTTP {st_m}")
+                continue
+            tot_n = int(body_m.get("total_notices") or 0)
+            nt_sum = _analytics_breakdown_sum(body_m.get("notice_type_breakdown"))
+            st_sum = _analytics_breakdown_sum(body_m.get("stage_breakdown"))
+            city_labels = [
+                str(b.get("label") or b.get("value") or "").strip()
+                for b in (body_m.get("top_cities") or ())
+                if isinstance(b, dict)
+            ]
+            dup_labels = sorted({lbl for lbl in city_labels if lbl and city_labels.count(lbl) > 1})
+            analytics_modes[mode] = {
+                "total_notices": tot_n,
+                "notice_type_sum": nt_sum,
+                "stage_sum": st_sum,
+                "duplicate_top_city_labels": dup_labels,
+            }
+            if tot_n != nt_sum or tot_n != st_sum:
+                failures.append(
+                    f"analytics dedup_mode={mode} breakdown mismatch: total={tot_n} notice_type_sum={nt_sum} stage_sum={st_sum}"
+                )
+            if dup_labels:
+                failures.append(f"analytics dedup_mode={mode} duplicate top_cities labels: {dup_labels}")
+
+        # (b) 20 sampled tenders /sections/eligibility slot hygiene
+        for ntc_id in tender_ids:
+            st_el, el_body = http_json(
+                "GET",
+                f"{base_url}/v1/objects/{ntc_id}/sections/eligibility?limit=100",
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
+            if st_el != 200 or not isinstance(el_body, dict):
+                failures.append(f"GET /v1/objects/{ntc_id}/sections/eligibility HTTP {st_el}")
+                continue
+            for item in el_body.get("items") or ():
+                for txt in _iter_eligibility_texts(item):
+                    if is_non_eligibility_slot_text(txt):
+                        eligibility_leaks.append({"notice_id": ntc_id, "text": txt[:120]})
+        if eligibility_leaks:
+            failures.append(f"eligibility non-eligibility slot leaks={len(eligibility_leaks)}")
+
+        # (c) 30 awarded/contracted pp_ projects 3-way check
+        for pp_id, has_member_award in proj_rows:
+            st_l, l_body = http_json(
+                "GET",
+                f"{base_url}/v1/objects/{pp_id}/sections/lots?limit=100",
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
+            st_s, s_body = http_json(
+                "GET",
+                f"{base_url}/v1/objects/{pp_id}/sections/summary",
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
+            st_t, t_body = http_json(
+                "GET",
+                f"{base_url}/v1/objects/{pp_id}/sections/notice_timeline?limit=100",
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
+            lots_items = l_body.get("items") if (st_l == 200 and isinstance(l_body, dict)) else None
+            sum_item = s_body.get("item") if (st_s == 200 and isinstance(s_body, dict)) else None
+            tl_items = t_body.get("items") if (st_t == 200 and isinstance(t_body, dict)) else None
+            if not isinstance(lots_items, list) or len(lots_items) == 0:
+                project_section_failures.append({"project_id": pp_id, "issue": f"lots_empty_or_http_{st_l}"})
+                continue
+            if not isinstance(sum_item, dict):
+                project_section_failures.append({"project_id": pp_id, "issue": f"summary_http_{st_s}"})
+                continue
+            if not isinstance(tl_items, list):
+                project_section_failures.append({"project_id": pp_id, "issue": f"timeline_http_{st_t}"})
+                continue
+            ncnt = int(sum_item.get("notice_count") or 0)
+            if ncnt != len(tl_items):
+                project_section_failures.append({
+                    "project_id": pp_id,
+                    "issue": "notice_count_mismatch",
+                    "summary_notice_count": ncnt,
+                    "timeline_len": len(tl_items),
+                })
+            if has_member_award:
+                sum_winners = [w for w in (sum_item.get("winners") or ()) if isinstance(w, dict)]
+                lot_winners = [
+                    w
+                    for lot in lots_items
+                    if isinstance(lot, dict)
+                    for w in (lot.get("winners") or ())
+                    if isinstance(w, dict)
+                ]
+                sum_priced = any(isinstance((w.get("price") or {}).get("value"), str) and (w.get("price") or {}).get("value") for w in sum_winners)
+                lot_priced = any(isinstance((w.get("price") or {}).get("value"), str) and (w.get("price") or {}).get("value") for w in lot_winners)
+                if sum_winners and not sum_priced and lot_priced:
+                    project_section_failures.append({"project_id": pp_id, "issue": "summary_winner_price_lost"})
+                elif lot_winners and not lot_priced and sum_priced:
+                    project_section_failures.append({"project_id": pp_id, "issue": "lots_winner_price_lost"})
+        if project_section_failures:
+            failures.append(f"project_section_failures={len(project_section_failures)}")
+
+        # (e) sme_reserved: true latency & purity
+        t0 = time.monotonic()
+        st_sme, sme_body = http_json(
+            "POST",
+            f"{base_url}/v1/search",
+            payload={"query": {"sme_reserved": True}, "page_size": 20},
+            headers=headers,
+            ssl_context=gateway_ssl,
+        )
+        sme_true_latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        if st_sme != 200 or not isinstance(sme_body, dict):
+            failures.append(f"sme_reserved:true HTTP {st_sme}")
+        else:
+            sme_true_leaks = sum(
+                1 for h in (sme_body.get("hits") or ())
+                if (h.get("summary") or {}).get("sme_reserved") is not True
+            )
+            if sme_true_leaks > 0:
+                failures.append(f"sme_reserved:true leaked {sme_true_leaks} non-true hits")
+            if sme_true_latency_ms >= 1000.0:
+                failures.append(f"sme_reserved:true latency {sme_true_latency_ms}ms >= 1000ms")
+
+    passed = not failures
+    return {
+        "id": "INV-10",
+        "severity": "P0",
+        "status": "PASS" if passed else "FAIL",
+        "metrics": {
+            "stuck_award_announced_projects": stuck_projects_count,
+            "candidate_dup_award_lines": cand_dup_count,
+            "tenders_eligibility_checked": len(tender_ids),
+            "eligibility_leaks_count": len(eligibility_leaks),
+            "projects_checked": len(proj_rows),
+            "project_section_failures_count": len(project_section_failures),
+            "sme_true_latency_ms": sme_true_latency_ms,
+            "sme_true_leaks": sme_true_leaks,
+            "analytics_modes": analytics_modes,
+            "monthly_medical_counts": monthly_medical_counts,
+        },
+        "samples": {
+            "eligibility_leaks": eligibility_leaks[:20],
+            "project_section_failures": project_section_failures[:20],
+        },
+        "failures": failures,
+    }
+
+
 def _resolve_linux_service_rss_mb(service_names: tuple[str, ...] = ("miaoqia-dev-data@data-api.service", "miaoqia-data-api.service")) -> float | None:
     """Return RSS (MiB) of a systemd service or data-api process on Linux, else None."""
     if not sys.platform.startswith("linux"):
@@ -3025,6 +3359,8 @@ def _sample_stress_resources(
                     snap["opensearch_heap_pct"] = round(heap_pct_max, 2)
                     snap["opensearch_oldgen_mb"] = round(old_used_max, 2)
                     snap["opensearch_oldgen_pct"] = round(old_pct_max, 2)
+            else:
+                snap["opensearch_jvm_http_status"] = st_jvm
         except Exception:  # noqa: BLE001
             pass
 
@@ -3235,6 +3571,7 @@ def run_invariant_gate(
     require_clusters: bool = False,
     strict_all: bool = False,
     include_extreme_values: bool | None = None,
+    include_metamorphic: bool | None = None,
     include_stress: bool | None = None,
     stress_workers: int = 4,
     stress_requests: int = 80,
@@ -3331,6 +3668,17 @@ def run_invariant_gate(
                         gateway_ssl=gateway_ssl,
                     )
                 )
+            if include_metamorphic if include_metamorphic is not None else strict_all:
+                results.append(
+                    check_inv10_metamorphic_cross_surface(
+                        dom_db,
+                        excluded_sources=excluded,
+                        gateway_url=gateway_url,
+                        bearer=bearer_token,
+                        gateway_ssl=gateway_ssl,
+                        require_180d_depth=bool(strict_all),
+                    )
+                )
             stress_report: dict[str, Any] | None = None
             should_run_stress = include_stress if include_stress is not None else strict_all
             if should_run_stress and gateway_url and bearer_token:
@@ -3423,6 +3771,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--require-clusters", action="store_true")
     ap.add_argument("--strict-all", action="store_true")
     ap.add_argument("--extreme-values", action="store_true")
+    ap.add_argument("--include-metamorphic", action="store_true")
     ap.add_argument("--stress-test", action="store_true")
     ap.add_argument("--stress-workers", type=int, default=4)
     ap.add_argument("--stress-requests", type=int, default=80)
@@ -3494,6 +3843,7 @@ def main(argv: list[str] | None = None) -> int:
             require_clusters=args.require_clusters,
             strict_all=args.strict_all,
             include_extreme_values=True if args.extreme_values else None,
+            include_metamorphic=True if args.include_metamorphic else None,
             stress_workers=args.stress_workers,
             stress_requests=args.stress_requests,
             stress_max_search_p95_ms=args.stress_max_search_p95_ms,

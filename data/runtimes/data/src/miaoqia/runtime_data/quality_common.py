@@ -10,14 +10,16 @@ import sys
 import urllib.error
 import urllib.request
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Set as AbstractSet
 from pathlib import Path
 from typing import Any
 
 import yaml
+from sqlalchemy import Connection, text
 from sqlalchemy.engine import make_url
 
 from miaoqia.acquisition.application import sources as acq_sources
+from miaoqia.domain_intelligence.domain.lifecycle import compute_project_stage
 from miaoqia.kernel import db
 from miaoqia.sdk.canon import (
     classify_brand,
@@ -192,3 +194,128 @@ def http_json(
         except ValueError:
             parsed = raw.decode("utf-8", errors="replace")[:300]
         return exc.code, parsed
+
+
+_TERMINAL_LOT_STATUSES = frozenset({"awarded", "contracted", "failed", "terminated"})
+
+
+def find_stuck_award_announced_projects(
+    conn: Connection,
+    *,
+    excluded_sources: AbstractSet[str] = frozenset(),
+    limit: int = 0,
+) -> list[dict[str, Any]]:
+    """Return active announced/amended pp_ projects whose active members warrant awarded/contracted."""
+    excl = sorted(str(s) for s in excluded_sources if str(s).strip())
+    excl_clause = "AND cur.source_id <> ALL(:excl)" if excl else ""
+    params: dict[str, Any] = {"excl": excl} if excl else {}
+    proj_rows = conn.execute(
+        text(f"""
+            SELECT f.id, v.content
+            FROM dom_facts f
+            JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+            WHERE f.info_domain = 'INF-PROC'
+              AND f.object_type = 'tendering.procurement_project'
+              AND v.content->>'stage' IN ('announced', 'amended')
+              AND NOT EXISTS (
+                  SELECT 1 FROM dom_fact_retractions fr
+                  WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+              )
+              AND EXISTS (
+                  SELECT 1
+                  FROM dom_proc_notices_current cur
+                  JOIN dom_facts mf ON mf.id = cur.fact_id
+                  WHERE cur.project_id = f.id
+                    AND cur.notice_type IN ('award', 'contract')
+                    AND NOT EXISTS (
+                        SELECT 1 FROM dom_fact_retractions fr2
+                        WHERE fr2.fact_id = mf.id AND fr2.fact_version >= mf.current_version
+                    )
+                    {excl_clause}
+              )
+            ORDER BY f.id COLLATE "C"
+        """),
+        params,
+    ).all()
+    if not proj_rows:
+        return []
+
+    pids = [str(r.id) for r in proj_rows]
+    mem_params: dict[str, Any] = {"pids": pids}
+    if excl:
+        mem_params["excl"] = excl
+    mem_rows = conn.execute(
+        text(f"""
+            SELECT cur.project_id, mv.content
+            FROM dom_proc_notices_current cur
+            JOIN dom_facts mf ON mf.id = cur.fact_id
+            JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
+            WHERE cur.project_id = ANY(:pids)
+              AND NOT EXISTS (
+                  SELECT 1 FROM dom_fact_retractions fr2
+                  WHERE fr2.fact_id = mf.id AND fr2.fact_version >= mf.current_version
+              )
+              {excl_clause}
+        """),
+        mem_params,
+    ).all()
+    members_by_pid: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for mr in mem_rows:
+        if isinstance(mr.content, dict):
+            members_by_pid[str(mr.project_id)].append(mr.content)
+
+    stuck: list[dict[str, Any]] = []
+    for pr in proj_rows:
+        pid = str(pr.id)
+        content = pr.content if isinstance(pr.content, dict) else {}
+        members = members_by_pid.get(pid, [])
+        if not members:
+            continue
+        raw_lots = [l for l in (content.get("lots") or ()) if isinstance(l, dict)]
+        named_terminal = [
+            l for l in raw_lots
+            if l.get("lot_key") not in ("1", "all") and l.get("status") in _TERMINAL_LOT_STATUSES
+        ]
+        cleaned_lots = (
+            [l for l in raw_lots if not (l.get("lot_key") == "1" and l.get("status") == "open")]
+            if len(named_terminal) >= 2
+            else raw_lots
+        )
+        computed = compute_project_stage(members, merged_lots=cleaned_lots)
+        if computed in ("awarded", "contracted"):
+            stuck.append({
+                "project_id": pid,
+                "stored_stage": content.get("stage"),
+                "computed_stage": computed,
+                "title": ((content.get("title") or {}).get("value") or "")[:120],
+            })
+            if limit and len(stuck) >= limit:
+                break
+    return stuck
+
+
+def find_candidate_dup_award_fact_ids(
+    conn: Connection,
+    *,
+    excluded_sources: AbstractSet[str] = frozenset(),
+) -> list[str]:
+    """Return notice fact_ids that contain duplicate candidate rows on the same (fact_id, lot_key_norm, winner_name)."""
+    excl = sorted(str(s) for s in excluded_sources if str(s).strip())
+    excl_clause = "AND source_id <> ALL(:excl)" if excl else ""
+    params: dict[str, Any] = {"excl": excl} if excl else {}
+    rows = conn.execute(
+        text(f"""
+            SELECT DISTINCT fact_id
+            FROM (
+                SELECT fact_id
+                FROM dom_award_lines
+                WHERE stage = 'candidate'
+                  {excl_clause}
+                GROUP BY fact_id, lot_key_norm, winner_name
+                HAVING count(*) > 1
+            ) dup
+            ORDER BY fact_id ASC
+        """),
+        params,
+    ).scalars().all()
+    return [str(r) for r in rows if r]

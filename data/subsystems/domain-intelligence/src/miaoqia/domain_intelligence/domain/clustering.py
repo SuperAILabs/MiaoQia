@@ -20,6 +20,7 @@ from miaoqia.sdk.fingerprint import (
     simhash_hamming,
 )
 
+from .lifecycle import stage_from_notice_type
 from .notice_projection import (
     _instant_dt,
     derive_fallback_project_stage,
@@ -604,25 +605,8 @@ _REBID_CLUSTER_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重
 
 
 def _stage_rank_for_member(member: dict) -> str:
-    ps = (member.get("project_stage") or "").strip()
-    if ps in _PROJECT_STAGE_RANK:
-        return ps
-    nt = (member.get("notice_type") or "").strip()
-    if nt == "award":
-        return "awarded"
-    if nt == "contract":
-        return "contracted"
-    if nt == "acceptance":
-        return "accepted"
-    if nt == "candidate":
-        return "candidate_published"
-    if nt in ("amendment", "clarification"):
-        return "amended"
-    if nt in ("termination", "failure"):
-        return "terminated"
-    if nt == "intent":
-        return "intent"
-    return "announced"
+    title = (member.get("member_title") or member.get("title") or "").strip()
+    return stage_from_notice_type(member.get("notice_type"), title=title) or "announced"
 
 
 def elect_cluster_representatives(

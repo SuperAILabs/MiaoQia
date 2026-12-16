@@ -24,6 +24,7 @@ from miaoqia.sdk.canon import (
     is_disqualification_reason_text,
     is_junk_org,
     is_junk_requirement_text,
+    is_non_eligibility_slot_text,
     is_tender_disqualification_block,
 )
 from miaoqia.sdk.document import (
@@ -187,7 +188,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.23"
+    version = "0.5.24"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -726,7 +727,7 @@ class TenderNoticeExtractor:
             return is_tender_disqualification_block(txt) or is_disqualification_reason_text(txt)
 
         def _is_bad_req(txt: str) -> bool:
-            return _is_disq(txt) or is_junk_requirement_text(txt)
+            return _is_disq(txt) or is_junk_requirement_text(txt) or is_non_eligibility_slot_text(txt)
 
         def _classify_req_kind(label: str, full_text: str = "") -> str:
             for word, k in REQ_KINDS:
@@ -829,6 +830,8 @@ class TenderNoticeExtractor:
             for r, c, k_cell, v_cell in KvTableReader.iter_kv_pairs(pgrid):
                 lbl = _clean_kv_label(k_cell.text)
                 if not lbl or _is_disq(lbl):
+                    continue
+                if re.search(r"时间|期限|日期|网址|网站|链接|地址|地点|递交|上传|下载|发售|获取|开标|方式|联系|电话|公告发布|发布日期", lbl):
                     continue
                 if not any(w in lbl for w in ("资格", "资质", "条件", "要求", "业绩", "信用", "信誉", "负责人", "项目经理", "财务", "联合体", "安全")):
                     continue

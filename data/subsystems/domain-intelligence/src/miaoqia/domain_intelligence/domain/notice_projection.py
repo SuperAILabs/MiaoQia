@@ -18,6 +18,8 @@ from miaoqia.sdk.fingerprint import (
 )
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
+from .lifecycle import stage_from_notice_type
+
 _CHINA_TZ = timezone(timedelta(hours=8))
 
 MAX_PROJECT_CODE_CHARS = 128
@@ -379,37 +381,11 @@ def effective_region_code(fact: dict, *, source_id: str | None = None, source_ke
 
 def derive_fallback_project_stage(fact: dict) -> str:
     """Derive canonical project_stage from an unlinked notice's own notice_type without fabricating project_id."""
-    nt = fact.get("notice_type")
-    if nt == "acceptance":
-        res = ((fact.get("acceptance") or {}).get("result") or "")
-        if res == "failed":
-            return "acceptance_failed"
-        if res == "partial":
-            return "partially_accepted"
-        return "accepted"
-    if nt == "contract":
-        return "contracted"
-    if nt == "award":
-        return "awarded"
-    if nt == "termination":
-        return "terminated"
-    if nt == "failure":
-        return "failed"
-    if nt == "candidate":
-        return "candidate_published"
-    if nt in ("amendment", "clarification"):
-        title = _text_value(fact.get("title")) or ""
-        if _RESULT_AMEND_TITLE_RE.search(title):
-            return "awarded"
-        return "amended"
-    if nt in (
-        "tender", "prequalification", "inquiry", "consultation",
-        "negotiation", "single_source", "framework", "price_limit",
-    ):
-        return "announced"
-    if nt in ("intent", "plan", "supplier_enrollment"):
-        return "intent"
-    return ""
+    return stage_from_notice_type(
+        fact.get("notice_type"),
+        title=_text_value(fact.get("title")) or "",
+        acceptance_result=((fact.get("acceptance") or {}).get("result") or ""),
+    )
 
 
 def sanitize_published_at(published_at: datetime | None, observed_at: datetime | None) -> datetime | None:
@@ -1051,8 +1027,14 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             _add_unique(evaluation_methods, seen_eval_methods, eval_m)
         if isinstance(lot.get("consortium_allowed"), bool):
             consortium_vals.add(lot["consortium_allowed"])
+        lot_auth_reqs = [
+            _text_value(r.get("text")) or ""
+            for r in (lot.get("requirements") or ())
+            if isinstance(r, dict) and r.get("kind") == "authorization" and _text_value(r.get("text"))
+        ]
         if isinstance(lot.get("authorization_required"), bool):
-            auth_vals.add(lot["authorization_required"])
+            if lot["authorization_required"] is False or not lot_auth_reqs or _canon.extract_oem_auth_required(lot_auth_reqs)[0]:
+                auth_vals.add(lot["authorization_required"])
         for item in lot.get("items") or []:
             if isinstance(item, dict):
                 _collect_item_fields(item, is_awarded=False)
@@ -1065,7 +1047,11 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             for req in lot.get("requirements") or []:
                 if isinstance(req, dict):
                     rtext = _text_value(req.get("text"))
-                    if rtext and (is_disqualification_reason_text(rtext) or _canon.is_junk_requirement_text(rtext)):
+                    if rtext and (
+                        is_disqualification_reason_text(rtext)
+                        or _canon.is_junk_requirement_text(rtext)
+                        or _canon.is_non_eligibility_slot_text(rtext)
+                    ):
                         continue
                     _add_bounded_unique(requirements, seen_requirements, requirements_bytes, rtext)
                     if rtext:
@@ -2369,22 +2355,28 @@ def synthesize_deterministic_decision_brief(fact: dict) -> str | None:
         parts.append(f"最高限价{max_s}")
 
     award_s = _fmt_brief_cny(fact.get("award_amount")) or _fmt_brief_cny((fact.get("contract") or {}).get("amount"))
-    win_names: list[str] = []
+    win_candidates: list[tuple[int, int, str]] = []
+    seen_wins: set[str] = set()
+    seq_idx = 0
     for lot in lots:
         for br in lot.get("bid_results") or ():
             if isinstance(br, dict) and br.get("stage") == "award" and br.get("is_winner") is not False:
                 bname = _canon.clean_org_name(((br.get("bidder") or {}).get("name_raw")) or "")
                 if bname:
                     cms = br.get("consortium_members") or ()
-                    win_names.append(f"{bname}等{len(cms) + 1}家联合体" if cms else bname)
+                    label = f"{bname}等{len(cms) + 1}家联合体" if cms else bname
+                    if label not in seen_wins:
+                        seen_wins.add(label)
+                        has_items_prio = 0 if (isinstance(br.get("awarded_items"), list) and len(br["awarded_items"]) > 0) else 1
+                        win_candidates.append((has_items_prio, seq_idx, label))
+                        seq_idx += 1
                     if not award_s:
                         award_s = _fmt_brief_cny(br.get("price"))
-                if len(win_names) >= 2:
-                    break
-        if len(win_names) >= 2:
-            break
+    win_candidates.sort(key=lambda item: (item[0], item[1]))
+    win_names = [label for _, _, label in win_candidates[:6]]
     if win_names:
-        parts.append(f"中标人：{'、'.join(win_names)}")
+        suffix = f"等{len(win_candidates)}家" if len(win_candidates) > 6 else ""
+        parts.append(f"中标人：{'、'.join(win_names)}{suffix}")
     if award_s:
         parts.append(f"成交金额{award_s}")
     if any(lot.get("sme_reserved") is True for lot in lots):

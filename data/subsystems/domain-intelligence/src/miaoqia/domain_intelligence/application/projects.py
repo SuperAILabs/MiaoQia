@@ -28,12 +28,29 @@ from miaoqia.sdk.fingerprint import (
     normalize_project_code,
     region_compatible,
 )
+from miaoqia.sdk.title_parser import (
+    balanced_brackets as _balanced_brackets,
+    normalize_subproject_stem as _normalize_subproject_stem,
+    split_top_level_subproject as _split_top_level_subproject,
+    strip_portal_echo_tail as _strip_portal_echo_tail,
+)
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
-from miaoqia.sdk import canon as _canon
 from .award_line_sync import AwardLineProjectSyncService
 from ..domain.bidder_merge import BidderMergePolicy
 from ..domain.clustering import _STAGE_BUCKET_BY_TYPE, _extract_orig_ref_hints, _extract_sequence_batch_token
+from ..domain.lifecycle import (
+    ACTIVE_REOPEN_TYPES as _ACTIVE_REOPEN_TYPES,
+    REBID_TITLE_RE as _REBID_TITLE_RE,
+    TENDER_STAGE_TYPES as _TENDER_STAGE_TYPES,
+    active_retender_after_award_stage as _active_retender_after_award_stage,
+    compute_project_stage,
+    derive_lot_status as _derive_lot_status,
+    effective_member_type as _effective_member_type,
+    member_has_future_bid_deadline as _member_has_future_bid_deadline,
+    member_order_dt as _member_order_dt,
+    selected_title_member as _selected_title_member,
+)
 from ..domain.project_lots import PLACEHOLDER_LOT_NAME_RE as _PLACEHOLDER_LOT_NAME_RE, LotKeyCanonicalizer
 from ..domain.notice_projection import (
     _EMALL_SMALL_ORDER_RE,
@@ -426,81 +443,9 @@ def _member_norm_proc_cat(m: dict) -> str | None:
     return _normalize_procurement_category(raw_proc_cat, title_str or "", subj_cats)
 
 
-_SUBPROJECT_SUFFIX_RE = re.compile(
-    r"(?:的)?"
-    r"(?:公开|邀请|重新|二次|三次)?(?:竞争性磋商|竞争性谈判|单一来源|资格预审|拟中标|"
-    r"中标[（(]?成交[）)]?候选人|中标候选人|成交候选人|中标[（(]?成交[）)]?(?:结果)?|"
-    r"中标结果|成交结果|评标结果|定标结果|中标信息|成交信息|候选人信息|"
-    r"招标|采购|询比|磋商|谈判|询价|更正|变更|澄清|补遗|答疑|中标|成交|结果|合同|终止|废标|流标|验收)?"
-    r"(?:邀请|结果|备案)?(?:公告|公示|通知书|通知|信息)?$"
-    r"|的$"
-)
-_SUBPROJECT_SPLIT_RE = re.compile(r"(?<=[\u4e00-\u9fff）)])\s*(?:--+|—+|-|：)\s*(?=[\u4e00-\u9fff（(])")
-_SUBPROJECT_NOISE_STEM_RE = re.compile(
-    r"^(?:第?[一二三四五六七八九十0-9]+(?:次|标[包段])|二次|三次|重招|重新招标|更正|变更|澄清|补遗|答疑|延期|暂停|终止|废标|流标|补充|说明|附件)"
-)
-_GENERIC_PROC_STEM_RE = re.compile(
-    r"^(?:(?:公开|邀请)?(?:招标|采购|竞争性磋商|竞争性谈判|询价|询比)|(?:工程|设计采购施工|施工)?总承包|结果)$"
-)
-_REBID_STEM_TAG_RE = re.compile(
-    r"(?:\s*[（(]\s*(?:第?[一二三四五六七八九十\d]+次|二次|三次|重招|重新招标|重新采购)\s*[）)])+$"
-)
-
-
-def _balanced_brackets(s: str) -> bool:
-    pairs = {"(": ")", "（": "）", "[": "]", "【": "】"}
-    closes = set(pairs.values())
-    stack: list[str] = []
-    for ch in s:
-        if ch in pairs:
-            stack.append(pairs[ch])
-        elif ch in closes:
-            if not stack or stack[-1] != ch:
-                return False
-            stack.pop()
-    return not stack
-
-
-def _split_top_level_subproject(title: str) -> tuple[str, str] | None:
-    """Split on a top-level subproject delimiter (bracket depth == 0) to avoid splitting parenthetical ranges."""
-    opens = {"(": ")", "（": "）", "[": "]", "【": "】"}
-    closes = set(opens.values())
-    stack: list[str] = []
-    n = len(title)
-    i = 0
-    while i < n:
-        ch = title[i]
-        if ch in opens:
-            stack.append(opens[ch])
-            i += 1
-            continue
-        if ch in closes:
-            if stack and stack[-1] == ch:
-                stack.pop()
-            i += 1
-            continue
-        if not stack:
-            m = re.match(r"\s*(?:--+|—+|-|：)\s*", title[i:])
-            if m:
-                left = title[:i].rstrip()
-                right = title[i + m.end() :].lstrip()
-                if (
-                    left
-                    and right
-                    and re.match(r"[\u4e00-\u9fff）)\]]$", left[-1])
-                    and re.match(r"[\u4e00-\u9fff（(\[]", right[0])
-                    and _balanced_brackets(left)
-                ):
-                    return left, right
-        i += 1
-    return None
-
-
-_SUBPROJECT_BRACKET_TAG_RE = re.compile(r"(?:\s*(?:【[^】]*】|\[[^\]]*\]))+$")
-
-
 def _extract_subproject_stems(round_members: list[dict]) -> dict[str, str]:
     by_prefix: dict[str, list[tuple[str, str]]] = {}
+    unsplit_single: list[tuple[str, str]] = []
     for m in round_members:
         m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
         if len(m_lots) != 1:
@@ -510,25 +455,30 @@ def _extract_subproject_stems(round_members: list[dict]) -> dict[str, str]:
             continue
         split_res = _split_top_level_subproject(title)
         if split_res is None:
+            unsplit_single.append((m["id"], _strip_portal_echo_tail(title)))
             continue
         prefix, raw_tail = split_res
-        work = re.sub(r"(?:--+|—+|-)\s*" + re.escape(prefix) + r"$", "", raw_tail.strip()).strip()
-        work = _SUBPROJECT_BRACKET_TAG_RE.sub("", work).strip()
-        work = _REBID_STEM_TAG_RE.sub("", work).strip()
-        for _ in range(4):
-            nxt = _SUBPROJECT_SUFFIX_RE.sub("", work).strip()
-            if not nxt or nxt == work:
-                break
-            work = _SUBPROJECT_BRACKET_TAG_RE.sub("", nxt).strip()
-        stem = _REBID_STEM_TAG_RE.sub("", _SUBPROJECT_BRACKET_TAG_RE.sub("", work).strip()).strip()
-        if (
-            len(prefix) < 6
-            or len(stem) < 2
-            or _SUBPROJECT_NOISE_STEM_RE.match(stem)
-            or _GENERIC_PROC_STEM_RE.match(stem)
-        ):
+        stem = _normalize_subproject_stem(raw_tail, prefix)
+        if len(prefix) < 6 or stem is None:
+            unsplit_single.append((m["id"], _strip_portal_echo_tail(title)))
             continue
         by_prefix.setdefault(prefix, []).append((m["id"], stem))
+
+    # Recover unsplit EPC members (e.g. '施工图设计-采购-施工总承包EPC(临时用电)') sharing a multi-lot prefix.
+    dominant_prefixes = sorted(
+        (p for p, items in by_prefix.items() if len(p) >= 8 and items),
+        key=len,
+        reverse=True,
+    )
+    for mid, ctitle in unsplit_single:
+        for prefix in dominant_prefixes:
+            if len(ctitle) > len(prefix) + 3 and ctitle.startswith(prefix):
+                tail = ctitle[len(prefix) :].lstrip()
+                stem = _normalize_subproject_stem(tail, prefix)
+                if stem is not None:
+                    by_prefix[prefix].append((mid, stem))
+                break
+
     out: dict[str, str] = {}
     for items in by_prefix.values():
         if len({stem for _, stem in items}) >= 2:
@@ -609,11 +559,6 @@ def _valid_member_pub_dt(m: dict) -> datetime | None:
     return sanitize_published_at(_instant_dt({"value": pub_raw} if pub_raw else None), _instant_dt(obs_raw))
 
 
-def _member_order_dt(m: dict) -> datetime | None:
-    """Chronological ordering timestamp: sanitized published_at, falling back to observed_at without mutating published_at."""
-    return _valid_member_pub_dt(m) or _instant_dt(m.get("observed_at"))
-
-
 def _deterministic_crockford_id(prefix: str, key: str) -> str:
     digest = hashlib.sha256(key.encode("utf-8")).digest()
     val = int.from_bytes(digest[:17], "big") >> 6
@@ -632,68 +577,6 @@ def _deterministic_bdr_id(key: str) -> str:
 _LOT_RANGE_KEY_RE = re.compile(
     r"(?:\d+\s*[-~—至到]\s*\d+|[一二三四五六七八九十]+\s*[-~—至到]\s*[一二三四五六七八九十]+)"
 )
-
-
-def _member_has_future_bid_deadline(m: dict, ref_dt: datetime) -> bool:
-    for lot in m.get("lots") or ():
-        if not isinstance(lot, dict):
-            continue
-        for ddl in lot.get("deadlines") or ():
-            if not isinstance(ddl, dict) or ddl.get("type") not in ("bid_submission", "doc_obtain_end"):
-                continue
-            dt = _instant_dt((ddl.get("at") or {}).get("value") if isinstance(ddl.get("at"), dict) else None)
-            if dt is not None and dt > ref_dt:
-                return True
-    return False
-
-
-def _active_retender_after_award_stage(members: list[dict]) -> str | None:
-    """Return reopened stage ('announced'/'amended'/'candidate_published') when a strictly newer active re-tender follows an award."""
-    res_dts = [
-        dt
-        for m in members
-        if _effective_member_type(m) in ("award", "contract", "acceptance")
-        and (dt := _member_order_dt(m)) is not None
-    ]
-    if not res_dts:
-        return None
-    t_res = max(res_dts)
-    reopen_dts: list[datetime] = []
-    for m in members:
-        nt = _effective_member_type(m)
-        if nt not in (_TENDER_STAGE_TYPES | {"amendment", "clarification"}):
-            continue
-        mdt = _member_order_dt(m)
-        if mdt is None or mdt <= t_res:
-            continue
-        title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
-        if _REBID_TITLE_RE.search(title) or _member_has_future_bid_deadline(m, t_res):
-            reopen_dts.append(mdt)
-    if not reopen_dts:
-        return None
-    t_reopen = min(reopen_dts)
-    if any(
-        _effective_member_type(m) in ("award", "contract", "acceptance", "termination", "failure")
-        and (dt := _member_order_dt(m)) is not None
-        and dt >= t_reopen
-        for m in members
-    ):
-        return None
-    if any(
-        _effective_member_type(m) == "candidate"
-        and (dt := _member_order_dt(m)) is not None
-        and dt >= t_reopen
-        for m in members
-    ):
-        return "candidate_published"
-    if any(
-        _effective_member_type(m) in ("amendment", "clarification")
-        and (dt := _member_order_dt(m)) is not None
-        and dt >= t_reopen
-        for m in members
-    ):
-        return "amended"
-    return "announced"
 
 
 def _active_round_members(ordered: list[dict]) -> tuple[int, list[dict]]:
@@ -792,56 +675,6 @@ def _prioritized_members(members: list[dict], selected: dict) -> list[dict]:
     return sorted(members, key=_key)
 
 
-def _effective_member_type(m: dict) -> str | None:
-    nt = m.get("notice_type")
-    if nt == "amendment" and _RESULT_AMEND_TITLE_RE.search(((m.get("title") or {}).get("value") or "")):
-        return "award"
-    return nt
-
-
-def _derive_lot_status(touching_notices: list[dict], lot_ending: dict | None) -> str | None:
-    types = {_effective_member_type(n) for n in touching_notices}
-    if "acceptance" in types:
-        results = {((n.get("acceptance") or {}).get("result") or "") for n in touching_notices if n.get("notice_type") == "acceptance"}
-        if "failed" in results:
-            return "acceptance_failed"
-        if "partial" in results:
-            return "partially_accepted"
-        return "accepted"
-    if "contract" in types:
-        return "contracted"
-    if isinstance(lot_ending, dict):
-        et = lot_ending.get("ending_type")
-        if et in ("cancelled", "terminated"):
-            return "terminated"
-        if et in ("failed_bid", "abandoned", "failed"):
-            return "failed"
-    if "award" in types:
-        if (reopened := _active_retender_after_award_stage(touching_notices)) is not None:
-            return "candidate_published" if reopened == "candidate_published" else "open"
-        award_brs = [
-            br
-            for n in touching_notices
-            if n.get("notice_type") == "award"
-            for l in (n.get("lots") or ())
-            if isinstance(l, dict)
-            for br in (l.get("bid_results") or ())
-            if isinstance(br, dict)
-        ]
-        if award_brs and all(br.get("result_kind") == "framework_shortlist" for br in award_brs):
-            return "shortlisted"
-        return "awarded"
-    if "termination" in types:
-        return "terminated"
-    if "failure" in types:
-        return "failed"
-    if "candidate" in types:
-        return "candidate_published"
-    if types & _TENDER_STAGE_TYPES or types & {"amendment", "clarification"}:
-        return "open"
-    return None
-
-
 def _lot_award_amount(winners: list[dict], active_lot_count: int, notice_award: dict | None) -> dict | None:
     if winners:
         currencies = {(w.get("price") or {}).get("currency") for w in winners if isinstance(w.get("price"), dict)}
@@ -937,7 +770,11 @@ def _merge_lot_member_fields(
             r for r in req_vals
             if isinstance(r, dict) and not (
                 _requirement_text(r)
-                and (is_disqualification_reason_text(_requirement_text(r)) or _canon.is_junk_requirement_text(_requirement_text(r)))
+                and (
+                    is_disqualification_reason_text(_requirement_text(r))
+                    or _canon.is_junk_requirement_text(_requirement_text(r))
+                    or _canon.is_non_eligibility_slot_text(_requirement_text(r))
+                )
             )
         ]
         if clean_reqs:
@@ -1601,6 +1438,59 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     ge["_winners"] = []
                     ge["_notice_award"] = None
 
+    if len(grouped) >= 2 and "k:1" in grouped:
+        k1_entry = grouped["k:1"]
+        other_real_gkeys = [gk for gk in grouped if gk not in ("k:1", "k:all")]
+        has_explicit_lot1_cue = any(
+            (single_lot_discs.get(tm["id"]) or "") in ("seg:1", "lot:1", "phase:1")
+            or bool(re.search(
+                r"(?:^|[\s(\[（【\-—_:：])(?:第?\s*0*[1一Ⅰ]\s*(?:采购包|标段|标包|分包|包件|标项|包)|(?:采购包|标段|标包|分包|包件|标项|包)\s*0*[1一Ⅰ](?![0-9A-Za-z]))",
+                (((tm.get("lots") or [{}])[0].get("name") or {}).get("value") or "")
+                if isinstance(tm.get("lots"), list) and tm.get("lots") and isinstance(tm["lots"][0], dict)
+                else "",
+            ))
+            for tm in touching["k:1"]
+        )
+        k1_is_tender_shell_only = (
+            not k1_entry["_winners"]
+            and not k1_entry["_candidates"]
+            and not k1_entry["_shortlist"]
+            and not k1_entry.get("ending")
+            and all(
+                tm.get("notice_type") in (_TENDER_STAGE_TYPES | {"amendment", "clarification"})
+                for tm in touching["k:1"]
+            )
+            and any(
+                grouped[ok]["_winners"] or grouped[ok]["_candidates"] or grouped[ok]["_shortlist"] or grouped[ok].get("ending")
+                for ok in other_real_gkeys
+            )
+            and not any(
+                str(grouped[ok].get("lot_key") or "").strip().isdigit()
+                and int(str(grouped[ok].get("lot_key")).strip()) == 2
+                for ok in other_real_gkeys
+            )
+        )
+        if not has_explicit_lot1_cue and k1_is_tender_shell_only and other_real_gkeys:
+            k1_popped = grouped.pop("k:1")
+            k1_touching = touching.pop("k:1", [])
+            if len(other_real_gkeys) == 1:
+                only_ok = other_real_gkeys[0]
+                other_entry = grouped[only_ok]
+                touch_seen = {tm.get("id") for tm in touching[only_ok]}
+                for tm in k1_touching:
+                    if tm.get("id") not in touch_seen:
+                        touch_seen.add(tm.get("id"))
+                        touching[only_ok].append(tm)
+                for dk, dv in k1_popped["_deadlines"].items():
+                    other_entry["_deadlines"].setdefault(dk, dv)
+                for k_field in (
+                    "procurement_category", "budget", "max_price", "consortium_allowed", "authorization_required",
+                    "conditions", "project_name", "project_code", "project_owner", "estimated_contract_amount",
+                    "items", "requirements", "ending",
+                ):
+                    if k_field not in other_entry and k_field in k1_popped:
+                        other_entry[k_field] = k1_popped[k_field]
+
     out: list[dict] = []
     amend_only_ids: set[str] = set()
     amended_lot_budget = False
@@ -2010,147 +1900,6 @@ def _strip_single_lot_title_tag(title: str) -> str:
     """Strip single-lot tag from a multi-lot project title without corrupting notice-type suffix."""
     cleaned = _SINGLE_LOT_TITLE_STRIP_RE.sub("", title.strip()).strip()
     return cleaned if len(cleaned) >= 4 else title
-
-
-def _selected_title_member(members) -> dict:
-    """Prefer main execution/works/goods notices ahead of ancillary consulting/supervision notices."""
-    return min(
-        members,
-        key=lambda n: (
-            1 if _is_pure_ancillary_title(((n.get("title") or {}).get("value") or "")) else 0,
-            _NOTICE_TYPE_TITLE_PRIORITY.get(n["notice_type"], 5),
-            _member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc),
-            n["id"],
-        ),
-    )
-
-
-def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> str:
-    """Compute order-independent canonical project stage across all linked notices."""
-    main = [
-        m for m in members if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
-    ]
-    eff_members = main or list(members)
-    types = {_effective_member_type(m) for m in eff_members}
-    if "acceptance" in types:
-        results = {
-            ((m.get("acceptance") or {}).get("result") or "")
-            for m in eff_members if m.get("notice_type") == "acceptance"
-        }
-        if "failed" in results:
-            return "acceptance_failed"
-        if "partial" in results:
-            return "partially_accepted"
-        return "accepted"
-    if "contract" in types:
-        return "contracted"
-    if "award" in types:
-        if (reopened := _active_retender_after_award_stage(eff_members)) is not None:
-            return reopened
-        award_brs = [
-            br
-            for m in eff_members
-            if m.get("notice_type") == "award"
-            for l in (m.get("lots") or ())
-            if isinstance(l, dict)
-            for br in (l.get("bid_results") or ())
-            if isinstance(br, dict)
-        ]
-        if award_brs and all(br.get("result_kind") == "framework_shortlist" for br in award_brs):
-            return "shortlisted"
-        real_lots = [l for l in (merged_lots or ()) if isinstance(l, dict) and l.get("lot_key") != "all"]
-        if len(real_lots) >= 2:
-            lot_statuses = {l.get("status") for l in real_lots}
-            if "candidate_published" in lot_statuses:
-                return "candidate_published"
-            if "open" in lot_statuses:
-                has_all_awarded = any(
-                    l.get("lot_key") == "all" and l.get("status") in ("awarded", "contracted")
-                    for l in (merged_lots or ())
-                    if isinstance(l, dict)
-                )
-                proj_title = ((_selected_title_member(eff_members).get("title") or {}).get("value") or "") if eff_members else ""
-                all_open_echo = all(
-                    LotKeyCanonicalizer.is_unpartitioned_or_title_echo_lot_key(l.get("lot_key"), project_title=proj_title, total_lots=1)
-                    for l in real_lots
-                    if l.get("status") == "open"
-                )
-                if not (has_all_awarded and all_open_echo):
-                    award_total = Decimal("0")
-                    for m in eff_members:
-                        if m.get("notice_type") == "award" and isinstance(m.get("award_amount"), dict):
-                            aw = _cny_decimal(m.get("award_amount"))
-                            if aw is not None and aw > award_total:
-                                award_total = aw
-                    lot_aw_sum = Decimal("0")
-                    for l in (merged_lots or ()):
-                        if isinstance(l, dict) and l.get("lot_key") != "all":
-                            aw = _cny_decimal(l.get("award_amount"))
-                            if aw is not None:
-                                lot_aw_sum += aw
-                    eff_award = max(award_total, lot_aw_sum)
-                    tender_budget = Decimal("0")
-                    for m in eff_members:
-                        if m.get("notice_type") in ("tender", "amendment") and isinstance(m.get("budget"), dict):
-                            b = _cny_decimal(m.get("budget"))
-                            if b is not None and b > tender_budget:
-                                tender_budget = b
-                    if tender_budget > Decimal("0") and eff_award >= tender_budget * Decimal("0.9"):
-                        return "awarded"
-                    return "amended" if (types & {"amendment", "clarification"}) else "announced"
-        return "awarded"
-    if types & {"termination", "failure"}:
-        term_pairs = [
-            (dt, _instant_dt(m.get("observed_at")))
-            for m in eff_members
-            if m.get("notice_type") in ("termination", "failure")
-            and (dt := _member_order_dt(m)) is not None
-        ]
-        if term_pairs:
-            t_end = max(dt for dt, _ in term_pairs)
-            t_end_obs_cands = [obs for dt, obs in term_pairs if dt == t_end and obs is not None]
-            t_end_obs = max(t_end_obs_cands) if t_end_obs_cands else None
-            reopened_types: set[str] = set()
-            for m in eff_members:
-                nt = _effective_member_type(m)
-                if nt not in _ACTIVE_REOPEN_TYPES:
-                    continue
-                mdt = _member_order_dt(m)
-                if mdt is None:
-                    continue
-                if mdt > t_end:
-                    reopened_types.add(nt)
-                elif mdt.date() == t_end.date() and _REBID_TITLE_RE.search(((m.get("title") or {}).get("value") or "")):
-                    m_obs = _instant_dt(m.get("observed_at"))
-                    if mdt == t_end and m_obs is not None and t_end_obs is not None and m_obs < t_end_obs:
-                        continue
-                    reopened_types.add(nt)
-            if reopened_types:
-                if "candidate" in reopened_types:
-                    return "candidate_published"
-                if reopened_types & {"amendment", "clarification"}:
-                    return "amended"
-                return "announced"
-        real_lots = [l for l in (merged_lots or ()) if isinstance(l, dict) and l.get("lot_key") != "all"]
-        if len(real_lots) >= 2:
-            lot_statuses = {l.get("status") for l in real_lots}
-            if "candidate_published" in lot_statuses:
-                return "candidate_published"
-            if "open" in lot_statuses:
-                return "amended" if (types & {"amendment", "clarification"}) else "announced"
-        if "termination" in types:
-            return "terminated"
-        return "failed"
-    if "candidate" in types:
-        return "candidate_published"
-    if types & {"amendment", "clarification"}:
-        return "amended"
-    if types & {
-        "tender", "prequalification", "inquiry", "consultation",
-        "negotiation", "single_source", "framework", "price_limit",
-    }:
-        return "announced"
-    return "intent"
 
 
 def _emit(conn, name, notice, project_id, rights_tags, **extra):

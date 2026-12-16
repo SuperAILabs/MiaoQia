@@ -1,6 +1,7 @@
 """显式目标的本地项目补物化；不重放consumer inbox或改写Notice历史。"""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 import json
 import re
@@ -470,6 +471,7 @@ def refresh_current_notices(
     limit: int = 0,
     after: str = "",
     categories: list[str] | tuple[str, ...] | None = None,
+    fact_ids: Sequence[str] | None = None,
     emit_search_refresh: bool = False,
 ) -> dict:
     """Re-project existing dom_proc_notices_current rows from current dom_fact_versions zero-token."""
@@ -480,6 +482,16 @@ def refresh_current_notices(
     if after and not re.fullmatch(r"ntc_[0-9A-HJKMNP-TV-Z]{26}", after):
         raise ValueError("after must be a valid ntc_ id")
     norm_cats = [str(c).strip() for c in (categories or ()) if str(c).strip()]
+    target_fids: list[str] | None = None
+    if fact_ids is not None:
+        target_fids = sorted({str(fid).strip() for fid in fact_ids if str(fid).strip()})
+        if any(not re.fullmatch(r"ntc_[0-9A-HJKMNP-TV-Z]{26}", fid) for fid in target_fids):
+            raise ValueError("fact_ids must contain valid ntc_ ids")
+        if not target_fids:
+            out = {"scanned": 0, "updated": 0, "last_notice_id": ""}
+            if emit_search_refresh:
+                out["search_refreshed"] = 0
+            return out
 
     scanned = 0
     updated = 0
@@ -489,8 +501,9 @@ def refresh_current_notices(
 
     cat_join = "JOIN dom_proc_notices_current c ON c.fact_id = f.id" if norm_cats else ""
     cat_where = "AND c.categories && CAST(:categories AS text[])" if norm_cats else ""
+    fid_where = "AND f.id = ANY(:target_fids)" if target_fids is not None else ""
 
-    if not after and not norm_cats:
+    if not after and not norm_cats and target_fids is None:
         with database.tx() as conn:
             del_res = conn.execute(
                 text("""
@@ -520,6 +533,8 @@ def refresh_current_notices(
         params: dict[str, object] = {"after": cursor, "lim": fetch}
         if norm_cats:
             params["categories"] = norm_cats
+        if target_fids is not None:
+            params["target_fids"] = target_fids
         with database.tx() as conn:
             rows = conn.execute(
                 text(f"""
@@ -535,6 +550,7 @@ def refresh_current_notices(
                       )
                       AND f.id COLLATE "C" > :after
                       {cat_where}
+                      {fid_where}
                     ORDER BY f.id COLLATE "C"
                     LIMIT :lim
                 """),
@@ -627,6 +643,7 @@ def refresh_projects(
     batch_size: int = 200,
     limit: int = 0,
     after: str = "",
+    project_ids: Sequence[str] | None = None,
 ) -> dict:
     """Re-evaluate existing pp_ stage/main-title/member-versions under current RULE without LLM calls."""
     if not 1 <= batch_size <= 500:
@@ -635,17 +652,34 @@ def refresh_projects(
         raise ValueError("limit must be >= 0")
     if after and not re.fullmatch(r"pp_[0-9A-HJKMNP-TV-Z]{26}", after):
         raise ValueError("after must be a valid pp_ id")
+    target_pids: list[str] | None = None
+    if project_ids is not None:
+        target_pids = sorted({str(pid).strip() for pid in project_ids if str(pid).strip()})
+        if any(not re.fullmatch(r"pp_[0-9A-HJKMNP-TV-Z]{26}", pid) for pid in target_pids):
+            raise ValueError("project_ids must contain valid pp_ ids")
+        if not target_pids:
+            return {
+                "rule": RULE,
+                "scanned": 0,
+                "updated": 0,
+                "stage_changed": 0,
+                "last_project_id": "",
+            }
 
     scanned = 0
     updated = 0
     stage_changed = 0
     cursor = after
+    pid_where = "AND f.id = ANY(:target_pids)" if target_pids is not None else ""
 
     while limit == 0 or scanned < limit:
         fetch = batch_size if limit == 0 else min(batch_size, limit - scanned)
+        query_params: dict[str, object] = {"after": cursor, "lim": fetch}
+        if target_pids is not None:
+            query_params["target_pids"] = target_pids
         with database.tx() as conn:
             proj_rows = conn.execute(
-                text("""
+                text(f"""
                     SELECT f.id, f.current_version, f.source_id, f.source_key, v.content
                     FROM dom_facts f
                     JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
@@ -656,10 +690,11 @@ def refresh_projects(
                           WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
                       )
                       AND f.id COLLATE "C" > :after
+                      {pid_where}
                     ORDER BY f.id COLLATE "C"
                     LIMIT :lim
                 """),
-                {"after": cursor, "lim": fetch},
+                query_params,
             ).all()
             if not proj_rows:
                 break

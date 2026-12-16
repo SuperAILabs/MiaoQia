@@ -65,12 +65,12 @@ def _compiled() -> _CompiledPolicy:
     standalone_list = [str(s) for s in (oem.get("standalone_auth_cues") or ())]
     noun_pat = "|".join(re.escape(n) for n in noun_list)
     standalone_pat = "|".join(re.escape(s) for s in standalone_list)
-    actor_bound_sfx = [s for s in standalone_list if s in ("授权书", "授权函", "售后服务承诺函")]
+    actor_bound_sfx = [s for s in standalone_list if s in ("授权书", "授权函", "授权文件", "售后服务承诺函")]
     direct_standalone = [s for s in standalone_list if s not in actor_bound_sfx]
     win_noun_pat = "|".join(re.escape(x) for x in [*noun_list, *actor_bound_sfx])
     direct_pat = "|".join(re.escape(s) for s in direct_standalone)
-    oem_pos_pat = f"(?:{actor_pat})\\s*{mod_pat}(?:{noun_pat})|{standalone_pat}"
-    oem_pos_win_pat = f"(?:{actor_pat})[^。；\\n]{{0,18}}(?:{win_noun_pat})" + (f"|{direct_pat}" if direct_pat else "")
+    oem_pos_pat = f"(?:{actor_pat})[^。；;\\n]{{0,18}}{mod_pat}(?:{win_noun_pat})" + (f"|{direct_pat}" if direct_pat else "")
+    oem_pos_win_pat = oem_pos_pat
     oem_neg_pat = "|".join(re.escape(str(x)) for x in (oem.get("neg_cues") or ()))
 
     uc_esc = re.escape(unchecked_chars)
@@ -175,6 +175,50 @@ def is_junk_requirement_text(value: object) -> bool:
     return bool(_REQ_JUNK_HEADER_RE.fullmatch(compact))
 
 
+_NON_ELIGIBILITY_URL_RE = re.compile(r"^(?:https?://|www\.)\S+$", re.IGNORECASE)
+_NON_ELIGIBILITY_DATETIME_RANGE_RE = re.compile(
+    r"^\d{4}\s*[-/年]\s*\d{1,2}\s*[-/月]\s*\d{1,2}日?"
+    r"(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?"
+    r"(?:\s*(?:至|到|~|～|-|—)\s*(?:\d{4}\s*[-/年]\s*)?\d{1,2}\s*[-/月]\s*\d{1,2}日?"
+    r"(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?)?[。；;\s]*$"
+)
+_NON_ELIGIBILITY_TIME_RANGE_RE = re.compile(
+    r"^(?:每天|每日|上午|下午)?\s*\d{1,2}:\d{2}\s*(?:至|到|~|～|-|—)\s*(?:每天|每日|上午|下午)?\s*\d{1,2}:\d{2}[。；;\s]*$"
+)
+_NON_ELIGIBILITY_EMPTY_XREF_RE = re.compile(
+    r"^(?:具体(?:内容|要求)|资格要求)?详?见(?:本(?:项目|次))?(?:招标|采购|磋商|谈判|询价)?(?:公告|文件|附件|正文)"
+    r"(?:[（(][^）)]{1,20}[）)])?[。；;\s]*$"
+)
+_NON_ELIGIBILITY_SUBMISSION_RE = re.compile(
+    r"^(?:电子)?(?:投标|响应|磋商|谈判|询价)?(?:文件)?(?:的)?(?:递交|上传|解密|提交|获取|下载|发售)"
+    r"(?:方式|时间|期限|截止时间|地点|网址)[：:]"
+    r"|^(?:在线递交|网上递交|电子递交|线上获取|网上下载|免费下载|在线获取|现场递交)[。；;\s]*$"
+)
+_NON_OEM_AUTH_MASK_RE = re.compile(
+    r"(?:总公司|上级公司|上级单位|母公司|集团公司|总院|法定代表人|法人|负责人|分支机构|分公司|委托人|委托代理人)"
+    r"[^。；;，,\n]{0,20}(?:合法有效的)?授权(?:委托)?(?:书|函|文件|证明)?"
+    r"|(?:合法有效的)?授权(?:委托)?(?:书|函|文件|证明)?[^。；;，,\n]{0,16}"
+    r"(?:总公司|上级公司|上级单位|母公司|法定代表人|委托人|委托代理人|分支机构|分公司)"
+)
+
+
+def is_non_eligibility_slot_text(value: object) -> bool:
+    """RequirementSlotSpec: reject pure URLs, timestamp ranges, empty cross-references, and bid-submission boilerplate."""
+    if not isinstance(value, str):
+        return True
+    s = value.strip()
+    if not s or is_junk_requirement_text(s):
+        return True
+    compact = re.sub(r"\s+", "", s)
+    return bool(
+        _NON_ELIGIBILITY_URL_RE.fullmatch(compact)
+        or _NON_ELIGIBILITY_DATETIME_RANGE_RE.fullmatch(compact)
+        or _NON_ELIGIBILITY_TIME_RANGE_RE.fullmatch(compact)
+        or _NON_ELIGIBILITY_EMPTY_XREF_RE.fullmatch(compact)
+        or _NON_ELIGIBILITY_SUBMISSION_RE.match(compact)
+    )
+
+
 def clean_sme_policy(value: str | None) -> str | None:
     """Strip checkbox glyphs and unchecked boilerplate from an SME policy snippet."""
     if not isinstance(value, str):
@@ -265,11 +309,14 @@ def is_title_leak_sme_policy(value: str | None) -> bool:
 
 
 def extract_oem_auth_required(texts: list[str] | tuple[str, ...]) -> tuple[bool, bool]:
-    """Inspect requirement strings and return (required, has_signal)."""
+    """ActorBoundPolicySpec: mask parent/branch/legal-rep authorizations and require OEM actor+noun binding."""
     c = _compiled()
     for raw in texts:
         t = raw.strip() if isinstance(raw, str) else ""
-        if t and c.oem_actor_re.search(t) and not c.oem_neg_re.search(t):
+        if not t or c.oem_neg_re.search(t):
+            continue
+        masked = _NON_OEM_AUTH_MASK_RE.sub(" ", t)
+        if c.oem_actor_re.search(masked):
             return True, True
     return False, False
 
@@ -278,7 +325,8 @@ def has_oem_auth_positive_cue(text: str | None) -> bool:
     """Return True if document text contains any positive OEM/manufacturer authorization or warranty commitment cue."""
     if not isinstance(text, str) or not text:
         return False
-    return bool(_compiled().oem_pos_window_re.search(text))
+    masked = _NON_OEM_AUTH_MASK_RE.sub(" ", text)
+    return bool(_compiled().oem_pos_window_re.search(masked))
 
 
 def is_junk_lot_name(raw: object) -> bool:

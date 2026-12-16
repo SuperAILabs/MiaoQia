@@ -32,14 +32,32 @@ _FOOTNOTE_LOT_PREFIX_RE = re.compile(
     r"^(?:(?:注|备注|附注|说明|特别说明|温馨提示|提示|友情提示|注\s*[一二三四五六七八九十\d])\s*[：:、.．,，]|[*※★●▲]\s*(?:注|说明|备注|上述|以上|本表))"
 )
 _FOOTNOTE_LOT_BODY_RE = re.compile(r"上述.{0,24}预估量|仅供参考|以实际.{0,12}为准")
+_JUNK_SECTION_LOT_KEYS = frozenset({
+    "主要信息",
+    "供货明细",
+    "中标信息",
+    "成交信息",
+    "标的信息",
+    "采购标的",
+    "基本信息",
+    "项目概况",
+    "合同信息",
+    "附件",
+    "其他补充事宜",
+    "中标（成交）信息",
+    "中标(成交)信息",
+})
 
 
 def is_footnote_or_junk_lot_key(raw: object) -> bool:
-    """Return True when a parsed lot_key/heading is a table footnote or sentence rather than a real lot."""
+    """Return True when a parsed lot_key/heading is a table footnote, section heading, or sentence rather than a real lot."""
     if not isinstance(raw, str):
         return True
     s = re.sub(r"\s+", " ", raw).strip()
     if not s:
+        return True
+    trimmed_hdr = s.strip("：:()（）[]【】")
+    if trimmed_hdr in _JUNK_SECTION_LOT_KEYS:
         return True
     if _FOOTNOTE_LOT_PREFIX_RE.match(s) or _FOOTNOTE_LOT_BODY_RE.search(s):
         return True

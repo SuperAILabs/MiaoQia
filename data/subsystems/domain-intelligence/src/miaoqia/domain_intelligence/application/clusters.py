@@ -1,6 +1,7 @@
 """Persistent L1-L3 content deduplication & cross-source canonical project cluster engine."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
@@ -1938,6 +1939,7 @@ def backfill_clusters(
     batch_size: int = 200,
     limit: int = 0,
     after: str = "",
+    fact_ids: Sequence[str] | None = None,
     dry_run: bool = False,
 ) -> dict:
     """Streamingly populate/refresh L1-L3 canonical keys & project clusters using keyset pagination (<80MB RSS)."""
@@ -1947,6 +1949,26 @@ def backfill_clusters(
         raise ValueError("limit must be >= 0")
     if after and not _NT_ID_RE.fullmatch(after):
         raise ValueError("after must be a valid ntc_ id")
+    target_fids: list[str] | None = None
+    if fact_ids is not None:
+        target_fids = sorted({str(fid).strip() for fid in fact_ids if str(fid).strip()})
+        if any(not _NT_ID_RE.fullmatch(fid) for fid in target_fids):
+            raise ValueError("fact_ids must contain valid ntc_ ids")
+        if not target_fids:
+            return {
+                "dry_run": dry_run,
+                "scanned": 0,
+                "clustered": 0,
+                "batch_content_dups": 0,
+                "clusters_before": 0,
+                "clusters_after": 0,
+                "net_clusters_merged": 0,
+                "merges_recorded": 0,
+                "affected_notices_count": 0,
+                "outbox_events_emitted": 0,
+                "merged_pair_samples": [],
+                "last_notice_id": "",
+            }
 
     scanned = 0
     clustered = 0
@@ -1957,12 +1979,16 @@ def backfill_clusters(
     raw_merge_samples: list[dict] = []
     all_affected_cids: set[str] = set()
     direct_changed_fids: set[str] = set()
+    fid_where = "AND f.id = ANY(:target_fids)" if target_fids is not None else ""
 
     def _run_batch(conn: Connection, lim: int, *, emit_outbox: bool, acquire_locks: bool) -> int:
         nonlocal scanned, clustered, content_dups, merges_recorded, outbox_events_emitted, cursor
         conn.execute(text("SET LOCAL work_mem = '16MB'"))
+        query_params: dict[str, object] = {"after": cursor, "lim": lim}
+        if target_fids is not None:
+            query_params["target_fids"] = target_fids
         rows = conn.execute(
-            text("""
+            text(f"""
                 SELECT f.id, f.source_id, f.source_key, v.content,
                        cur.project_id, cur.published_at, cur.published_at_source
                 FROM dom_facts f
@@ -1971,10 +1997,11 @@ def backfill_clusters(
                 WHERE f.info_domain = 'INF-PROC'
                   AND f.object_type = 'tendering.notice'
                   AND f.id COLLATE "C" > :after
+                  {fid_where}
                 ORDER BY f.id COLLATE "C"
                 LIMIT :lim
             """),
-            {"after": cursor, "lim": lim},
+            query_params,
         ).all()
         if not rows:
             return 0

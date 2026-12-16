@@ -1,0 +1,384 @@
+"""Single deterministic lifecycle stage policy shared across clustering, projection, and project materialization.
+
+Zero SQLAlchemy, psycopg, or kernel imports (import-linter R5 pure).
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+import re
+
+from miaoqia.sdk import canon as _canon
+from miaoqia.sdk.title_parser import is_ancillary_utility_sublot_title
+
+from .project_lots import LotKeyCanonicalizer
+
+RESULT_AMEND_TITLE_RE = re.compile(r"(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告")
+REBID_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重招|再次")
+MIN_VALID_PUBLISHED_AT = datetime(2010, 1, 1, tzinfo=timezone.utc)
+
+ACTIVE_REOPEN_TYPES = frozenset({
+    "tender", "prequalification", "inquiry", "consultation",
+    "negotiation", "single_source", "framework", "price_limit",
+    "amendment", "clarification", "candidate",
+})
+TENDER_STAGE_TYPES = frozenset({
+    "tender", "prequalification", "inquiry", "consultation",
+    "negotiation", "single_source", "framework", "price_limit",
+})
+NOTICE_TYPE_TITLE_PRIORITY = {
+    "tender": 0,
+    "negotiation": 0,
+    "consultation": 0,
+    "inquiry": 0,
+    "prequalification": 0,
+    "single_source": 0,
+    "framework": 0,
+    "intent": 1,
+    "plan": 1,
+    "price_limit": 1,
+    "supplier_enrollment": 1,
+    "candidate": 2,
+    "award": 3,
+    "contract": 4,
+    "acceptance": 4,
+}
+
+
+def stage_from_notice_type(
+    notice_type: str | None,
+    *,
+    title: str = "",
+    acceptance_result: str = "",
+) -> str:
+    """Map a notice's own notice_type (+ acceptance result / result-amend title) to its canonical lifecycle stage."""
+    nt = (notice_type or "").strip()
+    if nt == "acceptance":
+        if acceptance_result == "failed":
+            return "acceptance_failed"
+        if acceptance_result == "partial":
+            return "partially_accepted"
+        return "accepted"
+    if nt == "contract":
+        return "contracted"
+    if nt == "award":
+        return "awarded"
+    if nt == "termination":
+        return "terminated"
+    if nt == "failure":
+        return "failed"
+    if nt == "candidate":
+        return "candidate_published"
+    if nt in ("amendment", "clarification"):
+        if nt == "amendment" and title and RESULT_AMEND_TITLE_RE.search(title):
+            return "awarded"
+        return "amended"
+    if nt in TENDER_STAGE_TYPES:
+        return "announced"
+    if nt in ("intent", "plan", "supplier_enrollment"):
+        return "intent"
+    return "announced" if not nt else ""
+
+
+def _instant_dt(raw: object) -> datetime | None:
+    s = raw.get("value") if isinstance(raw, dict) else (raw if isinstance(raw, str) else None)
+    if not isinstance(s, str) or not s.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(s.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _cny_dec(obj: object) -> Decimal | None:
+    if not isinstance(obj, dict):
+        return None
+    cur = obj.get("currency")
+    if cur is not None and cur != "CNY":
+        return None
+    val = obj.get("value")
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        d = Decimal(str(val).strip())
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    return d if d.is_finite() and d > Decimal(0) else None
+
+
+def member_order_dt(m: dict) -> datetime | None:
+    pub_raw = (m.get("published_at") or {}).get("value") if isinstance(m.get("published_at"), dict) else None
+    obs_dt = _instant_dt(m.get("observed_at"))
+    pub_dt = _instant_dt(pub_raw)
+    if pub_dt is not None:
+        if pub_dt >= MIN_VALID_PUBLISHED_AT and (obs_dt is None or pub_dt <= obs_dt + timedelta(hours=24)):
+            return pub_dt
+    return obs_dt
+
+
+def effective_member_type(m: dict) -> str | None:
+    nt = m.get("notice_type")
+    if nt == "amendment" and RESULT_AMEND_TITLE_RE.search(((m.get("title") or {}).get("value") or "")):
+        return "award"
+    return nt
+
+
+def selected_title_member(members) -> dict:
+    """Prefer main execution/works/goods notices ahead of ancillary consulting and utility sub-lot notices."""
+    return min(
+        members,
+        key=lambda n: (
+            1 if _canon.is_ancillary_engineering_split_title(((n.get("title") or {}).get("value") or "")) else 0,
+            1 if is_ancillary_utility_sublot_title(((n.get("title") or {}).get("value") or "")) else 0,
+            NOTICE_TYPE_TITLE_PRIORITY.get(n.get("notice_type"), 5),
+            member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc),
+            n["id"],
+        ),
+    )
+
+
+def member_has_future_bid_deadline(m: dict, ref_dt: datetime) -> bool:
+    for lot in m.get("lots") or ():
+        if not isinstance(lot, dict):
+            continue
+        for ddl in lot.get("deadlines") or ():
+            if not isinstance(ddl, dict) or ddl.get("type") not in ("bid_submission", "doc_obtain_end"):
+                continue
+            dt = _instant_dt(ddl.get("at"))
+            if dt is not None and dt > ref_dt:
+                return True
+    return False
+
+
+def active_retender_after_award_stage(members: list[dict]) -> str | None:
+    """Return reopened stage ('announced'/'amended'/'candidate_published') when a strictly newer active re-tender follows an award."""
+    res_dts = [
+        dt
+        for m in members
+        if effective_member_type(m) in ("award", "contract", "acceptance")
+        and (dt := member_order_dt(m)) is not None
+    ]
+    if not res_dts:
+        return None
+    t_res = max(res_dts)
+    reopen_dts: list[datetime] = []
+    for m in members:
+        nt = effective_member_type(m)
+        if nt not in (TENDER_STAGE_TYPES | {"amendment", "clarification"}):
+            continue
+        mdt = member_order_dt(m)
+        if mdt is None or mdt <= t_res:
+            continue
+        title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
+        if REBID_TITLE_RE.search(title) or member_has_future_bid_deadline(m, t_res):
+            reopen_dts.append(mdt)
+    if not reopen_dts:
+        return None
+    t_reopen = min(reopen_dts)
+    if any(
+        effective_member_type(m) in ("award", "contract", "acceptance", "termination", "failure")
+        and (dt := member_order_dt(m)) is not None
+        and dt >= t_reopen
+        for m in members
+    ):
+        return None
+    if any(
+        effective_member_type(m) == "candidate"
+        and (dt := member_order_dt(m)) is not None
+        and dt >= t_reopen
+        for m in members
+    ):
+        return "candidate_published"
+    if any(
+        effective_member_type(m) in ("amendment", "clarification")
+        and (dt := member_order_dt(m)) is not None
+        and dt >= t_reopen
+        for m in members
+    ):
+        return "amended"
+    return "announced"
+
+
+def derive_lot_status(touching_notices: list[dict], lot_ending: dict | None) -> str | None:
+    """Derive canonical per-lot lifecycle status from its touching round notices."""
+    types = {effective_member_type(n) for n in touching_notices}
+    if "acceptance" in types:
+        results = {((n.get("acceptance") or {}).get("result") or "") for n in touching_notices if n.get("notice_type") == "acceptance"}
+        if "failed" in results:
+            return "acceptance_failed"
+        if "partial" in results:
+            return "partially_accepted"
+        return "accepted"
+    if "contract" in types:
+        return "contracted"
+    if isinstance(lot_ending, dict):
+        et = lot_ending.get("ending_type")
+        if et in ("cancelled", "terminated"):
+            return "terminated"
+        if et in ("failed_bid", "abandoned", "failed"):
+            return "failed"
+    if "award" in types:
+        if (reopened := active_retender_after_award_stage(touching_notices)) is not None:
+            return "candidate_published" if reopened == "candidate_published" else "open"
+        award_brs = [
+            br
+            for n in touching_notices
+            if n.get("notice_type") == "award"
+            for l in (n.get("lots") or ())
+            if isinstance(l, dict)
+            for br in (l.get("bid_results") or ())
+            if isinstance(br, dict)
+        ]
+        if award_brs and all(br.get("result_kind") == "framework_shortlist" for br in award_brs):
+            return "shortlisted"
+        return "awarded"
+    if "termination" in types:
+        return "terminated"
+    if "failure" in types:
+        return "failed"
+    if "candidate" in types:
+        return "candidate_published"
+    if types & TENDER_STAGE_TYPES or types & {"amendment", "clarification"}:
+        return "open"
+    return None
+
+
+def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> str:
+    """Compute order-independent canonical project stage across all linked notices."""
+    main = [
+        m for m in members if not _canon.is_ancillary_engineering_split_title(((m.get("title") or {}).get("value") or ""))
+    ]
+    eff_members = main or list(members)
+    types = {effective_member_type(m) for m in eff_members}
+    if "acceptance" in types:
+        results = {
+            ((m.get("acceptance") or {}).get("result") or "")
+            for m in eff_members if m.get("notice_type") == "acceptance"
+        }
+        if "failed" in results:
+            return "acceptance_failed"
+        if "partial" in results:
+            return "partially_accepted"
+        return "accepted"
+    if "contract" in types:
+        return "contracted"
+    if "award" in types:
+        if (reopened := active_retender_after_award_stage(eff_members)) is not None:
+            return reopened
+        award_brs = [
+            br
+            for m in eff_members
+            if m.get("notice_type") == "award"
+            for l in (m.get("lots") or ())
+            if isinstance(l, dict)
+            for br in (l.get("bid_results") or ())
+            if isinstance(br, dict)
+        ]
+        if award_brs and all(br.get("result_kind") == "framework_shortlist" for br in award_brs):
+            return "shortlisted"
+        real_lots = [l for l in (merged_lots or ()) if isinstance(l, dict) and l.get("lot_key") != "all"]
+        if len(real_lots) >= 2:
+            lot_statuses = {l.get("status") for l in real_lots}
+            if "candidate_published" in lot_statuses:
+                return "candidate_published"
+            if "open" in lot_statuses:
+                has_all_awarded = any(
+                    l.get("lot_key") == "all" and l.get("status") in ("awarded", "contracted")
+                    for l in (merged_lots or ())
+                    if isinstance(l, dict)
+                )
+                proj_title = ((selected_title_member(eff_members).get("title") or {}).get("value") or "") if eff_members else ""
+                all_open_echo = all(
+                    LotKeyCanonicalizer.is_unpartitioned_or_title_echo_lot_key(l.get("lot_key"), project_title=proj_title, total_lots=1)
+                    for l in real_lots
+                    if l.get("status") == "open"
+                )
+                has_terminal_real_lot = any(
+                    l.get("status") in ("awarded", "contracted", "shortlisted", "failed", "terminated")
+                    for l in real_lots
+                )
+                all_real_open = all(l.get("status") == "open" for l in real_lots)
+                if not (has_all_awarded or (all_open_echo and has_terminal_real_lot) or all_real_open):
+                    award_total = Decimal("0")
+                    for m in eff_members:
+                        if m.get("notice_type") == "award" and isinstance(m.get("award_amount"), dict):
+                            aw = _cny_dec(m.get("award_amount"))
+                            if aw is not None and aw > award_total:
+                                award_total = aw
+                    lot_aw_sum = Decimal("0")
+                    for l in (merged_lots or ()):
+                        if isinstance(l, dict) and l.get("lot_key") != "all":
+                            aw = _cny_dec(l.get("award_amount"))
+                            if aw is not None:
+                                lot_aw_sum += aw
+                    eff_award = max(award_total, lot_aw_sum)
+                    tender_budget = Decimal("0")
+                    for m in eff_members:
+                        if m.get("notice_type") in ("tender", "amendment") and isinstance(m.get("budget"), dict):
+                            b = _cny_dec(m.get("budget"))
+                            if b is not None and b > tender_budget:
+                                tender_budget = b
+                    if tender_budget > Decimal("0") and eff_award >= tender_budget * Decimal("0.9"):
+                        return "awarded"
+                    return "amended" if (types & {"amendment", "clarification"}) else "announced"
+        return "awarded"
+    if types & {"termination", "failure"}:
+        term_pairs = [
+            (dt, _instant_dt(m.get("observed_at")))
+            for m in eff_members
+            if m.get("notice_type") in ("termination", "failure")
+            and (dt := member_order_dt(m)) is not None
+        ]
+        if term_pairs:
+            t_end = max(dt for dt, _ in term_pairs)
+            t_end_obs_cands = [obs for dt, obs in term_pairs if dt == t_end and obs is not None]
+            t_end_obs = max(t_end_obs_cands) if t_end_obs_cands else None
+            reopened_types: set[str] = set()
+            for m in eff_members:
+                nt = effective_member_type(m)
+                if nt not in ACTIVE_REOPEN_TYPES:
+                    continue
+                mdt = member_order_dt(m)
+                if mdt is None:
+                    continue
+                if mdt > t_end:
+                    reopened_types.add(nt)
+                elif mdt.date() == t_end.date() and REBID_TITLE_RE.search(((m.get("title") or {}).get("value") or "")):
+                    m_obs = _instant_dt(m.get("observed_at"))
+                    if mdt == t_end and m_obs is not None and t_end_obs is not None and m_obs < t_end_obs:
+                        continue
+                    reopened_types.add(nt)
+            if reopened_types:
+                if "candidate" in reopened_types:
+                    return "candidate_published"
+                if reopened_types & {"amendment", "clarification"}:
+                    return "amended"
+                return "announced"
+        real_lots = [l for l in (merged_lots or ()) if isinstance(l, dict) and l.get("lot_key") != "all"]
+        if len(real_lots) >= 2:
+            lot_statuses = {l.get("status") for l in real_lots}
+            if "candidate_published" in lot_statuses:
+                return "candidate_published"
+            if "open" in lot_statuses:
+                return "amended" if (types & {"amendment", "clarification"}) else "announced"
+        if "termination" in types:
+            return "terminated"
+        return "failed"
+    if "candidate" in types:
+        return "candidate_published"
+    if types & {"amendment", "clarification"}:
+        return "amended"
+    if types & TENDER_STAGE_TYPES:
+        return "announced"
+    return "intent"
+
+
+class LifecycleStagePolicy:
+    """Facade exposing single deterministic lifecycle stage transitions."""
+
+    stage_from_notice_type = staticmethod(stage_from_notice_type)
+    compute_project_stage = staticmethod(compute_project_stage)
+    derive_lot_status = staticmethod(derive_lot_status)
+    active_retender_after_award_stage = staticmethod(active_retender_after_award_stage)
+    selected_title_member = staticmethod(selected_title_member)

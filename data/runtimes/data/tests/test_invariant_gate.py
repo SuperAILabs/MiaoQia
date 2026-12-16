@@ -15,9 +15,11 @@ import psycopg
 import pytest
 
 from miaoqia import acquisition, domain_intelligence, entity_graph, evidence
+from miaoqia.domain_intelligence.domain.award_lines import award_line_id_for
 from miaoqia.entity_graph.api.procurement_mentions import public_org_id_for
 from miaoqia.kernel import db, ids, reqctx
 from miaoqia.runtime_data.award_lines_backfill import _resolve_excluded_sources
+from miaoqia.runtime_data.converge import CascadeReconciler
 from miaoqia.runtime_data.invariant_gate import (
     check_inv01_evidence_integrity,
     check_inv02_clustering_hygiene,
@@ -26,6 +28,7 @@ from miaoqia.runtime_data.invariant_gate import (
     check_inv05_yield_and_classification,
     check_inv06_rights_access_and_watches,
     check_inv07_parity_replay_and_smoke,
+    check_inv10_metamorphic_cross_surface,
     main as cli_main,
     run_invariant_gate,
 )
@@ -128,6 +131,8 @@ class _MockServer:
                     self._send(s.get("org_section_status", s.get("org_status", 200)), {"status": "ok"})
                 elif self.path.startswith("/v1/objects/org_0000"):
                     self._send(404, {"code": "object_not_found"})
+                elif self.path.startswith("/v1/objects/") and "/sections/eligibility" in self.path:
+                    self._send(200, {"status": "ok", "items": [{"text": "具有有效的医疗器械经营许可证"}]})
                 elif self.path.startswith("/v1/objects/") and "/sections/summary" in self.path:
                     pp_fallback = self.path.split("/")[3]
                     self._send(200, {"status": "ok", "items": s.get("summary_items", [{"id": s.get("pp_id", pp_fallback), "budget": {"value": "2400000"}, "notice_count": 1}])})
@@ -187,9 +192,13 @@ class _MockServer:
                     if "notice_type" in q or "procurement_category" in q or "category" in q:
                         skey = q.get("notice_type") or q.get("procurement_category") or q.get("category")
                         tp_val = (s.get("slice_analytics_projects") or {}).get(skey, tp_val)
+                    tn_val = s.get("analytics_total_notices", s["active_count"])
                     self._send(200, {
-                        "total_notices": s["active_count"],
+                        "total_notices": tn_val,
                         "total_projects": tp_val,
+                        "notice_type_breakdown": [{"value": "tender", "notice_count": tn_val}],
+                        "stage_breakdown": [{"value": "announced", "notice_count": tn_val}],
+                        "top_cities": [{"value": "440300", "label": "深圳市", "notice_count": tn_val}],
                         "top_buyers": [{"value": s["buyer"], "notice_count": 1, "project_count": 1, "amount_sum_cny": 0}],
                         "top_winners": s.get("top_winners") or [{"value": s["winner"], "notice_count": 1, "project_count": 1, "amount_sum_cny": 100000}],
                         "top_candidates": [],
@@ -217,6 +226,8 @@ class _MockServer:
                         })
                     elif body.get("sort") == "published_desc":
                         self._send(200, {"total_hits": 2, "hits": s["sort_hits"]})
+                    elif q.get("sme_reserved") is True:
+                        self._send(200, {"total_hits": 1, "hits": [{"ref": {"kind": "notice", "id": s.get("f_id", "")}, "summary": {"sme_reserved": True}}]})
                     elif q.get("sme_reserved") is False:
                         self._send(200, {"total_hits": 1, "hits": s["sme_false_hits"]})
                     elif q.get("region") == "100000":
@@ -400,8 +411,102 @@ def _seed_clean_corpus(dbs: dict[str, str]):
     return {"f_id": f_id, "pp_id": pp_id, "pcl_id": pcl_id, "snp_id": snp_id, "ev_win": ev_win, "state": state}
 
 
+def _seed_medical_180d_depth(dbs: dict[str, str], seeded: dict) -> None:
+    """Seed 25 active notices/month across 2026-06..2026-12 for medical_equipment & medical_consumables."""
+    months = (6, 7, 8, 9, 10, 11, 12)
+    dom_facts_rows = []
+    dom_ver_rows = []
+    cur_rows = []
+    ck_rows = []
+    pcl_rows = []
+    mem_rows = []
+    base_title_hash = "sha256:" + "d" * 64
+    exr_ref = ids.new("exr")
+    snp_ref = seeded["snp_id"]
+    ev_ref = seeded["ev_win"]
+    buyer = seeded["state"]["buyer"]
+    src = "shenzhen-ggzy"
+    rights = json.dumps([f"public:{src}"])
+    added = 0
+
+    for cat in ("medical_equipment", "medical_consumables"):
+        for m in months:
+            pub_dt = datetime(2026, m, 10, 4, 0, tzinfo=timezone.utc)
+            for idx in range(25):
+                added += 1
+                fid = ids.new("ntc")
+                pcl = ids.new("pcl")
+                ttl = f"深圳市{cat}采购招标{m:02d}-{idx:02d}"
+                doc = {
+                    "id": fid,
+                    "version": 1,
+                    "notice_type": "tender",
+                    "procurement_category": "goods",
+                    "categories": [cat],
+                    "title": {"value": ttl, "prov": {"evidence_ref": ev_ref}},
+                    "buyer": {"name_raw": buyer, "prov": {"evidence_ref": ev_ref}},
+                    "published_at": pub_dt.isoformat().replace("+00:00", "Z"),
+                    "observed_at": pub_dt.isoformat().replace("+00:00", "Z"),
+                    "recorded_at": pub_dt.isoformat().replace("+00:00", "Z"),
+                }
+                dom_facts_rows.append((fid, "INF-PROC", "tendering.notice", src, f"med:{cat}:{m}:{idx}", 0, 1))
+                dom_ver_rows.append((fid, 1, json.dumps(doc, ensure_ascii=False), base_title_hash, "1.3.0", snp_ref, exr_ref, '["/title"]', rights, pub_dt, pub_dt))
+                cur_rows.append((fid, 1, src, "tender", "goods", [cat], ttl, buyer, "440305", pub_dt, pub_dt, pub_dt, pub_dt, "notice_body", False))
+                ck_rows.append((fid, 1, src, 1, "tender", "tender", "goods", "44", f"M{m:02d}{idx:02d}", False, "b1", f"h{added}", 1, 1, 1, 1, 1, pub_dt))
+                pcl_rows.append((pcl, f"44|goods|med|{added}", "goods", "44", False, 1, fid))
+                mem_rows.append((pcl, fid, src, 1, "exact_title", 1.0))
+
+    with psycopg.connect(dbs["evd"]) as ec:
+        ec.execute(
+            "INSERT INTO evd_extraction_revisions(id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings) "
+            "VALUES (%s, %s, 'proc.tender-notice@0.5.24', 'INF-PROC', '1.12.6', '[]'::jsonb, 'ok', '[]'::jsonb)",
+            (exr_ref, snp_ref),
+        )
+        ec.commit()
+
+    with psycopg.connect(dbs["dom"]) as dc:
+        with dc.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                dom_facts_rows,
+            )
+            cur.executemany(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) VALUES (%s, %s, %s::jsonb, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s)",
+                dom_ver_rows,
+            )
+            cur.executemany(
+                "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, categories, title, buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                cur_rows,
+            )
+            cur.executemany(
+                "INSERT INTO dom_notice_canonical_keys(fact_id, fact_version, source_id, source_tier, notice_type, stage_bucket, scope, province_prefix, code_norm, code_high_entropy, buyer_equiv_key, body_sha256, body_simhash, simhash_b0, simhash_b1, simhash_b2, simhash_b3, effective_pub_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                ck_rows,
+            )
+            cur.executemany(
+                "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                pcl_rows,
+            )
+            cur.executemany(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence) VALUES (%s, %s, %s, %s, %s, %s)",
+                mem_rows,
+            )
+        dc.commit()
+
+    seeded["state"]["active_count"] += added
+    seeded["state"]["analytics_total_projects"] = seeded["state"]["active_count"]
+    seeded["state"]["slice_analytics_projects"] = {"award": 1, "works": 1, "it_software": 1, "medical_equipment": 1}
+    seeded["state"]["slice_group_project_hits"] = {
+        "global": seeded["state"]["active_count"],
+        "award": 1,
+        "works": 1,
+        "it_software": 1,
+        "medical_equipment": 1,
+    }
+
+
 def test_invariant_gate_full_pass_and_cli_outputs(gate_dbs, tmp_path):
     seeded = _seed_clean_corpus(gate_dbs)
+    _seed_medical_180d_depth(gate_dbs, seeded)
     replay_file = tmp_path / "replay-status.json"
     replay_file.write_text(json.dumps({"gaps": []}), encoding="utf-8")
     json_out = tmp_path / "out/gate.json"
@@ -430,8 +535,8 @@ def test_invariant_gate_full_pass_and_cli_outputs(gate_dbs, tmp_path):
     assert rep["peak_rss_mb"] > 0
     assert rep["failed_invariants"] == []
     assert rep["skipped_invariants"] == []
-    assert [i["status"] for i in rep["invariants"]] == ["PASS"] * 9
-    assert [i["id"] for i in rep["invariants"]][-1] == "INV-09"
+    assert [i["status"] for i in rep["invariants"]] == ["PASS"] * 10
+    assert [i["id"] for i in rep["invariants"]][-1] == "INV-10"
     assert "PASS" in md_out.read_text(encoding="utf-8")
 
 
@@ -906,6 +1011,7 @@ def test_inv07_scopes_conflicts_to_active_generation_and_allows_page2_null_total
 def test_build_ssl_context_and_public_search_dsn_cli(gate_dbs, tmp_path):
     assert build_ssl_context(None, None, None) is None
     seeded = _seed_clean_corpus(gate_dbs)
+    _seed_medical_180d_depth(gate_dbs, seeded)
     replay_file = tmp_path / "replay-status.json"
     replay_file.write_text(json.dumps({"gaps": []}), encoding="utf-8")
     with _MockServer(seeded["state"]) as srv:
@@ -2309,3 +2415,358 @@ def test_inv01_covers_dom_notice_search_enrichments_orphans_and_version_drift(ga
     finally:
         dom_db.close()
         evd_db.close()
+
+
+def test_m3_inv02_stuck_award_inv07_cand_dup_and_converge_real_pg(gate_dbs):
+    """INV-02 catches stuck announced projects with award members; INV-07 catches candidate dups; CascadeReconciler heals both."""
+    seeded = _seed_clean_corpus(gate_dbs)
+    now = datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc)
+    t_fid = ids.new("ntc")
+    aw_fid = ids.new("ntc")
+    stuck_pp = ids.new("pp")
+    pcl_stuck = ids.new("pcl")
+    ev_stuck = ids.new("ev")
+    snp_t = ids.new("snp")
+    snp_aw = ids.new("snp")
+    rev_t = ids.new("exr")
+    rev_aw = ids.new("exr")
+    cand_fid = ids.new("ntc")
+    pcl_cand = ids.new("pcl")
+
+    t_prov = {"evidence_ref": ev_stuck, "method": "rule", "confidence": 1.0}
+    t_content = {
+        "id": t_fid,
+        "version": 1,
+        "schema_version": "1.2.0",
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "source_id": "shenzhen-ggzy",
+        "source_key": f"k:{t_fid}",
+        "ordinal": 1,
+        "snapshot_ref": snp_t,
+        "revision_ref": rev_t,
+        "rights_tags": ["public:shenzhen-ggzy"],
+        "classification": "public",
+        "observed_at": "2026-12-01T08:00:00Z",
+        "recorded_at": "2026-12-01T08:00:00Z",
+        "published_at": "2026-12-01T08:00:00Z",
+        "notice_type": "tender",
+        "procurement_category": "goods",
+        "title": {"value": "深圳市医疗影像设备采购招标公告", "prov": t_prov},
+        "buyer": {"name_raw": "深圳市人民医院", "prov": t_prov},
+        "lots": [],
+    }
+    aw_content = {
+        "id": aw_fid,
+        "version": 1,
+        "schema_version": "1.2.0",
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "source_id": "shenzhen-ggzy",
+        "source_key": f"k:{aw_fid}",
+        "ordinal": 1,
+        "snapshot_ref": snp_aw,
+        "revision_ref": rev_aw,
+        "rights_tags": ["public:shenzhen-ggzy"],
+        "classification": "public",
+        "observed_at": "2026-12-05T08:00:00Z",
+        "recorded_at": "2026-12-05T08:00:00Z",
+        "published_at": "2026-12-05T08:00:00Z",
+        "notice_type": "award",
+        "procurement_category": "goods",
+        "title": {"value": "深圳市医疗影像设备采购中标结果公告", "prov": t_prov},
+        "buyer": {"name_raw": "深圳市人民医院", "prov": t_prov},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "深圳迈瑞医疗科技股份有限公司", "prov": t_prov},
+                "price": {"value": "1200000", "currency": "CNY", "prov": t_prov},
+            }],
+        }],
+    }
+    pp_content = {
+        "id": stuck_pp,
+        "version": 1,
+        "schema_version": "1.2.0",
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.procurement_project",
+        "classification": "public",
+        "rights_tags": ["public:shenzhen-ggzy"],
+        "observed_at": "2026-12-05T08:00:00Z",
+        "recorded_at": "2026-12-05T08:00:00Z",
+        "stage": "announced",  # Stale pre-M3.1 stage despite aw_fid member!
+        "title": {"value": "深圳市医疗影像设备采购招标公告", "prov": t_prov},
+        "buyer": {"name_raw": "深圳市人民医院", "prov": t_prov},
+        "notice_refs": [
+            {"id": t_fid, "version": 1},
+            {"id": aw_fid, "version": 1},
+        ],
+        "lots": [],
+    }
+    cand_content = {
+        "id": cand_fid,
+        "version": 1,
+        "schema_version": "1.2.0",
+        "info_domain": "INF-PROC",
+        "object_type": "tendering.notice",
+        "source_id": "shenzhen-ggzy",
+        "source_key": f"k:{cand_fid}",
+        "ordinal": 1,
+        "snapshot_ref": seeded["snp_id"],
+        "revision_ref": seeded.get("rev_id") or rev_aw,
+        "rights_tags": ["public:shenzhen-ggzy"],
+        "classification": "public",
+        "observed_at": "2026-12-06T08:00:00Z",
+        "recorded_at": "2026-12-06T08:00:00Z",
+        "published_at": "2026-12-06T08:00:00Z",
+        "notice_type": "candidate",
+        "procurement_category": "goods",
+        "title": {"value": "深圳市检验耗材候选人公示", "prov": t_prov},
+        "buyer": {"name_raw": "深圳市中医院", "prov": t_prov},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "candidate",
+                "rank": 1,
+                "bidder": {"name_raw": "华大基因股份有限公司", "prov": t_prov},
+                "price": {"value": "500000", "currency": "CNY", "prov": t_prov},
+            }],
+        }],
+    }
+
+    with psycopg.connect(gate_dbs["evd"]) as ec:
+        for seq_idx, (sid, rid, fac) in enumerate(((snp_t, rev_t, t_content), (snp_aw, rev_aw, aw_content)), start=2):
+            ec.execute(
+                "INSERT INTO evd_snapshots (id, source_id, source_key, seq, normalized_hash, raw_sha256, artifact_ref, document_ref, media_type, pipeline_version, rights_tags, observed_at) "
+                "VALUES (%s, 'shenzhen-ggzy', %s, %s, %s, %s, %s, %s, 'text/html', 'doc.html@1.0.0', '[\"public:shenzhen-ggzy\"]'::jsonb, %s)",
+                (sid, f"sk:{sid}", seq_idx, "sha256:" + "a" * 64, "sha256:" + "b" * 64, f"raw/{sid}", f"norm/{sid}", now),
+            )
+            ec.execute(
+                "INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings) "
+                "VALUES (%s, %s, 'proc.tender-notice@0.5.24', 'INF-PROC', '1.12.6', %s::jsonb, 'ok', '[]'::jsonb)",
+                (rid, sid, json.dumps([fac], ensure_ascii=False)),
+            )
+            ec.execute(
+                "INSERT INTO evd_evidence_refs (id, snapshot_id, pipeline_version, locator, quote_hash) "
+                "VALUES (%s, %s, 'doc.html@1.0.0', '{\"block\":0,\"char_start\":0,\"char_end\":4}'::jsonb, %s) ON CONFLICT DO NOTHING",
+                (ev_stuck, sid, "sha256:" + "c" * 64),
+            )
+        ec.commit()
+
+    with psycopg.connect(gate_dbs["dom"]) as dc:
+        for fid, ot, src_k, cont, sid, rid in (
+            (t_fid, "tendering.notice", t_content["source_key"], t_content, snp_t, rev_t),
+            (aw_fid, "tendering.notice", aw_content["source_key"], aw_content, snp_aw, rev_aw),
+            (cand_fid, "tendering.notice", cand_content["source_key"], cand_content, seeded["snp_id"], rev_aw),
+            (stuck_pp, "tendering.procurement_project", f"pp:{stuck_pp}", pp_content, snp_aw, rev_aw),
+        ):
+            dc.execute(
+                "INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', %s, 'shenzhen-ggzy', %s, 0, 1)",
+                (fid, ot, src_k),
+            )
+            dc.execute(
+                "INSERT INTO dom_fact_versions (fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                (fid, json.dumps(cont, ensure_ascii=False), "sha256:" + "e" * 64, sid, rid, now, now),
+            )
+        for fid, nt, pid, ttl in (
+            (t_fid, "tender", stuck_pp, t_content["title"]["value"]),
+            (aw_fid, "award", stuck_pp, aw_content["title"]["value"]),
+            (cand_fid, "candidate", None, cand_content["title"]["value"]),
+        ):
+            dc.execute(
+                "INSERT INTO dom_proc_notices_current (fact_id, current_version, source_id, notice_type, procurement_category, project_id, project_stage, title, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+                "VALUES (%s, 1, 'shenzhen-ggzy', %s, 'goods', %s, %s, %s, %s, %s, %s, %s, 'notice_body', false)",
+                (fid, nt, pid, "announced" if pid else "candidate_published", ttl, now, now, now, now),
+            )
+        dc.execute(
+            "INSERT INTO dom_project_clusters (cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+            "VALUES (%s, %s, 'goods', '44', false, 2, %s)",
+            (pcl_stuck, f"44|goods|{t_fid}", t_fid),
+        )
+        dc.execute(
+            "INSERT INTO dom_project_clusters (cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+            "VALUES (%s, %s, 'goods', '44', false, 1, %s)",
+            (pcl_cand, f"44|goods|{cand_fid}", cand_fid),
+        )
+        for cid, fid in ((pcl_stuck, t_fid), (pcl_stuck, aw_fid), (pcl_cand, cand_fid)):
+            dc.execute(
+                "INSERT INTO dom_project_cluster_members (cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup) VALUES (%s, %s, 'shenzhen-ggzy', 1, 'exact_code', 1.0, false)",
+                (cid, fid),
+            )
+            dc.execute(
+                "INSERT INTO dom_notice_canonical_keys (fact_id, fact_version, source_id, source_tier, scope, notice_type, stage_bucket, body_sha256, body_simhash, simhash_b0, simhash_b1, simhash_b2, simhash_b3, project_id, is_content_dup, completeness_score, effective_pub_at) "
+                "VALUES (%s, 1, 'shenzhen-ggzy', 1, 'goods', %s, %s, 's', 1, 1, 1, 1, 1, %s, false, 80, %s)",
+                (fid, "tender" if fid == t_fid else ("award" if fid == aw_fid else "candidate"), "tender" if fid == t_fid else ("award" if fid == aw_fid else "candidate"), stuck_pp if fid in (t_fid, aw_fid) else None, now),
+            )
+        # Seed stale award lines + duplicate candidate rows on cand_fid
+        for dup_idx in range(2):
+            dc.execute(
+                "INSERT INTO dom_award_lines (line_id, fact_id, fact_version, source_id, notice_type, project_id, cluster_id, is_content_dup, lot_key_norm, stage, stage_rank, is_stage_active, is_project_active, winner_name, winner_role, effective_amount_cny, allocation_method, published_at, observed_at) "
+                "VALUES (%s, %s, 1, 'shenzhen-ggzy', 'candidate', NULL, %s, false, '1', 'candidate', 1, true, true, '华大基因股份有限公司', 'candidate', 500000, 'lot_total', %s, %s)",
+                (award_line_id_for(cand_fid, "1", dup_idx, 0, 0), cand_fid, pcl_cand, now, now),
+            )
+        dc.execute(
+            "INSERT INTO dom_award_lines (line_id, fact_id, fact_version, source_id, notice_type, project_id, cluster_id, is_content_dup, lot_key_norm, stage, stage_rank, is_stage_active, is_project_active, winner_name, winner_role, effective_amount_cny, allocation_method, published_at, observed_at) "
+            "VALUES (%s, %s, 1, 'shenzhen-ggzy', 'award', %s, %s, false, '1', 'award', 2, true, true, '深圳迈瑞医疗科技股份有限公司', 'winner', 1200000, 'lot_total', %s, %s)",
+            (award_line_id_for(aw_fid, "1", 0, 0, 0), aw_fid, stuck_pp, pcl_stuck, now, now),
+        )
+        dc.execute(
+            "INSERT INTO dom_award_lines (line_id, fact_id, fact_version, source_id, notice_type, project_id, cluster_id, is_content_dup, lot_key_norm, stage, stage_rank, is_stage_active, is_project_active, winner_name, winner_role, allocation_method, published_at, observed_at) "
+            "VALUES (%s, %s, 1, 'shenzhen-ggzy', 'tender', %s, %s, false, '1', 'tender', 0, false, false, NULL, NULL, 'unallocated', %s, %s)",
+            (award_line_id_for(t_fid, "1", 0, 0, 0), t_fid, stuck_pp, pcl_stuck, now, now),
+        )
+        dc.commit()
+
+    dom_db = db.Database(gate_dbs["dom"], pool_timeout=2)
+    reader = evidence.extractions(gate_dbs["evd"])
+    try:
+        with reqctx.use(reqctx.service("test")):
+            inv2_bad = check_inv02_clustering_hygiene(dom_db, excluded_sources=set())
+            assert inv2_bad["status"] == "FAIL"
+            assert inv2_bad["metrics"]["stuck_award_announced_projects"] == 1
+            assert stuck_pp in {x["project_id"] for x in inv2_bad["samples"]["stuck_award_announced_projects"]}
+
+            inv7_bad = check_inv07_parity_replay_and_smoke(dom_db, excluded_sources=set())
+            assert inv7_bad["status"] == "FAIL"
+            assert inv7_bad["metrics"]["candidate_dup_award_lines"] == 1
+
+            conv_report = CascadeReconciler(dom_db, evd_reader=reader, packs_dir=PACKS_DIR).run()
+            assert conv_report["stages"]["refresh_projects"]["updated"] >= 1
+            assert conv_report["stages"]["backfill_award_lines"]["candidate_dup_facts_detected"] == 1
+
+            inv2_ok = check_inv02_clustering_hygiene(dom_db, excluded_sources=set())
+            assert inv2_ok["status"] == "PASS"
+            assert inv2_ok["metrics"]["stuck_award_announced_projects"] == 0
+
+            inv7_ok = check_inv07_parity_replay_and_smoke(dom_db, excluded_sources=set())
+            assert inv7_ok["metrics"]["candidate_dup_award_lines"] == 0
+    finally:
+        dom_db.close()
+
+
+def test_m3_inv10_metamorphic_cross_surface_mock_http(gate_dbs):
+    """INV-10 verifies 4-mode analytics identities, zero top_cities duplicates, eligibility hygiene, 3-way detail parity, and sme_reserved:true."""
+    seeded = _seed_clean_corpus(gate_dbs)
+    now = datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc)
+    pp_id = seeded["pp_id"]
+    ntc_id = seeded["f_id"]
+
+    # Update seeded notice_type in dom_proc_notices_current to include a tender for eligibility check
+    t_ntc = ids.new("ntc")
+    with psycopg.connect(gate_dbs["dom"]) as dc:
+        dc.execute(
+            "INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+            "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', %s, 0, 1)",
+            (t_ntc, f"k:{t_ntc}"),
+        )
+        dc.execute(
+            "INSERT INTO dom_fact_versions (fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+            "VALUES (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+            (t_ntc, "sha256:" + "f" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+        )
+        dc.execute(
+            "INSERT INTO dom_proc_notices_current (fact_id, current_version, source_id, notice_type, procurement_category, project_stage, title, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+            "VALUES (%s, 1, 'shenzhen-ggzy', 'tender', 'goods', 'announced', '测试招标公告', %s, %s, %s, %s, 'notice_body', false)",
+            (t_ntc, now, now, now, now),
+        )
+        pp_doc = {
+            "id": pp_id,
+            "version": 1,
+            "info_domain": "INF-PROC",
+            "object_type": "tendering.procurement_project",
+            "classification": "public",
+            "rights_tags": ["public:shenzhen-ggzy"],
+            "observed_at": "2026-12-08T02:00:00Z",
+            "recorded_at": "2026-12-08T02:00:00Z",
+            "stage": "awarded",
+            "title": {"value": "深圳市医疗器械采购中标公告", "prov": {"evidence_ref": seeded["ev_win"]}},
+            "buyer": {"name_raw": "深圳市南山区财政局", "prov": {"evidence_ref": seeded["ev_win"]}},
+            "notice_refs": [{"id": ntc_id, "version": 1}],
+            "lots": [],
+        }
+        dc.execute(
+            "INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+            "VALUES (%s, 'INF-PROC', 'tendering.procurement_project', 'shenzhen-ggzy', %s, 0, 1)",
+            (pp_id, f"pp:{pp_id}"),
+        )
+        dc.execute(
+            "INSERT INTO dom_fact_versions (fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+            "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+            (pp_id, json.dumps(pp_doc, ensure_ascii=False), "sha256:" + "0" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+        )
+        dc.commit()
+
+    state = {"leak_elig": False}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length") or "0")
+            body = json.loads(self.rfile.read(ln).decode("utf-8")) if ln else {}
+            if self.path == "/v1/search/analytics":
+                resp = {
+                    "total_notices": 10,
+                    "notice_type_breakdown": [{"value": "tender", "notice_count": 6}, {"value": "award", "notice_count": 4}],
+                    "stage_breakdown": [{"value": "announced", "notice_count": 6}, {"value": "awarded", "notice_count": 4}],
+                    "top_cities": [
+                        {"value": "440300", "label": "深圳市", "notice_count": 5},
+                        {"value": "330100", "label": "杭州市", "notice_count": 3},
+                    ],
+                }
+            elif self.path == "/v1/search":
+                resp = {
+                    "total_hits": 1,
+                    "hits": [{"ref": {"id": ntc_id}, "summary": {"sme_reserved": True}}],
+                }
+            else:
+                resp = {}
+            raw = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            if "/sections/eligibility" in self.path:
+                items = [{"text": "https://ggzy.gz.gov.cn/leaked"}] if state["leak_elig"] else [{"text": "具备医疗器械经营许可证"}]
+                resp = {"status": "ok", "items": items}
+            elif "/sections/lots" in self.path:
+                resp = {"status": "ok", "items": [{"lot_key": "1", "winners": [{"bidder": {"name_raw": "迈瑞"}, "price": {"value": "2400000", "currency": "CNY"}}]}]}
+            elif "/sections/summary" in self.path:
+                resp = {"status": "ok", "item": {"id": pp_id, "notice_count": 1, "winners": [{"bidder": {"name_raw": "迈瑞"}, "price": {"value": "2400000", "currency": "CNY"}}]}}
+            elif "/sections/notice_timeline" in self.path:
+                resp = {"status": "ok", "items": [{"id": ntc_id}]}
+            else:
+                resp = {"status": "ok"}
+            raw = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    dom_db = db.Database(gate_dbs["dom"], pool_timeout=2)
+    try:
+        gw_url = f"http://127.0.0.1:{srv.server_port}"
+        with reqctx.use(reqctx.service("test")):
+            ok = check_inv10_metamorphic_cross_surface(dom_db, excluded_sources=set(), gateway_url=gw_url, bearer="tok")
+            assert ok["status"] == "PASS", ok
+
+            state["leak_elig"] = True
+            bad = check_inv10_metamorphic_cross_surface(dom_db, excluded_sources=set(), gateway_url=gw_url, bearer="tok")
+            assert bad["status"] == "FAIL"
+            assert bad["metrics"]["eligibility_leaks_count"] == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        dom_db.close()
