@@ -156,8 +156,13 @@ def _repair_confirmed_current_links(
                     members = conn.execute(
                         text("""
                             SELECT v.content FROM dom_project_dependencies d
+                            JOIN dom_facts mf ON mf.id = d.notice_id
                             JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
                             WHERE d.project_id = :p AND d.project_version = :v
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM dom_fact_retractions fr
+                                  WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                              )
                         """),
                         {"p": confirmed_pid, "v": prev["version"]},
                     ).scalars().all()
@@ -190,8 +195,13 @@ def _repair_confirmed_current_links(
                         other_members = conn.execute(
                             text("""
                                 SELECT v.content FROM dom_project_dependencies d
+                                JOIN dom_facts mf ON mf.id = d.notice_id
                                 JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
                                 WHERE d.project_id = :p AND d.project_version = :v
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM dom_fact_retractions fr
+                                      WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                                  )
                             """),
                             {"p": other_pid, "v": other_prev["version"]},
                         ).scalars().all()
@@ -237,8 +247,13 @@ def _repair_confirmed_current_links(
                 members = conn.execute(
                     text("""
                         SELECT v.content FROM dom_project_dependencies d
+                        JOIN dom_facts mf ON mf.id = d.notice_id
                         JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
                         WHERE d.project_id = :p AND d.project_version = :v
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                          )
                     """),
                     {"p": confirmed_pid, "v": prev["version"]},
                 ).scalars().all()
@@ -560,6 +575,10 @@ def refresh_projects(
                     JOIN dom_facts mf ON mf.id = d.notice_id
                     JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
                     WHERE d.project_id = ANY(:pids)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                      )
                 """),
                 {"pids": pids},
             ).all()
@@ -602,6 +621,10 @@ def refresh_projects(
                         JOIN dom_facts mf ON mf.id = d.notice_id
                         JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
                         WHERE d.project_id = :pid AND d.project_version = :pver
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                          )
                     """),
                     {"pid": row.id, "pver": prev["version"]},
                 ).scalars().all()
@@ -790,6 +813,10 @@ def _consolidate_group(
                     JOIN dom_facts mf ON mf.id = d.notice_id
                     JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
                     WHERE d.project_id = :pid AND d.project_version = :ver
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                      )
                 """),
                 {"pid": target_pid, "ver": target_prev["version"]},
             ).scalars().all()

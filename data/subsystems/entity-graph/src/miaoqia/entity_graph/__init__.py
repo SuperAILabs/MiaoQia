@@ -28,7 +28,10 @@ def module(facts: Callable[[], domain_api.Facts] | None = None) -> Module:
                 subsystem=NAME,
                 brokers=env.brokers,
                 topics=[domain_api.TOPIC],
-                handlers={domain_api.FACT_UPSERTED: harvester.on_fact_upserted},
+                handlers={
+                    domain_api.FACT_UPSERTED: harvester.on_fact_upserted,
+                    domain_api.FACT_RETRACTED: harvester.on_fact_retracted,
+                },
                 db=env.db,
             )
         ]

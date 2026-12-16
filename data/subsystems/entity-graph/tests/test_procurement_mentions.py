@@ -600,7 +600,7 @@ def test_module_registers_procurement_mentions_consumer_only_on_data_consumer(en
     assert consumers[0].name == "entity-graph.procurement-mentions"
     assert consumers[0].subsystem == "entity-graph"
     assert consumers[0].topics == [domain_api.TOPIC]
-    assert set(consumers[0].handlers) == {domain_api.FACT_UPSERTED}
+    assert set(consumers[0].handlers) == {domain_api.FACT_UPSERTED, domain_api.FACT_RETRACTED}
 
     # Default module() without facts factory keeps backward compatibility.
     default_mod = entity_graph_module()
@@ -1617,6 +1617,95 @@ def test_wave20_5tier_direct_vs_umbrella_ranking_and_trgm_gin_explain_real_pg(en
         assert lst.index("中铁") < lst.index("中国中铁股份有限公司"), lst
         assert lst.index("中铁工程装备集团有限公司") < lst.index("中国中铁股份有限公司"), lst
         assert lst.index("中国中铁股份有限公司") < lst.index("安徽中铁物资有限公司"), lst
+
+
+def _fact_retracted_envelope(
+    *,
+    fact_id: str,
+    fact_version: int = 1,
+    info_domain: str = "INF-PROC",
+    object_type: str = "tendering.notice",
+    zone: str = reqctx.PUBLIC,
+    source: str = f"miaoqia/{domain_api.NAME}",
+) -> dict:
+    return {
+        "miaoqiazone": zone,
+        "source": source,
+        "type": domain_api.FACT_RETRACTED,
+        "data": {
+            "info_domain": info_domain,
+            "fact_id": fact_id,
+            "fact_version": fact_version,
+            "object_type": object_type,
+            "snapshot_ref": ids.new("snp"),
+            "revision_ref": ids.new("exr"),
+            "reason_code": "non_procurement_directory",
+        },
+    }
+
+
+def test_harvester_retract_prunes_recomputes_handles_non_notice_and_out_of_order(ent_db):
+    database, _ = ent_db
+    harvester = ProcurementMentionHarvester(_FakeFacts({}))
+
+    ntc_sole = ids.new("ntc")
+    ntc_keep = ids.new("ntc")
+    ntc_drop = ids.new("ntc")
+    ntc_ooo = ids.new("ntc")
+
+    with reqctx.use(WRITER), database.tx() as conn:
+        f_sole = _notice_base(notice_type="award", fact_id=ntc_sole, version=1)
+        f_sole["buyer"] = _org("独苗采购单位", uscc=USCC_A)
+        harvest_procurement_notice(conn, f_sole, source_id="zhejiang-zfcg")
+
+        f_keep = _notice_base(notice_type="award", fact_id=ntc_keep, version=1, observed_at="2026-11-20T01:00:00Z")
+        f_keep["buyer"] = _org("共享采购医院", uscc=USCC_B)
+        harvest_procurement_notice(conn, f_keep, source_id="zhejiang-zfcg")
+
+        f_drop = _notice_base(notice_type="award", fact_id=ntc_drop, version=1, observed_at="2026-11-21T01:00:00Z")
+        f_drop["buyer"] = _org("共享采购医院", uscc=USCC_B)
+        f_drop["lots"] = [{
+            "lot_key": "1",
+            "bid_results": [
+                {"stage": "award", "result_kind": "contract_award", "is_winner": True, "bidder": _org("被撤回中标商")},
+            ],
+        }]
+        harvest_procurement_notice(conn, f_drop, source_id="zhejiang-zfcg")
+
+        f_ooo = _notice_base(notice_type="tender", fact_id=ntc_ooo, version=2)
+        f_ooo["buyer"] = _org("乱序保留医院")
+        harvest_procurement_notice(conn, f_ooo, source_id="zhejiang-zfcg", replace_version=True)
+
+        assert get_public_org_profile(conn, uscc=USCC_A) is not None
+        assert get_public_org_profile(conn, uscc=USCC_B).buyer_count == 2
+        assert get_public_org_profile(conn, name="被撤回中标商") is not None
+
+        # Non-notice retractions must be clean no-ops.
+        harvester.on_fact_retracted(
+            conn,
+            _fact_retracted_envelope(fact_id=ids.new("pp"), info_domain="INF-PROC", object_type="tendering.procurement_project"),
+        )
+        harvester.on_fact_retracted(
+            conn,
+            _fact_retracted_envelope(fact_id=ids.new("ogr"), info_domain="INF-ORG", object_type="organization.registration"),
+        )
+        assert get_public_org_profile(conn, uscc=USCC_A) is not None
+
+        # Retract sole notice -> mentions and profile are deleted cleanly.
+        harvester.on_fact_retracted(conn, _fact_retracted_envelope(fact_id=ntc_sole, fact_version=1))
+        assert list_public_org_mentions(conn, uscc=USCC_A) == []
+        assert get_public_org_profile(conn, uscc=USCC_A) is None
+
+        # Retract shared notice -> drop winner profile, decrement buyer_count from 2 to 1.
+        harvester.on_fact_retracted(conn, _fact_retracted_envelope(fact_id=ntc_drop, fact_version=1))
+        shared = get_public_org_profile(conn, uscc=USCC_B)
+        assert shared is not None and shared.buyer_count == 1 and shared.mention_count == 1
+        assert get_public_org_profile(conn, name="被撤回中标商") is None
+
+        # Out-of-order v1 retraction must not wipe newer v2 mentions/profile.
+        harvester.on_fact_retracted(conn, _fact_retracted_envelope(fact_id=ntc_ooo, fact_version=1))
+        ooo_prof = get_public_org_profile(conn, name="乱序保留医院")
+        assert ooo_prof is not None and ooo_prof.buyer_count == 1
 
 
 

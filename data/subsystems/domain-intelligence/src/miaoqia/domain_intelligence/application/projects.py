@@ -56,6 +56,7 @@ from ..domain.notice_projection import (
     sanitize_published_at,
 )
 from .clusters import _cluster_tables_ready, resolve_buyer_uscc, upsert_buyer_alias
+from ..api import FACT_RETRACTED
 from .facts import fact_version, write_version, writer
 
 RULE = "procurement-project@1.5.3"
@@ -2286,6 +2287,10 @@ def _find_pending_title_siblings(
                     AND nlr.status = 'confirmed'
                     AND nlr.project_id IS NOT NULL
               )
+              AND NOT EXISTS (
+                  SELECT 1 FROM dom_fact_retractions fr
+                  WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+              )
             ORDER BY v.recorded_at DESC
             LIMIT 200
         """),
@@ -2388,6 +2393,10 @@ def _find_pending_buyer_siblings(
                   SELECT 1 FROM dom_notice_link_resolutions nlr
                   WHERE nlr.notice_id = f.id AND nlr.status = 'confirmed' AND nlr.project_id IS NOT NULL
               )
+              AND NOT EXISTS (
+                  SELECT 1 FROM dom_fact_retractions fr
+                  WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+              )
         """
         if is_he and code_norm:
             probe_sqls.append((
@@ -2447,6 +2456,10 @@ def _find_pending_buyer_siblings(
                       AND NOT EXISTS (
                           SELECT 1 FROM dom_notice_link_resolutions nlr
                           WHERE nlr.notice_id = f.id AND nlr.status = 'confirmed' AND nlr.project_id IS NOT NULL
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
                       )
                     ORDER BY v.recorded_at DESC
                     LIMIT 200
@@ -2769,9 +2782,14 @@ def _no_conflicting_uscc(conn, project_id: str, notice: dict) -> bool:
                 NULLIF(v.content->'project_owner'->>'uscc', '')
             )
             FROM dom_project_dependencies d
+            JOIN dom_facts mf ON mf.id = d.notice_id
             JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
             WHERE d.project_id = :p
               AND d.project_version = :v
+              AND NOT EXISTS (
+                  SELECT 1 FROM dom_fact_retractions fr
+                  WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+              )
               AND COALESCE(
                   NULLIF(v.content->'buyer'->>'uscc', ''),
                   NULLIF(v.content->'project_owner'->>'uscc', '')
@@ -2967,6 +2985,13 @@ def _resolve_fallback_project_id(
         valid: list[str] = []
         for pid in seen:
             prev = fact_version(conn, pid)
+            if prev is None:
+                continue
+            if conn.execute(
+                text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :p AND fact_version >= :v"),
+                {"p": pid, "v": prev["version"]},
+            ).first() is not None:
+                continue
             if not (
                 _is_project_compatible_for_stitch(
                     prev,
@@ -3734,16 +3759,39 @@ def _bootstrap_cluster_project(
             proj_row = conn.execute(text("SELECT source_id, source_key FROM dom_facts WHERE id=:p"), {"p": target_pid}).first()
             if prev is None or proj_row is None:
                 continue
+            target_retracted = bool(
+                conn.execute(
+                    text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :p AND fact_version >= :v"),
+                    {"p": target_pid, "v": prev["version"]},
+                ).first()
+            )
             members = conn.execute(
                 text("""
                     SELECT v.content FROM dom_project_dependencies d
+                    JOIN dom_facts mf ON mf.id = d.notice_id
                     JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
                     WHERE d.project_id = :p AND d.project_version = :v
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                      )
                 """),
                 {"p": target_pid, "v": prev["version"]},
             ).scalars().all()
             members = [m for m in members if m["id"] != notice["id"]] + [notice]
-            written = _write_project(conn, revision, notice, target_pid, members, prev, proj_row.source_id, proj_row.source_key)
+            written = _write_project(
+                conn,
+                revision,
+                notice,
+                target_pid,
+                members,
+                prev,
+                proj_row.source_id,
+                proj_row.source_key,
+                body_prev=None if target_retracted else prev,
+                force_write=target_retracted,
+                extra_derivation_key={"revive": revision.id, "from_version": prev["version"]} if target_retracted else None,
+            )
             active = written or prev
             _sync_notices_current_project(conn, target_pid, active, members=members)
             if written and prev.get("stage") != written.get("stage"):
@@ -3846,12 +3894,31 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
             conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + prior_pid})
             prev = fact_version(conn, prior_pid)
             proj_row = conn.execute(text("SELECT source_id, source_key FROM dom_facts WHERE id=:p"), {"p": prior_pid}).first()
+            prior_retracted = bool(
+                prev is not None
+                and conn.execute(
+                    text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :p AND fact_version >= :v"),
+                    {"p": prior_pid, "v": prev["version"]},
+                ).first()
+            )
             if prev and proj_row and not has_junk_project_code(prev):
                 members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d
+                    JOIN dom_facts mf ON mf.id = d.notice_id
                     JOIN dom_fact_versions v ON v.fact_id=d.notice_id AND v.version=d.notice_version
-                    WHERE d.project_id=:p AND d.project_version=:v"""),
+                    WHERE d.project_id=:p AND d.project_version=:v
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                      )"""),
                     {"p": prior_pid, "v": prev["version"]}).scalars().all()
-                if notice["id"] in {m["id"] for m in members}:
+                notice_in_members = notice["id"] in {m["id"] for m in members}
+                was_in_prior_dep = notice_in_members or bool(
+                    conn.execute(
+                        text("SELECT 1 FROM dom_project_dependencies WHERE project_id = :p AND notice_id = :n LIMIT 1"),
+                        {"p": prior_pid, "n": notice["id"]},
+                    ).first()
+                )
+                if (was_in_prior_dep or prior_retracted or not members) and _no_conflicting_uscc(conn, prior_pid, notice):
                     updated_members = [m for m in members if m["id"] != notice["id"]] + [notice]
                     stage_diff = compute_project_stage(updated_members) != prev.get("stage")
                     prev_code = ((prev.get("project_code") or {}).get("value") or "").strip()
@@ -3873,8 +3940,14 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                         and cur_ext.split("@", 1)[0] == old_ext.split("@", 1)[0]
                         and cur_ext != old_ext
                     )
-                    if stage_diff or (not conflicting_code and (is_llm_clean or is_rule_upgrade)):
-                        project = _write_project(conn, revision, notice, prior_pid, updated_members, prev, proj_row.source_id, proj_row.source_key)
+                    rejoin_or_revive = prior_retracted or not notice_in_members
+                    if rejoin_or_revive or stage_diff or (not conflicting_code and (is_llm_clean or is_rule_upgrade)):
+                        project = _write_project(
+                            conn, revision, notice, prior_pid, updated_members, prev, proj_row.source_id, proj_row.source_key,
+                            body_prev=None if prior_retracted else prev,
+                            force_write=rejoin_or_revive,
+                            extra_derivation_key={"revive": revision.id, "from_version": prev["version"]} if rejoin_or_revive else None,
+                        )
                         active_project = project or prev
                         project_id = prior_pid
                         identity, status = None, "confirmed"
@@ -4068,8 +4141,13 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     text("""
                         SELECT DISTINCT mv.content->>'notice_type'
                         FROM dom_project_dependencies d
+                        JOIN dom_facts mf ON mf.id = d.notice_id
                         JOIN dom_fact_versions mv ON mv.fact_id = d.notice_id AND mv.version = d.notice_version
                         WHERE d.project_id = :pid AND d.project_version = :ver
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                          )
                     """),
                     {"pid": cand_pid, "ver": prev_cand["version"]},
                 ).scalars().all()
@@ -4221,14 +4299,26 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     project_id = existing_pid
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + project_id})
         prev = fact_version(conn, project_id)
+        proj_retracted = bool(
+            prev is not None
+            and conn.execute(
+                text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :p AND fact_version >= :v"),
+                {"p": project_id, "v": prev["version"]},
+            ).first()
+        )
         existing_sk = conn.execute(text("SELECT source_key FROM dom_facts WHERE id=:p"), {"p": project_id}).scalar_one_or_none()
         members = []
         if prev:
             members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d
+                JOIN dom_facts mf ON mf.id = d.notice_id
                 JOIN dom_fact_versions v ON v.fact_id=d.notice_id AND v.version=d.notice_version
-                WHERE d.project_id=:p AND d.project_version=:v"""),
+                WHERE d.project_id=:p AND d.project_version=:v
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                  )"""),
                 {"p": project_id, "v": prev["version"]}).scalars().all()
-        anchor_proj = prev or {
+        anchor_proj = (None if proj_retracted else prev) or {
             "id": project_id,
             "title": notice.get("title"),
             "buyer": _effective_buyer_opt(notice),
@@ -4246,7 +4336,19 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
             inferred_uscc=inferred_uscc,
         )
         combined_members = [*members, *pending_buyer_sibs]
-        project = _write_project(conn, revision, notice, project_id, combined_members, prev, namespace, existing_sk or lock)
+        project = _write_project(
+            conn,
+            revision,
+            notice,
+            project_id,
+            combined_members,
+            prev,
+            namespace,
+            existing_sk or lock,
+            body_prev=None if proj_retracted else prev,
+            force_write=proj_retracted,
+            extra_derivation_key={"revive": revision.id, "from_version": prev["version"]} if proj_retracted else None,
+        )
         active_project = project or prev
         if active_project:
             if pending_buyer_sibs:
@@ -4271,13 +4373,20 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
             fb_pid, cand_method, cand_conf, cand_rule = fb
             conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + fb_pid})
             prev = fact_version(conn, fb_pid)
+            fb_retracted = bool(
+                prev is not None
+                and conn.execute(
+                    text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :p AND fact_version >= :v"),
+                    {"p": fb_pid, "v": prev["version"]},
+                ).first()
+            )
             proj_row = conn.execute(text("SELECT source_id, source_key FROM dom_facts WHERE id=:p"), {"p": fb_pid}).first()
             title_val = ((notice.get("title") or {}).get("value") or "").strip()
             raw_code = (notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value")
             code_norm, _, sub_tok, _ = normalize_project_code(raw_code)
             notice_sub = sub_tok or extract_subproject_or_lot_token(code_norm, title_val)
             max_days = 365.0 if cand_method == "project_code" or cand_rule in ("tier4_amendment_orig_code", "tier2_cross_source_cluster_sibling") else 180.0
-            if proj_row and _is_project_compatible_for_stitch(
+            if prev and not fb_retracted and proj_row and _is_project_compatible_for_stitch(
                 prev,
                 notice,
                 notice_scope=classify_project_scope(title_val),
@@ -4286,8 +4395,13 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                 allow_cross_source_public=(cand_rule in ("tier1b_cross_source_high_entropy_code", "tier2_cross_source_high_entropy_code", "tier2b_cross_source_title_for_pending_buyer", "tier2_cross_source_cluster_sibling")),
             ) and _no_conflicting_uscc(conn, fb_pid, notice):
                 members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d
+                    JOIN dom_facts mf ON mf.id = d.notice_id
                     JOIN dom_fact_versions v ON v.fact_id=d.notice_id AND v.version=d.notice_version
-                    WHERE d.project_id=:p AND d.project_version=:v"""),
+                    WHERE d.project_id=:p AND d.project_version=:v
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                      )"""),
                     {"p": fb_pid, "v": prev["version"]}).scalars().all()
                 project = _write_project(conn, revision, notice, fb_pid, members, prev, proj_row.source_id, proj_row.source_key)
                 active_project = project or prev
@@ -4392,14 +4506,26 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     project_id = matched_t_pid
                     conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + project_id})
                     prev = fact_version(conn, project_id)
+                    proj_t_retracted = bool(
+                        prev is not None
+                        and conn.execute(
+                            text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :p AND fact_version >= :v"),
+                            {"p": project_id, "v": prev["version"]},
+                        ).first()
+                    )
                     existing_sk = conn.execute(text("SELECT source_key FROM dom_facts WHERE id=:p"), {"p": project_id}).scalar_one_or_none()
                     members = []
                     if prev:
                         members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d
+                            JOIN dom_facts mf ON mf.id = d.notice_id
                             JOIN dom_fact_versions v ON v.fact_id=d.notice_id AND v.version=d.notice_version
-                            WHERE d.project_id=:p AND d.project_version=:v"""),
+                            WHERE d.project_id=:p AND d.project_version=:v
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM dom_fact_retractions fr
+                                  WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                              )"""),
                             {"p": project_id, "v": prev["version"]}).scalars().all()
-                    anchor_t = prev or {
+                    anchor_t = (None if proj_t_retracted else prev) or {
                         "id": project_id,
                         "title": notice.get("title"),
                         "buyer": _effective_buyer_opt(notice),
@@ -4419,7 +4545,19 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     sib_title_ids = {s["id"] for s in pending_siblings if isinstance(s, dict) and s.get("id")}
                     extra_buyer_sibs = [s for s in extra_buyer_sibs if isinstance(s, dict) and s.get("id") not in sib_title_ids]
                     combined_members = [*members, *pending_siblings, *extra_buyer_sibs]
-                    project = _write_project(conn, revision, notice, project_id, combined_members, prev, ns_t, existing_sk or t_lock)
+                    project = _write_project(
+                        conn,
+                        revision,
+                        notice,
+                        project_id,
+                        combined_members,
+                        prev,
+                        ns_t,
+                        existing_sk or t_lock,
+                        body_prev=None if proj_t_retracted else prev,
+                        force_write=proj_t_retracted,
+                        extra_derivation_key={"revive": revision.id, "from_version": prev["version"]} if proj_t_retracted else None,
+                    )
                     active_project = project or prev
                     status = "confirmed"
                     link_method = "attribute_match"
@@ -4506,24 +4644,43 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                   method=link_method, confidence=link_confidence, status="confirmed")
 
 
-def _write_project(conn, revision, notice, project_id, members, prev, source_id, source_key):
+def _write_project(
+    conn,
+    revision,
+    notice,
+    project_id,
+    members,
+    prev,
+    source_id,
+    source_key,
+    *,
+    body_prev: dict | None | object = ...,
+    force_write: bool = False,
+    extra_derivation_key: object = None,
+):
     """唯一采购投影写入原语；refs是同次写入deps的公开投影。"""
     members = sorted(
         {m["id"]: m for m in [*members, notice]}.values(),
         key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
     )
-    body = _build_project_body(members, project_id, prev=prev)
+    eff_body_prev = prev if body_prev is ... else body_prev
+    body = _build_project_body(members, project_id, prev=eff_body_prev)
     rights = sorted({tag for n in members for tag in n["rights_tags"]})
+    deriv_parts: list[object] = [
+        RULE,
+        [(n["id"], n["version"]) for n in members],
+        fingerprint({"body": body, "rights_tags": rights}),
+    ]
+    if extra_derivation_key is not None:
+        deriv_parts.append(extra_derivation_key)
     derivation = hashlib.sha256(
-        json.dumps(
-            [RULE, [(n["id"], n["version"]) for n in members], fingerprint({"body": body, "rights_tags": rights})],
-            sort_keys=True,
-        ).encode()
+        json.dumps(deriv_parts, sort_keys=True).encode()
     ).hexdigest()
     project = write_version(conn, revision, body, fact_id=project_id, version=prev["version"] if prev else 0,
                             prev=prev, object_type=PROJECT_TYPE, model=models.ProcurementProject,
                             schema_version="1.4.0" if "buyer" in body else "1.5.0", source_id=source_id, source_key=source_key,
-                            derivation_key=derivation, rights_tags=rights, compare_evidence=True, defer_closure=True)
+                            derivation_key=derivation, rights_tags=rights, compare_evidence=True, defer_closure=True,
+                            force_write=force_write)
     if project:
         for member in members:
             conn.execute(text("INSERT INTO dom_project_dependencies VALUES (:p,:v,:n,:nv)"),
@@ -4557,6 +4714,169 @@ def _write_project(conn, revision, notice, project_id, members, prev, source_id,
     return project
 
 
+def converge_projects_on_notice_retraction(
+    conn,
+    *,
+    notice_fact_id: str,
+    revision_ref: str,
+    reason_code: str,
+) -> list[str]:
+    """Converge all current procurement projects referencing a retracted notice."""
+    pids = list(
+        conn.execute(
+            text("""
+                SELECT DISTINCT df.id AS project_id
+                FROM dom_project_dependencies d
+                JOIN dom_facts df
+                  ON df.id = d.project_id
+                 AND df.current_version = d.project_version
+                WHERE d.notice_id = :nid
+                  AND df.info_domain = 'INF-PROC'
+                  AND df.object_type = 'tendering.procurement_project'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                  )
+                ORDER BY df.id
+            """),
+            {"nid": notice_fact_id},
+        ).scalars().all()
+    )
+    if not pids:
+        return []
+    for pid in pids:
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + pid})
+
+    affected: list[str] = []
+    for pid in pids:
+        proj_row = conn.execute(
+            text("SELECT id, current_version, source_id, source_key FROM dom_facts WHERE id = :p"),
+            {"p": pid},
+        ).one_or_none()
+        if proj_row is None:
+            continue
+        already_retracted = conn.execute(
+            text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :p AND fact_version >= :v"),
+            {"p": pid, "v": proj_row.current_version},
+        ).scalar_one_or_none()
+        if already_retracted is not None:
+            continue
+        prev_row = conn.execute(
+            text("""
+                SELECT version, snapshot_ref, content
+                FROM dom_fact_versions
+                WHERE fact_id = :p AND version = :v
+            """),
+            {"p": pid, "v": proj_row.current_version},
+        ).one_or_none()
+        if prev_row is None:
+            continue
+        prev = prev_row.content
+
+        remaining_members = sorted(
+            conn.execute(
+                text("""
+                    SELECT DISTINCT ON (d.notice_id) v.content
+                    FROM dom_project_dependencies d
+                    JOIN dom_facts mf ON mf.id = d.notice_id
+                    JOIN dom_fact_versions v ON v.fact_id = mf.id AND v.version = mf.current_version
+                    WHERE d.project_id = :p
+                      AND d.project_version = :v
+                      AND d.notice_id <> :nid
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                      )
+                    ORDER BY d.notice_id, d.notice_version DESC
+                """),
+                {"p": pid, "v": prev["version"], "nid": notice_fact_id},
+            ).scalars().all(),
+            key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
+        )
+        affected.append(pid)
+
+        if not remaining_members:
+            conn.execute(
+                text("""
+                    INSERT INTO dom_fact_retractions (fact_id, fact_version, snapshot_ref, revision_ref, reason_code)
+                    VALUES (:fid, :fv, :sr, :rr, :rc)
+                    ON CONFLICT (fact_id) DO UPDATE
+                    SET fact_version = EXCLUDED.fact_version,
+                        snapshot_ref = EXCLUDED.snapshot_ref,
+                        revision_ref = EXCLUDED.revision_ref,
+                        reason_code = EXCLUDED.reason_code,
+                        retracted_at = now()
+                """),
+                {
+                    "fid": pid,
+                    "fv": prev["version"],
+                    "sr": prev_row.snapshot_ref,
+                    "rr": revision_ref,
+                    "rc": reason_code,
+                },
+            )
+            conn.execute(
+                text("DELETE FROM public.dom_project_approval_codes WHERE project_id = :pid"),
+                {"pid": pid},
+            )
+            ev_data = {
+                "info_domain": "INF-PROC",
+                "fact_id": pid,
+                "fact_version": prev["version"],
+                "object_type": PROJECT_TYPE,
+                "snapshot_ref": prev_row.snapshot_ref,
+                "revision_ref": revision_ref,
+                "reason_code": reason_code,
+            }
+            payloads.validator(FACT_RETRACTED, {}).validate(ev_data)
+            writer.append(
+                conn,
+                outbox.Event(
+                    type=FACT_RETRACTED,
+                    subject=pid,
+                    partition_key=pid,
+                    data=ev_data,
+                ),
+            )
+            continue
+
+        selected = _selected_title_member(remaining_members)
+        rights = sorted({tag for m in remaining_members for tag in (m.get("rights_tags") or ())})
+        obs_dt = _instant_dt(selected.get("observed_at")) or datetime.now(timezone.utc)
+        rev_proxy = SimpleNamespace(
+            id=selected["revision_ref"],
+            pack_id="INF-PROC",
+            snapshot_ref=selected["snapshot_ref"],
+            observed_at=obs_dt,
+            rights_tags=rights,
+        )
+        project = _write_project(
+            conn,
+            rev_proxy,
+            selected,
+            pid,
+            remaining_members,
+            prev,
+            proj_row.source_id,
+            proj_row.source_key,
+            body_prev=None,
+            force_write=True,
+            extra_derivation_key={"retract": revision_ref, "from_version": prev["version"]},
+        )
+        active = project or prev
+        _sync_notices_current_project(conn, pid, active, members=remaining_members)
+        if project and prev.get("stage") != project.get("stage"):
+            _emit(
+                conn,
+                "project.stage_changed",
+                selected,
+                pid,
+                project["rights_tags"],
+                **{"from": prev.get("stage"), "to": project["stage"]},
+            )
+    return affected
+
+
 def refresh_enriched_member(conn, revision, notice, receipt):
     """只从本事务已持久化receipt读取source-base；不接受请求传入trusted布尔值。"""
     proof = conn.execute(text("SELECT * FROM dom_enrichment_receipts WHERE run_key=:r AND notice_id=:n AND output_version=:v"),
@@ -4583,8 +4903,14 @@ def refresh_enriched_member(conn, revision, notice, receipt):
         prev = fact_version(conn, project_id)
         # 正常聚合和刷新还需共用同一个身份锁，调用方已先持有source→identity锁。
         row = conn.execute(text("SELECT source_id,source_key FROM dom_facts WHERE id=:p"), {"p": project_id}).one()
-        members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d JOIN dom_fact_versions v
-            ON v.fact_id=d.notice_id AND v.version=d.notice_version WHERE d.project_id=:p AND d.project_version=:v"""),
+        members = conn.execute(text("""SELECT v.content FROM dom_project_dependencies d
+            JOIN dom_facts mf ON mf.id = d.notice_id
+            JOIN dom_fact_versions v ON v.fact_id=d.notice_id AND v.version=d.notice_version
+            WHERE d.project_id=:p AND d.project_version=:v
+              AND NOT EXISTS (
+                  SELECT 1 FROM dom_fact_retractions fr
+                  WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+              )"""),
             {"p": project_id, "v": prev["version"]}).scalars().all()
         if notice["id"] not in {m["id"] for m in members}:
             raise ValueError("source-base不是已接受项目成员")

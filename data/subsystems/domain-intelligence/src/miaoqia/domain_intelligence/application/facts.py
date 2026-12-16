@@ -120,6 +120,13 @@ class Materializer:
             ).scalar_one_or_none()
             if existing_rev == revision_ref:
                 continue
+            fixed_snp = (
+                conn.execute(
+                    text("SELECT snapshot_ref FROM dom_fact_versions WHERE fact_id = :f AND version = :v"),
+                    {"f": fact_id, "v": fact_version},
+                ).scalar_one_or_none()
+                or snapshot_ref
+            )
             conn.execute(
                 text("""
                     INSERT INTO dom_fact_retractions (
@@ -136,12 +143,58 @@ class Materializer:
                 {
                     "f": fact_id,
                     "v": fact_version,
-                    "snp": snapshot_ref,
+                    "snp": fixed_snp,
                     "rev": revision_ref,
                     "rc": reason_code,
                 },
             )
+            old_cids: list[str] = []
             if pack_id == "INF-PROC" and object_type == "tendering.notice":
+                if conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None:
+                    old_cids = sorted(
+                        {
+                            str(r[0])
+                            for r in conn.execute(
+                                text("SELECT cluster_id FROM dom_project_cluster_members WHERE fact_id = :f"),
+                                {"f": fact_id},
+                            ).all()
+                            if r[0]
+                        }
+                    )
+                if conn.execute(text("SELECT to_regclass('public.dom_notice_canonical_keys')")).scalar_one() is not None:
+                    dup_fids = [
+                        str(r)
+                        for r in conn.execute(
+                            text("SELECT fact_id FROM dom_notice_canonical_keys WHERE content_dup_of = :f"),
+                            {"f": fact_id},
+                        ).scalars().all()
+                        if r
+                    ]
+                    if dup_fids:
+                        conn.execute(
+                            text("""
+                                UPDATE dom_notice_canonical_keys
+                                SET is_content_dup = false,
+                                    content_dup_of = NULL
+                                WHERE fact_id = ANY(:fids)
+                            """),
+                            {"fids": dup_fids},
+                        )
+                        if conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None:
+                            conn.execute(
+                                text("UPDATE dom_project_cluster_members SET is_content_dup = false WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                                {"fids": dup_fids},
+                            )
+                        if conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
+                            conn.execute(
+                                text("UPDATE dom_award_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                                {"fids": dup_fids},
+                            )
+                        if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
+                            conn.execute(
+                                text("UPDATE dom_award_brand_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                                {"fids": dup_fids},
+                            )
                 for stmt in (
                     "DELETE FROM dom_proc_notices_current WHERE fact_id = :f",
                     "DELETE FROM dom_award_lines WHERE fact_id = :f",
@@ -156,12 +209,29 @@ class Materializer:
                 "fact_id": fact_id,
                 "fact_version": fact_version,
                 "object_type": object_type,
-                "snapshot_ref": snapshot_ref,
+                "snapshot_ref": fixed_snp,
                 "revision_ref": revision_ref,
                 "reason_code": reason_code,
             }
             payloads.validator(FACT_RETRACTED, {}).validate(data)
             writer.append(conn, outbox.Event(type=FACT_RETRACTED, subject=fact_id, partition_key=fact_id, data=data))
+            if pack_id == "INF-PROC" and object_type == "tendering.notice":
+                from .projects import converge_projects_on_notice_retraction
+
+                converge_projects_on_notice_retraction(
+                    conn,
+                    notice_fact_id=fact_id,
+                    revision_ref=revision_ref,
+                    reason_code=reason_code,
+                )
+                if old_cids:
+                    from .award_lines import recompute_cluster_award_lines
+                    from .clusters import _advisory_lock_keys, _recompute_or_delete_cluster
+
+                    _advisory_lock_keys(conn, "pcl:", old_cids)
+                    for cid in old_cids:
+                        if _recompute_or_delete_cluster(conn, cid) is not None:
+                            recompute_cluster_award_lines(conn, cid)
             retracted.append(fact_id)
         return retracted
 
@@ -197,9 +267,17 @@ class Materializer:
                 prev_cmp = strip_search_enrichments(prev)
             else:
                 core_fact, enrichments, e_hash, prev_cmp = fact, {}, "", prev
+            was_retracted = bool(
+                prev is not None
+                and conn.execute(
+                    text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :f AND fact_version >= :v"),
+                    {"f": fact_id, "v": version},
+                ).first()
+            )
             full = write_version(conn, revision, core_fact, fact_id=fact_id, version=version, prev=prev_cmp,
                                  object_type=object_type, model=model, schema_version=schema_version,
-                                 source_id=revision.source_id, source_key=revision.source_key, ordinal=ordinal)
+                                 source_id=revision.source_id, source_key=revision.source_key, ordinal=ordinal,
+                                 force_write=was_retracted)
             if full is not None:
                 conn.execute(text("DELETE FROM dom_fact_retractions WHERE fact_id = :f"), {"f": fact_id})
                 if object_type == "tendering.notice":
@@ -301,7 +379,7 @@ class Materializer:
 
 
 def write_version(conn, revision, fact, *, fact_id, version, prev, object_type, model, schema_version,
-                  source_id, source_key, ordinal=0, derivation_key="base", rights_tags=None, compare_evidence=False, source_closure=None, defer_closure=False):
+                  source_id, source_key, ordinal=0, derivation_key="base", rights_tags=None, compare_evidence=False, source_closure=None, defer_closure=False, force_write: bool = False):
     """共用事实版本写入；调用者先持有来源/聚合事务锁。"""
     rights_tags = list(revision.rights_tags) if rights_tags is None else rights_tags
     digest = value_hash(fact)
@@ -315,12 +393,14 @@ def write_version(conn, revision, fact, *, fact_id, version, prev, object_type, 
         if prev and prev["rights_tags"] != rights_tags:
             fields.append("/rights_tags")
         if prev is not None and not fields:
-            return None
+            if not force_write:
+                return None
+            fields = ["/revived"]
         digest = fingerprint({"body": body, "rights_tags": rights_tags})
     else:
-        if prev is not None and value_hash(prev) == digest:
+        if prev is not None and value_hash(prev) == digest and not force_write:
             return None
-        fields = changed_fields(prev, fact)
+        fields = changed_fields(prev, fact) or (["/revived"] if force_write else [])
     info_domain = revision.pack_id
     now = datetime.now(timezone.utc)
     full = {**fact, "id": fact_id, "schema_version": schema_version, "version": version + 1,
@@ -336,6 +416,7 @@ def write_version(conn, revision, fact, *, fact_id, version, prev, object_type, 
     else:
         conn.execute(text("UPDATE dom_facts SET current_version = :v, updated_at = now() WHERE id = :id"),
                      {"v": version + 1, "id": fact_id})
+    conn.execute(text("DELETE FROM dom_fact_retractions WHERE fact_id = :f"), {"f": fact_id})
     conn.execute(text("""INSERT INTO dom_fact_versions (fact_id, version, content, value_hash, schema_version, snapshot_ref,
                                                         revision_ref, derivation_key, changed_fields, rights_tags, observed_at, recorded_at)
                          VALUES (:f, :v, CAST(:c AS jsonb), :h, :sv, :snp, :exr, :dk, CAST(:cf AS jsonb), CAST(:r AS jsonb), :o, :rec)"""),

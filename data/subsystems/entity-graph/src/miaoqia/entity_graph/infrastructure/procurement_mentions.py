@@ -162,6 +162,41 @@ DELETE FROM ent_public_org_profiles WHERE profile_key = :profile_key
 """)
 
 
+def _recompute_or_delete_profiles(
+    conn: Connection,
+    affected: dict[str, tuple[str, str | None, str]],
+) -> None:
+    """Lock, recompute, or prune affected public org profile rows in deterministic key order."""
+    for pkey in sorted(affected):
+        basis, uscc, name_norm = affected[pkey]
+        conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"ent:pub_profile:{pkey}"},
+        )
+        if basis == "uscc":
+            updated = conn.execute(
+                _RECOMPUTE_USCC_PROFILE_SQL,
+                {
+                    "profile_key": pkey,
+                    "uscc": uscc,
+                    "source_coverage": SOURCE_COVERAGE,
+                    "public_org_id": public_org_id_for(pkey),
+                },
+            ).one_or_none()
+        else:
+            updated = conn.execute(
+                _RECOMPUTE_NAME_PROFILE_SQL,
+                {
+                    "profile_key": pkey,
+                    "name_norm": name_norm,
+                    "source_coverage": SOURCE_COVERAGE,
+                    "public_org_id": public_org_id_for(pkey),
+                },
+            ).one_or_none()
+        if updated is None:
+            conn.execute(_DELETE_STALE_PROFILE_SQL, {"profile_key": pkey})
+
+
 def upsert_procurement_mentions(
     conn: Connection,
     mentions: list[PublicOrgMention],
@@ -234,34 +269,63 @@ def upsert_procurement_mentions(
         pkey, basis = profile_key_for(m.name_raw, m.uscc)
         affected[pkey] = (basis, m.uscc, m.name_norm)
 
-    for pkey in sorted(affected):
-        basis, uscc, name_norm = affected[pkey]
+    _recompute_or_delete_profiles(conn, affected)
+
+
+def delete_procurement_mentions_for_fact(
+    conn: Connection,
+    *,
+    fact_id: str,
+    max_fact_version: int,
+) -> int:
+    """Delete mentions for a retracted notice up to max_fact_version and recompute/prune affected profiles."""
+    max_ver = int(
         conn.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"ent:pub_profile:{pkey}"},
-        )
-        if basis == "uscc":
-            updated = conn.execute(
-                _RECOMPUTE_USCC_PROFILE_SQL,
-                {
-                    "profile_key": pkey,
-                    "uscc": uscc,
-                    "source_coverage": SOURCE_COVERAGE,
-                    "public_org_id": public_org_id_for(pkey),
-                },
-            ).one_or_none()
+            text("""
+                SELECT COALESCE(max(fact_version), 0)
+                FROM ent_public_org_mentions
+                WHERE fact_id = :fact_id
+            """),
+            {"fact_id": fact_id},
+        ).scalar_one()
+    )
+    if max_ver == 0 or max_ver > max_fact_version:
+        return 0
+
+    prev_rows = conn.execute(
+        text("""
+            SELECT DISTINCT uscc, name_norm
+            FROM ent_public_org_mentions
+            WHERE fact_id = :fact_id
+              AND fact_version <= :max_fact_version
+        """),
+        {"fact_id": fact_id, "max_fact_version": max_fact_version},
+    ).all()
+    if not prev_rows:
+        return 0
+
+    affected: dict[str, tuple[str, str | None, str]] = {}
+    for row in prev_rows:
+        if row.uscc is not None:
+            affected[f"uscc:{row.uscc}"] = ("uscc", row.uscc, row.name_norm)
         else:
-            updated = conn.execute(
-                _RECOMPUTE_NAME_PROFILE_SQL,
-                {
-                    "profile_key": pkey,
-                    "name_norm": name_norm,
-                    "source_coverage": SOURCE_COVERAGE,
-                    "public_org_id": public_org_id_for(pkey),
-                },
-            ).one_or_none()
-        if updated is None:
-            conn.execute(_DELETE_STALE_PROFILE_SQL, {"profile_key": pkey})
+            affected[f"name:{row.name_norm}"] = ("name_only", None, row.name_norm)
+
+    deleted = int(
+        conn.execute(
+            text("""
+                DELETE FROM ent_public_org_mentions
+                WHERE fact_id = :fact_id
+                  AND fact_version <= :max_fact_version
+            """),
+            {"fact_id": fact_id, "max_fact_version": max_fact_version},
+        ).rowcount
+        or 0
+    )
+
+    _recompute_or_delete_profiles(conn, affected)
+
+    return deleted
 
 
 def _row_to_profile(row) -> PublicOrgProfile:

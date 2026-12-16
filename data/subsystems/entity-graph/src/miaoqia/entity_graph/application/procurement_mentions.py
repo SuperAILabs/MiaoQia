@@ -64,6 +64,31 @@ class ProcurementMentionHarvester:
             raise ValueError(f"读取到的事实版本与事件不一致：{fact_id}@v{fact_version}")
         harvest_procurement_notice(conn, read.fact, source_id=source_id, replace_version=True)
 
+    def on_fact_retracted(self, conn: Connection, env: dict) -> None:
+        if env.get("miaoqiazone") != reqctx.PUBLIC or env.get("source") != f"miaoqia/{domain_api.NAME}":
+            raise ValueError("领域事实撤回事件必须来自公共 domain-intelligence 实例")
+        data = env.get("data")
+        if not isinstance(data, dict):
+            raise ValueError("领域事实撤回事件缺少 data 载荷")
+        if data.get("info_domain") != "INF-PROC" or data.get("object_type") != "tendering.notice":
+            return
+        fact_id = data.get("fact_id")
+        fact_version = data.get("fact_version")
+        if not isinstance(fact_id, str) or not fact_id.startswith("ntc_"):
+            raise ValueError(f"无效的采购公告标识：{fact_id!r}")
+        if type(fact_version) is not int or fact_version < 1:
+            raise ValueError(f"无效的采购公告版本号：{fact_version!r}")
+        retract_procurement_notice(conn, fact_id=fact_id, fact_version=fact_version)
+
+
+def retract_procurement_notice(conn: Connection, *, fact_id: str, fact_version: int) -> int:
+    """Remove persisted procurement mentions up to fact_version and recompute/prune org profiles."""
+    return store.delete_procurement_mentions_for_fact(
+        conn,
+        fact_id=fact_id,
+        max_fact_version=fact_version,
+    )
+
 
 def harvest_procurement_notice(
     conn: Connection,

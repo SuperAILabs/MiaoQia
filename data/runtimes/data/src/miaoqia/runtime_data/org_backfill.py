@@ -122,6 +122,10 @@ def backfill_org_profiles(
                           AND f.object_type = 'tendering.notice'
                           AND dv.content->>'classification' = 'public'
                           AND dv.rights_tags = jsonb_build_array('public:' || f.source_id)
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                          )
                         ORDER BY f.id ASC
                     """),
                     {"fids": chunk},
@@ -142,6 +146,10 @@ def backfill_org_profiles(
                         WHERE f.info_domain = 'INF-PROC'
                           AND f.object_type = 'tendering.notice'
                           AND f.id > :after
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                          )
                         ORDER BY f.id ASC
                         LIMIT :limit
                     """),
@@ -179,6 +187,10 @@ def backfill_org_profiles(
                             WHERE f.id = ANY(:fids)
                               AND dv.content->>'classification' = 'public'
                               AND dv.rights_tags = jsonb_build_array('public:' || f.source_id)
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM dom_fact_retractions fr
+                                  WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                              )
                             ORDER BY f.id ASC
                         """),
                         {"fids": missing_fids},
@@ -200,6 +212,10 @@ def backfill_org_profiles(
                           AND f.id > :after
                           AND dv.content->>'classification' = 'public'
                           AND dv.rights_tags = jsonb_build_array('public:' || f.source_id)
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                          )
                         ORDER BY f.id ASC
                         LIMIT :limit
                     """),

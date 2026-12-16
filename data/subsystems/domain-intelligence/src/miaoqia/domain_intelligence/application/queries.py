@@ -735,6 +735,10 @@ class Queries:
                         JOIN dom_fact_versions v ON v.fact_id = df.id AND v.version = df.current_version
                         WHERE pac.approval_code = :ac
                           AND pac.project_id <> :pid
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                          )
                         LIMIT 24
                     """
                 else:
@@ -785,6 +789,10 @@ class Queries:
                     WHERE df.id = ANY(:cids)
                       AND df.info_domain = 'INF-PROC'
                       AND df.object_type = 'tendering.procurement_project'
+                      AND (CAST(:cutoff AS timestamptz) IS NOT NULL OR NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                      ))
                 """),
                 {"cids": cand_ids, "cutoff": cutoff},
             ).mappings().all()
@@ -1156,6 +1164,10 @@ class Queries:
                 JOIN dom_facts pf ON pf.id = res.project_id
                 JOIN dom_fact_versions pv ON pv.fact_id = pf.id AND pv.version = pf.current_version
                 WHERE res.project_id IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                  )
             """),
             {
                 "ids": notice_ids,
@@ -1381,6 +1393,13 @@ class Queries:
             ).scalar_one_or_none()
         if not isinstance(project, dict) or project.get("classification") != "public":
             return None
+        if basis.view == "current":
+            is_ret = conn.execute(
+                text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :p AND fact_version >= :v"),
+                {"p": project_id, "v": int(project["version"])},
+            ).first()
+            if is_ret is not None:
+                return None
         if has_junk_project_code(project):
             return None
 
@@ -3120,6 +3139,10 @@ class Queries:
                       AND dv.rights_tags = jsonb_build_array('public:' || df.source_id)
                       AND (CAST(:cutoff AS timestamptz) IS NULL OR dv.recorded_at <= :cutoff)
                       AND (CAST(:cutoff AS timestamptz) IS NOT NULL OR df.current_version = dv.version)
+                      AND (CAST(:cutoff AS timestamptz) IS NOT NULL OR NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = df.id AND fr.fact_version >= dv.version
+                      ))
                 """),
                 {"ids": ids, "vers": vers, "sources": sorted(allowed_sources), "cutoff": recorded_cutoff},
             ).mappings().all()
@@ -3177,6 +3200,10 @@ class Queries:
                         WHERE d.project_id = ANY(:pids)
                           AND df.source_id = ANY(:sources)
                           AND (CAST(:cutoff AS timestamptz) IS NULL OR mv.recorded_at <= :cutoff)
+                          AND (CAST(:cutoff AS timestamptz) IS NOT NULL OR NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                          ))
                         ORDER BY d.project_id, df.id, mv.version DESC
                     """),
                     {"pids": pids, "sources": sorted(allowed_sources), "cutoff": recorded_cutoff},
@@ -3213,6 +3240,10 @@ class Queries:
                       AND f.object_type = 'tendering.notice'
                       AND f.source_id = :source_id
                       AND f.source_key = :source_key
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                      )
                     ORDER BY f.ordinal ASC
                     LIMIT 1
                 """),

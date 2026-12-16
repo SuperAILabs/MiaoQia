@@ -985,6 +985,10 @@ class Projection:
                         FROM dom_facts f
                         JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
                         WHERE f.id = ANY(:pids)
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                          )
                     """),
                     {"pids": distinct_pids},
                 ).all()
