@@ -28,7 +28,13 @@ from miaoqia.sdk.canon import (
     resolve_region_from_project_code,
     strip_glued_meta_tail,
 )
-from miaoqia.sdk.document import Span, TextUnit
+from miaoqia.sdk.document import (
+    _CROSS_BLOCK_LABEL_REJECT_RE,
+    _OPT_LABEL_NUM_RE,
+    Span,
+    TextUnit,
+    _first_nonempty_line_span,
+)
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
 from miaoqia.sdk.zh import UNITS as ZH_UNITS, parse_money, parse_multi_lot_money
 
@@ -201,7 +207,7 @@ def iter_labeled(
             if end > start:
                 yield u.span(start, end)
     exact = re.compile(rf"^\s*(?:{alt})\s*[：:]?\s*$")
-    exact_colon = re.compile(rf"^\s*(?:{alt})\s*[：:]\s*$")
+    exact_colon = re.compile(rf"^{_OPT_LABEL_NUM_RE}(?:{alt})[：:]$")
     for b in doc.blocks:
         if b["kind"] != "table":
             continue
@@ -211,29 +217,52 @@ def iter_labeled(
                 yield vcell.span
     for idx in range(len(doc.blocks) - 1):
         cur = doc.blocks[idx]
-        nxt_b = doc.blocks[idx + 1]
-        if cur["kind"] == "table" or nxt_b["kind"] == "table":
+        if cur["kind"] == "table":
             continue
         if not exact_colon.match(re.sub(r"[\s\u3000]+", "", cur.get("text", ""))):
             continue
-        cand = doc.block_span(nxt_b["index"])
-        if not cand.text or "\n" in cand.text:
-            continue
-        if re.match(r"^\s*[一-龥（）()A-Za-z]{2,12}\s*[：:]\s*$", cand.text):
-            continue
-        yield cand
+        blanks_skipped = 0
+        for off in range(1, 4):
+            if idx + off >= len(doc.blocks):
+                break
+            nxt_b = doc.blocks[idx + off]
+            if nxt_b["kind"] == "table":
+                break
+            raw_nxt = nxt_b.get("text", "")
+            if not raw_nxt.strip():
+                blanks_skipped += 1
+                if blanks_skipped > 2:
+                    break
+                continue
+            cand = _first_nonempty_line_span(raw_nxt, nxt_b["index"])
+            if cand is None or _CROSS_BLOCK_LABEL_REJECT_RE.match(cand.text):
+                break
+            yield cand
+            break
 
 
-UNIT_RATE_PREFIX_RE = re.compile(r"(?:单价|费率|下浮率|折扣率)\s*(?:[：:]|(?:人民币|￥|¥)?\s*[0-9])")
+UNIT_RATE_PREFIX_RE = re.compile(
+    r"(?:(?:年|综合|固定|控制)?单价(?:合计|汇总|总计|小计)?(?:报价)?|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*(?:[：:]|(?:人民币|￥|¥)?\s*[0-9])"
+)
 EXPLICIT_TOTAL_PRICE_LABEL_RE = re.compile(
-    r"(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]\s*([^\n，,；;]+)"
+    r"(?<!单价)(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]\s*([^\n，,；;]+)"
 )
 _REAGENT_CONSUMABLE_CUE_RE = re.compile(
     r"试剂|耗材|体外诊断|检测试剂|检验试剂|化验|试纸|血透|人份|测试|样本|检测|生物制剂"
 )
 _EMALL_SMALL_ORDER_RE = re.compile(
-    r"网上超市|电子卖场|协议供货|商城直购|政采云超市|徽采商城"
+    r"网上超市|电子卖场|协议供货|商城直购|政采云超市|徽采商城|徽采云|竞价超市|定点直购|电子商城|网上商城"
 )
+EMALL_STRONG_TITLE_RE = re.compile(
+    r"网上超市|电子卖场|政采云超市|徽采商城|徽采云|商城直购|定点直购|竞价超市|电子商城|网上商城"
+)
+
+
+def extract_emall_method(title: str | None) -> str | None:
+    """Return 'e_mall' when title strongly identifies an e-mall / direct-purchase platform."""
+    if title and EMALL_STRONG_TITLE_RE.search(title):
+        return "e_mall"
+    return None
 
 
 def is_reagent_sub_1k_unit_price(money_obj: dict | None, text: str) -> bool:
@@ -270,17 +299,43 @@ def is_implausible_service_budget(money_obj: dict | None, title: str, max_price_
         return False
 
 
-def is_unit_rate_price(text: str, end_pos: int | None = None, *, header: str = "") -> bool:
-    """Return True if a money span or its header denotes a unit rate (e.g. 6元/KWh, 单价：192.00元)."""
+def block_clause_prefix_before_span(doc: Document, span: Span, max_chars: int = 36) -> str:
+    """Return the immediate clause prefix before span within its own block/cell for unit-rate disambiguation."""
+    if getattr(span, "block_end", None) is not None or not (0 <= span.block < len(doc.blocks)):
+        return ""
+    blk = doc.blocks[span.block]
+    text: str | None = None
+    if blk.get("kind") == "table":
+        r_i, c_i = getattr(span, "row", None), getattr(span, "col", None)
+        rows = blk.get("rows") or []
+        if r_i is not None and c_i is not None and 0 <= r_i < len(rows) and 0 <= c_i < len(rows[r_i]):
+            text = rows[r_i][c_i].get("text")
+    else:
+        text = blk.get("text")
+    if not isinstance(text, str) or span.char_start <= 0 or span.char_start > len(text):
+        return ""
+    raw_prefix = text[max(0, span.char_start - max_chars) : span.char_start]
+    return re.split(r"[\n，,；;。（(]", raw_prefix)[-1]
+
+
+def is_unit_rate_price(
+    text: str,
+    end_pos: int | None = None,
+    *,
+    header: str = "",
+    block_prefix: str = "",
+) -> bool:
+    """Return True if a money span, clause prefix, or header denotes a unit rate (e.g. 6元/KWh, 单价合计：20720元)."""
     if header and ("单价" in header or "元/" in header):
         return True
-    has_explicit_total = bool(EXPLICIT_TOTAL_PRICE_LABEL_RE.search(text))
-    if UNIT_RATE_PREFIX_RE.search(text) and not has_explicit_total:
+    ctx_text = f"{block_prefix}{text}" if block_prefix else text
+    has_explicit_total = bool(EXPLICIT_TOTAL_PRICE_LABEL_RE.search(ctx_text))
+    if UNIT_RATE_PREFIX_RE.search(ctx_text) and not has_explicit_total:
         return True
     if end_pos is not None and 0 <= end_pos <= len(text):
         if UNIT_RATE_SUFFIX_RE.match(text[end_pos:]):
             return True
-    return False if has_explicit_total else bool(UNIT_RATE_INLINE_RE.search(text))
+    return False if has_explicit_total else bool(UNIT_RATE_INLINE_RE.search(ctx_text))
 
 
 def has_strong_body_termination(doc: Document) -> tuple[str, Span] | None:
@@ -409,8 +464,9 @@ def section_org(doc: Document, start_pat: str, stop_pat: str) -> Span | None:
     start_re = re.compile(start_pat)
     stop_re = re.compile(stop_pat)
     name_re = re.compile(r"^\s*(?:单位)?名\s*称[：:]\s*(\S.{1,80}?)\s*$")
+    name_colon_re = re.compile(rf"^{_OPT_LABEL_NUM_RE}(?:单位)?名\s*称[：:]$")
     in_section = False
-    for b in doc.blocks:
+    for idx, b in enumerate(doc.blocks):
         if b["kind"] == "table":
             continue
         text = b.get("text", "")
@@ -422,6 +478,29 @@ def section_org(doc: Document, start_pat: str, stop_pat: str) -> Span | None:
                 cand = clean_org_span(TextUnit(text, b["index"]).span(m.start(1), m.end(1)))
                 if cand is not None:
                     return cand
+            elif name_colon_re.match(re.sub(r"[\s\u3000]+", "", text)):
+                blanks_skipped = 0
+                for off in range(1, 4):
+                    if idx + off >= len(doc.blocks):
+                        break
+                    nxt_b = doc.blocks[idx + off]
+                    if nxt_b["kind"] == "table":
+                        break
+                    raw_nxt = nxt_b.get("text", "")
+                    if not raw_nxt.strip():
+                        blanks_skipped += 1
+                        if blanks_skipped > 2:
+                            break
+                        continue
+                    if stop_re.search(raw_nxt):
+                        break
+                    raw_cand = _first_nonempty_line_span(raw_nxt, nxt_b["index"])
+                    if raw_cand is None or _CROSS_BLOCK_LABEL_REJECT_RE.match(raw_cand.text):
+                        break
+                    cand = clean_org_span(raw_cand)
+                    if cand is not None:
+                        return cand
+                    break
             if stop_re.search(text):
                 break
     cell_re = re.compile(rf"(?:{start_pat})\s+(?:单位)?名\s*称[：:]\s*([^\n]+)")
@@ -462,6 +541,69 @@ def _extract_heading_next_line_buyer(doc: Document) -> Span | None:
                     cand = clean_org_span(doc.block_span(nxt_b["index"]))
                     if cand is not None and not is_buyer_header_noise(cand.text) and len(cand.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES:
                         return cand
+    return None
+
+
+_OBJECTION_DEPT_LABELS = [
+    "异议受理部门",
+    "异议受理单位",
+    "异议受理机构",
+    "异议接收部门",
+    "质疑受理部门",
+    "投诉受理部门",
+]
+_NON_BUYER_OBJECTION_ORG_RE = re.compile(
+    r"监督|监管|财政局|财政厅|财政部|发改|发展和改革|住建|住房和城乡|交通运输(?:局|厅|委)|"
+    r"水利(?:局|厅)|水务|农业农村|政务服务|公共资源交易|交易中心|纪检|监察|审计|"
+    r"招标代理|代理机构|招投标管理|招标办|采购办"
+)
+_CORP_WITH_DEPT_TAIL_RE = re.compile(
+    r"^(.*?(?:有限责任公司|股份有限公司|集团有限公司|有限公司|集团公司|集团))"
+    r"(?:[（(][^）)\n]{1,16}[）)])?(?:[\s\-/]*[一-龥A-Za-z0-9]{1,12}(?:部|室|科|处|办|办公室|中心|小组))?$"
+)
+_CORP_SUFFIX_RE = re.compile(r"(?:有限责任公司|股份有限公司|集团有限公司|有限公司|集团公司|集团)$")
+
+
+def extract_objection_dept_corporate_buyer(
+    doc: Document,
+    *,
+    agency_text: str | None = None,
+) -> Span | None:
+    """Last-resort buyer fallback from 异议受理部门 when it identifies a corporate owner (not gov/agency)."""
+    ag_norm = clean_org_name(agency_text) if agency_text else ""
+    for raw_cand in iter_labeled(doc, _OBJECTION_DEPT_LABELS, skip_horizontal_table_headers=True):
+        if raw_cand.block_end is not None:
+            continue
+        txt = raw_cand.text
+        if not txt or _NON_BUYER_OBJECTION_ORG_RE.search(txt):
+            continue
+        sub_span = raw_cand
+        if (m := _CORP_WITH_DEPT_TAIL_RE.match(txt.strip())) and m.group(1):
+            corp_raw = m.group(1)
+            off = txt.find(corp_raw)
+            if off >= 0:
+                sub_span = Span(
+                    text=corp_raw,
+                    block=raw_cand.block,
+                    char_start=raw_cand.char_start + off,
+                    char_end=raw_cand.char_start + off + len(corp_raw),
+                    row=raw_cand.row,
+                    col=raw_cand.col,
+                )
+        cleaned = clean_org_span(sub_span)
+        if cleaned is None:
+            continue
+        if is_buyer_header_noise(cleaned.text) or _NON_BUYER_OBJECTION_ORG_RE.search(cleaned.text):
+            continue
+        if len(cleaned.text.strip().encode("utf-8")) > MAX_ORG_NAME_BYTES:
+            continue
+        if not _CORP_SUFFIX_RE.search(cleaned.text):
+            continue
+        if ag_norm:
+            cand_norm = clean_org_name(cleaned.text)
+            if cand_norm and (cand_norm == ag_norm or cand_norm in ag_norm or ag_norm in cand_norm):
+                continue
+        return cleaned
     return None
 
 
@@ -761,25 +903,33 @@ def find_labeled_money(
                     if _QUAL_THRESHOLD_FWD_RE.match(fwd_ctx):
                         continue
                     return found, eff_unit
-            elif allow_next_block and unit.row is None and unit.block + 1 < len(doc.blocks):
-                nxt_blk = doc.blocks[unit.block + 1]
-                if nxt_blk.get("kind") != "table":
+            elif allow_next_block and unit.row is None:
+                blanks_skipped = 0
+                for off in range(1, 4):
+                    if unit.block + off >= len(doc.blocks):
+                        break
+                    nxt_blk = doc.blocks[unit.block + off]
+                    if nxt_blk.get("kind") == "table":
+                        break
                     ntext = nxt_blk.get("text", "")
-                    ns, ne = 0, len(ntext)
-                    while ns < ne and ntext[ns] in " \t\u3000":
-                        ns += 1
-                    while ne > ns and ntext[ne - 1] in " \t\u3000。；;，,":
-                        ne -= 1
-                    if ne > ns:
-                        nunit = TextUnit(ntext, nxt_blk["index"])
-                        found, eff_unit = _narrow_money_span(
-                            nunit, ns, ne, header_unit, allow_multi_lot=False,
-                        )
-                        if found is not None:
-                            fwd_ctx = ntext[found.char_end : min(len(ntext), found.char_end + 12)]
-                            if _QUAL_THRESHOLD_FWD_RE.match(fwd_ctx):
-                                continue
-                            return found, eff_unit
+                    if not ntext.strip():
+                        blanks_skipped += 1
+                        if blanks_skipped > 2:
+                            break
+                        continue
+                    line_sp = _first_nonempty_line_span(ntext, nxt_blk["index"])
+                    if line_sp is None or _CROSS_BLOCK_LABEL_REJECT_RE.match(line_sp.text):
+                        break
+                    nunit = TextUnit(ntext, nxt_blk["index"])
+                    found, eff_unit = _narrow_money_span(
+                        nunit, line_sp.char_start, line_sp.char_end, header_unit, allow_multi_lot=False,
+                    )
+                    if found is not None:
+                        fwd_ctx = ntext[found.char_end : min(len(ntext), found.char_end + 12)]
+                        if _QUAL_THRESHOLD_FWD_RE.match(fwd_ctx):
+                            break
+                        return found, eff_unit
+                    break
 
     exact_table = re.compile(
         rf"^\s*(?:\d+\s*[.．、]?\s*)?(?:{alt})\s*(?:[（(]\s*(?:最高限额|暂估价|控制价|不含税|含税|人民币\s*[/／]?\s*|单位\s*[：:]\s*)?(亿元|万元|元|人民币)?\s*(?:[/／]\s*(?:人民币|控制价|不含税|含税))?\s*[)）])?\s*[：:]?\s*$"

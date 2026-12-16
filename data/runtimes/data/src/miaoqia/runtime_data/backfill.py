@@ -23,6 +23,7 @@ def main(argv=None):
     parser.add_argument("notice_ids", nargs="*", help="显式指定当前固定版本的ntc_标识；单次至多100个")
     parser.add_argument("--relink-pending", action="store_true", help="按当前项目聚合规则重评估所有待归属公告")
     parser.add_argument("--force-recheck", action="store_true", help="仅用于--relink-pending：忽略当前规则版本历史pending记录并强制重评估")
+    parser.add_argument("--mint-singleton-optional-buyer", action="store_true", help="仅用于--relink-pending：为残余单条有效公告补建无采购人兜底pp_项目（两段式第二轮使用）")
     parser.add_argument("--refresh-projects", action="store_true", help="按当前规则无Token重评估已有pp_项目阶段、主标题和成员版本")
     parser.add_argument("--refresh-current-notices", action="store_true", help="按当前dom_fact_versions零Token刷新dom_proc_notices_current")
     parser.add_argument("--consolidate-splits", action="store_true", help="按簇内同源同范围同项目规则无Token合并分裂pp_项目")
@@ -35,8 +36,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.categories and not args.refresh_current_notices:
         parser.error("--categories 仅能与 --refresh-current-notices 联合使用")
-    if args.force_recheck and not args.relink_pending:
-        parser.error("--force-recheck 仅能与 --relink-pending 联合使用")
+    if (args.force_recheck or args.mint_singleton_optional_buyer) and not args.relink_pending:
+        parser.error("--force-recheck / --mint-singleton-optional-buyer 仅能与 --relink-pending 联合使用")
     mode_count = sum(
         bool(x) for x in (
             args.relink_pending,
@@ -67,6 +68,7 @@ def main(argv=None):
                     limit=args.limit,
                     after=args.after,
                     force_recheck=args.force_recheck,
+                    mint_singleton_optional_buyer=args.mint_singleton_optional_buyer,
                 )
             elif args.refresh_projects:
                 results = refresh_projects(

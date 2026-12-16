@@ -18,6 +18,7 @@ from ._common import (
     attach_common_metadata,
     attach_org_uscc,
     clean_org_span,
+    extract_emall_method,
     extract_lot_key_from_title,
     extract_title_span,
     find_labeled_money,
@@ -137,6 +138,8 @@ class ContractNoticeExtractor:
             "lots": [{"lot_key": lot_key}],
             "contract": contract,
         }
+        if (emall_m := extract_emall_method(title_span.text)) is not None:
+            fact["method"] = emall_m
         attach_common_metadata(
             doc,
             ctx,

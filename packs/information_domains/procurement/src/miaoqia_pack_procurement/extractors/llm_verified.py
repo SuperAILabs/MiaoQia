@@ -40,6 +40,7 @@ from miaoqia.sdk.zh import UNITS as MONEY_UNITS, parse_money
 from miaoqia.sdk import canon as _canon
 
 from ._common import (
+    EXPLICIT_TOTAL_PRICE_LABEL_RE,
     MAX_ORG_NAME_BYTES,
     SUBJECT_CATEGORY_SCHEME,
     SUBJECT_CATEGORY_SCHEME_VERSION,
@@ -47,6 +48,8 @@ from ._common import (
     UNIT_RATE_SUFFIX_RE,
     UNIT_RATE_PREFIX_RE,
     _HEADER_CODE_NOISE_RE,
+    block_clause_prefix_before_span,
+    extract_emall_method,
     has_strong_body_termination,
     is_bare_generic_org_suffix,
     is_blocked_medical_title,
@@ -183,6 +186,9 @@ def _span_followed_by_unit_price(doc: Document, span) -> bool:
         return False
     stripped = span.text.strip()
     if UNIT_RATE_INLINE_RE.search(stripped) or UNIT_RATE_SUFFIX_RE.search(stripped):
+        return True
+    prefix = block_clause_prefix_before_span(doc, span)
+    if prefix and UNIT_RATE_PREFIX_RE.search(prefix) and not EXPLICIT_TOTAL_PRICE_LABEL_RE.search(prefix):
         return True
     block = doc.blocks[span.block] if 0 <= span.block < len(doc.blocks) else None
     if not isinstance(block, dict):
@@ -1569,8 +1575,20 @@ def verify_model_extraction(
             fact["amendment"] = amend_sec
 
     method = candidate.get("method")
+    title_for_method = (
+        (fact.get("title") or {}).get("value")
+        if isinstance(fact.get("title"), dict)
+        else ((base_fact or {}).get("title") or {}).get("value") if isinstance(base_fact, dict) else None
+    )
+    emall_m = extract_emall_method(title_for_method) if isinstance(title_for_method, str) else None
     if isinstance(method, str) and method in VALID_METHODS:
-        fact["method"] = method
+        fact["method"] = (
+            emall_m
+            if (emall_m is not None and method in ("comparison", "inquiry", "other", "direct"))
+            else method
+        )
+    elif emall_m is not None:
+        fact["method"] = emall_m
 
     if (contacts := _verify_contacts(doc, staged, candidate.get("contacts"), confidence, warnings)):
         fact["contacts"] = contacts

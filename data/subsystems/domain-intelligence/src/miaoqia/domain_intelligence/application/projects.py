@@ -36,6 +36,7 @@ from ..domain.bidder_merge import BidderMergePolicy
 from ..domain.clustering import _STAGE_BUCKET_BY_TYPE, _extract_orig_ref_hints, _extract_sequence_batch_token
 from ..domain.project_lots import PLACEHOLDER_LOT_NAME_RE as _PLACEHOLDER_LOT_NAME_RE, LotKeyCanonicalizer
 from ..domain.notice_projection import (
+    _EMALL_SMALL_ORDER_RE,
     _LOT1_OR_UNIT_RAW_RE,
     _RESULT_AMEND_TITLE_RE,
     _TOTAL_INVEST_RAW_RE,
@@ -59,7 +60,7 @@ from .clusters import _cluster_tables_ready, resolve_buyer_uscc, upsert_buyer_al
 from ..api import FACT_RETRACTED
 from .facts import fact_version, write_version, writer
 
-RULE = "procurement-project@1.5.3"
+RULE = "procurement-project@1.5.4"
 
 
 def _is_public_only_project(proj: dict | None) -> bool:
@@ -1951,7 +1952,13 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
 
     for field in ("trading_system", "method", "procurement_category", "approval_code", "agency", "project_owner", "location"):
         val = next((m[field] for m in prio if m.get(field) is not None), None)
-        if field == "procurement_category":
+        if field == "method":
+            title_v = (selected.get("title") or {}).get("value") or ""
+            if _EMALL_SMALL_ORDER_RE.search(str(title_v)) and (
+                val is None or val in ("comparison", "inquiry", "other", "direct")
+            ):
+                val = "e_mall"
+        elif field == "procurement_category":
             title_v = (selected.get("title") or {}).get("value") or ""
             subj_v = [
                 (sc.get("category") or {}).get("code")
@@ -3638,19 +3645,7 @@ def _resolve_fallback_project_id(
     return None
 
 
-_PROJECT_BOOTSTRAP_CLUSTER_STAGE_TYPES = frozenset({
-    "tender",
-    "negotiation",
-    "consultation",
-    "inquiry",
-    "prequalification",
-    "single_source",
-    "framework",
-    "candidate",
-    "award",
-    "contract",
-    "acceptance",
-})
+_PROJECT_BOOTSTRAP_CLUSTER_STAGE_TYPES = PROJECT_ELIGIBLE_NOTICE_TYPES
 
 
 def _cluster_member_attrs(content: dict, source_id: str, fact_id: str, linked_pid: str | None = None) -> dict:
@@ -3723,6 +3718,7 @@ def _bootstrap_cluster_project(
     notice: dict,
     *,
     resolution_rule: str | None = None,
+    allow_singleton_optional_buyer: bool = False,
 ) -> tuple[str, dict | None, bool] | None:
     """Attach to or bootstrap a public multi-member project when cluster cohesion holds without a full identity key."""
     if not _cluster_tables_ready(conn):
@@ -3787,7 +3783,8 @@ def _bootstrap_cluster_project(
             tags = sorted(t for t in (content.get("rights_tags") or ()) if isinstance(t, str))
             if content.get("classification") != "public" or tags != [f"public:{r.source_id}"]:
                 continue
-            m = _cluster_member_attrs(content, r.source_id, r.fact_id, r.linked_pid)
+            resolved_linked_pid = _resolve_active_consolidated_project_id(conn, r.linked_pid) if r.linked_pid else None
+            m = _cluster_member_attrs(content, r.source_id, r.fact_id, resolved_linked_pid)
             if (m["eff_sub"] or "") != (n_attrs["eff_sub"] or ""):
                 continue
             if (m["seq_tok"] or "") != (n_attrs["seq_tok"] or ""):
@@ -3807,7 +3804,21 @@ def _bootstrap_cluster_project(
 
         if not any(m["fact_id"] == notice["id"] for m in cohort):
             cohort.append(n_attrs)
-        if len(cohort) < 2:
+        if len(cohort) == 1 and allow_singleton_optional_buyer:
+            raw_buyer_name = n_attrs["buyer_name_raw"]
+            raw_uscc = n_attrs["uscc"]
+            raw_code_str = ((notice.get("project_code") or {}).get("value") or "").strip()
+            valid_code = _valid_project_code_obj(notice.get("project_code"))
+            core_title = normalize_core_title(n_attrs["title_val"])
+            if raw_buyer_name and not raw_uscc and len(raw_buyer_name.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
+                continue
+            if raw_code_str and len(raw_code_str.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
+                continue
+            if valid_code is None and len(core_title) < 8:
+                continue
+            if notice.get("notice_type") in ("amendment", "clarification") and valid_code is None and len(core_title) < 12:
+                continue
+        elif len(cohort) < 2:
             continue
         if not any(m["content"].get("notice_type") in _PROJECT_BOOTSTRAP_CLUSTER_STAGE_TYPES for m in cohort):
             continue
@@ -3833,7 +3844,9 @@ def _bootstrap_cluster_project(
 
         target_pid: str | None = None
         if len(existing_pids) == 1:
-            cand_pid = existing_pids[0]
+            cand_pid = _resolve_active_consolidated_project_id(conn, existing_pids[0])
+            if not cand_pid:
+                continue
             cand_prev = fact_version(conn, cand_pid)
             if (
                 _is_public_only_project(cand_prev)
@@ -3862,8 +3875,15 @@ def _bootstrap_cluster_project(
                 m["fact_id"],
             ),
         )[0]
-        code_or_title_key = anchor["code_norm"] or normalize_core_title(anchor["title_val"]) or anchor["fact_id"]
+        raw_cot = anchor["code_norm"] or normalize_core_title(anchor["title_val"]) or anchor["fact_id"]
+        if len(raw_cot.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
+            raw_cot = "h:" + hashlib.sha256(raw_cot.encode("utf-8")).hexdigest()[:32]
+        code_or_title_key = raw_cot
         if target_pid is None:
+            conn.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+                {"k": f"pp:ckey:{ns_key}:{bk_key}:{code_or_title_key}"},
+            )
             existing_row = conn.execute(
                 text("""
                     SELECT project_id FROM dom_project_keys
@@ -3872,10 +3892,13 @@ def _bootstrap_cluster_project(
                 {"n": ns_key, "b": bk_key, "c": code_or_title_key},
             ).first()
             if existing_row is not None:
-                ex_prev = fact_version(conn, existing_row.project_id)
+                ex_pid = _resolve_active_consolidated_project_id(conn, existing_row.project_id)
+                if not ex_pid:
+                    continue
+                ex_prev = fact_version(conn, ex_pid)
                 if (
                     _is_public_only_project(ex_prev)
-                    and _no_conflicting_uscc(conn, existing_row.project_id, notice)
+                    and _no_conflicting_uscc(conn, ex_pid, notice)
                     and _is_project_compatible_for_stitch(
                         ex_prev,
                         notice,
@@ -3885,7 +3908,7 @@ def _bootstrap_cluster_project(
                         allow_cross_source_public=True,
                     )
                 ):
-                    target_pid = existing_row.project_id
+                    target_pid = ex_pid
                 else:
                     continue
 
@@ -4004,7 +4027,14 @@ def _bootstrap_cluster_project(
     return None
 
 
-def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = None):
+def aggregate_notice(
+    conn,
+    revision,
+    notice,
+    *,
+    resolution_rule: str | None = None,
+    allow_singleton_optional_buyer: bool = False,
+):
     buyer_obj = _effective_buyer(notice)
     reg_code = effective_region_code(notice)
     province_prefix = reg_code[:2] if reg_code and len(reg_code) >= 2 and reg_code != "000000" else ""
@@ -4641,7 +4671,7 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                                 {"n": ns_t, "b": bk_t, "c": t_code},
                             ).scalar_one_or_none()
                             if existing_t:
-                                matched_t_pid = existing_t
+                                matched_t_pid = _resolve_active_consolidated_project_id(conn, existing_t) or existing_t
                     project_id = matched_t_pid
                     conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + project_id})
                     prev = fact_version(conn, project_id)
@@ -4730,7 +4760,13 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                         _emit(conn, "project.stage_changed", notice, project_id, project["rights_tags"],
                               **{"from": prev["stage"] if prev else None, "to": project["stage"]})
     if project_id is None and status in ("pending_buyer", "pending_project_code"):
-        boot = _bootstrap_cluster_project(conn, revision, notice, resolution_rule=resolution_rule)
+        boot = _bootstrap_cluster_project(
+            conn,
+            revision,
+            notice,
+            resolution_rule=resolution_rule,
+            allow_singleton_optional_buyer=allow_singleton_optional_buyer,
+        )
         if boot is not None:
             project_id, active_project, created_via_cluster = boot
             project = active_project if created_via_cluster else None

@@ -31,7 +31,13 @@ from miaoqia.sdk.canon import (
     is_plausible_uscc,
     normalize_procurement_category,
 )
-from miaoqia.sdk.document import Span, TextUnit
+from miaoqia.sdk.document import (
+    _CROSS_BLOCK_LABEL_REJECT_RE,
+    _OPT_LABEL_NUM_RE,
+    Span,
+    TextUnit,
+    _first_nonempty_line_span,
+)
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE, is_footnote_or_junk_lot_key
 from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import parse_money
@@ -41,6 +47,9 @@ from ._common import (
     MAX_ORG_NAME_BYTES,
     UNIT_RATE_PREFIX_RE,
     _iter_lines_with_offsets,
+    block_clause_prefix_before_span,
+    extract_emall_method,
+    extract_objection_dept_corporate_buyer,
     is_reagent_sub_1k_unit_price,
     sanitize_lot_name,
     attach_org_uscc,
@@ -53,6 +62,7 @@ from ._common import (
     is_unit_rate_price,
     iter_labeled,
     resolve_fallback_location,
+    section_org,
 )
 from .awarded_items import (
     attach_awarded_item_manufacturers as _attach_awarded_item_manufacturers_impl,
@@ -153,7 +163,11 @@ LOT_HEAD = re.compile(
 )
 FRAMEWORK_LOT = re.compile(r"^包(\d+)（排序及入围供应商名称）[：:]$")
 RANKED_LINE = re.compile(r"^(\d{1,3})\s+(\S.{1,60})$")
-PDF_WINNER = re.compile(r"中标人\d+[：:]\s*([^，,\n]{2,60})[，,]\s*投标报价[：:]\s*(年单价合计)?\s*([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))")
+PDF_WINNER = re.compile(
+    r"中标人\d+[：:]\s*([^，,\n]{2,60})[，,]\s*投标报价[：:]\s*"
+    r"((?:年|综合|固定|控制)?单价(?:合计|汇总|总计|小计)?(?:报价)?)?\s*"
+    r"([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))"
+)
 SUPPLIER = re.compile(
     r"^(?:(?:中标|成交)?供应商(?:名称)?|中标人名称|中标单位名称|中标企业名称|中标人|中标单位|中标企业|中标方|成交方|"
     r"中标联合体|联合体牵头人(?:名称)?|牵头单位(?:名称)?)"
@@ -330,6 +344,8 @@ class ResultNoticeExtractor:
             fact["project_code"] = ctx.text(code)
         if framework and self._first(doc, re.compile(r"框架协议采购")) is not None:
             fact["method"] = "framework"
+        elif (emall_m := extract_emall_method(title.text)) is not None:
+            fact["method"] = emall_m
         buyer_span = self._buyer(doc)
         if buyer_span is not None:
             fact["buyer"] = ctx.org(buyer_span)
@@ -455,8 +471,10 @@ class ResultNoticeExtractor:
                     cand = clean_org_span(u.span(bs, be))
                     if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
                         return cand
+        name_colon_re = re.compile(rf"^{_OPT_LABEL_NUM_RE}(?:单位)?名\s*称[：:]$")
+        stop_re = re.compile(r"代理机构信息|项目联系方式")
         section = False
-        for b in doc.blocks:
+        for idx, b in enumerate(doc.blocks):
             text = b.get("text", "")
             if b["kind"] == "table":
                 continue
@@ -468,7 +486,30 @@ class ResultNoticeExtractor:
                     cand = clean_org_span(TextUnit(text, b["index"]).span(m.start(1), m.end(1)))
                     if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
                         return cand
-                if re.search(r"代理机构信息|项目联系方式", text):
+                elif name_colon_re.match(re.sub(r"[\s\u3000]+", "", text)):
+                    blanks_skipped = 0
+                    for off in range(1, 4):
+                        if idx + off >= len(doc.blocks):
+                            break
+                        nxt_b = doc.blocks[idx + off]
+                        if nxt_b["kind"] == "table":
+                            break
+                        raw_nxt = nxt_b.get("text", "")
+                        if not raw_nxt.strip():
+                            blanks_skipped += 1
+                            if blanks_skipped > 2:
+                                break
+                            continue
+                        if stop_re.search(raw_nxt):
+                            break
+                        raw_cand = _first_nonempty_line_span(raw_nxt, nxt_b["index"])
+                        if raw_cand is None or _CROSS_BLOCK_LABEL_REJECT_RE.match(raw_cand.text):
+                            break
+                        cand = clean_org_span(raw_cand)
+                        if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
+                            return cand
+                        break
+                if stop_re.search(text):
                     break
         # 表格排版的采购人信息：文本单元保留换行，仍按小节边界读取。
         for u in doc.units():
@@ -485,7 +526,13 @@ class ResultNoticeExtractor:
             found = clean_org_span(raw_cand)
             if found is not None and not is_buyer_header_noise(found.text) and _within_org_bytes(found):
                 return found
-        return None
+        agency_sp = doc.find_labeled(["招标代理机构", "采购代理机构", "代理机构"]) or section_org(
+            doc, r"(?:采购|招标)?代理机构信息", r"项目联系方式|联系方法|采购人信息|招标人信息"
+        )
+        return extract_objection_dept_corporate_buyer(
+            doc,
+            agency_text=agency_sp.text if agency_sp is not None else None,
+        )
 
     @staticmethod
     def _signature_date(doc: Document) -> Span | None:
@@ -765,7 +812,11 @@ class ResultNoticeExtractor:
                     doc,
                     ["中标（成交）金额", "中标(成交)金额", "中标金额", "成交金额", "中标总金额", "成交总金额"],
                 )
-                if aw_sp is not None and (aw_m := self._money(ctx, aw_sp, default_unit=aw_unit)) is not None:
+                if (
+                    aw_sp is not None
+                    and not is_unit_rate_price(aw_sp.text, block_prefix=block_clause_prefix_before_span(doc, aw_sp))
+                    and (aw_m := self._money(ctx, aw_sp, default_unit=aw_unit)) is not None
+                ):
                     fact["award_amount"] = aw_m
             if isinstance(only_brs, list) and 2 <= len(only_brs) <= 10 and only_lot.get("lot_key") != "unpartitioned":
                 self._fold_single_lot_award_consortiums(
@@ -974,7 +1025,7 @@ class ResultNoticeExtractor:
                 continue
             if (m := AMOUNT.match(text)):
                 span = unit.span(m.start(1), m.end(1))
-                is_unit = is_unit_rate_price(span.text)
+                is_unit = is_unit_rate_price(span.text, block_prefix=block_clause_prefix_before_span(doc, span))
                 if pending_result is not None and "price" not in pending_result:
                     if (money := self._money(ctx, span)) is not None:
                         pending_result["price"] = money
@@ -1270,7 +1321,7 @@ class ResultNoticeExtractor:
                 fact["result_details_pending"] = True
                 warnings.append({"code": "RESULT_DETAILS_PENDING", "message": "中标人仅在附件中，不将附件提示当作组织"})
                 mp_span, mp_unit = find_labeled_money(doc, price_labels, allow_next_block=True)
-                if mp_span is not None and not is_unit_rate_price(mp_span.text) and "award_amount" not in fact:
+                if mp_span is not None and not is_unit_rate_price(mp_span.text, block_prefix=block_clause_prefix_before_span(doc, mp_span)) and "award_amount" not in fact:
                     if (money := self._money(ctx, mp_span, default_unit=mp_unit)) is not None:
                         fact["award_amount"] = money
                 return
@@ -1335,7 +1386,7 @@ class ResultNoticeExtractor:
             first_res = created[0]
             p_span, p_unit = find_labeled_money(doc, price_labels, allow_next_block=True)
             if p_span is not None and not self._PERCENT_OR_RATE_RE.search(p_span.text):
-                is_unit = is_unit_rate_price(p_span.text)
+                is_unit = is_unit_rate_price(p_span.text, block_prefix=block_clause_prefix_before_span(doc, p_span))
                 if (money := self._money(ctx, p_span, default_unit=p_unit)) is not None:
                     if len(created) == 1:
                         first_res["price"] = money

@@ -34,8 +34,9 @@ _SMALL_FACILITY_OUTLIER_CNY = Decimal("2000000000")
 _MIN_VALID_PUBLISHED_AT = datetime(2010, 1, 1, tzinfo=timezone.utc)
 _WANYUAN_TYPO_RE = re.compile(r"\d{7,}(?:\.\d+)?\s*万元")
 _UNIT_RATE_PREFIX_RE = re.compile(
-    r"(?:(?:综合单价|固定单价|控制单价|单价|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])"
+    r"(?:(?:(?:年|综合|固定|控制)?单价(?:合计|汇总|总计|小计)?(?:报价)?|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])"
 )
+_UNIT_RATE_COMPOUND_TOTAL_RE = re.compile(r"单价\s*(?:总价|合计|汇总|总计|小计|报价)")
 _EXPLICIT_TOTAL_PRICE_RE = re.compile(r"(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]")
 _UNIT_RATE_INLINE_RE = re.compile(
     r"(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\u4e00-\u9fff])",
@@ -57,7 +58,7 @@ _MAJOR_INFRA_EXEMPT_RE = re.compile(
 )
 _TINY_UNIT_RATE_TITLE_RE = re.compile(r"推土机|挖掘机|装载机|机械|地块平整|土地平整|高标准农田|土方|工程|施工|租[赁用]|清运|养护|维修")
 _EMALL_SMALL_ORDER_RE = re.compile(
-    r"网上超市|电子卖场|政采云超市|徽采云|竞价超市|定点直购"
+    r"网上超市|电子卖场|政采云超市|徽采商城|徽采云|商城直购|定点直购|竞价超市|电子商城|网上商城"
 )
 
 
@@ -1173,7 +1174,10 @@ def extract_search_metadata_fields(fact: dict) -> dict:
         val = fact.get(key)
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()
-    if "method" not in out and _EMALL_SMALL_ORDER_RE.search(title_str):
+    if (
+        ("method" not in out or out["method"] in ("comparison", "inquiry", "other", "direct"))
+        and _EMALL_SMALL_ORDER_RE.search(title_str)
+    ):
         out["method"] = "e_mall"
 
     categories = _filter_blocked_categories(categories, title_str, procurement_category=norm_proc_cat)
@@ -1551,7 +1555,7 @@ def _cny_decimal(obj: object, *, allow_multi_lot: bool = False) -> Decimal | Non
     ):
         return None
     if isinstance(raw_text, str):
-        has_explicit_total = bool(_EXPLICIT_TOTAL_PRICE_RE.search(raw_text))
+        has_explicit_total = bool(_EXPLICIT_TOTAL_PRICE_RE.search(_UNIT_RATE_COMPOUND_TOTAL_RE.sub("", raw_text)))
         if (_UNIT_RATE_PREFIX_RE.search(raw_text) and not has_explicit_total) or (not has_explicit_total and _UNIT_RATE_INLINE_RE.search(raw_text)):
             return None
         if val >= Decimal("10000000000") and "万元" in raw_text and _WANYUAN_TYPO_RE.search(raw_text):

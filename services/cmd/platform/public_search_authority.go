@@ -897,8 +897,9 @@ var (
 	fiveRat                    = big.NewRat(5, 1)
 	tenRat                     = big.NewRat(10, 1)
 	wanyuanTypoPattern         = regexp.MustCompile(`\d{7,}(?:\.\d+)?\s*万元`)
-	emallSmallOrderRe          = regexp.MustCompile(`网上超市|电子卖场|政采云超市|徽采云|竞价超市|定点直购`)
-	unitRatePrefixRe           = regexp.MustCompile(`(?:(?:综合单价|固定单价|控制单价|单价|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])`)
+	emallSmallOrderRe          = regexp.MustCompile(`网上超市|电子卖场|政采云超市|徽采商城|徽采云|商城直购|定点直购|竞价超市|电子商城|网上商城`)
+	unitRatePrefixRe           = regexp.MustCompile(`(?:(?:(?:年|综合|固定|控制)?单价(?:合计|汇总|总计|小计)?(?:报价)?|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])`)
+	unitRateCompoundTotalRe    = regexp.MustCompile(`单价\s*(?:总价|合计|汇总|总计|小计|报价)`)
 	explicitTotalPriceLabelRe  = regexp.MustCompile(`(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]`)
 	subprojectCodeRe           = regexp.MustCompile(`(?:^|[-_/])(XM[0-9]{1,6})(?:$|[-_/])`)
 	alphanumLotCodeRe          = regexp.MustCompile(`(?:^|[^A-Za-z0-9])([A-Z]{2,8}(?:-[A-Z0-9]{1,8}){1,3}-?(?:SG|TJ|JL|BD|JD|LM|QL|SD|FZ|JA|ZB|GC)[0-9]{1,3}[A-Z]?|(?:SG|TJ|JL|BD|JD|LM|QL|SD)-?[0-9]{1,3}[A-Z]?)(?:$|[^A-Za-z0-9])`)
@@ -1092,7 +1093,7 @@ func parseCNYRatForField(m *publicMoneyField, allowMultiLot bool) (*big.Rat, boo
 			return nil, false
 		}
 	}
-	hasExplicitTotal := explicitTotalPriceLabelRe.MatchString(m.Raw)
+	hasExplicitTotal := explicitTotalPriceLabelRe.MatchString(unitRateCompoundTotalRe.ReplaceAllString(m.Raw, ""))
 	if (unitRatePrefixRe.MatchString(m.Raw) && !hasExplicitTotal) || (!hasExplicitTotal && unitRateInlineRe.MatchString(m.Raw)) {
 		return nil, false
 	}
@@ -2143,13 +2144,11 @@ func normalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 }
 
 func (f publicFactFields) effectiveMethod() string {
-	if m := strings.TrimSpace(f.Method); m != "" {
-		return m
-	}
-	if emallSmallOrderRe.MatchString(f.Title.Value) {
+	m := strings.TrimSpace(f.Method)
+	if emallSmallOrderRe.MatchString(f.Title.Value) && (m == "" || m == "comparison" || m == "inquiry" || m == "other" || m == "direct") {
 		return "e_mall"
 	}
-	return ""
+	return m
 }
 
 func (f *publicFactFields) effectiveProcurementCategory() string {

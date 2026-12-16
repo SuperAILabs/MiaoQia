@@ -283,6 +283,7 @@ def relink_pending_notices(
     limit: int = 0,
     after: str = "",
     force_recheck: bool = False,
+    mint_singleton_optional_buyer: bool = False,
 ) -> dict:
     """Re-evaluate pending/unlinked notices under current RULE using append-only dom_notice_link_resolutions."""
     if not 1 <= batch_size <= 500:
@@ -409,7 +410,13 @@ def relink_pending_notices(
                 ).scalar_one()
                 eff_rule = _next_unused_resolution_rule(conn, notice["id"], notice["version"], RULE) if not already_in_tx else RULE
                 if not already_in_tx:
-                    aggregate_notice(conn, rev, notice, resolution_rule=eff_rule)
+                    aggregate_notice(
+                        conn,
+                        rev,
+                        notice,
+                        resolution_rule=eff_rule,
+                        allow_singleton_optional_buyer=mint_singleton_optional_buyer,
+                    )
                 res_row = conn.execute(
                     text("""
                         SELECT status, project_id FROM dom_notice_link_resolutions
@@ -430,6 +437,7 @@ def relink_pending_notices(
     return {
         "rule": RULE,
         "force_recheck": force_recheck,
+        "mint_singleton_optional_buyer": mint_singleton_optional_buyer,
         "repaired_current_links": repaired_current_links,
         "scanned": scanned,
         "processed": processed,

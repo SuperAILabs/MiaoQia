@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -4654,6 +4655,29 @@ func TestBatchEAuthorityEligibilityDocObtainEndAndAwardStageParity(t *testing.T)
 	minHit := buildNoticeHit(ref, minMidnight)
 	if minHit.Summary == nil || minHit.Summary.DocObtainEndAt == nil || minHit.Summary.DocObtainEndAt.Format(time.RFC3339) != "2026-12-11T15:59:59Z" {
 		t.Fatalf("expected minute-precision midnight CST doc_obtain_end promoted to 2026-12-11T15:59:59Z, got %+v", minHit.Summary)
+	}
+}
+
+func TestBatchF5UnitRateSumAndEmallMethodParity(t *testing.T) {
+	if _, ok := parseCNYRatForField(&publicMoneyField{Value: "20720", Currency: "CNY", Raw: "投标单价合计报价：20720（元）"}, false); ok {
+		t.Fatal("expected 投标单价合计报价 to be rejected as unit rate sum")
+	}
+	if _, ok := parseCNYRatForField(&publicMoneyField{Value: "20720", Currency: "CNY", Raw: "单价合计：20720元"}, false); ok {
+		t.Fatal("expected 单价合计 to be rejected as unit rate sum")
+	}
+	if r, ok := parseCNYRatForField(&publicMoneyField{Value: "50000", Currency: "CNY", Raw: "单价：100元/项 合计：50000元"}, false); !ok || r.Cmp(big.NewRat(50000, 1)) != 0 {
+		t.Fatalf("expected explicit 合计 50000 to be kept, got %v %v", r, ok)
+	}
+
+	var f publicFactFields
+	f.Method = "comparison"
+	f.Title.Value = "某机关网上超市办公设备直购项目"
+	if got := f.effectiveMethod(); got != "e_mall" {
+		t.Fatalf("expected effectiveMethod=e_mall for 网上超市 comparison, got %q", got)
+	}
+	f.Method = "open_tender"
+	if got := f.effectiveMethod(); got != "open_tender" {
+		t.Fatalf("expected open_tender preserved, got %q", got)
 	}
 }
 

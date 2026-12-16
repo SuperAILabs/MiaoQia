@@ -109,3 +109,26 @@ def test_find_labeled_cross_block_sibling():
     })
     assert doc.find_labeled(["供应商（乙方）"]).text == "上海云盾信息技术有限公司"
     assert doc.find_labeled(["合同金额"]).text == "248.6万元"
+
+
+def test_find_labeled_cross_block_numbered_blank_multiline_and_label_guard():
+    doc = Document({
+        "snapshot_ref": "snp_" + "0" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "1、项目编号："},
+            {"index": 1, "kind": "paragraph", "text": "   "},
+            {"index": 2, "kind": "paragraph", "text": "\u3000"},
+            {"index": 3, "kind": "paragraph", "text": "HB-2026-0099\n二、其他说明"},
+            {"index": 4, "kind": "paragraph", "text": "（2）采购人：\n联系方式：0311-88888888"},
+            {"index": 5, "kind": "paragraph", "text": "2.招标人："},
+            {"index": 6, "kind": "paragraph", "text": "联系人：张三"},
+        ],
+    })
+    code_sp = doc.find_labeled(["项目编号"])
+    assert code_sp is not None and code_sp.text == "HB-2026-0099"
+    assert code_sp.block == 3 and code_sp.block_end is None
+    assert doc.quote(code_sp.locator()) == "HB-2026-0099"
+    assert doc.find_labeled(["采购人"]) is None
+    assert doc.find_labeled(["招标人"]) is None

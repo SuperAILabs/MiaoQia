@@ -793,7 +793,7 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     from miaoqia.domain_intelligence.application import backfill
     from miaoqia.kernel import ids
 
-    assert projects.RULE == "procurement-project@1.5.3"
+    assert projects.RULE == "procurement-project@1.5.4"
     tender, award = _revisions(plane)
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
 
@@ -3157,6 +3157,82 @@ def test_batch_f1_paren_hyphen_no_split_zone_sub_lots_and_multilot_title_strip()
     }
     pp_body = _build_project_body([m_ml1], "pp_fujian_ct")
     assert pp_body["title"]["value"] == "福建省立医院影像设备采购项目公开招标公告"
+
+
+def test_batch_f5_optional_buyer_adoption_and_emall_method_normalization(plane):
+    import types
+    from sqlalchemy import text
+    from miaoqia.domain_intelligence.application import backfill
+    from miaoqia.kernel import ids, reqctx
+
+    tender, _ = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+    revs_map: dict[str, object] = {}
+
+    # 1. Standalone public buyerless award stays pending during initial ingestion (no premature cross-source split),
+    #    then second-pass relink_pending_notices(mint_singleton_optional_buyer=True) mints optional-buyer 1.5.0 pp_*
+    #    (while short-title buyerless remains pending), and later buyer-bearing tender adopts that same pp_* cleanly.
+    aw_f = copy.deepcopy(list(tender.facts))
+    aw_f[0]["notice_type"] = "award"
+    aw_f[0]["method"] = "comparison"
+    aw_f[0].pop("buyer", None)
+    aw_f[0]["project_code"] = {"value": "F5-EMALL-2026-001", "prov": prov}
+    aw_f[0]["title"]["value"] = "安徽省直单位网上超市电脑耗材采购成交结果公告"
+    aw_f[0]["published_at"] = {"value": "2026-12-02T08:00:00Z", "precision": "second", "prov": prov}
+    rev_aw = dataclasses.replace(
+        tender, id=ids.new("exr"), source_id="anhui-ggzy-construction",
+        source_key="f5-nb-award", rights_tags=("public:anhui-ggzy-construction",), facts=tuple(aw_f),
+    )
+    revs_map[rev_aw.id] = rev_aw
+    n_aw = _materialize(plane, rev_aw)[0]
+    assert _projects(plane) == ()
+
+    short_f = copy.deepcopy(list(aw_f))
+    short_f[0].pop("project_code", None)
+    short_f[0].pop("notice_code", None)
+    short_f[0]["title"]["value"] = "招标公告"
+    rev_short = dataclasses.replace(
+        tender, id=ids.new("exr"), source_id="anhui-ggzy-construction",
+        source_key="f5-short-nb", rights_tags=("public:anhui-ggzy-construction",), facts=tuple(short_f),
+    )
+    revs_map[rev_short.id] = rev_short
+    _materialize(plane, rev_short)
+
+    ext_reader = types.SimpleNamespace(revision=lambda ref: revs_map.get(ref) or plane[3].extractions.revision(ref))
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        summary = backfill.relink_pending_notices(
+            plane[1], ext_reader, batch_size=50, force_recheck=True, mint_singleton_optional_buyer=True,
+        )
+    assert summary["confirmed"] == 1 and summary["mint_singleton_optional_buyer"] is True
+
+    (p1,) = _projects(plane)
+    assert p1["notice_ids"] == [n_aw["id"]]
+    assert "buyer" not in p1
+    assert p1["method"] == "e_mall"
+
+    t_f = copy.deepcopy(list(tender.facts))
+    t_f[0]["notice_type"] = "tender"
+    t_f[0]["method"] = "comparison"
+    t_f[0]["project_code"] = {"value": "F5-EMALL-2026-001", "prov": prov}
+    t_f[0]["buyer"] = {"name_raw": "安徽省某省直单位", "prov": prov}
+    t_f[0]["title"]["value"] = "安徽省直单位网上超市电脑耗材采购招标公告"
+    t_f[0]["published_at"] = {"value": "2026-12-01T08:00:00Z", "precision": "second", "prov": prov}
+    rev_t = dataclasses.replace(
+        tender, id=ids.new("exr"), source_id="anhui-ggzy-construction",
+        source_key="f5-nb-tender", rights_tags=("public:anhui-ggzy-construction",), facts=tuple(t_f),
+    )
+    n_t = _materialize(plane, rev_t)[0]
+    (p2,) = _projects(plane)
+    assert p2["id"] == p1["id"]
+    assert set(p2["notice_ids"]) == {n_aw["id"], n_t["id"]}
+    assert p2["buyer"]["name_raw"] == "安徽省某省直单位"
+    assert p2["method"] == "e_mall"
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        pids = conn.execute(
+            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+            {"fids": [n_aw["id"], n_t["id"]]},
+        ).scalars().all()
+    assert pids == [p1["id"], p1["id"]]
 
 
 

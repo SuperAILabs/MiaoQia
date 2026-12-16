@@ -2537,5 +2537,96 @@ def test_p0_4b_prefix_multi_lot_title_pinmu_hao_and_inline_awarded_items():
     assert set(sqm_ctx.evidence) == {ref for _, ref in evidence_links(sqm_res.facts)}
 
 
+def test_batch_f2_f5_hebei_cross_block_objection_dept_unit_rate_sum_and_emall():
+    ex = ResultNoticeExtractor()
+
+    # 1. hebei-ccgp style cross-block section 名 称： + blank block + corporate 异议受理部门 fallback
+    heb_doc = Document({
+        "snapshot_ref": "snp_" + "1" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "level": 1, "text": "河北医科大学第二医院眼科设备采购中标公告"},
+            {"index": 1, "kind": "paragraph", "text": "一、项目基本情况"},
+            {"index": 2, "kind": "paragraph", "text": "项目编号："},
+            {"index": 3, "kind": "paragraph", "text": " "},
+            {"index": 4, "kind": "paragraph", "text": "HBCT-2026-088"},
+            {"index": 5, "kind": "paragraph", "text": "七、其他补充事宜"},
+            {"index": 6, "kind": "paragraph", "text": "八、凡对本次公告内容提出询问，请按以下方式联系"},
+            {"index": 7, "kind": "paragraph", "text": "1.采购人信息"},
+            {"index": 8, "kind": "paragraph", "text": "名    称："},
+            {"index": 9, "kind": "paragraph", "text": "\u3000"},
+            {"index": 10, "kind": "paragraph", "text": "河北医科大学第二医院\n地 址：石家庄市"},
+            {"index": 11, "kind": "paragraph", "text": "2.中标（成交）信息"},
+            {"index": 12, "kind": "paragraph", "text": "中标供应商名称：某医疗器械有限公司"},
+            {"index": 13, "kind": "paragraph", "text": "中标（成交）金额：投标单价合计报价：20720（元）"},
+        ],
+    })
+    heb_ctx = ExtractionContext(heb_doc, f"{ex.id}@{ex.version}")
+    heb_res = ex.extract(heb_doc, heb_ctx)
+    assert not validate_extraction(heb_doc, heb_res.facts, heb_ctx.evidence)
+    hf = heb_res.facts[0]
+    assert hf["project_code"]["value"] == "HBCT-2026-088"
+    assert hf["buyer"]["name_raw"] == "河北医科大学第二医院"
+    b_ev = heb_ctx.evidence[hf["buyer"]["prov"]["evidence_ref"]]
+    assert "block_end" not in b_ev["locator"]
+    assert heb_doc.quote(b_ev["locator"]) == "河北医科大学第二医院"
+    assert "award_amount" not in hf
+    assert hf["lots"][0]["bid_results"][0]["price_kind"] == "unit"
+
+    # 2. Corporate 异议受理部门 buyer fallback with internal dept trimmed & supervisory/trading-center/agency rejected
+    obj_doc = Document({
+        "snapshot_ref": "snp_" + "2" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "level": 1, "text": "某道路排水工程中标结果公告"},
+            {"index": 1, "kind": "paragraph", "text": "中标人：中建某局有限公司；中标金额：3600万元"},
+            {"index": 2, "kind": "paragraph", "text": "招标代理机构：广东省机电设备招标中心有限公司"},
+            {"index": 3, "kind": "paragraph", "text": "监管部门：广州市白云区住房建设和交通局"},
+            {"index": 4, "kind": "paragraph", "text": "异议受理部门：广州白云高新区投资集团有限公司基建管理部"},
+        ],
+    })
+    obj_ctx = ExtractionContext(obj_doc, f"{ex.id}@{ex.version}")
+    obj_res = ex.extract(obj_doc, obj_ctx)
+    assert not validate_extraction(obj_doc, obj_res.facts, obj_ctx.evidence)
+    of = obj_res.facts[0]
+    assert of["buyer"]["name_raw"] == "广州白云高新区投资集团有限公司"
+    o_ev = obj_ctx.evidence[of["buyer"]["prov"]["evidence_ref"]]
+    assert obj_doc.quote(o_ev["locator"]) == "广州白云高新区投资集团有限公司"
+
+    gov_only_doc = Document({
+        "snapshot_ref": "snp_" + "3" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "level": 1, "text": "某机关大楼网上超市采购成交结果公告"},
+            {"index": 1, "kind": "paragraph", "text": "中标人：某某办公设备有限公司；中标金额：18500元"},
+            {"index": 2, "kind": "paragraph", "text": "招标代理机构：广东省机电设备招标中心有限公司"},
+            {"index": 3, "kind": "paragraph", "text": "异议受理部门：深圳市公共资源交易中心有限公司"},
+        ],
+    })
+    gov_ctx = ExtractionContext(gov_only_doc, f"{ex.id}@{ex.version}")
+    gov_res = ex.extract(gov_only_doc, gov_ctx)
+    assert "buyer" not in gov_res.facts[0]
+    assert gov_res.facts[0]["method"] == "e_mall"
+
+    agency_obj_doc = Document({
+        "snapshot_ref": "snp_" + "4" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "level": 1, "text": "某项目电子卖场成交结果公告"},
+            {"index": 1, "kind": "paragraph", "text": "中标人：某科技有限公司；中标金额：9800元"},
+            {"index": 2, "kind": "paragraph", "text": "代理机构：某工程咨询有限公司"},
+            {"index": 3, "kind": "paragraph", "text": "异议受理部门：某工程咨询有限公司招标一部"},
+        ],
+    })
+    ag_ctx = ExtractionContext(agency_obj_doc, f"{ex.id}@{ex.version}")
+    ag_res = ex.extract(agency_obj_doc, ag_ctx)
+    assert "buyer" not in ag_res.facts[0]
+    assert ag_res.facts[0]["method"] == "e_mall"
+
+
 
 

@@ -26,7 +26,13 @@ from miaoqia.sdk.canon import (
     is_junk_requirement_text,
     is_tender_disqualification_block,
 )
-from miaoqia.sdk.document import Span, TextUnit
+from miaoqia.sdk.document import (
+    _CROSS_BLOCK_LABEL_REJECT_RE,
+    _OPT_LABEL_NUM_RE,
+    Span,
+    TextUnit,
+    _first_nonempty_line_span,
+)
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE, is_footnote_or_junk_lot_key
 from miaoqia.sdk.zh import parse_money, parse_multi_lot_money
 
@@ -38,7 +44,9 @@ from ._common import (
     attach_org_uscc,
     attach_procurement_category,
     attach_title_subject_categories,
+    block_clause_prefix_before_span,
     clean_org_span,
+    extract_emall_method,
     extract_narrative_buyer,
     extract_published_at,
     extract_title_bracket_project_code,
@@ -292,7 +300,7 @@ class TenderNoticeExtractor:
                 break
         max_price_obj = None
         mp_span, mp_unit = find_labeled_money(doc, MAX_PRICE_LABELS, allow_multi_lot=True)
-        if mp_span is not None and not is_unit_rate_price(mp_span.text) and (mp := _extract_money_or_multi_lot(ctx, mp_span, mp_unit)) is not None:
+        if mp_span is not None and not is_unit_rate_price(mp_span.text, block_prefix=block_clause_prefix_before_span(doc, mp_span)) and (mp := _extract_money_or_multi_lot(ctx, mp_span, mp_unit)) is not None:
             fact["max_price"] = mp
             max_price_obj = mp
         bgt_span, bgt_unit = find_labeled_money(doc, TIER1_BUDGET_LABELS, allow_multi_lot=True)
@@ -303,7 +311,7 @@ class TenderNoticeExtractor:
         if bgt_span is None:
             bgt_span, bgt_unit = find_labeled_money(doc, TIER3_BUDGET_LABELS, allow_multi_lot=True)
             bgt_is_macro = bgt_span is not None
-        if bgt_span is not None and not is_unit_rate_price(bgt_span.text) and (m := _extract_money_or_multi_lot(ctx, bgt_span, bgt_unit)) is not None:
+        if bgt_span is not None and not is_unit_rate_price(bgt_span.text, block_prefix=block_clause_prefix_before_span(doc, bgt_span)) and (m := _extract_money_or_multi_lot(ctx, bgt_span, bgt_unit)) is not None:
             reject_macro = False
             if bgt_is_macro:
                 blk_txt = ""
@@ -383,9 +391,14 @@ class TenderNoticeExtractor:
         def unique(text: str) -> str | None:
             found = {code for word, code in METHODS if word in text}
             return found.pop() if len(found) == 1 else None
+        emall_m = extract_emall_method(title.text) if title is not None else None
         if (s := doc.find_labeled(["招标方式", "采购方式"])) and (method := unique(s.text)):
+            if emall_m is not None and method in ("comparison", "inquiry", "other", "direct"):
+                return emall_m
             return method
-        return unique(title.text) if title is not None else None
+        if title is not None:
+            return unique(title.text) or emall_m
+        return None
 
     def _title(self, doc: Document) -> Span | None:
         """优先使用完整公告标题。独立类型标记之后的居中标题行可跨多块。"""
@@ -441,8 +454,9 @@ class TenderNoticeExtractor:
         start_re = re.compile(start_pat)
         stop_re = re.compile(stop_pat)
         name_re = re.compile(r"^\s*(?:单位)?名\s*称[：:]\s*(\S.{1,80}?)\s*$")
+        name_colon_re = re.compile(rf"^{_OPT_LABEL_NUM_RE}(?:单位)?名\s*称[：:]$")
         in_section = False
-        for b in doc.blocks:
+        for idx, b in enumerate(doc.blocks):
             if b["kind"] == "table":
                 continue
             text = b.get("text", "")
@@ -452,6 +466,26 @@ class TenderNoticeExtractor:
             if in_section:
                 if (m := name_re.match(text)):
                     return TextUnit(text, b["index"]).span(m.start(1), m.end(1))
+                elif name_colon_re.match(re.sub(r"[\s\u3000]+", "", text)):
+                    blanks_skipped = 0
+                    for off in range(1, 4):
+                        if idx + off >= len(doc.blocks):
+                            break
+                        nxt_b = doc.blocks[idx + off]
+                        if nxt_b["kind"] == "table":
+                            break
+                        raw_nxt = nxt_b.get("text", "")
+                        if not raw_nxt.strip():
+                            blanks_skipped += 1
+                            if blanks_skipped > 2:
+                                break
+                            continue
+                        if stop_re.search(raw_nxt):
+                            break
+                        cand = _first_nonempty_line_span(raw_nxt, nxt_b["index"])
+                        if cand is None or _CROSS_BLOCK_LABEL_REJECT_RE.match(cand.text):
+                            break
+                        return cand
                 if stop_re.search(text):
                     break
         cell_re = re.compile(rf"(?:{start_pat})\s+(?:单位)?名\s*称[：:]\s*([^\n]+)")

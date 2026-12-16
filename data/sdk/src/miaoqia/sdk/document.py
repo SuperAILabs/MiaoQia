@@ -9,8 +9,12 @@ import re
 from dataclasses import dataclass
 from typing import Iterator
 
-# 标签与取值之间的分隔：全角或半角冒号
-SEP = r"\s*[：:]\s*"
+# 标签与取值之间的分隔：全角或半角冒号（不跨空白换行）
+SEP = r"[ \t\u3000]*[：:][ \t\u3000]*"
+_OPT_LABEL_NUM_RE = r"(?:(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+)[、.．]|[（(][一二三四五六七八九十\d]+[）)]|[①-⑳])?"
+_CROSS_BLOCK_LABEL_REJECT_RE = re.compile(
+    rf"^\s*{_OPT_LABEL_NUM_RE}\s*(?:[一-龥]{{2,12}}(?:\s*[（(][一-龥]{{1,6}}[）)])?|[一-龥（）()A-Za-z]{{2,12}}(?=\s*[：:]\s*$))\s*[：:]"
+)
 _ATTACHMENT_DEFER_RE = re.compile(
     r"^(?:请?详?见(?:本?公告)?(?:附件|附表|招标文件|采购文件|清单|明细|后续文件|下文|如下附件)[：:。\s]*|请?(?:查看|参见|参阅)(?:本?公告)?(?:附件|附表)[：:。\s]*)$"
 )
@@ -117,6 +121,28 @@ class Document:
         for u in self.units():
             for m in inline.finditer(u.text):
                 start = m.end()
+                nl0 = u.text.find("\n", start)
+                if u.text[start : nl0 if nl0 >= 0 else len(u.text)].strip() == "":
+                    if nl0 < 0:
+                        continue
+                    pos = nl0 + 1
+                    blanks = 0
+                    resolved_start: int | None = None
+                    while pos < len(u.text):
+                        nxt_nl = u.text.find("\n", pos)
+                        lend = nxt_nl if nxt_nl >= 0 else len(u.text)
+                        line_txt = u.text[pos:lend]
+                        if line_txt.strip():
+                            if not _CROSS_BLOCK_LABEL_REJECT_RE.match(line_txt):
+                                resolved_start = pos
+                            break
+                        blanks += 1
+                        if blanks > 2 or nxt_nl < 0:
+                            break
+                        pos = nxt_nl + 1
+                    if resolved_start is None:
+                        continue
+                    start = resolved_start
                 end = len(u.text)
                 nxt = re.search(r"[\s　，,；;。]\s*[一-龥（）()A-Za-z]{2,12}" + SEP, u.text[start:])
                 if nxt:
@@ -155,7 +181,7 @@ class Document:
                         continue
                     return span
         exact = re.compile(rf"^\s*(?:{alt})\s*[：:]?\s*$")
-        exact_colon = re.compile(rf"^\s*(?:{alt})\s*[：:]\s*$")
+        exact_colon = re.compile(rf"^{_OPT_LABEL_NUM_RE}(?:{alt})[：:]$")
         horiz_hdr = re.compile(
             r"^(?:序号|项目名称|采购项目名称|招标项目名称|采购名称|标段名称|项目编号|采购编号|招标编号|招标人|采购人|合同签订时间|合同签署时间|签订时间|签约时间|合同金额|履约期限|合同名称|业绩名称|人员类别|开工日期|竣工日期|中标价|投标报价|报价|预算金额|最高限价|名称)$"
         )
@@ -187,22 +213,49 @@ class Document:
                         return row[c2]
         for idx in range(len(self.blocks) - 1):
             cur = self.blocks[idx]
-            nxt_b = self.blocks[idx + 1]
-            if cur["kind"] == "table" or nxt_b["kind"] == "table":
+            if cur["kind"] == "table":
                 continue
             if not exact_colon.match(re.sub(r"[\s\u3000]+", "", cur.get("text", ""))):
                 continue
-            cand = self.block_span(nxt_b["index"])
-            if not cand.text or "\n" in cand.text:
-                continue
-            if re.match(r"^\s*[一-龥（）()A-Za-z]{2,12}\s*[：:]\s*$", cand.text):
-                continue
-            if _ATTACHMENT_DEFER_RE.fullmatch(cand.text.strip()):
-                if placeholder_fallback is None:
-                    placeholder_fallback = cand
-                continue
-            return cand
+            blanks_skipped = 0
+            for off in range(1, 4):
+                if idx + off >= len(self.blocks):
+                    break
+                nxt_b = self.blocks[idx + off]
+                if nxt_b["kind"] == "table":
+                    break
+                raw_nxt = nxt_b.get("text", "")
+                if not raw_nxt.strip():
+                    blanks_skipped += 1
+                    if blanks_skipped > 2:
+                        break
+                    continue
+                cand = _first_nonempty_line_span(raw_nxt, nxt_b["index"])
+                if cand is None or _CROSS_BLOCK_LABEL_REJECT_RE.match(cand.text):
+                    break
+                if _ATTACHMENT_DEFER_RE.fullmatch(cand.text.strip()):
+                    if placeholder_fallback is None:
+                        placeholder_fallback = cand
+                    break
+                return cand
         return placeholder_fallback
+
+
+def _first_nonempty_line_span(text: str, block_idx: int) -> Span | None:
+    """Return a single-block Span covering the first non-empty trimmed line in text."""
+    pos = 0
+    while pos < len(text):
+        nl = text.find("\n", pos)
+        end = nl if nl >= 0 else len(text)
+        if text[pos:end].strip():
+            s, e = _trim(text, pos, end)
+            if e > s:
+                return TextUnit(text, block_idx).span(s, e)
+            return None
+        if nl < 0:
+            break
+        pos = nl + 1
+    return None
 
 
 def _trim(text: str, start: int, end: int) -> tuple[int, int]:

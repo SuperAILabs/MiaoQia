@@ -22,6 +22,7 @@ from miaoqia.sdk.validation import evidence_links
 
 from ._common import (
     _HEADER_CODE_NOISE_RE,
+    extract_emall_method,
     is_junk_org_name,
     normalize_procurement_category,
 )
@@ -891,8 +892,17 @@ def extract_model_only_overlay(
         overlay["procurement_category"] = norm_cat
     if isinstance(llm_fact.get("trading_system"), str) and llm_fact["trading_system"] in VALID_TRADING_SYSTEMS:
         overlay["trading_system"] = llm_fact["trading_system"]
+    emall_m = extract_emall_method(title_val)
     if isinstance(llm_fact.get("method"), str) and llm_fact["method"] in VALID_METHODS:
-        overlay["method"] = llm_fact["method"]
+        overlay["method"] = (
+            emall_m
+            if (emall_m is not None and llm_fact["method"] in ("comparison", "inquiry", "other", "direct"))
+            else llm_fact["method"]
+        )
+    elif emall_m is not None:
+        base_m = base_fact.get("method") if isinstance(base_fact, dict) else None
+        if base_m is None or base_m in ("comparison", "inquiry", "other", "direct"):
+            overlay["method"] = emall_m
 
     if isinstance(llm_fact.get("contacts"), list):
         kept_contacts = [

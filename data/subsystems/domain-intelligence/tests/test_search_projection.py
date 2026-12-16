@@ -1259,7 +1259,7 @@ def test_wave5b_projection_hygiene_and_go_python_parity():
         "canon.NormalizeProcurementCategory(",
     ):
         assert auth_lit in go_src
-    assert "单价|费率" in go_src
+    assert "单价(?:合计|汇总|总计|小计)?(?:报价)?|费率" in go_src
 
     # 1. Pure supervision labeled "works" -> "services", missing proc_cat inferred, unit rate/tiny/school outlier suppressed
     sup_fact = {
@@ -3665,5 +3665,27 @@ def test_e_parity_non_target_lot_amount_never_inflates_single_target_brand():
     assert ge_ent["attribution_basis"] == "bid_result"
     assert ge_ent["award_amount_cny"] == 161400000.0
     assert ge_ent["effective_amount_cny"] == 161400000.0
+
+
+def test_batch_f5_unit_rate_sum_rejection_and_emall_method_parity():
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        _cny_decimal,
+        extract_search_metadata_fields,
+    )
+
+    assert _cny_decimal({"value": "20720", "currency": "CNY", "raw": "投标单价合计报价：20720（元）"}) is None
+    assert _cny_decimal({"value": "20720", "currency": "CNY", "raw": "单价合计：20720元"}) is None
+    assert float(_cny_decimal({"value": "50000", "currency": "CNY", "raw": "单价：100元/项 合计：50000元"})) == 50000.0
+
+    fact = {
+        "id": "ntc_" + "9" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "method": "comparison",
+        "title": {"value": "某机关网上超市办公设备直购项目"},
+        "lots": [],
+    }
+    meta = extract_search_metadata_fields(fact)
+    assert meta["method"] == "e_mall"
 
 
