@@ -9,6 +9,8 @@ from miaoqia.sdk.canon import (
     has_oem_auth_positive_cue,
     is_epc_material_goods_title,
     is_non_eligibility_slot_text,
+    normalize_procurement_category,
+    strip_agency_about_prefix,
 )
 from miaoqia.sdk.fingerprint import is_footnote_or_junk_lot_key
 from miaoqia.sdk.title_parser import (
@@ -87,9 +89,14 @@ def test_actor_bound_oem_auth_policy_and_branch_office_mask():
 def test_requirement_slot_spec_rejects_schedule_and_url_noise():
     assert is_non_eligibility_slot_text("https://ggzy.gz.gov.cn/jyyw/index.html") is True
     assert is_non_eligibility_slot_text("2026-12-01 09:00至2026-12-10 17:00") is True
+    assert is_non_eligibility_slot_text("2026-11-05 00:00:00") is True
     assert is_non_eligibility_slot_text("投标文件递交截止时间：2026年12月15日 09:30") is True
+    assert is_non_eligibility_slot_text("下载资格预审/招标文件的网络地址：广州交易集团有限公司网站（www.gzggzy.cn）") is True
+    assert is_non_eligibility_slot_text("投标人应在截止时间前通过广州交易集团有限公司（广州公共资源交易中心）交易平台网站递交电子投标文件") is True
+    assert is_non_eligibility_slot_text("其他要求：详见本项目招标公告") is True
     assert is_non_eligibility_slot_text("详见招标文件（第二章）") is True
     assert is_non_eligibility_slot_text("具体内容详见本项目招标公告") is True
+    assert is_non_eligibility_slot_text("未被列入信用中国网站(www.creditchina.gov.cn)失信被执行人及中国政府采购网(www.ccgp.gov.cn)严重违法失信行为记录名单") is False
     assert is_non_eligibility_slot_text("具有有效的医疗器械经营许可证或生产许可证") is False
 
 
@@ -120,3 +127,18 @@ def test_taxonomy_m3_precision_guards_and_tags():
     tags = derive_it_subcategory_tags("智慧园区信创云平台及国产化服务器大模型一体机采购", [], ["it_software"], "goods")
     assert any(t.startswith("IT-") for t in tags)
     assert is_epc_material_goods_title("某轨道交通工程盾构管片采购项目") is True
+
+    # Commit C P1-2: host-lot material isolation & buyer prefix hygiene while preserving region extraction
+    host_pipe = "广西南宁市邕北灌区工程施工Ⅰ标、Ⅱ标盾构管片采购"
+    assert extract_core_subject_title(host_pipe) == "盾构管片采购"
+    pipe_cats = classify_title_subject_categories(host_pipe)
+    assert "water_conservancy_agriculture" not in pipe_cats and "construction_engineering" not in pipe_cats
+    assert normalize_procurement_category("works", host_pipe, ["building_materials"]) == "goods"
+
+    emall_sw = "上海市建设工程安全质量监督总站关于办公软件的网上超市采购项目成交公告"
+    assert strip_agency_about_prefix(emall_sw).startswith("上海市")
+    assert normalize_procurement_category("works", emall_sw, ["it_software"]) == "goods"
+
+    med_it = "浙江国际招投标有限公司关于浙江省医疗器械检验研究院院务治理应用国产适配采购项目中标(成交)结果公告"
+    assert "medical_equipment" not in classify_title_subject_categories(med_it)
+    assert "medical_equipment" in classify_title_subject_categories("浙江省医疗器械检验研究院医用超声诊断仪采购项目")

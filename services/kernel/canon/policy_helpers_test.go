@@ -2,6 +2,7 @@ package canon
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -42,7 +43,12 @@ func TestPolicyHelpersAuthJunkLotAndOwnerBrands(t *testing.T) {
 	}
 	if !IsNonEligibilitySlotText("https://ggzy.gz.gov.cn/jyyw/index.html") ||
 		!IsNonEligibilitySlotText("2026-12-01 09:00至2026-12-10 17:00") ||
+		!IsNonEligibilitySlotText("2026-11-05 00:00:00") ||
 		!IsNonEligibilitySlotText("投标文件递交截止时间：2026年12月15日 09:30") ||
+		!IsNonEligibilitySlotText("下载资格预审/招标文件的网络地址：广州交易集团有限公司网站（www.gzggzy.cn）") ||
+		!IsNonEligibilitySlotText("投标人应在截止时间前通过广州交易集团有限公司（广州公共资源交易中心）交易平台网站递交电子投标文件") ||
+		!IsNonEligibilitySlotText("其他要求：详见本项目招标公告") ||
+		IsNonEligibilitySlotText("未被列入信用中国网站(www.creditchina.gov.cn)失信被执行人及中国政府采购网(www.ccgp.gov.cn)严重违法失信行为记录名单") ||
 		IsNonEligibilitySlotText("具有有效的医疗器械经营许可证") {
 		t.Fatalf("IsNonEligibilitySlotText mismatch")
 	}
@@ -124,5 +130,30 @@ func TestTaxonomyM21Helpers(t *testing.T) {
 	}
 	if cats := ClassifyTitleSubjectCategories("某EPC总承包工程商品混凝土框架采购公告"); len(cats) != 0 && slices.Contains(cats, "construction_engineering") {
 		t.Fatalf("expected construction_engineering suppressed on EPC material purchase, got %v", cats)
+	}
+	// Commit C P1-2: host-lot material isolation & non-subject buyer prefix masking while preserving region extraction
+	hostPipe := "广西南宁市邕北灌区工程施工Ⅰ标、Ⅱ标盾构管片采购"
+	if got := extractCoreSubjectTitle(hostPipe); got != "盾构管片采购" {
+		t.Fatalf("extractCoreSubjectTitle(%q) = %q, want 盾构管片采购", hostPipe, got)
+	}
+	if cats := ClassifyTitleSubjectCategories(hostPipe); slices.Contains(cats, "water_conservancy_agriculture") || slices.Contains(cats, "construction_engineering") {
+		t.Fatalf("ClassifyTitleSubjectCategories(%q) unexpected engineering cats: %v", hostPipe, cats)
+	}
+	if got := NormalizeProcurementCategory("works", hostPipe, []string{"building_materials"}); got != "goods" {
+		t.Fatalf("NormalizeProcurementCategory(works, %q) = %q, want goods", hostPipe, got)
+	}
+	emallSW := "上海市建设工程安全质量监督总站关于办公软件的网上超市采购项目成交公告"
+	if got := StripAgencyAboutPrefix(emallSW); !strings.HasPrefix(got, "上海市") {
+		t.Fatalf("StripAgencyAboutPrefix must preserve buyer province/city: got %q", got)
+	}
+	if got := NormalizeProcurementCategory("works", emallSW, []string{"it_software"}); got != "goods" {
+		t.Fatalf("NormalizeProcurementCategory(works, %q) = %q, want goods", emallSW, got)
+	}
+	medIT := "浙江国际招投标有限公司关于浙江省医疗器械检验研究院院务治理应用国产适配采购项目中标(成交)结果公告"
+	if cats := ClassifyTitleSubjectCategories(medIT); slices.Contains(cats, "medical_equipment") {
+		t.Fatalf("ClassifyTitleSubjectCategories(%q) falsely triggered medical_equipment: %v", medIT, cats)
+	}
+	if cats := ClassifyTitleSubjectCategories("浙江省医疗器械检验研究院医用超声诊断仪采购项目"); !slices.Contains(cats, "medical_equipment") {
+		t.Fatalf("expected real medical purchase at 医疗器械检验研究院 to keep medical_equipment, got %v", cats)
 	}
 }

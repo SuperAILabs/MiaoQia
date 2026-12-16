@@ -175,7 +175,16 @@ def is_junk_requirement_text(value: object) -> bool:
     return bool(_REQ_JUNK_HEADER_RE.fullmatch(compact))
 
 
+_NON_ELIGIBILITY_LABEL_PREFIX_RE = re.compile(
+    r"^(?:(?:\d+[.．、]?|[（(][一二三四五六七八九十\d]+[）)])?)?(?:其他(?:资格)?要求|特定资格要求|资格要求|备注|说明)[：:]"
+)
 _NON_ELIGIBILITY_URL_RE = re.compile(r"^(?:https?://|www\.)\S+$", re.IGNORECASE)
+_NON_ELIGIBILITY_ANY_URL_RE = re.compile(r"(?:https?://|www\.[A-Za-z0-9.-]+\.[A-Za-z]{2,})", re.IGNORECASE)
+_NON_ELIGIBILITY_PROC_URL_CUE_RE = re.compile(r"(?:下载|获取|递交|上传|交易平台网站|交易中心网站|文件地址|网络地址)")
+_NON_ELIGIBILITY_CREDIT_URL_GUARD_RE = re.compile(
+    r"(?:creditchina|ccgp\.gov|gsxt\.gov|zxgk\.court|失信|信用|资质|许可|经营范围|业绩|纳税|社保|违法|违规|注册登记)",
+    re.IGNORECASE,
+)
 _NON_ELIGIBILITY_DATETIME_RANGE_RE = re.compile(
     r"^\d{4}\s*[-/年]\s*\d{1,2}\s*[-/月]\s*\d{1,2}日?"
     r"(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?"
@@ -186,12 +195,14 @@ _NON_ELIGIBILITY_TIME_RANGE_RE = re.compile(
     r"^(?:每天|每日|上午|下午)?\s*\d{1,2}:\d{2}\s*(?:至|到|~|～|-|—)\s*(?:每天|每日|上午|下午)?\s*\d{1,2}:\d{2}[。；;\s]*$"
 )
 _NON_ELIGIBILITY_EMPTY_XREF_RE = re.compile(
-    r"^(?:具体(?:内容|要求)|资格要求)?详?见(?:本(?:项目|次))?(?:招标|采购|磋商|谈判|询价)?(?:公告|文件|附件|正文)"
-    r"(?:[（(][^）)]{1,20}[）)])?[。；;\s]*$"
+    r"^(?:具体(?:内容|要求)|资格要求|其他要求)?详?见(?:本(?:项目|次))?(?:招标|采购|磋商|谈判|询价|资格预审|竞价)?(?:公告|文件|附件|正文|相关规定|有关规定)"
+    r"(?:[（(][^）)]{1,24}[）)])?[。；;\s]*$"
 )
 _NON_ELIGIBILITY_SUBMISSION_RE = re.compile(
-    r"^(?:电子)?(?:投标|响应|磋商|谈判|询价)?(?:文件)?(?:的)?(?:递交|上传|解密|提交|获取|下载|发售)"
-    r"(?:方式|时间|期限|截止时间|地点|网址)[：:]"
+    r"^(?:电子)?(?:投标|响应|磋商|谈判|询价|资格预审)?(?:文件)?(?:的)?(?:递交|上传|解密|提交|获取|下载|发售)"
+    r"(?:方式|时间|期限|截止时间|地点|网址|网络地址|平台)[：:]"
+    r"|^(?:下载|获取|查阅|购买)[^。；;\n]{0,24}(?:网络地址|网址|网站|地址|链接|平台)[：:]"
+    r"|^(?:投标人|供应商|申请人)应在(?:投标|响应)?截止时间前通过[^。；;\n]{0,60}(?:递交|上传|提交)电子(?:投标|响应|申请)文件[。；;\s]*$"
     r"|^(?:在线递交|网上递交|电子递交|线上获取|网上下载|免费下载|在线获取|现场递交)[。；;\s]*$"
 )
 _NON_OEM_AUTH_MASK_RE = re.compile(
@@ -203,18 +214,28 @@ _NON_OEM_AUTH_MASK_RE = re.compile(
 
 
 def is_non_eligibility_slot_text(value: object) -> bool:
-    """RequirementSlotSpec: reject pure URLs, timestamp ranges, empty cross-references, and bid-submission boilerplate."""
+    """RequirementSlotSpec: reject pure/procedural URLs, timestamp ranges, empty cross-references, and bid-submission boilerplate."""
     if not isinstance(value, str):
         return True
     s = value.strip()
     if not s or is_junk_requirement_text(s):
         return True
     compact = re.sub(r"\s+", "", s)
+    body = _NON_ELIGIBILITY_LABEL_PREFIX_RE.sub("", compact)
+    if not body:
+        return True
+    if (
+        _NON_ELIGIBILITY_ANY_URL_RE.search(body)
+        and _NON_ELIGIBILITY_PROC_URL_CUE_RE.search(body)
+        and not _NON_ELIGIBILITY_CREDIT_URL_GUARD_RE.search(body)
+    ):
+        return True
     return bool(
-        _NON_ELIGIBILITY_URL_RE.fullmatch(compact)
-        or _NON_ELIGIBILITY_DATETIME_RANGE_RE.fullmatch(compact)
-        or _NON_ELIGIBILITY_TIME_RANGE_RE.fullmatch(compact)
-        or _NON_ELIGIBILITY_EMPTY_XREF_RE.fullmatch(compact)
+        _NON_ELIGIBILITY_URL_RE.fullmatch(body)
+        or _NON_ELIGIBILITY_DATETIME_RANGE_RE.fullmatch(body)
+        or _NON_ELIGIBILITY_TIME_RANGE_RE.fullmatch(body)
+        or _NON_ELIGIBILITY_EMPTY_XREF_RE.fullmatch(body)
+        or _NON_ELIGIBILITY_SUBMISSION_RE.match(body)
         or _NON_ELIGIBILITY_SUBMISSION_RE.match(compact)
     )
 

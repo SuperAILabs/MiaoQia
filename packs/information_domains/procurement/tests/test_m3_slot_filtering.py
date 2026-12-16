@@ -22,6 +22,9 @@ def test_tender_notice_kv_table_filters_schedule_url_and_submission_slots():
         <tr><th>获取招标文件时间</th><td>2026-12-01 09:00至2026-12-10 17:00</td></tr>
         <tr><th>获取招标文件网址</th><td>https://ggzy.gz.gov.cn/jyyw/download.html</td></tr>
         <tr><th>投标文件递交方式</th><td>电子递交：通过广州交易集团系统线上上传</td></tr>
+        <tr><th>下载资格预审/招标文件的网络地址</th><td>下载资格预审/招标文件的网络地址：广州交易集团有限公司网站（www.gzggzy.cn）</td></tr>
+        <tr><th>电子投标要求</th><td>投标人应在截止时间前通过广州交易集团有限公司（广州公共资源交易中心）交易平台网站递交电子投标文件</td></tr>
+        <tr><th>其他要求</th><td>其他要求：详见本项目招标公告</td></tr>
         <tr><th>供应商资格要求</th><td>1. 具有独立承担民事责任的能力。2. 投标人须具有有效的医疗器械经营许可证。</td></tr>
       </table>
     </body></html>

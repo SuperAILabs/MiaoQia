@@ -2712,8 +2712,10 @@ def test_m3_inv10_metamorphic_cross_surface_mock_http(gate_dbs):
             if self.path == "/v1/search/analytics":
                 resp = {
                     "total_notices": 10,
-                    "notice_type_breakdown": [{"value": "tender", "notice_count": 6}, {"value": "award", "notice_count": 4}],
-                    "stage_breakdown": [{"value": "announced", "notice_count": 6}, {"value": "awarded", "notice_count": 4}],
+                    "amount_stats": {"priced_count": 4, "sum_cny": 1000.0},
+                    "notice_type_breakdown": [{"value": "tender", "notice_count": 6, "amount_sum_cny": 400.0}, {"value": "award", "notice_count": 4, "amount_sum_cny": 600.0}],
+                    "stage_breakdown": [{"value": "announced", "notice_count": 6, "amount_sum_cny": 400.0}, {"value": "awarded", "notice_count": 4, "amount_sum_cny": 600.0}],
+                    "trend": [{"bucket_start": "2026-12-01T00:00:00Z", "notice_count": 10, "amount_sum_cny": 1000.0}],
                     "top_cities": [
                         {"value": "440300", "label": "深圳市", "notice_count": 5},
                         {"value": "330100", "label": "杭州市", "notice_count": 3},
@@ -2735,12 +2737,13 @@ def test_m3_inv10_metamorphic_cross_surface_mock_http(gate_dbs):
 
         def do_GET(self):
             if "/sections/eligibility" in self.path:
-                items = [{"text": "https://ggzy.gz.gov.cn/leaked"}] if state["leak_elig"] else [{"text": "具备医疗器械经营许可证"}]
+                req_txt = "https://ggzy.gz.gov.cn/leaked" if state["leak_elig"] else "具备医疗器械经营许可证"
+                items = [{"lot_key": "1", "requirements": [{"kind": "general", "text": {"value": req_txt}}]}]
                 resp = {"status": "ok", "items": items}
             elif "/sections/lots" in self.path:
                 resp = {"status": "ok", "items": [{"lot_key": "1", "winners": [{"bidder": {"name_raw": "迈瑞"}, "price": {"value": "2400000", "currency": "CNY"}}]}]}
             elif "/sections/summary" in self.path:
-                resp = {"status": "ok", "item": {"id": pp_id, "notice_count": 1, "winners": [{"bidder": {"name_raw": "迈瑞"}, "price": {"value": "2400000", "currency": "CNY"}}]}}
+                resp = {"status": "ok", "items": [{"id": pp_id, "notice_count": 1, "winners": [{"bidder": {"name_raw": "迈瑞"}, "price": {"value": "2400000", "currency": "CNY"}}]}]}
             elif "/sections/notice_timeline" in self.path:
                 resp = {"status": "ok", "items": [{"id": ntc_id}]}
             else:

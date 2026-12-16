@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+from ..title_parser import extract_core_subject_title
 from .bundle import load_bundle
 
 
@@ -617,6 +618,66 @@ def strip_agency_about_prefix(title: str | None) -> str:
     return t
 
 
+_BUYER_ABOUT_INST_SUFFIXES = (
+    "局", "厅", "委", "委员会", "院", "研究院", "检验院", "医院", "中心", "总站", "监督站",
+    "站", "办", "办公室", "所", "研究所", "学校", "大学", "学院", "馆", "公司", "集团",
+    "银行", "联合会", "协会", "政府", "镇", "街道", "支队", "大队",
+)
+_NON_SUBJECT_BUYER_PREFIX_RE = re.compile(
+    r"^.{2,24}?(?:医疗器械检验(?:研究)?院|食品药品检验(?:研究)?院|药品检验(?:研究)?院|建设工程[\u4e00-\u9fff]{0,12}(?:总站|监督站|管理站|中心|局))"
+)
+_NON_SUBJECT_IT_ADMIN_CUE_RE = re.compile(
+    r"(?:院务|政务|应用|软件|系统|国产适配|信创|办公软件|网上超市|电子卖场|信息化|网站|物业|保洁|保安|食堂|餐饮|法律|审计|档案)"
+)
+_NON_SUBJECT_DOMAIN_GUARD_RE = re.compile(r"(?:医疗器械|检测试剂|检验设备|施工|工程总承包)")
+_EMALL_GOODS_CUES = ("网上超市", "电子卖场")
+
+
+def strip_buyer_or_agency_about_prefix(title: str | None) -> str:
+    """Strip agency prefix plus generic '<BuyerInstitution>关于<Subject>' prefixes for subject/category classification."""
+    t = strip_agency_about_prefix(title)
+    if not t:
+        return ""
+    for sep_pos in _iter_positions(t, "关于"):
+        if sep_pos < 4 or sep_pos > 48:
+            continue
+        left = t[:sep_pos]
+        if any(ch in left for ch in "。；;\n，,"):
+            continue
+        if left.endswith((")", "）")):
+            open_idx = max(left.rfind("（"), left.rfind("("))
+            if open_idx > 0 and 1 <= len(left) - open_idx - 2 <= 12:
+                left = left[:open_idx]
+        if any(left.endswith(suf) for suf in _BUYER_ABOUT_INST_SUFFIXES):
+            rest = t[sep_pos + 2 :].strip()
+            if len(rest) >= 6:
+                return rest
+    return t
+
+
+def _mask_non_subject_buyer_prefix(text: str) -> str:
+    m = _NON_SUBJECT_BUYER_PREFIX_RE.match(text)
+    if m is None:
+        return text
+    after = text[m.end() :].strip()
+    if (
+        len(after) >= 6
+        and _NON_SUBJECT_IT_ADMIN_CUE_RE.search(after)
+        and not _NON_SUBJECT_DOMAIN_GUARD_RE.search(after)
+    ):
+        return after
+    return text
+
+
+def _classification_subject_title(title: str | None) -> str:
+    """Isolate classification subject text by stripping buyer/agency prefixes and host construction lot headers."""
+    buyer_stripped = strip_buyer_or_agency_about_prefix(title)
+    if not buyer_stripped:
+        return ""
+    masked = _mask_non_subject_buyer_prefix(buyer_stripped)
+    return extract_core_subject_title(masked)
+
+
 def _is_allowed_security_category(title: str, t_work: str, procurement_category: str | None) -> bool:
     if is_blocked_security_weak_current_title(title):
         return False
@@ -689,7 +750,10 @@ def filter_blocked_categories(
     procurement_category: str | None = None,
 ) -> list[str]:
     t = title or ""
-    t_work = strip_agency_about_prefix(t)
+    buyer_stripped = strip_buyer_or_agency_about_prefix(t)
+    masked = _mask_non_subject_buyer_prefix(buyer_stripped)
+    t_work = extract_core_subject_title(masked)
+    host_isolated = t_work != masked
     t_work_inst = _clean_work_title(t_work, _compiled().pcat)
     # Pass 1: filter non-IT categories first so Pass 2 sees surviving primary non-IT categories.
     out: list[str] = []
@@ -702,7 +766,11 @@ def filter_blocked_categories(
                 if cs_spec is None or not _matches_positive(cs_spec, t_work_inst):
                     continue
         elif c == "construction_engineering":
-            if is_pure_ancillary_title(t_work) or is_epc_material_goods_title(t_work):
+            if is_pure_ancillary_title(t_work) or is_epc_material_goods_title(t_work) or host_isolated:
+                continue
+        elif c in ("water_conservancy_agriculture", "municipal_infrastructure") and host_isolated:
+            spec = _compiled().spec_by_code.get(c)
+            if spec is None or not _matches_positive(spec, t_work):
                 continue
         elif c == "security_weak_current":
             if not _is_allowed_security_category(t, t_work, procurement_category):
@@ -710,6 +778,10 @@ def filter_blocked_categories(
         elif c == "medical_equipment":
             if is_blocked_medical_title(t) or procurement_category in ("works", "services"):
                 continue
+            if masked != buyer_stripped:
+                med_spec = _compiled().spec_by_code.get("medical_equipment")
+                if med_spec is None or not _matches_positive(med_spec, masked):
+                    continue
         elif c == "medical_consumables":
             if is_blocked_medical_consumables_title(t) or procurement_category in ("works", "services"):
                 continue
@@ -730,7 +802,7 @@ def filter_blocked_categories(
 
 
 def classify_title_subject_categories(title: str | None) -> list[str]:
-    text = strip_agency_about_prefix(title)
+    text = _classification_subject_title(title)
     if not text:
         return []
     t_work = _clean_work_title(text, _compiled().pcat)
@@ -916,7 +988,7 @@ def _matches_works_infer_title(t_work: str, rules: _CompiledProcurementCategoryR
 def is_pure_ancillary_title(title: str) -> bool:
     """Return True if a procurement title represents pure ancillary/consulting/O&M/support services rather than construction works."""
     rules = _compiled().pcat
-    t = _strip_institutional_suffixes(strip_agency_about_prefix(title), rules)
+    t = _strip_institutional_suffixes(_classification_subject_title(title), rules)
     t = t.replace("检验检测设备", "设备").replace("检验检测仪器", "仪器")
     epc_tail_svc = _has_epc_tail_service(t, rules)
     return _has_pure_eng_service_title(t, rules) and (not _has_works_construction_exempt(t, rules) or epc_tail_svc)
@@ -931,7 +1003,10 @@ def normalize_procurement_category(
     rules = _compiled().pcat
     cat = raw_cat.strip() if isinstance(raw_cat, str) else ""
     t = title or ""
-    t_core = strip_agency_about_prefix(t)
+    buyer_stripped = strip_buyer_or_agency_about_prefix(t)
+    masked = _mask_non_subject_buyer_prefix(buyer_stripped)
+    t_core = extract_core_subject_title(masked)
+    host_isolated = t_core != masked
     t_work = _clean_work_title(t_core, rules)
     cs_spec = _compiled().spec_by_code.get("consulting_design")
     is_pure_eng_svc = is_pure_ancillary_title(t)
@@ -940,7 +1015,7 @@ def normalize_procurement_category(
         and not _contains_any(t_work, rules.civil_works_safeguard_terms)
         and (t_work == t.strip() or (cs_spec is not None and _matches_positive(cs_spec, t_work)))
     )
-    t_low = t.lower()
+    t_low = t_core.lower()
     t_work_low = t_work.lower()
     is_packaged_sw = (
         any(k in t_low for k in rules.packaged_software_goods_terms)
@@ -949,6 +1024,12 @@ def normalize_procurement_category(
     )
     is_pure_material_goods = _has_pure_material_goods(t_work, rules)
     is_epc_material_goods = is_epc_material_goods_title(t)
+    is_emall_goods = (
+        _contains_any(t_work, _EMALL_GOODS_CUES)
+        and not _has_works_construction_exempt(t_work, rules)
+        and not _contains_any(t_work, rules.civil_works_safeguard_terms)
+    )
+    is_host_stripped_goods = host_isolated and not _has_works_construction_exempt(t_work, rules)
     is_explicit_goods_no_civil = (
         _contains_any(t_work, rules.explicit_goods_purchase_terms)
         and not _has_works_construction_exempt(t_work, rules)
@@ -957,13 +1038,15 @@ def normalize_procurement_category(
     )
     if cat == "works" and (is_pure_eng_svc or (is_consulting_only_svc and not is_packaged_sw)):
         return "services"
-    if cat == "works" and (is_pure_material_goods or is_explicit_goods_no_civil or is_epc_material_goods):
+    if cat == "works" and (
+        is_pure_material_goods or is_explicit_goods_no_civil or is_epc_material_goods or is_packaged_sw or is_emall_goods or is_host_stripped_goods
+    ):
         return "goods"
     if cat == "services" and is_packaged_sw and not is_pure_eng_svc:
         return "goods"
     if cat == "goods" and is_pure_eng_svc and not _contains_any(t_work, rules.explicit_goods_purchase_terms):
         return "services"
-    t_goods_low = t.replace("无服务器", "").lower()
+    t_goods_low = t_core.replace("无服务器", "").lower()
     if (
         cat == "goods"
         and not is_pure_eng_svc
@@ -971,6 +1054,8 @@ def normalize_procurement_category(
         and not is_packaged_sw
         and not is_pure_material_goods
         and not is_epc_material_goods
+        and not is_emall_goods
+        and not is_host_stripped_goods
         and _matches_works_infer_title(t_work, rules)
         and not _contains_any(t_work, rules.explicit_goods_purchase_terms)
         and not any(k in t_goods_low for k in rules.goods_infer_terms)
@@ -980,7 +1065,7 @@ def normalize_procurement_category(
         return cat
     if is_pure_eng_svc or (is_consulting_only_svc and not is_packaged_sw):
         return "services"
-    if is_pure_material_goods or is_explicit_goods_no_civil or is_epc_material_goods:
+    if is_pure_material_goods or is_explicit_goods_no_civil or is_epc_material_goods or is_emall_goods or is_host_stripped_goods:
         return "goods"
     if _matches_works_infer_title(t_work, rules):
         return "works"

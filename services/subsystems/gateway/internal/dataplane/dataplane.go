@@ -1395,7 +1395,7 @@ func (tc *timelineCollapseIndex) accept(noticeID string, n *fact) (int, bool, st
 	}
 	if matchedIdx >= 0 {
 		g := &tc.groups[matchedIdx]
-		if !isAuthDup && g.primarySource == "national-public-resources" && curSrc != "" && curSrc != "national-public-resources" {
+		if (!isAuthDup && g.authDup) || (!isAuthDup && g.primarySource == "national-public-resources" && curSrc != "" && curSrc != "national-public-resources") {
 			prevID := g.primaryID
 			g.primaryID = noticeID
 			g.primarySource = curSrc

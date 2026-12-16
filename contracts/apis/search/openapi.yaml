@@ -219,18 +219,53 @@ components:
             title_keywords: *queryStringList
             region: *queryString
             regions: *queryStringList
-            notice_type: *queryString
-            notice_types: *queryStringList
-            procurement_category: *queryString
-            procurement_categories: *queryStringList
-            category: *queryString
-            categories: *queryStringList
-            exclude_categories: *queryStringList
-            method: *queryString
-            methods: *queryStringList
-            exclude_methods: *queryStringList
-            trading_system: *queryString
-            trading_systems: *queryStringList
+            notice_type: &queryNoticeType
+              type: string
+              maxLength: 512
+              description: '公告类型标准编码：intent, plan, prequalification, tender, negotiation, consultation, inquiry, single_source, framework, amendment, clarification, termination, candidate, award, failure, contract, acceptance, price_limit, supplier_enrollment（支持中文别名自动归一）'
+            notice_types: &queryNoticeTypeList
+              type: array
+              maxItems: 32
+              items: {type: string, minLength: 1, maxLength: 512}
+              description: '公告类型编码列表（OR 语义）：intent, plan, prequalification, tender, negotiation, consultation, inquiry, single_source, framework, amendment, clarification, termination, candidate, award, failure, contract, acceptance, price_limit, supplier_enrollment（支持中文别名自动归一）'
+            procurement_category: &queryProcCat
+              type: string
+              maxLength: 512
+              description: '品目大类编码：goods, works, services（支持 货物/工程/服务 自动归一）'
+            procurement_categories: &queryProcCatList
+              type: array
+              maxItems: 32
+              items: {type: string, minLength: 1, maxLength: 512}
+              description: '品目大类编码列表（OR 语义）：goods, works, services（支持 货物/工程/服务 自动归一）'
+            category: &queryCategory
+              type: string
+              maxLength: 512
+              description: '行业主题分类标准编码：medical_equipment, medical_consumables, it_software, security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture, environmental_protection, construction_engineering, consulting_design, property_service, transport_logistics, financial_legal_admin, industrial_equipment, education_research, building_materials, office_supplies, food_catering, vehicles_fuel, other（支持中文别名自动归一）'
+            categories: &queryCategoryList
+              type: array
+              maxItems: 32
+              items: {type: string, minLength: 1, maxLength: 512}
+              description: '行业主题分类编码列表（OR 语义）：medical_equipment, medical_consumables, it_software, security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture, environmental_protection, construction_engineering, consulting_design, property_service, transport_logistics, financial_legal_admin, industrial_equipment, education_research, building_materials, office_supplies, food_catering, vehicles_fuel, other（支持中文别名自动归一）'
+            exclude_categories: *queryCategoryList
+            method: &queryMethod
+              type: string
+              maxLength: 512
+              description: '采购方式编码：open_tender, invited_tender, negotiation, consultation, inquiry, single_source, framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）'
+            methods: &queryMethodList
+              type: array
+              maxItems: 32
+              items: {type: string, minLength: 1, maxLength: 512}
+              description: '采购方式编码列表（OR 语义）：open_tender, invited_tender, negotiation, consultation, inquiry, single_source, framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）'
+            exclude_methods: *queryMethodList
+            trading_system: &queryTradingSystem
+              type: string
+              maxLength: 512
+              description: '交易体制编码：government_procurement, construction_bidding, soe_procurement'
+            trading_systems: &queryTradingSystemList
+              type: array
+              maxItems: 32
+              items: {type: string, minLength: 1, maxLength: 512}
+              description: '交易体制编码列表：government_procurement, construction_bidding, soe_procurement'
             buyer: *queryString
             agency: *queryString
             project_owner: *queryString
@@ -244,8 +279,15 @@ components:
             sme_policy: *queryString
             tag: *queryString
             tags: *queryStringList
-            evaluation_method: *queryString
-            evaluation_methods: *queryStringList
+            evaluation_method: &queryEvalMethod
+              type: string
+              maxLength: 512
+              description: '评标方法编码：comprehensive_scoring, lowest_price, other'
+            evaluation_methods: &queryEvalMethodList
+              type: array
+              maxItems: 32
+              items: {type: string, minLength: 1, maxLength: 512}
+              description: '评标方法编码列表：comprehensive_scoring, lowest_price, other'
             consortium_allowed: {type: boolean}
             authorization_required: {type: boolean}
             sme_reserved: {type: boolean}
@@ -265,9 +307,16 @@ components:
             doc_obtain_from: *instant
             doc_obtain_before: *instant
             project_id: {type: string, pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
-            project_stage: *queryString
-            project_stages: *queryStringList
-            exclude_project_stages: *queryStringList
+            project_stage: &queryProjectStage
+              type: string
+              maxLength: 512
+              description: '项目生命周期阶段编码：intent, announced, amended, evaluating, candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）'
+            project_stages: &queryProjectStageList
+              type: array
+              maxItems: 32
+              items: {type: string, minLength: 1, maxLength: 512}
+              description: '项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating, candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）'
+            exclude_project_stages: *queryProjectStageList
         sort: &publicSort {type: string, enum: [relevance, opportunity, research, urgent, high_value, published_desc, budget_desc, deadline_asc], description: 'Ordering: relevance (BM25+recency), opportunity (open/urgent tenders), research (awarded/historical comps), urgent (nearest bid_submission deadline), high_value (amount_cny desc), published_desc, budget_desc, deadline_asc'}
         group_by: &publicGroupBy {type: string, enum: [project, none], description: 'project collapses cluster siblings to 1 hit per procurement project; none returns uncollapsed notices'}
         page_size: {type: integer, minimum: 1, maximum: 50, default: 20}
@@ -491,9 +540,9 @@ components:
       properties:
         fact_types: *queryStringList
         regions: *queryStringList
-        categories: *queryStringList
-        exclude_categories: *queryStringList
-        notice_types: *queryStringList
+        categories: *queryCategoryList
+        exclude_categories: *queryCategoryList
+        notice_types: *queryNoticeTypeList
         keywords_any: *queryStringList
         keywords_all: *queryStringList
         exclude_keywords: *queryStringList
@@ -507,12 +556,12 @@ components:
         min_amount_cny: &watchAmountCny {type: integer, format: int64, minimum: 0, maximum: 50000000000}
         max_amount_cny: *watchAmountCny
         authorization_required: {type: boolean}
-        procurement_categories: *queryStringList
-        exclude_project_stages: *queryStringList
-        stages: *queryStringList
-        stage: *queryString
-        project_stages: *queryStringList
-        project_stage: *queryString
+        procurement_categories: *queryProcCatList
+        exclude_project_stages: *queryProjectStageList
+        stages: *queryProjectStageList
+        stage: *queryProjectStage
+        project_stages: *queryProjectStageList
+        project_stage: *queryProjectStage
         query_text: *queryString
         text: *queryString
         kind: {type: string, enum: [notice, chunk, fact, entity]}
@@ -529,12 +578,12 @@ components:
         sme_reserved: {type: boolean}
         exclude_sme_reserved: {type: boolean}
         title_keywords: *queryStringList
-        methods: *queryStringList
-        exclude_methods: *queryStringList
-        trading_systems: *queryStringList
-        trading_system: *queryString
-        evaluation_methods: *queryStringList
-        evaluation_method: *queryString
+        methods: *queryMethodList
+        exclude_methods: *queryMethodList
+        trading_systems: *queryTradingSystemList
+        trading_system: *queryTradingSystem
+        evaluation_methods: *queryEvalMethodList
+        evaluation_method: *queryEvalMethod
         tags: *queryStringList
         funding_source: *queryString
         requirement: *queryString
@@ -550,9 +599,9 @@ components:
         doc_obtain_before: *instant
         doc_obtain_to: *instant
         region: *queryString
-        category: *queryString
-        notice_type: *queryString
-        procurement_category: *queryString
+        category: *queryCategory
+        notice_type: *queryNoticeType
+        procurement_category: *queryProcCat
         brand: *queryString
         buyer: *queryString
         winner: *queryString
@@ -560,7 +609,7 @@ components:
         agency: *queryString
         project_owner: *queryString
         single_source_supplier: *queryString
-        method: *queryString
+        method: *queryMethod
         tag: *queryString
     CreateSavedSearchWatchRequest:
       type: object

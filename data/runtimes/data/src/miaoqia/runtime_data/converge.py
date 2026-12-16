@@ -82,7 +82,7 @@ class CascadeReconciler:
                 rows = conn.execute(
                     text("""
                         SELECT f.id,
-                               v.content->>'snapshot_ref' AS snapshot_ref,
+                               v.snapshot_ref,
                                cur.project_id
                         FROM dom_facts f
                         JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
@@ -97,7 +97,7 @@ class CascadeReconciler:
                     if row.project_id and _PP_RE.fullmatch(str(row.project_id)):
                         project_ids.add(str(row.project_id))
 
-        if snap_ids and not notice_ids:
+        if snap_ids:
             with self._dom_db.tx() as conn:
                 conn.execute(text("SET TRANSACTION READ ONLY"))
                 rows = conn.execute(
@@ -108,7 +108,7 @@ class CascadeReconciler:
                         LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = f.id
                         WHERE f.info_domain = 'INF-PROC'
                           AND f.object_type = 'tendering.notice'
-                          AND v.content->>'snapshot_ref' = ANY(:sids)
+                          AND v.snapshot_ref = ANY(:sids)
                     """),
                     {"sids": sorted(snap_ids)},
                 ).all()
@@ -145,6 +145,7 @@ class CascadeReconciler:
         self,
         snapshot_ids: Sequence[str],
         *,
+        notice_ids: Sequence[str] = (),
         timeout_sec: float,
     ) -> dict[str, Any]:
         if not snapshot_ids or self._evd_db is None or timeout_sec <= 0:
@@ -166,23 +167,36 @@ class CascadeReconciler:
         if not latest_revs:
             return {"waited": False, "lagging": 0}
 
+        fids = sorted({str(n).strip() for n in notice_ids if str(n).strip()})
         deadline = time.monotonic() + timeout_sec
         lagging = len(latest_revs)
         while time.monotonic() < deadline:
             with self._dom_db.tx() as dconn:
                 dconn.execute(text("SET TRANSACTION READ ONLY"))
-                rows = dconn.execute(
-                    text("""
-                        SELECT v.content->>'snapshot_ref' AS snap_id,
-                               v.content->>'revision_ref' AS rev_id
-                        FROM dom_facts f
-                        JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
-                        WHERE f.info_domain = 'INF-PROC'
-                          AND f.object_type = 'tendering.notice'
-                          AND v.content->>'snapshot_ref' = ANY(:sids)
-                    """),
-                    {"sids": sorted(latest_revs)},
-                ).all()
+                if fids:
+                    rows = dconn.execute(
+                        text("""
+                            SELECT v.snapshot_ref AS snap_id,
+                                   v.revision_ref AS rev_id
+                            FROM dom_facts f
+                            JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                            WHERE f.id = ANY(:fids)
+                        """),
+                        {"fids": fids},
+                    ).all()
+                else:
+                    rows = dconn.execute(
+                        text("""
+                            SELECT v.snapshot_ref AS snap_id,
+                                   v.revision_ref AS rev_id
+                            FROM dom_facts f
+                            JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                            WHERE f.info_domain = 'INF-PROC'
+                              AND f.object_type = 'tendering.notice'
+                              AND v.snapshot_ref = ANY(:sids)
+                        """),
+                        {"sids": sorted(latest_revs)},
+                    ).all()
             cur_map = {str(r.snap_id): str(r.rev_id) for r in rows if r.snap_id}
             lagging = sum(1 for sid, rev in latest_revs.items() if cur_map.get(sid) != rev)
             if lagging == 0:
@@ -254,7 +268,7 @@ class CascadeReconciler:
             stage_re = re_summary.to_dict()
             if re_summary.new_revisions > 0 and wait_reextract_sec > 0:
                 stage_re["ingestion_sync"] = self._wait_for_reextract_ingestion(
-                    explicit_snaps, timeout_sec=wait_reextract_sec,
+                    explicit_snaps, notice_ids=reextract_notices, timeout_sec=wait_reextract_sec,
                 )
             report["stages"]["reextract_rule_upgrades"] = stage_re
         elif explicit_snaps and dry_run:
@@ -276,11 +290,10 @@ class CascadeReconciler:
             if not _NTC_RE.fullmatch(nid):
                 raise ValueError(f"invalid ntc_ id: {nid}")
         scope_notices.update(reextract_notices)
+        if scope_notices:
+            target_projects.update(self._expand_notice_projects(sorted(scope_notices)))
         if target_projects:
-            target_projects.update(self._expand_notice_projects(sorted(scope_notices)))
             scope_notices.update(self._expand_project_members(sorted(target_projects)))
-        elif scope_notices:
-            target_projects.update(self._expand_notice_projects(sorted(scope_notices)))
 
         # 2. Refresh dom_proc_notices_current
         if full:
@@ -465,6 +478,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
     finally:
+        reader.close()
         dom_db.close()
         if evd_db is not None:
             evd_db.close()

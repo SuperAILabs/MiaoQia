@@ -510,24 +510,26 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 	}
 	ctx := reqctx.With(context.Background(), publicUser())
 
-	// 1. auto + no notice_type -> cluster_rep inside dedup_scope, hits.total=10 & total_projects=4.
+	// 1. auto + no notice_type -> stage_rep inside single dedup_scope + active_effective_amount_cny, no stage_scope.
 	resp, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
 		Query: api.PublicQuery{Region: "340000"},
 	})
 	if err != nil {
 		t.Fatalf("auto default Analyze failed: %v", err)
 	}
-	if resp.DedupMode != api.PublicDedupModeAuto || resp.TotalNotices != 10 || resp.TotalProjects != 4 ||
+	if resp.DedupMode != api.PublicDedupModeAuto || resp.TotalNotices != 4 || resp.TotalProjects != 4 ||
 		len(resp.TopBuyers) != 1 || resp.TopBuyers[0].ProjectCount != 2 {
 		t.Fatalf("unexpected auto scoped analytics response: %+v", resp)
 	}
 	dslAuto, _ := json.Marshal(lastReq)
 	if !strings.Contains(string(dslAuto), `"dedup_scope"`) ||
-		!strings.Contains(string(dslAuto), `"dedup_roles":"cluster_rep"`) {
-		t.Fatalf("expected dedup_scope with cluster_rep, got %s", dslAuto)
+		!strings.Contains(string(dslAuto), `"dedup_roles":"stage_rep"`) ||
+		!strings.Contains(string(dslAuto), `"field":"active_effective_amount_cny"`) ||
+		strings.Contains(string(dslAuto), `"stage_scope"`) {
+		t.Fatalf("expected single dedup_scope with stage_rep + active_effective_amount_cny, got %s", dslAuto)
 	}
 
-	// 2. auto + no notice_type + budget amount_field -> dedup_roles=budget_active + active_budget_cny + nested is_budget_active.
+	// 2. auto + no notice_type + budget amount_field -> dedup_roles=stage_rep + active_budget_cny + nested is_budget_active, no stage_scope.
 	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
 		Query:       api.PublicQuery{Region: "340000"},
 		AmountField: api.PublicAmountBudget,
@@ -537,7 +539,7 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 	}
 	dslBudget, _ := json.Marshal(lastReq)
 	for _, want := range []string{
-		`"dedup_roles":"budget_active"`,
+		`"dedup_roles":"stage_rep"`,
 		`"field":"active_budget_cny"`,
 		`"buyer_entities.is_budget_active":true`,
 		`"brand_entries.is_budget_active":true`,
@@ -545,6 +547,9 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 		if !strings.Contains(string(dslBudget), want) {
 			t.Fatalf("expected %s for auto budget mode, got %s", want, dslBudget)
 		}
+	}
+	if strings.Contains(string(dslBudget), `"stage_scope"`) {
+		t.Fatalf("unexpected stage_scope in auto budget mode: %s", dslBudget)
 	}
 	for _, forbid := range []string{`"award_scope"`, `"budget_rep"`, `"award_rep"`, `"painless"`} {
 		if strings.Contains(string(dslBudget), forbid) {
@@ -630,7 +635,7 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 		t.Fatalf("expected raw mode without dedup_scope and excluding is_content_dup, got %s", dslRaw)
 	}
 
-	// 6. Wave 17A: when stage_scope.doc_count is present in deduped mode, TotalNotices matches stage_scope.doc_count (not unscoped hits.total).
+	// 6. Single-scope convergence: TotalNotices always matches dedup_scope.doc_count in non-raw modes (no stage_scope).
 	gen2 := randomPublicID()
 	phys2, alias2 := "mq-public-test2-"+gen2, "mq-public-test2-current"
 	act2 := gen2 + ":1795068000000"
@@ -648,8 +653,7 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 				},
 				"aggregations": map[string]any{
 					"total_projects": map[string]any{"value": 14000},
-					"dedup_scope":    map[string]any{"doc_count": 14000, "amount_stats": map[string]any{"count": 0}, "amount_percentiles": map[string]any{"values": map[string]any{}}},
-					"stage_scope":    map[string]any{"doc_count": 15008, "notice_type_breakdown": map[string]any{"buckets": []map[string]any{{"key": "award", "doc_count": 15008}}}},
+					"dedup_scope":    map[string]any{"doc_count": 15008, "notice_type_breakdown": map[string]any{"buckets": []map[string]any{{"key": "award", "doc_count": 15008}}}, "amount_stats": map[string]any{"count": 0}, "amount_percentiles": map[string]any{"values": map[string]any{}}},
 				},
 			})
 		default:
@@ -673,7 +677,7 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 	}
 	respDedupCount, err := an2.Analyze(ctx, api.PublicAnalyticsRequest{Query: api.PublicQuery{NoticeType: "award"}, DedupMode: api.PublicDedupModeAuto})
 	if err != nil || respDedupCount.TotalNotices != 15008 {
-		t.Fatalf("expected TotalNotices=15008 matching stage_scope.doc_count, got %d (err=%v)", respDedupCount.TotalNotices, err)
+		t.Fatalf("expected TotalNotices=15008 matching dedup_scope.doc_count, got %d (err=%v)", respDedupCount.TotalNotices, err)
 	}
 	respRawCount, err := an2.Analyze(ctx, api.PublicAnalyticsRequest{Query: api.PublicQuery{NoticeType: "award"}, DedupMode: api.PublicDedupModeRaw})
 	if err != nil || respRawCount.TotalNotices != 16921 {
@@ -756,7 +760,7 @@ func TestWave18A1TotalProjectsNeverExceedsTotalNotices(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&lastReq); err != nil {
 				t.Fatalf("decode analytics DSL failed: %v", err)
 			}
-			// Simulate HLL++ overestimation where root=16250, stage_scope.total_projects=15596, stage_scope.doc_count=15506
+			// Simulate HLL++ overestimation where total_projects (16250) > dedup_scope.doc_count (15506) and root hits.total (16200)
 			putPublicJSON(t, w, map[string]any{
 				"timed_out": false,
 				"_shards":   map[string]any{"total": 1, "successful": 1, "skipped": 0, "failed": 0},
@@ -766,12 +770,8 @@ func TestWave18A1TotalProjectsNeverExceedsTotalNotices(t *testing.T) {
 				},
 				"aggregations": map[string]any{
 					"total_projects": map[string]any{"value": 16250},
-					"stage_scope": map[string]any{
-						"doc_count":      15506,
-						"total_projects": map[string]any{"value": 15596},
-					},
 					"dedup_scope": map[string]any{
-						"doc_count": 10000,
+						"doc_count": 15506,
 					},
 				},
 			})
@@ -813,11 +813,7 @@ func TestWave18A1TotalProjectsNeverExceedsTotalNotices(t *testing.T) {
 		if resp.TotalProjects > resp.TotalNotices {
 			t.Fatalf("mode %s violated total_projects <= total_notices: %d > %d", mode, resp.TotalProjects, resp.TotalNotices)
 		}
-		if mode == api.PublicDedupModeProject {
-			if resp.TotalNotices != 10000 || resp.TotalProjects != 10000 {
-				t.Fatalf("project mode expected 10000/10000 (clamped to dedup_scope), got notices=%d projects=%d", resp.TotalNotices, resp.TotalProjects)
-			}
-		} else if mode != api.PublicDedupModeRaw {
+		if mode != api.PublicDedupModeRaw {
 			if resp.TotalNotices != 15506 || resp.TotalProjects != 15506 {
 				t.Fatalf("mode %s expected 15506/15506, got notices=%d projects=%d", mode, resp.TotalNotices, resp.TotalProjects)
 			}
@@ -872,12 +868,9 @@ func TestAnalyticsTotalProjectsMatchesRootGroupByUniverse(t *testing.T) {
 				},
 				"aggregations": map[string]any{
 					"total_projects": map[string]any{"value": 23085},
-					"stage_scope": map[string]any{
+					"dedup_scope": map[string]any{
 						"doc_count":      26978,
 						"total_projects": map[string]any{"value": 22956},
-					},
-					"dedup_scope": map[string]any{
-						"doc_count": 20000,
 					},
 				},
 			})
@@ -937,9 +930,8 @@ func TestWave20CountOverfetchSliceAmountStatsPositiveFilterAndProjectCap(t *test
 				},
 				"aggregations": map[string]any{
 					"total_projects": map[string]any{"value": 4},
-					"stage_scope":    map[string]any{"doc_count": 10},
 					"dedup_scope": map[string]any{
-						"doc_count": 4,
+						"doc_count": 10,
 						"amount_stats_scope": map[string]any{
 							"amount_stats": map[string]any{
 								"count": 4, "min": 100000.0, "max": 500000.0, "avg": 250000.0, "sum": 1000000.0,
@@ -1034,7 +1026,6 @@ func TestAnalyticsRankByProjectsSortsOverfetchedBucketsInGo(t *testing.T) {
 				},
 				"aggregations": map[string]any{
 					"total_projects": map[string]any{"value": 20},
-					"stage_scope":    map[string]any{"doc_count": 50},
 					"dedup_scope": map[string]any{
 						"doc_count": 30,
 						"top_agencies": map[string]any{
@@ -1154,14 +1145,6 @@ func TestAnalyticsProjectDedupModeNoticeTypeBreakdownParity(t *testing.T) {
 							},
 						},
 					},
-					"stage_scope": map[string]any{
-						"doc_count": 110,
-						"notice_type_breakdown": map[string]any{
-							"buckets": []map[string]any{
-								{"key": "award", "doc_count": 110, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 302150.0}},
-							},
-						},
-					},
 				},
 			})
 		default:
@@ -1212,33 +1195,59 @@ func TestPublicAnalyticsM3SingleScopeAndCityExclude(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/_search"):
 			captured = nil
 			_ = json.NewDecoder(r.Body).Decode(&captured)
-			putPublicJSON(t, w, map[string]any{
-				"timed_out": false,
-				"_shards":   map[string]any{"total": 1, "successful": 1, "skipped": 0, "failed": 0},
-				"hits":      map[string]any{"total": map[string]any{"value": 150, "relation": "eq"}, "hits": []map[string]any{{"_source": map[string]any{"ref": publicNoticeRef("ntc_01JXYZ00000000000000000001")}}}},
-				"aggregations": map[string]any{
-					"total_projects":        map[string]any{"value": 100},
-					"notice_type_breakdown": map[string]any{"buckets": []map[string]any{{"key": "award", "doc_count": 150}}},
-					"stage_breakdown":       map[string]any{"buckets": []map[string]any{{"key": "awarded", "doc_count": 150}}},
+			aggsReq, _ := captured["aggs"].(map[string]any)
+			dsReq, _ := aggsReq["dedup_scope"].(map[string]any)
+			var aggsResp map[string]any
+			if dsReq != nil {
+				filterMap, _ := dsReq["filter"].(map[string]any)
+				termMap, _ := filterMap["term"].(map[string]any)
+				role, _ := termMap["dedup_roles"].(string)
+				cnt := int64(115)
+				sumCNY := 250000.0
+				if role == "cluster_rep" {
+					cnt = 102
+					sumCNY = 200000.0
+				}
+				aggsResp = map[string]any{
+					"total_projects": map[string]any{"value": 100},
 					"dedup_scope": map[string]any{
-						"doc_count": 102,
+						"doc_count": cnt,
+						"amount_stats_scope": map[string]any{
+							"amount_stats": map[string]any{"count": cnt, "min": 1000.0, "max": 5000.0, "avg": 2000.0, "sum": sumCNY},
+						},
 						"notice_type_breakdown": map[string]any{
-							"buckets": []map[string]any{{"key": "award", "doc_count": 102, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 200000.0}}},
+							"buckets": []map[string]any{{"key": "award", "doc_count": cnt, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": sumCNY}}},
 						},
 						"stage_breakdown": map[string]any{
-							"buckets": []map[string]any{{"key": "awarded", "doc_count": 102, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 200000.0}}},
+							"buckets": []map[string]any{{"key": "awarded", "doc_count": cnt, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": sumCNY}}},
+						},
+						"trend": map[string]any{
+							"buckets": []map[string]any{{"key_as_string": "2026-12-01T00:00:00Z", "doc_count": cnt, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": sumCNY}}},
 						},
 					},
-					"stage_scope": map[string]any{
-						"doc_count": 115,
-						"notice_type_breakdown": map[string]any{
-							"buckets": []map[string]any{{"key": "award", "doc_count": 115, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 200000.0}}},
-						},
-						"stage_breakdown": map[string]any{
-							"buckets": []map[string]any{{"key": "awarded", "doc_count": 115, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 200000.0}}},
-						},
+				}
+			} else {
+				aggsResp = map[string]any{
+					"total_projects": map[string]any{"value": 100},
+					"amount_stats_scope": map[string]any{
+						"amount_stats": map[string]any{"count": 150, "min": 1000.0, "max": 5000.0, "avg": 2000.0, "sum": 300000.0},
 					},
-				},
+					"notice_type_breakdown": map[string]any{
+						"buckets": []map[string]any{{"key": "award", "doc_count": 150, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 300000.0}}},
+					},
+					"stage_breakdown": map[string]any{
+						"buckets": []map[string]any{{"key": "awarded", "doc_count": 150, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 300000.0}}},
+					},
+					"trend": map[string]any{
+						"buckets": []map[string]any{{"key_as_string": "2026-12-01T00:00:00Z", "doc_count": 150, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 300000.0}}},
+					},
+				}
+			}
+			putPublicJSON(t, w, map[string]any{
+				"timed_out":    false,
+				"_shards":      map[string]any{"total": 1, "successful": 1, "skipped": 0, "failed": 0},
+				"hits":         map[string]any{"total": map[string]any{"value": 150, "relation": "eq"}, "hits": []map[string]any{{"_source": map[string]any{"ref": publicNoticeRef("ntc_01JXYZ00000000000000000001")}}}},
+				"aggregations": aggsResp,
 			})
 		default:
 			http.NotFound(w, r)
@@ -1282,14 +1291,23 @@ func TestPublicAnalyticsM3SingleScopeAndCityExclude(t *testing.T) {
 		if resp.TotalProjects > resp.TotalNotices {
 			t.Fatalf("mode %s violated TotalProjects <= TotalNotices: %d > %d", mode, resp.TotalProjects, resp.TotalNotices)
 		}
-		if len(resp.NoticeTypeBreakdown) == 0 || resp.NoticeTypeBreakdown[0].NoticeCount != resp.TotalNotices {
-			t.Fatalf("mode %s notice_type_breakdown mismatch: %+v vs TotalNotices=%d", mode, resp.NoticeTypeBreakdown, resp.TotalNotices)
+		if len(resp.NoticeTypeBreakdown) == 0 || resp.NoticeTypeBreakdown[0].NoticeCount != resp.TotalNotices ||
+			resp.NoticeTypeBreakdown[0].AmountSumCNY != resp.AmountStats.SumCNY {
+			t.Fatalf("mode %s notice_type_breakdown mismatch: %+v vs TotalNotices=%d AmountStats=%+v", mode, resp.NoticeTypeBreakdown, resp.TotalNotices, resp.AmountStats)
 		}
-		if len(resp.StageBreakdown) == 0 || resp.StageBreakdown[0].NoticeCount != resp.TotalNotices {
-			t.Fatalf("mode %s stage_breakdown mismatch: %+v vs TotalNotices=%d", mode, resp.StageBreakdown, resp.TotalNotices)
+		if len(resp.StageBreakdown) == 0 || resp.StageBreakdown[0].NoticeCount != resp.TotalNotices ||
+			resp.StageBreakdown[0].AmountSumCNY != resp.AmountStats.SumCNY {
+			t.Fatalf("mode %s stage_breakdown mismatch: %+v vs TotalNotices=%d AmountStats=%+v", mode, resp.StageBreakdown, resp.TotalNotices, resp.AmountStats)
+		}
+		if len(resp.Trend) == 0 || resp.Trend[0].NoticeCount != resp.TotalNotices ||
+			resp.Trend[0].AmountSumCNY != resp.AmountStats.SumCNY {
+			t.Fatalf("mode %s trend mismatch: %+v vs TotalNotices=%d AmountStats=%+v", mode, resp.Trend, resp.TotalNotices, resp.AmountStats)
+		}
+		aggsMap, _ := captured["aggs"].(map[string]any)
+		if _, hasStageScope := aggsMap["stage_scope"]; hasStageScope {
+			t.Fatalf("mode %s unexpected stage_scope in DSL", mode)
 		}
 		if mode != api.PublicDedupModeRaw {
-			aggsMap, _ := captured["aggs"].(map[string]any)
 			ds, _ := aggsMap["dedup_scope"].(map[string]any)
 			dsAggs, _ := ds["aggs"].(map[string]any)
 			topCities, _ := dsAggs["top_cities"].(map[string]any)

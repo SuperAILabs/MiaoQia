@@ -30,11 +30,15 @@ var (
 	oemAuthReqNegRe  *regexp.Regexp
 	nonOEMAuthMaskRe = regexp.MustCompile(`(?:总公司|上级公司|上级单位|母公司|集团公司|总院|法定代表人|法人|负责人|分支机构|分公司|委托人|委托代理人)[^。；;，,\n]{0,20}(?:合法有效的)?授权(?:委托)?(?:书|函|文件|证明)?|(?:合法有效的)?授权(?:委托)?(?:书|函|文件|证明)?[^。；;，,\n]{0,16}(?:总公司|上级公司|上级单位|母公司|法定代表人|委托人|委托代理人|分支机构|分公司)`)
 
+	nonEligibilityLabelPrefixRe   = regexp.MustCompile(`^(?:(?:\d+[.．、]?|[（(][一二三四五六七八九十\d]+[）)])?)?(?:其他(?:资格)?要求|特定资格要求|资格要求|备注|说明)[：:]`)
 	nonEligibilityURLRe           = regexp.MustCompile(`(?i)^(?:https?://|www\.)\S+$`)
+	nonEligibilityAnyURLRe        = regexp.MustCompile(`(?i)(?:https?://|www\.[A-Za-z0-9.-]+\.[A-Za-z]{2,})`)
+	nonEligibilityProcURLCueRe    = regexp.MustCompile(`(?:下载|获取|递交|上传|交易平台网站|交易中心网站|文件地址|网络地址)`)
+	nonEligibilityCreditGuardRe   = regexp.MustCompile(`(?i)(?:creditchina|ccgp\.gov|gsxt\.gov|zxgk\.court|失信|信用|资质|许可|经营范围|业绩|纳税|社保|违法|违规|注册登记)`)
 	nonEligibilityDateTimeRangeRe = regexp.MustCompile(`^\d{4}\s*[-/年]\s*\d{1,2}\s*[-/月]\s*\d{1,2}日?(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?(?:\s*(?:至|到|~|～|-|—)\s*(?:\d{4}\s*[-/年]\s*)?\d{1,2}\s*[-/月]\s*\d{1,2}日?(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?)?[。；;\s]*$`)
 	nonEligibilityTimeRangeRe     = regexp.MustCompile(`^(?:每天|每日|上午|下午)?\s*\d{1,2}:\d{2}\s*(?:至|到|~|～|-|—)\s*(?:每天|每日|上午|下午)?\s*\d{1,2}:\d{2}[。；;\s]*$`)
-	nonEligibilityEmptyXrefRe     = regexp.MustCompile(`^(?:具体(?:内容|要求)|资格要求)?详?见(?:本(?:项目|次))?(?:招标|采购|磋商|谈判|询价)?(?:公告|文件|附件|正文)(?:[（(][^）)]{1,20}[）)])?[。；;\s]*$`)
-	nonEligibilitySubmissionRe    = regexp.MustCompile(`^(?:电子)?(?:投标|响应|磋商|谈判|询价)?(?:文件)?(?:的)?(?:递交|上传|解密|提交|获取|下载|发售)(?:方式|时间|期限|截止时间|地点|网址)[：:]|^(?:在线递交|网上递交|电子递交|线上获取|网上下载|免费下载|在线获取|现场递交)[。；;\s]*$`)
+	nonEligibilityEmptyXrefRe     = regexp.MustCompile(`^(?:具体(?:内容|要求)|资格要求|其他要求)?详?见(?:本(?:项目|次))?(?:招标|采购|磋商|谈判|询价|资格预审|竞价)?(?:公告|文件|附件|正文|相关规定|有关规定)(?:[（(][^）)]{1,24}[）)])?[。；;\s]*$`)
+	nonEligibilitySubmissionRe    = regexp.MustCompile(`^(?:电子)?(?:投标|响应|磋商|谈判|询价|资格预审)?(?:文件)?(?:的)?(?:递交|上传|解密|提交|获取|下载|发售)(?:方式|时间|期限|截止时间|地点|网址|网络地址|平台)[：:]|^(?:下载|获取|查阅|购买)[^。；;\n]{0,24}(?:网络地址|网址|网站|地址|链接|平台)[：:]|^(?:投标人|供应商|申请人)应在(?:投标|响应)?截止时间前通过[^。；;\n]{0,60}(?:递交|上传|提交)电子(?:投标|响应|申请)文件[。；;\s]*$|^(?:在线递交|网上递交|电子递交|线上获取|网上下载|免费下载|在线获取|现场递交)[。；;\s]*$`)
 
 	junkLotPrefixChars    string
 	junkLotClausePrefixes []string
@@ -127,9 +131,18 @@ func initPolicy(b *contractcanon.Bundle) {
 	}
 	standaloneParts := make([]string, 0, len(oem.StandaloneAuthCues))
 	for _, s := range oem.StandaloneAuthCues {
-		standaloneParts = append(standaloneParts, regexp.QuoteMeta(s))
+		switch s {
+		case "授权书", "授权函", "授权文件", "售后服务承诺函":
+			nounParts = append(nounParts, regexp.QuoteMeta(s))
+		default:
+			standaloneParts = append(standaloneParts, regexp.QuoteMeta(s))
+		}
 	}
-	oemAuthReqPosRe = regexp.MustCompile(`(?:` + strings.Join(actorParts, "|") + `)[^。；;\n]{0,18}` + modPat.String() + `(?:` + strings.Join(nounParts, "|") + `)|` + strings.Join(standaloneParts, "|"))
+	oemPosPat := `(?:` + strings.Join(actorParts, "|") + `)[^。；;\n]{0,18}` + modPat.String() + `(?:` + strings.Join(nounParts, "|") + `)`
+	if len(standaloneParts) > 0 {
+		oemPosPat += `|` + strings.Join(standaloneParts, "|")
+	}
+	oemAuthReqPosRe = regexp.MustCompile(oemPosPat)
 
 	negParts := make([]string, 0, len(oem.NegCues))
 	for _, n := range oem.NegCues {
@@ -410,17 +423,27 @@ func ClassifySMEReserved(raw string) (bool, bool) {
 	return false, false
 }
 
-// IsNonEligibilitySlotText rejects pure URLs, timestamp ranges, empty cross-references, and bid-submission boilerplate.
+// IsNonEligibilitySlotText rejects pure/procedural URLs, timestamp ranges, empty cross-references, and bid-submission boilerplate.
 func IsNonEligibilitySlotText(raw string) bool {
 	s := strings.TrimSpace(raw)
 	if s == "" || IsJunkRequirementText(s) {
 		return true
 	}
 	compact := smeSpaceRe.ReplaceAllString(s, "")
-	return nonEligibilityURLRe.MatchString(compact) ||
-		nonEligibilityDateTimeRangeRe.MatchString(compact) ||
-		nonEligibilityTimeRangeRe.MatchString(compact) ||
-		nonEligibilityEmptyXrefRe.MatchString(compact) ||
+	body := nonEligibilityLabelPrefixRe.ReplaceAllString(compact, "")
+	if body == "" {
+		return true
+	}
+	if nonEligibilityAnyURLRe.MatchString(body) &&
+		nonEligibilityProcURLCueRe.MatchString(body) &&
+		!nonEligibilityCreditGuardRe.MatchString(body) {
+		return true
+	}
+	return nonEligibilityURLRe.MatchString(body) ||
+		nonEligibilityDateTimeRangeRe.MatchString(body) ||
+		nonEligibilityTimeRangeRe.MatchString(body) ||
+		nonEligibilityEmptyXrefRe.MatchString(body) ||
+		nonEligibilitySubmissionRe.MatchString(body) ||
 		nonEligibilitySubmissionRe.MatchString(compact)
 }
 

@@ -578,20 +578,12 @@ func nestedBuyerOrBrandAgg(size int, path, termField, amountOSField string, amou
 	return buildNestedEntityAgg(path, termField, path+"."+amountOSField, filters, size, rankBy)
 }
 
-func analyticsPrimaryDedupRole(mode api.PublicDedupMode, amountField api.PublicAmountField, query api.PublicQuery) string {
+func analyticsPrimaryDedupRole(mode api.PublicDedupMode, _ api.PublicAmountField, _ api.PublicQuery) string {
 	switch mode {
 	case api.PublicDedupModeProject:
 		return "cluster_rep"
-	case api.PublicDedupModeStage:
-		return "stage_rep"
 	default:
-		if query.NoticeType != "" || len(query.NoticeTypes) > 0 || amountField == api.PublicAmountCandidateBid {
-			return "stage_rep"
-		}
-		if amountField == api.PublicAmountBudget || amountField == api.PublicAmountMaxPrice {
-			return "budget_active"
-		}
-		return "cluster_rep"
+		return "stage_rep"
 	}
 }
 
@@ -648,8 +640,10 @@ type rawAnalyticsScope struct {
 	Trend               *rawAnalyticsTrend       `json:"trend"`
 }
 
-func dedupScopeAmountOSField(dedupMode api.PublicDedupMode, primaryRole, amountOSField string) string {
-	if dedupMode != api.PublicDedupModeProject && !(dedupMode == api.PublicDedupModeAuto && (primaryRole == "cluster_rep" || primaryRole == "budget_active")) {
+func dedupScopeAmountOSField(dedupMode api.PublicDedupMode, amountField api.PublicAmountField, query api.PublicQuery, amountOSField string) string {
+	useActive := dedupMode == api.PublicDedupModeProject ||
+		(dedupMode == api.PublicDedupModeAuto && query.NoticeType == "" && len(query.NoticeTypes) == 0 && amountField != api.PublicAmountCandidateBid)
+	if !useActive {
 		return amountOSField
 	}
 	switch amountOSField {
@@ -669,7 +663,7 @@ func dedupScopeAmountOSField(dedupMode api.PublicDedupMode, primaryRole, amountO
 func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req api.PublicAnalyticsRequest, amountOSField string, allowedSources ...[]string) (api.PublicAnalyticsResponse, []api.PublicRef, error) {
 	dedupMode, _ := normalizeAnalyticsDedupMode(req.DedupMode)
 	primaryRole := analyticsPrimaryDedupRole(dedupMode, req.AmountField, req.Query)
-	dedupAmountOSField := dedupScopeAmountOSField(dedupMode, primaryRole, amountOSField)
+	dedupAmountOSField := dedupScopeAmountOSField(dedupMode, req.AmountField, req.Query, amountOSField)
 	buildTermsAndTrend := func(amtField string) (map[string]any, map[string]any) {
 		sa := map[string]any{
 			"amount_sum":    map[string]any{"sum": map[string]any{"field": amtField}},
@@ -721,8 +715,6 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		}
 		return sa, aggsMap
 	}
-	stageSubAggs, _ := buildTermsAndTrend(amountOSField)
-	_ = stageSubAggs
 	dedupSubAggs, dedupAggs := buildTermsAndTrend(dedupAmountOSField)
 	topWinnersAgg := nestedWinnerAgg(req.TopN, req.AmountField, dedupMode, req.Query, req.RankBy)
 	topBuyersAgg := nestedBuyerOrBrandAgg(req.TopN, "buyer_entities", "buyer_entities.buyer_name.raw", amountOSField, req.AmountField, dedupMode, req.Query, req.RankBy)
@@ -741,26 +733,12 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		}
 		aggs["top_candidates"] = topCandidatesAgg
 		aggs["notice_type_breakdown"] = analyticsTermsAgg("notice_type", 24, "", "", req.RankBy, dedupSubAggs)
-	} else if dedupMode == api.PublicDedupModeProject {
+	} else {
 		dedupAggs["top_candidates"] = topCandidatesAgg
 		dedupAggs["notice_type_breakdown"] = analyticsTermsAgg("notice_type", 24, "", "", req.RankBy, dedupSubAggs)
 		aggs["dedup_scope"] = map[string]any{
 			"filter": map[string]any{"term": map[string]any{"dedup_roles": primaryRole}},
 			"aggs":   dedupAggs,
-		}
-	} else {
-		delete(dedupAggs, "stage_breakdown")
-		aggs["dedup_scope"] = map[string]any{
-			"filter": map[string]any{"term": map[string]any{"dedup_roles": primaryRole}},
-			"aggs":   dedupAggs,
-		}
-		aggs["stage_scope"] = map[string]any{
-			"filter": map[string]any{"term": map[string]any{"dedup_roles": "stage_rep"}},
-			"aggs": map[string]any{
-				"notice_type_breakdown": analyticsTermsAgg("notice_type", 24, "", "", req.RankBy, dedupSubAggs),
-				"stage_breakdown":       analyticsTermsAgg("project_stage", 16, "", "", req.RankBy, dedupSubAggs),
-				"top_candidates":        topCandidatesAgg,
-			},
 		}
 	}
 	var srcFilter []string
@@ -798,7 +776,6 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 				Value int64 `json:"value"`
 			} `json:"total_projects"`
 			DedupScope *rawAnalyticsScope `json:"dedup_scope"`
-			StageScope *rawAnalyticsScope `json:"stage_scope"`
 			rawAnalyticsScope
 		} `json:"aggregations"`
 	}
@@ -841,27 +818,17 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 	if dedupMode != api.PublicDedupModeRaw && ag.DedupScope != nil {
 		dedupScope = ag.DedupScope
 	}
-	stageScope := dedupScope
-	if (dedupMode == api.PublicDedupModeAuto || dedupMode == api.PublicDedupModeStage) && ag.StageScope != nil {
-		stageScope = ag.StageScope
-	}
 
 	totalNotices := totalObj.Value
-	useDedupScopeTotal := dedupMode == api.PublicDedupModeProject && ag.DedupScope != nil && (ag.DedupScope.DocCount > 0 || totalObj.Value == 0)
-	useStageScopeTotal := (dedupMode == api.PublicDedupModeAuto || dedupMode == api.PublicDedupModeStage) && ag.StageScope != nil && (ag.StageScope.DocCount > 0 || totalObj.Value == 0)
-	if useDedupScopeTotal {
+	if dedupMode != api.PublicDedupModeRaw && ag.DedupScope != nil && (ag.DedupScope.DocCount > 0 || totalObj.Value == 0) {
 		totalNotices = ag.DedupScope.DocCount
-	} else if useStageScopeTotal {
-		totalNotices = ag.StageScope.DocCount
 	}
 
 	var totalProjects int64
 	if ag.TotalProjects != nil && ag.TotalProjects.Value > 0 {
 		totalProjects = ag.TotalProjects.Value
-	} else if useDedupScopeTotal && ag.DedupScope.TotalProjects != nil && ag.DedupScope.TotalProjects.Value > 0 {
+	} else if dedupMode != api.PublicDedupModeRaw && ag.DedupScope != nil && ag.DedupScope.TotalProjects != nil && ag.DedupScope.TotalProjects.Value > 0 {
 		totalProjects = ag.DedupScope.TotalProjects.Value
-	} else if useStageScopeTotal && ag.StageScope.TotalProjects != nil && ag.StageScope.TotalProjects.Value > 0 {
-		totalProjects = ag.StageScope.TotalProjects.Value
 	}
 	if totalProjects > totalNotices {
 		totalProjects = totalNotices
@@ -965,22 +932,14 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		return fallback
 	}
 	pickCandidates := func() *rawCandidateAgg {
-		if dedupMode == api.PublicDedupModeProject {
-			if dedupScope.TopCandidates != nil {
-				return dedupScope.TopCandidates
-			}
-		} else if stageScope.TopCandidates != nil {
-			return stageScope.TopCandidates
+		if dedupMode != api.PublicDedupModeRaw && dedupScope.TopCandidates != nil {
+			return dedupScope.TopCandidates
 		}
 		return ag.TopCandidates
 	}
 
 	stageBreakdownAgg := dedupScope.StageBreakdown
 	ntBreakdownAgg := dedupScope.NoticeTypeBreakdown
-	if dedupMode == api.PublicDedupModeAuto || dedupMode == api.PublicDedupModeStage {
-		stageBreakdownAgg = pickTerms(stageScope.StageBreakdown, dedupScope.StageBreakdown)
-		ntBreakdownAgg = pickTerms(stageScope.NoticeTypeBreakdown, dedupScope.NoticeTypeBreakdown)
-	}
 
 	return api.PublicAnalyticsResponse{
 		TotalNotices:        totalNotices,

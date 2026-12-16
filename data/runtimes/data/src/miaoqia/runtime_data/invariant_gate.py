@@ -2942,9 +2942,24 @@ def _iter_eligibility_texts(node: Any) -> list[str]:
             v = node.get(k)
             if isinstance(v, str) and v.strip():
                 texts.append(v.strip())
+            elif isinstance(v, (dict, list)):
+                texts.extend(_iter_eligibility_texts(v))
+        for rk in ("requirements", "items", "lots", "children"):
+            rv = node.get(rk)
+            if isinstance(rv, (dict, list)):
+                texts.extend(_iter_eligibility_texts(rv))
+    elif isinstance(node, list):
+        for el in node:
+            texts.extend(_iter_eligibility_texts(el))
     elif isinstance(node, str) and node.strip():
         texts.append(node.strip())
     return texts
+
+
+def _analytics_amount_sum(buckets: Any) -> float:
+    if not isinstance(buckets, list):
+        return 0.0
+    return round(sum(float(b.get("amount_sum_cny") or 0.0) for b in buckets if isinstance(b, dict)), 2)
 
 
 def check_inv10_metamorphic_cross_surface(
@@ -3006,12 +3021,13 @@ def check_inv10_metamorphic_cross_surface(
             proj_rows = [
                 (str(r[0]), bool(r[1]))
                 for r in conn.execute(
-                    text("""
+                    text(f"""
                         SELECT f.id,
                                EXISTS (
                                    SELECT 1
                                    FROM dom_proc_notices_current c
-                                   WHERE c.project_id = f.id
+                                   WHERE {filt_sql}
+                                     AND c.project_id = f.id
                                      AND c.award_amount_cny IS NOT NULL
                                      AND c.award_amount_cny > 0
                                ) AS has_member_award
@@ -3026,11 +3042,13 @@ def check_inv10_metamorphic_cross_surface(
                           )
                           AND EXISTS (
                               SELECT 1 FROM dom_proc_notices_current c
-                              WHERE c.project_id = f.id
+                              WHERE {filt_sql}
+                                AND c.project_id = f.id
                           )
                         ORDER BY f.id DESC
                         LIMIT 30
-                    """)
+                    """),
+                    filt_params,
                 ).all()
             ]
 
@@ -3071,7 +3089,7 @@ def check_inv10_metamorphic_cross_surface(
             st_m, body_m = http_json(
                 "POST",
                 f"{base_url}/v1/search/analytics",
-                payload={"query": {"kind": "notice"}, "dedup_mode": mode, "top_n": 30},
+                payload={"query": {"kind": "notice"}, "dedup_mode": mode, "interval": "month", "top_n": 30},
                 headers=headers,
                 ssl_context=gateway_ssl,
             )
@@ -3081,6 +3099,12 @@ def check_inv10_metamorphic_cross_surface(
             tot_n = int(body_m.get("total_notices") or 0)
             nt_sum = _analytics_breakdown_sum(body_m.get("notice_type_breakdown"))
             st_sum = _analytics_breakdown_sum(body_m.get("stage_breakdown"))
+            trend_buckets = body_m.get("trend")
+            tr_sum = _analytics_breakdown_sum(trend_buckets)
+            stats_sum = round(float(((body_m.get("amount_stats") or {}).get("sum_cny")) or 0.0), 2)
+            nt_amt = _analytics_amount_sum(body_m.get("notice_type_breakdown"))
+            st_amt = _analytics_amount_sum(body_m.get("stage_breakdown"))
+            tr_amt = _analytics_amount_sum(trend_buckets)
             city_labels = [
                 str(b.get("label") or b.get("value") or "").strip()
                 for b in (body_m.get("top_cities") or ())
@@ -3091,11 +3115,24 @@ def check_inv10_metamorphic_cross_surface(
                 "total_notices": tot_n,
                 "notice_type_sum": nt_sum,
                 "stage_sum": st_sum,
+                "trend_sum": tr_sum,
+                "amount_stats_sum_cny": stats_sum,
+                "notice_type_amount_sum_cny": nt_amt,
+                "stage_amount_sum_cny": st_amt,
+                "trend_amount_sum_cny": tr_amt,
                 "duplicate_top_city_labels": dup_labels,
             }
-            if tot_n != nt_sum or tot_n != st_sum:
+            if tot_n != nt_sum or tot_n != st_sum or (isinstance(trend_buckets, list) and len(trend_buckets) > 0 and tot_n != tr_sum):
                 failures.append(
-                    f"analytics dedup_mode={mode} breakdown mismatch: total={tot_n} notice_type_sum={nt_sum} stage_sum={st_sum}"
+                    f"analytics dedup_mode={mode} breakdown mismatch: total={tot_n} notice_type_sum={nt_sum} stage_sum={st_sum} trend_sum={tr_sum}"
+                )
+            if stats_sum > 0 and (
+                (body_m.get("notice_type_breakdown") and abs(nt_amt - stats_sum) > 1.0)
+                or (body_m.get("stage_breakdown") and abs(st_amt - stats_sum) > 1.0)
+                or (isinstance(trend_buckets, list) and len(trend_buckets) > 0 and abs(tr_amt - stats_sum) > 1.0)
+            ):
+                failures.append(
+                    f"analytics dedup_mode={mode} amount mismatch: stats={stats_sum} nt={nt_amt} st={st_amt} trend={tr_amt}"
                 )
             if dup_labels:
                 failures.append(f"analytics dedup_mode={mode} duplicate top_cities labels: {dup_labels}")
@@ -3139,7 +3176,8 @@ def check_inv10_metamorphic_cross_surface(
                 ssl_context=gateway_ssl,
             )
             lots_items = l_body.get("items") if (st_l == 200 and isinstance(l_body, dict)) else None
-            sum_item = s_body.get("item") if (st_s == 200 and isinstance(s_body, dict)) else None
+            sum_items = s_body.get("items") if (st_s == 200 and isinstance(s_body, dict)) else None
+            sum_item = sum_items[0] if isinstance(sum_items, list) and sum_items and isinstance(sum_items[0], dict) else None
             tl_items = t_body.get("items") if (st_t == 200 and isinstance(t_body, dict)) else None
             if not isinstance(lots_items, list) or len(lots_items) == 0:
                 project_section_failures.append({"project_id": pp_id, "issue": f"lots_empty_or_http_{st_l}"})

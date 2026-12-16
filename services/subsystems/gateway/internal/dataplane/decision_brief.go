@@ -164,7 +164,7 @@ func synthesizeDeterministicDecisionBrief(f *fact, members []*fact) string {
 					}
 				}
 			}
-			if len(prioritizedWins)+len(fallbackWins) > 0 {
+			if len(prioritizedWins)+len(fallbackWins) > maxDecisionBriefWinners {
 				break
 			}
 		}

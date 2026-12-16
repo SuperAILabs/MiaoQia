@@ -208,89 +208,120 @@ def find_stuck_award_announced_projects(
     """Return active announced/amended pp_ projects whose active members warrant awarded/contracted."""
     excl = sorted(str(s) for s in excluded_sources if str(s).strip())
     excl_clause = "AND cur.source_id <> ALL(:excl)" if excl else ""
-    params: dict[str, Any] = {"excl": excl} if excl else {}
-    proj_rows = conn.execute(
-        text(f"""
-            SELECT f.id, v.content
-            FROM dom_facts f
-            JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
-            WHERE f.info_domain = 'INF-PROC'
-              AND f.object_type = 'tendering.procurement_project'
-              AND v.content->>'stage' IN ('announced', 'amended')
-              AND NOT EXISTS (
-                  SELECT 1 FROM dom_fact_retractions fr
-                  WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
-              )
-              AND EXISTS (
-                  SELECT 1
-                  FROM dom_proc_notices_current cur
-                  JOIN dom_facts mf ON mf.id = cur.fact_id
-                  WHERE cur.project_id = f.id
-                    AND cur.notice_type IN ('award', 'contract')
-                    AND NOT EXISTS (
-                        SELECT 1 FROM dom_fact_retractions fr2
-                        WHERE fr2.fact_id = mf.id AND fr2.fact_version >= mf.current_version
-                    )
-                    {excl_clause}
-              )
-            ORDER BY f.id COLLATE "C"
-        """),
-        params,
-    ).all()
-    if not proj_rows:
-        return []
-
-    pids = [str(r.id) for r in proj_rows]
-    mem_params: dict[str, Any] = {"pids": pids}
-    if excl:
-        mem_params["excl"] = excl
-    mem_rows = conn.execute(
-        text(f"""
-            SELECT cur.project_id, mv.content
-            FROM dom_proc_notices_current cur
-            JOIN dom_facts mf ON mf.id = cur.fact_id
-            JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
-            WHERE cur.project_id = ANY(:pids)
-              AND NOT EXISTS (
-                  SELECT 1 FROM dom_fact_retractions fr2
-                  WHERE fr2.fact_id = mf.id AND fr2.fact_version >= mf.current_version
-              )
-              {excl_clause}
-        """),
-        mem_params,
-    ).all()
-    members_by_pid: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for mr in mem_rows:
-        if isinstance(mr.content, dict):
-            members_by_pid[str(mr.project_id)].append(mr.content)
-
     stuck: list[dict[str, Any]] = []
-    for pr in proj_rows:
-        pid = str(pr.id)
-        content = pr.content if isinstance(pr.content, dict) else {}
-        members = members_by_pid.get(pid, [])
-        if not members:
-            continue
-        raw_lots = [l for l in (content.get("lots") or ()) if isinstance(l, dict)]
-        named_terminal = [
-            l for l in raw_lots
-            if l.get("lot_key") not in ("1", "all") and l.get("status") in _TERMINAL_LOT_STATUSES
-        ]
-        cleaned_lots = (
-            [l for l in raw_lots if not (l.get("lot_key") == "1" and l.get("status") == "open")]
-            if len(named_terminal) >= 2
-            else raw_lots
-        )
-        computed = compute_project_stage(members, merged_lots=cleaned_lots)
-        if computed in ("awarded", "contracted"):
-            stuck.append({
-                "project_id": pid,
-                "stored_stage": content.get("stage"),
-                "computed_stage": computed,
-                "title": ((content.get("title") or {}).get("value") or "")[:120],
+    last_id = ""
+    chunk_size = 200
+    while True:
+        params: dict[str, Any] = {"last_id": last_id, "lim": chunk_size}
+        if excl:
+            params["excl"] = excl
+        proj_rows = conn.execute(
+            text(f"""
+                SELECT f.id,
+                       v.content->>'stage' AS stage,
+                       v.content->'title' AS title,
+                       v.content->'lots' AS lots
+                FROM dom_facts f
+                JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                WHERE f.info_domain = 'INF-PROC'
+                  AND f.object_type = 'tendering.procurement_project'
+                  AND f.id COLLATE "C" > :last_id
+                  AND v.content->>'stage' IN ('announced', 'amended')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                  )
+                  AND EXISTS (
+                      SELECT 1
+                      FROM dom_proc_notices_current cur
+                      JOIN dom_facts mf ON mf.id = cur.fact_id
+                      WHERE cur.project_id = f.id
+                        AND cur.notice_type IN ('award', 'contract')
+                        AND NOT EXISTS (
+                            SELECT 1 FROM dom_fact_retractions fr2
+                            WHERE fr2.fact_id = mf.id AND fr2.fact_version >= mf.current_version
+                        )
+                        {excl_clause}
+                  )
+                ORDER BY f.id COLLATE "C" ASC
+                LIMIT :lim
+            """),
+            params,
+        ).all()
+        if not proj_rows:
+            break
+        last_id = str(proj_rows[-1].id)
+
+        pids = [str(r.id) for r in proj_rows]
+        mem_params: dict[str, Any] = {"pids": pids}
+        if excl:
+            mem_params["excl"] = excl
+        mem_rows = conn.execute(
+            text(f"""
+                SELECT cur.fact_id,
+                       cur.project_id,
+                       mv.content->>'notice_type' AS notice_type,
+                       mv.content->'title' AS title,
+                       mv.content->'lots' AS lots,
+                       mv.content->'winners' AS winners,
+                       mv.content->'award_amount' AS award_amount,
+                       mv.content->'published_at' AS published_at,
+                       mv.content->'observed_at' AS observed_at,
+                       mv.content->'acceptance' AS acceptance
+                FROM dom_proc_notices_current cur
+                JOIN dom_facts mf ON mf.id = cur.fact_id
+                JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
+                WHERE cur.project_id = ANY(:pids)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr2
+                      WHERE fr2.fact_id = mf.id AND fr2.fact_version >= mf.current_version
+                  )
+                  {excl_clause}
+            """),
+            mem_params,
+        ).all()
+        members_by_pid: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for mr in mem_rows:
+            members_by_pid[str(mr.project_id)].append({
+                "id": str(mr.fact_id),
+                "notice_type": mr.notice_type,
+                "title": mr.title if isinstance(mr.title, dict) else {},
+                "lots": mr.lots if isinstance(mr.lots, list) else [],
+                "winners": mr.winners if isinstance(mr.winners, list) else [],
+                "award_amount": mr.award_amount if isinstance(mr.award_amount, dict) else None,
+                "published_at": mr.published_at if isinstance(mr.published_at, dict) else None,
+                "observed_at": mr.observed_at,
+                "acceptance": mr.acceptance if isinstance(mr.acceptance, dict) else None,
             })
-            if limit and len(stuck) >= limit:
-                break
+
+        for pr in proj_rows:
+            pid = str(pr.id)
+            members = members_by_pid.get(pid, [])
+            if not members:
+                continue
+            raw_lots = [l for l in (pr.lots if isinstance(pr.lots, list) else ()) if isinstance(l, dict)]
+            named_terminal = [
+                l for l in raw_lots
+                if l.get("lot_key") not in ("1", "all") and l.get("status") in _TERMINAL_LOT_STATUSES
+            ]
+            cleaned_lots = (
+                [l for l in raw_lots if not (l.get("lot_key") == "1" and l.get("status") == "open")]
+                if len(named_terminal) >= 2
+                else raw_lots
+            )
+            computed = compute_project_stage(members, merged_lots=cleaned_lots)
+            if computed in ("awarded", "contracted"):
+                title_obj = pr.title if isinstance(pr.title, dict) else {}
+                stuck.append({
+                    "project_id": pid,
+                    "stored_stage": pr.stage,
+                    "computed_stage": computed,
+                    "title": str(title_obj.get("value") or "")[:120],
+                })
+                if limit and len(stuck) >= limit:
+                    return stuck
+        if len(proj_rows) < chunk_size:
+            break
     return stuck
 
 
@@ -310,6 +341,8 @@ def find_candidate_dup_award_fact_ids(
                 SELECT fact_id
                 FROM dom_award_lines
                 WHERE stage = 'candidate'
+                  AND is_lead
+                  AND winner_name IS NOT NULL
                   {excl_clause}
                 GROUP BY fact_id, lot_key_norm, winner_name
                 HAVING count(*) > 1

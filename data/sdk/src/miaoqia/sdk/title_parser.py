@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 _PORTAL_TAIL_TAG_RE = re.compile(r"(?:\s*(?:【(?:电子标|网上招标|全流程电子标)】|\[(?:电子标|网上招标|全流程电子标)\]))+$")
-_ECHO_TAIL_SPLIT_RE = re.compile(r"(?:\s*(?:--+|—+|-)\s*)([^\-—–]{8,})$")
+_ECHO_TAIL_SPLIT_RE = re.compile(r"(?:\s*(?:--+|—+|–+|-)\s*)([^\-—–]{8,})$")
 _SUBPROJECT_BRACKET_TAG_RE = re.compile(r"(?:\s*(?:【[^】]*】|\[[^\]]*\]))+$")
 _REBID_STEM_TAG_RE = re.compile(
     r"(?:\s*[（(]\s*(?:第?[一二三四五六七八九十\d]+次|二次|三次|重招|重新招标|重新采购)\s*[）)])+$"
@@ -40,8 +40,12 @@ _UTILITY_SUBLOT_RE = re.compile(
     r"|(?:临时用电|临时用水|临水临电)\s*(?:施工(?:总承包)?|工程|项目|招标|采购|中标|成交|候选人|结果|信息)?$"
 )
 _HOST_PROJECT_MATERIAL_RE = re.compile(
-    r"^.{6,80}?(?:工程|项目)(?:[（(][^）)]{1,24}[）)])?(?:施工|总承包|EPC)[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ\d一二三四五六七八九十、，,.\s]*(?:标段?|包)"
-    r"(.{4,40}?(?:采购|招标|供应|供货))$"
+    r"^.{6,80}?(?:工程|项目)(?:[（(][^）)]{1,24}[）)])?(?:施工|总承包|EPC)"
+    r"(?:第?[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ\d一二三四五六七八九十]+(?:标段?|包)"
+    r"(?:[、，,及与和\s]*第?[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ\d一二三四五六七八九十]+(?:标段?|包))*|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ\d一二三四五六七八九十、，,\s]*(?:标段?|包))"
+    r"(.{4,40}?(?:采购|招标|供应|供货)"
+    r"(?:[（(][^）)]{1,24}[）)])?"
+    r"(?:项目)?(?:(?:公开|邀请|竞争性)?(?:招标|采购|磋商|谈判|询价|询比|中标|成交|候选人|结果|更正|变更|澄清|终止|废标|流标|合同)(?:结果)?(?:公告|公示|通知书|信息)?)?)$"
 )
 _STRONG_DELIM_RE = re.compile(r"\s*(?:--+|[—–]+|：)\s*")
 _SINGLE_HYPHEN_RE = re.compile(r"\s*-\s*")
@@ -82,8 +86,8 @@ def _valid_split_boundary(left: str, right: str) -> bool:
     return bool(
         left
         and right
-        and re.match(r"[\u4e00-\u9fff）)\]]$", left[-1])
-        and re.match(r"[\u4e00-\u9fff（(\[]", right[0])
+        and re.match(r"[\u4e00-\u9fff）)\]】]$", left[-1])
+        and re.match(r"[\u4e00-\u9fff（(\[【]", right[0])
         and balanced_brackets(left)
     )
 

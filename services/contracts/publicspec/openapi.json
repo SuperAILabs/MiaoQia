@@ -871,6 +871,7 @@
                 "type": "string"
               },
               "categories": {
+                "description": "行业主题分类编码列表（OR 语义）：medical_equipment, medical_consumables, it_software, security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture, environmental_protection, construction_engineering, consulting_design, property_service, transport_logistics, financial_legal_admin, industrial_equipment, education_research, building_materials, office_supplies, food_catering, vehicles_fuel, other（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -880,6 +881,7 @@
                 "type": "array"
               },
               "category": {
+                "description": "行业主题分类标准编码：medical_equipment, medical_consumables, it_software, security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture, environmental_protection, construction_engineering, consulting_design, property_service, transport_logistics, financial_legal_admin, industrial_equipment, education_research, building_materials, office_supplies, food_catering, vehicles_fuel, other（支持中文别名自动归一）",
                 "maxLength": 512,
                 "type": "string"
               },
@@ -914,10 +916,12 @@
                 "type": "string"
               },
               "evaluation_method": {
+                "description": "评标方法编码：comprehensive_scoring, lowest_price, other",
                 "maxLength": 512,
                 "type": "string"
               },
               "evaluation_methods": {
+                "description": "评标方法编码列表：comprehensive_scoring, lowest_price, other",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -927,6 +931,7 @@
                 "type": "array"
               },
               "exclude_categories": {
+                "description": "行业主题分类编码列表（OR 语义）：medical_equipment, medical_consumables, it_software, security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture, environmental_protection, construction_engineering, consulting_design, property_service, transport_logistics, financial_legal_admin, industrial_equipment, education_research, building_materials, office_supplies, food_catering, vehicles_fuel, other（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -945,6 +950,7 @@
                 "type": "array"
               },
               "exclude_methods": {
+                "description": "采购方式编码列表（OR 语义）：open_tender, invited_tender, negotiation, consultation, inquiry, single_source, framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -954,6 +960,7 @@
                 "type": "array"
               },
               "exclude_project_stages": {
+                "description": "项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating, candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -1025,10 +1032,12 @@
                 "type": "number"
               },
               "method": {
+                "description": "采购方式编码：open_tender, invited_tender, negotiation, consultation, inquiry, single_source, framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）",
                 "maxLength": 512,
                 "type": "string"
               },
               "methods": {
+                "description": "采购方式编码列表（OR 语义）：open_tender, invited_tender, negotiation, consultation, inquiry, single_source, framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -1058,10 +1067,12 @@
                 "type": "number"
               },
               "notice_type": {
+                "description": "公告类型标准编码：intent, plan, prequalification, tender, negotiation, consultation, inquiry, single_source, framework, amendment, clarification, termination, candidate, award, failure, contract, acceptance, price_limit, supplier_enrollment（支持中文别名自动归一）",
                 "maxLength": 512,
                 "type": "string"
               },
               "notice_types": {
+                "description": "公告类型编码列表（OR 语义）：intent, plan, prequalification, tender, negotiation, consultation, inquiry, single_source, framework, amendment, clarification, termination, candidate, award, failure, contract, acceptance, price_limit, supplier_enrollment（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -1071,6 +1082,7 @@
                 "type": "array"
               },
               "procurement_categories": {
+                "description": "品目大类编码列表（OR 语义）：goods, works, services（支持 货物/工程/服务 自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -1080,6 +1092,7 @@
                 "type": "array"
               },
               "procurement_category": {
+                "description": "品目大类编码：goods, works, services（支持 货物/工程/服务 自动归一）",
                 "maxLength": 512,
                 "type": "string"
               },
@@ -1092,10 +1105,12 @@
                 "type": "string"
               },
               "project_stage": {
+                "description": "项目生命周期阶段编码：intent, announced, amended, evaluating, candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）",
                 "maxLength": 512,
                 "type": "string"
               },
               "project_stages": {
+                "description": "项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating, candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -1159,10 +1174,12 @@
                 "type": "array"
               },
               "trading_system": {
+                "description": "交易体制编码：government_procurement, construction_bidding, soe_procurement",
                 "maxLength": 512,
                 "type": "string"
               },
               "trading_systems": {
+                "description": "交易体制编码列表：government_procurement, construction_bidding, soe_procurement",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -1847,6 +1864,7 @@
                 "type": "string"
               },
               "categories": {
+                "description": "行业主题分类编码列表（OR 语义）：medical_equipment, medical_consumables, it_software, security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture, environmental_protection, construction_engineering, consulting_design, property_service, transport_logistics, financial_legal_admin, industrial_equipment, education_research, building_materials, office_supplies, food_catering, vehicles_fuel, other（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -1856,6 +1874,7 @@
                 "type": "array"
               },
               "category": {
+                "description": "行业主题分类标准编码：medical_equipment, medical_consumables, it_software, security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture, environmental_protection, construction_engineering, consulting_design, property_service, transport_logistics, financial_legal_admin, industrial_equipment, education_research, building_materials, office_supplies, food_catering, vehicles_fuel, other（支持中文别名自动归一）",
                 "maxLength": 512,
                 "type": "string"
               },
@@ -1890,10 +1909,12 @@
                 "type": "string"
               },
               "evaluation_method": {
+                "description": "评标方法编码：comprehensive_scoring, lowest_price, other",
                 "maxLength": 512,
                 "type": "string"
               },
               "evaluation_methods": {
+                "description": "评标方法编码列表：comprehensive_scoring, lowest_price, other",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -1903,6 +1924,7 @@
                 "type": "array"
               },
               "exclude_categories": {
+                "description": "行业主题分类编码列表（OR 语义）：medical_equipment, medical_consumables, it_software, security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture, environmental_protection, construction_engineering, consulting_design, property_service, transport_logistics, financial_legal_admin, industrial_equipment, education_research, building_materials, office_supplies, food_catering, vehicles_fuel, other（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -1921,6 +1943,7 @@
                 "type": "array"
               },
               "exclude_methods": {
+                "description": "采购方式编码列表（OR 语义）：open_tender, invited_tender, negotiation, consultation, inquiry, single_source, framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -1930,6 +1953,7 @@
                 "type": "array"
               },
               "exclude_project_stages": {
+                "description": "项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating, candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -2001,10 +2025,12 @@
                 "type": "number"
               },
               "method": {
+                "description": "采购方式编码：open_tender, invited_tender, negotiation, consultation, inquiry, single_source, framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）",
                 "maxLength": 512,
                 "type": "string"
               },
               "methods": {
+                "description": "采购方式编码列表（OR 语义）：open_tender, invited_tender, negotiation, consultation, inquiry, single_source, framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -2034,10 +2060,12 @@
                 "type": "number"
               },
               "notice_type": {
+                "description": "公告类型标准编码：intent, plan, prequalification, tender, negotiation, consultation, inquiry, single_source, framework, amendment, clarification, termination, candidate, award, failure, contract, acceptance, price_limit, supplier_enrollment（支持中文别名自动归一）",
                 "maxLength": 512,
                 "type": "string"
               },
               "notice_types": {
+                "description": "公告类型编码列表（OR 语义）：intent, plan, prequalification, tender, negotiation, consultation, inquiry, single_source, framework, amendment, clarification, termination, candidate, award, failure, contract, acceptance, price_limit, supplier_enrollment（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -2047,6 +2075,7 @@
                 "type": "array"
               },
               "procurement_categories": {
+                "description": "品目大类编码列表（OR 语义）：goods, works, services（支持 货物/工程/服务 自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -2056,6 +2085,7 @@
                 "type": "array"
               },
               "procurement_category": {
+                "description": "品目大类编码：goods, works, services（支持 货物/工程/服务 自动归一）",
                 "maxLength": 512,
                 "type": "string"
               },
@@ -2068,10 +2098,12 @@
                 "type": "string"
               },
               "project_stage": {
+                "description": "项目生命周期阶段编码：intent, announced, amended, evaluating, candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）",
                 "maxLength": 512,
                 "type": "string"
               },
               "project_stages": {
+                "description": "项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating, candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -2135,10 +2167,12 @@
                 "type": "array"
               },
               "trading_system": {
+                "description": "交易体制编码：government_procurement, construction_bidding, soe_procurement",
                 "maxLength": 512,
                 "type": "string"
               },
               "trading_systems": {
+                "description": "交易体制编码列表：government_procurement, construction_bidding, soe_procurement",
                 "items": {
                   "maxLength": 512,
                   "minLength": 1,
@@ -2403,6 +2437,7 @@
             "type": "array"
           },
           "categories": {
+            "description": "行业主题分类编码列表（OR 语义）：medical_equipment, medical_consumables, it_software, security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture, environmental_protection, construction_engineering, consulting_design, property_service, transport_logistics, financial_legal_admin, industrial_equipment, education_research, building_materials, office_supplies, food_catering, vehicles_fuel, other（支持中文别名自动归一）",
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -2412,6 +2447,7 @@
             "type": "array"
           },
           "category": {
+            "description": "行业主题分类标准编码：medical_equipment, medical_consumables, it_software, security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture, environmental_protection, construction_engineering, consulting_design, property_service, transport_logistics, financial_legal_admin, industrial_equipment, education_research, building_materials, office_supplies, food_catering, vehicles_fuel, other（支持中文别名自动归一）",
             "maxLength": 512,
             "type": "string"
           },
@@ -2447,10 +2483,12 @@
             "type": "string"
           },
           "evaluation_method": {
+            "description": "评标方法编码：comprehensive_scoring, lowest_price, other",
             "maxLength": 512,
             "type": "string"
           },
           "evaluation_methods": {
+            "description": "评标方法编码列表：comprehensive_scoring, lowest_price, other",
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -2460,6 +2498,7 @@
             "type": "array"
           },
           "exclude_categories": {
+            "description": "行业主题分类编码列表（OR 语义）：medical_equipment, medical_consumables, it_software, security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture, environmental_protection, construction_engineering, consulting_design, property_service, transport_logistics, financial_legal_admin, industrial_equipment, education_research, building_materials, office_supplies, food_catering, vehicles_fuel, other（支持中文别名自动归一）",
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -2478,6 +2517,7 @@
             "type": "array"
           },
           "exclude_methods": {
+            "description": "采购方式编码列表（OR 语义）：open_tender, invited_tender, negotiation, consultation, inquiry, single_source, framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）",
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -2487,6 +2527,7 @@
             "type": "array"
           },
           "exclude_project_stages": {
+            "description": "项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating, candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）",
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -2571,10 +2612,12 @@
             "type": "integer"
           },
           "method": {
+            "description": "采购方式编码：open_tender, invited_tender, negotiation, consultation, inquiry, single_source, framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）",
             "maxLength": 512,
             "type": "string"
           },
           "methods": {
+            "description": "采购方式编码列表（OR 语义）：open_tender, invited_tender, negotiation, consultation, inquiry, single_source, framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）",
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -2608,10 +2651,12 @@
             "type": "integer"
           },
           "notice_type": {
+            "description": "公告类型标准编码：intent, plan, prequalification, tender, negotiation, consultation, inquiry, single_source, framework, amendment, clarification, termination, candidate, award, failure, contract, acceptance, price_limit, supplier_enrollment（支持中文别名自动归一）",
             "maxLength": 512,
             "type": "string"
           },
           "notice_types": {
+            "description": "公告类型编码列表（OR 语义）：intent, plan, prequalification, tender, negotiation, consultation, inquiry, single_source, framework, amendment, clarification, termination, candidate, award, failure, contract, acceptance, price_limit, supplier_enrollment（支持中文别名自动归一）",
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -2621,6 +2666,7 @@
             "type": "array"
           },
           "procurement_categories": {
+            "description": "品目大类编码列表（OR 语义）：goods, works, services（支持 货物/工程/服务 自动归一）",
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -2630,6 +2676,7 @@
             "type": "array"
           },
           "procurement_category": {
+            "description": "品目大类编码：goods, works, services（支持 货物/工程/服务 自动归一）",
             "maxLength": 512,
             "type": "string"
           },
@@ -2651,10 +2698,12 @@
             "type": "array"
           },
           "project_stage": {
+            "description": "项目生命周期阶段编码：intent, announced, amended, evaluating, candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）",
             "maxLength": 512,
             "type": "string"
           },
           "project_stages": {
+            "description": "项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating, candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）",
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -2713,10 +2762,12 @@
             "type": "boolean"
           },
           "stage": {
+            "description": "项目生命周期阶段编码：intent, announced, amended, evaluating, candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）",
             "maxLength": 512,
             "type": "string"
           },
           "stages": {
+            "description": "项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating, candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）",
             "items": {
               "maxLength": 512,
               "minLength": 1,
@@ -2752,10 +2803,12 @@
             "type": "array"
           },
           "trading_system": {
+            "description": "交易体制编码：government_procurement, construction_bidding, soe_procurement",
             "maxLength": 512,
             "type": "string"
           },
           "trading_systems": {
+            "description": "交易体制编码列表：government_procurement, construction_bidding, soe_procurement",
             "items": {
               "maxLength": 512,
               "minLength": 1,
