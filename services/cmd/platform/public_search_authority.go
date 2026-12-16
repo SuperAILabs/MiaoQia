@@ -27,8 +27,237 @@ import (
 )
 
 type publicSearchAuthority struct {
-	reader    dataread.Reader
-	discovery map[string]bool
+	reader     dataread.Reader
+	discovery  map[string]bool
+	canonCache *factCanonCache
+}
+
+type factCanonKey struct {
+	factID    string
+	version   int64
+	sourceKey string
+}
+
+type factCanonEntry struct {
+	regionOK        bool
+	regionVal       string
+	rawCatsOK       bool
+	rawCatsVal      []string
+	procCatOK       bool
+	procCatVal      string
+	filteredCatsOK  bool
+	filteredCatsVal []string
+	catsOK          bool
+	catsVal         []string
+	winnersOK       bool
+	winNames        []string
+	winUSCCs        []string
+	candidatesOK    bool
+	candidatesVal   []string
+	brandsOK        bool
+	brandsVal       []string
+	buyerOK         bool
+	buyerParts      []string
+	buyerFallback   string
+	evalMethodOK    bool
+	evalMethodVal   string
+	smePoliciesOK   bool
+	smePoliciesVal  []string
+	smeReservedOK   bool
+	smeReservedVal  bool
+	smeReservedHas  bool
+	consortiumOK    bool
+	consortiumVal   bool
+	consortiumHas   bool
+	authReqOK       bool
+	authReqVal      bool
+	authReqHas      bool
+	semanticTagsOK  bool
+	semanticTagsVal []string
+	budgetOK        bool
+	budgetVal       float64
+	budgetHas       bool
+	maxPriceOK      bool
+	maxPriceVal     float64
+	maxPriceHas     bool
+	awardOK         bool
+	awardVal        float64
+	awardHas        bool
+	effectiveAmtOK  bool
+	effectiveAmtVal float64
+	effectiveAmtHas bool
+}
+
+type factCanonCache struct {
+	mu      sync.RWMutex
+	maxSize int
+	order   []factCanonKey
+	entries map[factCanonKey]factCanonEntry
+}
+
+func newFactCanonCache(maxSize int) *factCanonCache {
+	if maxSize < 1 {
+		maxSize = 2048
+	}
+	return &factCanonCache{
+		maxSize: maxSize,
+		order:   make([]factCanonKey, 0, maxSize),
+		entries: make(map[factCanonKey]factCanonEntry, maxSize),
+	}
+}
+
+func (c *factCanonCache) apply(key factCanonKey, f *publicFactFields) {
+	if c == nil || f == nil {
+		return
+	}
+	c.mu.RLock()
+	e, ok := c.entries[key]
+	c.mu.RUnlock()
+	if !ok {
+		return
+	}
+	if e.regionOK {
+		f.cachedRegionOK, f.cachedRegionVal = true, e.regionVal
+	}
+	if e.rawCatsOK {
+		f.cachedRawCatsOK, f.cachedRawCatsVal = true, slices.Clone(e.rawCatsVal)
+	}
+	if e.procCatOK {
+		f.cachedProcCatOK, f.cachedProcCatVal = true, e.procCatVal
+	}
+	if e.filteredCatsOK {
+		f.cachedFilteredCatsOK, f.cachedFilteredCatsVal = true, slices.Clone(e.filteredCatsVal)
+	}
+	if e.catsOK {
+		f.cachedCatsOK, f.cachedCatsVal = true, slices.Clone(e.catsVal)
+	}
+	if e.winnersOK {
+		f.cachedWinnersOK = true
+		f.cachedWinNames = slices.Clone(e.winNames)
+		f.cachedWinUSCCs = slices.Clone(e.winUSCCs)
+	}
+	if e.candidatesOK {
+		f.cachedCandidatesOK, f.cachedCandidatesVal = true, slices.Clone(e.candidatesVal)
+	}
+	if e.brandsOK {
+		f.cachedBrandsOK, f.cachedBrandsVal = true, slices.Clone(e.brandsVal)
+	}
+	if e.buyerOK {
+		f.cachedBuyerOK = true
+		f.cachedBuyerParts = slices.Clone(e.buyerParts)
+		f.cachedBuyerFallback = e.buyerFallback
+	}
+	if e.evalMethodOK {
+		f.cachedEvalMethodOK, f.cachedEvalMethodVal = true, e.evalMethodVal
+	}
+	if e.smePoliciesOK {
+		f.cachedSMEPoliciesOK, f.cachedSMEPoliciesVal = true, slices.Clone(e.smePoliciesVal)
+	}
+	if e.smeReservedOK {
+		f.cachedSMEReservedOK, f.cachedSMEReservedVal, f.cachedSMEReservedHas = true, e.smeReservedVal, e.smeReservedHas
+	}
+	if e.consortiumOK {
+		f.cachedConsortiumOK, f.cachedConsortiumVal, f.cachedConsortiumHas = true, e.consortiumVal, e.consortiumHas
+	}
+	if e.authReqOK {
+		f.cachedAuthReqOK, f.cachedAuthReqVal, f.cachedAuthReqHas = true, e.authReqVal, e.authReqHas
+	}
+	if e.semanticTagsOK {
+		f.cachedSemanticTagsOK, f.cachedSemanticTagsVal = true, slices.Clone(e.semanticTagsVal)
+	}
+	if e.budgetOK {
+		f.cachedBudgetOK, f.cachedBudgetVal, f.cachedBudgetHas = true, e.budgetVal, e.budgetHas
+	}
+	if e.maxPriceOK {
+		f.cachedMaxPriceOK, f.cachedMaxPriceVal, f.cachedMaxPriceHas = true, e.maxPriceVal, e.maxPriceHas
+	}
+	if e.awardOK {
+		f.cachedAwardOK, f.cachedAwardVal, f.cachedAwardHas = true, e.awardVal, e.awardHas
+	}
+	if e.effectiveAmtOK {
+		f.cachedEffectiveAmtOK, f.cachedEffectiveAmtVal, f.cachedEffectiveAmtHas = true, e.effectiveAmtVal, e.effectiveAmtHas
+	}
+}
+
+func (c *factCanonCache) merge(key factCanonKey, f *publicFactFields) {
+	if c == nil || f == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, exists := c.entries[key]
+	if !exists && len(c.entries) >= c.maxSize && len(c.order) > 0 {
+		evict := max(1, len(c.order)/2)
+		for _, oldKey := range c.order[:evict] {
+			delete(c.entries, oldKey)
+		}
+		c.order = append([]factCanonKey(nil), c.order[evict:]...)
+	}
+	if f.cachedRegionOK && !e.regionOK {
+		e.regionOK, e.regionVal = true, f.cachedRegionVal
+	}
+	if f.cachedRawCatsOK && !e.rawCatsOK {
+		e.rawCatsOK, e.rawCatsVal = true, slices.Clone(f.cachedRawCatsVal)
+	}
+	if f.cachedProcCatOK && !e.procCatOK {
+		e.procCatOK, e.procCatVal = true, f.cachedProcCatVal
+	}
+	if f.cachedFilteredCatsOK && !e.filteredCatsOK {
+		e.filteredCatsOK, e.filteredCatsVal = true, slices.Clone(f.cachedFilteredCatsVal)
+	}
+	if f.cachedCatsOK && !e.catsOK {
+		e.catsOK, e.catsVal = true, slices.Clone(f.cachedCatsVal)
+	}
+	if f.cachedWinnersOK && !e.winnersOK {
+		e.winnersOK = true
+		e.winNames = slices.Clone(f.cachedWinNames)
+		e.winUSCCs = slices.Clone(f.cachedWinUSCCs)
+	}
+	if f.cachedCandidatesOK && !e.candidatesOK {
+		e.candidatesOK, e.candidatesVal = true, slices.Clone(f.cachedCandidatesVal)
+	}
+	if f.cachedBrandsOK && !e.brandsOK {
+		e.brandsOK, e.brandsVal = true, slices.Clone(f.cachedBrandsVal)
+	}
+	if f.cachedBuyerOK && !e.buyerOK {
+		e.buyerOK = true
+		e.buyerParts = slices.Clone(f.cachedBuyerParts)
+		e.buyerFallback = f.cachedBuyerFallback
+	}
+	if f.cachedEvalMethodOK && !e.evalMethodOK {
+		e.evalMethodOK, e.evalMethodVal = true, f.cachedEvalMethodVal
+	}
+	if f.cachedSMEPoliciesOK && !e.smePoliciesOK {
+		e.smePoliciesOK, e.smePoliciesVal = true, slices.Clone(f.cachedSMEPoliciesVal)
+	}
+	if f.cachedSMEReservedOK && !e.smeReservedOK {
+		e.smeReservedOK, e.smeReservedVal, e.smeReservedHas = true, f.cachedSMEReservedVal, f.cachedSMEReservedHas
+	}
+	if f.cachedConsortiumOK && !e.consortiumOK {
+		e.consortiumOK, e.consortiumVal, e.consortiumHas = true, f.cachedConsortiumVal, f.cachedConsortiumHas
+	}
+	if f.cachedAuthReqOK && !e.authReqOK {
+		e.authReqOK, e.authReqVal, e.authReqHas = true, f.cachedAuthReqVal, f.cachedAuthReqHas
+	}
+	if f.cachedSemanticTagsOK && !e.semanticTagsOK {
+		e.semanticTagsOK, e.semanticTagsVal = true, slices.Clone(f.cachedSemanticTagsVal)
+	}
+	if f.cachedBudgetOK && !e.budgetOK {
+		e.budgetOK, e.budgetVal, e.budgetHas = true, f.cachedBudgetVal, f.cachedBudgetHas
+	}
+	if f.cachedMaxPriceOK && !e.maxPriceOK {
+		e.maxPriceOK, e.maxPriceVal, e.maxPriceHas = true, f.cachedMaxPriceVal, f.cachedMaxPriceHas
+	}
+	if f.cachedAwardOK && !e.awardOK {
+		e.awardOK, e.awardVal, e.awardHas = true, f.cachedAwardVal, f.cachedAwardHas
+	}
+	if f.cachedEffectiveAmtOK && !e.effectiveAmtOK {
+		e.effectiveAmtOK, e.effectiveAmtVal, e.effectiveAmtHas = true, f.cachedEffectiveAmtVal, f.cachedEffectiveAmtHas
+	}
+	if !exists {
+		c.order = append(c.order, key)
+	}
+	c.entries[key] = e
 }
 
 var (
@@ -147,33 +376,27 @@ func (a publicSearchAuthority) AuthorizePublicSearchDetailed(ctx context.Context
 						if items, links, temporals, clusters, err := fetchBatchFactsSplit(work, batchReader, []dataapi.FactBatchItem{{FactID: s.ref.ID, Version: s.ver}}, allowedSources); err != nil {
 							cancel(err)
 							return
-						} else if len(items) == 0 || items[0].ID != s.ref.ID || items[0].Version != s.ver {
+						} else if len(items) == 0 {
 							rightsDeniedOrStale.Store(true)
 						} else {
-							hits[s.idx] = func() searchapi.PublicHit {
-								fields, err := publicDiscoveryFields(items[0])
-								if err != nil {
-									cancel(err)
-									return searchapi.PublicHit{}
-								}
-								if link, ok := links[s.ref.ID]; ok {
-									fields.ProjectLink = &link
-								}
-								if nt, ok := temporals[s.ref.ID]; ok {
-									fields.NoticeTemporal = &nt
-								}
-								if nc, ok := clusters[s.ref.ID]; ok {
-									fields.NoticeCluster = &nc
-								}
-								if !fields.isAuthorizedForPublicSearch(s.ref, a.discovery) {
-									rightsDeniedOrStale.Store(true)
-									return searchapi.PublicHit{}
-								}
-								if fields.matchesQueryFilters(query, s.ref) {
-									return buildNoticeHitForQuery(s.ref, &fields, query)
-								}
-								return searchapi.PublicHit{}
-							}()
+							var linkPtr *dataapi.FactProjectLink
+							if link, ok := links[s.ref.ID]; ok {
+								linkPtr = &link
+							}
+							var ntPtr *dataapi.FactNoticeTemporal
+							if nt, ok := temporals[s.ref.ID]; ok {
+								ntPtr = &nt
+							}
+							var ncPtr *dataapi.FactNoticeCluster
+							if nc, ok := clusters[s.ref.ID]; ok {
+								ncPtr = &nc
+							}
+							hit, err := a.evaluateFactSlot(items[0], s.ref, s.ver, query, linkPtr, ntPtr, ncPtr, &rightsDeniedOrStale)
+							if err != nil {
+								cancel(err)
+								return
+							}
+							hits[s.idx] = hit
 						}
 						continue
 					}
@@ -209,30 +432,29 @@ func (a publicSearchAuthority) AuthorizePublicSearchDetailed(ctx context.Context
 							continue
 						}
 						fact, found := byID[s.ref.ID]
-						if !found || fact.Version != s.ver {
+						if !found {
 							rightsDeniedOrStale.Store(true)
 							continue
 						}
-						fields, err := publicDiscoveryFields(fact)
+						var linkPtr *dataapi.FactProjectLink
+						if link, ok := linksByID[s.ref.ID]; ok {
+							linkPtr = &link
+						}
+						var ntPtr *dataapi.FactNoticeTemporal
+						if nt, ok := temporalsByID[s.ref.ID]; ok {
+							ntPtr = &nt
+						}
+						var ncPtr *dataapi.FactNoticeCluster
+						if nc, ok := clustersByID[s.ref.ID]; ok {
+							ncPtr = &nc
+						}
+						hit, err := a.evaluateFactSlot(fact, s.ref, s.ver, query, linkPtr, ntPtr, ncPtr, &rightsDeniedOrStale)
 						if err != nil {
 							cancel(err)
 							return
 						}
-						if link, ok := linksByID[s.ref.ID]; ok {
-							fields.ProjectLink = &link
-						}
-						if nt, ok := temporalsByID[s.ref.ID]; ok {
-							fields.NoticeTemporal = &nt
-						}
-						if nc, ok := clustersByID[s.ref.ID]; ok {
-							fields.NoticeCluster = &nc
-						}
-						if !fields.isAuthorizedForPublicSearch(s.ref, a.discovery) {
-							rightsDeniedOrStale.Store(true)
-							continue
-						}
-						if fields.matchesQueryFilters(query, s.ref) {
-							factResults[i] = buildNoticeHitForQuery(s.ref, &fields, query)
+						if hit.Ref.ID != "" {
+							factResults[i] = hit
 						}
 					}
 				})
@@ -741,17 +963,107 @@ type publicFactFields struct {
 	NoticeTemporal *dataapi.FactNoticeTemporal `json:"-"`
 	NoticeCluster  *dataapi.FactNoticeCluster  `json:"-"`
 
-	cachedRegionOK   bool
-	cachedRegionVal  string
-	cachedProcCatOK  bool
-	cachedProcCatVal string
-	cachedWinnersOK  bool
-	cachedWinNames   []string
-	cachedWinUSCCs   []string
-	cachedCatsOK     bool
-	cachedCatsVal    []string
-	cachedBrandsOK   bool
-	cachedBrandsVal  []string
+	memoizeCanon          bool
+	cachedRegionOK        bool
+	cachedRegionVal       string
+	cachedRawCatsOK       bool
+	cachedRawCatsVal      []string
+	cachedProcCatOK       bool
+	cachedProcCatVal      string
+	cachedFilteredCatsOK  bool
+	cachedFilteredCatsVal []string
+	cachedCatsOK          bool
+	cachedCatsVal         []string
+	cachedWinnersOK       bool
+	cachedWinNames        []string
+	cachedWinUSCCs        []string
+	cachedCandidatesOK    bool
+	cachedCandidatesVal   []string
+	cachedBrandsOK        bool
+	cachedBrandsVal       []string
+	cachedBuyerOK         bool
+	cachedBuyerParts      []string
+	cachedBuyerFallback   string
+	cachedEvalMethodOK    bool
+	cachedEvalMethodVal   string
+	cachedSMEPoliciesOK   bool
+	cachedSMEPoliciesVal  []string
+	cachedSMEReservedOK   bool
+	cachedSMEReservedVal  bool
+	cachedSMEReservedHas  bool
+	cachedConsortiumOK    bool
+	cachedConsortiumVal   bool
+	cachedConsortiumHas   bool
+	cachedAuthReqOK       bool
+	cachedAuthReqVal      bool
+	cachedAuthReqHas      bool
+	cachedSemanticTagsOK  bool
+	cachedSemanticTagsVal []string
+	cachedBudgetOK        bool
+	cachedBudgetVal       float64
+	cachedBudgetHas       bool
+	cachedMaxPriceOK      bool
+	cachedMaxPriceVal     float64
+	cachedMaxPriceHas     bool
+	cachedAwardOK         bool
+	cachedAwardVal        float64
+	cachedAwardHas        bool
+	cachedEffectiveAmtOK  bool
+	cachedEffectiveAmtVal float64
+	cachedEffectiveAmtHas bool
+}
+
+func (a publicSearchAuthority) evaluateFactSlot(
+	fact dataapi.Fact,
+	ref searchapi.PublicRef,
+	expectedVer int64,
+	query searchapi.PublicQuery,
+	link *dataapi.FactProjectLink,
+	nt *dataapi.FactNoticeTemporal,
+	nc *dataapi.FactNoticeCluster,
+	rightsDeniedOrStale *atomic.Bool,
+) (searchapi.PublicHit, error) {
+	if fact.ID != ref.ID || fact.Version != expectedVer {
+		rightsDeniedOrStale.Store(true)
+		return searchapi.PublicHit{}, nil
+	}
+	fields, err := publicDiscoveryFields(fact)
+	if err != nil {
+		return searchapi.PublicHit{}, err
+	}
+	if link != nil {
+		fields.ProjectLink = link
+	}
+	if nt != nil {
+		fields.NoticeTemporal = nt
+	}
+	if nc != nil {
+		fields.NoticeCluster = nc
+	}
+	if !fields.isAuthorizedForPublicSearch(ref, a.discovery) {
+		rightsDeniedOrStale.Store(true)
+		return searchapi.PublicHit{}, nil
+	}
+	fields.memoizeCanon = true
+	var cacheKey factCanonKey
+	useCache := a.canonCache != nil && ref.ID != "" && expectedVer > 0
+	if useCache {
+		srcKey := ""
+		if nt != nil {
+			srcKey = nt.SourceKey.Or("")
+		}
+		cacheKey = factCanonKey{factID: ref.ID, version: expectedVer, sourceKey: srcKey}
+		a.canonCache.apply(cacheKey, &fields)
+	}
+	matched := fields.matchesQueryFilters(query, ref)
+	var hit searchapi.PublicHit
+	if matched {
+		hit = buildNoticeHitForQuery(ref, &fields, query)
+	}
+	if useCache {
+		a.canonCache.merge(cacheKey, &fields)
+	}
+	return hit, nil
 }
 
 func publicDiscoveryFields(fact dataapi.Fact) (publicFactFields, error) {
@@ -1177,7 +1489,20 @@ func parseCNYAmount(m *publicMoneyField) (float64, bool) {
 	return quantizeCNYRat(r)
 }
 
-func (f publicFactFields) deriveAwardCNY() (float64, bool) {
+func (f *publicFactFields) deriveAwardCNY() (float64, bool) {
+	if f.cachedAwardOK {
+		return f.cachedAwardVal, f.cachedAwardHas
+	}
+	val, ok := f.computeAwardCNY()
+	if f.memoizeCanon {
+		f.cachedAwardOK = true
+		f.cachedAwardVal = val
+		f.cachedAwardHas = ok
+	}
+	return val, ok
+}
+
+func (f *publicFactFields) computeAwardCNY() (float64, bool) {
 	var finalRat *big.Rat
 	switch {
 	case f.AwardAmount != nil:
@@ -1938,7 +2263,20 @@ func hasSubprojectOrLotToken(pcode, title string) bool {
 	return len(phaseHits) == 1
 }
 
-func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
+func (f *publicFactFields) deriveBudgetCNY() (float64, bool) {
+	if f.cachedBudgetOK {
+		return f.cachedBudgetVal, f.cachedBudgetHas
+	}
+	val, ok := f.computeBudgetCNY()
+	if f.memoizeCanon {
+		f.cachedBudgetOK = true
+		f.cachedBudgetVal = val
+		f.cachedBudgetHas = ok
+	}
+	return val, ok
+}
+
+func (f *publicFactFields) computeBudgetCNY() (float64, bool) {
 	b, ok := f.deriveLotSumRat(f.Budget, true, func(l publicLotFields) *publicMoneyField { return l.Budget })
 	if !ok || b.Cmp(thousandCNYRat) < 0 {
 		return 0, false
@@ -2015,7 +2353,20 @@ func (f publicFactFields) deriveBudgetCNY() (float64, bool) {
 	return quantizeCNYRat(b)
 }
 
-func (f publicFactFields) deriveMaxPriceCNY() (float64, bool) {
+func (f *publicFactFields) deriveMaxPriceCNY() (float64, bool) {
+	if f.cachedMaxPriceOK {
+		return f.cachedMaxPriceVal, f.cachedMaxPriceHas
+	}
+	val, ok := f.computeMaxPriceCNY()
+	if f.memoizeCanon {
+		f.cachedMaxPriceOK = true
+		f.cachedMaxPriceVal = val
+		f.cachedMaxPriceHas = ok
+	}
+	return val, ok
+}
+
+func (f *publicFactFields) computeMaxPriceCNY() (float64, bool) {
 	mpRat, ok := f.deriveLotSumRat(f.MaxPrice, true, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
 	if !ok || isImplausibleSmallFacilityAmountRat(mpRat, f.Title.Value) || isImplausibleTinyUnitRateRat(mpRat, f.Title.Value) {
 		return 0, false
@@ -2033,7 +2384,20 @@ func (f publicFactFields) deriveMaxPriceCNY() (float64, bool) {
 	return mp, true
 }
 
-func (f publicFactFields) deriveEffectiveAmountCNY() (float64, bool) {
+func (f *publicFactFields) deriveEffectiveAmountCNY() (float64, bool) {
+	if f.cachedEffectiveAmtOK {
+		return f.cachedEffectiveAmtVal, f.cachedEffectiveAmtHas
+	}
+	val, ok := f.computeEffectiveAmountCNY()
+	if f.memoizeCanon {
+		f.cachedEffectiveAmtOK = true
+		f.cachedEffectiveAmtVal = val
+		f.cachedEffectiveAmtHas = ok
+	}
+	return val, ok
+}
+
+func (f *publicFactFields) computeEffectiveAmountCNY() (float64, bool) {
 	if f.NoticeType == "award" || f.NoticeType == "contract" {
 		if aw, ok := f.deriveAwardCNY(); ok {
 			return aw, true
@@ -2194,7 +2558,10 @@ func (f *publicFactFields) effectiveProcurementCategory() string {
 	return f.cachedProcCatVal
 }
 
-func (f publicFactFields) effectiveAuthorizationRequired() (bool, bool) {
+func (f *publicFactFields) effectiveAuthorizationRequired() (bool, bool) {
+	if f.cachedAuthReqOK {
+		return f.cachedAuthReqVal, f.cachedAuthReqHas
+	}
 	hasAny := false
 	hasFalse := false
 	var texts []string
@@ -2202,6 +2569,9 @@ func (f publicFactFields) effectiveAuthorizationRequired() (bool, bool) {
 		if lot.AuthorizationRequired != nil {
 			hasAny = true
 			if *lot.AuthorizationRequired {
+				if f.memoizeCanon {
+					f.cachedAuthReqOK, f.cachedAuthReqVal, f.cachedAuthReqHas = true, true, true
+				}
 				return true, true
 			}
 			hasFalse = true
@@ -2213,10 +2583,19 @@ func (f publicFactFields) effectiveAuthorizationRequired() (bool, bool) {
 		}
 	}
 	if okReq, hasSig := canon.ExtractOEMAuthRequired(texts); hasSig && okReq {
+		if f.memoizeCanon {
+			f.cachedAuthReqOK, f.cachedAuthReqVal, f.cachedAuthReqHas = true, true, true
+		}
 		return true, true
 	}
 	if hasAny && hasFalse {
+		if f.memoizeCanon {
+			f.cachedAuthReqOK, f.cachedAuthReqVal, f.cachedAuthReqHas = true, false, true
+		}
 		return false, true
+	}
+	if f.memoizeCanon {
+		f.cachedAuthReqOK, f.cachedAuthReqVal, f.cachedAuthReqHas = true, false, false
 	}
 	return false, false
 }
@@ -2225,16 +2604,14 @@ func isPureGuardNotice(title string) bool {
 	return canon.IsPureGuardNotice(title, "")
 }
 
-func (f publicFactFields) hasCategory(code string) bool {
-	return slices.Contains(
-		canon.FilterBlockedCategoriesWithProcCat(f.rawCategoryCodes(), f.Title.Value, f.effectiveProcurementCategory()),
-		code,
-	)
+func (f *publicFactFields) hasCategory(code string) bool {
+	return slices.Contains(f.filteredCategories(), code)
 }
 
-func (f publicFactFields) hasAnyCategory(codes []string) bool {
+func (f *publicFactFields) hasAnyCategory(codes []string) bool {
+	filtered := f.filteredCategories()
 	for _, c := range codes {
-		if f.hasCategory(c) {
+		if slices.Contains(filtered, c) {
 			return true
 		}
 	}
@@ -2367,7 +2744,10 @@ func (f publicFactFields) hasAnyEvaluationMethod(methods []string) bool {
 	return false
 }
 
-func (f publicFactFields) candidates() []string {
+func (f *publicFactFields) candidates() []string {
+	if f.cachedCandidatesOK {
+		return f.cachedCandidatesVal
+	}
 	type rankedCandidate struct {
 		rank  int
 		names []string
@@ -2406,6 +2786,10 @@ func (f publicFactFields) candidates() []string {
 				flat = append(flat, name)
 			}
 		}
+	}
+	if f.memoizeCanon {
+		f.cachedCandidatesVal = flat
+		f.cachedCandidatesOK = true
 	}
 	return flat
 }
@@ -2624,17 +3008,26 @@ func (f *publicFactFields) brands() []string {
 			}
 		}
 	}
+	extractedByText := make(map[string][]string, len(itemNames)+len(itemModels))
+	extractTextBrands := func(s string) []string {
+		if cached, ok := extractedByText[s]; ok {
+			return cached
+		}
+		res := canon.ExtractBrandsFromText(s, true, isMedical)
+		extractedByText[s] = res
+		return res
+	}
 	for _, n := range itemNames {
-		out = append(out, canon.ExtractBrandsFromText(n, true, isMedical)...)
+		out = append(out, extractTextBrands(n)...)
 	}
 	for _, m := range itemModels {
-		out = append(out, canon.ExtractBrandsFromText(m, true, isMedical)...)
+		out = append(out, extractTextBrands(m)...)
 	}
 	for _, n := range awItemNames {
-		awItemBrands = append(awItemBrands, canon.ExtractBrandsFromText(n, true, isMedical)...)
+		awItemBrands = append(awItemBrands, extractTextBrands(n)...)
 	}
 	for _, m := range awItemModels {
-		awItemBrands = append(awItemBrands, canon.ExtractBrandsFromText(m, true, isMedical)...)
+		awItemBrands = append(awItemBrands, extractTextBrands(m)...)
 	}
 	out = append(out, ownerBrandsExactOrBranch(f.SingleSourceSupplier, true)...)
 	if f.NoticeType == "single_source" && f.SingleSourceSupplier != nil {
@@ -2709,7 +3102,10 @@ func (f publicFactFields) requirements() []string {
 	return out
 }
 
-func (f publicFactFields) smePolicies() []string {
+func (f *publicFactFields) smePolicies() []string {
+	if f.cachedSMEPoliciesOK {
+		return f.cachedSMEPoliciesVal
+	}
 	var out []string
 	for _, lot := range f.Lots {
 		if lot.Conditions != nil {
@@ -2723,6 +3119,10 @@ func (f publicFactFields) smePolicies() []string {
 			out = append(out, s)
 		}
 	}
+	if f.memoizeCanon {
+		f.cachedSMEPoliciesVal = out
+		f.cachedSMEPoliciesOK = true
+	}
 	return out
 }
 
@@ -2730,7 +3130,20 @@ func classifySMEReserved(raw string) (bool, bool) {
 	return canon.ClassifySMEReserved(raw)
 }
 
-func (f publicFactFields) smeReserved() (bool, bool) {
+func (f *publicFactFields) smeReserved() (bool, bool) {
+	if f.cachedSMEReservedOK {
+		return f.cachedSMEReservedVal, f.cachedSMEReservedHas
+	}
+	val, ok := f.computeSMEReserved()
+	if f.memoizeCanon {
+		f.cachedSMEReservedOK = true
+		f.cachedSMEReservedVal = val
+		f.cachedSMEReservedHas = ok
+	}
+	return val, ok
+}
+
+func (f *publicFactFields) computeSMEReserved() (bool, bool) {
 	sawFalse := false
 	check := func(cond *publicConditionsFields) bool {
 		if cond == nil {
@@ -2771,8 +3184,14 @@ func (f publicFactFields) smeReserved() (bool, bool) {
 	return false, false
 }
 
-func (f publicFactFields) consortiumAllowed() (bool, bool) {
+func (f *publicFactFields) consortiumAllowed() (bool, bool) {
+	if f.cachedConsortiumOK {
+		return f.cachedConsortiumVal, f.cachedConsortiumHas
+	}
 	if ca, ok := f.lotBoolFlag(func(l publicLotFields) *bool { return l.ConsortiumAllowed }); ok {
+		if f.memoizeCanon {
+			f.cachedConsortiumOK, f.cachedConsortiumVal, f.cachedConsortiumHas = true, ca, true
+		}
 		return ca, true
 	}
 	hasTrue, hasFalse := false, false
@@ -2799,10 +3218,19 @@ func (f publicFactFields) consortiumAllowed() (bool, bool) {
 		}
 	}
 	if hasTrue {
+		if f.memoizeCanon {
+			f.cachedConsortiumOK, f.cachedConsortiumVal, f.cachedConsortiumHas = true, true, true
+		}
 		return true, true
 	}
 	if hasFalse {
+		if f.memoizeCanon {
+			f.cachedConsortiumOK, f.cachedConsortiumVal, f.cachedConsortiumHas = true, false, true
+		}
 		return false, true
+	}
+	if f.memoizeCanon {
+		f.cachedConsortiumOK, f.cachedConsortiumVal, f.cachedConsortiumHas = true, false, false
 	}
 	return false, false
 }
@@ -2868,7 +3296,10 @@ func (f publicFactFields) catalogItemCategories() []publicCategoryCode {
 	return cats
 }
 
-func (f publicFactFields) rawCategoryCodes() []string {
+func (f *publicFactFields) rawCategoryCodes() []string {
+	if f.cachedRawCatsOK {
+		return f.cachedRawCatsVal
+	}
 	var raw []string
 	for _, sc := range f.SubjectCategories {
 		if c := strings.TrimSpace(sc.Category.Code); c != "" {
@@ -2884,17 +3315,36 @@ func (f publicFactFields) rawCategoryCodes() []string {
 			}
 		}
 	}
-	return canon.FilterBlockedCategories(raw, f.Title.Value)
+	filtered := canon.FilterBlockedCategories(raw, f.Title.Value)
+	if f.memoizeCanon {
+		f.cachedRawCatsVal = filtered
+		f.cachedRawCatsOK = true
+	}
+	return filtered
+}
+
+func (f *publicFactFields) filteredCategories() []string {
+	if f.cachedFilteredCatsOK {
+		return f.cachedFilteredCatsVal
+	}
+	filtered := canon.FilterBlockedCategoriesWithProcCat(f.rawCategoryCodes(), f.Title.Value, f.effectiveProcurementCategory())
+	if f.memoizeCanon {
+		f.cachedFilteredCatsVal = filtered
+		f.cachedFilteredCatsOK = true
+	}
+	return filtered
 }
 
 func (f *publicFactFields) categoryCodes() []string {
 	if f.cachedCatsOK {
 		return f.cachedCatsVal
 	}
-	filtered := canon.FilterBlockedCategoriesWithProcCat(f.rawCategoryCodes(), f.Title.Value, f.effectiveProcurementCategory())
-	f.cachedCatsVal = uniqueCappedStrings(filtered, 8, 128)
-	f.cachedCatsOK = true
-	return f.cachedCatsVal
+	out := uniqueCappedStrings(f.filteredCategories(), 8, 128)
+	if f.memoizeCanon {
+		f.cachedCatsVal = out
+		f.cachedCatsOK = true
+	}
+	return out
 }
 
 func deriveITSubcategoryTags(title string, itemNames, categories []string, procurementCategory string) []string {
@@ -2939,14 +3389,22 @@ func (f publicFactFields) uniqueItemNamesForTags() []string {
 	return out
 }
 
-func (f publicFactFields) semanticTags() []string {
+func (f *publicFactFields) semanticTags() []string {
+	if f.cachedSemanticTagsOK {
+		return f.cachedSemanticTagsVal
+	}
 	tags := deriveITSubcategoryTags(f.Title.Value, f.uniqueItemNamesForTags(), f.categoryCodes(), f.effectiveProcurementCategory())
 	for _, st := range f.SemanticTags {
 		if t := strings.TrimSpace(st.Tag); t != "" {
 			tags = append(tags, t)
 		}
 	}
-	return uniqueCappedStrings(tags, 10, 64)
+	out := uniqueCappedStrings(tags, 10, 64)
+	if f.memoizeCanon {
+		f.cachedSemanticTagsVal = out
+		f.cachedSemanticTagsOK = true
+	}
+	return out
 }
 
 func (f publicFactFields) searchKeywords() []string {
@@ -2991,13 +3449,43 @@ func (f publicFactFields) decisionBriefSummary() string {
 	return truncateUTF8Bytes(f.DecisionBrief.Summary, 1536)
 }
 
-func (f publicFactFields) firstEvaluationMethod() string {
+func (f *publicFactFields) firstEvaluationMethod() string {
+	if f.cachedEvalMethodOK {
+		return f.cachedEvalMethodVal
+	}
 	for _, lot := range f.Lots {
 		if m := truncateUTF8Bytes(lot.EvaluationMethod, 64); m != "" {
+			if f.memoizeCanon {
+				f.cachedEvalMethodVal = m
+				f.cachedEvalMethodOK = true
+			}
 			return m
 		}
 	}
+	if f.memoizeCanon {
+		f.cachedEvalMethodOK = true
+	}
 	return ""
+}
+
+func (f *publicFactFields) buyerSummaryParts() ([]string, string) {
+	if f.cachedBuyerOK {
+		return f.cachedBuyerParts, f.cachedBuyerFallback
+	}
+	var parts []string
+	var fallback string
+	if f.Buyer != nil && strings.TrimSpace(f.Buyer.NameRaw) != "" {
+		parts = canon.SplitConsortiumOrgs(f.Buyer.NameRaw)
+		if len(parts) == 0 {
+			fallback = safeOrgName(f.Buyer)
+		}
+	}
+	if f.memoizeCanon {
+		f.cachedBuyerParts = parts
+		f.cachedBuyerFallback = fallback
+		f.cachedBuyerOK = true
+	}
+	return parts, fallback
 }
 
 func hoistMatchedOrgs(names []string, needles []string) []string {
@@ -3064,14 +3552,14 @@ func buildNoticeHitForQuery(ref searchapi.PublicRef, f *publicFactFields, query 
 		Brands:              uniqueCappedStrings(f.brands(), 8, 512),
 	}
 	if f.Buyer != nil && strings.TrimSpace(f.Buyer.NameRaw) != "" {
-		buyerParts := canon.SplitConsortiumOrgs(f.Buyer.NameRaw)
+		buyerParts, buyerFallback := f.buyerSummaryParts()
 		if len(buyerParts) > 0 {
 			if query.Buyer != "" {
 				buyerParts = hoistMatchedOrgs(buyerParts, orgQueryNeedles(query.Buyer))
 			}
 			summary.Buyer = truncateUTF8Bytes(strings.Join(buyerParts, "、"), 512)
-		} else if buyerName := safeOrgName(f.Buyer); buyerName != "" {
-			summary.Buyer = truncateUTF8Bytes(buyerName, 512)
+		} else if buyerFallback != "" {
+			summary.Buyer = truncateUTF8Bytes(buyerFallback, 512)
 		}
 	}
 	winnerNames, _ := f.winners()
@@ -3306,7 +3794,7 @@ func (f publicFactFields) primaryEvidenceID() string {
 	return ""
 }
 
-func (f publicFactFields) searchableTexts(refID string, winnerNames []string, winnerUSCCs []string) []string {
+func (f *publicFactFields) searchableTexts(refID string, winnerNames []string, winnerUSCCs []string) []string {
 	out := []string{
 		f.Title.Value,
 		refID,

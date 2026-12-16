@@ -791,8 +791,11 @@ var (
 	nonSubjectBuyerPrefixRe = regexp.MustCompile(`^.{2,24}?(?:医疗器械检验(?:研究)?院|食品药品检验(?:研究)?院|药品检验(?:研究)?院|建设工程[\p{Han}]{0,12}(?:总站|监督站|管理站|中心|局))`)
 	nonSubjectITAdminCueRe  = regexp.MustCompile(`(?:院务|政务|应用|软件|系统|国产适配|信创|办公软件|网上超市|电子卖场|信息化|网站|物业|保洁|保安|食堂|餐饮|法律|审计|档案)`)
 	nonSubjectDomainGuardRe = regexp.MustCompile(`(?:医疗器械|检测试剂|检验设备|施工|工程总承包)`)
-	hostProjectMaterialRe   = regexp.MustCompile(`^.{6,80}?(?:工程|项目)(?:[（(][^）)]{1,24}[）)])?(?:施工|总承包|EPC)(?:第?[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ\d一二三四五六七八九十]+(?:标段?|包)(?:[、，,及与和\s]*第?[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ\d一二三四五六七八九十]+(?:标段?|包))*|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ\d一二三四五六七八九十、，,\s]*(?:标段?|包))(.{4,40}?(?:采购|招标|供应|供货)(?:[（(][^）)]{1,24}[）)])?(?:项目)?(?:(?:公开|邀请|竞争性)?(?:招标|采购|磋商|谈判|询价|询比|中标|成交|候选人|结果|更正|变更|澄清|终止|废标|流标|合同)(?:结果)?(?:公告|公示|通知书|信息)?)?)$`)
-	emallGoodsCues          = []string{"网上超市", "电子卖场"}
+	hostProjectMaterialRe    = regexp.MustCompile(`^.{6,80}?(?:工程|项目)(?:[（(][^）)]{1,24}[）)])?(?:施工|总承包|EPC)(?:第?[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ\d一二三四五六七八九十]+(?:标段?|包)(?:[、，,及与和\s]*第?[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ\d一二三四五六七八九十]+(?:标段?|包))*|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ\d一二三四五六七八九十、，,\s]*(?:标段?|包))(.{4,40}?(?:采购|招标|供应|供货)(?:[（(][^）)]{1,24}[）)])?(?:项目)?(?:(?:公开|邀请|竞争性)?(?:招标|采购|磋商|谈判|询价|询比|中标|成交|候选人|结果|更正|变更|澄清|终止|废标|流标|合同)(?:结果)?(?:公告|公示|通知书|信息)?)?)$`)
+	portalTailTagRe          = regexp.MustCompile(`(?:\s*(?:【(?:电子标|网上招标|全流程电子标)】|\[(?:电子标|网上招标|全流程电子标)\]))+$`)
+	echoTailSplitRe          = regexp.MustCompile(`(?:\s*(?:--+|—+|–+|-)\s*)([^\-—–]{8,})$`)
+	hostWorksSubcontractCues = []string{"劳务分包", "专业分包", "工程分包"}
+	emallGoodsCues           = []string{"网上超市", "电子卖场"}
 )
 
 // StripBuyerOrAgencyAboutPrefix strips agency prefix plus generic '<BuyerInstitution>关于<Subject>' prefixes for subject/category classification.
@@ -867,27 +870,50 @@ func maskNonSubjectBuyerPrefix(text string) string {
 	return text
 }
 
-func extractCoreSubjectTitle(title string) string {
-	t := strings.TrimSpace(title)
-	if t == "" {
-		return ""
-	}
-	if m := hostProjectMaterialRe.FindStringSubmatch(t); len(m) == 2 {
-		if trimmed := strings.TrimSpace(m[1]); trimmed != "" {
-			return trimmed
+func stripPortalEchoTail(title string) string {
+	t := strings.TrimSpace(portalTailTagRe.ReplaceAllString(strings.TrimSpace(title), ""))
+	for range 2 {
+		loc := echoTailSplitRe.FindStringSubmatchIndex(t)
+		if len(loc) < 4 {
+			break
 		}
+		tail := strings.TrimSpace(t[loc[2]:loc[3]])
+		prefixPart := strings.TrimSpace(t[:loc[0]])
+		if utf8.RuneCountInString(tail) >= 8 && len(prefixPart) > len(tail) && strings.HasPrefix(prefixPart, tail) {
+			t = prefixPart
+			continue
+		}
+		break
 	}
 	return t
 }
 
-func classificationSubjectTitleWithMeta(title string) (buyerStripped, masked, core string) {
+func extractCoreSubjectTitleWithMeta(title string) (string, bool) {
+	t := stripPortalEchoTail(title)
+	if t == "" {
+		return "", false
+	}
+	if m := hostProjectMaterialRe.FindStringSubmatch(t); len(m) == 2 {
+		if trimmed := strings.TrimSpace(m[1]); trimmed != "" {
+			return trimmed, true
+		}
+	}
+	return t, false
+}
+
+func extractCoreSubjectTitle(title string) string {
+	core, _ := extractCoreSubjectTitleWithMeta(title)
+	return core
+}
+
+func classificationSubjectTitleWithMeta(title string) (buyerStripped, masked, core string, hostIsolated bool) {
 	buyerStripped = StripBuyerOrAgencyAboutPrefix(title)
 	if buyerStripped == "" {
-		return "", "", ""
+		return "", "", "", false
 	}
 	masked = maskNonSubjectBuyerPrefix(buyerStripped)
-	core = extractCoreSubjectTitle(masked)
-	return buyerStripped, masked, core
+	core, hostIsolated = extractCoreSubjectTitleWithMeta(masked)
+	return buyerStripped, masked, core, hostIsolated
 }
 
 // CleanWorkTitle returns the prefix-stripped core title and the institutional-suffix-cleaned working title.
@@ -1065,8 +1091,8 @@ func FilterBlockedCategories(categories []string, title string) []string {
 // FilterBlockedCategoriesWithProcCat filters out blocked categories using two-pass title guards and normalized procurement_category.
 func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat string) []string {
 	ensureInit()
-	buyerStripped, masked, stripped := classificationSubjectTitleWithMeta(title)
-	hostIsolated := stripped != masked
+	buyerStripped, masked, stripped, hostIsolated := classificationSubjectTitleWithMeta(title)
+	hostIsolatedNonWorks := hostIsolated && !containsAnyCanonSubstr(stripped, hostWorksSubcontractCues)
 	strippedWork := cleanWorkTitleCore(stripped)
 	rawTrimmed := strings.TrimSpace(title)
 	// Pass 1: filter non-IT categories first so Pass 2 sees surviving primary non-IT categories.
@@ -1083,11 +1109,11 @@ func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat stri
 				continue
 			}
 		case "construction_engineering":
-			if IsPureAncillaryTitle(stripped) || IsEPCMaterialGoodsTitle(stripped) || hostIsolated {
+			if IsPureAncillaryTitle(stripped) || IsEPCMaterialGoodsTitle(stripped) || hostIsolatedNonWorks {
 				continue
 			}
 		case "water_conservancy_agriculture", "municipal_infrastructure":
-			if hostIsolated && !MatchesPositiveSubject(c, stripped) {
+			if hostIsolatedNonWorks && !MatchesPositiveSubject(c, stripped) {
 				continue
 			}
 		case "security_weak_current":
@@ -1140,7 +1166,7 @@ func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat stri
 // ClassifyTitleSubjectCategories classifies unambiguous procurement titles into up to 3 subject codes.
 func ClassifyTitleSubjectCategories(title string) []string {
 	ensureInit()
-	_, _, text := classificationSubjectTitleWithMeta(title)
+	_, _, text, _ := classificationSubjectTitleWithMeta(title)
 	if text == "" {
 		return nil
 	}
@@ -1538,7 +1564,7 @@ func MatchesWorksInferTitle(title string) bool {
 // IsPureAncillaryTitle reports whether a procurement title represents pure ancillary/consulting/O&M/support services rather than works.
 func IsPureAncillaryTitle(title string) bool {
 	ensureInit()
-	_, _, coreTitle := classificationSubjectTitleWithMeta(title)
+	_, _, coreTitle, _ := classificationSubjectTitleWithMeta(title)
 	stripped := cleanWorkTitleCore(coreTitle)
 	return hasPureEngServiceTitle(stripped) && (!hasWorksConstructionExempt(stripped) || hasEPCTailService(stripped))
 }
@@ -1547,8 +1573,7 @@ func IsPureAncillaryTitle(title string) bool {
 func NormalizeProcurementCategory(rawCat, title string, subjectCats []string) string {
 	ensureInit()
 	cat := strings.TrimSpace(rawCat)
-	_, masked, coreTitle := classificationSubjectTitleWithMeta(title)
-	hostIsolated := coreTitle != masked
+	_, _, coreTitle, hostIsolated := classificationSubjectTitleWithMeta(title)
 	strippedWork := cleanWorkTitleCore(coreTitle)
 	pureEngSvc := IsPureAncillaryTitle(title)
 	consultingOnlySvc := slices.Contains(subjectCats, "consulting_design") &&
@@ -1565,13 +1590,20 @@ func NormalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 	isEmallGoods := containsAnyCanonSubstr(strippedWork, emallGoodsCues) &&
 		!hasWorksConstructionExempt(strippedWork) &&
 		!containsAnyCanonSubstr(strippedWork, taxPCat.civilWorksSafeguardTerms)
-	isHostStrippedGoods := hostIsolated && !hasWorksConstructionExempt(strippedWork)
+	isHostWorksSubcontract := hostIsolated && containsAnyCanonSubstr(strippedWork, hostWorksSubcontractCues)
+	isHostStrippedSvc := hostIsolated &&
+		!isHostWorksSubcontract &&
+		(pureEngSvc || containsAnyCanonSubstr(tLow, taxPCat.servicesInferLow))
+	isHostStrippedGoods := hostIsolated &&
+		!isHostStrippedSvc &&
+		!isHostWorksSubcontract &&
+		!hasWorksConstructionExempt(strippedWork)
 	isExplicitGoodsNoCivil := containsAnyCanonSubstr(strippedWork, taxPCat.explicitGoodsPurchaseTerms) &&
 		!hasWorksConstructionExempt(strippedWork) &&
 		!containsAnyCanonSubstr(strippedWork, taxPCat.civilWorksSafeguardTerms) &&
 		!containsAnyCanonSubstr(tWorkLow, taxPCat.customSoftwareDevLow)
 
-	if cat == "works" && (pureEngSvc || (consultingOnlySvc && !isPackagedSW)) {
+	if cat == "works" && (pureEngSvc || isHostStrippedSvc || (consultingOnlySvc && !isPackagedSW)) {
 		return "services"
 	}
 	if cat == "works" && (isPureMaterialGoods || isExplicitGoodsNoCivil || isEPCMaterialGoods || isPackagedSW || isEmallGoods || isHostStrippedGoods) {
@@ -1584,7 +1616,7 @@ func NormalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 		return "services"
 	}
 	titleGoodsLow := strings.ToLower(strings.ReplaceAll(coreTitle, "无服务器", ""))
-	if cat == "goods" && !pureEngSvc && !consultingOnlySvc && !isPackagedSW && !isPureMaterialGoods && !isEPCMaterialGoods && !isEmallGoods && !isHostStrippedGoods && worksInfer &&
+	if cat == "goods" && !pureEngSvc && !isHostStrippedSvc && !consultingOnlySvc && !isPackagedSW && !isPureMaterialGoods && !isEPCMaterialGoods && !isEmallGoods && !isHostStrippedGoods && worksInfer &&
 		!containsAnyCanonSubstr(strippedWork, taxPCat.explicitGoodsPurchaseTerms) &&
 		!containsAnyCanonSubstr(titleGoodsLow, taxPCat.goodsInferLow) {
 		return "works"
@@ -1592,7 +1624,7 @@ func NormalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 	if cat == "goods" || cat == "works" || cat == "services" {
 		return cat
 	}
-	if pureEngSvc || (consultingOnlySvc && !isPackagedSW) {
+	if pureEngSvc || isHostStrippedSvc || (consultingOnlySvc && !isPackagedSW) {
 		return "services"
 	}
 	if isPureMaterialGoods || isExplicitGoodsNoCivil || isEPCMaterialGoods || isEmallGoods || isHostStrippedGoods {

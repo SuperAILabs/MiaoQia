@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -4679,5 +4680,149 @@ func TestBatchF5UnitRateSumAndEmallMethodParity(t *testing.T) {
 	if got := f.effectiveMethod(); got != "open_tender" {
 		t.Fatalf("expected open_tender preserved, got %q", got)
 	}
+}
+
+func TestFactCanonCacheParityAndRightsIsolation(t *testing.T) {
+	ctx := reqctx.With(context.Background(), reqctx.Context{
+		Principal: reqctx.Principal{ID: "u_cache_test", Kind: "user"},
+		Tenant:    "t1",
+		Cell:      "c1",
+		Purpose:   "interactive",
+	})
+	makeFact := func(id string, ver int64, title, amt, winner string, revoked bool) dataapi.Fact {
+		cls := "public"
+		tags := []string{"public:anhui"}
+		if revoked {
+			cls = "internal"
+			tags = []string{"restricted:internal"}
+		}
+		var f dataapi.Fact
+		f.ID = id
+		f.Version = ver
+		rawProps := map[string]any{
+			"info_domain":          "INF-PROC",
+			"classification":       cls,
+			"rights_tags":          tags,
+			"notice_type":          "award",
+			"procurement_category": "goods",
+			"title":                map[string]any{"value": title},
+			"buyer":                map[string]any{"name_raw": "合肥市第一人民医院"},
+			"subject_categories":   []map[string]any{{"category": map[string]any{"code": "medical_equipment"}}},
+			"award_amount":         map[string]any{"value": amt, "currency": "CNY", "raw": amt + "元"},
+			"lots": []map[string]any{{
+				"lot_key": "1",
+				"bid_results": []map[string]any{{
+					"stage":      "award",
+					"is_winner":  true,
+					"price_kind": "total",
+					"price":      map[string]any{"value": amt, "currency": "CNY"},
+					"bidder":     map[string]any{"name_raw": winner},
+				}},
+			}},
+		}
+		f.AdditionalProps = make(map[string]jx.Raw, len(rawProps))
+		for k, v := range rawProps {
+			b, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.AdditionalProps[k] = jx.Raw(b)
+		}
+		return f
+	}
+
+	factID := "ntc_01M9C000000000000000000001"
+	fV1 := makeFact(factID, 1, "合肥市第一人民医院迈瑞超声诊断仪采购中标公告", "1200000", "深圳迈瑞生物医疗电子股份有限公司", false)
+	fV2 := makeFact(factID, 2, "合肥市第一人民医院GE彩超设备采购更正中标公告", "2400000", "通用电气医疗系统贸易发展(上海)有限公司", false)
+	fRevoked := makeFact(factID, 1, "合肥市第一人民医院迈瑞超声诊断仪采购中标公告", "1200000", "深圳迈瑞生物医疗电子股份有限公司", true)
+
+	type stubReader struct {
+		dataread.Reader
+		stubBatchFactReader
+	}
+	var returnRevoked atomic.Bool
+	var serveV2 atomic.Bool
+	reader := stubReader{
+		stubBatchFactReader: stubBatchFactReader(func(_ context.Context, req dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error) {
+			items := make([]dataapi.Fact, 0, len(req.Items))
+			for _, it := range req.Items {
+				if returnRevoked.Load() {
+					items = append(items, fRevoked)
+				} else if serveV2.Load() && it.Version == 2 {
+					items = append(items, fV2)
+				} else {
+					items = append(items, fV1)
+				}
+			}
+			return &dataapi.FactBatchRead{Basis: req.Basis, Items: items}, nil
+		}),
+	}
+
+	uncached := publicSearchAuthority{
+		discovery: map[string]bool{"public:anhui": true},
+		reader:    reader,
+	}
+	cached := publicSearchAuthority{
+		discovery:  map[string]bool{"public:anhui": true},
+		reader:     reader,
+		canonCache: newFactCanonCache(4),
+	}
+
+	refV1 := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: factID, Version: "1"}
+	refV2 := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: factID, Version: "2"}
+	q := searchapi.PublicQuery{Domain: "INF-PROC", Category: "medical_equipment"}
+
+	missOut, err := uncached.AuthorizePublicSearchDetailed(ctx, q, []searchapi.PublicRef{refV1})
+	if err != nil || len(missOut.Hits) != 1 {
+		t.Fatalf("uncached auth failed: %+v err=%v", missOut, err)
+	}
+	warmOut, err := cached.AuthorizePublicSearchDetailed(ctx, q, []searchapi.PublicRef{refV1})
+	if err != nil || len(warmOut.Hits) != 1 {
+		t.Fatalf("cached first auth failed: %+v err=%v", warmOut, err)
+	}
+	hitOut, err := cached.AuthorizePublicSearchDetailed(ctx, q, []searchapi.PublicRef{refV1})
+	if err != nil || len(hitOut.Hits) != 1 {
+		t.Fatalf("cached second auth failed: %+v err=%v", hitOut, err)
+	}
+	bMiss, _ := json.Marshal(missOut.Hits[0])
+	bWarm, _ := json.Marshal(warmOut.Hits[0])
+	bHit, _ := json.Marshal(hitOut.Hits[0])
+	if !bytes.Equal(bMiss, bWarm) || !bytes.Equal(bMiss, bHit) {
+		t.Fatalf("cache parity mismatch:\nmiss=%s\nwarm=%s\nhit=%s", bMiss, bWarm, bHit)
+	}
+
+	// Version separation: v2 must NOT reuse v1 amount or brands
+	serveV2.Store(true)
+	v2Out, err := cached.AuthorizePublicSearchDetailed(ctx, q, []searchapi.PublicRef{refV2})
+	if err != nil || len(v2Out.Hits) != 1 || v2Out.Hits[0].Summary == nil ||
+		v2Out.Hits[0].Summary.AwardAmountCNY == nil || *v2Out.Hits[0].Summary.AwardAmountCNY != 2400000 ||
+		!slices.Contains(v2Out.Hits[0].Summary.Brands, "GE") || slices.Contains(v2Out.Hits[0].Summary.Brands, "迈瑞") {
+		t.Fatalf("v2 leaked v1 cached fields: %+v err=%v", v2Out, err)
+	}
+
+	// Rights-denied / revoked fact MUST fail closed even when v1 is warm in cache
+	returnRevoked.Store(true)
+	revOut, err := cached.AuthorizePublicSearchDetailed(ctx, q, []searchapi.PublicRef{refV1})
+	if err != nil || len(revOut.Hits) != 0 || !revOut.RightsDeniedOrStale {
+		t.Fatalf("expected warm-cache revoked fact to fail closed with RightsDeniedOrStale=true, got %+v err=%v", revOut, err)
+	}
+	returnRevoked.Store(false)
+
+	// Concurrent -race + LRU/half-eviction pressure test
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(gid int) {
+			defer wg.Done()
+			for i := range 20 {
+				vRef := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: factID, Version: strconv.Itoa(1 + (gid+i)%2)}
+				res, err := cached.AuthorizePublicSearchDetailed(ctx, q, []searchapi.PublicRef{vRef})
+				if err != nil || len(res.Hits) != 1 {
+					t.Errorf("concurrent cache lookup failed: %+v err=%v", res, err)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
 }
 

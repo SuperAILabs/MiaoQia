@@ -168,7 +168,7 @@ func bindPublicSearchQuery(env *runtime.Env, index *search.PublicOpenSearch) err
 	if err != nil {
 		return err
 	}
-	auth := publicSearchAuthority{reader: reader, discovery: discovery}
+	auth := publicSearchAuthority{reader: reader, discovery: discovery, canonCache: newFactCanonCache(2048)}
 	searcher, err := search.NewPublicSearcher(index, auth, key)
 	if err != nil {
 		return err

@@ -160,14 +160,19 @@ def is_ancillary_utility_sublot_title(title: str | None) -> bool:
     return bool(_UTILITY_SUBLOT_RE.search(strip_portal_echo_tail(title)))
 
 
-def extract_core_subject_title(title: str | None) -> str:
-    """Isolate the trailing material/goods purchase subject when preceded by a host construction標 prefix."""
+def extract_core_subject_title_with_meta(title: str | None) -> tuple[str, bool]:
+    """Isolate trailing material/goods subject preceded by a host construction lot prefix, returning (text, host_isolated)."""
     t = strip_portal_echo_tail(title or "")
     if not t:
-        return ""
+        return "", False
     if (m := _HOST_PROJECT_MATERIAL_RE.match(t)) is not None:
-        return m.group(1).strip()
-    return t
+        return m.group(1).strip(), True
+    return t, False
+
+
+def extract_core_subject_title(title: str | None) -> str:
+    """Isolate the trailing material/goods purchase subject when preceded by a host construction標 prefix."""
+    return extract_core_subject_title_with_meta(title)[0]
 
 
 class TitleStructureParser:
@@ -178,4 +183,5 @@ class TitleStructureParser:
     split_top_level_subproject = staticmethod(split_top_level_subproject)
     normalize_subproject_stem = staticmethod(normalize_subproject_stem)
     is_ancillary_utility_sublot_title = staticmethod(is_ancillary_utility_sublot_title)
+    extract_core_subject_title_with_meta = staticmethod(extract_core_subject_title_with_meta)
     extract_core_subject_title = staticmethod(extract_core_subject_title)

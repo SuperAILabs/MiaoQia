@@ -156,4 +156,36 @@ func TestTaxonomyM21Helpers(t *testing.T) {
 	if cats := ClassifyTitleSubjectCategories("浙江省医疗器械检验研究院医用超声诊断仪采购项目"); !slices.Contains(cats, "medical_equipment") {
 		t.Fatalf("expected real medical purchase at 医疗器械检验研究院 to keep medical_equipment, got %v", cats)
 	}
+	// Commit E: echo/portal tags must not falsely trigger hostIsolated on works;
+	// genuine host-lot isolation handles services and keeps subcontracting as works.
+	echoWorks := "汇长大厦地基基础及主体结构加固工程中标信息-汇长大厦地基基础及主体结构加固工程"
+	ebiaoWorks := "新建长沙至赣州高速铁路云贵厦联络线等工程长沙西站公寓综合楼工程施工总价承包招标公告【电子标】"
+	for _, wt := range []string{echoWorks, ebiaoWorks} {
+		if got := NormalizeProcurementCategory("works", wt, []string{"construction_engineering"}); got != "works" {
+			t.Fatalf("NormalizeProcurementCategory(works, %q) = %q, want works", wt, got)
+		}
+		if cats := FilterBlockedCategoriesWithProcCat([]string{"construction_engineering"}, wt, "works"); !slices.Contains(cats, "construction_engineering") {
+			t.Fatalf("FilterBlockedCategoriesWithProcCat(%q) = %v, want construction_engineering kept", wt, cats)
+		}
+	}
+	hostSvc := "中国安能一局老鹰岩二级水电站零星工程施工1标机械租赁服务采购项目招标公告"
+	if got := NormalizeProcurementCategory("works", hostSvc, []string{"construction_engineering"}); got != "services" {
+		t.Fatalf("NormalizeProcurementCategory(works, %q) = %q, want services", hostSvc, got)
+	}
+	hostSub := "中国安能一局阿坝州茂县赤沙较（二期）150MW光伏发电项目施工Ⅱ标光伏场区建安工程劳务分包采购招标公告"
+	if got := NormalizeProcurementCategory("works", hostSub, []string{"construction_engineering"}); got != "works" {
+		t.Fatalf("NormalizeProcurementCategory(works, %q) = %q, want works", hostSub, got)
+	}
+	if cats := FilterBlockedCategoriesWithProcCat([]string{"construction_engineering"}, hostSub, "works"); !slices.Contains(cats, "construction_engineering") {
+		t.Fatalf("FilterBlockedCategoriesWithProcCat(%q) = %v, want construction_engineering kept", hostSub, cats)
+	}
+	for _, gt := range []string{
+		"达州南站站区配套工程施工一标段项目（专业工程暂估价）电梯安装工程设备采购",
+		"嘉兴至枫南市域铁路强电工程施工标段第一批物资采购招标公告",
+		"中铁十六局集团地铁工程有限公司科尔沁左翼后旗 2025 年高标准农田建设项目施工第三标段项目经理部软管及农用滴灌带采购",
+	} {
+		if got := NormalizeProcurementCategory("works", gt, []string{"construction_engineering"}); got != "goods" {
+			t.Fatalf("NormalizeProcurementCategory(works, %q) = %q, want goods", gt, got)
+		}
+	}
 }

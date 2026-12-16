@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 from typing import Any
+from urllib.parse import quote as url_quote
 
 import yaml
 from sqlalchemy import text
@@ -2962,6 +2963,40 @@ def _analytics_amount_sum(buckets: Any) -> float:
     return round(sum(float(b.get("amount_sum_cny") or 0.0) for b in buckets if isinstance(b, dict)), 2)
 
 
+def _fetch_section_pages(
+    base_url: str,
+    object_id: str,
+    section: str,
+    *,
+    headers: dict[str, str],
+    ssl_context: ssl.SSLContext | None,
+    limit: int = 20,
+    max_pages: int = 10,
+) -> tuple[int, list[dict[str, Any]], bool]:
+    """Fetch up to max_pages of a Gateway object section respecting limit<=20 and cursor pagination."""
+    items: list[dict[str, Any]] = []
+    cursor = ""
+    capped = False
+    last_status = 200
+    for _ in range(max_pages):
+        url = f"{base_url}/v1/objects/{object_id}/sections/{section}?limit={limit}"
+        if cursor:
+            url = f"{url}&cursor={url_quote(cursor, safe='')}"
+        st, body = http_json("GET", url, headers=headers, ssl_context=ssl_context)
+        last_status = st
+        if st != 200 or not isinstance(body, dict):
+            return st, items, capped
+        page_items = body.get("items")
+        if isinstance(page_items, list):
+            items.extend(it for it in page_items if isinstance(it, dict))
+        capped = bool(body.get("capped"))
+        next_cursor = str(body.get("next_cursor") or "").strip()
+        if not next_cursor:
+            break
+        cursor = next_cursor
+    return last_status, items, capped
+
+
 def check_inv10_metamorphic_cross_surface(
     dom_db,
     *,
@@ -3139,16 +3174,19 @@ def check_inv10_metamorphic_cross_surface(
 
         # (b) 20 sampled tenders /sections/eligibility slot hygiene
         for ntc_id in tender_ids:
-            st_el, el_body = http_json(
-                "GET",
-                f"{base_url}/v1/objects/{ntc_id}/sections/eligibility?limit=100",
+            st_el, el_items, _ = _fetch_section_pages(
+                base_url,
+                ntc_id,
+                "eligibility",
                 headers=headers,
                 ssl_context=gateway_ssl,
+                limit=20,
+                max_pages=3,
             )
-            if st_el != 200 or not isinstance(el_body, dict):
+            if st_el != 200:
                 failures.append(f"GET /v1/objects/{ntc_id}/sections/eligibility HTTP {st_el}")
                 continue
-            for item in el_body.get("items") or ():
+            for item in el_items:
                 for txt in _iter_eligibility_texts(item):
                     if is_non_eligibility_slot_text(txt):
                         eligibility_leaks.append({"notice_id": ntc_id, "text": txt[:120]})
@@ -3157,11 +3195,14 @@ def check_inv10_metamorphic_cross_surface(
 
         # (c) 30 awarded/contracted pp_ projects 3-way check
         for pp_id, has_member_award in proj_rows:
-            st_l, l_body = http_json(
-                "GET",
-                f"{base_url}/v1/objects/{pp_id}/sections/lots?limit=100",
+            st_l, lots_items, _ = _fetch_section_pages(
+                base_url,
+                pp_id,
+                "lots",
                 headers=headers,
                 ssl_context=gateway_ssl,
+                limit=20,
+                max_pages=5,
             )
             st_s, s_body = http_json(
                 "GET",
@@ -3169,32 +3210,35 @@ def check_inv10_metamorphic_cross_surface(
                 headers=headers,
                 ssl_context=gateway_ssl,
             )
-            st_t, t_body = http_json(
-                "GET",
-                f"{base_url}/v1/objects/{pp_id}/sections/notice_timeline?limit=100",
+            st_t, tl_items, tl_capped = _fetch_section_pages(
+                base_url,
+                pp_id,
+                "notice_timeline",
                 headers=headers,
                 ssl_context=gateway_ssl,
+                limit=20,
+                max_pages=10,
             )
-            lots_items = l_body.get("items") if (st_l == 200 and isinstance(l_body, dict)) else None
             sum_items = s_body.get("items") if (st_s == 200 and isinstance(s_body, dict)) else None
             sum_item = sum_items[0] if isinstance(sum_items, list) and sum_items and isinstance(sum_items[0], dict) else None
-            tl_items = t_body.get("items") if (st_t == 200 and isinstance(t_body, dict)) else None
-            if not isinstance(lots_items, list) or len(lots_items) == 0:
+            if st_l != 200 or len(lots_items) == 0:
                 project_section_failures.append({"project_id": pp_id, "issue": f"lots_empty_or_http_{st_l}"})
                 continue
             if not isinstance(sum_item, dict):
                 project_section_failures.append({"project_id": pp_id, "issue": f"summary_http_{st_s}"})
                 continue
-            if not isinstance(tl_items, list):
+            if st_t != 200:
                 project_section_failures.append({"project_id": pp_id, "issue": f"timeline_http_{st_t}"})
                 continue
             ncnt = int(sum_item.get("notice_count") or 0)
-            if ncnt != len(tl_items):
+            tl_mismatch = (ncnt < len(tl_items) or len(tl_items) != 200) if tl_capped else (ncnt != len(tl_items))
+            if tl_mismatch:
                 project_section_failures.append({
                     "project_id": pp_id,
                     "issue": "notice_count_mismatch",
                     "summary_notice_count": ncnt,
                     "timeline_len": len(tl_items),
+                    "capped": tl_capped,
                 })
             if has_member_award:
                 sum_winners = [w for w in (sum_item.get("winners") or ()) if isinstance(w, dict)]

@@ -6,6 +6,7 @@ from miaoqia.sdk.canon import (
     clean_org_name,
     derive_it_subcategory_tags,
     extract_oem_auth_required,
+    filter_blocked_categories,
     has_oem_auth_positive_cue,
     is_epc_material_goods_title,
     is_non_eligibility_slot_text,
@@ -142,3 +143,24 @@ def test_taxonomy_m3_precision_guards_and_tags():
     med_it = "浙江国际招投标有限公司关于浙江省医疗器械检验研究院院务治理应用国产适配采购项目中标(成交)结果公告"
     assert "medical_equipment" not in classify_title_subject_categories(med_it)
     assert "medical_equipment" in classify_title_subject_categories("浙江省医疗器械检验研究院医用超声诊断仪采购项目")
+
+    # Commit E: portal/echo stripping must NOT trigger host_isolated on works titles;
+    # genuine host-lot isolation must route services and keep subcontracting as works.
+    echo_works = "汇长大厦地基基础及主体结构加固工程中标信息-汇长大厦地基基础及主体结构加固工程"
+    ebiao_works = "新建长沙至赣州高速铁路云贵厦联络线等工程长沙西站公寓综合楼工程施工总价承包招标公告【电子标】"
+    assert normalize_procurement_category("works", echo_works, ["construction_engineering"]) == "works"
+    assert normalize_procurement_category("works", ebiao_works, ["construction_engineering"]) == "works"
+    assert "construction_engineering" in filter_blocked_categories(["construction_engineering"], echo_works, procurement_category="works")
+    assert "construction_engineering" in filter_blocked_categories(["construction_engineering"], ebiao_works, procurement_category="works")
+
+    host_svc = "中国安能一局老鹰岩二级水电站零星工程施工1标机械租赁服务采购项目招标公告"
+    host_sub = "中国安能一局阿坝州茂县赤沙较（二期）150MW光伏发电项目施工Ⅱ标光伏场区建安工程劳务分包采购招标公告"
+    host_goods_1 = "达州南站站区配套工程施工一标段项目（专业工程暂估价）电梯安装工程设备采购"
+    host_goods_2 = "嘉兴至枫南市域铁路强电工程施工标段第一批物资采购招标公告"
+    host_goods_3 = "中铁十六局集团地铁工程有限公司科尔沁左翼后旗 2025 年高标准农田建设项目施工第三标段项目经理部软管及农用滴灌带采购"
+    assert normalize_procurement_category("works", host_svc, ["construction_engineering"]) == "services"
+    assert normalize_procurement_category("works", host_sub, ["construction_engineering"]) == "works"
+    assert "construction_engineering" in filter_blocked_categories(["construction_engineering"], host_sub, procurement_category="works")
+    assert normalize_procurement_category("works", host_goods_1, ["construction_engineering"]) == "goods"
+    assert normalize_procurement_category("works", host_goods_2, ["construction_engineering"]) == "goods"
+    assert normalize_procurement_category("works", host_goods_3, ["construction_engineering"]) == "goods"

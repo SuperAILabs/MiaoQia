@@ -2736,16 +2736,33 @@ def test_m3_inv10_metamorphic_cross_surface_mock_http(gate_dbs):
             self.wfile.write(raw)
 
         def do_GET(self):
-            if "/sections/eligibility" in self.path:
+            from urllib.parse import parse_qs, urlsplit
+
+            parsed = urlsplit(self.path)
+            qs = parse_qs(parsed.query)
+            if "limit" in qs and int(qs["limit"][0]) > 20:
+                raw_err = json.dumps({"status": 400, "detail": "limit must be <= 20"}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw_err)))
+                self.end_headers()
+                self.wfile.write(raw_err)
+                return
+
+            if "/sections/eligibility" in parsed.path:
                 req_txt = "https://ggzy.gz.gov.cn/leaked" if state["leak_elig"] else "具备医疗器械经营许可证"
                 items = [{"lot_key": "1", "requirements": [{"kind": "general", "text": {"value": req_txt}}]}]
                 resp = {"status": "ok", "items": items}
-            elif "/sections/lots" in self.path:
+            elif "/sections/lots" in parsed.path:
                 resp = {"status": "ok", "items": [{"lot_key": "1", "winners": [{"bidder": {"name_raw": "迈瑞"}, "price": {"value": "2400000", "currency": "CNY"}}]}]}
-            elif "/sections/summary" in self.path:
-                resp = {"status": "ok", "items": [{"id": pp_id, "notice_count": 1, "winners": [{"bidder": {"name_raw": "迈瑞"}, "price": {"value": "2400000", "currency": "CNY"}}]}]}
-            elif "/sections/notice_timeline" in self.path:
-                resp = {"status": "ok", "items": [{"id": ntc_id}]}
+            elif "/sections/summary" in parsed.path:
+                resp = {"status": "ok", "items": [{"id": pp_id, "notice_count": 2, "winners": [{"bidder": {"name_raw": "迈瑞"}, "price": {"value": "2400000", "currency": "CNY"}}]}]}
+            elif "/sections/notice_timeline" in parsed.path:
+                cur = (qs.get("cursor") or [""])[0]
+                if not cur:
+                    resp = {"status": "ok", "items": [{"id": ntc_id}], "next_cursor": "page2_tok"}
+                else:
+                    resp = {"status": "ok", "items": [{"id": f"{ntc_id}_2"}]}
             else:
                 resp = {"status": "ok"}
             raw = json.dumps(resp).encode("utf-8")
