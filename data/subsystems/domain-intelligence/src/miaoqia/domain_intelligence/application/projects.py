@@ -1443,6 +1443,8 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                         other_entry["_candidates"],
                         other_entry["_cand_by_name"],
                         c_item,
+                        source_notice_id=str(c_item.get("_source_notice_id") or ""),
+                        orig_lot_key=str(c_item.get("_orig_lot_key") or "1"),
                     )
                 for w_item in k1_entry["_winners"]:
                     BidderMergePolicy.merge_winner_row(

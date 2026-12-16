@@ -443,3 +443,54 @@ def test_batch_e_project_stage_awarded_threshold_and_eligibility_hygiene():
         "bid_submission_at": "2026-12-11T01:00:00Z",
         "doc_obtain_end_at": "2026-12-11T01:00:00Z",
     }
+
+
+def test_build_project_body_collapses_k1_candidate_into_alphanumeric_lot():
+    """Collapsing default lot k:1 candidate rows into alphanumeric lot ZCB1 must pass source_notice_id/orig_lot_key cleanly."""
+    ev_ref = ids.new("ev")
+    prov = {"method": "rule", "extractor": "proc.result-notice@0.2.28", "confidence": 0.95, "evidence_ref": ev_ref}
+    t_prov = {"method": "rule", "extractor": "proc.tender-notice@0.5.22", "confidence": 0.95, "evidence_ref": ids.new("ev")}
+    pid = ids.new("pp")
+    nid1 = ids.new("ntc")
+    nid2 = ids.new("ntc")
+
+    tender = {
+        "id": nid1,
+        "version": 1,
+        "revision_ref": ids.new("exr"),
+        "info_domain": "INF-PROC",
+        "notice_type": "tender",
+        "title": {"value": "某铁路配套工程施工招标公告", "prov": t_prov},
+        "buyer": {"name_raw": "某铁路建设有限公司", "prov": t_prov},
+        "published_at": {"value": "2026-12-01T00:00:00Z", "precision": "second", "prov": t_prov},
+        "lots": [{"lot_key": "ZCB1", "name": {"value": "配套工程", "prov": t_prov}}],
+    }
+    cand = {
+        "id": nid2,
+        "version": 1,
+        "revision_ref": ids.new("exr"),
+        "info_domain": "INF-PROC",
+        "notice_type": "candidate",
+        "title": {"value": "某铁路配套工程施工中标候选人公示", "prov": prov},
+        "buyer": {"name_raw": "某铁路建设有限公司", "prov": prov},
+        "published_at": {"value": "2026-12-10T00:00:00Z", "precision": "second", "prov": prov},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "candidate",
+                "rank": 1,
+                "bidder": {"name_raw": "中铁七局集团有限公司", "prov": prov},
+                "price": {"value": "12000000", "currency": "CNY", "prov": prov},
+                "price_kind": "total",
+            }],
+        }],
+    }
+    body = projects._build_project_body([tender, cand], pid)
+    assert len(body["lots"]) == 1
+    assert body["lots"][0]["lot_key"] == "ZCB1"
+    cands = body["lots"][0]["candidates"]
+    assert len(cands) == 1
+    assert cands[0]["bidder"]["name_raw"] == "中铁七局集团有限公司"
+    assert cands[0]["price"]["value"] == "12000000"
+    assert cands[0]["rank"] == 1
+
