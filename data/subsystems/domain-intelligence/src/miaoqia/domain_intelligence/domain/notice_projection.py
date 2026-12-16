@@ -34,7 +34,7 @@ _SMALL_FACILITY_OUTLIER_CNY = Decimal("2000000000")
 _MIN_VALID_PUBLISHED_AT = datetime(2010, 1, 1, tzinfo=timezone.utc)
 _WANYUAN_TYPO_RE = re.compile(r"\d{7,}(?:\.\d+)?\s*万元")
 _UNIT_RATE_PREFIX_RE = re.compile(
-    r"(?:(?:(?:年|综合|固定|控制)?单价(?:合计|汇总|总计|小计)?(?:报价)?|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])"
+    r"(?:(?:(?:年|综合|固定|控制)?单价(?:\s*(?:总价|合计|汇总|总计|小计))?(?:报价)?|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])"
 )
 _UNIT_RATE_COMPOUND_TOTAL_RE = re.compile(r"单价\s*(?:总价|合计|汇总|总计|小计|报价)")
 _EXPLICIT_TOTAL_PRICE_RE = re.compile(r"(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]")

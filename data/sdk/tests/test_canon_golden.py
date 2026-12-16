@@ -807,3 +807,5 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
     ) == ["water_conservancy_agriculture"]
     assert canon.filter_blocked_categories(["it_software"], "某高校中国知网与北大法宝数据库续订项目") == []
     assert canon.classify_title_subject_categories("某医院骨科植入类耗材及体外诊断试剂采购项目") == ["medical_consumables"]
+    assert canon.classify_title_subject_categories("某医院IVD试剂采购项目") == ["medical_consumables"]
+    assert canon.classify_title_subject_categories("某工程IVD2026项目") == []

@@ -898,7 +898,7 @@ var (
 	tenRat                     = big.NewRat(10, 1)
 	wanyuanTypoPattern         = regexp.MustCompile(`\d{7,}(?:\.\d+)?\s*万元`)
 	emallSmallOrderRe          = regexp.MustCompile(`网上超市|电子卖场|政采云超市|徽采商城|徽采云|商城直购|定点直购|竞价超市|电子商城|网上商城`)
-	unitRatePrefixRe           = regexp.MustCompile(`(?:(?:(?:年|综合|固定|控制)?单价(?:合计|汇总|总计|小计)?(?:报价)?|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])`)
+	unitRatePrefixRe           = regexp.MustCompile(`(?:(?:(?:年|综合|固定|控制)?单价(?:\s*(?:总价|合计|汇总|总计|小计))?(?:报价)?|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])`)
 	unitRateCompoundTotalRe    = regexp.MustCompile(`单价\s*(?:总价|合计|汇总|总计|小计|报价)`)
 	explicitTotalPriceLabelRe  = regexp.MustCompile(`(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]`)
 	subprojectCodeRe           = regexp.MustCompile(`(?:^|[-_/])(XM[0-9]{1,6})(?:$|[-_/])`)

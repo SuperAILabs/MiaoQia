@@ -2650,6 +2650,9 @@ def test_batch_f3_approval_code_region_priority_over_source_area():
     loc_ev = ctx.evidence[fact["location"]["prov"]["evidence_ref"]]
     assert doc.quote(loc_ev["locator"]) == "2408-440983-04-01-123456"
 
+    from miaoqia_pack_procurement.extractors._common import is_unit_rate_price
+    assert is_unit_rate_price("200元", block_prefix="单价 总价：") is True
+
 
 
 

@@ -1256,3 +1256,10 @@ def test_batch_e_fix_budget_tiering_and_sz_ggzy_semicolon_requirements():
     assert ddls["doc_obtain_end"]["at"]["value"] == ddls["bid_submission"]["at"]["value"]
     assert ddls["bid_submission"]["at"]["value"] == "2026-12-10T01:00:00Z"
 
+    em_doc = _doc(
+        "<h1>某单位网上超市询价公告</h1>"
+        "<p>采购人：某机关服务中心</p>"
+    )
+    em_res, _ = _run_and_validate(TenderNoticeExtractor(), em_doc)
+    assert em_res.facts[0]["method"] == "e_mall"
+

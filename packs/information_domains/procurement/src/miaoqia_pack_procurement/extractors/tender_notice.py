@@ -400,7 +400,10 @@ class TenderNoticeExtractor:
                 return emall_m
             return method
         if title is not None:
-            return unique(title.text) or emall_m
+            tm = unique(title.text)
+            if emall_m is not None and (tm is None or tm in ("comparison", "inquiry", "other", "direct")):
+                return emall_m
+            return tm
         return None
 
     def _title(self, doc: Document) -> Span | None:

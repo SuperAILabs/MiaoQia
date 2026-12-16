@@ -242,10 +242,11 @@ def iter_labeled(
 
 
 UNIT_RATE_PREFIX_RE = re.compile(
-    r"(?:(?:年|综合|固定|控制)?单价(?:合计|汇总|总计|小计)?(?:报价)?|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*(?:[：:]|(?:人民币|￥|¥)?\s*[0-9])"
+    r"(?:(?:年|综合|固定|控制)?单价(?:\s*(?:总价|合计|汇总|总计|小计))?(?:报价)?|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*(?:[：:]|(?:人民币|￥|¥)?\s*[0-9])"
 )
+UNIT_RATE_COMPOUND_TOTAL_RE = re.compile(r"单价\s*(?:总价|合计|汇总|总计|小计|报价)")
 EXPLICIT_TOTAL_PRICE_LABEL_RE = re.compile(
-    r"(?<!单价)(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]\s*([^\n，,；;]+)"
+    r"(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]\s*([^\n，,；;]+)"
 )
 _REAGENT_CONSUMABLE_CUE_RE = re.compile(
     r"试剂|耗材|体外诊断|检测试剂|检验试剂|化验|试纸|血透|人份|测试|样本|检测|生物制剂"
@@ -329,7 +330,9 @@ def is_unit_rate_price(
     if header and ("单价" in header or "元/" in header):
         return True
     ctx_text = f"{block_prefix}{text}" if block_prefix else text
-    has_explicit_total = bool(EXPLICIT_TOTAL_PRICE_LABEL_RE.search(ctx_text))
+    has_explicit_total = bool(
+        EXPLICIT_TOTAL_PRICE_LABEL_RE.search(UNIT_RATE_COMPOUND_TOTAL_RE.sub("", ctx_text))
+    )
     if UNIT_RATE_PREFIX_RE.search(ctx_text) and not has_explicit_total:
         return True
     if end_pos is not None and 0 <= end_pos <= len(text):

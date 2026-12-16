@@ -44,6 +44,7 @@ from ._common import (
     MAX_ORG_NAME_BYTES,
     SUBJECT_CATEGORY_SCHEME,
     SUBJECT_CATEGORY_SCHEME_VERSION,
+    UNIT_RATE_COMPOUND_TOTAL_RE,
     UNIT_RATE_INLINE_RE,
     UNIT_RATE_SUFFIX_RE,
     UNIT_RATE_PREFIX_RE,
@@ -189,7 +190,11 @@ def _span_followed_by_unit_price(doc: Document, span) -> bool:
     if UNIT_RATE_INLINE_RE.search(stripped) or UNIT_RATE_SUFFIX_RE.search(stripped):
         return True
     prefix = block_clause_prefix_before_span(doc, span)
-    if prefix and UNIT_RATE_PREFIX_RE.search(prefix) and not EXPLICIT_TOTAL_PRICE_LABEL_RE.search(prefix):
+    if (
+        prefix
+        and UNIT_RATE_PREFIX_RE.search(prefix)
+        and not EXPLICIT_TOTAL_PRICE_LABEL_RE.search(UNIT_RATE_COMPOUND_TOTAL_RE.sub("", prefix))
+    ):
         return True
     block = doc.blocks[span.block] if 0 <= span.block < len(doc.blocks) else None
     if not isinstance(block, dict):

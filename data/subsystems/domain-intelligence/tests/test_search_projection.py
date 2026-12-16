@@ -1259,7 +1259,7 @@ def test_wave5b_projection_hygiene_and_go_python_parity():
         "canon.NormalizeProcurementCategory(",
     ):
         assert auth_lit in go_src
-    assert "单价(?:合计|汇总|总计|小计)?(?:报价)?|费率" in go_src
+    assert "单价(?:\\s*(?:总价|合计|汇总|总计|小计))?(?:报价)?|费率" in go_src
 
     # 1. Pure supervision labeled "works" -> "services", missing proc_cat inferred, unit rate/tiny/school outlier suppressed
     sup_fact = {
