@@ -2319,12 +2319,13 @@ func (s *FactPage) SetNextCursor(val NilString) {
 
 // Ref: #/components/schemas/FactProjectLink
 type FactProjectLink struct {
-	ProjectID       string      `json:"project_id"`
-	Stage           string      `json:"stage"`
-	NoticeCount     int64       `json:"notice_count"`
-	ProjectRegion   OptString   `json:"project_region"`
-	BidSubmissionAt OptDateTime `json:"bid_submission_at"`
-	DocObtainEndAt  OptDateTime `json:"doc_obtain_end_at"`
+	ProjectID                 string      `json:"project_id"`
+	Stage                     string      `json:"stage"`
+	NoticeCount               int64       `json:"notice_count"`
+	ProjectRegion             OptString   `json:"project_region"`
+	ProjectEffectiveAmountCny OptFloat64  `json:"project_effective_amount_cny"`
+	BidSubmissionAt           OptDateTime `json:"bid_submission_at"`
+	DocObtainEndAt            OptDateTime `json:"doc_obtain_end_at"`
 }
 
 // GetProjectID returns the value of ProjectID.
@@ -2345,6 +2346,11 @@ func (s *FactProjectLink) GetNoticeCount() int64 {
 // GetProjectRegion returns the value of ProjectRegion.
 func (s *FactProjectLink) GetProjectRegion() OptString {
 	return s.ProjectRegion
+}
+
+// GetProjectEffectiveAmountCny returns the value of ProjectEffectiveAmountCny.
+func (s *FactProjectLink) GetProjectEffectiveAmountCny() OptFloat64 {
+	return s.ProjectEffectiveAmountCny
 }
 
 // GetBidSubmissionAt returns the value of BidSubmissionAt.
@@ -2375,6 +2381,11 @@ func (s *FactProjectLink) SetNoticeCount(val int64) {
 // SetProjectRegion sets the value of ProjectRegion.
 func (s *FactProjectLink) SetProjectRegion(val OptString) {
 	s.ProjectRegion = val
+}
+
+// SetProjectEffectiveAmountCny sets the value of ProjectEffectiveAmountCny.
+func (s *FactProjectLink) SetProjectEffectiveAmountCny(val OptFloat64) {
+	s.ProjectEffectiveAmountCny = val
 }
 
 // SetBidSubmissionAt sets the value of BidSubmissionAt.

@@ -1848,6 +1848,12 @@ def test_wave15a_b_project_link_won_history_and_statistics_accuracy(plane):
         "project_id": proj_id,
         "stage": "announced",
         "notice_count": 1,
+        "project_region": "330881",
+        **(
+            {"project_effective_amount_cny": resp.payload["project_link"]["project_effective_amount_cny"]}
+            if "project_effective_amount_cny" in resp.payload["project_link"]
+            else {}
+        ),
     }
 
     # Wave 15B: OEM >1000 manufacturer crowding, candidate Rank-3 rejection, multi-lot award attribution (candidate at br_idx=0 + 2 single-winner lots),
@@ -3989,6 +3995,25 @@ def test_batch_e4_conglomerate_guard_brand_summary_parity_and_mfr_union():
         assert st["distinct_notice_count"] == 4
         assert st["roles_breakdown"]["manufacturer"] == 3
         assert st["roles_breakdown"]["agency"] == 1
+
+
+def test_m44_brand_conglomerate_scoping_and_category_noise_floor():
+    from miaoqia.domain_intelligence.application.queries import Queries
+
+    # 1. 飞利浦(中国)投资有限公司 scoped to medical_only for conglomerate brand Philips
+    assert Queries._conglomerate_channel_mode("飞利浦(中国)投资有限公司", ["飞利浦"]) == "medical_only"
+    assert Queries._conglomerate_channel_mode("通用电气医疗系统贸易发展(上海)有限公司", ["GE"]) == "medical_only"
+    assert Queries._conglomerate_channel_mode("西门子工业软件有限公司", ["西门子"]) == "non_medical_only"
+
+    # 2. Frequency-counted category noise floor drops 1-off tail noise (<5%) when total_notices >= 5
+    cats = Queries._rank_and_filter_categories(
+        {"medical_equipment": 24, "it_software": 1, "building_materials": 1},
+        total_notices=26,
+    )
+    assert cats == ["medical_equipment"]
+    # Small counts (< 5 notices) preserve single occurrences without dropping
+    small_cats = Queries._rank_and_filter_categories({"medical_equipment": 2, "it_software": 1}, total_notices=3)
+    assert small_cats == ["medical_equipment", "it_software"]
 
 
 

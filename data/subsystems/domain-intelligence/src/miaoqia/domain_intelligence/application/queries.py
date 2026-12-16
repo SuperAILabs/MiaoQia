@@ -1304,7 +1304,7 @@ class Queries:
                     and isinstance(ref.get("version"), int)
                     and (ref["id"], ref["version"]) in member_contents
                 ]
-                extra: dict[str, str] = dict(derive_project_effective_deadlines(stage, members))
+                extra: dict = dict(derive_project_effective_deadlines(stage, members))
                 finer_reg = resolve_cluster_finer_region(content, members)
                 if (
                     isinstance(finer_reg, str)
@@ -1313,6 +1313,9 @@ class Queries:
                     and not finer_reg.endswith("0000")
                 ):
                     extra["project_region"] = finer_reg
+                p_eff = extract_search_metadata_fields(content).get("effective_amount_cny")
+                if isinstance(p_eff, (int, float)) and not isinstance(p_eff, bool) and 0 < float(p_eff) <= 50_000_000_000:
+                    extra["project_effective_amount_cny"] = round(float(p_eff), 2)
                 project_deadlines_cache[project_id] = extra
             link_entry.update(project_deadlines_cache[project_id])
             links[notice_id] = link_entry
@@ -2526,8 +2529,26 @@ class Queries:
         }
 
     _CONGLOMERATE_SHARED_BRANDS = frozenset({"GE", "西门子", "飞利浦", "东芝", "佳能", "三星", "日立", "富士"})
+    _CONGLOMERATE_MEDICAL_OWNER_ORGS = frozenset({"飞利浦(中国)投资有限公司", "飞利浦（中国）投资有限公司"})
     _MEDICAL_SUBSIDIARY_ORG_RE = re.compile(r"医疗|医学|健康|生命科学|器械|诊断|影像")
+    _MEDICAL_TERM_QUALIFIER_RE = re.compile(r"医疗|医学|健康|healthcare", re.IGNORECASE)
     _NON_MEDICAL_SUBSIDIARY_ORG_RE = re.compile(r"工业|自动化|软件|家电|照明|能源|电梯|电机|机电|轨道|交通|通讯|电子")
+
+    @staticmethod
+    def _rank_and_filter_categories(
+        cat_counts: dict[str, int],
+        total_notices: int,
+        *,
+        limit: int = 32,
+    ) -> list[str]:
+        if not cat_counts:
+            return []
+        ranked = sorted(cat_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        if total_notices >= 5:
+            filtered = [(c, cnt) for c, cnt in ranked if not (cnt == 1 and cnt * 20 < total_notices)]
+            if filtered:
+                ranked = filtered
+        return [c for c, _ in ranked[:limit]]
 
     @classmethod
     def _conglomerate_channel_mode(cls, org_name: str | None, brands: Sequence[str]) -> str | None:
@@ -2535,7 +2556,8 @@ class Queries:
             return None
         if not (set(brands) & cls._CONGLOMERATE_SHARED_BRANDS):
             return None
-        if cls._MEDICAL_SUBSIDIARY_ORG_RE.search(org_name):
+        norm_org = re.sub(r"\s+", "", org_name.strip())
+        if norm_org in cls._CONGLOMERATE_MEDICAL_OWNER_ORGS or cls._MEDICAL_SUBSIDIARY_ORG_RE.search(org_name):
             return "medical_only"
         if cls._NON_MEDICAL_SUBSIDIARY_ORG_RE.search(org_name):
             return "non_medical_only"
@@ -2849,26 +2871,24 @@ class Queries:
                         s_ev = _extract_brand_sample_evidence_ref(ch_contents.get(s_nid) or {}, b_str) or _first_valid_ev_ref(ch_contents.get(s_nid))
                     if not (isinstance(s_ev, str) and _STRICT_EV_ID_RE.fullmatch(s_ev)):
                         continue
-                    cats: list[str] = []
-                    seen_cats: set[str] = set()
+                    cat_counts: dict[str, int] = {}
                     for cat_arr in row["cat_lists"] or ():
                         if isinstance(cat_arr, list):
                             for c_code in cat_arr:
-                                if isinstance(c_code, str) and c_code.strip() and c_code not in seen_cats:
-                                    seen_cats.add(c_code)
-                                    cats.append(c_code.strip())
-                                    if len(cats) >= 32:
-                                        break
-                        if len(cats) >= 32:
-                            break
+                                if isinstance(c_code, str) and c_code.strip():
+                                    ck = c_code.strip()
+                                    cat_counts[ck] = cat_counts.get(ck, 0) + 1
+                    ch_notice_cnt = int(row["notice_count"] or 0)
+                    cats = self._rank_and_filter_categories(cat_counts, ch_notice_cnt)
                     channel_rows.append({
                         "brand": b_str[:128],
                         "source_id": str(row["source_id"]),
-                        "notice_count": int(row["notice_count"] or 0),
+                        "notice_count": ch_notice_cnt,
                         "latest_at": row["latest_at"],
                         "sample_notice_id": s_nid,
                         "sample_evidence_ref": s_ev,
                         "categories": cats,
+                        "category_counts": cat_counts,
                     })
 
         return {"direct_rows": direct_rows, "channel_rows": channel_rows}
@@ -3322,16 +3342,20 @@ class Queries:
         matched_brands: list[str] = []
         matched_alias_by_brand: dict[str, str] = {}
         seen_brands: set[str] = set()
+        med_scoped_brands: set[str] = set()
         for raw_term in terms:
             if not isinstance(raw_term, str):
                 continue
             cleaned = raw_term.strip()
             if not cleaned:
                 continue
+            has_med_qual = bool(self._MEDICAL_TERM_QUALIFIER_RE.search(cleaned))
             for is_med in (True, False):
                 bcls = classify_brand(cleaned, is_medical=is_med)
                 if bcls.tier == "A" and bcls.canonical:
                     matched_alias_by_brand.setdefault(bcls.canonical, cleaned[:128])
+                    if has_med_qual and bcls.canonical in self._CONGLOMERATE_SHARED_BRANDS:
+                        med_scoped_brands.add(bcls.canonical)
                     if bcls.canonical not in seen_brands:
                         seen_brands.add(bcls.canonical)
                         matched_brands.append(bcls.canonical)
@@ -3339,17 +3363,34 @@ class Queries:
                     if not b:
                         continue
                     matched_alias_by_brand.setdefault(b, cleaned[:128])
+                    if has_med_qual and b in self._CONGLOMERATE_SHARED_BRANDS:
+                        med_scoped_brands.add(b)
                     if b not in seen_brands:
                         seen_brands.add(b)
                         matched_brands.append(b)
         if not matched_brands:
             return []
         matched_brands = matched_brands[:limit]
+        med_brands = sorted(med_scoped_brands & set(matched_brands))
+        abl_med_sql = (
+            "AND (NOT (abl.brand = ANY(CAST(:med_brands AS text[]))) OR EXISTS ("
+            "SELECT 1 FROM dom_award_lines al_cg WHERE al_cg.fact_id = abl.fact_id "
+            "AND al_cg.categories && ARRAY['medical_equipment','medical_consumables']::text[]))"
+            if med_brands else ""
+        )
+        fb_med_sql = (
+            "AND (NOT (b.brand = ANY(CAST(:med_brands AS text[]))) "
+            "OR c.categories && ARRAY['medical_equipment','medical_consumables']::text[])"
+            if med_brands else ""
+        )
+        q_params: dict = {"brands": matched_brands}
+        if med_brands:
+            q_params["med_brands"] = med_brands
 
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             abl_rows = conn.execute(
-                text("""
+                text(f"""
                     SELECT
                         abl.brand AS brand,
                         abl.source_id AS source_id,
@@ -3360,23 +3401,27 @@ class Queries:
                         )::bigint AS award_notice_count,
                         max(abl.published_at) AS latest_at,
                         (array_agg(abl.fact_id ORDER BY abl.published_at DESC, abl.fact_id DESC))[1] AS sample_notice_id,
-                        jsonb_agg(COALESCE(al_cats.cats, '{}'::text[])) AS cat_lists
+                        jsonb_agg(COALESCE(al_cats.cats, '{{}}'::text[])) AS cat_lists
                     FROM dom_award_brand_lines abl
                     LEFT JOIN LATERAL (
                         SELECT al.categories AS cats FROM dom_award_lines al WHERE al.fact_id = abl.fact_id LIMIT 1
                     ) al_cats ON true
                     WHERE abl.brand = ANY(CAST(:brands AS text[]))
                       AND abl.is_stage_active = true
+                      {abl_med_sql}
                     GROUP BY abl.brand, abl.source_id
                     ORDER BY notice_count DESC, abl.brand ASC, abl.source_id ASC
                 """),
-                {"brands": matched_brands},
+                q_params,
             ).mappings().all()
             seen_abl_brands = {str(r["brand"]) for r in abl_rows if isinstance(r.get("brand"), str)}
             missing_brands = [b for b in matched_brands if b not in seen_abl_brands]
+            fb_params = {"brands": missing_brands}
+            if med_brands:
+                fb_params["med_brands"] = med_brands
             fallback_rows = (
                 conn.execute(
-                    text("""
+                    text(f"""
                         SELECT
                             b.brand AS brand,
                             c.source_id AS source_id,
@@ -3389,10 +3434,11 @@ class Queries:
                         CROSS JOIN LATERAL unnest(c.brands) AS b(brand)
                         WHERE c.brands && CAST(:brands AS text[])
                           AND b.brand = ANY(CAST(:brands AS text[]))
+                          {fb_med_sql}
                         GROUP BY b.brand, c.source_id
                         ORDER BY notice_count DESC, b.brand ASC, c.source_id ASC
                     """),
-                    {"brands": missing_brands},
+                    fb_params,
                 ).mappings().all()
                 if missing_brands
                 else []
@@ -3404,22 +3450,19 @@ class Queries:
             brand = row["brand"]
             if not isinstance(brand, str) or not brand.strip():
                 continue
-            cats: list[str] = []
-            seen_cats: set[str] = set()
+            cat_counts: dict[str, int] = {}
             for cat_arr in row["cat_lists"] or ():
                 if isinstance(cat_arr, list):
                     for c_code in cat_arr:
-                        if isinstance(c_code, str) and c_code.strip() and c_code not in seen_cats:
-                            seen_cats.add(c_code)
-                            cats.append(c_code.strip())
-                            if len(cats) >= 32:
-                                break
-                if len(cats) >= 32:
-                    break
+                        if isinstance(c_code, str) and c_code.strip():
+                            ck = c_code.strip()
+                            cat_counts[ck] = cat_counts.get(ck, 0) + 1
+            notice_cnt = int(row["notice_count"] or 0)
+            cats = self._rank_and_filter_categories(cat_counts, notice_cnt)
             entry: dict = {
                 "brand": brand.strip()[:128],
                 "source_id": row["source_id"],
-                "notice_count": int(row["notice_count"] or 0),
+                "notice_count": notice_cnt,
                 "award_notice_count": int(row["award_notice_count"] or 0),
                 "latest_at": row["latest_at"],
                 "sample_notice_id": row["sample_notice_id"],

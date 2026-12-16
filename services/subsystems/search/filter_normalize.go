@@ -34,6 +34,7 @@ var (
 	NoticeTypeCodeLabels          = map[string]string{}
 	ProcurementCategoryCodeLabels = map[string]string{}
 	SubjectCategoryCodeLabels     = map[string]string{}
+	MethodCodeLabels              = map[string]string{}
 	ProjectStageCodeLabels        = map[string]string{}
 	CanonicalBrandSpecs           []BrandRuleSpec
 	CanonicalBrandAliasMap        = map[string]string{}
@@ -70,6 +71,7 @@ func init() {
 	copyStringMap(SubjectCategoryAliases, t.SubjectCategories.Aliases)
 	copyStringMap(SubjectCategoryCodeLabels, t.SubjectCategories.Labels)
 	copyStringMap(MethodAliases, t.Methods.Aliases)
+	copyStringMap(MethodCodeLabels, t.Methods.Labels)
 	for code := range t.Methods.Labels {
 		ValidMethodCodes[code] = true
 	}
@@ -97,6 +99,7 @@ func init() {
 		{NoticeTypeCodeLabels, NoticeTypeAliases},
 		{ProcurementCategoryCodeLabels, ProcurementCategoryAliases},
 		{SubjectCategoryCodeLabels, SubjectCategoryAliases},
+		{MethodCodeLabels, MethodAliases},
 		{ProjectStageCodeLabels, ProjectStageAliases},
 	} {
 		for code, label := range pair.labels {

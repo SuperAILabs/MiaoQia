@@ -370,6 +370,7 @@ components:
       properties:
         notice_type: {type: string, minLength: 1, maxLength: 64}
         procurement_category: {type: string, minLength: 1, maxLength: 64}
+        method: {type: string, minLength: 1, maxLength: 64}
         region: {type: string, minLength: 1, maxLength: 64}
         region_name: {type: string, minLength: 1, maxLength: 128}
         cluster_id: {type: string, pattern: '^pcl_[0-9A-HJKMNP-TV-Z]{26}$'}
@@ -386,6 +387,7 @@ components:
         max_price_cny: *amountCny
         award_amount_cny: *amountCny
         effective_amount_cny: *amountCny
+        project_effective_amount_cny: *amountCny
         buyer: {type: string, minLength: 1, maxLength: 512}
         winners:
           type: array
@@ -526,6 +528,7 @@ components:
           maxItems: 32
           items: {$ref: '#/components/schemas/PublicAnalyticsBucket'}
         notice_type_breakdown: *analyticsBreakdown
+        top_methods: *analyticsBuckets
         trend:
           type: array
           maxItems: 1000

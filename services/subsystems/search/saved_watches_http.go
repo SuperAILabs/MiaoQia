@@ -228,7 +228,7 @@ func prepareWatchPatchRequest(r *http.Request) (*http.Request, error) {
 		return r, nil
 	}
 	topChanged := false
-	for _, topNullableKey := range []string{"query", "status", "enabled", "name", "description"} {
+	for _, topNullableKey := range []string{"query", "status", "enabled", "name", "description", "sort", "group_by"} {
 		if rawTopNull, exists := top[topNullableKey]; exists && bytes.Equal(bytes.TrimSpace(rawTopNull), []byte("null")) {
 			delete(top, topNullableKey)
 			topChanged = true

@@ -3554,6 +3554,7 @@ func buildNoticeHitForQuery(ref searchapi.PublicRef, f *publicFactFields, query 
 	summary := &searchapi.PublicHitSummary{
 		NoticeType:          truncateUTF8Bytes(string(f.NoticeType), 64),
 		ProcurementCategory: truncateUTF8Bytes(f.effectiveProcurementCategory(), 64),
+		Method:              truncateUTF8Bytes(f.effectiveMethod(), 64),
 		Region:              truncateUTF8Bytes(reg, 64),
 		RegionName:          regionDisplayName(reg),
 		Categories:          f.categoryCodes(),
@@ -3611,6 +3612,13 @@ func buildNoticeHitForQuery(ref searchapi.PublicRef, f *publicFactFields, query 
 	}
 	if ef, ok := f.deriveEffectiveAmountCNY(); ok {
 		summary.EffectiveAmountCNY = &ef
+	}
+	if f.ProjectLink != nil && f.ProjectLink.ProjectEffectiveAmountCny.Set && f.ProjectLink.ProjectEffectiveAmountCny.Value > 0 {
+		pef := f.ProjectLink.ProjectEffectiveAmountCny.Value
+		summary.ProjectEffectiveAmountCNY = &pef
+	} else if summary.EffectiveAmountCNY != nil {
+		pef := *summary.EffectiveAmountCNY
+		summary.ProjectEffectiveAmountCNY = &pef
 	}
 	if ca, ok := f.consortiumAllowed(); ok {
 		summary.ConsortiumAllowed = &ca
@@ -3678,9 +3686,9 @@ func hasSummaryContent(s *searchapi.PublicHitSummary) bool {
 	if s == nil {
 		return false
 	}
-	return s.NoticeType != "" || s.ProcurementCategory != "" || s.Region != "" || s.RegionName != "" ||
+	return s.NoticeType != "" || s.ProcurementCategory != "" || s.Method != "" || s.Region != "" || s.RegionName != "" ||
 		s.PublishedAt != nil || s.ObservedAt != nil || s.DeadlineAt != nil || s.DocObtainEndAt != nil ||
-		s.BudgetCNY != nil || s.MaxPriceCNY != nil || s.AwardAmountCNY != nil || s.EffectiveAmountCNY != nil ||
+		s.BudgetCNY != nil || s.MaxPriceCNY != nil || s.AwardAmountCNY != nil || s.EffectiveAmountCNY != nil || s.ProjectEffectiveAmountCNY != nil ||
 		s.Buyer != "" || len(s.Winners) > 0 || len(s.Candidates) > 0 || len(s.Categories) > 0 || s.EvaluationMethod != "" ||
 		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEReserved != nil || s.SMEPolicy != "" || len(s.Brands) > 0 ||
 		len(s.SemanticTags) > 0 || len(s.SearchKeywords) > 0 || s.DecisionBrief != "" || len(s.FlexibleAttributes) > 0 ||

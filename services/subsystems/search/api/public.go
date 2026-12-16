@@ -128,9 +128,10 @@ type PublicFlexibleAttribute struct {
 
 // PublicHitSummary contains owner-confirmed metadata for list rendering.
 type PublicHitSummary struct {
-	NoticeType            string                    `json:"notice_type,omitempty"`
-	ProcurementCategory   string                    `json:"procurement_category,omitempty"`
-	Region                string                    `json:"region,omitempty"`
+	NoticeType               string                    `json:"notice_type,omitempty"`
+	ProcurementCategory      string                    `json:"procurement_category,omitempty"`
+	Method                   string                    `json:"method,omitempty"`
+	Region                   string                    `json:"region,omitempty"`
 	RegionName            string                    `json:"region_name,omitempty"`
 	PublishedAt           *time.Time                `json:"published_at,omitempty"`
 	PublishedAtSource     string                    `json:"published_at_source,omitempty"`
@@ -140,9 +141,10 @@ type PublicHitSummary struct {
 	DocObtainEndAt        *time.Time                `json:"doc_obtain_end_at,omitempty"`
 	BudgetCNY             *float64                  `json:"budget_cny,omitempty"`
 	MaxPriceCNY           *float64                  `json:"max_price_cny,omitempty"`
-	AwardAmountCNY        *float64                  `json:"award_amount_cny,omitempty"`
-	EffectiveAmountCNY    *float64                  `json:"effective_amount_cny,omitempty"`
-	Buyer                 string                    `json:"buyer,omitempty"`
+	AwardAmountCNY           *float64                  `json:"award_amount_cny,omitempty"`
+	EffectiveAmountCNY       *float64                  `json:"effective_amount_cny,omitempty"`
+	ProjectEffectiveAmountCNY *float64                 `json:"project_effective_amount_cny,omitempty"`
+	Buyer                    string                    `json:"buyer,omitempty"`
 	Winners               []string                  `json:"winners,omitempty"`
 	Candidates            []string                  `json:"candidates,omitempty"`
 	Categories            []string                  `json:"categories,omitempty"`
@@ -362,6 +364,7 @@ type PublicAnalyticsResponse struct {
 	TopSemanticTags     []PublicAnalyticsBucket     `json:"top_semantic_tags,omitempty"`
 	StageBreakdown      []PublicAnalyticsBucket     `json:"stage_breakdown,omitempty"`
 	NoticeTypeBreakdown []PublicAnalyticsBucket     `json:"notice_type_breakdown,omitempty"`
+	TopMethods          []PublicAnalyticsBucket     `json:"top_methods,omitempty"`
 	Trend               []PublicAnalyticsTrendPoint `json:"trend,omitempty"`
 }
 

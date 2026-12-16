@@ -3689,6 +3689,16 @@ func (s *PublicAnalyticsResponse) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.TopMethods != nil {
+			e.FieldStart("top_methods")
+			e.ArrStart()
+			for _, elem := range s.TopMethods {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.Trend != nil {
 			e.FieldStart("trend")
 			e.ArrStart()
@@ -3700,7 +3710,7 @@ func (s *PublicAnalyticsResponse) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicAnalyticsResponse = [20]string{
+var jsonFieldsNameOfPublicAnalyticsResponse = [21]string{
 	0:  "indexed_as_of",
 	1:  "total_notices",
 	2:  "total_projects",
@@ -3720,7 +3730,8 @@ var jsonFieldsNameOfPublicAnalyticsResponse = [20]string{
 	16: "top_semantic_tags",
 	17: "stage_breakdown",
 	18: "notice_type_breakdown",
-	19: "trend",
+	19: "top_methods",
+	20: "trend",
 }
 
 // Decode decodes PublicAnalyticsResponse from json.
@@ -4004,6 +4015,23 @@ func (s *PublicAnalyticsResponse) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"notice_type_breakdown\"")
+			}
+		case "top_methods":
+			if err := func() error {
+				s.TopMethods = make([]PublicAnalyticsBucket, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem PublicAnalyticsBucket
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.TopMethods = append(s.TopMethods, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"top_methods\"")
 			}
 		case "trend":
 			if err := func() error {
@@ -4553,6 +4581,12 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Method.Set {
+			e.FieldStart("method")
+			s.Method.Encode(e)
+		}
+	}
+	{
 		if s.Region.Set {
 			e.FieldStart("region")
 			s.Region.Encode(e)
@@ -4646,6 +4680,12 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 		if s.EffectiveAmountCny.Set {
 			e.FieldStart("effective_amount_cny")
 			s.EffectiveAmountCny.Encode(e)
+		}
+	}
+	{
+		if s.ProjectEffectiveAmountCny.Set {
+			e.FieldStart("project_effective_amount_cny")
+			s.ProjectEffectiveAmountCny.Encode(e)
 		}
 	}
 	{
@@ -4768,40 +4808,42 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicHitSummary = [33]string{
+var jsonFieldsNameOfPublicHitSummary = [35]string{
 	0:  "notice_type",
 	1:  "procurement_category",
-	2:  "region",
-	3:  "region_name",
-	4:  "cluster_id",
-	5:  "project_id",
-	6:  "project_stage",
-	7:  "project_notice_count",
-	8:  "published_at",
-	9:  "published_at_source",
-	10: "published_at_estimated",
-	11: "observed_at",
-	12: "deadline_at",
-	13: "doc_obtain_end_at",
-	14: "budget_cny",
-	15: "max_price_cny",
-	16: "award_amount_cny",
-	17: "effective_amount_cny",
-	18: "buyer",
-	19: "winners",
-	20: "candidates",
-	21: "categories",
-	22: "evaluation_method",
-	23: "consortium_allowed",
-	24: "authorization_required",
-	25: "sme_reserved",
-	26: "sme_policy",
-	27: "brands",
-	28: "semantic_tags",
-	29: "search_keywords",
-	30: "decision_brief",
-	31: "flexible_attributes",
-	32: "primary_evidence_id",
+	2:  "method",
+	3:  "region",
+	4:  "region_name",
+	5:  "cluster_id",
+	6:  "project_id",
+	7:  "project_stage",
+	8:  "project_notice_count",
+	9:  "published_at",
+	10: "published_at_source",
+	11: "published_at_estimated",
+	12: "observed_at",
+	13: "deadline_at",
+	14: "doc_obtain_end_at",
+	15: "budget_cny",
+	16: "max_price_cny",
+	17: "award_amount_cny",
+	18: "effective_amount_cny",
+	19: "project_effective_amount_cny",
+	20: "buyer",
+	21: "winners",
+	22: "candidates",
+	23: "categories",
+	24: "evaluation_method",
+	25: "consortium_allowed",
+	26: "authorization_required",
+	27: "sme_reserved",
+	28: "sme_policy",
+	29: "brands",
+	30: "semantic_tags",
+	31: "search_keywords",
+	32: "decision_brief",
+	33: "flexible_attributes",
+	34: "primary_evidence_id",
 }
 
 // Decode decodes PublicHitSummary from json.
@@ -4831,6 +4873,16 @@ func (s *PublicHitSummary) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"procurement_category\"")
+			}
+		case "method":
+			if err := func() error {
+				s.Method.Reset()
+				if err := s.Method.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"method\"")
 			}
 		case "region":
 			if err := func() error {
@@ -4991,6 +5043,16 @@ func (s *PublicHitSummary) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"effective_amount_cny\"")
+			}
+		case "project_effective_amount_cny":
+			if err := func() error {
+				s.ProjectEffectiveAmountCny.Reset()
+				if err := s.ProjectEffectiveAmountCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_effective_amount_cny\"")
 			}
 		case "buyer":
 			if err := func() error {

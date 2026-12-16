@@ -133,7 +133,7 @@ def test_exact_dto_for_notice_and_project(plane, export):
         "single_source_supplier", "funding_source",
         "lot_names", "item_names", "item_specs", "brands", "brand_entries", "requirements", "scopes", "sme_policies", "sme_reserved",
         "evaluation_methods", "consortium_allowed", "authorization_required",
-        "budget_cny", "max_price_cny", "award_amount_cny", "effective_amount_cny",
+        "budget_cny", "max_price_cny", "award_amount_cny", "effective_amount_cny", "project_effective_amount_cny",
         "active_budget_cny", "active_max_price_cny", "active_award_amount_cny", "active_effective_amount_cny",
         "candidate_rank1_amount_cny",
         "published_at", "published_at_source", "published_at_estimated", "observed_at", "bid_submission_at", "doc_obtain_end_at", "title",

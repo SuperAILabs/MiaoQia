@@ -1063,6 +1063,9 @@ class Projection:
                             and not finer_reg.endswith("0000")
                         ):
                             meta["_project_region"] = finer_reg
+                        p_eff = _safe_float_cny(extract_search_metadata_fields(doc).get("effective_amount_cny"))
+                        if p_eff is not None and p_eff > 0:
+                            meta["_project_effective_amount_cny"] = p_eff
                         if isinstance(stage_val, str) and stage_val not in TERMINAL_PROJECT_STAGES:
                             if m_contents:
                                 for ts_key, ts_val in derive_project_effective_deadlines(stage_val, m_contents).items():
@@ -1444,8 +1447,11 @@ class Projection:
                     eff_bid = proj_meta.pop("_effective_bid_submission_at", None)
                     eff_doc = proj_meta.pop("_effective_doc_obtain_end_at", None)
                     proj_region = proj_meta.pop("_project_region", None)
+                    proj_eff_amt = proj_meta.pop("_project_effective_amount_cny", None)
                     stage_reopened = bool(proj_meta.pop("_stage_reopened", False))
                     mutation.update(proj_meta)
+                    if isinstance(proj_eff_amt, (int, float)) and not isinstance(proj_eff_amt, bool) and proj_eff_amt > 0:
+                        mutation["project_effective_amount_cny"] = float(proj_eff_amt)
                     cur_reg = mutation.get("region")
                     if (
                         isinstance(proj_region, str)
@@ -1472,6 +1478,8 @@ class Projection:
                     fallback_stage = derive_fallback_project_stage(fact)
                     if fallback_stage:
                         mutation["project_stage"] = fallback_stage
+                if mutation.get("effective_amount_cny") is not None:
+                    mutation.setdefault("project_effective_amount_cny", mutation["effective_amount_cny"])
                 if (
                     fact.get("notice_type") == "award"
                     and mutation.get("project_stage") in ("announced", "amended", "candidate_published")

@@ -84,8 +84,7 @@ func validPublicSortMode(sort api.PublicSort) bool {
 
 func isScoreBasedSort(sort api.PublicSort) bool {
 	switch normalizePublicSort(sort) {
-	case api.PublicSortRelevance, api.PublicSortOpportunity, api.PublicSortResearch,
-		api.PublicSortUrgent, api.PublicSortHighValue:
+	case api.PublicSortRelevance, api.PublicSortOpportunity, api.PublicSortResearch, api.PublicSortUrgent:
 		return true
 	default:
 		return false
@@ -99,7 +98,7 @@ func normalizePublicSort(sort api.PublicSort) api.PublicSort {
 	return sort
 }
 
-func openSearchSort(sort api.PublicSort) []any {
+func openSearchSort(sort api.PublicSort, groupBy api.PublicGroupBy) []any {
 	switch normalizePublicSort(sort) {
 	case api.PublicSortPublishedDesc:
 		return []any{
@@ -111,6 +110,15 @@ func openSearchSort(sort api.PublicSort) []any {
 	case api.PublicSortBudgetDesc:
 		return []any{
 			map[string]any{"effective_amount_cny": map[string]any{"order": "desc", "missing": "_last"}},
+			map[string]string{"key": "asc"},
+		}
+	case api.PublicSortHighValue:
+		amtField := "effective_amount_cny"
+		if groupBy == api.PublicGroupByProject {
+			amtField = "project_effective_amount_cny"
+		}
+		return []any{
+			map[string]any{amtField: map[string]any{"order": "desc", "missing": "_last"}},
 			map[string]string{"key": "asc"},
 		}
 	case api.PublicSortDeadlineAsc:
@@ -441,7 +449,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		"size":             size,
 		"_source":          []string{"ref"},
 		"track_total_hits": 10000,
-		"sort":             openSearchSort(sort),
+		"sort":             openSearchSort(sort, groupBy),
 	}
 	isFirstPage := len(after) == 0 && from == 0
 	if groupBy == api.PublicGroupByProject {
@@ -863,16 +871,6 @@ func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt 
 				},
 				map[string]any{"filter": map[string]any{"range": map[string]any{"bid_submission_at": map[string]any{"lte": origin}}}, "weight": 0.15},
 				map[string]any{"filter": map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "bid_submission_at"}}}}}, "weight": 0.15},
-			},
-		}}
-	case api.PublicSortHighValue:
-		return map[string]any{"function_score": map[string]any{
-			"query":      rankingBaseQuery(boolQuery),
-			"score_mode": "multiply",
-			"boost_mode": "multiply",
-			"functions": []any{
-				map[string]any{"field_value_factor": map[string]any{"field": "effective_amount_cny", "factor": 0.0001, "modifier": "sqrt", "missing": 100}},
-				map[string]any{"exp": map[string]any{"effective_published_at": map[string]any{"origin": origin, "offset": "7d", "scale": "45d", "decay": 0.7}}},
 			},
 		}}
 	default:

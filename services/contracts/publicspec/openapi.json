@@ -1319,6 +1319,13 @@
             "maxItems": 100,
             "type": "array"
           },
+          "top_methods": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAnalyticsBucket"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
           "top_provinces": {
             "items": {
               "$ref": "#/components/schemas/PublicAnalyticsBucket"
@@ -1531,6 +1538,11 @@
             "minimum": 0,
             "type": "number"
           },
+          "method": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
           "notice_type": {
             "maxLength": 64,
             "minLength": 1,
@@ -1548,6 +1560,11 @@
             "maxLength": 64,
             "minLength": 1,
             "type": "string"
+          },
+          "project_effective_amount_cny": {
+            "maximum": 1000000000000000,
+            "minimum": 0,
+            "type": "number"
           },
           "project_id": {
             "pattern": "^pp_[0-9A-HJKMNP-TV-Z]{26}$",

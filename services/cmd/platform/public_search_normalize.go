@@ -503,6 +503,7 @@ func enrichPublicAnalyticsLabels(resp *searchapi.PublicAnalyticsResponse) {
 	labelAnalyticsBuckets(resp.TopCategories, func(v string) string { return search.SubjectCategoryCodeLabels[v] })
 	labelAnalyticsBuckets(resp.StageBreakdown, func(v string) string { return search.ProjectStageCodeLabels[v] })
 	labelAnalyticsBuckets(resp.NoticeTypeBreakdown, func(v string) string { return search.NoticeTypeCodeLabels[v] })
+	labelAnalyticsBuckets(resp.TopMethods, func(v string) string { return search.MethodCodeLabels[v] })
 	labelAnalyticsBuckets(resp.TopBuyers, nil)
 	labelAnalyticsBuckets(resp.TopWinners, nil)
 	labelAnalyticsBuckets(resp.TopCandidates, nil)

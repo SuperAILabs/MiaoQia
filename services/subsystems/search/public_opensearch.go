@@ -110,9 +110,10 @@ type PublicMutation struct {
 	SMEReserved             *bool
 	BudgetCNY               *float64
 	MaxPriceCNY             *float64
-	AwardAmountCNY          *float64
-	EffectiveAmountCNY      *float64
-	ActiveBudgetCNY         *float64
+	AwardAmountCNY           *float64
+	EffectiveAmountCNY       *float64
+	ProjectEffectiveAmountCNY *float64
+	ActiveBudgetCNY          *float64
 	ActiveMaxPriceCNY       *float64
 	ActiveAwardAmountCNY    *float64
 	ActiveEffectiveAmountCNY *float64
@@ -175,9 +176,10 @@ type publicDocument struct {
 	SMEReserved             *bool                `json:"sme_reserved,omitempty"`
 	BudgetCNY                *float64             `json:"budget_cny,omitempty"`
 	MaxPriceCNY              *float64             `json:"max_price_cny,omitempty"`
-	AwardAmountCNY           *float64             `json:"award_amount_cny,omitempty"`
-	EffectiveAmountCNY       *float64             `json:"effective_amount_cny,omitempty"`
-	ActiveBudgetCNY          *float64             `json:"active_budget_cny,omitempty"`
+	AwardAmountCNY            *float64             `json:"award_amount_cny,omitempty"`
+	EffectiveAmountCNY        *float64             `json:"effective_amount_cny,omitempty"`
+	ProjectEffectiveAmountCNY *float64             `json:"project_effective_amount_cny,omitempty"`
+	ActiveBudgetCNY           *float64             `json:"active_budget_cny,omitempty"`
 	ActiveMaxPriceCNY        *float64             `json:"active_max_price_cny,omitempty"`
 	ActiveAwardAmountCNY     *float64             `json:"active_award_amount_cny,omitempty"`
 	ActiveEffectiveAmountCNY *float64             `json:"active_effective_amount_cny,omitempty"`
@@ -248,7 +250,7 @@ func (m PublicMutation) document() (publicDocument, error) {
 	doc := publicDocument{Ref: m.Ref, Key: publicKey(m.Ref), Withdrawn: m.Withdrawn}
 	if !m.Withdrawn {
 		if !validPublicAmount(m.BudgetCNY) || !validPublicAmount(m.MaxPriceCNY) ||
-			!validPublicAmount(m.AwardAmountCNY) || !validPublicAmount(m.EffectiveAmountCNY) ||
+			!validPublicAmount(m.AwardAmountCNY) || !validPublicAmount(m.EffectiveAmountCNY) || !validPublicAmount(m.ProjectEffectiveAmountCNY) ||
 			!validPublicAmount(m.ActiveBudgetCNY) || !validPublicAmount(m.ActiveMaxPriceCNY) ||
 			!validPublicAmount(m.ActiveAwardAmountCNY) || !validPublicAmount(m.ActiveEffectiveAmountCNY) ||
 			!validPublicAmount(m.CandidateRank1AmountCNY) ||
@@ -359,6 +361,7 @@ func (m PublicMutation) document() (publicDocument, error) {
 		doc.MaxPriceCNY = m.MaxPriceCNY
 		doc.AwardAmountCNY = m.AwardAmountCNY
 		doc.EffectiveAmountCNY = m.EffectiveAmountCNY
+		doc.ProjectEffectiveAmountCNY = m.ProjectEffectiveAmountCNY
 		doc.ActiveBudgetCNY = m.ActiveBudgetCNY
 		doc.ActiveMaxPriceCNY = m.ActiveMaxPriceCNY
 		doc.ActiveAwardAmountCNY = m.ActiveAwardAmountCNY
@@ -443,6 +446,7 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "max_price_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "award_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "effective_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
+	      "project_effective_amount_cny": {"type": "double"},
 	      "active_budget_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "active_max_price_cny": {"type": "scaled_float", "scaling_factor": 100},
 	      "active_award_amount_cny": {"type": "scaled_float", "scaling_factor": 100},

@@ -578,9 +578,12 @@ func nestedBuyerOrBrandAgg(size int, path, termField, amountOSField string, amou
 	return buildNestedEntityAgg(path, termField, path+"."+amountOSField, filters, size, rankBy)
 }
 
-func analyticsPrimaryDedupRole(mode api.PublicDedupMode, _ api.PublicAmountField, _ api.PublicQuery) string {
+func analyticsPrimaryDedupRole(mode api.PublicDedupMode, _ api.PublicAmountField, q api.PublicQuery) string {
 	switch mode {
 	case api.PublicDedupModeProject:
+		if q.NoticeType != "" || len(q.NoticeTypes) > 0 || q.ProjectStage != "" {
+			return "stage_rep"
+		}
 		return "cluster_rep"
 	default:
 		return "stage_rep"
@@ -637,6 +640,7 @@ type rawAnalyticsScope struct {
 	TopSemanticTags     *rawAnalyticsTerms       `json:"top_semantic_tags"`
 	StageBreakdown      *rawAnalyticsTerms       `json:"stage_breakdown"`
 	NoticeTypeBreakdown *rawAnalyticsTerms       `json:"notice_type_breakdown"`
+	TopMethods          *rawAnalyticsTerms       `json:"top_methods"`
 	Trend               *rawAnalyticsTrend       `json:"trend"`
 }
 
@@ -701,6 +705,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			"top_cities":         analyticsTermsAgg("region", req.TopN, "[0-9]{2}[0-9]{2}00", regionCityExcludePattern, req.RankBy, sa),
 			"top_categories":     analyticsTermsAgg("categories", req.TopN, "", "", req.RankBy, sa),
 			"top_semantic_tags":  analyticsTermsAgg("semantic_tags.raw", req.TopN, "", "", req.RankBy, sa),
+			"top_methods":        analyticsTermsAgg("method", req.TopN, "", "", req.RankBy, sa),
 			"stage_breakdown":    analyticsTermsAgg("project_stage", 16, "", "", req.RankBy, sa),
 			"trend": map[string]any{
 				"date_histogram": map[string]any{
@@ -960,6 +965,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		TopSemanticTags:     finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopSemanticTags, ag.TopSemanticTags), totalProjects), req.RankBy, req.TopN),
 		StageBreakdown:      finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(stageBreakdownAgg, ag.StageBreakdown), totalProjects), req.RankBy, 16),
 		NoticeTypeBreakdown: finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(ntBreakdownAgg, ag.NoticeTypeBreakdown), totalProjects), req.RankBy, 24),
+		TopMethods:          finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopMethods, ag.TopMethods), totalProjects), req.RankBy, req.TopN),
 		Trend:               trend,
 	}, probeRefs, nil
 }

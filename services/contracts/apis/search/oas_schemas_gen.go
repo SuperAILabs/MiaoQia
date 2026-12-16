@@ -40,13 +40,18 @@ func (s *Bearer) SetRoles(val []string) {
 
 // Ref: #/components/schemas/CreateSavedSearchWatchRequest
 type CreateSavedSearchWatchRequest struct {
-	Name        string                                  `json:"name"`
-	Description OptString                               `json:"description"`
-	Status      OptSavedSearchWatchStatus               `json:"status"`
-	Enabled     OptBool                                 `json:"enabled"`
-	Sort        OptCreateSavedSearchWatchRequestSort    `json:"sort"`
-	GroupBy     OptCreateSavedSearchWatchRequestGroupBy `json:"group_by"`
-	Query       SavedSearchWatchQuery                   `json:"query"`
+	Name        string                    `json:"name"`
+	Description OptString                 `json:"description"`
+	Status      OptSavedSearchWatchStatus `json:"status"`
+	Enabled     OptBool                   `json:"enabled"`
+	// Ordering: relevance (BM25+recency), opportunity (open/urgent tenders), research (awarded/historical
+	// comps), urgent (nearest bid_submission deadline), high_value (amount_cny desc), published_desc,
+	// budget_desc, deadline_asc.
+	Sort OptCreateSavedSearchWatchRequestSort `json:"sort"`
+	// Project collapses cluster siblings to 1 hit per procurement project; none returns uncollapsed
+	// notices.
+	GroupBy OptCreateSavedSearchWatchRequestGroupBy `json:"group_by"`
+	Query   SavedSearchWatchQuery                   `json:"query"`
 }
 
 // GetName returns the value of Name.
@@ -119,6 +124,8 @@ func (s *CreateSavedSearchWatchRequest) SetQuery(val SavedSearchWatchQuery) {
 	s.Query = val
 }
 
+// Project collapses cluster siblings to 1 hit per procurement project; none returns uncollapsed
+// notices.
 type CreateSavedSearchWatchRequestGroupBy string
 
 const (
@@ -160,6 +167,9 @@ func (s *CreateSavedSearchWatchRequestGroupBy) UnmarshalText(data []byte) error 
 	}
 }
 
+// Ordering: relevance (BM25+recency), opportunity (open/urgent tenders), research (awarded/historical
+// comps), urgent (nearest bid_submission deadline), high_value (amount_cny desc), published_desc,
+// budget_desc, deadline_asc.
 type CreateSavedSearchWatchRequestSort string
 
 const (
@@ -1837,12 +1847,17 @@ type PublicAnalyticsRequest struct {
 	// 含边界，before/deadline_before/doc_obtain_before
 	// 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
 	// 按有效金额（预算→最高限价→中标/合同额）筛选。.
-	Query       PublicAnalyticsRequestQuery          `json:"query"`
+	Query PublicAnalyticsRequestQuery `json:"query"`
+	// Monetary measure for amount_stats, trend sums, and top_* rankings; *_cny forms are accepted aliases.
 	AmountField OptPublicAnalyticsRequestAmountField `json:"amount_field"`
-	Interval    OptPublicAnalyticsRequestInterval    `json:"interval"`
-	RankBy      OptPublicAnalyticsRequestRankBy      `json:"rank_by"`
-	DedupMode   OptPublicAnalyticsRequestDedupMode   `json:"dedup_mode"`
-	TopN        OptInt                               `json:"top_n"`
+	// Calendar histogram bucket size in +08:00 (Asia/Shanghai).
+	Interval OptPublicAnalyticsRequestInterval `json:"interval"`
+	// Sort dimension for top_* buckets (notice_count vs distinct project_count vs amount_sum_cny).
+	RankBy OptPublicAnalyticsRequestRankBy `json:"rank_by"`
+	// Auto selects cluster_rep (or stage_rep/budget_active by filter/amount_field); project forces
+	// cluster_rep; stage forces stage_rep; raw disables deduplication.
+	DedupMode OptPublicAnalyticsRequestDedupMode `json:"dedup_mode"`
+	TopN      OptInt                             `json:"top_n"`
 }
 
 // GetQuery returns the value of Query.
@@ -1905,6 +1920,7 @@ func (s *PublicAnalyticsRequest) SetTopN(val OptInt) {
 	s.TopN = val
 }
 
+// Monetary measure for amount_stats, trend sums, and top_* rankings; *_cny forms are accepted aliases.
 type PublicAnalyticsRequestAmountField string
 
 const (
@@ -2002,6 +2018,8 @@ func (s *PublicAnalyticsRequestAmountField) UnmarshalText(data []byte) error {
 	}
 }
 
+// Auto selects cluster_rep (or stage_rep/budget_active by filter/amount_field); project forces
+// cluster_rep; stage forces stage_rep; raw disables deduplication.
 type PublicAnalyticsRequestDedupMode string
 
 const (
@@ -2057,6 +2075,7 @@ func (s *PublicAnalyticsRequestDedupMode) UnmarshalText(data []byte) error {
 	}
 }
 
+// Calendar histogram bucket size in +08:00 (Asia/Shanghai).
 type PublicAnalyticsRequestInterval string
 
 const (
@@ -2114,65 +2133,114 @@ func (s *PublicAnalyticsRequestInterval) UnmarshalText(data []byte) error {
 // 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
 // 按有效金额（预算→最高限价→中标/合同额）筛选。.
 type PublicAnalyticsRequestQuery struct {
-	Kind                  OptPublicAnalyticsRequestQueryKind           `json:"kind"`
-	Text                  OptString                                    `json:"text"`
-	Identifier            OptString                                    `json:"identifier"`
-	Domain                OptString                                    `json:"domain"`
-	KeywordsAny           []string                                     `json:"keywords_any"`
-	KeywordsAll           []string                                     `json:"keywords_all"`
-	ExcludeKeywords       []string                                     `json:"exclude_keywords"`
-	TitleKeywords         []string                                     `json:"title_keywords"`
-	Region                OptString                                    `json:"region"`
-	Regions               []string                                     `json:"regions"`
-	NoticeType            OptString                                    `json:"notice_type"`
-	NoticeTypes           []string                                     `json:"notice_types"`
-	ProcurementCategory   OptString                                    `json:"procurement_category"`
-	ProcurementCategories []string                                     `json:"procurement_categories"`
-	Category              OptString                                    `json:"category"`
-	Categories            []string                                     `json:"categories"`
-	ExcludeCategories     []string                                     `json:"exclude_categories"`
-	Method                OptString                                    `json:"method"`
-	Methods               []string                                     `json:"methods"`
-	ExcludeMethods        []string                                     `json:"exclude_methods"`
-	TradingSystem         OptString                                    `json:"trading_system"`
-	TradingSystems        []string                                     `json:"trading_systems"`
-	Buyer                 OptString                                    `json:"buyer"`
-	Agency                OptString                                    `json:"agency"`
-	ProjectOwner          OptString                                    `json:"project_owner"`
-	Winner                OptString                                    `json:"winner"`
-	ConsortiumRole        OptPublicAnalyticsRequestQueryConsortiumRole `json:"consortium_role"`
-	Candidate             OptString                                    `json:"candidate"`
-	SingleSourceSupplier  OptString                                    `json:"single_source_supplier"`
-	FundingSource         OptString                                    `json:"funding_source"`
-	Brand                 OptString                                    `json:"brand"`
-	Requirement           OptString                                    `json:"requirement"`
-	SmePolicy             OptString                                    `json:"sme_policy"`
-	Tag                   OptString                                    `json:"tag"`
-	Tags                  []string                                     `json:"tags"`
-	EvaluationMethod      OptString                                    `json:"evaluation_method"`
-	EvaluationMethods     []string                                     `json:"evaluation_methods"`
-	ConsortiumAllowed     OptBool                                      `json:"consortium_allowed"`
-	AuthorizationRequired OptBool                                      `json:"authorization_required"`
-	SmeReserved           OptBool                                      `json:"sme_reserved"`
-	ExcludeSmeReserved    OptBool                                      `json:"exclude_sme_reserved"`
-	MinBudgetCny          OptFloat64                                   `json:"min_budget_cny"`
-	MaxBudgetCny          OptFloat64                                   `json:"max_budget_cny"`
-	MinMaxPriceCny        OptFloat64                                   `json:"min_max_price_cny"`
-	MaxMaxPriceCny        OptFloat64                                   `json:"max_max_price_cny"`
-	MinAwardCny           OptFloat64                                   `json:"min_award_cny"`
-	MaxAwardCny           OptFloat64                                   `json:"max_award_cny"`
-	MinAmountCny          OptFloat64                                   `json:"min_amount_cny"`
-	MaxAmountCny          OptFloat64                                   `json:"max_amount_cny"`
-	From                  OptDateTime                                  `json:"from"`
-	Before                OptDateTime                                  `json:"before"`
-	DeadlineFrom          OptDateTime                                  `json:"deadline_from"`
-	DeadlineBefore        OptDateTime                                  `json:"deadline_before"`
-	DocObtainFrom         OptDateTime                                  `json:"doc_obtain_from"`
-	DocObtainBefore       OptDateTime                                  `json:"doc_obtain_before"`
-	ProjectID             OptString                                    `json:"project_id"`
-	ProjectStage          OptString                                    `json:"project_stage"`
-	ProjectStages         []string                                     `json:"project_stages"`
-	ExcludeProjectStages  []string                                     `json:"exclude_project_stages"`
+	Kind            OptPublicAnalyticsRequestQueryKind `json:"kind"`
+	Text            OptString                          `json:"text"`
+	Identifier      OptString                          `json:"identifier"`
+	Domain          OptString                          `json:"domain"`
+	KeywordsAny     []string                           `json:"keywords_any"`
+	KeywordsAll     []string                           `json:"keywords_all"`
+	ExcludeKeywords []string                           `json:"exclude_keywords"`
+	TitleKeywords   []string                           `json:"title_keywords"`
+	Region          OptString                          `json:"region"`
+	Regions         []string                           `json:"regions"`
+	// 公告类型标准编码：intent, plan, prequalification, tender, negotiation, consultation,
+	// inquiry, single_source, framework, amendment, clarification, termination, candidate, award, failure,
+	// contract, acceptance, price_limit, supplier_enrollment（支持中文别名自动归一）.
+	NoticeType OptString `json:"notice_type"`
+	// 公告类型编码列表（OR 语义）：intent, plan, prequalification, tender, negotiation,
+	// consultation, inquiry, single_source, framework, amendment, clarification, termination, candidate,
+	// award, failure, contract, acceptance, price_limit,
+	// supplier_enrollment（支持中文别名自动归一）.
+	NoticeTypes []string `json:"notice_types"`
+	// 品目大类编码：goods, works, services（支持 货物/工程/服务 自动归一）.
+	ProcurementCategory OptString `json:"procurement_category"`
+	// 品目大类编码列表（OR 语义）：goods, works, services（支持 货物/工程/服务
+	// 自动归一）.
+	ProcurementCategories []string `json:"procurement_categories"`
+	// 行业主题分类标准编码：medical_equipment, medical_consumables, it_software,
+	// security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture,
+	// environmental_protection, construction_engineering, consulting_design, property_service,
+	// transport_logistics, financial_legal_admin, industrial_equipment, education_research,
+	// building_materials, office_supplies, food_catering, vehicles_fuel,
+	// other（支持中文别名自动归一）.
+	Category OptString `json:"category"`
+	// 行业主题分类编码列表（OR 语义）：medical_equipment, medical_consumables, it_software,
+	// security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture,
+	// environmental_protection, construction_engineering, consulting_design, property_service,
+	// transport_logistics, financial_legal_admin, industrial_equipment, education_research,
+	// building_materials, office_supplies, food_catering, vehicles_fuel,
+	// other（支持中文别名自动归一）.
+	Categories []string `json:"categories"`
+	// 行业主题分类编码列表（OR 语义）：medical_equipment, medical_consumables, it_software,
+	// security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture,
+	// environmental_protection, construction_engineering, consulting_design, property_service,
+	// transport_logistics, financial_legal_admin, industrial_equipment, education_research,
+	// building_materials, office_supplies, food_catering, vehicles_fuel,
+	// other（支持中文别名自动归一）.
+	ExcludeCategories []string `json:"exclude_categories"`
+	// 采购方式编码：open_tender, invited_tender, negotiation, consultation, inquiry, single_source,
+	// framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）.
+	Method OptString `json:"method"`
+	// 采购方式编码列表（OR 语义）：open_tender, invited_tender, negotiation, consultation,
+	// inquiry, single_source, framework, comparison, direct, e_mall, selection,
+	// other（支持中文别名自动归一）.
+	Methods []string `json:"methods"`
+	// 采购方式编码列表（OR 语义）：open_tender, invited_tender, negotiation, consultation,
+	// inquiry, single_source, framework, comparison, direct, e_mall, selection,
+	// other（支持中文别名自动归一）.
+	ExcludeMethods []string `json:"exclude_methods"`
+	// 交易体制编码：government_procurement, construction_bidding, soe_procurement.
+	TradingSystem OptString `json:"trading_system"`
+	// 交易体制编码列表：government_procurement, construction_bidding, soe_procurement.
+	TradingSystems       []string                                     `json:"trading_systems"`
+	Buyer                OptString                                    `json:"buyer"`
+	Agency               OptString                                    `json:"agency"`
+	ProjectOwner         OptString                                    `json:"project_owner"`
+	Winner               OptString                                    `json:"winner"`
+	ConsortiumRole       OptPublicAnalyticsRequestQueryConsortiumRole `json:"consortium_role"`
+	Candidate            OptString                                    `json:"candidate"`
+	SingleSourceSupplier OptString                                    `json:"single_source_supplier"`
+	FundingSource        OptString                                    `json:"funding_source"`
+	Brand                OptString                                    `json:"brand"`
+	Requirement          OptString                                    `json:"requirement"`
+	SmePolicy            OptString                                    `json:"sme_policy"`
+	Tag                  OptString                                    `json:"tag"`
+	Tags                 []string                                     `json:"tags"`
+	// 评标方法编码：comprehensive_scoring, lowest_price, other.
+	EvaluationMethod OptString `json:"evaluation_method"`
+	// 评标方法编码列表：comprehensive_scoring, lowest_price, other.
+	EvaluationMethods     []string    `json:"evaluation_methods"`
+	ConsortiumAllowed     OptBool     `json:"consortium_allowed"`
+	AuthorizationRequired OptBool     `json:"authorization_required"`
+	SmeReserved           OptBool     `json:"sme_reserved"`
+	ExcludeSmeReserved    OptBool     `json:"exclude_sme_reserved"`
+	MinBudgetCny          OptFloat64  `json:"min_budget_cny"`
+	MaxBudgetCny          OptFloat64  `json:"max_budget_cny"`
+	MinMaxPriceCny        OptFloat64  `json:"min_max_price_cny"`
+	MaxMaxPriceCny        OptFloat64  `json:"max_max_price_cny"`
+	MinAwardCny           OptFloat64  `json:"min_award_cny"`
+	MaxAwardCny           OptFloat64  `json:"max_award_cny"`
+	MinAmountCny          OptFloat64  `json:"min_amount_cny"`
+	MaxAmountCny          OptFloat64  `json:"max_amount_cny"`
+	From                  OptDateTime `json:"from"`
+	Before                OptDateTime `json:"before"`
+	DeadlineFrom          OptDateTime `json:"deadline_from"`
+	DeadlineBefore        OptDateTime `json:"deadline_before"`
+	DocObtainFrom         OptDateTime `json:"doc_obtain_from"`
+	DocObtainBefore       OptDateTime `json:"doc_obtain_before"`
+	ProjectID             OptString   `json:"project_id"`
+	// 项目生命周期阶段编码：intent, announced, amended, evaluating, candidate_published,
+	// awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed,
+	// partially_accepted, acceptance_pending（支持中文别名自动归一）.
+	ProjectStage OptString `json:"project_stage"`
+	// 项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating,
+	// candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted,
+	// acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）.
+	ProjectStages []string `json:"project_stages"`
+	// 项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating,
+	// candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted,
+	// acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）.
+	ExcludeProjectStages []string `json:"exclude_project_stages"`
 }
 
 // GetKind returns the value of Kind.
@@ -2861,6 +2929,7 @@ func (s *PublicAnalyticsRequestQueryKind) UnmarshalText(data []byte) error {
 	}
 }
 
+// Sort dimension for top_* buckets (notice_count vs distinct project_count vs amount_sum_cny).
 type PublicAnalyticsRequestRankBy string
 
 const (
@@ -2911,12 +2980,16 @@ func (s *PublicAnalyticsRequestRankBy) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/PublicAnalyticsResponse
 type PublicAnalyticsResponse struct {
-	IndexedAsOf         time.Time                           `json:"indexed_as_of"`
-	TotalNotices        int64                               `json:"total_notices"`
-	TotalProjects       int64                               `json:"total_projects"`
-	AmountField         PublicAnalyticsResponseAmountField  `json:"amount_field"`
-	Interval            PublicAnalyticsResponseInterval     `json:"interval"`
-	RankBy              PublicAnalyticsResponseRankBy       `json:"rank_by"`
+	IndexedAsOf   time.Time                          `json:"indexed_as_of"`
+	TotalNotices  int64                              `json:"total_notices"`
+	TotalProjects int64                              `json:"total_projects"`
+	AmountField   PublicAnalyticsResponseAmountField `json:"amount_field"`
+	// Calendar histogram bucket size in +08:00 (Asia/Shanghai).
+	Interval PublicAnalyticsResponseInterval `json:"interval"`
+	// Sort dimension for top_* buckets (notice_count vs distinct project_count vs amount_sum_cny).
+	RankBy PublicAnalyticsResponseRankBy `json:"rank_by"`
+	// Auto selects cluster_rep (or stage_rep/budget_active by filter/amount_field); project forces
+	// cluster_rep; stage forces stage_rep; raw disables deduplication.
 	DedupMode           OptPublicAnalyticsResponseDedupMode `json:"dedup_mode"`
 	AmountStats         PublicAmountStats                   `json:"amount_stats"`
 	TopBuyers           []PublicAnalyticsBucket             `json:"top_buyers"`
@@ -2930,6 +3003,7 @@ type PublicAnalyticsResponse struct {
 	TopSemanticTags     []PublicAnalyticsBucket             `json:"top_semantic_tags"`
 	StageBreakdown      []PublicAnalyticsBucket             `json:"stage_breakdown"`
 	NoticeTypeBreakdown []PublicAnalyticsBucket             `json:"notice_type_breakdown"`
+	TopMethods          []PublicAnalyticsBucket             `json:"top_methods"`
 	Trend               []PublicAnalyticsTrendPoint         `json:"trend"`
 }
 
@@ -3026,6 +3100,11 @@ func (s *PublicAnalyticsResponse) GetStageBreakdown() []PublicAnalyticsBucket {
 // GetNoticeTypeBreakdown returns the value of NoticeTypeBreakdown.
 func (s *PublicAnalyticsResponse) GetNoticeTypeBreakdown() []PublicAnalyticsBucket {
 	return s.NoticeTypeBreakdown
+}
+
+// GetTopMethods returns the value of TopMethods.
+func (s *PublicAnalyticsResponse) GetTopMethods() []PublicAnalyticsBucket {
+	return s.TopMethods
 }
 
 // GetTrend returns the value of Trend.
@@ -3128,6 +3207,11 @@ func (s *PublicAnalyticsResponse) SetNoticeTypeBreakdown(val []PublicAnalyticsBu
 	s.NoticeTypeBreakdown = val
 }
 
+// SetTopMethods sets the value of TopMethods.
+func (s *PublicAnalyticsResponse) SetTopMethods(val []PublicAnalyticsBucket) {
+	s.TopMethods = val
+}
+
 // SetTrend sets the value of Trend.
 func (s *PublicAnalyticsResponse) SetTrend(val []PublicAnalyticsTrendPoint) {
 	s.Trend = val
@@ -3195,6 +3279,8 @@ func (s *PublicAnalyticsResponseAmountField) UnmarshalText(data []byte) error {
 	}
 }
 
+// Auto selects cluster_rep (or stage_rep/budget_active by filter/amount_field); project forces
+// cluster_rep; stage forces stage_rep; raw disables deduplication.
 type PublicAnalyticsResponseDedupMode string
 
 const (
@@ -3250,6 +3336,7 @@ func (s *PublicAnalyticsResponseDedupMode) UnmarshalText(data []byte) error {
 	}
 }
 
+// Calendar histogram bucket size in +08:00 (Asia/Shanghai).
 type PublicAnalyticsResponseInterval string
 
 const (
@@ -3298,6 +3385,7 @@ func (s *PublicAnalyticsResponseInterval) UnmarshalText(data []byte) error {
 	}
 }
 
+// Sort dimension for top_* buckets (notice_count vs distinct project_count vs amount_sum_cny).
 type PublicAnalyticsResponseRankBy string
 
 const (
@@ -3433,39 +3521,41 @@ func (s *PublicFacetBucket) SetCount(val int64) {
 
 // Ref: #/components/schemas/PublicHitSummary
 type PublicHitSummary struct {
-	NoticeType            OptString                                `json:"notice_type"`
-	ProcurementCategory   OptString                                `json:"procurement_category"`
-	Region                OptString                                `json:"region"`
-	RegionName            OptString                                `json:"region_name"`
-	ClusterID             OptString                                `json:"cluster_id"`
-	ProjectID             OptString                                `json:"project_id"`
-	ProjectStage          OptString                                `json:"project_stage"`
-	ProjectNoticeCount    OptInt64                                 `json:"project_notice_count"`
-	PublishedAt           OptDateTime                              `json:"published_at"`
-	PublishedAtSource     OptPublicHitSummaryPublishedAtSource     `json:"published_at_source"`
-	PublishedAtEstimated  OptBool                                  `json:"published_at_estimated"`
-	ObservedAt            OptDateTime                              `json:"observed_at"`
-	DeadlineAt            OptDateTime                              `json:"deadline_at"`
-	DocObtainEndAt        OptDateTime                              `json:"doc_obtain_end_at"`
-	BudgetCny             OptFloat64                               `json:"budget_cny"`
-	MaxPriceCny           OptFloat64                               `json:"max_price_cny"`
-	AwardAmountCny        OptFloat64                               `json:"award_amount_cny"`
-	EffectiveAmountCny    OptFloat64                               `json:"effective_amount_cny"`
-	Buyer                 OptString                                `json:"buyer"`
-	Winners               []string                                 `json:"winners"`
-	Candidates            []string                                 `json:"candidates"`
-	Categories            []string                                 `json:"categories"`
-	EvaluationMethod      OptString                                `json:"evaluation_method"`
-	ConsortiumAllowed     OptBool                                  `json:"consortium_allowed"`
-	AuthorizationRequired OptBool                                  `json:"authorization_required"`
-	SmeReserved           OptBool                                  `json:"sme_reserved"`
-	SmePolicy             OptString                                `json:"sme_policy"`
-	Brands                []string                                 `json:"brands"`
-	SemanticTags          []string                                 `json:"semantic_tags"`
-	SearchKeywords        []string                                 `json:"search_keywords"`
-	DecisionBrief         OptString                                `json:"decision_brief"`
-	FlexibleAttributes    []PublicHitSummaryFlexibleAttributesItem `json:"flexible_attributes"`
-	PrimaryEvidenceID     OptString                                `json:"primary_evidence_id"`
+	NoticeType                OptString                                `json:"notice_type"`
+	ProcurementCategory       OptString                                `json:"procurement_category"`
+	Method                    OptString                                `json:"method"`
+	Region                    OptString                                `json:"region"`
+	RegionName                OptString                                `json:"region_name"`
+	ClusterID                 OptString                                `json:"cluster_id"`
+	ProjectID                 OptString                                `json:"project_id"`
+	ProjectStage              OptString                                `json:"project_stage"`
+	ProjectNoticeCount        OptInt64                                 `json:"project_notice_count"`
+	PublishedAt               OptDateTime                              `json:"published_at"`
+	PublishedAtSource         OptPublicHitSummaryPublishedAtSource     `json:"published_at_source"`
+	PublishedAtEstimated      OptBool                                  `json:"published_at_estimated"`
+	ObservedAt                OptDateTime                              `json:"observed_at"`
+	DeadlineAt                OptDateTime                              `json:"deadline_at"`
+	DocObtainEndAt            OptDateTime                              `json:"doc_obtain_end_at"`
+	BudgetCny                 OptFloat64                               `json:"budget_cny"`
+	MaxPriceCny               OptFloat64                               `json:"max_price_cny"`
+	AwardAmountCny            OptFloat64                               `json:"award_amount_cny"`
+	EffectiveAmountCny        OptFloat64                               `json:"effective_amount_cny"`
+	ProjectEffectiveAmountCny OptFloat64                               `json:"project_effective_amount_cny"`
+	Buyer                     OptString                                `json:"buyer"`
+	Winners                   []string                                 `json:"winners"`
+	Candidates                []string                                 `json:"candidates"`
+	Categories                []string                                 `json:"categories"`
+	EvaluationMethod          OptString                                `json:"evaluation_method"`
+	ConsortiumAllowed         OptBool                                  `json:"consortium_allowed"`
+	AuthorizationRequired     OptBool                                  `json:"authorization_required"`
+	SmeReserved               OptBool                                  `json:"sme_reserved"`
+	SmePolicy                 OptString                                `json:"sme_policy"`
+	Brands                    []string                                 `json:"brands"`
+	SemanticTags              []string                                 `json:"semantic_tags"`
+	SearchKeywords            []string                                 `json:"search_keywords"`
+	DecisionBrief             OptString                                `json:"decision_brief"`
+	FlexibleAttributes        []PublicHitSummaryFlexibleAttributesItem `json:"flexible_attributes"`
+	PrimaryEvidenceID         OptString                                `json:"primary_evidence_id"`
 }
 
 // GetNoticeType returns the value of NoticeType.
@@ -3476,6 +3566,11 @@ func (s *PublicHitSummary) GetNoticeType() OptString {
 // GetProcurementCategory returns the value of ProcurementCategory.
 func (s *PublicHitSummary) GetProcurementCategory() OptString {
 	return s.ProcurementCategory
+}
+
+// GetMethod returns the value of Method.
+func (s *PublicHitSummary) GetMethod() OptString {
+	return s.Method
 }
 
 // GetRegion returns the value of Region.
@@ -3556,6 +3651,11 @@ func (s *PublicHitSummary) GetAwardAmountCny() OptFloat64 {
 // GetEffectiveAmountCny returns the value of EffectiveAmountCny.
 func (s *PublicHitSummary) GetEffectiveAmountCny() OptFloat64 {
 	return s.EffectiveAmountCny
+}
+
+// GetProjectEffectiveAmountCny returns the value of ProjectEffectiveAmountCny.
+func (s *PublicHitSummary) GetProjectEffectiveAmountCny() OptFloat64 {
+	return s.ProjectEffectiveAmountCny
 }
 
 // GetBuyer returns the value of Buyer.
@@ -3643,6 +3743,11 @@ func (s *PublicHitSummary) SetProcurementCategory(val OptString) {
 	s.ProcurementCategory = val
 }
 
+// SetMethod sets the value of Method.
+func (s *PublicHitSummary) SetMethod(val OptString) {
+	s.Method = val
+}
+
 // SetRegion sets the value of Region.
 func (s *PublicHitSummary) SetRegion(val OptString) {
 	s.Region = val
@@ -3721,6 +3826,11 @@ func (s *PublicHitSummary) SetAwardAmountCny(val OptFloat64) {
 // SetEffectiveAmountCny sets the value of EffectiveAmountCny.
 func (s *PublicHitSummary) SetEffectiveAmountCny(val OptFloat64) {
 	s.EffectiveAmountCny = val
+}
+
+// SetProjectEffectiveAmountCny sets the value of ProjectEffectiveAmountCny.
+func (s *PublicHitSummary) SetProjectEffectiveAmountCny(val OptFloat64) {
+	s.ProjectEffectiveAmountCny = val
 }
 
 // SetBuyer sets the value of Buyer.
@@ -4313,8 +4423,13 @@ type PublicSearchRequest struct {
 	// 含边界，before/deadline_before/doc_obtain_before
 	// 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
 	// 按有效金额（预算→最高限价→中标/合同额）筛选。.
-	Query    PublicSearchRequestQuery      `json:"query"`
-	Sort     OptPublicSearchRequestSort    `json:"sort"`
+	Query PublicSearchRequestQuery `json:"query"`
+	// Ordering: relevance (BM25+recency), opportunity (open/urgent tenders), research (awarded/historical
+	// comps), urgent (nearest bid_submission deadline), high_value (amount_cny desc), published_desc,
+	// budget_desc, deadline_asc.
+	Sort OptPublicSearchRequestSort `json:"sort"`
+	// Project collapses cluster siblings to 1 hit per procurement project; none returns uncollapsed
+	// notices.
 	GroupBy  OptPublicSearchRequestGroupBy `json:"group_by"`
 	PageSize OptInt                        `json:"page_size"`
 	Cursor   OptString                     `json:"cursor"`
@@ -4370,6 +4485,8 @@ func (s *PublicSearchRequest) SetCursor(val OptString) {
 	s.Cursor = val
 }
 
+// Project collapses cluster siblings to 1 hit per procurement project; none returns uncollapsed
+// notices.
 type PublicSearchRequestGroupBy string
 
 const (
@@ -4420,65 +4537,114 @@ func (s *PublicSearchRequestGroupBy) UnmarshalText(data []byte) error {
 // 排除边界。金额单位为人民币元（CNY）；min_amount_cny/max_amount_cny
 // 按有效金额（预算→最高限价→中标/合同额）筛选。.
 type PublicSearchRequestQuery struct {
-	Kind                  OptPublicSearchRequestQueryKind           `json:"kind"`
-	Text                  OptString                                 `json:"text"`
-	Identifier            OptString                                 `json:"identifier"`
-	Domain                OptString                                 `json:"domain"`
-	KeywordsAny           []string                                  `json:"keywords_any"`
-	KeywordsAll           []string                                  `json:"keywords_all"`
-	ExcludeKeywords       []string                                  `json:"exclude_keywords"`
-	TitleKeywords         []string                                  `json:"title_keywords"`
-	Region                OptString                                 `json:"region"`
-	Regions               []string                                  `json:"regions"`
-	NoticeType            OptString                                 `json:"notice_type"`
-	NoticeTypes           []string                                  `json:"notice_types"`
-	ProcurementCategory   OptString                                 `json:"procurement_category"`
-	ProcurementCategories []string                                  `json:"procurement_categories"`
-	Category              OptString                                 `json:"category"`
-	Categories            []string                                  `json:"categories"`
-	ExcludeCategories     []string                                  `json:"exclude_categories"`
-	Method                OptString                                 `json:"method"`
-	Methods               []string                                  `json:"methods"`
-	ExcludeMethods        []string                                  `json:"exclude_methods"`
-	TradingSystem         OptString                                 `json:"trading_system"`
-	TradingSystems        []string                                  `json:"trading_systems"`
-	Buyer                 OptString                                 `json:"buyer"`
-	Agency                OptString                                 `json:"agency"`
-	ProjectOwner          OptString                                 `json:"project_owner"`
-	Winner                OptString                                 `json:"winner"`
-	ConsortiumRole        OptPublicSearchRequestQueryConsortiumRole `json:"consortium_role"`
-	Candidate             OptString                                 `json:"candidate"`
-	SingleSourceSupplier  OptString                                 `json:"single_source_supplier"`
-	FundingSource         OptString                                 `json:"funding_source"`
-	Brand                 OptString                                 `json:"brand"`
-	Requirement           OptString                                 `json:"requirement"`
-	SmePolicy             OptString                                 `json:"sme_policy"`
-	Tag                   OptString                                 `json:"tag"`
-	Tags                  []string                                  `json:"tags"`
-	EvaluationMethod      OptString                                 `json:"evaluation_method"`
-	EvaluationMethods     []string                                  `json:"evaluation_methods"`
-	ConsortiumAllowed     OptBool                                   `json:"consortium_allowed"`
-	AuthorizationRequired OptBool                                   `json:"authorization_required"`
-	SmeReserved           OptBool                                   `json:"sme_reserved"`
-	ExcludeSmeReserved    OptBool                                   `json:"exclude_sme_reserved"`
-	MinBudgetCny          OptFloat64                                `json:"min_budget_cny"`
-	MaxBudgetCny          OptFloat64                                `json:"max_budget_cny"`
-	MinMaxPriceCny        OptFloat64                                `json:"min_max_price_cny"`
-	MaxMaxPriceCny        OptFloat64                                `json:"max_max_price_cny"`
-	MinAwardCny           OptFloat64                                `json:"min_award_cny"`
-	MaxAwardCny           OptFloat64                                `json:"max_award_cny"`
-	MinAmountCny          OptFloat64                                `json:"min_amount_cny"`
-	MaxAmountCny          OptFloat64                                `json:"max_amount_cny"`
-	From                  OptDateTime                               `json:"from"`
-	Before                OptDateTime                               `json:"before"`
-	DeadlineFrom          OptDateTime                               `json:"deadline_from"`
-	DeadlineBefore        OptDateTime                               `json:"deadline_before"`
-	DocObtainFrom         OptDateTime                               `json:"doc_obtain_from"`
-	DocObtainBefore       OptDateTime                               `json:"doc_obtain_before"`
-	ProjectID             OptString                                 `json:"project_id"`
-	ProjectStage          OptString                                 `json:"project_stage"`
-	ProjectStages         []string                                  `json:"project_stages"`
-	ExcludeProjectStages  []string                                  `json:"exclude_project_stages"`
+	Kind            OptPublicSearchRequestQueryKind `json:"kind"`
+	Text            OptString                       `json:"text"`
+	Identifier      OptString                       `json:"identifier"`
+	Domain          OptString                       `json:"domain"`
+	KeywordsAny     []string                        `json:"keywords_any"`
+	KeywordsAll     []string                        `json:"keywords_all"`
+	ExcludeKeywords []string                        `json:"exclude_keywords"`
+	TitleKeywords   []string                        `json:"title_keywords"`
+	Region          OptString                       `json:"region"`
+	Regions         []string                        `json:"regions"`
+	// 公告类型标准编码：intent, plan, prequalification, tender, negotiation, consultation,
+	// inquiry, single_source, framework, amendment, clarification, termination, candidate, award, failure,
+	// contract, acceptance, price_limit, supplier_enrollment（支持中文别名自动归一）.
+	NoticeType OptString `json:"notice_type"`
+	// 公告类型编码列表（OR 语义）：intent, plan, prequalification, tender, negotiation,
+	// consultation, inquiry, single_source, framework, amendment, clarification, termination, candidate,
+	// award, failure, contract, acceptance, price_limit,
+	// supplier_enrollment（支持中文别名自动归一）.
+	NoticeTypes []string `json:"notice_types"`
+	// 品目大类编码：goods, works, services（支持 货物/工程/服务 自动归一）.
+	ProcurementCategory OptString `json:"procurement_category"`
+	// 品目大类编码列表（OR 语义）：goods, works, services（支持 货物/工程/服务
+	// 自动归一）.
+	ProcurementCategories []string `json:"procurement_categories"`
+	// 行业主题分类标准编码：medical_equipment, medical_consumables, it_software,
+	// security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture,
+	// environmental_protection, construction_engineering, consulting_design, property_service,
+	// transport_logistics, financial_legal_admin, industrial_equipment, education_research,
+	// building_materials, office_supplies, food_catering, vehicles_fuel,
+	// other（支持中文别名自动归一）.
+	Category OptString `json:"category"`
+	// 行业主题分类编码列表（OR 语义）：medical_equipment, medical_consumables, it_software,
+	// security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture,
+	// environmental_protection, construction_engineering, consulting_design, property_service,
+	// transport_logistics, financial_legal_admin, industrial_equipment, education_research,
+	// building_materials, office_supplies, food_catering, vehicles_fuel,
+	// other（支持中文别名自动归一）.
+	Categories []string `json:"categories"`
+	// 行业主题分类编码列表（OR 语义）：medical_equipment, medical_consumables, it_software,
+	// security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture,
+	// environmental_protection, construction_engineering, consulting_design, property_service,
+	// transport_logistics, financial_legal_admin, industrial_equipment, education_research,
+	// building_materials, office_supplies, food_catering, vehicles_fuel,
+	// other（支持中文别名自动归一）.
+	ExcludeCategories []string `json:"exclude_categories"`
+	// 采购方式编码：open_tender, invited_tender, negotiation, consultation, inquiry, single_source,
+	// framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）.
+	Method OptString `json:"method"`
+	// 采购方式编码列表（OR 语义）：open_tender, invited_tender, negotiation, consultation,
+	// inquiry, single_source, framework, comparison, direct, e_mall, selection,
+	// other（支持中文别名自动归一）.
+	Methods []string `json:"methods"`
+	// 采购方式编码列表（OR 语义）：open_tender, invited_tender, negotiation, consultation,
+	// inquiry, single_source, framework, comparison, direct, e_mall, selection,
+	// other（支持中文别名自动归一）.
+	ExcludeMethods []string `json:"exclude_methods"`
+	// 交易体制编码：government_procurement, construction_bidding, soe_procurement.
+	TradingSystem OptString `json:"trading_system"`
+	// 交易体制编码列表：government_procurement, construction_bidding, soe_procurement.
+	TradingSystems       []string                                  `json:"trading_systems"`
+	Buyer                OptString                                 `json:"buyer"`
+	Agency               OptString                                 `json:"agency"`
+	ProjectOwner         OptString                                 `json:"project_owner"`
+	Winner               OptString                                 `json:"winner"`
+	ConsortiumRole       OptPublicSearchRequestQueryConsortiumRole `json:"consortium_role"`
+	Candidate            OptString                                 `json:"candidate"`
+	SingleSourceSupplier OptString                                 `json:"single_source_supplier"`
+	FundingSource        OptString                                 `json:"funding_source"`
+	Brand                OptString                                 `json:"brand"`
+	Requirement          OptString                                 `json:"requirement"`
+	SmePolicy            OptString                                 `json:"sme_policy"`
+	Tag                  OptString                                 `json:"tag"`
+	Tags                 []string                                  `json:"tags"`
+	// 评标方法编码：comprehensive_scoring, lowest_price, other.
+	EvaluationMethod OptString `json:"evaluation_method"`
+	// 评标方法编码列表：comprehensive_scoring, lowest_price, other.
+	EvaluationMethods     []string    `json:"evaluation_methods"`
+	ConsortiumAllowed     OptBool     `json:"consortium_allowed"`
+	AuthorizationRequired OptBool     `json:"authorization_required"`
+	SmeReserved           OptBool     `json:"sme_reserved"`
+	ExcludeSmeReserved    OptBool     `json:"exclude_sme_reserved"`
+	MinBudgetCny          OptFloat64  `json:"min_budget_cny"`
+	MaxBudgetCny          OptFloat64  `json:"max_budget_cny"`
+	MinMaxPriceCny        OptFloat64  `json:"min_max_price_cny"`
+	MaxMaxPriceCny        OptFloat64  `json:"max_max_price_cny"`
+	MinAwardCny           OptFloat64  `json:"min_award_cny"`
+	MaxAwardCny           OptFloat64  `json:"max_award_cny"`
+	MinAmountCny          OptFloat64  `json:"min_amount_cny"`
+	MaxAmountCny          OptFloat64  `json:"max_amount_cny"`
+	From                  OptDateTime `json:"from"`
+	Before                OptDateTime `json:"before"`
+	DeadlineFrom          OptDateTime `json:"deadline_from"`
+	DeadlineBefore        OptDateTime `json:"deadline_before"`
+	DocObtainFrom         OptDateTime `json:"doc_obtain_from"`
+	DocObtainBefore       OptDateTime `json:"doc_obtain_before"`
+	ProjectID             OptString   `json:"project_id"`
+	// 项目生命周期阶段编码：intent, announced, amended, evaluating, candidate_published,
+	// awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed,
+	// partially_accepted, acceptance_pending（支持中文别名自动归一）.
+	ProjectStage OptString `json:"project_stage"`
+	// 项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating,
+	// candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted,
+	// acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）.
+	ProjectStages []string `json:"project_stages"`
+	// 项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating,
+	// candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted,
+	// acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）.
+	ExcludeProjectStages []string `json:"exclude_project_stages"`
 }
 
 // GetKind returns the value of Kind.
@@ -5167,6 +5333,9 @@ func (s *PublicSearchRequestQueryKind) UnmarshalText(data []byte) error {
 	}
 }
 
+// Ordering: relevance (BM25+recency), opportunity (open/urgent tenders), research (awarded/historical
+// comps), urgent (nearest bid_submission deadline), high_value (amount_cny desc), published_desc,
+// budget_desc, deadline_asc.
 type PublicSearchRequestSort string
 
 const (
@@ -5567,79 +5736,134 @@ func (s *SavedSearchWatchList) SetWatches(val []SavedSearchWatch) {
 // 项；金额单位为人民币元（0..50000000000）。至少须指定一个有效过滤维度。.
 // Ref: #/components/schemas/SavedSearchWatchQuery
 type SavedSearchWatchQuery struct {
-	FactTypes             []string                     `json:"fact_types"`
-	Regions               []string                     `json:"regions"`
-	Categories            []string                     `json:"categories"`
-	ExcludeCategories     []string                     `json:"exclude_categories"`
-	NoticeTypes           []string                     `json:"notice_types"`
-	KeywordsAny           []string                     `json:"keywords_any"`
-	KeywordsAll           []string                     `json:"keywords_all"`
-	ExcludeKeywords       []string                     `json:"exclude_keywords"`
-	Brands                []string                     `json:"brands"`
-	Buyers                []string                     `json:"buyers"`
-	Winners               []string                     `json:"winners"`
-	Candidates            []string                     `json:"candidates"`
-	Agencies              []string                     `json:"agencies"`
-	ProjectOwners         []string                     `json:"project_owners"`
-	SingleSourceSuppliers []string                     `json:"single_source_suppliers"`
-	MinAmountCny          OptInt64                     `json:"min_amount_cny"`
-	MaxAmountCny          OptInt64                     `json:"max_amount_cny"`
-	AuthorizationRequired OptBool                      `json:"authorization_required"`
-	ProcurementCategories []string                     `json:"procurement_categories"`
-	ExcludeProjectStages  []string                     `json:"exclude_project_stages"`
-	Stages                []string                     `json:"stages"`
-	Stage                 OptString                    `json:"stage"`
-	ProjectStages         []string                     `json:"project_stages"`
-	ProjectStage          OptString                    `json:"project_stage"`
-	QueryText             OptString                    `json:"query_text"`
-	Text                  OptString                    `json:"text"`
-	Kind                  OptSavedSearchWatchQueryKind `json:"kind"`
-	Domain                OptString                    `json:"domain"`
-	Identifier            OptString                    `json:"identifier"`
-	ProjectID             OptString                    `json:"project_id"`
-	MinBudgetCny          OptInt64                     `json:"min_budget_cny"`
-	MaxBudgetCny          OptInt64                     `json:"max_budget_cny"`
-	MinMaxPriceCny        OptInt64                     `json:"min_max_price_cny"`
-	MaxMaxPriceCny        OptInt64                     `json:"max_max_price_cny"`
-	MinAwardCny           OptInt64                     `json:"min_award_cny"`
-	MaxAwardCny           OptInt64                     `json:"max_award_cny"`
-	ConsortiumAllowed     OptBool                      `json:"consortium_allowed"`
-	SmeReserved           OptBool                      `json:"sme_reserved"`
-	ExcludeSmeReserved    OptBool                      `json:"exclude_sme_reserved"`
-	TitleKeywords         []string                     `json:"title_keywords"`
-	Methods               []string                     `json:"methods"`
-	ExcludeMethods        []string                     `json:"exclude_methods"`
-	TradingSystems        []string                     `json:"trading_systems"`
-	TradingSystem         OptString                    `json:"trading_system"`
-	EvaluationMethods     []string                     `json:"evaluation_methods"`
-	EvaluationMethod      OptString                    `json:"evaluation_method"`
-	Tags                  []string                     `json:"tags"`
-	FundingSource         OptString                    `json:"funding_source"`
-	Requirement           OptString                    `json:"requirement"`
-	SmePolicy             OptString                    `json:"sme_policy"`
-	From                  OptDateTime                  `json:"from"`
-	Before                OptDateTime                  `json:"before"`
-	PublishedFrom         OptDateTime                  `json:"published_from"`
-	PublishedTo           OptDateTime                  `json:"published_to"`
-	DeadlineFrom          OptDateTime                  `json:"deadline_from"`
-	DeadlineBefore        OptDateTime                  `json:"deadline_before"`
-	DeadlineTo            OptDateTime                  `json:"deadline_to"`
-	DocObtainFrom         OptDateTime                  `json:"doc_obtain_from"`
-	DocObtainBefore       OptDateTime                  `json:"doc_obtain_before"`
-	DocObtainTo           OptDateTime                  `json:"doc_obtain_to"`
-	Region                OptString                    `json:"region"`
-	Category              OptString                    `json:"category"`
-	NoticeType            OptString                    `json:"notice_type"`
-	ProcurementCategory   OptString                    `json:"procurement_category"`
-	Brand                 OptString                    `json:"brand"`
-	Buyer                 OptString                    `json:"buyer"`
-	Winner                OptString                    `json:"winner"`
-	Candidate             OptString                    `json:"candidate"`
-	Agency                OptString                    `json:"agency"`
-	ProjectOwner          OptString                    `json:"project_owner"`
-	SingleSourceSupplier  OptString                    `json:"single_source_supplier"`
-	Method                OptString                    `json:"method"`
-	Tag                   OptString                    `json:"tag"`
+	FactTypes []string `json:"fact_types"`
+	Regions   []string `json:"regions"`
+	// 行业主题分类编码列表（OR 语义）：medical_equipment, medical_consumables, it_software,
+	// security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture,
+	// environmental_protection, construction_engineering, consulting_design, property_service,
+	// transport_logistics, financial_legal_admin, industrial_equipment, education_research,
+	// building_materials, office_supplies, food_catering, vehicles_fuel,
+	// other（支持中文别名自动归一）.
+	Categories []string `json:"categories"`
+	// 行业主题分类编码列表（OR 语义）：medical_equipment, medical_consumables, it_software,
+	// security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture,
+	// environmental_protection, construction_engineering, consulting_design, property_service,
+	// transport_logistics, financial_legal_admin, industrial_equipment, education_research,
+	// building_materials, office_supplies, food_catering, vehicles_fuel,
+	// other（支持中文别名自动归一）.
+	ExcludeCategories []string `json:"exclude_categories"`
+	// 公告类型编码列表（OR 语义）：intent, plan, prequalification, tender, negotiation,
+	// consultation, inquiry, single_source, framework, amendment, clarification, termination, candidate,
+	// award, failure, contract, acceptance, price_limit,
+	// supplier_enrollment（支持中文别名自动归一）.
+	NoticeTypes           []string `json:"notice_types"`
+	KeywordsAny           []string `json:"keywords_any"`
+	KeywordsAll           []string `json:"keywords_all"`
+	ExcludeKeywords       []string `json:"exclude_keywords"`
+	Brands                []string `json:"brands"`
+	Buyers                []string `json:"buyers"`
+	Winners               []string `json:"winners"`
+	Candidates            []string `json:"candidates"`
+	Agencies              []string `json:"agencies"`
+	ProjectOwners         []string `json:"project_owners"`
+	SingleSourceSuppliers []string `json:"single_source_suppliers"`
+	MinAmountCny          OptInt64 `json:"min_amount_cny"`
+	MaxAmountCny          OptInt64 `json:"max_amount_cny"`
+	AuthorizationRequired OptBool  `json:"authorization_required"`
+	// 品目大类编码列表（OR 语义）：goods, works, services（支持 货物/工程/服务
+	// 自动归一）.
+	ProcurementCategories []string `json:"procurement_categories"`
+	// 项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating,
+	// candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted,
+	// acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）.
+	ExcludeProjectStages []string `json:"exclude_project_stages"`
+	// 项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating,
+	// candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted,
+	// acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）.
+	Stages []string `json:"stages"`
+	// 项目生命周期阶段编码：intent, announced, amended, evaluating, candidate_published,
+	// awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed,
+	// partially_accepted, acceptance_pending（支持中文别名自动归一）.
+	Stage OptString `json:"stage"`
+	// 项目生命周期阶段编码列表（OR 语义）：intent, announced, amended, evaluating,
+	// candidate_published, awarded, failed, terminated, contracted, accepted, shortlisted,
+	// acceptance_failed, partially_accepted, acceptance_pending（支持中文别名自动归一）.
+	ProjectStages []string `json:"project_stages"`
+	// 项目生命周期阶段编码：intent, announced, amended, evaluating, candidate_published,
+	// awarded, failed, terminated, contracted, accepted, shortlisted, acceptance_failed,
+	// partially_accepted, acceptance_pending（支持中文别名自动归一）.
+	ProjectStage       OptString                    `json:"project_stage"`
+	QueryText          OptString                    `json:"query_text"`
+	Text               OptString                    `json:"text"`
+	Kind               OptSavedSearchWatchQueryKind `json:"kind"`
+	Domain             OptString                    `json:"domain"`
+	Identifier         OptString                    `json:"identifier"`
+	ProjectID          OptString                    `json:"project_id"`
+	MinBudgetCny       OptInt64                     `json:"min_budget_cny"`
+	MaxBudgetCny       OptInt64                     `json:"max_budget_cny"`
+	MinMaxPriceCny     OptInt64                     `json:"min_max_price_cny"`
+	MaxMaxPriceCny     OptInt64                     `json:"max_max_price_cny"`
+	MinAwardCny        OptInt64                     `json:"min_award_cny"`
+	MaxAwardCny        OptInt64                     `json:"max_award_cny"`
+	ConsortiumAllowed  OptBool                      `json:"consortium_allowed"`
+	SmeReserved        OptBool                      `json:"sme_reserved"`
+	ExcludeSmeReserved OptBool                      `json:"exclude_sme_reserved"`
+	TitleKeywords      []string                     `json:"title_keywords"`
+	// 采购方式编码列表（OR 语义）：open_tender, invited_tender, negotiation, consultation,
+	// inquiry, single_source, framework, comparison, direct, e_mall, selection,
+	// other（支持中文别名自动归一）.
+	Methods []string `json:"methods"`
+	// 采购方式编码列表（OR 语义）：open_tender, invited_tender, negotiation, consultation,
+	// inquiry, single_source, framework, comparison, direct, e_mall, selection,
+	// other（支持中文别名自动归一）.
+	ExcludeMethods []string `json:"exclude_methods"`
+	// 交易体制编码列表：government_procurement, construction_bidding, soe_procurement.
+	TradingSystems []string `json:"trading_systems"`
+	// 交易体制编码：government_procurement, construction_bidding, soe_procurement.
+	TradingSystem OptString `json:"trading_system"`
+	// 评标方法编码列表：comprehensive_scoring, lowest_price, other.
+	EvaluationMethods []string `json:"evaluation_methods"`
+	// 评标方法编码：comprehensive_scoring, lowest_price, other.
+	EvaluationMethod OptString   `json:"evaluation_method"`
+	Tags             []string    `json:"tags"`
+	FundingSource    OptString   `json:"funding_source"`
+	Requirement      OptString   `json:"requirement"`
+	SmePolicy        OptString   `json:"sme_policy"`
+	From             OptDateTime `json:"from"`
+	Before           OptDateTime `json:"before"`
+	PublishedFrom    OptDateTime `json:"published_from"`
+	PublishedTo      OptDateTime `json:"published_to"`
+	DeadlineFrom     OptDateTime `json:"deadline_from"`
+	DeadlineBefore   OptDateTime `json:"deadline_before"`
+	DeadlineTo       OptDateTime `json:"deadline_to"`
+	DocObtainFrom    OptDateTime `json:"doc_obtain_from"`
+	DocObtainBefore  OptDateTime `json:"doc_obtain_before"`
+	DocObtainTo      OptDateTime `json:"doc_obtain_to"`
+	Region           OptString   `json:"region"`
+	// 行业主题分类标准编码：medical_equipment, medical_consumables, it_software,
+	// security_weak_current, electrical_power, municipal_infrastructure, water_conservancy_agriculture,
+	// environmental_protection, construction_engineering, consulting_design, property_service,
+	// transport_logistics, financial_legal_admin, industrial_equipment, education_research,
+	// building_materials, office_supplies, food_catering, vehicles_fuel,
+	// other（支持中文别名自动归一）.
+	Category OptString `json:"category"`
+	// 公告类型标准编码：intent, plan, prequalification, tender, negotiation, consultation,
+	// inquiry, single_source, framework, amendment, clarification, termination, candidate, award, failure,
+	// contract, acceptance, price_limit, supplier_enrollment（支持中文别名自动归一）.
+	NoticeType OptString `json:"notice_type"`
+	// 品目大类编码：goods, works, services（支持 货物/工程/服务 自动归一）.
+	ProcurementCategory  OptString `json:"procurement_category"`
+	Brand                OptString `json:"brand"`
+	Buyer                OptString `json:"buyer"`
+	Winner               OptString `json:"winner"`
+	Candidate            OptString `json:"candidate"`
+	Agency               OptString `json:"agency"`
+	ProjectOwner         OptString `json:"project_owner"`
+	SingleSourceSupplier OptString `json:"single_source_supplier"`
+	// 采购方式编码：open_tender, invited_tender, negotiation, consultation, inquiry, single_source,
+	// framework, comparison, direct, e_mall, selection, other（支持中文别名自动归一）.
+	Method OptString `json:"method"`
+	Tag    OptString `json:"tag"`
 }
 
 // GetFactTypes returns the value of FactTypes.
@@ -6471,13 +6695,18 @@ func (s *SavedSearchWatchStatus) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/UpdateSavedSearchWatchRequest
 type UpdateSavedSearchWatchRequest struct {
-	Name        OptString                               `json:"name"`
-	Description OptString                               `json:"description"`
-	Status      OptSavedSearchWatchStatus               `json:"status"`
-	Enabled     OptBool                                 `json:"enabled"`
-	Sort        OptUpdateSavedSearchWatchRequestSort    `json:"sort"`
-	GroupBy     OptUpdateSavedSearchWatchRequestGroupBy `json:"group_by"`
-	Query       OptSavedSearchWatchQuery                `json:"query"`
+	Name        OptString                 `json:"name"`
+	Description OptString                 `json:"description"`
+	Status      OptSavedSearchWatchStatus `json:"status"`
+	Enabled     OptBool                   `json:"enabled"`
+	// Ordering: relevance (BM25+recency), opportunity (open/urgent tenders), research (awarded/historical
+	// comps), urgent (nearest bid_submission deadline), high_value (amount_cny desc), published_desc,
+	// budget_desc, deadline_asc.
+	Sort OptUpdateSavedSearchWatchRequestSort `json:"sort"`
+	// Project collapses cluster siblings to 1 hit per procurement project; none returns uncollapsed
+	// notices.
+	GroupBy OptUpdateSavedSearchWatchRequestGroupBy `json:"group_by"`
+	Query   OptSavedSearchWatchQuery                `json:"query"`
 }
 
 // GetName returns the value of Name.
@@ -6550,6 +6779,8 @@ func (s *UpdateSavedSearchWatchRequest) SetQuery(val OptSavedSearchWatchQuery) {
 	s.Query = val
 }
 
+// Project collapses cluster siblings to 1 hit per procurement project; none returns uncollapsed
+// notices.
 type UpdateSavedSearchWatchRequestGroupBy string
 
 const (
@@ -6591,6 +6822,9 @@ func (s *UpdateSavedSearchWatchRequestGroupBy) UnmarshalText(data []byte) error 
 	}
 }
 
+// Ordering: relevance (BM25+recency), opportunity (open/urgent tenders), research (awarded/historical
+// comps), urgent (nearest bid_submission deadline), high_value (amount_cny desc), published_desc,
+// budget_desc, deadline_asc.
 type UpdateSavedSearchWatchRequestSort string
 
 const (

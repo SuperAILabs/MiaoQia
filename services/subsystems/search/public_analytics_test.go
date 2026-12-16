@@ -607,9 +607,9 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 		t.Fatalf("expected winner_entries.consortium_role:lead in top_winners agg: %s", dslCons)
 	}
 
-	// 4. explicit project overrides notice_type=tender back to cluster_rep + active_award_amount_cny.
+	// 4a. explicit project without stage filter uses cluster_rep + active_award_amount_cny.
 	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
-		Query:       api.PublicQuery{Region: "340000", NoticeType: "tender"},
+		Query:       api.PublicQuery{Region: "340000"},
 		AmountField: api.PublicAmountAward,
 		DedupMode:   api.PublicDedupModeProject,
 	})
@@ -620,6 +620,20 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 	if !strings.Contains(string(dslProject), `"dedup_roles":"cluster_rep"`) ||
 		!strings.Contains(string(dslProject), `"field":"active_award_amount_cny"`) {
 		t.Fatalf("expected cluster_rep + active_award_amount_cny override, got %s", dslProject)
+	}
+	// 4b. explicit project WITH stage filter (notice_type=tender) uses stage_rep + active_award_amount_cny so filtered stage counts match stage_rep.
+	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query:       api.PublicQuery{Region: "340000", NoticeType: "tender"},
+		AmountField: api.PublicAmountAward,
+		DedupMode:   api.PublicDedupModeProject,
+	})
+	if err != nil {
+		t.Fatalf("explicit project stage-filtered Analyze failed: %v", err)
+	}
+	dslProjectStage, _ := json.Marshal(lastReq)
+	if !strings.Contains(string(dslProjectStage), `"dedup_roles":"stage_rep"`) ||
+		!strings.Contains(string(dslProjectStage), `"field":"active_award_amount_cny"`) {
+		t.Fatalf("expected stage_rep + active_award_amount_cny override under stage filter, got %s", dslProjectStage)
 	}
 
 	// 5. raw -> excludes is_content_dup=true without dedup_scope wrapper.
@@ -1316,5 +1330,24 @@ func TestPublicAnalyticsM3SingleScopeAndCityExclude(t *testing.T) {
 				t.Fatalf("mode %s expected top_cities exclude to contain XX9000 pattern, got %q", mode, excl)
 			}
 		}
+	}
+
+	// Stage-filtered dedup_mode=project uses stage_rep (Analytics -27 fix) and includes top_methods agg.
+	if _, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query:     api.PublicQuery{Category: "medical_equipment", NoticeType: "tender"},
+		DedupMode: api.PublicDedupModeProject,
+	}); err != nil {
+		t.Fatalf("Analyze(project+notice_type) failed: %v", err)
+	}
+	aggsStg, _ := captured["aggs"].(map[string]any)
+	dsStg, _ := aggsStg["dedup_scope"].(map[string]any)
+	dsFilter, _ := dsStg["filter"].(map[string]any)
+	dsTerm, _ := dsFilter["term"].(map[string]any)
+	if dsTerm["dedup_roles"] != "stage_rep" {
+		t.Fatalf("expected stage-filtered project dedup_mode to use stage_rep, got %+v", dsFilter)
+	}
+	dsAggsStg, _ := dsStg["aggs"].(map[string]any)
+	if _, okM := dsAggsStg["top_methods"]; !okM {
+		t.Fatalf("expected top_methods aggregation in analytics DSL")
 	}
 }

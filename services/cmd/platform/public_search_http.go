@@ -455,9 +455,10 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			SMEReserved             *bool                   `json:"sme_reserved"`
 			BudgetCNY                *float64                `json:"budget_cny"`
 			MaxPriceCNY              *float64                `json:"max_price_cny"`
-			AwardAmountCNY           *float64                `json:"award_amount_cny"`
-			EffectiveAmountCNY       *float64                `json:"effective_amount_cny"`
-			ActiveBudgetCNY          *float64                `json:"active_budget_cny"`
+			AwardAmountCNY            *float64                `json:"award_amount_cny"`
+			EffectiveAmountCNY        *float64                `json:"effective_amount_cny"`
+			ProjectEffectiveAmountCNY *float64                `json:"project_effective_amount_cny"`
+			ActiveBudgetCNY           *float64                `json:"active_budget_cny"`
 			ActiveMaxPriceCNY        *float64                `json:"active_max_price_cny"`
 			ActiveAwardAmountCNY     *float64                `json:"active_award_amount_cny"`
 			ActiveEffectiveAmountCNY *float64                `json:"active_effective_amount_cny"`
@@ -506,7 +507,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			len(row.SemanticTags) != 0 || len(row.SearchKeywords) != 0 || len(row.FlexibleAttributes) != 0 || row.DecisionBrief != "" ||
 			row.ConsortiumAllowed != nil || row.AuthorizationRequired != nil || row.SMEReserved != nil ||
 			row.BudgetCNY != nil || row.MaxPriceCNY != nil || row.AwardAmountCNY != nil ||
-			row.EffectiveAmountCNY != nil || row.ActiveBudgetCNY != nil || row.ActiveMaxPriceCNY != nil ||
+			row.EffectiveAmountCNY != nil || row.ProjectEffectiveAmountCNY != nil || row.ActiveBudgetCNY != nil || row.ActiveMaxPriceCNY != nil ||
 			row.ActiveAwardAmountCNY != nil || row.ActiveEffectiveAmountCNY != nil ||
 			row.CandidateRank1AmountCNY != nil || row.BidSubmissionAt != nil || row.DocObtainEndAt != nil
 		if (!fact && !isChunk && !org) || (orgPhase && !org) ||
@@ -523,7 +524,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			len(row.SMEPolicies) > 32 || len(row.EvaluationMethods) > 16 ||
 			len(row.SemanticTags) > 16 || len(row.SearchKeywords) > 32 || len(row.FlexibleAttributes) > 16 || len(row.DecisionBrief) > 1536 ||
 			!validMutationAmount(row.BudgetCNY) || !validMutationAmount(row.MaxPriceCNY) ||
-			!validMutationAmount(row.AwardAmountCNY) || !validMutationAmount(row.EffectiveAmountCNY) ||
+			!validMutationAmount(row.AwardAmountCNY) || !validMutationAmount(row.EffectiveAmountCNY) || !validMutationAmount(row.ProjectEffectiveAmountCNY) ||
 			!validMutationAmount(row.ActiveBudgetCNY) || !validMutationAmount(row.ActiveMaxPriceCNY) ||
 			!validMutationAmount(row.ActiveAwardAmountCNY) || !validMutationAmount(row.ActiveEffectiveAmountCNY) ||
 			!validMutationAmount(row.CandidateRank1AmountCNY) ||
@@ -589,9 +590,10 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			SMEReserved:             row.SMEReserved,
 			BudgetCNY:                row.BudgetCNY,
 			MaxPriceCNY:              row.MaxPriceCNY,
-			AwardAmountCNY:           row.AwardAmountCNY,
-			EffectiveAmountCNY:       row.EffectiveAmountCNY,
-			ActiveBudgetCNY:          row.ActiveBudgetCNY,
+			AwardAmountCNY:            row.AwardAmountCNY,
+			EffectiveAmountCNY:        row.EffectiveAmountCNY,
+			ProjectEffectiveAmountCNY: row.ProjectEffectiveAmountCNY,
+			ActiveBudgetCNY:           row.ActiveBudgetCNY,
 			ActiveMaxPriceCNY:        row.ActiveMaxPriceCNY,
 			ActiveAwardAmountCNY:     row.ActiveAwardAmountCNY,
 			ActiveEffectiveAmountCNY: row.ActiveEffectiveAmountCNY,

@@ -1052,4 +1052,14 @@ func TestSavedWatchPatchQueryChangeClearsStaleHitsAndUnretractsBackfill(t *testi
 	if len(page2.Hits) != 1 || page2.Hits[0].FactID != backfillID {
 		t.Fatalf("expected retracted backfill hit reactivated, got %+v", page2.Hits)
 	}
+
+	// 4. PATCH with explicit JSON null on top-level sort and group_by succeeds without 400.
+	rec = doWatchHTTP(mux, userCtx, true, http.MethodPatch, "/v1/search/watches/"+w.ID, map[string]any{
+		"name":     "测试空字段补丁",
+		"sort":     nil,
+		"group_by": nil,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected PATCH with null sort/group_by to succeed (200), got %d %s", rec.Code, rec.Body.String())
+	}
 }

@@ -13,7 +13,7 @@ from miaoqia.evidence.api import Unbound
 from miaoqia.evidence.api.chunks import MAX_NOTICE_CHUNKS
 from miaoqia.kernel import reqctx
 from miaoqia.kernel.internal_http import INTERACTIVE, SERVICE_PURPOSES, PreparedResponse, Problem, closed
-from miaoqia.sdk.canon import brand_owner_orgs, classify_brand, expand_org_aliases, expand_org_query, extract_brands_from_text, owner_brands_for_org, strip_cjk_inner_spaces
+from miaoqia.sdk.canon import brand_owner_orgs, classify_brand, expand_org_aliases, expand_org_query, extract_brands_from_text, owner_brands_exact_or_branch, strip_cjk_inner_spaces
 
 from ..api import Basis
 
@@ -1146,7 +1146,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         uscc_val = reg_read.organization.identifier.value if reg_read is not None else profile.uscc
         identity_basis = profile.identity_basis if profile is not None else "uscc"
         source_coverage = profile.source_coverage if profile is not None else "public_procurement_notice"
-        owner_brands = owner_brands_for_org(display_name)
+        owner_brands = owner_brands_exact_or_branch(display_name, allow_branch_strip=True)
 
         reg_uscc_ev = None
         if reg_read is not None:
@@ -1321,7 +1321,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             payload["later_count"] = _later_count("procured_history")
 
         if section == "supplied_brands":
-            owner_brands = owner_brands_for_org(display_name)
+            owner_brands = owner_brands_exact_or_branch(display_name, allow_branch_strip=True)
             try:
                 sb_res = (
                     facts.org_supplied_brands_from_award_lines(
@@ -1358,7 +1358,11 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     continue
                 seen_notice_brand.add((fid, brand))
                 rec = brand_acc.get(brand)
+                d_cats = [str(c).strip() for c in (row.get("categories") or ()) if isinstance(c, str) and c.strip()]
                 if rec is None:
+                    cat_counts: dict[str, int] = {}
+                    for c_code in d_cats:
+                        cat_counts[c_code] = cat_counts.get(c_code, 0) + 1
                     brand_acc[brand] = {
                         "brand": brand,
                         "notice_count": 1,
@@ -1368,14 +1372,15 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                         "latest_at": ts_iso,
                         "sample_notice_id": fid,
                         "sample_evidence_ref": ev_ref,
-                        "categories": list(row.get("categories") or ()),
+                        "categories": [],
+                        "_cat_counts": cat_counts,
                     }
                 else:
                     rec["direct_notice_count"] += 1
                     rec["notice_count"] = rec["direct_notice_count"] + rec["channel_notice_count"]
-                    for c_code in row.get("categories") or ():
-                        if c_code not in rec["categories"]:
-                            rec["categories"].append(c_code)
+                    cat_counts = rec["_cat_counts"]
+                    for c_code in d_cats:
+                        cat_counts[c_code] = cat_counts.get(c_code, 0) + 1
                     if ts_iso > rec["latest_at"]:
                         rec["latest_at"] = ts_iso
                         rec["sample_notice_id"] = fid
@@ -1426,6 +1431,9 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                         continue
                     admitted_channel_sources.add(sid)
                     rec = brand_acc.get(brand)
+                    ch_cat_counts = row.get("category_counts")
+                    if not isinstance(ch_cat_counts, dict):
+                        ch_cat_counts = {str(c).strip(): 1 for c in (row.get("categories") or ()) if isinstance(c, str) and c.strip()}
                     if rec is None:
                         brand_acc[brand] = {
                             "brand": brand,
@@ -1436,15 +1444,17 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                             "latest_at": ch_ts,
                             "sample_notice_id": sample_nid,
                             "sample_evidence_ref": sample_ev,
-                            "categories": list(row.get("categories") or ()),
+                            "categories": [],
+                            "_cat_counts": {str(k): int(v) for k, v in ch_cat_counts.items() if k},
                         }
                     else:
                         rec["channel_notice_count"] += ch_cnt
                         rec["notice_count"] = rec["direct_notice_count"] + rec["channel_notice_count"]
                         rec["attribution_mode"] = "direct_and_channel" if rec["direct_notice_count"] > 0 else "oem_channel"
-                        for c_code in row.get("categories") or ():
-                            if c_code not in rec["categories"]:
-                                rec["categories"].append(c_code)
+                        dst_counts = rec["_cat_counts"]
+                        for k, v in ch_cat_counts.items():
+                            if k:
+                                dst_counts[str(k)] = dst_counts.get(str(k), 0) + int(v)
                         if ch_ts > rec["latest_at"]:
                             rec["latest_at"] = ch_ts
                             rec["sample_notice_id"] = sample_nid
@@ -1453,6 +1463,14 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     payload["rights_tags"] = sorted(
                         {*payload["rights_tags"], *(f"public:{s}" for s in admitted_channel_sources)}
                     )
+            for rec in brand_acc.values():
+                cat_counts = rec.pop("_cat_counts", {})
+                ranked_cats = sorted(cat_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+                if rec["notice_count"] >= 5:
+                    filtered_cats = [(c, cnt) for c, cnt in ranked_cats if not (cnt == 1 and cnt * 20 < rec["notice_count"])]
+                    if filtered_cats:
+                        ranked_cats = filtered_cats
+                rec["categories"] = [c for c, _ in ranked_cats[:32]]
             payload["supplied_brands"] = sorted(
                 brand_acc.values(),
                 key=lambda b: (-b["notice_count"], b["brand"]),

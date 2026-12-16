@@ -919,7 +919,8 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 		},
 		{
 			sort:    api.PublicSortHighValue,
-			needles: []string{`"function_score":`, `"field_value_factor":{"factor":0.0001,"field":"effective_amount_cny","missing":100,"modifier":"sqrt"}`, `"effective_published_at":{"decay":0.7,"offset":"7d"`, `"scale":"45d"`},
+			needles: []string{`"bool":{`, `"sort":[{"effective_amount_cny":{"missing":"_last","order":"desc"}},{"key":"asc"}]`},
+			absent:  []string{`"function_score":`},
 		},
 		{
 			sort:    api.PublicSortRelevance,
@@ -973,7 +974,6 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 		api.PublicSortOpportunity,
 		api.PublicSortResearch,
 		api.PublicSortUrgent,
-		api.PublicSortHighValue,
 	} {
 		beforeLen := len(capturedBodies)
 		if _, err := searcher.Search(ctx, api.PublicSearchRequest{
@@ -987,6 +987,18 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 		if !bytes.Contains(dsl, []byte(`"must":{"match_all":{}}`)) {
 			t.Fatalf("filter-only sort %s missing match_all base clause in %s", sortMode, dsl)
 		}
+	}
+	beforeHVProj := len(capturedBodies)
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 2,
+		Sort:     api.PublicSortHighValue,
+		GroupBy:  api.PublicGroupByProject,
+		Query:    api.PublicQuery{Kind: api.PublicNotice, Category: "medical_equipment"},
+	}); err != nil {
+		t.Fatalf("group_by=project high_value failed: %v", err)
+	}
+	if dsl := capturedBodies[beforeHVProj]; !bytes.Contains(dsl, []byte(`"sort":[{"project_effective_amount_cny":{"missing":"_last","order":"desc"}},{"key":"asc"}]`)) || bytes.Contains(dsl, []byte(`"function_score":`)) {
+		t.Fatalf("expected group_by=project high_value monotonic project_effective_amount_cny sort, got %s", dsl)
 	}
 	beforeLen := len(capturedBodies)
 	if _, err := searcher.Search(ctx, api.PublicSearchRequest{
