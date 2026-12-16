@@ -42,6 +42,7 @@ from .projects import (
     _write_project,
     aggregate_notice,
     lock_identities,
+    retract_or_shrink_project,
 )
 
 
@@ -559,6 +560,10 @@ def refresh_projects(
                     JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
                     WHERE f.info_domain = 'INF-PROC'
                       AND f.object_type = 'tendering.procurement_project'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                      )
                       AND f.id COLLATE "C" > :after
                     ORDER BY f.id COLLATE "C"
                     LIMIT :lim
@@ -570,11 +575,11 @@ def refresh_projects(
             pids = [r.id for r in proj_rows]
             dep_rows = conn.execute(
                 text("""
-                    SELECT d.project_id, d.project_version, mv.content AS member_content
-                    FROM dom_project_dependencies d
-                    JOIN dom_facts mf ON mf.id = d.notice_id
+                    SELECT cur.project_id, mv.content AS member_content
+                    FROM dom_proc_notices_current cur
+                    JOIN dom_facts mf ON mf.id = cur.fact_id
                     JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
-                    WHERE d.project_id = ANY(:pids)
+                    WHERE cur.project_id = ANY(:pids)
                       AND NOT EXISTS (
                           SELECT 1 FROM dom_fact_retractions fr
                           WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
@@ -586,14 +591,14 @@ def refresh_projects(
         scanned += len(proj_rows)
         cursor = proj_rows[-1].id
 
-        members_by_pv: dict[tuple[str, int], list[dict]] = {}
+        members_by_pid: dict[str, list[dict]] = {}
         for dep in dep_rows:
-            members_by_pv.setdefault((dep.project_id, dep.project_version), []).append(dep.member_content)
+            members_by_pid.setdefault(dep.project_id, []).append(dep.member_content)
 
         candidates = []
         ref_ids: set[str] = set()
         for row in proj_rows:
-            changed, selected = _project_needs_refresh(row.content, members_by_pv.get((row.id, row.current_version), []), row.id)
+            changed, selected = _project_needs_refresh(row.content, members_by_pid.get(row.id, []), row.id)
             if changed and selected is not None:
                 candidates.append(row)
                 ref_ids.add(selected["revision_ref"])
@@ -614,19 +619,24 @@ def refresh_projects(
                 prev = fact_version(conn, row.id)
                 if prev is None:
                     continue
+                if conn.execute(
+                    text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :p AND fact_version >= :v"),
+                    {"p": row.id, "v": prev["version"]},
+                ).scalar_one_or_none() is not None:
+                    continue
                 members_now = conn.execute(
                     text("""
                         SELECT mv.content
-                        FROM dom_project_dependencies d
-                        JOIN dom_facts mf ON mf.id = d.notice_id
+                        FROM dom_proc_notices_current cur
+                        JOIN dom_facts mf ON mf.id = cur.fact_id
                         JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
-                        WHERE d.project_id = :pid AND d.project_version = :pver
+                        WHERE cur.project_id = :pid
                           AND NOT EXISTS (
                               SELECT 1 FROM dom_fact_retractions fr
                               WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
                           )
                     """),
-                    {"pid": row.id, "pver": prev["version"]},
+                    {"pid": row.id},
                 ).scalars().all()
                 changed, selected = _project_needs_refresh(prev, list(members_now), row.id)
                 if not changed or selected is None:
@@ -824,6 +834,28 @@ def _consolidate_group(
         target_member_ids = {m["id"] for m in target_members if isinstance(m, dict) and isinstance(m.get("id"), str)}
         target_meta = extract_search_metadata_fields(target_prev)
         t_bgt = target_meta.get("budget_cny")
+        orig_target_members = [m for m in target_members if isinstance(m, dict)]
+        member_budgets = [extract_search_metadata_fields(m).get("budget_cny") for m in orig_target_members]
+
+        def _matches_anchor(anchor: dict, anchor_bgt: object, r: dict, nc: dict, n_sub: str | None, n_bgt: object) -> bool:
+            if not _is_project_compatible_for_stitch(
+                anchor,
+                nc,
+                notice_scope=scope,
+                notice_sub=n_sub,
+                max_days=365.0,
+                allow_cross_source_public=cross_source,
+            ):
+                return False
+            if isinstance(anchor_bgt, (int, float)) and isinstance(n_bgt, (int, float)) and anchor_bgt > 0 and n_bgt > 0:
+                if max(anchor_bgt, n_bgt) / min(anchor_bgt, n_bgt) > 2.5:
+                    return False
+            return _is_same_project_for_consolidation(
+                anchor,
+                nc,
+                notice_core_title=r["core_title_norm"],
+                match_rule=r["match_rule"],
+            )
 
         to_move: list[dict] = []
         moved_from_pids: set[str] = set()
@@ -840,22 +872,13 @@ def _consolidate_group(
                 n_sub = r["subproject_token"] or sub_tok or extract_subproject_or_lot_token(c_norm, n_title)
                 if not _no_conflicting_uscc(conn, target_pid, nc):
                     continue
-                if not _is_project_compatible_for_stitch(
-                    target_prev, nc, notice_scope=scope, notice_sub=n_sub, max_days=365.0,
-                    allow_cross_source_public=cross_source,
-                ):
-                    continue
                 n_meta = extract_search_metadata_fields(nc)
                 n_bgt = n_meta.get("budget_cny")
-                if isinstance(t_bgt, (int, float)) and isinstance(n_bgt, (int, float)) and t_bgt > 0 and n_bgt > 0:
-                    if max(t_bgt, n_bgt) / min(t_bgt, n_bgt) > 2.5:
-                        continue
-                if not _is_same_project_for_consolidation(
-                    target_prev,
-                    nc,
-                    notice_core_title=r["core_title_norm"],
-                    match_rule=r["match_rule"],
-                ):
+                matched = _matches_anchor(target_prev, t_bgt, r, nc, n_sub, n_bgt) or any(
+                    _matches_anchor(tm, tm_bgt, r, nc, n_sub, n_bgt)
+                    for tm, tm_bgt in zip(orig_target_members, member_budgets)
+                )
+                if not matched:
                     continue
                 to_move.append(r)
                 moved_from_pids.add(src_pid)
@@ -898,31 +921,6 @@ def _consolidate_group(
             target_member_ids.add(nid)
             moved_fact_ids.append(nid)
 
-        if _project_key_aliases_ready(conn):
-            old_keys = conn.execute(
-                text("""
-                    SELECT namespace, buyer_key, project_code
-                    FROM dom_project_keys
-                    WHERE project_id = ANY(:spids)
-                """),
-                {"spids": sorted(moved_from_pids)},
-            ).all()
-            for ok_row in old_keys:
-                conn.execute(
-                    text("""
-                        INSERT INTO dom_project_key_aliases (namespace, buyer_key, project_code, project_id, rule_version)
-                        VALUES (:n, :b, :c, :p, :r)
-                        ON CONFLICT (namespace, buyer_key, project_code) DO NOTHING
-                    """),
-                    {
-                        "n": ok_row.namespace,
-                        "b": ok_row.buyer_key,
-                        "c": ok_row.project_code,
-                        "p": target_pid,
-                        "r": consolidated_rule,
-                    },
-                )
-
         ordered = sorted(
             target_members,
             key=lambda m: (_member_order_dt(m) or datetime.max.replace(tzinfo=timezone.utc), m["id"]),
@@ -944,6 +942,35 @@ def _consolidate_group(
             if written is not None:
                 active_project = written
         _sync_notices_current_project(conn, target_pid, active_project, members=target_members)
+        retracted_pids: list[str] = []
+        for src_pid in sorted(moved_from_pids):
+            outcome = retract_or_shrink_project(conn, src_pid, reason_code="project_consolidated")
+            if outcome == "retracted":
+                retracted_pids.append(src_pid)
+        if retracted_pids and _project_key_aliases_ready(conn):
+            old_keys = conn.execute(
+                text("""
+                    SELECT namespace, buyer_key, project_code
+                    FROM dom_project_keys
+                    WHERE project_id = ANY(:spids)
+                """),
+                {"spids": retracted_pids},
+            ).all()
+            for ok_row in old_keys:
+                conn.execute(
+                    text("""
+                        INSERT INTO dom_project_key_aliases (namespace, buyer_key, project_code, project_id, rule_version)
+                        VALUES (:n, :b, :c, :p, :r)
+                        ON CONFLICT (namespace, buyer_key, project_code) DO NOTHING
+                    """),
+                    {
+                        "n": ok_row.namespace,
+                        "b": ok_row.buyer_key,
+                        "c": ok_row.project_code,
+                        "p": target_pid,
+                        "r": consolidated_rule,
+                    },
+                )
         conn.execute(
             text("""
                 UPDATE dom_notice_canonical_keys
@@ -1330,4 +1357,72 @@ def consolidate_split_projects(
         "consolidated_projects": consolidated_projects,
         "moved_notices": moved_notices,
         "last_cluster_id": max((c for c in (cursor, p1b_cursor, cross_cursor, cross2b_cursor) if c), default=""),
+    }
+
+
+def retract_orphan_projects(
+    database,
+    *,
+    batch_size: int = 200,
+    limit: int = 0,
+    after: str = "",
+    dry_run: bool = False,
+) -> dict:
+    """Retract non-retracted pp_ projects that have zero current active member notices."""
+    if not 1 <= batch_size <= 500:
+        raise ValueError("batch_size must be in 1..500")
+    if limit < 0:
+        raise ValueError("limit must be >= 0")
+    if after and not re.fullmatch(r"pp_[0-9A-HJKMNP-TV-Z]{26}", after):
+        raise ValueError("after must be a valid pp_ id")
+
+    scanned = 0
+    retracted = 0
+    skipped = 0
+    cursor = after
+
+    while limit == 0 or scanned < limit:
+        fetch = batch_size if limit == 0 else min(batch_size, limit - scanned)
+        with database.tx() as conn:
+            orphan_pids = conn.execute(
+                text("""
+                    SELECT f.id
+                    FROM dom_facts f
+                    WHERE f.info_domain = 'INF-PROC'
+                      AND f.object_type = 'tendering.procurement_project'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_proc_notices_current cur
+                          WHERE cur.project_id = f.id
+                      )
+                      AND f.id COLLATE "C" > :after
+                    ORDER BY f.id COLLATE "C"
+                    LIMIT :lim
+                """),
+                {"after": cursor, "lim": fetch},
+            ).scalars().all()
+            if not orphan_pids:
+                break
+            scanned += len(orphan_pids)
+            cursor = orphan_pids[-1]
+            if dry_run:
+                continue
+            for pid in sorted(orphan_pids):
+                conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + pid})
+                outcome = retract_or_shrink_project(conn, pid, reason_code="orphan_project_retracted")
+                if outcome == "retracted":
+                    retracted += 1
+                else:
+                    skipped += 1
+
+    return {
+        "rule": RULE,
+        "dry_run": dry_run,
+        "scanned": scanned,
+        "retracted": retracted,
+        "skipped": skipped,
+        "last_project_id": cursor,
     }

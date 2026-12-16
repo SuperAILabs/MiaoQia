@@ -314,7 +314,7 @@ def derive_project_effective_deadlines(stage: str | None, members: list[dict] | 
                     end_at = _doc_obtain_end_dt(raw_at)
                     if end_at is not None and not _is_inverted_deadline(end_at, pub_dt) and (lot_doc_end is None or end_at > lot_doc_end):
                         lot_doc_end = end_at
-                        lot_doc_end_promoted = (isinstance(raw_at, dict) and raw_at.get("precision") == "day") or end_at != at
+                        lot_doc_end_promoted = _is_day_end_doc_obtain_end(raw_at, at, end_at)
             lot_doc_end = _clamp_day_doc_obtain_end(lot_doc_end, lot_bid_sub, promoted=lot_doc_end_promoted)
             if lot_bid_sub is not None and (bid_sub is None or (lot_bid_sub > bid_sub if is_amend else lot_bid_sub < bid_sub)):
                 bid_sub = lot_bid_sub
@@ -1098,7 +1098,7 @@ def extract_search_metadata_fields(fact: dict) -> dict:
             elif dtype == "doc_obtain_end" and (lot_doc_end is None or at > lot_doc_end):
                 lot_doc_end = at
                 raw_ddl_at = ddl.get("at")
-                lot_doc_end_promoted = (isinstance(raw_ddl_at, dict) and raw_ddl_at.get("precision") == "day") or (raw_at is not None and at != raw_at)
+                lot_doc_end_promoted = _is_day_end_doc_obtain_end(raw_ddl_at, raw_at, at)
         lot_doc_end = _clamp_day_doc_obtain_end(lot_doc_end, lot_bid_sub, promoted=lot_doc_end_promoted)
         if lot_bid_sub is not None and (bid_submission_at is None or (lot_bid_sub > bid_submission_at if is_amend_notice else lot_bid_sub < bid_submission_at)):
             bid_submission_at = lot_bid_sub
@@ -1653,15 +1653,26 @@ def _instant_dt(obj: object) -> datetime | None:
 
 
 def _doc_obtain_end_dt(obj: object) -> datetime | None:
-    """Resolve doc_obtain_end instant, upgrading legacy midnight-CST day-precision dates to 23:59:59+08:00."""
+    """Resolve doc_obtain_end instant, upgrading legacy midnight-CST dates to 23:59:59+08:00."""
     at = _instant_dt(obj)
     if at is None:
         return None
-    if isinstance(obj, dict) and obj.get("precision") == "day":
-        local = at.astimezone(_CHINA_TZ)
-        if local.hour == 0 and local.minute == 0 and local.second == 0:
-            return local.replace(hour=23, minute=59, second=59).astimezone(timezone.utc)
+    local = at.astimezone(_CHINA_TZ)
+    if local.hour == 0 and local.minute == 0 and local.second == 0:
+        return local.replace(hour=23, minute=59, second=59).astimezone(timezone.utc)
     return at
+
+
+def _is_day_end_doc_obtain_end(raw_obj: object, raw_at: datetime | None, norm_at: datetime | None) -> bool:
+    if isinstance(raw_obj, dict) and raw_obj.get("precision") == "day":
+        return True
+    if raw_at is not None and norm_at is not None and norm_at != raw_at:
+        return True
+    if norm_at is not None:
+        local = norm_at.astimezone(_CHINA_TZ)
+        if local.hour == 23 and local.minute == 59 and local.second == 59:
+            return True
+    return False
 
 
 def _clamp_day_doc_obtain_end(

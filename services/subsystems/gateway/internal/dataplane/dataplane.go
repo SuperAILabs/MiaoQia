@@ -903,7 +903,7 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 			return nil, memErr
 		}
 		if shouldEnrichSummaryFromNoticeRefs(f.raw, item) {
-			if err := enrichSummaryFromNoticeRefsWithMembers(item, members); err != nil {
+			if err := enrichSummaryFromNoticeRefsWithLotContext(item, members, true, f.raw["lots"]); err != nil {
 				return nil, err
 			}
 		}
@@ -1691,6 +1691,38 @@ func scrubAwardedItemJunkBrands(raw any) ([]any, bool) {
 	return out, changed
 }
 
+func stampLotMetadataOnBidRows(rows []any, lotKey, lotName string) []any {
+	lk := strings.TrimSpace(lotKey)
+	ln := strings.TrimSpace(lotName)
+	if len(rows) == 0 || (lk == "" && ln == "") {
+		return rows
+	}
+	out := make([]any, 0, len(rows))
+	for _, r := range rows {
+		m, ok := r.(map[string]any)
+		if !ok {
+			out = append(out, r)
+			continue
+		}
+		cloned := make(map[string]any, len(m)+2)
+		for k, v := range m {
+			cloned[k] = v
+		}
+		if lk != "" {
+			if cur, _ := cloned["lot_key"].(string); strings.TrimSpace(cur) == "" {
+				cloned["lot_key"] = lk
+			}
+		}
+		if ln != "" {
+			if cur, _ := cloned["lot_name"].(string); strings.TrimSpace(cur) == "" {
+				cloned["lot_name"] = ln
+			}
+		}
+		out = append(out, cloned)
+	}
+	return out
+}
+
 func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	lots, _ := rawLots.([]any)
 	if len(lots) == 0 {
@@ -1711,6 +1743,9 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 			allLotsHaveMaxPrice = false
 			continue
 		}
+		lkRaw, _ := lot["lot_key"].(string)
+		lotKey := strings.TrimSpace(lkRaw)
+		lotName := extractLotNameText(lot["name"])
 		dupMultiWinnerLot := false
 		if lotWinners, ok := lot["winners"].([]any); ok {
 			dedupedLotWinners := dedupeSingleLotWinners(lotWinners)
@@ -1722,11 +1757,13 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 				}
 			}
 			if !dupMultiWinnerLot {
-				winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, dedupedLotWinners)
+				stampedWins := stampLotMetadataOnBidRows(dedupedLotWinners, lotKey, lotName)
+				winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, stampedWins)
 			}
 		}
 		if lotCandidates, ok := lot["candidates"].([]any); ok {
-			candidates = appendExpandedBidders(candidates, seenCandidates, lotCandidates, true)
+			stampedCands := stampLotMetadataOnBidRows(lotCandidates, lotKey, lotName)
+			candidates = appendExpandedBidders(candidates, seenCandidates, stampedCands, true)
 		}
 		if !dupMultiWinnerLot {
 			if aw, ok := lot["award_amount"].(map[string]any); ok {
@@ -1806,6 +1843,11 @@ func (p PublicData) readProjectMembersIfPresent(ctx context.Context, b api.Basis
 }
 
 func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact) error {
+	return enrichSummaryFromNoticeRefsWithLotContext(item, members, true, nil)
+}
+
+func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*fact, attachLotMeta bool, rawPPLots any) error {
+	ppLotsSlice, _ := rawPPLots.([]any)
 	var winners []any
 	winnerIdxByName := map[string]int{}
 	seenWinIDs := map[string]bool{}
@@ -1817,6 +1859,15 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 	seenContractAmts := map[string]bool{}
 	seenAwardTopAmts := map[string]bool{}
 	seenWinnerPriceKeys := map[string]bool{}
+	resolveNoticeLotMeta := func(lot map[string]any) (string, string) {
+		if !attachLotMeta || lot == nil {
+			return "", ""
+		}
+		lk, _ := lot["lot_key"].(string)
+		canonLK := canonicalLotKeyForProject(lk, ppLotsSlice)
+		ln := extractLotNameText(lot["name"])
+		return canonLK, ln
+	}
 
 	for i := len(members) - 1; i >= 0; i-- {
 		n := members[i]
@@ -1877,7 +1928,8 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 						lotCands = appendExpandedBidders(lotCands, lotSeen, []any{br}, true)
 					}
 				}
-				appendFoldedLotCands(lotCands)
+				lotLK, lotLN := resolveNoticeLotMeta(lot)
+				appendFoldedLotCands(stampLotMetadataOnBidRows(lotCands, lotLK, lotLN))
 			}
 		case "award":
 			noticePriceCountBefore := len(awardPrices)
@@ -1887,11 +1939,12 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 				if !ok {
 					continue
 				}
+				lotLK, lotLN := resolveNoticeLotMeta(lot)
 				lotWins, lotCands := collectNoticeLotWinnersForSummary(n.raw, lot, len(rawLots), &awardPrices, seenWinnerPriceKeys)
 				if len(lotWins) > 0 {
-					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, lotWins)
+					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, stampLotMetadataOnBidRows(lotWins, lotLK, lotLN))
 				}
-				appendFoldedLotCands(lotCands)
+				appendFoldedLotCands(stampLotMetadataOnBidRows(lotCands, lotLK, lotLN))
 			}
 			if len(awardPrices) == noticePriceCountBefore {
 				if aw, ok := n.raw["award_amount"].(map[string]any); ok {
@@ -1938,6 +1991,19 @@ func enrichSummaryFromNoticeRefsWithMembers(item map[string]any, members []*fact
 					}
 					if len(ctrItems) > 0 {
 						synWin["awarded_items"] = ctrItems
+					}
+					if attachLotMeta {
+						if lots, _ := n.raw["lots"].([]any); len(lots) >= 1 {
+							if lm, ok := lots[0].(map[string]any); ok {
+								clk, cln := resolveNoticeLotMeta(lm)
+								if clk != "" {
+									synWin["lot_key"] = clk
+								}
+								if cln != "" {
+									synWin["lot_name"] = cln
+								}
+							}
+						}
 					}
 					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, []any{synWin})
 				}
@@ -2232,7 +2298,7 @@ func synthesizeUnpartitionedLotFromMembers(ppRaw map[string]any, members []*fact
 			synth["subject_categories"] = sc
 		}
 	}
-	if err := enrichSummaryFromNoticeRefsWithMembers(synth, active); err != nil {
+	if err := enrichSummaryFromNoticeRefsWithLotContext(synth, active, false, nil); err != nil {
 		return nil
 	}
 	for _, copyKey := range []string{"budget", "max_price"} {
@@ -2390,9 +2456,10 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 			if mAt, ok := atObj.(map[string]any); ok {
 				prec, _ = mAt["precision"].(string)
 			}
-			promotedDay = prec == "day"
-			if norm := canon.NormalizeDayPrecisionDocObtainEnd(atTime, prec); !norm.Equal(atTime) {
-				promotedDay = true
+			norm := canon.NormalizeDayPrecisionDocObtainEnd(atTime, "")
+			locNorm := norm.In(time.FixedZone("CST", 8*3600))
+			promotedDay = prec == "day" || !norm.Equal(atTime) || (locNorm.Hour() == 23 && locNorm.Minute() == 59 && locNorm.Second() == 59)
+			if !norm.Equal(atTime) {
 				atTime = norm
 				atObj = setInstantValue(atObj, norm)
 			}
@@ -2554,10 +2621,10 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 	hasAnyBidSub := false
 	for _, r := range rows {
 		if r.dtype == "bid_submission" && r.hasAt {
-			if prev, ok := bidSubByLot[r.canonLK]; !ok || r.atTime.Before(prev) {
+			if prev, ok := bidSubByLot[r.canonLK]; !ok || r.atTime.After(prev) {
 				bidSubByLot[r.canonLK] = r.atTime
 			}
-			if !hasAnyBidSub || r.atTime.Before(anyBidSub) {
+			if !hasAnyBidSub || r.atTime.After(anyBidSub) {
 				anyBidSub = r.atTime
 				hasAnyBidSub = true
 			}

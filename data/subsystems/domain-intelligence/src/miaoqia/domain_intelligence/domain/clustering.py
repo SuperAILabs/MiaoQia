@@ -705,6 +705,16 @@ def elect_cluster_representatives(
         key=lambda s: _PROJECT_STAGE_RANK.get(s, 0),
         default="announced",
     )
+    if best_stage in ("awarded", "terminated", "failed") and any(
+        _stage_rank_for_member(m) == "awarded" for m in approved
+    ) and any(_stage_rank_for_member(m) in ("terminated", "failed") for m in approved):
+        award_ts = max((_pub_ts(m) for m in approved if _stage_rank_for_member(m) == "awarded"), default=float("-inf"))
+        end_ts = max(
+            (_pub_ts(m) for m in approved if _stage_rank_for_member(m) in ("terminated", "failed")),
+            default=float("-inf"),
+        )
+        if award_ts > end_ts:
+            best_stage = "awarded"
 
     now_ts = (now or datetime.now(timezone.utc)).timestamp()
 
@@ -742,12 +752,19 @@ def elect_cluster_representatives(
         ]
         if reopened:
             latest_reopen_ts = max(_pub_ts(m) for m in reopened)
+            awards_after = [
+                m
+                for m in approved
+                if _stage_rank_for_member(m) == "awarded" and _pub_ts(m) >= latest_reopen_ts and _pub_ts(m) > end_ts
+            ]
             cands_after = [
                 m
                 for m in approved
                 if (m.get("notice_type") or "") == "candidate" and _pub_ts(m) >= latest_reopen_ts and _pub_ts(m) > end_ts
             ]
-            if cands_after:
+            if awards_after:
+                best_stage = "awarded"
+            elif cands_after:
                 best_stage = "candidate_published"
             else:
                 latest_reopened = max(reopened, key=lambda m: (_pub_ts(m), 1 if (m.get("notice_type") or "") in _AMEND_TYPES else 0))

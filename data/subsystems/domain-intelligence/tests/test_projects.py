@@ -3088,6 +3088,78 @@ def test_e_parity_suzhou_rail_explicit_alnum_lot_merges_into_two_lots():
     assert lots_merged[0]["status"] == "candidate_published"
 
 
+def test_batch_f1_paren_hyphen_no_split_zone_sub_lots_and_multilot_title_strip():
+    """Batch F1: ignore hyphens inside balanced parens, separate 第一片区/第二片区+sub lots, and strip （采购包2） on multi-lot title."""
+    from miaoqia.domain_intelligence.application.projects import _build_project_body, _collect_group_project_lots
+
+    ev = {"method": "rule", "extractor": "test@0.1", "confidence": 0.9, "evidence_ref": "ev_01AAAAAAAAAAAAAAAAAAAAAA"}
+    # 1. Parenthetical river-range hyphen must NOT split into sub:中港）...
+    m_zxt = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA401",
+        "version": 1,
+        "revision_ref": "exr_01JAAAAAAAAAAAAAAAAAAAA401",
+        "snapshot_ref": "snp_01JAAAAAAAAAAAAAAAAAAAA401",
+        "notice_type": "tender",
+        "title": {"value": "正旭河（人民塘随塘河-中港）河道整治工程电力管线搬迁的招标公告", "prov": ev},
+        "lots": [{"lot_key": "1", "name": {"value": "正旭河（人民塘随塘河-中港）河道整治工程电力管线搬迁", "prov": ev}}],
+    }
+    m_zxa = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA402",
+        "version": 1,
+        "revision_ref": "exr_01JAAAAAAAAAAAAAAAAAAAA402",
+        "snapshot_ref": "snp_01JAAAAAAAAAAAAAAAAAAAA402",
+        "notice_type": "award",
+        "title": {"value": "正旭河（人民塘随塘河-中港）河道整治工程电力管线搬迁的中标（成交）公告", "prov": ev},
+        "award_amount": {"value": "14883466.15", "currency": "CNY", "prov": ev},
+        "lots": [{
+            "lot_key": "1",
+            "name": {"value": "正旭河（人民塘随塘河-中港）河道整治工程电力管线搬迁", "prov": ev},
+            "bid_results": [{
+                "stage": "award", "is_winner": True,
+                "bidder": {"name_raw": "上海正旭建设有限公司", "prov": ev},
+                "price": {"value": "14883466.15", "currency": "CNY", "prov": ev},
+                "price_kind": "total",
+            }],
+        }],
+    }
+    lots_zx, _, _ = _collect_group_project_lots([m_zxt, m_zxa], "pp_zhengxu", 1)
+    assert [l["lot_key"] for l in lots_zx] == ["1"]
+    assert lots_zx[0]["award_amount"]["value"] == "14883466.15"
+
+    # 2. 第一片区/第二片区 combined with -通信/-给排水/-燃气/-中低压电力 yields 7 distinct lots.
+    xg_titles = [
+        ("ntc_01JAAAAAAAAAAAAAAAAAAAA501", "广州市白云区萧岗村城中村改造项目第一片区第一阶段管线迁改工程设计施工总承包（EPC）-通信招标公告【电子标】"),
+        ("ntc_01JAAAAAAAAAAAAAAAAAAAA502", "广州市白云区萧岗村城中村改造项目第一片区第一阶段管线迁改工程设计施工总承包（EPC）-给排水招标公告【电子标】"),
+        ("ntc_01JAAAAAAAAAAAAAAAAAAAA503", "广州市白云区萧岗村城中村改造项目第一片区第一阶段管线迁改工程设计施工总承包（EPC）-燃气招标公告【电子标】"),
+        ("ntc_01JAAAAAAAAAAAAAAAAAAAA504", "广州市白云区萧岗村城中村改造项目第二片区第一阶段管线迁改工程设计施工总承包（EPC）-通信招标公告【电子标】"),
+        ("ntc_01JAAAAAAAAAAAAAAAAAAAA505", "广州市白云区萧岗村城中村改造项目第二片区第一阶段管线迁改工程设计施工总承包（EPC）-燃气招标公告【电子标】"),
+        ("ntc_01JAAAAAAAAAAAAAAAAAAAA506", "广州市白云区萧岗村城中村改造项目第二片区第一阶段管线迁改工程设计施工总承包（EPC）-中低压电力招标公告【电子标】"),
+        ("ntc_01JAAAAAAAAAAAAAAAAAAAA507", "广州市白云区萧岗村城中村改造项目第二片区第一阶段管线迁改工程设计施工总承包（EPC）-给排水招标公告【电子标】"),
+    ]
+    xg_members = [{"id": fid, "notice_type": "tender", "title": {"value": t, "prov": ev}, "lots": [{"lot_key": "1"}]} for fid, t in xg_titles]
+    lots_xg, _, _ = _collect_group_project_lots(xg_members, "pp_xiaogang", 1)
+    assert len(lots_xg) == 7
+    assert {l["lot_key"] for l in lots_xg} == {
+        "zone:1|sub:通信", "zone:1|sub:给排水", "zone:1|sub:燃气",
+        "zone:2|sub:通信", "zone:2|sub:燃气", "zone:2|sub:中低压电力", "zone:2|sub:给排水",
+    }
+
+    # 3. Multi-lot title strips single-lot suffix （采购包2） while preserving notice type suffix.
+    m_ml1 = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA601",
+        "version": 1,
+        "revision_ref": "exr_01JAAAAAAAAAAAAAAAAAAAA601",
+        "snapshot_ref": "snp_01JAAAAAAAAAAAAAAAAAAAA601",
+        "notice_type": "tender",
+        "title": {"value": "福建省立医院影像设备采购项目（采购包2）公开招标公告", "prov": ev},
+        "lots": [{"lot_key": "1", "lot_id": "lot_01JAAAAAAAAAAAAAAAAAAAA601"}, {"lot_key": "3", "lot_id": "lot_01JAAAAAAAAAAAAAAAAAAAA603"}],
+        "observed_at": "2026-12-01T08:00:00Z",
+    }
+    pp_body = _build_project_body([m_ml1], "pp_fujian_ct")
+    assert pp_body["title"]["value"] == "福建省立医院影像设备采购项目公开招标公告"
+
+
+
 
 
 

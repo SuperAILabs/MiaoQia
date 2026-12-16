@@ -84,6 +84,7 @@ _LOT_SEG_PATTERNS = (
     re.compile(r"(?<![一二三四五六七八九十0-9A-Za-z总承打_-])([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包|包(?![装括含退换修服务期]))"),
 )
 _LOT_PHASE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)期(?![限满货刊])")
+_LOT_ZONE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)\s*片区|片区\s*([一二三四五六七八九十0-9]+)")
 
 _BUYER_SUFFIX_RE = re.compile(r"(?:\s*[（(]?\s*本级\s*[)）]?|\s*(?:采购人|招标人)(?:名称)?)+$")
 _BUYER_AMP_NOISE_RE = re.compile(r"&{2,}.*$")
@@ -415,6 +416,12 @@ def extract_subproject_or_lot_token(code_norm: str | None, title: str | None) ->
     phase_hits = {f"phase:{_normalize_lot_num(match.group(1))}" for match in _LOT_PHASE_RE.finditer(title or "")}
     if len(phase_hits) == 1:
         return next(iter(phase_hits))
+    zone_hits = {
+        f"zone:{_normalize_lot_num(match.group(1) or match.group(2))}"
+        for match in _LOT_ZONE_RE.finditer(title or "")
+    }
+    if len(zone_hits) == 1:
+        return next(iter(zone_hits))
     return None
 
 

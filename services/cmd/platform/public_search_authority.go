@@ -2292,8 +2292,10 @@ func (f publicFactFields) earliestDeadline(kind string) (time.Time, bool) {
 			if ddl.Type == kind && ddl.At != nil && !ddl.At.Value.IsZero() {
 				ddlVal := ddl.At.Value
 				if kind == "doc_obtain_end" {
-					norm := canon.NormalizeDayPrecisionDocObtainEnd(ddlVal, string(ddl.At.Precision))
-					if (ddl.At.Precision == "day" || !norm.Equal(ddlVal)) && hasLotBidSub && norm.After(lotBidSub) {
+					norm := canon.NormalizeDayPrecisionDocObtainEnd(ddlVal, "")
+					locNorm := norm.In(time.FixedZone("CST", 8*3600))
+					isDayEnd := ddl.At.Precision == "day" || !norm.Equal(ddlVal) || (locNorm.Hour() == 23 && locNorm.Minute() == 59 && locNorm.Second() == 59)
+					if isDayEnd && hasLotBidSub && norm.After(lotBidSub) {
 						norm = lotBidSub
 					}
 					ddlVal = norm

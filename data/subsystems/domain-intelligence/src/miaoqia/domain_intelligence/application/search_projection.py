@@ -258,7 +258,7 @@ def _cluster_stage_from_award_lines(
     allow_row_project_stage: bool = True,
 ) -> str | None:
     best_stage: str | None = None
-    best_rank = 0
+    best_key: tuple[int, int] = (0, 0)
     for r in rows:
         sid = str(r.get("source_id") or "")
         if sid and sid not in approved_sources:
@@ -270,9 +270,11 @@ def _cluster_stage_from_award_lines(
             else (fallback_stage,)
         )
         for cand in cands:
-            if isinstance(cand, str) and (rk := project_stage_rank(cand)) > best_rank:
-                best_rank = rk
-                best_stage = cand
+            if isinstance(cand, str):
+                cand_key = (project_stage_rank(cand), 1 if cand == "awarded" else 0)
+                if cand_key > best_key:
+                    best_key = cand_key
+                    best_stage = cand
     return best_stage
 
 

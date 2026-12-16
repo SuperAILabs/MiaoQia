@@ -317,6 +317,7 @@ _LOT_SEG_PATTERNS = (
     re.compile(r"(?<![一二三四五六七八九十0-9A-Za-z总承打_-])([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包|包(?![装括含退换修服务期]))"),
 )
 _LOT_PHASE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)期(?![限满货刊])")
+_LOT_ZONE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)\s*片区|片区\s*([一二三四五六七八九十0-9]+)")
 
 
 def _requirement_text(req: object) -> str:
@@ -376,6 +377,13 @@ def _extract_explicit_lot_discriminator(m: dict) -> str | None:
         phase_hits = {f"phase:{_normalize_lot_num(match.group(1))}" for match in _LOT_PHASE_RE.finditer(text)}
         if len(phase_hits) == 1:
             return next(iter(phase_hits))
+    for text in texts:
+        zone_hits = {
+            f"zone:{_normalize_lot_num(match.group(1) or match.group(2))}"
+            for match in _LOT_ZONE_RE.finditer(text)
+        }
+        if len(zone_hits) == 1:
+            return next(iter(zone_hits))
     own_codes: set[str] = set()
     for field_name in ("project_code", "notice_code"):
         obj = m.get(field_name)
@@ -418,14 +426,17 @@ def _member_norm_proc_cat(m: dict) -> str | None:
 
 
 _SUBPROJECT_SUFFIX_RE = re.compile(
-    r"(?:公开|邀请)?(?:竞争性磋商|竞争性谈判|单一来源|资格预审|中标候选人|成交候选人|中标结果|成交结果|"
-    r"中标信息|成交信息|候选人信息|"
+    r"(?:的)?"
+    r"(?:公开|邀请|重新|二次|三次)?(?:竞争性磋商|竞争性谈判|单一来源|资格预审|拟中标|"
+    r"中标[（(]?成交[）)]?候选人|中标候选人|成交候选人|中标[（(]?成交[）)]?(?:结果)?|"
+    r"中标结果|成交结果|评标结果|定标结果|中标信息|成交信息|候选人信息|"
     r"招标|采购|询比|磋商|谈判|询价|更正|变更|澄清|补遗|答疑|中标|成交|结果|合同|终止|废标|流标|验收)?"
-    r"(?:邀请|结果)?(?:公告|公示|通知|信息)?$"
+    r"(?:邀请|结果|备案)?(?:公告|公示|通知书|通知|信息)?$"
+    r"|的$"
 )
 _SUBPROJECT_SPLIT_RE = re.compile(r"(?<=[\u4e00-\u9fff）)])\s*(?:--+|—+|-|：)\s*(?=[\u4e00-\u9fff（(])")
 _SUBPROJECT_NOISE_STEM_RE = re.compile(
-    r"^(?:第?[一二三四五六七八九十0-9]+(?:次|期|标[包段])|二次|三次|重招|重新招标|更正|变更|澄清|补遗|答疑|延期|暂停|终止|废标|流标|补充|说明|附件)"
+    r"^(?:第?[一二三四五六七八九十0-9]+(?:次|标[包段])|二次|三次|重招|重新招标|更正|变更|澄清|补遗|答疑|延期|暂停|终止|废标|流标|补充|说明|附件)"
 )
 _GENERIC_PROC_STEM_RE = re.compile(
     r"^(?:(?:公开|邀请)?(?:招标|采购|竞争性磋商|竞争性谈判|询价|询比)|(?:工程|设计采购施工|施工)?总承包|结果)$"
@@ -433,6 +444,58 @@ _GENERIC_PROC_STEM_RE = re.compile(
 _REBID_STEM_TAG_RE = re.compile(
     r"(?:\s*[（(]\s*(?:第?[一二三四五六七八九十\d]+次|二次|三次|重招|重新招标|重新采购)\s*[）)])+$"
 )
+
+
+def _balanced_brackets(s: str) -> bool:
+    pairs = {"(": ")", "（": "）", "[": "]", "【": "】"}
+    closes = set(pairs.values())
+    stack: list[str] = []
+    for ch in s:
+        if ch in pairs:
+            stack.append(pairs[ch])
+        elif ch in closes:
+            if not stack or stack[-1] != ch:
+                return False
+            stack.pop()
+    return not stack
+
+
+def _split_top_level_subproject(title: str) -> tuple[str, str] | None:
+    """Split on a top-level subproject delimiter (bracket depth == 0) to avoid splitting parenthetical ranges."""
+    opens = {"(": ")", "（": "）", "[": "]", "【": "】"}
+    closes = set(opens.values())
+    stack: list[str] = []
+    n = len(title)
+    i = 0
+    while i < n:
+        ch = title[i]
+        if ch in opens:
+            stack.append(opens[ch])
+            i += 1
+            continue
+        if ch in closes:
+            if stack and stack[-1] == ch:
+                stack.pop()
+            i += 1
+            continue
+        if not stack:
+            m = re.match(r"\s*(?:--+|—+|-|：)\s*", title[i:])
+            if m:
+                left = title[:i].rstrip()
+                right = title[i + m.end() :].lstrip()
+                if (
+                    left
+                    and right
+                    and re.match(r"[\u4e00-\u9fff）)\]]$", left[-1])
+                    and re.match(r"[\u4e00-\u9fff（(\[]", right[0])
+                    and _balanced_brackets(left)
+                ):
+                    return left, right
+        i += 1
+    return None
+
+
+_SUBPROJECT_BRACKET_TAG_RE = re.compile(r"(?:\s*(?:【[^】]*】|\[[^\]]*\]))+$")
 
 
 def _extract_subproject_stems(round_members: list[dict]) -> dict[str, str]:
@@ -444,21 +507,22 @@ def _extract_subproject_stems(round_members: list[dict]) -> dict[str, str]:
         title = ((m.get("title") or {}).get("value") or "").strip() if isinstance(m.get("title"), dict) else ""
         if not title:
             continue
-        parts = _SUBPROJECT_SPLIT_RE.split(title, maxsplit=1)
-        if len(parts) != 2:
+        split_res = _split_top_level_subproject(title)
+        if split_res is None:
             continue
-        prefix = parts[0].strip()
-        work = re.sub(r"(?:--+|—+|-)\s*" + re.escape(prefix) + r"$", "", parts[1].strip()).strip()
+        prefix, raw_tail = split_res
+        work = re.sub(r"(?:--+|—+|-)\s*" + re.escape(prefix) + r"$", "", raw_tail.strip()).strip()
+        work = _SUBPROJECT_BRACKET_TAG_RE.sub("", work).strip()
         work = _REBID_STEM_TAG_RE.sub("", work).strip()
-        for _ in range(3):
+        for _ in range(4):
             nxt = _SUBPROJECT_SUFFIX_RE.sub("", work).strip()
             if not nxt or nxt == work:
                 break
-            work = nxt
-        stem = _REBID_STEM_TAG_RE.sub("", work).strip()
+            work = _SUBPROJECT_BRACKET_TAG_RE.sub("", nxt).strip()
+        stem = _REBID_STEM_TAG_RE.sub("", _SUBPROJECT_BRACKET_TAG_RE.sub("", work).strip()).strip()
         if (
             len(prefix) < 6
-            or len(stem) < 4
+            or len(stem) < 2
             or _SUBPROJECT_NOISE_STEM_RE.match(stem)
             or _GENERIC_PROC_STEM_RE.match(stem)
         ):
@@ -1063,18 +1127,21 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
         elif len(m_lots) == 1:
             if disc := _extract_explicit_lot_discriminator(m):
                 single_lot_discs[m["id"]] = disc
-    phase_discs = {d for d in single_lot_discs.values() if d.startswith("phase:")}
-    non_phase_discs = {d for d in single_lot_discs.values() if not d.startswith("phase:")}
+    phase_discs = {d for d in single_lot_discs.values() if d.startswith(("phase:", "zone:"))}
+    non_phase_discs = {d for d in single_lot_discs.values() if not d.startswith(("phase:", "zone:"))}
     pruned_single_phase = len(phase_discs) == 1 and bool(non_phase_discs)
     if pruned_single_phase:
-        single_lot_discs = {mid: d for mid, d in single_lot_discs.items() if not d.startswith("phase:")}
-    split_by_title = len(set(single_lot_discs.values())) >= 2
-    if not split_by_title and not any_multi_lot:
+        single_lot_discs = {mid: d for mid, d in single_lot_discs.items() if not d.startswith(("phase:", "zone:"))}
+    if not any_multi_lot:
         sub_stems = _extract_subproject_stems(round_members)
         if sub_stems:
             for mid, stem_disc in sub_stems.items():
-                single_lot_discs[mid] = stem_disc
-            split_by_title = len(set(single_lot_discs.values())) >= 2
+                prev_disc = single_lot_discs.get(mid)
+                if prev_disc and prev_disc.startswith(("phase:", "zone:")):
+                    single_lot_discs[mid] = f"{prev_disc}|{stem_disc}"
+                elif prev_disc is None:
+                    single_lot_discs[mid] = stem_disc
+    split_by_title = len(set(single_lot_discs.values())) >= 2
 
     shared_member_budgets: set[str] = set()
     if split_by_title:
@@ -1211,10 +1278,11 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 else:
                     lot_key = norm_key if norm_key not in _UNPARTITIONED_LOT_KEYS else clean_disc_key
                     gkey = f"title:{disc}"
-                ckey = _canonical_lot_key(disc if disc.startswith(("phase:", "sub:")) else lot_key)
-                if not disc.startswith("sub:") and ckey in canon_to_gkey:
+                ckey = _canonical_lot_key(disc if disc.startswith(("phase:", "zone:", "sub:")) else lot_key)
+                has_sub = disc.startswith("sub:") or "|sub:" in disc
+                if not has_sub and ckey in canon_to_gkey:
                     gkey = canon_to_gkey[ckey]
-                elif not disc.startswith("sub:"):
+                elif not has_sub:
                     gkey = f"k:{ckey}"
                     canon_to_gkey[ckey] = gkey
                 entry = _get_or_create_group(gkey, lot_key, raw_id)
@@ -1265,13 +1333,13 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
     if len(grouped) == 1 and unconfirmed_single_lots:
         only_gkey, only_entry = next(iter(grouped.items()))
         only_raw_key = str(only_entry.get("lot_key") or "1").strip()
-        if ":" in only_raw_key and only_raw_key.split(":", 1)[0] in ("seg", "lot", "phase"):
+        if ":" in only_raw_key and only_raw_key.split(":", 1)[0] in ("seg", "lot", "phase", "zone"):
             only_raw_key = only_raw_key.split(":", 1)[1]
         only_key_norm = _normalize_lot_num(only_raw_key)
         if any(tm.get("notice_type") not in ("amendment", "clarification") for tm in touching[only_gkey]):
             for m, l in unconfirmed_single_lots:
                 m_disc = single_lot_discs.get(m["id"]) if len(m.get("lots") or ()) == 1 else _extract_explicit_lot_discriminator(m)
-                if pruned_single_phase and isinstance(m_disc, str) and m_disc.startswith("phase:"):
+                if pruned_single_phase and isinstance(m_disc, str) and m_disc.startswith(("phase:", "zone:")):
                     m_disc = None
                 m_disc_val = m_disc.split(":", 1)[1] if isinstance(m_disc, str) and ":" in m_disc else m_disc
                 if isinstance(m_disc_val, str) and m_disc_val and _normalize_lot_num(m_disc_val) != only_key_norm:
@@ -1859,9 +1927,14 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         or next((pc for m in prio if (pc := _valid_project_code_obj(m.get("project_code"))) is not None), None)
         or _valid_project_code_obj(prev.get("project_code") if isinstance(prev, dict) else None)
     )
+    title_obj = selected["title"]
+    if len(merged_lots) >= 2 and isinstance(title_obj, dict) and isinstance(title_obj.get("value"), str):
+        stripped_title = _strip_single_lot_title_tag(title_obj["value"])
+        if stripped_title and stripped_title != title_obj["value"]:
+            title_obj = {**title_obj, "value": stripped_title}
     body: dict = {
         "stage": stage,
-        "title": selected["title"],
+        "title": title_obj,
         "notice_ids": [n["id"] for n in ordered],
         "notice_refs": [{"id": n["id"], "version": n["version"]} for n in ordered],
     }
@@ -1910,6 +1983,26 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
 
     body["lots"] = merged_lots
     return body
+
+
+_SINGLE_LOT_TITLE_TAG_CORE = (
+    r"(?:"
+    r"\s*[（(\[【]\s*(?:第?\s*[一二三四五六七八九十0-9]+\s*(?:采购包|标段|标包|分包|包件|标项|包)|"
+    r"(?:采购包|标段|标包|分包|包件|标项|包)\s*[0-9A-Za-z一二三四五六七八九十]+)\s*[）)\]】]"
+    r"|\s*[-—_]\s*(?:第?\s*[一二三四五六七八九十0-9]+\s*(?:采购包|标段|标包|分包|包件|标项|包)|"
+    r"(?:采购包|标段|标包|分包|包件|标项|包)\s*[0-9A-Za-z一二三四五六七八九十]+)"
+    r")"
+)
+_SINGLE_LOT_TITLE_STRIP_RE = re.compile(
+    rf"{_SINGLE_LOT_TITLE_TAG_CORE}"
+    r"(?=(?:的)?(?:(?:公开|邀请)?(?:招标|采购|竞争性磋商|竞争性谈判|询价|单一来源|中标候选人|成交候选人|候选人|中标结果|成交结果|中标|成交|结果|更正|变更|澄清|合同)(?:公告|公示|通知|信息)?)?$)"
+)
+
+
+def _strip_single_lot_title_tag(title: str) -> str:
+    """Strip single-lot tag from a multi-lot project title without corrupting notice-type suffix."""
+    cleaned = _SINGLE_LOT_TITLE_STRIP_RE.sub("", title.strip()).strip()
+    return cleaned if len(cleaned) >= 4 else title
 
 
 def _selected_title_member(members) -> dict:
@@ -2170,6 +2263,49 @@ _BENIGN_ABSENT_PROJECT_CODES = frozenset({"", "无", "暂无", "无编号", "暂
 
 def _project_key_aliases_ready(conn) -> bool:
     return bool(conn.execute(text("SELECT to_regclass('public.dom_project_key_aliases') IS NOT NULL")).scalar_one())
+
+
+_NON_REVIVABLE_PROJECT_RETRACTION_REASONS = frozenset({"project_consolidated", "orphan_project_retracted"})
+
+
+def _resolve_active_consolidated_project_id(conn, project_id: str | None) -> str | None:
+    """Follow consolidated project retractions to the surviving pp_ without reviving swallowed projects."""
+    cur_pid = project_id
+    seen: set[str] = set()
+    for _ in range(4):
+        if not isinstance(cur_pid, str) or not cur_pid or cur_pid in seen:
+            return None
+        seen.add(cur_pid)
+        ret_row = conn.execute(
+            text("""
+                SELECT fr.reason_code
+                FROM dom_facts f
+                JOIN dom_fact_retractions fr
+                  ON fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                WHERE f.id = :p
+            """),
+            {"p": cur_pid},
+        ).first()
+        if ret_row is None:
+            return cur_pid
+        if ret_row[0] not in _NON_REVIVABLE_PROJECT_RETRACTION_REASONS:
+            return cur_pid
+        successor = conn.execute(
+            text("""
+                SELECT project_id
+                FROM dom_notice_link_resolutions
+                WHERE status = 'confirmed'
+                  AND project_id IS NOT NULL
+                  AND reason->>'from_project_id' = :p
+                ORDER BY recorded_at DESC
+                LIMIT 1
+            """),
+            {"p": cur_pid},
+        ).scalar_one_or_none()
+        if not successor:
+            return None
+        cur_pid = str(successor)
+    return None
 
 
 def _lookup_project_keys(conn, namespace: str, cand_bks: list[str], code: str) -> list:
@@ -3988,8 +4124,9 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
         key_rows = _lookup_project_keys(conn, namespace, cand_bks, code)
         prio_idx = {bk: i for i, bk in enumerate(cand_bks)}
         for r in sorted(key_rows, key=lambda row: (prio_idx.get(row.buyer_key, 999), getattr(row, "src_prio", 1))):
-            if _no_conflicting_uscc(conn, r.project_id, notice):
-                project_id = r.project_id
+            resolved_pid = _resolve_active_consolidated_project_id(conn, r.project_id)
+            if resolved_pid and _no_conflicting_uscc(conn, resolved_pid, notice):
+                project_id = resolved_pid
                 break
         if project_id is None:
             # 2A-Safe-v2: adopt existing code-less title:<scope>:<hash> project or same-source dual-code sibling
@@ -4078,6 +4215,7 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
             core_title_n = normalize_core_title(title_val)
             seen_adopt: set[tuple[str, str]] = set()
             for cand_pid, cand_rule in adopt_candidates:
+                cand_pid = _resolve_active_consolidated_project_id(conn, cand_pid)
                 if not cand_pid or (cand_pid, cand_rule) in seen_adopt:
                     continue
                 seen_adopt.add((cand_pid, cand_rule))
@@ -4296,7 +4434,8 @@ def aggregate_notice(conn, revision, notice, *, resolution_rule: str | None = No
                     {"n": namespace, "b": buyer_key, "c": code},
                 ).scalar_one_or_none()
                 if existing_pid:
-                    project_id = existing_pid
+                    resolved_existing = _resolve_active_consolidated_project_id(conn, existing_pid)
+                    project_id = resolved_existing or existing_pid
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + project_id})
         prev = fact_version(conn, project_id)
         proj_retracted = bool(
@@ -4712,6 +4851,140 @@ def _write_project(
                 {"pid": project_id},
             )
     return project
+
+
+def retract_or_shrink_project(
+    conn,
+    project_id: str,
+    *,
+    reason_code: str = "project_consolidated",
+) -> str:
+    """Retract an emptied pp_ project or shrink a partially vacated pp_ project in-transaction.
+
+    Caller must already hold pg_advisory_xact_lock('pp-id:' || project_id).
+    Returns one of: 'retracted', 'shrunk', 'already_retracted', 'missing'.
+    """
+    proj_row = conn.execute(
+        text("SELECT id, current_version, source_id, source_key FROM dom_facts WHERE id = :p AND object_type = :t"),
+        {"p": project_id, "t": PROJECT_TYPE},
+    ).one_or_none()
+    if proj_row is None:
+        return "missing"
+    already_retracted = conn.execute(
+        text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :p AND fact_version >= :v"),
+        {"p": project_id, "v": proj_row.current_version},
+    ).scalar_one_or_none()
+    if already_retracted is not None:
+        return "already_retracted"
+    prev_row = conn.execute(
+        text("""
+            SELECT version, snapshot_ref, revision_ref, content
+            FROM dom_fact_versions
+            WHERE fact_id = :p AND version = :v
+        """),
+        {"p": project_id, "v": proj_row.current_version},
+    ).one_or_none()
+    if prev_row is None:
+        return "missing"
+    prev = prev_row.content
+
+    remaining_members = sorted(
+        conn.execute(
+            text("""
+                SELECT v.content
+                FROM dom_proc_notices_current cur
+                JOIN dom_facts mf ON mf.id = cur.fact_id
+                JOIN dom_fact_versions v ON v.fact_id = mf.id AND v.version = mf.current_version
+                WHERE cur.project_id = :p
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                  )
+            """),
+            {"p": project_id},
+        ).scalars().all(),
+        key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
+    )
+    if not remaining_members:
+        conn.execute(
+            text("""
+                INSERT INTO dom_fact_retractions (fact_id, fact_version, snapshot_ref, revision_ref, reason_code)
+                VALUES (:fid, :fv, :sr, :rr, :rc)
+                ON CONFLICT (fact_id) DO UPDATE
+                SET fact_version = EXCLUDED.fact_version,
+                    snapshot_ref = EXCLUDED.snapshot_ref,
+                    revision_ref = EXCLUDED.revision_ref,
+                    reason_code = EXCLUDED.reason_code,
+                    retracted_at = now()
+            """),
+            {
+                "fid": project_id,
+                "fv": int(prev_row.version),
+                "sr": prev_row.snapshot_ref,
+                "rr": prev_row.revision_ref,
+                "rc": reason_code,
+            },
+        )
+        conn.execute(
+            text("DELETE FROM public.dom_project_approval_codes WHERE project_id = :pid"),
+            {"pid": project_id},
+        )
+        ev_data = {
+            "info_domain": "INF-PROC",
+            "fact_id": project_id,
+            "fact_version": int(prev_row.version),
+            "object_type": PROJECT_TYPE,
+            "snapshot_ref": prev_row.snapshot_ref,
+            "revision_ref": prev_row.revision_ref,
+            "reason_code": reason_code,
+        }
+        payloads.validator(FACT_RETRACTED, {}).validate(ev_data)
+        writer.append(
+            conn,
+            outbox.Event(
+                type=FACT_RETRACTED,
+                subject=project_id,
+                partition_key=project_id,
+                data=ev_data,
+            ),
+        )
+        return "retracted"
+
+    selected = _selected_title_member(remaining_members)
+    rights = sorted({tag for m in remaining_members for tag in (m.get("rights_tags") or ())})
+    obs_dt = _instant_dt(selected.get("observed_at")) or datetime.now(timezone.utc)
+    rev_proxy = SimpleNamespace(
+        id=selected["revision_ref"],
+        pack_id="INF-PROC",
+        snapshot_ref=selected["snapshot_ref"],
+        observed_at=obs_dt,
+        rights_tags=rights,
+    )
+    project = _write_project(
+        conn,
+        rev_proxy,
+        selected,
+        project_id,
+        remaining_members,
+        prev,
+        proj_row.source_id,
+        proj_row.source_key,
+        body_prev=None,
+        force_write=True,
+        extra_derivation_key={"shrink": reason_code, "remaining": len(remaining_members), "from_version": prev["version"]},
+    )
+    active = project or prev
+    _sync_notices_current_project(conn, project_id, active, members=remaining_members)
+    if project and prev.get("stage") != project.get("stage"):
+        _emit(
+            conn,
+            "project.stage_changed",
+            selected,
+            project_id,
+            project["rights_tags"],
+            **{"from": prev.get("stage"), "to": project["stage"]},
+        )
+    return "shrunk"
 
 
 def converge_projects_on_notice_retraction(

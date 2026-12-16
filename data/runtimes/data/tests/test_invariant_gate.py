@@ -581,6 +581,22 @@ def test_invariant_gate_catches_each_failure_mode(gate_dbs, tmp_path):
                     ec.execute("DELETE FROM ent_public_org_mentions WHERE fact_id = %s AND fact_version = 2", (seeded["f_id"],))
                     ec.commit()
 
+                with psycopg.connect(gate_dbs["dom"]) as c:
+                    c.execute(
+                        "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                        "VALUES (%s, 'INF-PROC', 'tendering.procurement_project', 'shenzhen-ggzy', 'orph-k1', 0, 1) "
+                        "ON CONFLICT (id) DO NOTHING",
+                        (seeded["pp_id"],),
+                    )
+                    c.execute("UPDATE dom_proc_notices_current SET project_id = NULL WHERE fact_id = %s", (seeded["f_id"],))
+                    c.commit()
+                r2_orph = check_inv02_clustering_hygiene(dom_db, excluded_sources=set(), require_clusters=True)
+                assert r2_orph["status"] == "FAIL"
+                assert r2_orph["metrics"]["orphan_active_projects"] == 1
+                with psycopg.connect(gate_dbs["dom"]) as c:
+                    c.execute("UPDATE dom_proc_notices_current SET project_id = %s WHERE fact_id = %s", (seeded["pp_id"], seeded["f_id"]))
+                    c.commit()
+
                 # INV-06: leaked staged source in OpenSearch fails
                 seeded["state"]["leaked_sources"] = {"scbid-zbxx": 12}
                 r6 = check_inv06_rights_access_and_watches(packs_dir=PACKS_DIR, opensearch_url=srv.url)

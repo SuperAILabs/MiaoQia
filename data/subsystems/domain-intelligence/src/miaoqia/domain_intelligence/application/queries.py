@@ -2103,7 +2103,10 @@ class Queries:
             if brands_raw:
                 item["brands"] = brands_raw[:16]
             if isinstance(r["project_stage"], str) and r["project_stage"].strip():
-                item["project_stage"] = r["project_stage"].strip()[:64]
+                p_stage = r["project_stage"].strip()[:64]
+                if item["notice_type"] == "award" and p_stage in ("announced", "amended", "candidate_published"):
+                    p_stage = "awarded"
+                item["project_stage"] = p_stage
             if int(r["lot_count"] or 0) >= 1:
                 item["lot_count"] = int(r["lot_count"])
             if int(r["lot_count"] or 0) == 1 and isinstance(r["lot_name"], str) and r["lot_name"].strip():
@@ -2282,7 +2285,10 @@ class Queries:
             if brands_raw:
                 item["brands"] = brands_raw[:16]
             if isinstance(r["project_stage"], str) and r["project_stage"].strip():
-                item["project_stage"] = r["project_stage"].strip()[:64]
+                p_stage = r["project_stage"].strip()[:64]
+                if item["notice_type"] == "award" and p_stage in ("announced", "amended", "candidate_published"):
+                    p_stage = "awarded"
+                item["project_stage"] = p_stage
             if int(r["lot_count"] or 0) >= 1:
                 item["lot_count"] = int(r["lot_count"])
             if int(r["lot_count"] or 0) == 1 and isinstance(r["lot_name"], str) and r["lot_name"].strip():

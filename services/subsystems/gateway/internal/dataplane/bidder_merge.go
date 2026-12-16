@@ -196,6 +196,46 @@ func mergeBidRowFields(prev, normalized map[string]any, leadName string, sumTota
 			changed = true
 		}
 	}
+	incLK, _ := normalized["lot_key"].(string)
+	incLK = strings.TrimSpace(incLK)
+	if incLK != "" {
+		prevLK, _ := cloned["lot_key"].(string)
+		prevLK = strings.TrimSpace(prevLK)
+		if prevLK == "" {
+			cloned["lot_key"] = incLK
+			if incLN, _ := normalized["lot_name"].(string); strings.TrimSpace(incLN) != "" {
+				cloned["lot_name"] = strings.TrimSpace(incLN)
+			}
+			changed = true
+		} else if prevLK != incLK {
+			lkSet := map[string]bool{prevLK: true}
+			var lkSlice []string
+			switch existing := cloned["lot_keys"].(type) {
+			case []string:
+				for _, k := range existing {
+					if kt := strings.TrimSpace(k); kt != "" {
+						lkSet[kt] = true
+					}
+				}
+			case []any:
+				for _, raw := range existing {
+					if ks, ok := raw.(string); ok && strings.TrimSpace(ks) != "" {
+						lkSet[strings.TrimSpace(ks)] = true
+					}
+				}
+			}
+			beforeCnt := len(lkSet)
+			lkSet[incLK] = true
+			if prevLKs, hasLKs := cloned["lot_keys"]; !hasLKs || prevLKs == nil || len(lkSet) > beforeCnt {
+				for k := range lkSet {
+					lkSlice = append(lkSlice, k)
+				}
+				sort.Strings(lkSlice)
+				cloned["lot_keys"] = lkSlice
+				changed = true
+			}
+		}
+	}
 	if newPrice, okNew := usableTotalPrice(normalized); okNew {
 		if oldPrice, okOld := usableTotalPrice(prev); okOld {
 			if sumTotalPrices {
@@ -273,21 +313,35 @@ func usablePriceVal(entry map[string]any) string {
 	return strings.TrimSpace(val)
 }
 
+func candidateLotKeysCompatible(a, b map[string]any) bool {
+	lkA, _ := a["lot_key"].(string)
+	lkB, _ := b["lot_key"].(string)
+	lkA = strings.TrimSpace(lkA)
+	lkB = strings.TrimSpace(lkB)
+	return lkA == "" || lkB == "" || lkA == lkB
+}
+
 // findMatchingCandidateIdx finds an existing candidate row for leadName that should merge with normalized.
-// Two rows for the same bidder with different non-empty total prices are preserved as separate quotes;
-// missing-price or matching-price rows merge cleanly (upgrading price and taking min positive rank).
+// Two rows for the same bidder with different non-empty total prices or different lot_keys are preserved separately;
+// missing-price or matching-price rows in the same lot merge cleanly (upgrading price and taking min positive rank).
 func findMatchingCandidateIdx(entries []any, idxs []int, normalized map[string]any) (int, bool) {
 	if len(idxs) == 0 {
 		return -1, false
 	}
 	incVal := usablePriceVal(normalized)
 	if incVal == "" {
-		return idxs[0], true
+		for _, idx := range idxs {
+			ex, ok := entries[idx].(map[string]any)
+			if ok && candidateLotKeysCompatible(ex, normalized) {
+				return idx, true
+			}
+		}
+		return -1, false
 	}
 	unpricedIdx := -1
 	for _, idx := range idxs {
 		ex, ok := entries[idx].(map[string]any)
-		if !ok {
+		if !ok || !candidateLotKeysCompatible(ex, normalized) {
 			continue
 		}
 		exVal := usablePriceVal(ex)

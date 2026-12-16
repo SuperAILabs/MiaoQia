@@ -95,9 +95,11 @@ def canonical_lot_key(raw_key: object) -> str:
     s = _canon.to_halfwidth_ascii(str(raw_key or "").strip()).strip()
     if not s or s.lower() in _UNPARTITIONED_LOT_KEYS:
         return "1"
-    if s.startswith("phase:"):
+    if s.startswith("phase:") and "|sub:" not in s:
         return f"phase:{_normalize_lot_num(s.split(':', 1)[1])}"
-    if s.startswith("sub:"):
+    if s.startswith("zone:") and "|sub:" not in s:
+        return f"zone:{_normalize_lot_num(s.split(':', 1)[1])}"
+    if s.startswith(("sub:", "phase:", "zone:")) or "|sub:" in s:
         return s
     if s.startswith(("seg:", "lot:", "code:")):
         s = s.split(":", 1)[1].strip()

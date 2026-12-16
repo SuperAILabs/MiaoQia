@@ -12,6 +12,7 @@ from miaoqia.domain_intelligence.application.backfill import (
     refresh_current_notices,
     refresh_projects,
     relink_pending_notices,
+    retract_orphan_projects,
 )
 from miaoqia.kernel import db, reqctx
 from miaoqia.kernel.runtime import env_key
@@ -25,7 +26,8 @@ def main(argv=None):
     parser.add_argument("--refresh-projects", action="store_true", help="按当前规则无Token重评估已有pp_项目阶段、主标题和成员版本")
     parser.add_argument("--refresh-current-notices", action="store_true", help="按当前dom_fact_versions零Token刷新dom_proc_notices_current")
     parser.add_argument("--consolidate-splits", action="store_true", help="按簇内同源同范围同项目规则无Token合并分裂pp_项目")
-    parser.add_argument("--dry-run", action="store_true", help="仅预演统计，不落库（用于--consolidate-splits）")
+    parser.add_argument("--retract-orphan-projects", action="store_true", help="按只增撤回规则清理零成员孤儿pp_项目")
+    parser.add_argument("--dry-run", action="store_true", help="仅预演统计，不落库（用于--consolidate-splits / --retract-orphan-projects）")
     parser.add_argument("--batch-size", type=int, default=250, help="批大小")
     parser.add_argument("--limit", type=int, default=0, help="最多扫描条数（0表示全量扫描）")
     parser.add_argument("--after", default="", help="断点起始标识")
@@ -41,18 +43,20 @@ def main(argv=None):
             args.refresh_projects,
             args.refresh_current_notices,
             args.consolidate_splits,
+            args.retract_orphan_projects,
             args.notice_ids,
         )
     )
     if mode_count != 1:
-        parser.error("必须且只能指定一种模式：notice_ids、--relink-pending、--refresh-projects、--refresh-current-notices 或 --consolidate-splits")
+        parser.error("必须且只能指定一种模式：notice_ids、--relink-pending、--refresh-projects、--refresh-current-notices、--consolidate-splits 或 --retract-orphan-projects")
     dom_dsn = os.environ.get(env_key(NAME, "DB_DSN"))
     evd_dsn = os.environ.get(env_key("evidence", "DB_DSN"))
-    if not dom_dsn or (not args.refresh_current_notices and not evd_dsn):
+    needs_evd = not (args.refresh_current_notices or args.retract_orphan_projects)
+    if not dom_dsn or (needs_evd and not evd_dsn):
         print("未配置MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN或MIAOQIA_EVIDENCE_DB_DSN", file=sys.stderr)
         return 2
     database = db.Database(dom_dsn)
-    reader = evidence.extractions(evd_dsn) if not args.refresh_current_notices else None
+    reader = evidence.extractions(evd_dsn) if needs_evd else None
     try:
         with reqctx.use(reqctx.service(NAME)):
             if args.relink_pending:
@@ -77,6 +81,14 @@ def main(argv=None):
                 results = consolidate_split_projects(
                     database,
                     reader,
+                    batch_size=args.batch_size,
+                    limit=args.limit,
+                    after=args.after,
+                    dry_run=args.dry_run,
+                )
+            elif args.retract_orphan_projects:
+                results = retract_orphan_projects(
+                    database,
                     batch_size=args.batch_size,
                     limit=args.limit,
                     after=args.after,

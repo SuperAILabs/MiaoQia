@@ -2277,3 +2277,78 @@ def test_e_parity_cluster_dup_reset_and_subproject_guard_real_pg(plane):
         assert bool(conn.execute(text("SELECT bool_or(is_content_dup) FROM dom_award_lines WHERE fact_id = :f"), {"f": f1}).scalar_one()) is False
 
 
+def test_batch_f4_retender_then_award_cluster_stage_and_procured_history(plane):
+    """Batch F4: termination -> re-tender -> newer zero-amount award advances cluster_stage & org_procured_history to 'awarded'."""
+    from miaoqia.domain_intelligence.application import award_lines
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.domain_intelligence.domain.clustering import elect_cluster_representatives
+    from miaoqia.kernel import ids
+
+    res = elect_cluster_representatives(
+        [
+            {
+                "fact_id": "ntc_01F4GD000000000000000001",
+                "source_id": "csg-ecp",
+                "source_tier": 1,
+                "notice_type": "termination",
+                "completeness_score": 50,
+                "has_amount": False,
+                "effective_pub_at": datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc),
+            },
+            {
+                "fact_id": "ntc_01F4GD000000000000000002",
+                "source_id": "csg-ecp",
+                "source_tier": 1,
+                "notice_type": "tender",
+                "completeness_score": 80,
+                "has_amount": True,
+                "member_title": "广东电网框架招标(二次招标)招标公告",
+                "effective_pub_at": datetime(2026, 12, 8, 0, 0, tzinfo=timezone.utc),
+            },
+            {
+                "fact_id": "ntc_01F4GD000000000000000003",
+                "source_id": "csg-ecp",
+                "source_tier": 1,
+                "notice_type": "award",
+                "completeness_score": 70,
+                "has_amount": False,
+                "member_title": "广东电网框架招标中标公告",
+                "effective_pub_at": datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc),
+            },
+        ],
+        frozenset({"csg-ecp"}),
+    )
+    assert res["cluster_stage"] == "awarded"
+
+    _, award = _revisions(plane)
+    rev = _clone_rev(
+        award,
+        source_id="anhui-ggzy-construction",
+        source_key="f4-gd-procured",
+        title="某电网公司海上风电设备运维框架招标中标公告",
+        project_code="GD-F4-2026-001",
+        buyer_name="广东电网测试有限责任公司",
+        buyer_uscc="91440000MA4W00011X",
+        region_code="440100",
+        award_amount_val=None,
+    )
+    aw_fact = _materialize(plane, rev)[0]
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        clusters.backfill_clusters(plane[1], batch_size=50)
+        award_lines.backfill_award_lines(plane[1], batch_size=50)
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        org_id = ids.new("org")
+        conn.execute(
+            text("UPDATE dom_award_lines SET buyer_org_id = :oid, buyer_org_ids = ARRAY[:oid]::text[], project_stage = 'announced' WHERE fact_id = :fid"),
+            {"oid": org_id, "fid": aw_fact["id"]},
+        )
+    import dataclasses
+    q = Queries(plane[1], plane[3].extractions)
+    with reqctx.use(dataclasses.replace(reqctx.service("test"), purpose="object_page")):
+        items = q.org_procured_history_lines([org_id], allowed_sources=frozenset({"anhui-ggzy-construction"}))
+    assert len(items) == 1
+    assert items[0]["notice_type"] == "award"
+    assert items[0]["project_stage"] == "awarded"
+
+
+

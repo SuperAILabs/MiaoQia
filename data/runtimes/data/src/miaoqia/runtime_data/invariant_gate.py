@@ -580,8 +580,26 @@ def check_inv02_clustering_hygiene(
         multi_stage_clusters = int(
             conn.execute(text("SELECT count(*) FROM dom_project_clusters WHERE member_count >= 2")).scalar_one()
         )
+        orphan_active_projects = int(
+            conn.execute(
+                text("""
+                    SELECT count(*)
+                    FROM dom_facts f
+                    WHERE f.info_domain = 'INF-PROC'
+                      AND f.object_type = 'tendering.procurement_project'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_proc_notices_current cur
+                          WHERE cur.project_id = f.id
+                      )
+                """)
+            ).scalar_one()
+        )
 
-    passed = unclustered == 0 and not cross_scope_merges and not high_entropy_splits
+    passed = unclustered == 0 and not cross_scope_merges and not high_entropy_splits and orphan_active_projects == 0
     return {
         "id": "INV-02",
         "severity": "P1",
@@ -595,6 +613,7 @@ def check_inv02_clustering_hygiene(
             "high_entropy_code_splits": len(high_entropy_splits),
             "content_dup_count": content_dups,
             "multi_member_clusters": multi_stage_clusters,
+            "orphan_active_projects": orphan_active_projects,
         },
         "samples": {
             "cross_scope_merges": cross_scope_merges,

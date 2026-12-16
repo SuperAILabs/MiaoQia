@@ -1114,3 +1114,80 @@ func TestAnalyticsRankByProjectsSortsOverfetchedBucketsInGo(t *testing.T) {
 		t.Fatalf("expected TopCandidates tie-broken by AmountSumCNY DESC and sliced to 2, got %+v", resp.TopCandidates)
 	}
 }
+
+func TestAnalyticsProjectDedupModeNoticeTypeBreakdownParity(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-test-"+generation, "mq-public-test-current"
+	activation := generation + ":1795068000000"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + alias + "/_alias/" + alias:
+			publicAliasFixture(t, w, physical, alias, activation)
+		case "/" + physical + "/_search":
+			putPublicJSON(t, w, map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]any{"total": 1, "successful": 1, "skipped": 0, "failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 120, "relation": "eq"},
+					"hits":  []map[string]any{{"_source": map[string]any{"ref": publicNoticeRef("ntc_01JXYZ00000000000000000001")}}},
+				},
+				"aggregations": map[string]any{
+					"total_projects": map[string]any{"value": 100},
+					"dedup_scope": map[string]any{
+						"doc_count": 105,
+						"amount_stats_scope": map[string]any{
+							"amount_stats": map[string]any{"count": 90, "min": 100.0, "max": 5000.0, "avg": 1000.0, "sum": 300000.0},
+						},
+						"stage_breakdown": map[string]any{
+							"buckets": []map[string]any{
+								{"key": "awarded", "doc_count": 105, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 300000.0}},
+							},
+						},
+						"notice_type_breakdown": map[string]any{
+							"buckets": []map[string]any{
+								{"key": "award", "doc_count": 105, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 300000.0}},
+							},
+						},
+					},
+					"stage_scope": map[string]any{
+						"doc_count": 110,
+						"notice_type_breakdown": map[string]any{
+							"buckets": []map[string]any{
+								{"key": "award", "doc_count": 110, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 302150.0}},
+							},
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	index, err := NewPublicOpenSearch(srv.URL, "test", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyzer, err := NewPublicAnalyzer(index, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		return []api.PublicHit{{Ref: refs[0]}}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(context.Background(), publicUser())
+	resp, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query:     api.PublicQuery{NoticeType: "award"},
+		DedupMode: api.PublicDedupModeProject,
+	})
+	if err != nil {
+		t.Fatalf("Analyze failed: %v", err)
+	}
+	if resp.TotalNotices != 110 {
+		t.Fatalf("expected TotalNotices=110 (stage_scope), got %d", resp.TotalNotices)
+	}
+	if len(resp.NoticeTypeBreakdown) != 1 || resp.NoticeTypeBreakdown[0].AmountSumCNY != resp.AmountStats.SumCNY {
+		t.Fatalf("expected project dedup_mode NoticeTypeBreakdown to match AmountStats SumCNY %.2f, got %+v", resp.AmountStats.SumCNY, resp.NoticeTypeBreakdown)
+	}
+}

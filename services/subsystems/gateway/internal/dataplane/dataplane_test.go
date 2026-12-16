@@ -3081,5 +3081,76 @@ func TestBatchEFixDataplaneDocObtainEndCausalClamp(t *testing.T) {
 	if docEndPromoted != "2026-12-11T01:00:00Z" {
 		t.Fatalf("expected already-promoted 23:59:59+08 day doc_obtain_end clamped to 2026-12-11T01:00:00Z, got %q", docEndPromoted)
 	}
+
+	// Minute-precision midnight CST doc_obtain_end matches public_search_authority (0s drift).
+	fMinMidnight := &fact{
+		raw: map[string]any{
+			"stage": "announced",
+			"lots": []any{
+				map[string]any{
+					"lot_key": "1",
+					"deadlines": []any{
+						map[string]any{
+							"type": "doc_obtain_end",
+							"at":   map[string]any{"value": "2026-12-10T16:00:00Z", "precision": "minute"},
+						},
+					},
+				},
+			},
+		},
+	}
+	schedMin := extractBidSchedule(fMinMidnight, nil)
+	if len(schedMin) != 1 || schedMin[0]["at"].(map[string]any)["value"] != "2026-12-11T15:59:59Z" {
+		t.Fatalf("expected minute-precision midnight CST doc_obtain_end promoted to 2026-12-11T15:59:59Z, got %+v", schedMin)
+	}
+
+	// Summary candidates & winners preserve lot_key and keep unpriced repeat bidders separate across lots.
+	sumItem := map[string]any{}
+	enrichSummaryFromLots(sumItem, []any{
+		map[string]any{
+			"lot_key": "DCS-TJ-SG01",
+			"name":    map[string]any{"value": "一标段"},
+			"candidates": []any{
+				map[string]any{"stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "中铁某局集团有限公司"}},
+			},
+		},
+		map[string]any{
+			"lot_key": "DCS-TJ-SG02",
+			"name":    map[string]any{"value": "二标段"},
+			"candidates": []any{
+				map[string]any{"stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "中铁某局集团有限公司"}},
+			},
+		},
+	})
+	sumCands, _ := sumItem["candidates"].([]any)
+	if len(sumCands) != 2 || sumCands[0].(map[string]any)["lot_key"] != "DCS-TJ-SG01" || sumCands[1].(map[string]any)["lot_key"] != "DCS-TJ-SG02" {
+		t.Fatalf("expected 2 lot-scoped summary candidates with distinct lot_key, got %+v", sumCands)
+	}
+
+	winItem := map[string]any{}
+	enrichSummaryFromLots(winItem, []any{
+		map[string]any{
+			"lot_key": "1",
+			"name":    map[string]any{"value": "标段一"},
+			"winners": []any{
+				map[string]any{"stage": "award", "is_winner": true, "bidder": map[string]any{"name_raw": "连赢建筑公司"}, "price": map[string]any{"value": "100", "currency": "CNY"}, "price_kind": "total"},
+			},
+		},
+		map[string]any{
+			"lot_key": "2",
+			"name":    map[string]any{"value": "标段二"},
+			"winners": []any{
+				map[string]any{"stage": "award", "is_winner": true, "bidder": map[string]any{"name_raw": "连赢建筑公司"}, "price": map[string]any{"value": "200", "currency": "CNY"}, "price_kind": "total"},
+			},
+		},
+	})
+	winRows, _ := winItem["winners"].([]any)
+	if len(winRows) != 1 {
+		t.Fatalf("expected repeat winner merged across lots, got %+v", winRows)
+	}
+	w0 := winRows[0].(map[string]any)
+	if w0["lot_key"] != "1" || len(w0["lot_keys"].([]string)) != 2 || w0["price"].(map[string]any)["value"] != "300" {
+		t.Fatalf("expected merged repeat winner with lot_key=1, lot_keys=[1,2], summed price=300, got %+v", w0)
+	}
 }
 

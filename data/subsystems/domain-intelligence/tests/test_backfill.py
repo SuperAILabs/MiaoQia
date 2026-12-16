@@ -1048,5 +1048,101 @@ def test_validate_source_and_relink_tolerate_m13b_stripped_search_enrichments(pl
         assert out["scanned"] >= 1
 
 
+def test_batch_f1_consolidation_retracts_emptied_pp_and_orphan_cleanup_real_pg(plane, monkeypatch):
+    """Batch F1: consolidating split mega-project member retracts emptied pp_ (no revival) and retract_orphan_projects clears 0-member pp_."""
+    from miaoqia.domain_intelligence.application import award_lines, backfill, clusters
+    from miaoqia.evidence.replay import corpus_artifact
+    from miaoqia.kernel import reqctx
+    from test_projects import CORPUS, _events, _materialize, _projects, _revisions
+
+    tender, award = _revisions(plane)
+
+    def _ingest_clone(kind: str, tpl, key: str, *, title: str, code: str, pub_at: str):
+        art = dataclasses.replace(
+            corpus_artifact(CORPUS / f"official-building-{kind}-20261026"),
+            source_id="anhui-ggzy-construction",
+            source_key=key,
+            rights_tags=["public:anhui-ggzy-construction"],
+        )
+        with reqctx.use(reqctx.service("evidence")), plane[0].tx() as conn:
+            rev_id = plane[2].ingest(conn, art).revisions[0]
+        base_rev = plane[3].extractions.revision(rev_id)
+        f = copy.deepcopy(list(base_rev.facts))
+        prov = copy.deepcopy(f[0]["title"]["prov"])
+        f[0]["project_code"] = {"value": code, "prov": prov}
+        f[0]["buyer"] = {"name_raw": "广州市净水有限公司", "prov": prov}
+        f[0]["title"] = {"value": title, "prov": prov}
+        f[0]["approval_code"] = {"value": "2608-440100-04-01-592772", "prov": prov}
+        f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
+        rev = dataclasses.replace(base_rev, source_id="anhui-ggzy-construction", source_key=key, rights_tags=("public:anhui-ggzy-construction",), facts=tuple(f))
+        return _materialize(plane, rev)[0]
+
+    # Build a 2-notice multi-lot target pp_ plus a split pp_ whose title matches member #2 (not member #1).
+    _ingest_clone("award", award, "f1-mega-1", title="东部水环境治理一期工程——南侧厂区EPC中标结果公告", code="MEGA-2026-001", pub_at="2026-11-20T08:00:00Z")
+    _ingest_clone("award", award, "f1-mega-2", title="东部水环境治理一期工程——配套转输系统广州大道科韵路区间EPC中标结果公告", code="MEGA-2026-001", pub_at="2026-11-21T08:00:00Z")
+    with monkeypatch.context() as mp:
+        mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
+        _ingest_clone("tender", tender, "f1-mega-split", title="东部水环境治理一期工程——配套转输系统广州大道科韵路区间EPC招标公告", code="MEGA-2026-ALT9", pub_at="2026-11-18T08:00:00Z")
+
+    before_pps = {p["id"]: p for p in _projects(plane)}
+    assert len(before_pps) == 2
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        clusters.backfill_clusters(plane[1], batch_size=50)
+        award_lines.backfill_award_lines(plane[1], batch_size=50)
+        ret_before = len(_events(plane[1], "domain.fact.retracted.v1"))
+        res = backfill.consolidate_split_projects(plane[1], plane[3].extractions, batch_size=50, dry_run=False)
+        assert res["moved_notices"] >= 1
+
+    ret_after = _events(plane[1], "domain.fact.retracted.v1")
+    ret_pp_subjects = {e["subject"] for e in ret_after[ret_before:] if e["data"]["object_type"] == "tendering.procurement_project"}
+    assert len(ret_pp_subjects) == 1
+    retracted_pid = next(iter(ret_pp_subjects))
+
+    # Running refresh_projects MUST NOT revive retracted_pid or steal notices back.
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        backfill.refresh_projects(plane[1], plane[3].extractions, batch_size=50)
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        active_pps = conn.execute(
+            text("""
+                SELECT f.id FROM dom_facts f
+                WHERE f.object_type = 'tendering.procurement_project'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                  )
+            """)
+        ).scalars().all()
+        assert len(active_pps) == 1 and retracted_pid not in active_pps
+        pac_left = conn.execute(
+            text("SELECT count(*) FROM dom_project_approval_codes WHERE project_id = :p"),
+            {"p": retracted_pid},
+        ).scalar_one()
+        assert pac_left == 0
+
+        # Simulate a standalone orphan pp_ (0 dom_proc_notices_current members) and verify retract_orphan_projects clears it.
+        surv_pid = active_pps[0]
+        conn.execute(text("UPDATE dom_proc_notices_current SET project_id = NULL WHERE project_id = :p"), {"p": surv_pid})
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        orph_out = backfill.retract_orphan_projects(plane[1], batch_size=50, dry_run=False)
+        assert orph_out["retracted"] >= 1
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        rem_active = conn.execute(
+            text("""
+                SELECT count(*) FROM dom_facts f
+                WHERE f.object_type = 'tendering.procurement_project'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                  )
+            """)
+        ).scalar_one()
+        assert rem_active == 0
+
+
+
 
 

@@ -722,7 +722,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		return sa, aggsMap
 	}
 	stageSubAggs, _ := buildTermsAndTrend(amountOSField)
-	_, dedupAggs := buildTermsAndTrend(dedupAmountOSField)
+	dedupSubAggs, dedupAggs := buildTermsAndTrend(dedupAmountOSField)
 	topWinnersAgg := nestedWinnerAgg(req.TopN, req.AmountField, dedupMode, req.Query, req.RankBy)
 	topBuyersAgg := nestedBuyerOrBrandAgg(req.TopN, "buyer_entities", "buyer_entities.buyer_name.raw", amountOSField, req.AmountField, dedupMode, req.Query, req.RankBy)
 	topBrandsAgg := nestedBuyerOrBrandAgg(req.TopN, "brand_entries", "brand_entries.brand", amountOSField, req.AmountField, dedupMode, req.Query, req.RankBy)
@@ -747,6 +747,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		}
 		if dedupMode == api.PublicDedupModeProject {
 			dedupAggs["top_candidates"] = topCandidatesAgg
+			dedupAggs["notice_type_breakdown"] = analyticsTermsAgg("notice_type", 24, "", "", req.RankBy, dedupSubAggs)
 		} else {
 			stageAggs["top_candidates"] = topCandidatesAgg
 		}
@@ -966,6 +967,11 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		return ag.TopCandidates
 	}
 
+	ntBreakdownAgg := stageScope.NoticeTypeBreakdown
+	if dedupMode == api.PublicDedupModeProject && dedupScope.NoticeTypeBreakdown != nil {
+		ntBreakdownAgg = dedupScope.NoticeTypeBreakdown
+	}
+
 	return api.PublicAnalyticsResponse{
 		TotalNotices:        totalNotices,
 		TotalProjects:       totalProjects,
@@ -984,7 +990,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		TopCategories:       finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopCategories, ag.TopCategories), totalProjects), req.RankBy, req.TopN),
 		TopSemanticTags:     finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopSemanticTags, ag.TopSemanticTags), totalProjects), req.RankBy, req.TopN),
 		StageBreakdown:      finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.StageBreakdown, ag.StageBreakdown), totalProjects), req.RankBy, 16),
-		NoticeTypeBreakdown: finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(stageScope.NoticeTypeBreakdown, ag.NoticeTypeBreakdown), totalProjects), req.RankBy, 24),
+		NoticeTypeBreakdown: finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(ntBreakdownAgg, ag.NoticeTypeBreakdown), totalProjects), req.RankBy, 24),
 		Trend:               trend,
 	}, probeRefs, nil
 }
