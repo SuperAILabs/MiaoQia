@@ -3,7 +3,7 @@ import copy
 
 import pytest
 from miaoqia.sdk import Document, ExtractionContext
-from miaoqia.sdk.derivation import canonical, evaluate, fingerprint, pointer
+from miaoqia.sdk.derivation import _is_fast_rfc8785, canonical, evaluate, fingerprint, pointer
 from miaoqia.sdk.testing import html_to_document
 
 
@@ -188,5 +188,29 @@ def test_canonical_fast_path_matches_rfc8785_exhaustively():
     for unsafe_int in (1 << 53, -(1 << 53), 1 << 63):
         with pytest.raises(rfc8785.IntegerDomainError):
             canonical(unsafe_int)
+
+
+def test_canonical_float_fast_path_matches_rfc8785():
+    import rfc8785
+
+    fast_floats = [0.0001, 0.1, 0.3, 0.5, 0.88, 0.95, 3.141592653589793, -12.345, 999999999999.5]
+    for val in fast_floats:
+        assert _is_fast_rfc8785(val) is True
+        assert canonical(val) == rfc8785.dumps(val)
+
+    notice_sample = {
+        "id": "ntc_" + "0" * 26,
+        "title": {"value": "医院CT设备采购", "prov": {"confidence": 0.95, "method": "rule"}},
+        "lots": [{"budget": {"value": "1200000", "currency": "CNY", "prov": {"confidence": 0.88}}}],
+    }
+    assert _is_fast_rfc8785(notice_sample) is True
+    assert canonical(notice_sample) == rfc8785.dumps(notice_sample)
+
+    for slow_val in (0.0, -0.0, 1.0, -1.0, 1e-5, -1e-5, 1e15, -1e15, 1e20):
+        assert _is_fast_rfc8785(slow_val) is False
+        assert canonical(slow_val) == rfc8785.dumps(slow_val)
+
+    for non_finite in (float("inf"), float("-inf"), float("nan")):
+        assert _is_fast_rfc8785(non_finite) is False
 
 

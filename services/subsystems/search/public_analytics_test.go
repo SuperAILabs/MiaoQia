@@ -198,7 +198,7 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 		t.Fatalf("unexpected trend point: %+v", resp.Trend)
 	}
 
-	// Verify default options and rank_by=projects shard_size/order.
+	// Verify default options and rank_by=projects uses breadth_first over-fetch (no depth_first project_count order).
 	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
 		Query:  api.PublicQuery{Region: "340000"},
 		RankBy: api.PublicRankByProjects,
@@ -206,10 +206,21 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("default Analyze failed: %v", err)
 	}
-	rawDefault, _ := json.Marshal(lastReq)
-	for _, want := range []string{`"effective_amount_cny"`, `"calendar_interval":"month"`, `"order":{"project_count":"desc"}`, `"size":10`} {
-		if !strings.Contains(string(rawDefault), want) {
-			t.Fatalf("missing %s in default analytics request: %s", want, rawDefault)
+	var rawProjBuf bytes.Buffer
+	projEnc := json.NewEncoder(&rawProjBuf)
+	projEnc.SetEscapeHTML(false)
+	if err := projEnc.Encode(lastReq); err != nil {
+		t.Fatalf("encode rank_by=projects request: %v", err)
+	}
+	rawDefault := rawProjBuf.String()
+	for _, want := range []string{`"effective_amount_cny"`, `"calendar_interval":"month"`, `"collect_mode":"breadth_first"`, `"size":50`} {
+		if !strings.Contains(rawDefault, want) {
+			t.Fatalf("missing %s in rank_by=projects analytics request: %s", want, rawDefault)
+		}
+	}
+	for _, forbid := range []string{`"order":{"project_count":"desc"}`, `"order":{"notices>project_count":"desc"}`} {
+		if strings.Contains(rawDefault, forbid) {
+			t.Fatalf("unexpected %s in breadth_first rank_by=projects request: %s", forbid, rawDefault)
 		}
 	}
 
@@ -993,5 +1004,113 @@ func TestWave20CountOverfetchSliceAmountStatsPositiveFilterAndProjectCap(t *test
 	}
 	if resp.AmountStats.PricedCount != 4 || resp.AmountStats.SumCNY != 1000000.0 {
 		t.Fatalf("expected amount_stats_scope parsed cleanly, got %+v", resp.AmountStats)
+	}
+}
+
+func TestAnalyticsRankByProjectsSortsOverfetchedBucketsInGo(t *testing.T) {
+	generation := randomPublicID()
+	physical, alias := "mq-public-test-"+generation, "mq-public-test-current"
+	activation := generation + ":1795068000000"
+
+	var lastReq map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + alias + "/_alias/" + alias:
+			publicAliasFixture(t, w, physical, alias, activation)
+		case "/" + physical + "/_search":
+			if err := json.NewDecoder(r.Body).Decode(&lastReq); err != nil {
+				t.Fatal(err)
+			}
+			putPublicJSON(t, w, map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]any{"total": 1, "successful": 1, "skipped": 0, "failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 50, "relation": "eq"},
+					"hits":  []map[string]any{{"_source": map[string]any{"ref": publicNoticeRef("ntc_01JXYZ00000000000000000001")}}},
+				},
+				"aggregations": map[string]any{
+					"total_projects": map[string]any{"value": 20},
+					"stage_scope":    map[string]any{"doc_count": 50},
+					"dedup_scope": map[string]any{
+						"doc_count": 30,
+						"top_agencies": map[string]any{
+							"buckets": []map[string]any{
+								{"key": "机构A", "doc_count": 10, "project_count": map[string]any{"value": 3}, "amount_sum": map[string]any{"value": 500000.0}},
+								{"key": "机构B", "doc_count": 7, "project_count": map[string]any{"value": 6}, "amount_sum": map[string]any{"value": 300000.0}},
+								{"key": "机构C", "doc_count": 6, "project_count": map[string]any{"value": 6}, "amount_sum": map[string]any{"value": 900000.0}},
+							},
+						},
+					},
+					"top_buyers": map[string]any{
+						"active": map[string]any{
+							"items": map[string]any{
+								"buckets": []map[string]any{
+									{"key": "医院A", "notices": map[string]any{"doc_count": 10, "project_count": map[string]any{"value": 3}}, "amount_sum": map[string]any{"value": 500000.0}},
+									{"key": "医院B", "notices": map[string]any{"doc_count": 8, "project_count": map[string]any{"value": 7}}, "amount_sum": map[string]any{"value": 200000.0}},
+									{"key": "医院C", "notices": map[string]any{"doc_count": 8, "project_count": map[string]any{"value": 7}}, "amount_sum": map[string]any{"value": 600000.0}},
+								},
+							},
+						},
+					},
+					"top_winners": map[string]any{
+						"active": map[string]any{
+							"items": map[string]any{
+								"buckets": []map[string]any{
+									{"key": "中标X", "notices": map[string]any{"doc_count": 9, "project_count": map[string]any{"value": 2}}},
+									{"key": "中标Y", "notices": map[string]any{"doc_count": 6, "project_count": map[string]any{"value": 5}}},
+									{"key": "中标Z", "notices": map[string]any{"doc_count": 7, "project_count": map[string]any{"value": 5}}},
+								},
+							},
+						},
+					},
+					"top_candidates": map[string]any{
+						"rank1": map[string]any{
+							"bidders": map[string]any{
+								"buckets": []map[string]any{
+									{"key": "候选1", "notices": map[string]any{"doc_count": 8, "project_count": map[string]any{"value": 2}}},
+									{"key": "候选2", "notices": map[string]any{"doc_count": 5, "project_count": map[string]any{"value": 4}}, "total_price": map[string]any{"amount_sum": map[string]any{"value": 100000.0}}},
+									{"key": "候选3", "notices": map[string]any{"doc_count": 5, "project_count": map[string]any{"value": 4}}, "total_price": map[string]any{"amount_sum": map[string]any{"value": 400000.0}}},
+								},
+							},
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	index, err := NewPublicOpenSearch(srv.URL, "test", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyzer, err := NewPublicAnalyzer(index, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		return []api.PublicHit{{Ref: refs[0]}}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(context.Background(), publicUser())
+	resp, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+		Query:  api.PublicQuery{ProcurementCategory: "works"},
+		RankBy: api.PublicRankByProjects,
+		TopN:   2,
+	})
+	if err != nil {
+		t.Fatalf("Analyze rank_by=projects failed: %v", err)
+	}
+	if len(resp.TopAgencies) != 2 || resp.TopAgencies[0].Value != "机构B" || resp.TopAgencies[1].Value != "机构C" {
+		t.Fatalf("expected TopAgencies sorted by ProjectCount DESC, NoticeCount DESC and sliced to 2, got %+v", resp.TopAgencies)
+	}
+	if len(resp.TopBuyers) != 2 || resp.TopBuyers[0].Value != "医院C" || resp.TopBuyers[1].Value != "医院B" {
+		t.Fatalf("expected TopBuyers tie-broken by AmountSumCNY DESC and sliced to 2, got %+v", resp.TopBuyers)
+	}
+	if len(resp.TopWinners) != 2 || resp.TopWinners[0].Value != "中标Z" || resp.TopWinners[1].Value != "中标Y" {
+		t.Fatalf("expected TopWinners sorted by ProjectCount DESC, NoticeCount DESC and sliced to 2, got %+v", resp.TopWinners)
+	}
+	if len(resp.TopCandidates) != 2 || resp.TopCandidates[0].Value != "候选3" || resp.TopCandidates[1].Value != "候选2" {
+		t.Fatalf("expected TopCandidates tie-broken by AmountSumCNY DESC and sliced to 2, got %+v", resp.TopCandidates)
 	}
 }

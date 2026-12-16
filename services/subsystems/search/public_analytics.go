@@ -149,8 +149,12 @@ func analyticsTermsAgg(field string, size int, include, exclude string, rankBy a
 		termsSpec["order"] = map[string]string{"amount_sum": "desc"}
 		termsSpec["shard_size"] = max(size*2, analyticsMinTermsShardSize)
 	case api.PublicRankByProjects:
-		termsSpec["order"] = map[string]string{"project_count": "desc"}
-		termsSpec["shard_size"] = max(size*2, analyticsMinTermsShardSize)
+		// Use breadth_first pruning with bounded over-fetch and sort by project_count in Go
+		// to avoid depth_first HLL state explosion across tens of thousands of entity terms.
+		fetchSize := nestedEntityFetchSize(size, rankBy)
+		termsSpec["size"] = fetchSize
+		termsSpec["collect_mode"] = "breadth_first"
+		termsSpec["shard_size"] = max(fetchSize*2, analyticsMinTermsShardSize)
 	default:
 		termsSpec["collect_mode"] = "breadth_first"
 	}
@@ -251,8 +255,36 @@ func sortBucketsByNoticeCount(out []api.PublicAnalyticsBucket) {
 	})
 }
 
+func sortBucketsByProjectCount(out []api.PublicAnalyticsBucket) {
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ProjectCount != out[j].ProjectCount {
+			return out[i].ProjectCount > out[j].ProjectCount
+		}
+		if out[i].NoticeCount != out[j].NoticeCount {
+			return out[i].NoticeCount > out[j].NoticeCount
+		}
+		if out[i].AmountSumCNY != out[j].AmountSumCNY {
+			return out[i].AmountSumCNY > out[j].AmountSumCNY
+		}
+		return out[i].Value < out[j].Value
+	})
+}
+
+func finalizeAnalyticsBuckets(out []api.PublicAnalyticsBucket, rankBy api.PublicAnalyticsRankBy, limit int) []api.PublicAnalyticsBucket {
+	if len(out) == 0 {
+		return out
+	}
+	if rankBy == api.PublicRankByProjects {
+		sortBucketsByProjectCount(out)
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
 func nestedEntityFetchSize(size int, rankBy api.PublicAnalyticsRankBy) int {
-	if rankBy == api.PublicRankByAmount || rankBy == api.PublicRankByProjects {
+	if rankBy == api.PublicRankByAmount {
 		return size
 	}
 	return min(max(size*4, 50), 200)
@@ -267,9 +299,6 @@ func nestedCandidateRank1Agg(size int, rankBy api.PublicAnalyticsRankBy) map[str
 	switch rankBy {
 	case api.PublicRankByAmount:
 		termsSpec["order"] = map[string]string{"total_price>amount_sum": "desc"}
-		termsSpec["shard_size"] = max(size*2, analyticsMinTermsShardSize)
-	case api.PublicRankByProjects:
-		termsSpec["order"] = map[string]string{"notices>project_count": "desc"}
 		termsSpec["shard_size"] = max(size*2, analyticsMinTermsShardSize)
 	default:
 		termsSpec["collect_mode"] = "breadth_first"
@@ -350,6 +379,8 @@ func convertCandidateAnalyticsBuckets(raw *rawCandidateAgg, rankBy api.PublicAna
 		}
 		if rankBy == api.PublicRankByCount {
 			sortBucketsByNoticeCount(out)
+		} else if rankBy == api.PublicRankByProjects {
+			sortBucketsByProjectCount(out)
 		}
 		if limit > 0 && len(out) > limit {
 			out = out[:limit]
@@ -360,6 +391,8 @@ func convertCandidateAnalyticsBuckets(raw *rawCandidateAgg, rankBy api.PublicAna
 		out := convertAnalyticsBuckets(&rawAnalyticsTerms{Buckets: raw.Buckets}, totalProjects)
 		if rankBy == api.PublicRankByCount {
 			sortBucketsByNoticeCount(out)
+		} else if rankBy == api.PublicRankByProjects {
+			sortBucketsByProjectCount(out)
 		}
 		if limit > 0 && len(out) > limit {
 			out = out[:limit]
@@ -409,9 +442,6 @@ func buildNestedEntityAgg(path, termField, sumField string, filters []any, size 
 	switch rankBy {
 	case api.PublicRankByAmount:
 		termsSpec["order"] = map[string]string{"amount_sum": "desc"}
-		termsSpec["shard_size"] = max(size*2, analyticsMinTermsShardSize)
-	case api.PublicRankByProjects:
-		termsSpec["order"] = map[string]string{"notices>project_count": "desc"}
 		termsSpec["shard_size"] = max(size*2, analyticsMinTermsShardSize)
 	default:
 		termsSpec["collect_mode"] = "breadth_first"
@@ -486,6 +516,8 @@ func convertNestedAnalyticsBuckets(raw *rawNestedTermsAgg, rankBy api.PublicAnal
 	}
 	if rankBy == api.PublicRankByCount {
 		sortBucketsByNoticeCount(out)
+	} else if rankBy == api.PublicRankByProjects {
+		sortBucketsByProjectCount(out)
 	}
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
@@ -945,14 +977,14 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		TopBuyers:           convertNestedAnalyticsBuckets(ag.TopBuyers, req.RankBy, int64(req.TopN), totalProjects),
 		TopWinners:          convertNestedAnalyticsBuckets(ag.TopWinners, req.RankBy, int64(req.TopN), totalProjects),
 		TopCandidates:       convertCandidateAnalyticsBuckets(pickCandidates(), req.RankBy, int64(req.TopN), totalProjects),
-		TopAgencies:         convertAnalyticsBuckets(pickTerms(dedupScope.TopAgencies, ag.TopAgencies), totalProjects),
+		TopAgencies:         finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopAgencies, ag.TopAgencies), totalProjects), req.RankBy, req.TopN),
 		TopBrands:           convertNestedAnalyticsBuckets(ag.TopBrands, req.RankBy, int64(req.TopN), totalProjects),
-		TopProvinces:        convertAnalyticsBuckets(pickTerms(dedupScope.TopProvinces, ag.TopProvinces), totalProjects),
-		TopCities:           convertAnalyticsBuckets(pickTerms(dedupScope.TopCities, ag.TopCities), totalProjects),
-		TopCategories:       convertAnalyticsBuckets(pickTerms(dedupScope.TopCategories, ag.TopCategories), totalProjects),
-		TopSemanticTags:     convertAnalyticsBuckets(pickTerms(dedupScope.TopSemanticTags, ag.TopSemanticTags), totalProjects),
-		StageBreakdown:      convertAnalyticsBuckets(pickTerms(dedupScope.StageBreakdown, ag.StageBreakdown), totalProjects),
-		NoticeTypeBreakdown: convertAnalyticsBuckets(pickTerms(stageScope.NoticeTypeBreakdown, ag.NoticeTypeBreakdown), totalProjects),
+		TopProvinces:        finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopProvinces, ag.TopProvinces), totalProjects), req.RankBy, req.TopN),
+		TopCities:           finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopCities, ag.TopCities), totalProjects), req.RankBy, req.TopN),
+		TopCategories:       finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopCategories, ag.TopCategories), totalProjects), req.RankBy, req.TopN),
+		TopSemanticTags:     finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopSemanticTags, ag.TopSemanticTags), totalProjects), req.RankBy, req.TopN),
+		StageBreakdown:      finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.StageBreakdown, ag.StageBreakdown), totalProjects), req.RankBy, 16),
+		NoticeTypeBreakdown: finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(stageScope.NoticeTypeBreakdown, ag.NoticeTypeBreakdown), totalProjects), req.RankBy, 24),
 		Trend:               trend,
 	}, probeRefs, nil
 }

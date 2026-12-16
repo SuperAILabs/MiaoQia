@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 
 import rfc8785
@@ -22,6 +23,10 @@ def _is_fast_rfc8785(value) -> bool:
         return True
     if t is int:
         return abs(value) <= _MAX_SAFE_INT
+    if t is float:
+        # Python json.dumps matches ES6/RFC 8785 for finite non-integer floats in [1e-4, 1e15).
+        ax = abs(value)
+        return math.isfinite(value) and 1e-4 <= ax < 1e15 and not value.is_integer()
     if t is list:
         return all(_is_fast_rfc8785(x) for x in value)
     if t is dict:
