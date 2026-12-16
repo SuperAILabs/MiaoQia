@@ -143,6 +143,11 @@ def _repair_confirmed_current_links(
                 cluster_ready = _cluster_tables_ready(conn)
                 conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + confirmed_pid})
                 prev = fact_version(conn, confirmed_pid)
+                if prev is not None and conn.execute(
+                    text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :p AND fact_version >= :v"),
+                    {"p": confirmed_pid, "v": prev["version"]},
+                ).scalar_one_or_none() is not None:
+                    prev = None
                 in_confirmed_deps = False
                 if prev is not None:
                     in_confirmed_deps = conn.execute(
@@ -158,8 +163,10 @@ def _repair_confirmed_current_links(
                         text("""
                             SELECT v.content FROM dom_project_dependencies d
                             JOIN dom_facts mf ON mf.id = d.notice_id
-                            JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
+                            JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = mf.current_version
+                            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = d.notice_id
                             WHERE d.project_id = :p AND d.project_version = :v
+                              AND (cur.fact_id IS NULL OR cur.project_id = :p)
                               AND NOT EXISTS (
                                   SELECT 1 FROM dom_fact_retractions fr
                                   WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
@@ -185,6 +192,10 @@ def _repair_confirmed_current_links(
                         SELECT d.project_id FROM dom_project_dependencies d
                         JOIN dom_facts pf ON pf.id = d.project_id AND pf.current_version = d.project_version
                         WHERE d.notice_id = :n
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                          )
                         LIMIT 1
                     """),
                     {"n": nid},
@@ -197,8 +208,10 @@ def _repair_confirmed_current_links(
                             text("""
                                 SELECT v.content FROM dom_project_dependencies d
                                 JOIN dom_facts mf ON mf.id = d.notice_id
-                                JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
+                                JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = mf.current_version
+                                LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = d.notice_id
                                 WHERE d.project_id = :p AND d.project_version = :v
+                                  AND (cur.fact_id IS NULL OR cur.project_id = :p)
                                   AND NOT EXISTS (
                                       SELECT 1 FROM dom_fact_retractions fr
                                       WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
@@ -249,8 +262,10 @@ def _repair_confirmed_current_links(
                     text("""
                         SELECT v.content FROM dom_project_dependencies d
                         JOIN dom_facts mf ON mf.id = d.notice_id
-                        JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
+                        JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = mf.current_version
+                        LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = d.notice_id
                         WHERE d.project_id = :p AND d.project_version = :v
+                          AND (cur.fact_id IS NULL OR cur.project_id = :p)
                           AND NOT EXISTS (
                               SELECT 1 FROM dom_fact_retractions fr
                               WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
@@ -854,19 +869,97 @@ def _consolidate_group(
         return False, 0, 0
 
     with database.tx() as conn:
-        pids_sorted = sorted(distinct_pids)
+        row_fids = sorted({r["fact_id"] for r in rows if isinstance(r.get("fact_id"), str)})
+        if len(row_fids) < 2:
+            return False, 0, 0
+        live_pid_map = {
+            r.fact_id: r.project_id
+            for r in conn.execute(
+                text("""
+                    SELECT cur.fact_id, cur.project_id
+                    FROM dom_proc_notices_current cur
+                    JOIN dom_facts nf ON nf.id = cur.fact_id
+                    WHERE cur.fact_id = ANY(:fids)
+                      AND cur.project_id IS NOT NULL
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = nf.id AND fr.fact_version >= nf.current_version
+                      )
+                """),
+                {"fids": row_fids},
+            ).all()
+        }
+        pids_sorted = sorted({live_pid_map[r["fact_id"]] for r in rows if r.get("fact_id") in live_pid_map})
+        if len(pids_sorted) < 2:
+            return False, 0, 0
         for p in pids_sorted:
             conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + p})
+        locked_pids = set(pids_sorted)
+        live_pid_map = {
+            r.fact_id: r.project_id
+            for r in conn.execute(
+                text("""
+                    SELECT cur.fact_id, cur.project_id
+                    FROM dom_proc_notices_current cur
+                    JOIN dom_facts nf ON nf.id = cur.fact_id
+                    WHERE cur.fact_id = ANY(:fids)
+                      AND cur.project_id IS NOT NULL
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = nf.id AND fr.fact_version >= nf.current_version
+                      )
+                """),
+                {"fids": row_fids},
+            ).all()
+        }
+        live_rows = [
+            {**dict(r), "project_id": live_pid_map[r["fact_id"]]}
+            for r in rows
+            if r.get("fact_id") in live_pid_map and live_pid_map[r["fact_id"]] in locked_pids
+        ]
+        if len({r["project_id"] for r in live_rows}) < 2:
+            return False, 0, 0
+        if cross_source and len({r["source_id"] for r in live_rows if r.get("source_id")}) < 2:
+            return False, 0, 0
+
         pp_meta: dict[str, dict] = {}
         for p in pids_sorted:
             pf = fact_version(conn, p)
-            if pf is not None and (not cross_source or _is_public_only_project(pf)):
+            if pf is None:
+                continue
+            is_ret = conn.execute(
+                text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :p AND fact_version >= :v"),
+                {"p": p, "v": pf["version"]},
+            ).scalar_one_or_none()
+            if is_ret is not None:
+                continue
+            if not cross_source or _is_public_only_project(pf):
                 pp_meta[p] = pf
         if len(pp_meta) < 2:
             return False, 0, 0
 
+        active_counts = dict(
+            conn.execute(
+                text("""
+                    SELECT cur.project_id, count(*) AS cnt
+                    FROM dom_proc_notices_current cur
+                    JOIN dom_facts nf ON nf.id = cur.fact_id
+                    WHERE cur.project_id = ANY(:pids)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = nf.id AND fr.fact_version >= nf.current_version
+                      )
+                    GROUP BY cur.project_id
+                """),
+                {"pids": list(pp_meta.keys())},
+            ).all()
+        )
+        pp_meta = {p: pf for p, pf in pp_meta.items() if active_counts.get(p, 0) > 0}
+        if len(pp_meta) < 2:
+            return False, 0, 0
+
         rows_by_pid: dict[str, list] = {}
-        for r in rows:
+        for r in live_rows:
             if r["project_id"] in pp_meta:
                 rows_by_pid.setdefault(r["project_id"], []).append(r)
         if len(rows_by_pid) < 2:
@@ -881,7 +974,7 @@ def _consolidate_group(
                 (r["effective_pub_at"] for r in prows if r["effective_pub_at"] is not None),
                 default=datetime.max.replace(tzinfo=timezone.utc),
             )
-            return (-len(prows), -has_code, is_agg, earliest, p)
+            return (-active_counts.get(p, 0), -len(prows), -has_code, is_agg, earliest, p)
 
         target_pid = min(rows_by_pid.keys(), key=_pid_rank)
         target_prev = pp_meta[target_pid]
@@ -895,18 +988,20 @@ def _consolidate_group(
             conn.execute(
                 text("""
                     SELECT mv.content
-                    FROM dom_project_dependencies d
-                    JOIN dom_facts mf ON mf.id = d.notice_id
+                    FROM dom_proc_notices_current cur
+                    JOIN dom_facts mf ON mf.id = cur.fact_id
                     JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
-                    WHERE d.project_id = :pid AND d.project_version = :ver
+                    WHERE cur.project_id = :pid
                       AND NOT EXISTS (
                           SELECT 1 FROM dom_fact_retractions fr
                           WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
                       )
                 """),
-                {"pid": target_pid, "ver": target_prev["version"]},
+                {"pid": target_pid},
             ).scalars().all()
         )
+        if not target_members:
+            return False, 0, 0
         target_member_ids = {m["id"] for m in target_members if isinstance(m, dict) and isinstance(m.get("id"), str)}
         target_meta = extract_search_metadata_fields(target_prev)
         t_bgt = target_meta.get("budget_cny")
@@ -1094,6 +1189,30 @@ def consolidate_split_projects(
     cursor = after
     has_res = False
 
+    if not dry_run:
+        while True:
+            with database.tx() as conn:
+                if not _cluster_tables_ready(conn):
+                    break
+                synced = conn.execute(
+                    text("""
+                        WITH drifted AS (
+                            SELECT k.fact_id, cur.project_id
+                            FROM dom_notice_canonical_keys k
+                            JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                            WHERE k.project_id IS DISTINCT FROM cur.project_id
+                            ORDER BY k.fact_id COLLATE "C"
+                            LIMIT 500
+                        )
+                        UPDATE dom_notice_canonical_keys k
+                        SET project_id = d.project_id, updated_at = now()
+                        FROM drifted d
+                        WHERE k.fact_id = d.fact_id
+                    """)
+                ).rowcount
+                if not synced:
+                    break
+
     while limit == 0 or scanned_clusters < limit:
         fetch = batch_size if limit == 0 else min(batch_size, limit - scanned_clusters)
         with database.tx() as conn:
@@ -1106,10 +1225,21 @@ def consolidate_split_projects(
                         SELECT k.source_id, k.scope, m.cluster_id
                         FROM dom_project_cluster_members m
                         JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                        JOIN dom_facts df ON df.id = k.fact_id
+                        JOIN dom_facts pf ON pf.id = cur.project_id
                         WHERE m.cluster_id COLLATE "C" > :after
-                          AND k.project_id IS NOT NULL
+                          AND cur.project_id IS NOT NULL
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                          )
                         GROUP BY k.source_id, k.scope, m.cluster_id
-                        HAVING count(DISTINCT k.project_id) >= 2
+                        HAVING count(DISTINCT cur.project_id) >= 2
                     )
                     SELECT cluster_id
                     FROM split_cids
@@ -1126,16 +1256,26 @@ def consolidate_split_projects(
 
             member_rows = conn.execute(
                 text("""
-                    SELECT m.cluster_id, k.source_id, k.scope, k.fact_id, k.project_id,
+                    SELECT m.cluster_id, k.source_id, k.scope, k.fact_id, cur.project_id AS project_id,
                            k.effective_pub_at, k.subproject_token, k.core_title_norm,
                            m.match_rule, df.current_version AS notice_version,
                            mv.content AS notice_content
                     FROM dom_project_cluster_members m
                     JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                    JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
                     JOIN dom_facts df ON df.id = k.fact_id
                     JOIN dom_fact_versions mv ON mv.fact_id = df.id AND mv.version = df.current_version
+                    JOIN dom_facts pf ON pf.id = cur.project_id
                     WHERE m.cluster_id = ANY(:cids)
-                      AND k.project_id IS NOT NULL
+                      AND cur.project_id IS NOT NULL
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                      )
                 """),
                 {"cids": list(split_clusters)},
             ).mappings().all()
@@ -1175,14 +1315,24 @@ def consolidate_split_projects(
                         SELECT k.scope, m.cluster_id
                         FROM dom_project_cluster_members m
                         JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
                         JOIN dom_facts df ON df.id = k.fact_id
                         JOIN dom_fact_versions mv ON mv.fact_id = df.id AND mv.version = df.current_version
+                        JOIN dom_facts pf ON pf.id = cur.project_id
                         WHERE m.cluster_id COLLATE "C" > :after
-                          AND k.project_id IS NOT NULL
+                          AND cur.project_id IS NOT NULL
                           AND mv.content->>'classification' = 'public'
                           AND mv.rights_tags = jsonb_build_array('public:' || k.source_id)
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                          )
                         GROUP BY k.scope, m.cluster_id
-                        HAVING count(DISTINCT k.project_id) >= 2
+                        HAVING count(DISTINCT cur.project_id) >= 2
                            AND count(DISTINCT k.source_id) >= 2
                     )
                     SELECT cluster_id
@@ -1200,18 +1350,28 @@ def consolidate_split_projects(
 
             p1b_rows = conn.execute(
                 text("""
-                    SELECT m.cluster_id, k.source_id, k.scope, k.fact_id, k.project_id,
+                    SELECT m.cluster_id, k.source_id, k.scope, k.fact_id, cur.project_id AS project_id,
                            k.effective_pub_at, k.subproject_token, k.core_title_norm,
                            m.match_rule, df.current_version AS notice_version,
                            mv.content AS notice_content
                     FROM dom_project_cluster_members m
                     JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                    JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
                     JOIN dom_facts df ON df.id = k.fact_id
                     JOIN dom_fact_versions mv ON mv.fact_id = df.id AND mv.version = df.current_version
+                    JOIN dom_facts pf ON pf.id = cur.project_id
                     WHERE m.cluster_id = ANY(:cids)
-                      AND k.project_id IS NOT NULL
+                      AND cur.project_id IS NOT NULL
                       AND mv.content->>'classification' = 'public'
                       AND mv.rights_tags = jsonb_build_array('public:' || k.source_id)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                      )
                 """),
                 {"cids": list(p1b_clusters)},
             ).mappings().all()
@@ -1250,13 +1410,24 @@ def consolidate_split_projects(
                         SELECT m.cluster_id, k.scope, k.province_prefix, k.code_norm
                         FROM dom_project_cluster_members m
                         JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                        JOIN dom_facts df ON df.id = k.fact_id
+                        JOIN dom_facts pf ON pf.id = cur.project_id
                         WHERE m.cluster_id COLLATE "C" > :after
-                          AND k.project_id IS NOT NULL
+                          AND cur.project_id IS NOT NULL
                           AND k.code_high_entropy IS TRUE
                           AND length(k.code_norm) >= 8
                           AND k.province_prefix <> ''
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                          )
                         GROUP BY m.cluster_id, k.scope, k.province_prefix, k.code_norm
-                        HAVING count(DISTINCT k.project_id) >= 2
+                        HAVING count(DISTINCT cur.project_id) >= 2
                            AND count(DISTINCT k.source_id) >= 2
                     )
                     SELECT cluster_id
@@ -1275,18 +1446,28 @@ def consolidate_split_projects(
             cross_rows = conn.execute(
                 text("""
                     SELECT m.cluster_id, k.source_id, k.scope, k.province_prefix, k.code_norm,
-                           k.fact_id, k.project_id, k.effective_pub_at, k.subproject_token,
+                           k.fact_id, cur.project_id AS project_id, k.effective_pub_at, k.subproject_token,
                            k.core_title_norm, m.match_rule, df.current_version AS notice_version,
                            mv.content AS notice_content
                     FROM dom_project_cluster_members m
                     JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                    JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
                     JOIN dom_facts df ON df.id = k.fact_id
                     JOIN dom_fact_versions mv ON mv.fact_id = df.id AND mv.version = df.current_version
+                    JOIN dom_facts pf ON pf.id = cur.project_id
                     WHERE m.cluster_id = ANY(:cids)
-                      AND k.project_id IS NOT NULL
+                      AND cur.project_id IS NOT NULL
                       AND k.code_high_entropy IS TRUE
                       AND length(k.code_norm) >= 8
                       AND k.province_prefix <> ''
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                      )
                 """),
                 {"cids": list(cross_split_clusters)},
             ).mappings().all()
@@ -1325,41 +1506,74 @@ def consolidate_split_projects(
                         SELECT m.cluster_id
                         FROM dom_project_cluster_members m
                         JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                        JOIN dom_facts df ON df.id = k.fact_id
+                        JOIN dom_facts pf ON pf.id = cur.project_id
                         WHERE m.cluster_id COLLATE "C" > :after
-                          AND k.project_id IS NOT NULL
+                          AND cur.project_id IS NOT NULL
                           AND k.code_high_entropy IS TRUE
                           AND k.code_base_norm IS NOT NULL
                           AND length(k.code_base_norm) >= 8
                           AND k.province_prefix <> ''
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                          )
                         GROUP BY m.cluster_id, k.scope, k.province_prefix, k.code_base_norm
-                        HAVING count(DISTINCT k.project_id) >= 2
+                        HAVING count(DISTINCT cur.project_id) >= 2
                            AND count(DISTINCT k.source_id) >= 2
                     ),
                     sha_splits AS (
                         SELECT m.cluster_id
                         FROM dom_project_cluster_members m
                         JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                        JOIN dom_facts df ON df.id = k.fact_id
+                        JOIN dom_facts pf ON pf.id = cur.project_id
                         WHERE m.cluster_id COLLATE "C" > :after
-                          AND k.project_id IS NOT NULL
+                          AND cur.project_id IS NOT NULL
                           AND k.province_prefix <> ''
                           AND k.body_sha256 <> ''
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                          )
                         GROUP BY m.cluster_id, k.scope, k.province_prefix, k.body_sha256
-                        HAVING count(DISTINCT k.project_id) >= 2
+                        HAVING count(DISTINCT cur.project_id) >= 2
                            AND count(DISTINCT k.source_id) >= 2
                     ),
                     buyer_title_splits AS (
                         SELECT m.cluster_id
                         FROM dom_project_cluster_members m
                         JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                        JOIN dom_facts df ON df.id = k.fact_id
+                        JOIN dom_facts pf ON pf.id = cur.project_id
                         WHERE m.cluster_id COLLATE "C" > :after
-                          AND k.project_id IS NOT NULL
+                          AND cur.project_id IS NOT NULL
                           AND k.province_prefix <> ''
                           AND k.buyer_equiv_key IS NOT NULL
                           AND k.buyer_equiv_key <> ''
                           AND k.core_title_norm IS NOT NULL
                           AND length(k.core_title_norm) >= 12
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                          )
                         GROUP BY m.cluster_id, k.scope, k.province_prefix, k.buyer_equiv_key, k.core_title_norm
-                        HAVING count(DISTINCT k.project_id) >= 2
+                        HAVING count(DISTINCT cur.project_id) >= 2
                            AND count(DISTINCT k.source_id) >= 2
                     )
                     SELECT cluster_id FROM (
@@ -1383,16 +1597,26 @@ def consolidate_split_projects(
                 text("""
                     SELECT m.cluster_id, k.source_id, k.scope, k.province_prefix, k.code_base_norm,
                            k.buyer_equiv_key, k.core_title_norm, k.body_sha256, k.code_high_entropy,
-                           k.fact_id, k.project_id, k.effective_pub_at, k.subproject_token,
+                           k.fact_id, cur.project_id AS project_id, k.effective_pub_at, k.subproject_token,
                            m.match_rule, df.current_version AS notice_version,
                            mv.content AS notice_content
                     FROM dom_project_cluster_members m
                     JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                    JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
                     JOIN dom_facts df ON df.id = k.fact_id
                     JOIN dom_fact_versions mv ON mv.fact_id = df.id AND mv.version = df.current_version
+                    JOIN dom_facts pf ON pf.id = cur.project_id
                     WHERE m.cluster_id = ANY(:cids)
-                      AND k.project_id IS NOT NULL
+                      AND cur.project_id IS NOT NULL
                       AND k.province_prefix <> ''
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                      )
                 """),
                 {"cids": list(cross2b_clusters)},
             ).mappings().all()

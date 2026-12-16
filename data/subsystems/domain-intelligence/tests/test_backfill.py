@@ -1211,6 +1211,140 @@ def test_wave_r27_audit_fixes_retracted_notice_guard_optional_buyer_refresh_and_
         assert len(projects._active_project_dependency_members(conn, surv_pp, 2, is_retracted=False)) == 1
 
 
+def test_r27_consolidate_no_zombie_resurrection_and_total_size_rank_real_pg(plane, monkeypatch):
+    """Ensure consolidate_split_projects syncs key drift, ranks by total project size, and never resurrects retracted zombies."""
+    from miaoqia.domain_intelligence.application import award_lines, backfill, clusters
+    from miaoqia.evidence.replay import corpus_artifact
+    from test_projects import CORPUS, _materialize, _revisions
+
+    tender, award = _revisions(plane)
+
+    def _ingest_clone(kind: str, source_id: str, key: str, *, title: str, code: str, pub_at: str):
+        art = dataclasses.replace(
+            corpus_artifact(CORPUS / f"official-building-{kind}-20261026"),
+            source_id=source_id,
+            source_key=key,
+            rights_tags=[f"public:{source_id}"],
+        )
+        with reqctx.use(reqctx.service("evidence")), plane[0].tx() as conn:
+            rev_id = plane[2].ingest(conn, art).revisions[0]
+        base_rev = plane[3].extractions.revision(rev_id)
+        f = copy.deepcopy(list(base_rev.facts))
+        prov = copy.deepcopy(f[0]["title"]["prov"])
+        f[0]["notice_type"] = kind
+        f[0]["classification"] = "public"
+        f[0]["rights_tags"] = [f"public:{source_id}"]
+        f[0]["project_code"] = {"value": code, "prov": prov}
+        f[0]["buyer"] = {"name_raw": "合肥城建发展有限公司", "prov": prov}
+        f[0]["title"] = {"value": title, "prov": prov}
+        f[0]["location"] = {"code": "340100", "name_raw": "合肥市", "prov": prov}
+        f[0]["approval_code"] = {"value": "2608-340100-04-01-592888", "prov": prov}
+        f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
+        rev = dataclasses.replace(base_rev, source_id=source_id, source_key=key, rights_tags=(f"public:{source_id}",), facts=tuple(f))
+        return _materialize(plane, rev)[0]
+
+    # Project A (3 notices in anhui-ggzy-construction)
+    _ingest_clone("tender", "anhui-ggzy-construction", "r27-a1", title="合肥市政道桥维保一期招标公告", code="R27ZOMBIE001", pub_at="2026-11-10T08:00:00Z")
+    _ingest_clone("tender", "anhui-ggzy-construction", "r27-a2", title="合肥市政道桥维保一期更正公告", code="R27ZOMBIE001", pub_at="2026-11-12T08:00:00Z")
+    n_a3 = _ingest_clone("award", "anhui-ggzy-construction", "r27-a3", title="合肥市政道桥维保一期中标结果公示", code="R27ZOMBIE001", pub_at="2026-11-20T08:00:00Z")
+
+    # Project B (2 notices in national-public-resources with same code, blocked at ingest from cross-portal fallback)
+    with monkeypatch.context() as mp:
+        mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
+        _ingest_clone("tender", "national-public-resources", "r27-b1", title="合肥市政道桥维保一期招标公告", code="R27ZOMBIE001", pub_at="2026-11-11T08:00:00Z")
+        _ingest_clone("award", "national-public-resources", "r27-b2", title="合肥市政道桥维保一期中标结果公示", code="R27ZOMBIE001", pub_at="2026-11-21T08:00:00Z")
+
+    before_pps = sorted(_projects(plane), key=lambda p: len(p["notice_ids"]), reverse=True)
+    assert [len(p["notice_ids"]) for p in before_pps] == [3, 2]
+    pid_a, pid_b = before_pps[0]["id"], before_pps[1]["id"]
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        clusters.backfill_clusters(plane[1], batch_size=50)
+        award_lines.backfill_award_lines(plane[1], batch_size=50)
+
+    # Inject stale canonical-keys drift pointing n_a3 to pid_b before consolidation.
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        conn.execute(
+            text("UPDATE dom_notice_canonical_keys SET project_id = :pb WHERE fact_id = :fid"),
+            {"pb": pid_b, "fid": n_a3["id"]},
+        )
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        res1 = backfill.consolidate_split_projects(plane[1], plane[3].extractions, batch_size=50, dry_run=False)
+        assert res1["moved_notices"] >= 1
+        res2 = backfill.consolidate_split_projects(plane[1], plane[3].extractions, batch_size=50, dry_run=False)
+        assert res2["moved_notices"] == 0
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        active_pps = conn.execute(
+            text("""
+                SELECT f.id FROM dom_facts f
+                WHERE f.object_type = 'tendering.procurement_project'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                  )
+            """)
+        ).scalars().all()
+        assert active_pps == [pid_a]
+        b_retracted = conn.execute(
+            text("SELECT 1 FROM dom_fact_retractions WHERE fact_id = :p"),
+            {"p": pid_b},
+        ).scalar_one_or_none()
+        assert b_retracted == 1
+        drift_cnt = conn.execute(
+            text("""
+                SELECT count(*) FROM dom_notice_canonical_keys k
+                JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                WHERE k.project_id IS DISTINCT FROM cur.project_id
+            """)
+        ).scalar_one()
+        assert drift_cnt == 0
+
+
+def test_r27_write_project_historical_derivation_reversion_real_pg(plane):
+    """_write_project handles historical (fact_id, revision_ref, derivation_key) collision when a project reverts member sets."""
+    from test_projects import _materialize, _revisions
+
+    revs = _revisions(plane)
+    n1 = _materialize(plane, revs[0])[0]
+    n2 = _materialize(plane, revs[1])[0]
+    (proj_v2,) = _projects(plane)
+    pid = proj_v2["id"]
+    assert proj_v2["version"] == 2
+    rev0 = plane[3].extractions.revision(n1["revision_ref"])
+
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        proj_row = conn.execute(
+            text("SELECT source_id, source_key FROM dom_facts WHERE id = :p"),
+            {"p": pid},
+        ).first()
+        # Step to v3: shrink to [n1] under rev0
+        proj_v3 = projects._write_project(
+            conn, rev0, n1, pid, [n1], proj_v2, proj_row.source_id, proj_row.source_key,
+            body_prev=None, force_write=True,
+        )
+        assert proj_v3 is not None and proj_v3["version"] == 3
+
+        # Revert to [n1, n2] using n1's revision_ref — would previously collide with v2's derivation_key!
+        proj_v4 = projects._write_project(
+            conn, rev0, n1, pid, [n1, n2], proj_v3, proj_row.source_id, proj_row.source_key,
+        )
+        assert proj_v4 is not None and proj_v4["version"] == 4
+        dep_cnt = conn.execute(
+            text("SELECT count(*) FROM dom_project_dependencies WHERE project_id = :p AND project_version = 4"),
+            {"p": pid},
+        ).scalar_one()
+        assert dep_cnt == 2
+
+        # Repeating unchanged [n1, n2] still no-ops inside write_version.
+        proj_noop = projects._write_project(
+            conn, rev0, n1, pid, [n1, n2], proj_v4, proj_row.source_id, proj_row.source_key,
+        )
+        assert proj_noop is None
+
+
+
 
 
 

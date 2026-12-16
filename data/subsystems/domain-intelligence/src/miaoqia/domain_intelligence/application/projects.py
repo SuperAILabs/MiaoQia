@@ -2925,6 +2925,16 @@ def _sync_notices_current_project(
         project_id=project_id,
         project_stage=project.get("stage"),
     )
+    if _cluster_tables_ready(conn):
+        conn.execute(
+            text("""
+                UPDATE dom_notice_canonical_keys
+                SET project_id = :pid, updated_at = now()
+                WHERE fact_id = ANY(:ids)
+                  AND project_id IS DISTINCT FROM :pid
+            """),
+            {"pid": project_id, "ids": notice_ids},
+        )
     if members and project.get("stage") not in TERMINAL_PROJECT_STAGES:
         eff_deadlines = derive_project_effective_deadlines(project.get("stage"), members)
         eff_bid_str = eff_deadlines.get("bid_submission_at")
@@ -4877,6 +4887,18 @@ def _write_project(
     derivation = hashlib.sha256(
         json.dumps(deriv_parts, sort_keys=True).encode()
     ).hexdigest()
+    if prev is not None and conn.execute(
+        text("""
+            SELECT 1 FROM dom_fact_versions
+            WHERE fact_id = :f AND revision_ref = :exr AND derivation_key = :dk
+            LIMIT 1
+        """),
+        {"f": project_id, "exr": revision.id, "dk": derivation},
+    ).first() is not None:
+        deriv_parts.append({"from_version": prev["version"]})
+        derivation = hashlib.sha256(
+            json.dumps(deriv_parts, sort_keys=True).encode()
+        ).hexdigest()
     project = write_version(conn, revision, body, fact_id=project_id, version=prev["version"] if prev else 0,
                             prev=prev, object_type=PROJECT_TYPE, model=models.ProcurementProject,
                             schema_version="1.4.0" if "buyer" in body else "1.5.0", source_id=source_id, source_key=source_key,
