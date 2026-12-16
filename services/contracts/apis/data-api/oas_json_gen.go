@@ -6017,6 +6017,12 @@ func (s *FactProjectLink) encodeFields(e *jx.Encoder) {
 		e.Int64(s.NoticeCount)
 	}
 	{
+		if s.ProjectRegion.Set {
+			e.FieldStart("project_region")
+			s.ProjectRegion.Encode(e)
+		}
+	}
+	{
 		if s.BidSubmissionAt.Set {
 			e.FieldStart("bid_submission_at")
 			s.BidSubmissionAt.Encode(e, json.EncodeDateTime)
@@ -6030,12 +6036,13 @@ func (s *FactProjectLink) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfFactProjectLink = [5]string{
+var jsonFieldsNameOfFactProjectLink = [6]string{
 	0: "project_id",
 	1: "stage",
 	2: "notice_count",
-	3: "bid_submission_at",
-	4: "doc_obtain_end_at",
+	3: "project_region",
+	4: "bid_submission_at",
+	5: "doc_obtain_end_at",
 }
 
 // Decode decodes FactProjectLink from json.
@@ -6082,6 +6089,16 @@ func (s *FactProjectLink) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"notice_count\"")
+			}
+		case "project_region":
+			if err := func() error {
+				s.ProjectRegion.Reset()
+				if err := s.ProjectRegion.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_region\"")
 			}
 		case "bid_submission_at":
 			if err := func() error {

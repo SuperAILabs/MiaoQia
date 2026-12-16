@@ -202,6 +202,14 @@ _VALID_SHORT_PUBLIC_ORG_END_RE = re.compile(
     r"(?:[一二三四五六七八九十\d]+中|附中|附小|实小|职高|技校|幼|党校|体校|卫校|农校|商校|军区|战区|武警|海关|边检|海事|消防|公安|法院|检察院|纪委|监委|人大|政协|党委|市委|区委|县委|省委|团委|妇联|残联|科协|文联|侨联|工商联|总工会|红十字|社保|医保|公积金)$"
 )
 _UNCLOSED_META_PAREN_RE = re.compile(r"[（(]\s*$")
+_FACILITY_STATION_END_RE = re.compile(
+    r"(?:水电站|变电站|光伏电站|充电站|风电站|核电站|热电站|抽水蓄能电站|电站|泵站|收费站)(?:[（(][^（()）]{1,24}[）)])?$"
+)
+_RANK_GLUED_CJK_RE = re.compile(r"^\d{1,2}[\u4e00-\u9fff]")
+_DIGIT_PREFIX_ORG_ALLOW_RE = re.compile(r"^(?:3M|360|21世纪|58同城|301医院|701研究所|3501工厂)")
+_LEGAL_ENTITY_SUFFIX_RE = re.compile(
+    r"(?:公司|集团|企业|合伙|分公司|支行|分行|营业部|管理处|运营中心|研究院|设计院|研究所|医院|大学|学院|学校|银行|事务所|局|委员会|人民政府|政府|合作社)(?:[（(][^（()）]{1,24}[）)])?$"
+)
 
 
 def _compiled() -> _CompiledOrgs:
@@ -523,6 +531,14 @@ def is_junk_org(raw: str | None) -> bool:
     if compact in c.junk_headers or compact in c.non_org_legal_suffixes:
         return True
     if len(cleaned) <= 16 and not c.real_org_suffix_re.search(cleaned) and c.field_label_suffix_re.search(cleaned):
+        return True
+    if _FACILITY_STATION_END_RE.search(cleaned):
+        return True
+    if (
+        _RANK_GLUED_CJK_RE.match(cleaned)
+        and not _DIGIT_PREFIX_ORG_ALLOW_RE.match(cleaned)
+        and not _LEGAL_ENTITY_SUFFIX_RE.search(cleaned)
+    ):
         return True
     if (
         len(cleaned) <= 6

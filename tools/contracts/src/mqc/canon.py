@@ -175,6 +175,7 @@ def compile_canon_bundle(repo: Repo) -> dict:
         "admin_prefix_boundary": [str(x) for x in (regions_doc.get("admin_prefix_boundary") or ())],
         "road_landmark_suffix_pattern": str(regions_doc.get("road_landmark_suffix_pattern") or ""),
         "directional_landmark_suffix_pattern": str(regions_doc.get("directional_landmark_suffix_pattern") or ""),
+        "corridor_pattern": str(regions_doc.get("corridor_pattern") or ""),
         "central_soe_hq_pattern": str(regions_doc.get("central_soe_hq_pattern") or ""),
         "central_ministry_or_hq_pattern": str(regions_doc.get("central_ministry_or_hq_pattern") or ""),
         "cobrand_prefix_pattern": str(regions_doc.get("cobrand_prefix_pattern") or ""),
@@ -353,6 +354,7 @@ def _collect_regexes(regions_doc: dict, brands_doc: dict, orgs_doc: dict, tax_do
     for k in (
         "road_landmark_suffix_pattern",
         "directional_landmark_suffix_pattern",
+        "corridor_pattern",
         "central_soe_hq_pattern",
         "central_ministry_or_hq_pattern",
         "cobrand_prefix_pattern",

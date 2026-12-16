@@ -369,6 +369,7 @@ components:
         project_id: {type: string, pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
         stage: {type: string, minLength: 1, maxLength: 64}
         notice_count: {type: integer, format: int64, minimum: 1}
+        project_region: {type: string, pattern: '^[0-9]{6}$'}
         bid_submission_at: {type: string, format: date-time}
         doc_obtain_end_at: {type: string, format: date-time}
     Fact:

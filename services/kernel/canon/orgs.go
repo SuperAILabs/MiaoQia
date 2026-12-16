@@ -79,6 +79,10 @@ var (
 	orgBareBranchAdminTailRe = regexp.MustCompile(`^(?:\p{Han}?(?:自治州|自治区|自治县|特别行政区|地区|省|市|区|县)|直属|本部|本级|路桥|政采)$`)
 	orgConjBranchTailRe     = regexp.MustCompile(`(?:中心支公司|支公司|分公司|营业部|办事处|中心支行|分行|支行|营销部|经营部|分中心|分院|分校|管理处|营业厅)(?:[（(][^（()）]{1,24}[）)])?$`)
 	orgCorpAnchorRe         = regexp.MustCompile(`(?:公司|集团|银行|医院|大学|学院|研究院|设计院|研究所|事务所|中心|局|厂|院|所|校|政府|合作社)`)
+	orgFacilityStationEndRe = regexp.MustCompile(`(?:水电站|变电站|光伏电站|充电站|风电站|核电站|热电站|抽水蓄能电站|电站|泵站|收费站)(?:[（(][^（()）]{1,24}[）)])?$`)
+	orgRankGluedCJKRe       = regexp.MustCompile(`^\d{1,2}\p{Han}`)
+	orgDigitPrefixAllowRe   = regexp.MustCompile(`^(?:3M|360|21世纪|58同城|301医院|701研究所|3501工厂)`)
+	orgLegalEntitySuffixRe  = regexp.MustCompile(`(?:公司|集团|企业|合伙|分公司|支行|分行|营业部|管理处|运营中心|研究院|设计院|研究所|医院|大学|学院|学校|银行|事务所|局|委员会|人民政府|政府|合作社)(?:[（(][^（()）]{1,24}[）)])?$`)
 )
 
 type orgPrefixAliasRule struct {
@@ -543,6 +547,12 @@ func isJunkOrgSurface(cleaned string) bool {
 	}
 	runeCount := utf8.RuneCountInString(cleaned)
 	if runeCount <= 16 && !orgRealOrgSuffixRe.MatchString(cleaned) && orgFieldLabelSuffixRe.MatchString(cleaned) {
+		return true
+	}
+	if orgFacilityStationEndRe.MatchString(cleaned) {
+		return true
+	}
+	if orgRankGluedCJKRe.MatchString(cleaned) && !orgDigitPrefixAllowRe.MatchString(cleaned) && !orgLegalEntitySuffixRe.MatchString(cleaned) {
 		return true
 	}
 	if runeCount <= 6 && !orgRealOrgSuffixRe.MatchString(cleaned) && !orgValidShortPublicRe.MatchString(cleaned) {

@@ -1586,6 +1586,142 @@ func canonicalLotKeyForProject(rawKey string, ppLots []any) string {
 	return trimmed
 }
 
+func resolveMemberLotKeyForProject(rawKey, lotName, memberTitle string, memberLotCount int, ddlType, atKey, evRef string, ppLots []any) string {
+	canonLK := canonicalLotKeyForProject(rawKey, ppLots)
+	if len(ppLots) < 2 {
+		return canonLK
+	}
+	for _, lr := range ppLots {
+		if lm, ok := lr.(map[string]any); ok {
+			if lk, _ := lm["lot_key"].(string); strings.TrimSpace(lk) == canonLK && canonLK != "" {
+				return canonLK
+			}
+		}
+	}
+	low := strings.ToLower(strings.TrimSpace(rawKey))
+	isDefaultKey := low == "" || low == "1" || low == "01" || low == "default" || low == "unpartitioned" || strings.TrimSpace(rawKey) == "默认"
+	if !isDefaultKey || memberLotCount > 1 {
+		return canonLK
+	}
+	if ddlType != "" && (evRef != "" || atKey != "") {
+		matchKey := ""
+		matchCount := 0
+		for _, lr := range ppLots {
+			lm, ok := lr.(map[string]any)
+			if !ok {
+				continue
+			}
+			lk, _ := lm["lot_key"].(string)
+			lk = strings.TrimSpace(lk)
+			if lk == "" {
+				continue
+			}
+			ddls, _ := lm["deadlines"].([]any)
+			lotMatched := false
+			for _, dr := range ddls {
+				dm, okD := dr.(map[string]any)
+				if !okD {
+					continue
+				}
+				dt, _ := dm["type"].(string)
+				if strings.TrimSpace(dt) != ddlType {
+					continue
+				}
+				atObj := dm["at"]
+				if evRef != "" {
+					if mAt, okM := atObj.(map[string]any); okM {
+						if prov, okP := mAt["prov"].(map[string]any); okP {
+							if er, _ := prov["evidence_ref"].(string); strings.TrimSpace(er) == evRef {
+								lotMatched = true
+								break
+							}
+						}
+					}
+				}
+				if atKey != "" {
+					lotAtKey := ""
+					if t, okT := parseGatewayInstant(atObj); okT {
+						if dt == "doc_obtain_end" {
+							t = canon.NormalizeDayPrecisionDocObtainEnd(t, "")
+						}
+						lotAtKey = t.UTC().Format(time.RFC3339Nano)
+					} else if mAt, okM := atObj.(map[string]any); okM {
+						if v, okV := mAt["value"].(string); okV {
+							lotAtKey = strings.TrimSpace(v)
+						}
+					} else if sAt, okS := atObj.(string); okS {
+						lotAtKey = strings.TrimSpace(sAt)
+					}
+					if lotAtKey != "" && lotAtKey == atKey {
+						lotMatched = true
+						break
+					}
+				}
+			}
+			if lotMatched {
+				matchKey = lk
+				matchCount++
+			}
+		}
+		if matchCount == 1 {
+			return matchKey
+		}
+	}
+	if ln := strings.TrimSpace(lotName); ln != "" {
+		matchKey := ""
+		matchCount := 0
+		for _, lr := range ppLots {
+			lm, ok := lr.(map[string]any)
+			if !ok {
+				continue
+			}
+			lk, _ := lm["lot_key"].(string)
+			lk = strings.TrimSpace(lk)
+			if lk == "" {
+				continue
+			}
+			ppName := extractLotNameText(lm["name"])
+			if ppName != "" && (ppName == ln || (utf8.RuneCountInString(ln) >= 4 && (strings.Contains(ppName, ln) || strings.Contains(ln, ppName)))) {
+				matchKey = lk
+				matchCount++
+			}
+		}
+		if matchCount == 1 {
+			return matchKey
+		}
+	}
+	if mt := strings.TrimSpace(memberTitle); mt != "" {
+		matchKey := ""
+		matchCount := 0
+		for _, lr := range ppLots {
+			lm, ok := lr.(map[string]any)
+			if !ok {
+				continue
+			}
+			lk, _ := lm["lot_key"].(string)
+			lk = strings.TrimSpace(lk)
+			if lk == "" {
+				continue
+			}
+			ppName := extractLotNameText(lm["name"])
+			if ppName != "" && utf8.RuneCountInString(ppName) >= 4 && strings.Contains(mt, ppName) {
+				matchKey = lk
+				matchCount++
+				continue
+			}
+			strippedLK := stripLotKeyPrefix(lk)
+			if strippedLK != "" && !strings.HasPrefix(lk, "phase:") && !strings.HasPrefix(lk, "sub:") && utf8.RuneCountInString(strippedLK) >= 2 && strings.Contains(mt, strippedLK) {
+				matchKey = lk
+				matchCount++
+			}
+		}
+		if matchCount == 1 {
+			return matchKey
+		}
+	}
+	return canonLK
+}
+
 func effectiveMemberTime(m *fact) (time.Time, bool) {
 	if m == nil {
 		return time.Time{}, false
@@ -2071,18 +2207,19 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 	seenContractAmts := map[string]bool{}
 	seenAwardTopAmts := map[string]bool{}
 	seenWinnerPriceKeys := map[string]bool{}
-	resolveNoticeLotMeta := func(lot map[string]any) (string, string) {
+	resolveNoticeLotMeta := func(nTitle string, nLotCount int, lot map[string]any) (string, string) {
 		if !attachLotMeta || lot == nil {
 			return "", ""
 		}
 		lk, _ := lot["lot_key"].(string)
-		canonLK := canonicalLotKeyForProject(lk, ppLotsSlice)
 		ln := extractLotNameText(lot["name"])
+		canonLK := resolveMemberLotKeyForProject(lk, ln, nTitle, nLotCount, "", "", "", ppLotsSlice)
 		return canonLK, ln
 	}
 
 	for i := len(members) - 1; i >= 0; i-- {
 		n := members[i]
+		nTitle := dpTextVal(n.raw["title"])
 		if _, hasMP := item["max_price"]; !hasMP {
 			if mp, ok := n.raw["max_price"].(map[string]any); ok {
 				item["max_price"] = mp
@@ -2140,7 +2277,7 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 						lotCands = appendExpandedBidders(lotCands, lotSeen, []any{br}, true)
 					}
 				}
-				lotLK, lotLN := resolveNoticeLotMeta(lot)
+				lotLK, lotLN := resolveNoticeLotMeta(nTitle, len(rawLots), lot)
 				appendFoldedLotCands(stampLotMetadataOnBidRows(lotCands, lotLK, lotLN))
 			}
 		case "award":
@@ -2151,7 +2288,7 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 				if !ok {
 					continue
 				}
-				lotLK, lotLN := resolveNoticeLotMeta(lot)
+				lotLK, lotLN := resolveNoticeLotMeta(nTitle, len(rawLots), lot)
 				lotWins, lotCands := collectNoticeLotWinnersForSummary(n.raw, lot, len(rawLots), &awardPrices, seenWinnerPriceKeys)
 				if len(lotWins) > 0 {
 					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, stampLotMetadataOnBidRows(lotWins, lotLK, lotLN))
@@ -2207,7 +2344,7 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 					if attachLotMeta {
 						if lots, _ := n.raw["lots"].([]any); len(lots) >= 1 {
 							if lm, ok := lots[0].(map[string]any); ok {
-								clk, cln := resolveNoticeLotMeta(lm)
+								clk, cln := resolveNoticeLotMeta(nTitle, len(lots), lm)
 								if clk != "" {
 									synWin["lot_key"] = clk
 								}
@@ -2548,14 +2685,20 @@ func extractDecisionBrief(f *fact, members []*fact) map[string]any {
 		}
 		return true
 	}
+	ppLots, _ := f.raw["lots"].([]any)
 	if !pickBrief(f.raw, "") {
-		// Prefer latest amendment/tender decision_brief, then any member notice.
+		// Prefer latest amendment/tender decision_brief, then any member notice; skip partial-lot briefs on multi-lot projects.
 		for _, wantType := range []string{"amendment", "tender", ""} {
 			matched := false
 			for i := len(members) - 1; i >= 0; i-- {
 				m := members[i]
 				if m == nil {
 					continue
+				}
+				if len(ppLots) > 1 {
+					if mLots, _ := m.raw["lots"].([]any); len(mLots) < len(ppLots) {
+						continue
+					}
 				}
 				nt, _ := m.raw["notice_type"].(string)
 				if wantType != "" && nt != wantType {
@@ -2641,18 +2784,13 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 	ppLots, _ := f.raw["lots"].([]any)
 	rows := map[string]schedRow{}
 	slotKeys := map[string][]string{}
-	addDeadline := func(ddlMap map[string]any, lotKey, lotName, noticeID, noticeType string, conds map[string]any, bodyPubAt time.Time, hasBodyPub, isFromProject bool, clearedThisMember map[string]bool) {
+	addDeadline := func(ddlMap map[string]any, lotKey, lotName, memberTitle string, memberLotCount int, noticeID, noticeType string, conds map[string]any, bodyPubAt time.Time, hasBodyPub, isFromProject bool, clearedThisMember map[string]bool) {
 		dtype, _ := ddlMap["type"].(string)
 		dtype = strings.TrimSpace(dtype)
 		if dtype == "" {
 			return
 		}
 		if strings.TrimSpace(lotKey) != "" && isFootnoteLotKey(lotKey) {
-			return
-		}
-		canonLK := canonicalLotKeyForProject(lotKey, ppLots)
-		slotKey := dtype + "|" + canonLK
-		if isFromProject && len(slotKeys[slotKey]) > 0 {
 			return
 		}
 		atObj := ddlMap["at"]
@@ -2685,6 +2823,7 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 			return
 		}
 		atKey := fmt.Sprint(atObj)
+		evRef := ""
 		if okTime {
 			atKey = atTime.UTC().Format(time.RFC3339Nano)
 		} else if mAt, ok := atObj.(map[string]any); ok {
@@ -2693,6 +2832,22 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 			}
 		} else if sAt, ok := atObj.(string); ok {
 			atKey = strings.TrimSpace(sAt)
+		}
+		if mAt, ok := atObj.(map[string]any); ok {
+			if prov, okP := mAt["prov"].(map[string]any); okP {
+				evRef, _ = prov["evidence_ref"].(string)
+				evRef = strings.TrimSpace(evRef)
+			}
+		}
+		canonLK := lotKey
+		if !isFromProject {
+			canonLK = resolveMemberLotKeyForProject(lotKey, lotName, memberTitle, memberLotCount, dtype, atKey, evRef, ppLots)
+		} else {
+			canonLK = canonicalLotKeyForProject(lotKey, ppLots)
+		}
+		slotKey := dtype + "|" + canonLK
+		if isFromProject && len(slotKeys[slotKey]) > 0 {
+			return
 		}
 		if (noticeType == "amendment" || noticeType == "clarification") && !clearedThisMember[slotKey] {
 			clearedThisMember[slotKey] = true
@@ -2787,15 +2942,17 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 		}
 		clearedThisMember := map[string]bool{}
 		bodyPubAt, hasBodyPub := parseGatewayInstant(raw["published_at"])
+		mTitle := dpTextVal(raw["title"])
+		lots, _ := raw["lots"].([]any)
+		mLotCount := len(lots)
 		topConds, _ := raw["conditions"].(map[string]any)
 		if topDDLs, ok := raw["deadlines"].([]any); ok {
 			for _, dr := range topDDLs {
 				if dm, ok := dr.(map[string]any); ok {
-					addDeadline(dm, "", "", noticeID, noticeType, topConds, bodyPubAt, hasBodyPub, isFromProject, clearedThisMember)
+					addDeadline(dm, "", "", mTitle, mLotCount, noticeID, noticeType, topConds, bodyPubAt, hasBodyPub, isFromProject, clearedThisMember)
 				}
 			}
 		}
-		lots, _ := raw["lots"].([]any)
 		for _, lr := range lots {
 			lot, ok := lr.(map[string]any)
 			if !ok {
@@ -2816,7 +2973,7 @@ func extractBidSchedule(f *fact, members []*fact) []map[string]any {
 			ddls, _ := lot["deadlines"].([]any)
 			for _, dr := range ddls {
 				if dm, ok := dr.(map[string]any); ok {
-					addDeadline(dm, lk, strings.TrimSpace(ln), noticeID, noticeType, lConds, bodyPubAt, hasBodyPub, isFromProject, clearedThisMember)
+					addDeadline(dm, lk, strings.TrimSpace(ln), mTitle, mLotCount, noticeID, noticeType, lConds, bodyPubAt, hasBodyPub, isFromProject, clearedThisMember)
 				}
 			}
 		}
@@ -2886,8 +3043,8 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 	ppLots, _ := f.raw["lots"].([]any)
 	byLot := map[string]map[string]any{}
 	lotOrder := []string{}
-	ensureLot := func(lotKey, lotName string) map[string]any {
-		key := canonicalLotKeyForProject(lotKey, ppLots)
+	ensureLot := func(lotKey, lotName, mTitle string, mLotCount int) map[string]any {
+		key := resolveMemberLotKeyForProject(lotKey, lotName, mTitle, mLotCount, "", "", "", ppLots)
 		if key == "" {
 			key = "1"
 		}
@@ -2904,7 +3061,7 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 		}
 		return entry
 	}
-	absorbLot := func(lot map[string]any) {
+	absorbLot := func(lot map[string]any, mTitle string, mLotCount int) {
 		lk, _ := lot["lot_key"].(string)
 		ln := ""
 		if nm, ok := lot["name"].(map[string]any); ok {
@@ -2982,7 +3139,7 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 		if !hasSignal {
 			return
 		}
-		entry := ensureLot(lk, strings.TrimSpace(ln))
+		entry := ensureLot(lk, strings.TrimSpace(ln), mTitle, mLotCount)
 		if len(cleanReqs) > 0 {
 			existingReqs, _ := entry["requirements"].([]any)
 			seenText := map[string]bool{}
@@ -3155,9 +3312,10 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 		}
 	}
 	if lots, ok := f.raw["lots"].([]any); ok {
+		fTitle := dpTextVal(f.raw["title"])
 		for _, lr := range lots {
 			if lm, ok := lr.(map[string]any); ok {
-				absorbLot(lm)
+				absorbLot(lm, fTitle, len(lots))
 			}
 		}
 	}
@@ -3171,10 +3329,11 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 		case "award", "candidate", "contract", "acceptance", "termination", "failure":
 			continue
 		}
+		mTitle := dpTextVal(active[i].raw["title"])
 		if lots, ok := active[i].raw["lots"].([]any); ok {
 			for _, lr := range lots {
 				if lm, ok := lr.(map[string]any); ok {
-					absorbLot(lm)
+					absorbLot(lm, mTitle, len(lots))
 				}
 			}
 		}

@@ -34,6 +34,7 @@ from ..domain.notice_projection import (
     extract_search_metadata_fields,
     has_junk_project_code,
     is_junk_project_code,
+    resolve_cluster_finer_region,
     resolve_effective_published_at,
     sanitize_published_at,
 )
@@ -1054,6 +1055,14 @@ class Projection:
                                     meta["_stage_reopened"] = True
                         p_nids = doc.get("notice_ids")
                         meta["project_notice_count"] = max(1, len(p_nids) if isinstance(p_nids, list) else 1)
+                        finer_reg = resolve_cluster_finer_region(doc, m_contents)
+                        if (
+                            isinstance(finer_reg, str)
+                            and len(finer_reg) == 6
+                            and finer_reg not in ("000000", "100000")
+                            and not finer_reg.endswith("0000")
+                        ):
+                            meta["_project_region"] = finer_reg
                         if isinstance(stage_val, str) and stage_val not in TERMINAL_PROJECT_STAGES:
                             if m_contents:
                                 for ts_key, ts_val in derive_project_effective_deadlines(stage_val, m_contents).items():
@@ -1434,8 +1443,19 @@ class Projection:
                 if proj_meta:
                     eff_bid = proj_meta.pop("_effective_bid_submission_at", None)
                     eff_doc = proj_meta.pop("_effective_doc_obtain_end_at", None)
+                    proj_region = proj_meta.pop("_project_region", None)
                     stage_reopened = bool(proj_meta.pop("_stage_reopened", False))
                     mutation.update(proj_meta)
+                    cur_reg = mutation.get("region")
+                    if (
+                        isinstance(proj_region, str)
+                        and isinstance(cur_reg, str)
+                        and len(cur_reg) == 6
+                        and cur_reg.endswith("0000")
+                        and cur_reg not in ("000000", "100000")
+                        and cur_reg[:2] == proj_region[:2]
+                    ):
+                        mutation["region"] = proj_region
                     if fact.get("notice_type") not in TERMINAL_DEADLINE_NOTICE_TYPES:
                         prefer_amended = proj_meta.get("project_stage") == "amended"
                         if eff_bid:

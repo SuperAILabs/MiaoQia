@@ -32,6 +32,7 @@ from ..domain.notice_projection import (
     has_junk_project_code,
     is_junk_project_code,
     repair_fact_money_fields,
+    resolve_cluster_finer_region,
     resolve_effective_published_at,
     sanitize_published_at,
 )
@@ -1303,7 +1304,16 @@ class Queries:
                     and isinstance(ref.get("version"), int)
                     and (ref["id"], ref["version"]) in member_contents
                 ]
-                project_deadlines_cache[project_id] = derive_project_effective_deadlines(stage, members)
+                extra: dict[str, str] = dict(derive_project_effective_deadlines(stage, members))
+                finer_reg = resolve_cluster_finer_region(content, members)
+                if (
+                    isinstance(finer_reg, str)
+                    and len(finer_reg) == 6
+                    and finer_reg not in ("000000", "100000")
+                    and not finer_reg.endswith("0000")
+                ):
+                    extra["project_region"] = finer_reg
+                project_deadlines_cache[project_id] = extra
             link_entry.update(project_deadlines_cache[project_id])
             links[notice_id] = link_entry
         return links

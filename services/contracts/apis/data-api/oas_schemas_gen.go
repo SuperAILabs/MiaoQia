@@ -2322,6 +2322,7 @@ type FactProjectLink struct {
 	ProjectID       string      `json:"project_id"`
 	Stage           string      `json:"stage"`
 	NoticeCount     int64       `json:"notice_count"`
+	ProjectRegion   OptString   `json:"project_region"`
 	BidSubmissionAt OptDateTime `json:"bid_submission_at"`
 	DocObtainEndAt  OptDateTime `json:"doc_obtain_end_at"`
 }
@@ -2339,6 +2340,11 @@ func (s *FactProjectLink) GetStage() string {
 // GetNoticeCount returns the value of NoticeCount.
 func (s *FactProjectLink) GetNoticeCount() int64 {
 	return s.NoticeCount
+}
+
+// GetProjectRegion returns the value of ProjectRegion.
+func (s *FactProjectLink) GetProjectRegion() OptString {
+	return s.ProjectRegion
 }
 
 // GetBidSubmissionAt returns the value of BidSubmissionAt.
@@ -2364,6 +2370,11 @@ func (s *FactProjectLink) SetStage(val string) {
 // SetNoticeCount sets the value of NoticeCount.
 func (s *FactProjectLink) SetNoticeCount(val int64) {
 	s.NoticeCount = val
+}
+
+// SetProjectRegion sets the value of ProjectRegion.
+func (s *FactProjectLink) SetProjectRegion(val OptString) {
+	s.ProjectRegion = val
 }
 
 // SetBidSubmissionAt sets the value of BidSubmissionAt.

@@ -71,6 +71,7 @@ from ..domain.notice_projection import (
     is_disqualification_reason_text,
     is_junk_project_code,
     repair_spaced_decimal_money as _repair_spaced_decimal_money,
+    resolve_cluster_finer_region,
     sanitize_published_at,
 )
 from .clusters import _cluster_tables_ready, resolve_buyer_uscc, upsert_buyer_alias
@@ -1783,6 +1784,50 @@ def _pick_project_award_amount(round_main: list[dict], merged_lots: list[dict]) 
     return _sum_distinct_contract_awards(contract_amts)
 
 
+def _pick_project_location(prio: list[dict]) -> dict | None:
+    """Pick project location, upgrading province-level *0000 when same-province finer members unanimously agree."""
+    base_loc: dict | None = None
+    base_member: dict | None = None
+    for m in prio:
+        if isinstance(m.get("location"), dict):
+            base_loc = m["location"]
+            base_member = m
+            break
+    if base_loc is None or base_member is None:
+        return None
+    base_code = _canon.normalize_region_code6(base_loc.get("code")) or effective_region_code(base_member)
+    if not (
+        isinstance(base_code, str)
+        and len(base_code) == 6
+        and base_code.endswith("0000")
+        and base_code not in ("000000", "100000")
+    ):
+        return base_loc
+
+    finer_entries: list[tuple[str, dict | None]] = []
+    for m in prio:
+        m_loc = m.get("location") if isinstance(m.get("location"), dict) else None
+        m_loc_code = _canon.normalize_region_code6(m_loc.get("code")) if m_loc else None
+        if m_loc_code and m_loc_code[:2] == base_code[:2] and not m_loc_code.endswith("0000"):
+            finer_entries.append((m_loc_code, m_loc))
+        eff = effective_region_code(m)
+        if eff and eff[:2] == base_code[:2] and not eff.endswith("0000"):
+            matched_loc = m_loc if (m_loc is not None and m_loc_code and m_loc_code[:4] == eff[:4]) else None
+            finer_entries.append((eff, matched_loc))
+    prefs = {code[:4] for code, _ in finer_entries}
+    if len(prefs) != 1 or not finer_entries:
+        return base_loc
+    districts = [(c, loc) for c, loc in finer_entries if not c.endswith("00")]
+    best_code = (districts[0][0] if districts else finer_entries[0][0])
+    for c, loc in finer_entries:
+        if c == best_code and loc is not None:
+            return loc
+    for _, loc in finer_entries:
+        if loc is not None:
+            return {**loc, "code": best_code}
+    return {**base_loc, "code": best_code}
+
+
 def _valid_project_code_obj(obj: object) -> dict | None:
     if not isinstance(obj, dict):
         return None
@@ -1855,7 +1900,10 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         body["first_published_at"] = first_pub
 
     for field in ("trading_system", "method", "procurement_category", "approval_code", "agency", "project_owner", "location"):
-        val = next((m[field] for m in prio if m.get(field) is not None), None)
+        if field == "location":
+            val = _pick_project_location(prio)
+        else:
+            val = next((m[field] for m in prio if m.get(field) is not None), None)
         if field == "method":
             title_v = (selected.get("title") or {}).get("value") or ""
             if _EMALL_SMALL_ORDER_RE.search(str(title_v)) and (
@@ -2672,21 +2720,42 @@ def _sync_notices_current_project(
     notice_ids = list(project.get("notice_ids") or ())
     if not notice_ids:
         return
+    proj_region = resolve_cluster_finer_region(project, members or ())
+    finer_proj_region = (
+        proj_region
+        if isinstance(proj_region, str)
+        and len(proj_region) == 6
+        and proj_region.isdigit()
+        and not proj_region.endswith("0000")
+        and proj_region not in ("000000", "100000")
+        else None
+    )
     conn.execute(
         text("""
             UPDATE dom_proc_notices_current
             SET project_id = :pid,
                 project_stage = :stage,
-                project_notice_count = :cnt
+                project_notice_count = :cnt,
+                region_code = CASE
+                    WHEN CAST(:preg AS text) IS NOT NULL
+                         AND region_code IS NOT NULL
+                         AND char_length(region_code) = 6
+                         AND right(region_code, 4) = '0000'
+                         AND region_code NOT IN ('000000', '100000')
+                         AND left(region_code, 2) = left(CAST(:preg AS text), 2)
+                    THEN CAST(:preg AS text)
+                    ELSE region_code
+                END
             WHERE fact_id = ANY(:ids)
         """),
-        {"pid": project_id, "stage": project["stage"], "cnt": len(notice_ids), "ids": notice_ids},
+        {"pid": project_id, "stage": project["stage"], "cnt": len(notice_ids), "ids": notice_ids, "preg": finer_proj_region},
     )
     AwardLineProjectSyncService.sync_project_metadata_for_notices(
         conn,
         notice_ids=notice_ids,
         project_id=project_id,
         project_stage=project.get("stage"),
+        project_region=finer_proj_region,
     )
     if _cluster_tables_ready(conn):
         conn.execute(

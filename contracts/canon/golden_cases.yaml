@@ -72,6 +72,14 @@ region_resolve:
   - {id: reg_065, raw: "攀枝花市东区医疗设备采购项目", expected: "510402"}
   - {id: reg_066, raw: "平阳县人民医院CT设备采购项目", expected: "330326"}
   - {id: reg_067, raw: "东区基础设施改造项目", expected: null}
+  - {id: reg_068, raw: "广东省沈阳至海口国家高速公路湛江段改扩建工程", expected: "440800"}
+  - {id: reg_069, raw: "广东省沈阳至海口国家高速公路改造工程", expected: "440000"}
+  - {id: reg_070, raw: "虎门镇片区市政道路整治工程", expected: "441900"}
+  - {id: reg_071, raw: "小榄镇工业园配套设备采购项目", expected: "442000"}
+  - {id: reg_072, raw: "洋浦经济开发区医院医疗设备采购项目", expected: "460400"}
+  - {id: reg_073, raw: "嘉峪关市雄关街道社区卫生服务中心采购项目", expected: "620200"}
+  - {id: reg_074, raw: "东莞市长安镇智慧园区信息化项目", expected: "441900"}
+  - {id: reg_075, raw: "景德镇片区管网改造工程", expected: null}
 
 region_filter:
   - {id: rf_001, op: normalize_regions_slice, single: "全国", values: [], exp_single: "", exp_list: [], exp_conflict: false}

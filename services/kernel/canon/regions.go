@@ -117,6 +117,7 @@ var (
 	regCobrandSuffixStartRe *regexp.Regexp
 	regRoadSuffixRe        *regexp.Regexp
 	regDirLandmarkSuffixRe *regexp.Regexp
+	regCorridorRe          *regexp.Regexp
 	regCentralSOERe        *regexp.Regexp
 	regCentralMinOrHQRe    *regexp.Regexp
 )
@@ -184,6 +185,11 @@ func initRegions(b *contractcanon.Bundle) {
 	regCobrandSuffixStartRe = regexp.MustCompile("^(?:" + r.CobrandSuffixPat + ")")
 	regRoadSuffixRe = regexp.MustCompile(r.RoadLandmarkSuffixPat)
 	regDirLandmarkSuffixRe = regexp.MustCompile(r.DirectionalLandmarkSuffixPat)
+	if r.CorridorPat != "" {
+		regCorridorRe = regexp.MustCompile(r.CorridorPat)
+	} else {
+		regCorridorRe = nil
+	}
 	regCentralSOERe = regexp.MustCompile("^" + strings.TrimPrefix(strings.TrimSuffix(r.CentralSOEHQPat, "$"), "^") + "$")
 	regCentralMinOrHQRe = regexp.MustCompile(r.CentralMinistryOrHQPat)
 }
@@ -219,10 +225,21 @@ func startsWithAdminSuffix(tail string) bool {
 	return false
 }
 
+func isTownOrSubdistrictCounty(key string) bool {
+	if !strings.HasSuffix(key, "镇") && !strings.HasSuffix(key, "街道") {
+		return false
+	}
+	if _, ok := regCounties[key]; ok {
+		return true
+	}
+	_, ok := regAmbiguousCounties[key]
+	return ok
+}
+
 func validNonRoadSpan(text string, start, end int) bool {
 	key := text[start:end]
 	tail := text[end:]
-	if !endsWithAdminSuffix(key) {
+	if !endsWithAdminSuffix(key) && !isTownOrSubdistrictCounty(key) {
 		if startsWithAdminSuffix(tail) || regRoadSuffixRe.MatchString(tail) {
 			return false
 		}
@@ -291,24 +308,42 @@ func disambiguateCountyCode(key string, candidates []string, cityPrefix4, provPr
 	return ""
 }
 
+func maskCorridors(text string) string {
+	if regCorridorRe == nil || text == "" {
+		return text
+	}
+	locs := regCorridorRe.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return text
+	}
+	buf := []byte(text)
+	for _, loc := range locs {
+		for i := loc[0]; i < loc[1]; i++ {
+			buf[i] = ' '
+		}
+	}
+	return string(buf)
+}
+
 // FindRegionMatchSpanWithParent resolves the best sub-span (code, startByte, endByte, ok), optionally constrained by parentCode.
 func FindRegionMatchSpanWithParent(text, parentCode string) (string, int, int, bool) {
 	ensureInit()
 	if text == "" {
 		return "", 0, 0, false
 	}
+	scan := maskCorridors(text)
 	var lastCode string
 	var lastStart, lastEnd int
 	hasLast := false
-	for _, loc := range regExtractMatcher.findAllMatches(text) {
+	for _, loc := range regExtractMatcher.findAllMatches(scan) {
 		rStart, rEnd := loc[0], loc[1]
 		winStart := rStart
 		for n := 0; n < 36 && winStart > 0; n++ {
-			_, sz := utf8.DecodeLastRuneInString(text[:winStart])
+			_, sz := utf8.DecodeLastRuneInString(scan[:winStart])
 			winStart -= sz
 		}
-		if regCobrandPrefixEndRe.MatchString(text[winStart:rStart]) && regCobrandSuffixStartRe.MatchString(text[rEnd:]) {
-			lastCode = regExtractCodes[text[rStart:rEnd]]
+		if regCobrandPrefixEndRe.MatchString(scan[winStart:rStart]) && regCobrandSuffixStartRe.MatchString(scan[rEnd:]) {
+			lastCode = regExtractCodes[scan[rStart:rEnd]]
 			lastStart = rStart
 			lastEnd = rEnd
 			hasLast = true
@@ -317,20 +352,20 @@ func FindRegionMatchSpanWithParent(text, parentCode string) (string, int, int, b
 	if hasLast {
 		return lastCode, lastStart, lastEnd, true
 	}
-	if s, e, ok := firstNonRoadMatch(regCountyMatcher, text); ok {
-		return regCounties[text[s:e]], s, e, true
+	if s, e, ok := firstNonRoadMatch(regCountyMatcher, scan); ok {
+		return regCounties[scan[s:e]], s, e, true
 	}
-	cs, ce, hasCity := firstNonRoadMatch(regCityMatcher, text)
-	ps, pe, hasProv := firstNonRoadMatch(regProvinceMatcher, text)
+	cs, ce, hasCity := firstNonRoadMatch(regCityMatcher, scan)
+	ps, pe, hasProv := firstNonRoadMatch(regProvinceMatcher, scan)
 	cityP4, provP2 := "", ""
 	if hasCity {
-		cCode := regCities[text[cs:ce]]
+		cCode := regCities[scan[cs:ce]]
 		provP2 = cCode[:2]
 		if !strings.HasSuffix(cCode, "0000") {
 			cityP4 = cCode[:4]
 		}
 	} else if hasProv {
-		provP2 = regProvinces[text[ps:pe]][:2]
+		provP2 = regProvinces[scan[ps:pe]][:2]
 	} else if IsSixDigits(parentCode) && parentCode != "000000" && parentCode != "100000" {
 		provP2 = parentCode[:2]
 		if !strings.HasSuffix(parentCode, "0000") {
@@ -338,24 +373,24 @@ func FindRegionMatchSpanWithParent(text, parentCode string) (string, int, int, b
 		}
 	}
 	if cityP4 != "" || provP2 != "" {
-		for _, loc := range regAmbigCountyMatcher.findAllMatches(text) {
+		for _, loc := range regAmbigCountyMatcher.findAllMatches(scan) {
 			s, e := loc[0], loc[1]
-			if !validNonRoadSpan(text, s, e) {
+			if !validNonRoadSpan(scan, s, e) {
 				continue
 			}
-			key := text[s:e]
+			key := scan[s:e]
 			if resolved := disambiguateCountyCode(key, regAmbiguousCounties[key], cityP4, provP2); resolved != "" {
 				return resolved, s, e, true
 			}
 		}
 	}
 	if hasCity {
-		return regCities[text[cs:ce]], cs, ce, true
+		return regCities[scan[cs:ce]], cs, ce, true
 	}
 	if hasProv {
-		return regProvinces[text[ps:pe]], ps, pe, true
+		return regProvinces[scan[ps:pe]], ps, pe, true
 	}
-	if loc := regCentralMinOrHQRe.FindStringIndex(text); loc != nil {
+	if loc := regCentralMinOrHQRe.FindStringIndex(scan); loc != nil {
 		return "100000", loc[0], loc[1], true
 	}
 	return "", 0, 0, false
@@ -701,18 +736,69 @@ func refineProvinceDistrict(code string, texts []string) string {
 		if txt == "" {
 			continue
 		}
-		for _, loc := range regAmbigCountyMatcher.findAllMatches(txt) {
+		scan := maskCorridors(txt)
+		for _, loc := range regAmbigCountyMatcher.findAllMatches(scan) {
 			s, e := loc[0], loc[1]
-			if !validNonRoadSpan(txt, s, e) {
+			if !validNonRoadSpan(scan, s, e) {
 				continue
 			}
-			key := txt[s:e]
+			key := scan[s:e]
 			if resolved := disambiguateCountyCode(key, regAmbiguousCounties[key], prefix4, prefix2); resolved != "" {
 				return resolved
 			}
 		}
 	}
 	return code
+}
+
+func isDirectMuniProv(code string) bool {
+	return code == "110000" || code == "120000" || code == "310000" || code == "500000"
+}
+
+func hasCorridorCodeHit(code string, texts []string) bool {
+	if regCorridorRe == nil || !IsSixDigits(code) || code == "000000" || code == "100000" {
+		return false
+	}
+	isMuni := isDirectMuniProv(code)
+	if strings.HasSuffix(code, "0000") && !isMuni {
+		return false
+	}
+	pref := code[:4]
+	if isMuni {
+		pref = code[:2]
+	}
+	matchHit := func(hit string) bool {
+		if !IsSixDigits(hit) {
+			return false
+		}
+		if isMuni {
+			return hit[:2] == pref
+		}
+		return !strings.HasSuffix(hit, "0000") && hit[:4] == pref
+	}
+	for _, t := range texts {
+		if t == "" {
+			continue
+		}
+		for _, seg := range regCorridorRe.FindAllString(t, -1) {
+			for _, loc := range regCountyMatcher.findAllMatches(seg) {
+				if matchHit(regCounties[seg[loc[0]:loc[1]]]) {
+					return true
+				}
+			}
+			for _, loc := range regCityMatcher.findAllMatches(seg) {
+				if matchHit(regCities[seg[loc[0]:loc[1]]]) {
+					return true
+				}
+			}
+			for _, loc := range regProvinceMatcher.findAllMatches(seg) {
+				if matchHit(regProvinces[seg[loc[0]:loc[1]]]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func cleanRegionHint(text string) string {
@@ -836,6 +922,56 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 					}
 				}
 				return ownerCode
+			}
+			corridorTexts := make([]string, 0, 2+len(hints.ConditionLocations))
+			corridorTexts = append(corridorTexts, titleCore, hints.LocationRaw)
+			corridorTexts = append(corridorTexts, hints.ConditionLocations...)
+			if hasCorridorCodeHit(code, corridorTexts) {
+				condCodes := make([]string, 0, len(hints.ConditionLocations))
+				isMuni := isDirectMuniProv(code)
+				sameTarget := func(sig string) bool {
+					if !IsSixDigits(sig) {
+						return false
+					}
+					if isMuni {
+						return sig[:2] == code[:2]
+					}
+					return !strings.HasSuffix(sig, "0000") && sig[:4] == code[:4]
+				}
+				diffTarget := func(sig string) bool {
+					if !IsSixDigits(sig) || sig == "000000" || sig == "100000" {
+						return false
+					}
+					if isMuni {
+						return sig[:2] != code[:2]
+					}
+					return sig[:4] != code[:4]
+				}
+				nonCorridorMatch := sameTarget(locCode) ||
+					sameTarget(titleCode) ||
+					sameTarget(getBuyerCode()) ||
+					sameTarget(getOwnerCode()) ||
+					sameTarget(pcodeRegion)
+				for _, cl := range hints.ConditionLocations {
+					cc := cleanRegionHint(cl)
+					if cc != "" {
+						condCodes = append(condCodes, cc)
+						if sameTarget(cc) {
+							nonCorridorMatch = true
+						}
+					}
+				}
+				if !nonCorridorMatch {
+					candidates := make([]string, 0, 7+len(condCodes))
+					candidates = append(candidates, titleCode, locCode)
+					candidates = append(candidates, condCodes...)
+					candidates = append(candidates, pcodeRegion, getBuyerCode(), getOwnerCode(), fallback, skProv)
+					for _, repl := range candidates {
+						if diffTarget(repl) {
+							return refineProvinceDistrict(repl, refineTexts)
+						}
+					}
+				}
 			}
 			if IsSixDigits(locCode) && locCode[:2] == code[:2] && !strings.HasSuffix(locCode, "0000") && locCode[:4] != code[:4] {
 				return refineProvinceDistrict(locCode, refineTexts)

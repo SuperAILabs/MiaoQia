@@ -64,7 +64,19 @@ def upsert_proc_notice_current(
                 winner_usccs         = EXCLUDED.winner_usccs,
                 categories           = EXCLUDED.categories,
                 brands               = EXCLUDED.brands,
-                region_code          = EXCLUDED.region_code,
+                region_code          = CASE
+                    WHEN COALESCE(EXCLUDED.project_id, dom_proc_notices_current.project_id) IS NOT NULL
+                         AND dom_proc_notices_current.region_code IS NOT NULL
+                         AND char_length(dom_proc_notices_current.region_code) = 6
+                         AND right(dom_proc_notices_current.region_code, 4) <> '0000'
+                         AND EXCLUDED.region_code IS NOT NULL
+                         AND char_length(EXCLUDED.region_code) = 6
+                         AND right(EXCLUDED.region_code, 4) = '0000'
+                         AND EXCLUDED.region_code NOT IN ('000000', '100000')
+                         AND left(EXCLUDED.region_code, 2) = left(dom_proc_notices_current.region_code, 2)
+                    THEN dom_proc_notices_current.region_code
+                    ELSE EXCLUDED.region_code
+                END,
                 budget_cny           = EXCLUDED.budget_cny,
                 award_amount_cny     = EXCLUDED.award_amount_cny,
                 candidate_rank1_amount_cny = EXCLUDED.candidate_rank1_amount_cny,

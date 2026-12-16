@@ -73,7 +73,7 @@ func synthesizeDeterministicDecisionBrief(f *fact, members []*fact) string {
 	}
 	budget := fmtCNYBriefAmount(f.raw["budget"])
 	maxPrice := fmtCNYBriefAmount(f.raw["max_price"])
-	if budget == "" && len(lots) > 0 {
+	if budget == "" && len(lots) == 1 {
 		if lot0, ok := lots[0].(map[string]any); ok {
 			budget = fmtCNYBriefAmount(lot0["budget"])
 			if maxPrice == "" {
@@ -121,7 +121,7 @@ func synthesizeDeterministicDecisionBrief(f *fact, members []*fact) string {
 				fallbackWins = append(fallbackWins, label)
 			}
 		}
-		if awardAmt == "" {
+		if awardAmt == "" && len(lots) == 1 {
 			awardAmt = fmtCNYBriefAmount(br["price"])
 		}
 	}

@@ -4824,5 +4824,21 @@ func TestFactCanonCacheParityAndRightsIsolation(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+
+	// ProjectLink.ProjectRegion upgrades *0000 notice region without poisoning canonCache
+	cqReg := publicFactFields{
+		Region: contracts.Region{Code: "500000"},
+	}
+	if got := cqReg.effectiveRegionCode(); got != "500000" {
+		t.Fatalf("expected baseline 500000, got %q", got)
+	}
+	cqReg.ProjectLink = &dataapi.FactProjectLink{ProjectRegion: dataapi.NewOptString("500105")}
+	if got := cqReg.effectiveRegionCode(); got != "500105" {
+		t.Fatalf("expected upgraded 500105 via ProjectLink.ProjectRegion even after cache warm, got %q", got)
+	}
+	cqReg.ProjectLink = &dataapi.FactProjectLink{ProjectRegion: dataapi.NewOptString("340100")}
+	if got := cqReg.effectiveRegionCode(); got != "500000" {
+		t.Fatalf("expected cross-province ProjectRegion 340100 rejected, got %q", got)
+	}
 }
 

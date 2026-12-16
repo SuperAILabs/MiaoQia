@@ -39,7 +39,8 @@ type RegionsBundle struct {
 	AdminPrefixBoundary     []string            `json:"admin_prefix_boundary"`
 	RoadLandmarkSuffixPat        string              `json:"road_landmark_suffix_pattern"`
 	DirectionalLandmarkSuffixPat string              `json:"directional_landmark_suffix_pattern"`
-	CentralSOEHQPat         string              `json:"central_soe_hq_pattern"`
+	CorridorPat                  string              `json:"corridor_pattern"`
+	CentralSOEHQPat              string              `json:"central_soe_hq_pattern"`
 	CentralMinistryOrHQPat  string              `json:"central_ministry_or_hq_pattern"`
 	CobrandPrefixPat        string              `json:"cobrand_prefix_pattern"`
 	CobrandSuffixPat        string              `json:"cobrand_suffix_pattern"`

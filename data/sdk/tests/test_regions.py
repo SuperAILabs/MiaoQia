@@ -260,3 +260,40 @@ def test_wave20_project_code_source_key_chaoyang_and_agency_prefix_region():
         source_key="notice:00220123456789abcdef01",
         title="长春市某局关于朝阳区老旧小区改造项目",
     ) == "220104"
+
+
+def test_m43_corridor_masking_and_direct_governed_cities():
+    from miaoqia.sdk.canon import effective_region_code, find_region_match_span
+
+    # Corridor masking preserves exact UTF-8/char offsets and skips origin/destination endpoints
+    title = "广东省沈阳至海口国家高速公路湛江段改扩建工程"
+    span = find_region_match_span(title)
+    assert span is not None and span[0] == "440800" and title[span[1] : span[2]] == "湛江"
+
+    # Stored corridor-contaminated region is repaired by effective_region_code
+    assert effective_region_code(
+        "210100",
+        title="G15沈阳至海口国家高速公路湛江段改扩建工程",
+        buyer_name="广东交通实业投资有限公司",
+    ) == "440800"
+    assert effective_region_code(
+        "210100",
+        title="G15沈阳至海口国家高速公路改造工程",
+        buyer_name="广东交通实业投资有限公司",
+    ) == "440000"
+    assert effective_region_code(
+        "110000",
+        title="北京至上海高速江苏段养护工程",
+        buyer_name="江苏交通控股有限公司",
+    ) == "320000"
+
+    # Four direct-governed cities & ambiguous 长安镇 / 横沥镇 / 三乡镇 / 文殊镇
+    assert resolve_region("虎门镇片区市政道路整治工程") == "441900"
+    assert resolve_region("小榄镇工业园配套设备采购项目") == "442000"
+    assert resolve_region("洋浦经济开发区医院医疗设备采购项目") == "460400"
+    assert resolve_region("嘉峪关市雄关街道社区卫生服务中心采购项目") == "620200"
+    assert resolve_region("东莞市长安镇智慧园区信息化项目") == "441900"
+    assert resolve_region("广州市横沥镇市政工程") == "440115"
+    assert resolve_region("东莞市横沥镇市政工程") == "441900"
+    assert resolve_region("中山市三乡镇医院采购项目") == "442000"
+    assert resolve_region("景德镇片区管网改造工程") is None

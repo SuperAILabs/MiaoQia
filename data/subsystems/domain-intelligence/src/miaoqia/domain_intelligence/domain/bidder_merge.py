@@ -359,6 +359,33 @@ class BidderMergePolicy:
             if idx in skip_indices:
                 continue
             out.append(cls._strip_cand_internal_keys(fold_groups.get(idx, c)))
+        # Ensure non-consortium candidate rows merged from multiple notices/tables do not collide on rank (e.g. 1,1,3,3,4).
+        raw_ranks = [
+            r for c in out
+            if isinstance(c, dict) and c.get("stage") == "candidate"
+            and (r := _norm_pos_rank(c.get("rank"))) is not None
+        ]
+        if len(raw_ranks) >= 2 and len(raw_ranks) != len(set(raw_ranks)):
+            used_ranks: set[int] = set()
+            normalized: list[dict] = []
+            for c in out:
+                if not isinstance(c, dict) or c.get("stage") != "candidate":
+                    normalized.append(c)
+                    continue
+                r = _norm_pos_rank(c.get("rank"))
+                if r is None:
+                    normalized.append(c)
+                    continue
+                if r not in used_ranks:
+                    used_ranks.add(r)
+                    normalized.append(c)
+                else:
+                    nxt = r + 1
+                    while nxt in used_ranks:
+                        nxt += 1
+                    used_ranks.add(nxt)
+                    normalized.append({**c, "rank": nxt})
+            return normalized
         return out
 
     @classmethod

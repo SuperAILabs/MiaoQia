@@ -250,3 +250,10 @@ def test_taxonomy_m3_precision_guards_and_tags():
     assert normalize_brand("一等") == "一等"
     assert clean_model_surface("SW-2100等") == "SW-2100"
     assert clean_org_name('<span style="font-weight:normal">某科技有限公司</span>') == "某科技有限公司"
+
+    # M4.3: bare facility nouns and 1-2 digit rank-glued CJK junk rejected while preserving valid digit-prefixed orgs
+    from miaoqia.sdk.canon import is_junk_org
+    for bad in ("3抚松县枫林电站", "抚松县枫林电站", "某220千伏变电站", "2某某工程标段"):
+        assert is_junk_org(bad), bad
+    for good in ("抚松县枫林电站有限责任公司", "3M中国有限公司", "360数科科技有限公司", "301医院", "701研究所", "3501工厂", "21世纪教育集团", "58同城"):
+        assert not is_junk_org(good), good

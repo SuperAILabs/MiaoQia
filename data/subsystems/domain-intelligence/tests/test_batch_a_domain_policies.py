@@ -494,3 +494,40 @@ def test_build_project_body_collapses_k1_candidate_into_alphanumeric_lot():
     assert cands[0]["price"]["value"] == "12000000"
     assert cands[0]["rank"] == 1
 
+
+def test_m43_cluster_finer_region_inheritance_and_duplicate_rank_normalization():
+    from miaoqia.domain_intelligence.domain.bidder_merge import BidderMergePolicy
+
+    # 1. _pick_project_location upgrades *0000 iff all finer same-province members agree on one prefecture
+    prov = {"method": "rule", "extractor": "proc.test@0.1.0", "confidence": 0.95, "evidence_ref": ids.new("ev")}
+    cq_m1 = {
+        "id": ids.new("ntc"),
+        "title": {"value": "重庆市某医院设备招标公告", "prov": prov},
+        "location": {"code": "500000", "name_raw": "重庆市", "prov": prov},
+    }
+    cq_m2 = {
+        "id": ids.new("ntc"),
+        "title": {"value": "重庆市江北区某医院设备中标公告", "prov": prov},
+        "location": {"code": "500105", "name_raw": "江北区", "prov": prov},
+    }
+    upgraded = projects._pick_project_location([cq_m1, cq_m2])
+    assert upgraded is not None and upgraded["code"] == "500105"
+
+    # Conflicting prefectures (340100 vs 340200) must NOT pick either city
+    ah_m1 = {"id": ids.new("ntc"), "title": {"value": "安徽省某项目", "prov": prov}, "location": {"code": "340000", "name_raw": "安徽省", "prov": prov}}
+    ah_m2 = {"id": ids.new("ntc"), "title": {"value": "合肥市某项目", "prov": prov}, "location": {"code": "340100", "name_raw": "合肥市", "prov": prov}}
+    ah_m3 = {"id": ids.new("ntc"), "title": {"value": "芜湖市某项目", "prov": prov}, "location": {"code": "340200", "name_raw": "芜湖市", "prov": prov}}
+    kept_prov = projects._pick_project_location([ah_m1, ah_m2, ah_m3])
+    assert kept_prov is not None and kept_prov["code"] == "340000"
+
+    # 2. Duplicate non-consortium ranks [1, 1, 3, 3, 4] normalize monotonically without breaking [1, 3]
+    folded = BidderMergePolicy.fold_same_rank_candidate_consortiums([
+        {"stage": "candidate", "rank": 1, "_source_notice_id": "ntc_1", "_orig_lot_key": "1", "bidder": {"name_raw": "甲公司"}, "price": {"value": "100", "currency": "CNY"}},
+        {"stage": "candidate", "rank": 1, "_source_notice_id": "ntc_2", "_orig_lot_key": "1", "bidder": {"name_raw": "乙公司"}, "price": {"value": "200", "currency": "CNY"}},
+        {"stage": "candidate", "rank": 3, "_source_notice_id": "ntc_1", "_orig_lot_key": "1", "bidder": {"name_raw": "丙公司"}},
+        {"stage": "candidate", "rank": 3, "_source_notice_id": "ntc_2", "_orig_lot_key": "1", "bidder": {"name_raw": "丁公司"}},
+        {"stage": "candidate", "rank": 4, "_source_notice_id": "ntc_2", "_orig_lot_key": "1", "bidder": {"name_raw": "戊公司"}},
+    ])
+    ranks = [c["rank"] for c in folded]
+    assert len(ranks) == len(set(ranks)) == 5 and ranks == [1, 2, 3, 4, 5]
+

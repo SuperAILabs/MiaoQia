@@ -315,3 +315,37 @@ def test_single_lot_epc_three_party_consortium_fold_and_negative_controls():
     """
     gfact, _ = _run_result(Document(html_to_document(goods_html, "snp_" + "j" * 26)))
     assert len(gfact["lots"][0]["bid_results"]) == 2
+
+
+def test_m43_candidate_hygiene_explicit_rank_and_zero_orphan_secondary_table_skip():
+    from miaoqia.sdk import ExtractionContext
+    from miaoqia.sdk.validation import validate_extraction
+    from miaoqia_pack_procurement.validation import validate
+
+    # 1. Performance table ([序号, 电站名称]) without price/explicit rank skipped; explicit 排名 preferred over 序号;
+    #    第一中标候选人 prefix stripped; non-overlapping secondary table skipped with zero orphan ev_*.
+    html = """
+    <h1>某水电运维项目中标候选人公示</h1>
+    <table>
+      <tr><th>序号</th><th>排名</th><th>中标候选人名称</th><th>投标报价（元）</th></tr>
+      <tr><td>99</td><td>第一中标候选人</td><td>吉林甲水电工程有限公司</td><td>1200000</td></tr>
+      <tr><td>98</td><td>第二中标候选人</td><td>吉林乙能源建设有限公司</td><td>1350000</td></tr>
+    </table>
+    <table>
+      <tr><th>序号</th><th>电站名称</th><th>装机容量</th></tr>
+      <tr><td>3</td><td>3抚松县枫林电站</td><td>12000kW</td></tr>
+    </table>
+    <table>
+      <tr><th>名次</th><th>中标候选人名称</th></tr>
+      <tr><td>1</td><td>吉林丙无关机械有限公司</td></tr>
+    </table>
+    """
+    doc = Document(html_to_document(html, "snp_" + "k" * 26))
+    ctx = ExtractionContext(doc, "proc.test@0.1.0")
+    res = ResultNoticeExtractor().extract(doc, ctx)
+    assert validate_extraction(doc, res.facts, ctx.evidence, semantic_validator=validate) == []
+    brs = res.facts[0]["lots"][0]["bid_results"]
+    assert [(b["rank"], b["bidder"]["name_raw"]) for b in brs] == [
+        (1, "吉林甲水电工程有限公司"),
+        (2, "吉林乙能源建设有限公司"),
+    ]

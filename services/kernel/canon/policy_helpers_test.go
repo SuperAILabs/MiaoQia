@@ -320,4 +320,39 @@ func TestTaxonomyM21Helpers(t *testing.T) {
 	if gotOrg := CleanOrgName(`<span style="font-weight:normal">某科技有限公司</span>`); gotOrg != "某科技有限公司" {
 		t.Fatalf("CleanOrgName(span) = %q", gotOrg)
 	}
+
+	// M4.3 symmetric region corridor masking & direct-governed cities (with exact UTF-8 byte offsets)
+	corTitle := "广东省沈阳至海口国家高速公路湛江段改扩建工程"
+	code, cs, ce, ok := FindRegionMatchSpan(corTitle)
+	if !ok || code != "440800" || corTitle[cs:ce] != "湛江" {
+		t.Fatalf("FindRegionMatchSpan(%q) = (%q, %d, %d, %v), want 440800 '湛江'", corTitle, code, cs, ce, ok)
+	}
+	if got := EffectiveRegionCodeWithHints("210100", "", nil, RegionHints{
+		Title:     "G15沈阳至海口国家高速公路湛江段改扩建工程",
+		BuyerName: "广东交通实业投资有限公司",
+	}); got != "440800" {
+		t.Fatalf("EffectiveRegionCodeWithHints corridor湛江 = %q, want 440800", got)
+	}
+	if got := EffectiveRegionCodeWithHints("210100", "", nil, RegionHints{
+		Title:     "G15沈阳至海口国家高速公路改造工程",
+		BuyerName: "广东交通实业投资有限公司",
+	}); got != "440000" {
+		t.Fatalf("EffectiveRegionCodeWithHints corridor广东 = %q, want 440000", got)
+	}
+	if got := ResolveRegion("虎门镇片区市政道路整治工程"); got != "441900" {
+		t.Fatalf("ResolveRegion(虎门镇) = %q, want 441900", got)
+	}
+	if got := ResolveRegion("景德镇片区管网改造工程"); got != "" {
+		t.Fatalf("ResolveRegion(景德镇片区) = %q, want empty", got)
+	}
+	for _, bad := range []string{"3抚松县枫林电站", "抚松县枫林电站", "某220千伏变电站", "2某某工程标段"} {
+		if !IsJunkOrg(bad) {
+			t.Fatalf("expected IsJunkOrg(%q) == true", bad)
+		}
+	}
+	for _, good := range []string{"抚松县枫林电站有限责任公司", "3M中国有限公司", "360数科科技有限公司", "301医院", "701研究所", "3501工厂", "21世纪教育集团", "58同城"} {
+		if IsJunkOrg(good) {
+			t.Fatalf("expected IsJunkOrg(%q) == false", good)
+		}
+	}
 }

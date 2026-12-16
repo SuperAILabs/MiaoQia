@@ -1151,44 +1151,53 @@ func effectiveRegionCodeFromRaw(raw string, rightsTags []string) string {
 }
 
 func (f *publicFactFields) effectiveRegionCode() string {
+	var base string
 	if f.cachedRegionOK {
-		return f.cachedRegionVal
-	}
-	var hints canon.RegionHints
-	if f.Region.NameRaw != nil {
-		hints.LocationRaw = *f.Region.NameRaw
-	}
-	if f.Buyer != nil {
-		hints.BuyerName = f.Buyer.NameRaw
-		hints.BuyerUSCC = f.Buyer.USCC
-	}
-	if f.ProjectOwner != nil {
-		hints.ProjectOwnerName = f.ProjectOwner.NameRaw
-		hints.ProjectOwnerUSCC = f.ProjectOwner.USCC
-	}
-	for _, lot := range f.Lots {
-		if lot.Conditions == nil {
-			continue
+		base = f.cachedRegionVal
+	} else {
+		var hints canon.RegionHints
+		if f.Region.NameRaw != nil {
+			hints.LocationRaw = *f.Region.NameRaw
 		}
-		for _, cand := range []string{lot.Conditions.DeliveryLocation.Value, lot.Conditions.SubmissionPlace.Value, lot.Conditions.OpeningPlace.Value} {
-			if s := strings.TrimSpace(cand); s != "" {
-				hints.ConditionLocations = append(hints.ConditionLocations, s)
+		if f.Buyer != nil {
+			hints.BuyerName = f.Buyer.NameRaw
+			hints.BuyerUSCC = f.Buyer.USCC
+		}
+		if f.ProjectOwner != nil {
+			hints.ProjectOwnerName = f.ProjectOwner.NameRaw
+			hints.ProjectOwnerUSCC = f.ProjectOwner.USCC
+		}
+		for _, lot := range f.Lots {
+			if lot.Conditions == nil {
+				continue
+			}
+			for _, cand := range []string{lot.Conditions.DeliveryLocation.Value, lot.Conditions.SubmissionPlace.Value, lot.Conditions.OpeningPlace.Value} {
+				if s := strings.TrimSpace(cand); s != "" {
+					hints.ConditionLocations = append(hints.ConditionLocations, s)
+				}
 			}
 		}
+		hints.Title = f.Title.Value
+		if f.DecisionBrief != nil {
+			hints.Brief = f.DecisionBrief.Summary
+		}
+		hints.ProjectCode = f.ProjectCode.Value
+		hints.NoticeCode = f.NoticeCode.Value
+		hints.ApprovalCode = f.ApprovalCode.Value
+		if f.NoticeTemporal != nil {
+			hints.SourceKey = f.NoticeTemporal.SourceKey.Or("")
+		}
+		base = canon.EffectiveRegionCodeWithHints(f.Region.Code, "", f.RightsTags, hints)
+		f.cachedRegionVal = base
+		f.cachedRegionOK = true
 	}
-	hints.Title = f.Title.Value
-	if f.DecisionBrief != nil {
-		hints.Brief = f.DecisionBrief.Summary
+	if canon.IsSixDigits(base) && strings.HasSuffix(base, "0000") && base != "000000" && base != "100000" && f.ProjectLink != nil {
+		pr := strings.TrimSpace(f.ProjectLink.ProjectRegion.Or(""))
+		if canon.IsSixDigits(pr) && !strings.HasSuffix(pr, "0000") && pr[:2] == base[:2] {
+			return pr
+		}
 	}
-	hints.ProjectCode = f.ProjectCode.Value
-	hints.NoticeCode = f.NoticeCode.Value
-	hints.ApprovalCode = f.ApprovalCode.Value
-	if f.NoticeTemporal != nil {
-		hints.SourceKey = f.NoticeTemporal.SourceKey.Or("")
-	}
-	f.cachedRegionVal = canon.EffectiveRegionCodeWithHints(f.Region.Code, "", f.RightsTags, hints)
-	f.cachedRegionOK = true
-	return f.cachedRegionVal
+	return base
 }
 
 func regionMatches(factCode, queryCode string) bool {

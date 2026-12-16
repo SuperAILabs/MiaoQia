@@ -3300,4 +3300,85 @@ func TestM3GatewayMirrorWinnersContractSynthAndTimelineParity(t *testing.T) {
 	}
 }
 
+func TestM43MultiLotBidScheduleAndDecisionBriefGuards(t *testing.T) {
+	t.Parallel()
+
+	// 1. Single-lot member amendment deadline resolves onto its owning phase:1 lot instead of duplicating lot_key="1"
+	pp := &fact{
+		meta: factMeta{ID: "pp_01M9TESTMULTILOT000000001", Version: 1, InfoDomain: procDomain},
+		raw: map[string]any{
+			"title": map[string]any{"value": "某医院多期招标项目"},
+			"lots": []any{
+				map[string]any{
+					"lot_key": "phase:1",
+					"name":    map[string]any{"value": "一期工程"},
+					"budget":  map[string]any{"value": "5000000", "currency": "CNY"},
+				},
+				map[string]any{
+					"lot_key": "phase:2",
+					"name":    map[string]any{"value": "二期工程"},
+					"budget":  map[string]any{"value": "8000000", "currency": "CNY"},
+				},
+			},
+		},
+	}
+	tenderM := &fact{
+		meta: factMeta{ID: "ntc_01M9TENDERPHASE000000001", Version: 1, InfoDomain: procDomain},
+		raw: map[string]any{
+			"notice_type":  "tender",
+			"published_at": "2026-12-01T08:00:00Z",
+			"title":        map[string]any{"value": "某医院多期招标项目（一期工程）招标公告"},
+			"lots": []any{
+				map[string]any{
+					"lot_key": "1",
+					"name":    map[string]any{"value": "一期工程"},
+					"deadlines": []any{
+						map[string]any{"type": "bid_submission", "at": map[string]any{"value": "2026-12-20T01:00:00Z"}},
+					},
+				},
+			},
+		},
+	}
+	amendM := &fact{
+		meta: factMeta{ID: "ntc_01M9AMENDPHASE0000000001", Version: 1, InfoDomain: procDomain},
+		raw: map[string]any{
+			"notice_type":  "amendment",
+			"published_at": "2026-12-10T08:00:00Z",
+			"title":        map[string]any{"value": "某医院多期招标项目（一期工程）变更公告"},
+			"lots": []any{
+				map[string]any{
+					"lot_key": "1",
+					"name":    map[string]any{"value": "一期工程"},
+					"deadlines": []any{
+						map[string]any{"type": "bid_submission", "at": map[string]any{"value": "2026-12-28T01:00:00Z"}},
+					},
+				},
+			},
+		},
+	}
+	sched := extractBidSchedule(pp, []*fact{tenderM, amendM})
+	if len(sched) != 1 || sched[0]["lot_key"] != "phase:1" {
+		t.Fatalf("expected amended single-lot member deadline mapped cleanly to phase:1 without stale lot 1, got %+v", sched)
+	}
+
+	// 2. Multi-lot decision_brief skips partial-lot member notice brief and does not leak lots[0] budget
+	partialMember := &fact{
+		meta: factMeta{ID: "ntc_01M9PARTIALBRIEF00000001", Version: 1, InfoDomain: procDomain},
+		raw: map[string]any{
+			"notice_type": "tender",
+			"decision_brief": map[string]any{
+				"summary": "仅一包500万元的片面摘要",
+			},
+			"lots": []any{
+				map[string]any{"lot_key": "1"},
+			},
+		},
+	}
+	db := extractDecisionBrief(pp, []*fact{partialMember})
+	summaryStr := fmt.Sprint(db["summary"])
+	if strings.Contains(summaryStr, "片面摘要") || !strings.Contains(summaryStr, "共2个标包") || strings.Contains(summaryStr, "500万元") {
+		t.Fatalf("expected multi-lot brief to synthesize full summary without partial brief or lots[0] 500万元 leak, got %q", summaryStr)
+	}
+}
+
 

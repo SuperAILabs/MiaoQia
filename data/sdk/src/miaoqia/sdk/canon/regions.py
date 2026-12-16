@@ -92,6 +92,7 @@ class _CompiledRegions:
     cobrand_suffix_start_re: re.Pattern[str]
     road_landmark_suffix_re: re.Pattern[str]
     directional_landmark_suffix_re: re.Pattern[str]
+    corridor_re: re.Pattern[str] | None
     central_soe_hq_re: re.Pattern[str]
     central_ministry_or_hq_re: re.Pattern[str]
 
@@ -133,6 +134,7 @@ def _compiled() -> _CompiledRegions:
         cobrand_suffix_start_re=re.compile(f"^(?:{reg['cobrand_suffix_pattern']})"),
         road_landmark_suffix_re=re.compile(reg["road_landmark_suffix_pattern"]),
         directional_landmark_suffix_re=re.compile(reg["directional_landmark_suffix_pattern"]),
+        corridor_re=re.compile(reg["corridor_pattern"]) if reg.get("corridor_pattern") else None,
         central_soe_hq_re=re.compile(reg["central_soe_hq_pattern"]),
         central_ministry_or_hq_re=re.compile(reg["central_ministry_or_hq_pattern"]),
     )
@@ -146,7 +148,8 @@ def is_six_digits(value: str) -> bool:
 def _valid_non_road_span(c: _CompiledRegions, text: str, start: int, end: int) -> bool:
     key = text[start:end]
     tail = text[end:]
-    if not key.endswith(c.admin_unit_suffixes):
+    is_town_county = (key in c.counties or key in c.ambiguous_counties) and key.endswith(("镇", "街道"))
+    if not key.endswith(c.admin_unit_suffixes) and not is_town_county:
         if tail.startswith(c.admin_unit_suffixes) or c.road_landmark_suffix_re.match(tail):
             return False
     if (
@@ -193,11 +196,13 @@ def _disambiguate_county_code(
     return None
 
 
-def find_region_match_span_with_parent(text: str, parent_code: str = "") -> tuple[str, int, int] | None:
-    """Resolve the best sub-span (code, start, end) inside raw text, optionally constrained by parent_code."""
-    if not isinstance(text, str) or not text:
-        return None
-    c = _compiled()
+def _mask_corridors(c: _CompiledRegions, text: str) -> str:
+    if c.corridor_re is None or not text:
+        return text
+    return c.corridor_re.sub(lambda m: " " * (m.end() - m.start()), text)
+
+
+def _find_region_match_span_raw(c: _CompiledRegions, text: str, parent_code: str = "") -> tuple[str, int, int] | None:
     last_host: tuple[str, int, int] | None = None
     for r_start, r_end in c.extract_matcher.find_all_matches(text):
         win_start = max(0, r_start - 36)
@@ -240,6 +245,15 @@ def find_region_match_span_with_parent(text: str, parent_code: str = "") -> tupl
     if m := c.central_ministry_or_hq_re.search(text):
         return "100000", m.start(), m.end()
     return None
+
+
+def find_region_match_span_with_parent(text: str, parent_code: str = "") -> tuple[str, int, int] | None:
+    """Resolve the best sub-span (code, start, end) inside raw text, optionally constrained by parent_code."""
+    if not isinstance(text, str) or not text:
+        return None
+    c = _compiled()
+    scan = _mask_corridors(c, text)
+    return _find_region_match_span_raw(c, scan, parent_code)
 
 
 def find_region_match_span(text: str) -> tuple[str, int, int] | None:
@@ -498,14 +512,47 @@ def _refine_province_district(code: str, texts: tuple[str | None, ...]) -> str:
     for txt in texts:
         if not isinstance(txt, str) or not txt:
             continue
-        for s, e in c.ambiguous_county_matcher.find_all_matches(txt):
-            if not _valid_non_road_span(c, txt, s, e):
+        scan = _mask_corridors(c, txt)
+        for s, e in c.ambiguous_county_matcher.find_all_matches(scan):
+            if not _valid_non_road_span(c, scan, s, e):
                 continue
-            key = txt[s:e]
+            key = scan[s:e]
             resolved = _disambiguate_county_code(key, c.ambiguous_counties.get(key, ()), prefix4, prefix2)
             if resolved:
                 return resolved
     return code
+
+
+_DIRECT_MUNICIPALITY_PROVS = frozenset({"110000", "120000", "310000", "500000"})
+
+
+def _has_corridor_code_hit(c: _CompiledRegions, code: str, texts: tuple[str | None, ...]) -> bool:
+    if c.corridor_re is None or not is_six_digits(code) or code in ("000000", "100000"):
+        return False
+    if code.endswith("0000") and code not in _DIRECT_MUNICIPALITY_PROVS:
+        return False
+    pref = code[:2] if code in _DIRECT_MUNICIPALITY_PROVS else code[:4]
+    matchers = (
+        (c.county_matcher, c.counties),
+        (c.city_matcher, c.cities),
+        (c.province_matcher, c.provinces),
+    )
+    for t in texts:
+        if not isinstance(t, str) or not t:
+            continue
+        for m in c.corridor_re.finditer(t):
+            seg = m.group(0)
+            for matcher, table in matchers:
+                for s, e in matcher.find_all_matches(seg):
+                    hit = table.get(seg[s:e], "")
+                    if not is_six_digits(hit):
+                        continue
+                    if code in _DIRECT_MUNICIPALITY_PROVS:
+                        if hit[:2] == pref:
+                            return True
+                    elif not hit.endswith("0000") and hit[:4] == pref:
+                        return True
+    return False
 
 
 def _clean_region_hint(text: str | None) -> str | None:
@@ -593,6 +640,20 @@ def effective_region_code(
                 if (project_owner_name and not is_central_soe_hq(project_owner_name))
                 else None
             )
+            cond_codes = [cc for cc in (_clean_region_hint(t) for t in condition_locations) if cc]
+            corridor_check = _has_corridor_code_hit(_compiled(), code, (title_core, location_raw, *condition_locations))
+            if corridor_check:
+                is_muni_prov = code in _DIRECT_MUNICIPALITY_PROVS
+                same_target = (lambda sig: sig[:2] == code[:2]) if is_muni_prov else (lambda sig: not sig.endswith("0000") and sig[:4] == code[:4])
+                diff_target = (lambda sig: sig[:2] != code[:2]) if is_muni_prov else (lambda sig: sig[:4] != code[:4])
+                non_corridor_match = any(
+                    is_six_digits(sig) and same_target(sig)
+                    for sig in (loc_code, title_code, buyer_code, owner_code, pcode_region, *cond_codes)
+                )
+                if not non_corridor_match:
+                    for repl in (title_code, loc_code, *cond_codes, pcode_region, buyer_code, owner_code, fallback, sk_prov):
+                        if is_six_digits(repl) and repl not in ("000000", "100000") and diff_target(repl):
+                            return _refine_province_district(repl, refine_texts)
             if is_six_digits(loc_code) and loc_code[:2] == code[:2] and not loc_code.endswith("0000") and loc_code[:4] != code[:4]:
                 return _refine_province_district(loc_code, refine_texts)
             if not fallback and not sk_prov and is_six_digits(title_code) and title_code[:2] != code[:2]:

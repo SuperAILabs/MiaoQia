@@ -161,6 +161,7 @@ _NON_CANDIDATE_HEADER_KEYWORDS = (
     "不合格原因", "否决原因", "废标原因", "无效原因", "修正原因",
     "得票数", "资审得分", "人员类别", "业绩名称", "合同签订时间",
 )
+_PROJECT_OR_PERF_HEADER_RE = re.compile(r"工程名称|项目名称|电站名称|主要业绩|类似业绩|项目业绩")
 _QTY_VAL_UNIT_RE = re.compile(r"^\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([A-Za-z\u4e00-\u9fa5²³/%／]{1,12})?\s*$")
 _UNIT_PRICE_UNIT_RE = re.compile(r"(?:亿元|万元|元)\s*[/／]\s*([A-Za-z\u4e00-\u9fa5²³]{1,10})")
 _SUB_HEADER_TEXT_RE = re.compile(
@@ -424,6 +425,12 @@ def _is_non_candidate_table_header(compact_header: list[str]) -> bool:
         return True
     if any("姓名" in h for h in compact_header) and any("职务" in h or "岗位" in h for h in compact_header):
         return True
+    has_proj_or_perf = any(_PROJECT_OR_PERF_HEADER_RE.search(h) for h in compact_header)
+    if has_proj_or_perf:
+        has_explicit_rank = any(_is_explicit_rank_header(h) for h in compact_header)
+        has_bid_price = any(_is_candidate_price_header(h) for h in compact_header)
+        if not has_explicit_rank and not has_bid_price:
+            return True
     return False
 
 
@@ -601,9 +608,14 @@ def _is_candidate_name_header(h: str) -> bool:
     )
 
 
+def _is_explicit_rank_header(h: str) -> bool:
+    cleaned = re.sub(r"\s+", "", h)
+    return cleaned in ("名次", "排名", "排序", "候选人排序", "候选人名次")
+
+
 def _is_rank_header(h: str) -> bool:
     cleaned = re.sub(r"\s+", "", h)
-    return cleaned in ("名次", "排名", "排序", "候选人排序", "候选人名次", "序号")
+    return _is_explicit_rank_header(cleaned) or cleaned == "序号"
 
 
 def _is_candidate_price_header(h: str) -> bool:
@@ -1252,7 +1264,9 @@ class CandidateTableColumnStrategy:
         ):
             return None
         lot_col, lot_name_col = _detect_lot_cols(header)
-        rank_col = next((i for i, h in enumerate(header) if _is_rank_header(h)), None)
+        rank_col = next((i for i, h in enumerate(header) if _is_explicit_rank_header(h)), None)
+        if rank_col is None:
+            rank_col = next((i for i, h in enumerate(header) if _is_rank_header(h)), None)
         price_col = next((i for i, h in enumerate(header) if _is_candidate_price_header(h)), None)
         if embedded:
             if price_col is None and rank_col is None:

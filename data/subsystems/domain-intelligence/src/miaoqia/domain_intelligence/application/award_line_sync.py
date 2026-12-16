@@ -22,26 +22,84 @@ class AwardLineProjectSyncService:
         notice_ids: Sequence[str],
         project_id: str | None,
         project_stage: str | None,
+        project_region: str | None = None,
     ) -> tuple[int, int]:
-        """Synchronize project_id and project_stage onto all award/brand lines for notice_ids."""
+        """Synchronize project_id, project_stage, and unanimous finer same-province region onto award/brand lines."""
         fids = sorted({str(fid) for fid in notice_ids if isinstance(fid, str) and fid})
         if not fids:
             return 0, 0
         eff_stage = str(project_stage).strip() if isinstance(project_stage, str) and project_stage.strip() else None
+        finer_region = (
+            str(project_region).strip()
+            if isinstance(project_region, str)
+            and len(project_region.strip()) == 6
+            and project_region.strip().isdigit()
+            and not project_region.strip().endswith("0000")
+            and project_region.strip() not in ("000000", "100000")
+            else None
+        )
+        finer_prov = (finer_region[:2] + "0000") if finer_region else None
+        finer_city = (finer_region[:4] + "00") if finer_region else None
 
         al_res = conn.execute(
             text("""
                 UPDATE dom_award_lines
                 SET project_id = :pid,
                     project_stage = COALESCE(:stage, project_stage),
+                    region_code = CASE
+                        WHEN CAST(:preg AS text) IS NOT NULL
+                             AND region_code IS NOT NULL
+                             AND char_length(region_code) = 6
+                             AND right(region_code, 4) = '0000'
+                             AND region_code NOT IN ('000000', '100000')
+                             AND left(region_code, 2) = left(CAST(:preg AS text), 2)
+                        THEN CAST(:preg AS text)
+                        ELSE region_code
+                    END,
+                    province_code = CASE
+                        WHEN CAST(:preg AS text) IS NOT NULL
+                             AND region_code IS NOT NULL
+                             AND char_length(region_code) = 6
+                             AND right(region_code, 4) = '0000'
+                             AND region_code NOT IN ('000000', '100000')
+                             AND left(region_code, 2) = left(CAST(:preg AS text), 2)
+                        THEN COALESCE(CAST(:pprov AS text), province_code)
+                        ELSE province_code
+                    END,
+                    city_code = CASE
+                        WHEN CAST(:preg AS text) IS NOT NULL
+                             AND region_code IS NOT NULL
+                             AND char_length(region_code) = 6
+                             AND right(region_code, 4) = '0000'
+                             AND region_code NOT IN ('000000', '100000')
+                             AND left(region_code, 2) = left(CAST(:preg AS text), 2)
+                        THEN COALESCE(CAST(:pcity AS text), city_code)
+                        ELSE city_code
+                    END,
                     updated_at = now()
                 WHERE fact_id = ANY(:fids)
                   AND (
                       project_id IS DISTINCT FROM :pid
                       OR (CAST(:stage AS text) IS NOT NULL AND project_stage IS DISTINCT FROM CAST(:stage AS text))
+                      OR (
+                          CAST(:preg AS text) IS NOT NULL
+                          AND region_code IS NOT NULL
+                          AND char_length(region_code) = 6
+                          AND right(region_code, 4) = '0000'
+                          AND region_code NOT IN ('000000', '100000')
+                          AND left(region_code, 2) = left(CAST(:preg AS text), 2)
+                          AND region_code IS DISTINCT FROM CAST(:preg AS text)
+                      )
                   )
             """),
-            {"pid": project_id, "stage": eff_stage, "fids": fids},
+            {
+                "pid": project_id,
+                "stage": eff_stage,
+                "fids": fids,
+                "preg": finer_region,
+                "pprov": finer_prov,
+                "pcity": finer_city,
+            },
         )
         abl_res = conn.execute(
             text("""
@@ -57,7 +115,7 @@ class AwardLineProjectSyncService:
 
     @staticmethod
     def reconcile_cluster_project_metadata(conn: Connection, cluster_id: str) -> tuple[int, int]:
-        """Pull canonical project_id and project_stage from dom_proc_notices_current for one cluster."""
+        """Pull canonical project_id, project_stage, and finer region from dom_proc_notices_current for one cluster."""
         if not cluster_id:
             return 0, 0
         al_res = conn.execute(
@@ -65,6 +123,30 @@ class AwardLineProjectSyncService:
                 UPDATE dom_award_lines AS al
                 SET project_id = c.project_id,
                     project_stage = COALESCE(c.project_stage, al.project_stage),
+                    region_code = CASE
+                        WHEN c.region_code IS NOT NULL
+                             AND char_length(c.region_code) = 6
+                             AND right(c.region_code, 4) <> '0000'
+                             AND al.region_code IS NOT NULL
+                             AND char_length(al.region_code) = 6
+                             AND right(al.region_code, 4) = '0000'
+                             AND al.region_code NOT IN ('000000', '100000')
+                             AND left(al.region_code, 2) = left(c.region_code, 2)
+                        THEN c.region_code
+                        ELSE al.region_code
+                    END,
+                    city_code = CASE
+                        WHEN c.region_code IS NOT NULL
+                             AND char_length(c.region_code) = 6
+                             AND right(c.region_code, 4) <> '0000'
+                             AND al.region_code IS NOT NULL
+                             AND char_length(al.region_code) = 6
+                             AND right(al.region_code, 4) = '0000'
+                             AND al.region_code NOT IN ('000000', '100000')
+                             AND left(al.region_code, 2) = left(c.region_code, 2)
+                        THEN left(c.region_code, 4) || '00'
+                        ELSE al.city_code
+                    END,
                     updated_at = now()
                 FROM dom_proc_notices_current AS c
                 WHERE al.cluster_id = :cid
@@ -72,6 +154,17 @@ class AwardLineProjectSyncService:
                   AND (
                       al.project_id IS DISTINCT FROM c.project_id
                       OR (c.project_stage IS NOT NULL AND al.project_stage IS DISTINCT FROM c.project_stage)
+                      OR (
+                          c.region_code IS NOT NULL
+                          AND char_length(c.region_code) = 6
+                          AND right(c.region_code, 4) <> '0000'
+                          AND al.region_code IS NOT NULL
+                          AND char_length(al.region_code) = 6
+                          AND right(al.region_code, 4) = '0000'
+                          AND al.region_code NOT IN ('000000', '100000')
+                          AND left(al.region_code, 2) = left(c.region_code, 2)
+                          AND al.region_code IS DISTINCT FROM c.region_code
+                      )
                   )
             """),
             {"cid": cluster_id},

@@ -1819,6 +1819,7 @@ class ResultNoticeExtractor:
     def _candidate_row_tables(self, doc: Document, ctx: ExtractionContext) -> list[dict]:
         """标准行表头候选人表：通过 DOMTableGridParser + CandidateTableColumnStrategy 解析并过滤合计/脚注/重复表头。"""
         lots_map: dict[str, dict] = {}
+        completed_table_lots: set[str] = set()
         rank_by_lot: dict[str, int] = {}
         current_lot = "1"
         for b in doc.blocks:
@@ -1845,6 +1846,85 @@ class ResultNoticeExtractor:
             unit = binding.unit
             row_current_lot = binding.table_lot
             table_has_results = False
+            skip_lots_in_table: set[str] = set()
+            if completed_table_lots:
+                prescan_names: dict[str, set[str]] = {}
+                prescan_ranks: dict[str, list[int]] = {}
+                pre_lot = row_current_lot
+                for r in range(binding.data_start_row, len(pgrid.rows)):
+                    grid_row = pgrid.rows[r]
+                    row = pgrid.raw_spans[r]
+                    role_kind = DOMTableGridParser.classify_row(
+                        grid_row,
+                        name_col=name_col,
+                        expected_compact_headers=binding.compact_header,
+                    )
+                    if role_kind == RowRole.BANNER:
+                        banner_txt = next((c.text.strip() for c in grid_row if c is not None and c.text.strip()), "")
+                        if (lh := _match_lot_heading(banner_txt)) is not None and not is_footnote_or_junk_lot_key(lh[0]):
+                            pre_lot = lh[0]
+                            continue
+                        if prescan_names:
+                            break
+                        continue
+                    if role_kind in (RowRole.SUBTOTAL, RowRole.FOOTNOTE, RowRole.HEADER):
+                        continue
+                    if role_kind == RowRole.STOP:
+                        if prescan_names or DOMTableGridParser.is_single_merged_banner(grid_row):
+                            break
+                        continue
+                    if _is_non_candidate_table_header([c.compact if c else "" for c in grid_row]):
+                        if prescan_names:
+                            break
+                        continue
+                    raw_cell = row[name_col] if name_col < len(row) else None
+                    if raw_cell is None or raw_cell.row != r or raw_cell.col != name_col:
+                        continue
+                    lot_cell = row[lot_col] if (lot_col is not None and lot_col < len(row)) else None
+                    pre_lk = LotKeyCellSpec.extract_lot_key(lot_cell, fallback=pre_lot)
+                    if pre_lk is None or is_footnote_or_junk_lot_key(pre_lk) or pre_lk not in completed_table_lots:
+                        continue
+                    org_spans = OrgCellSpec.extract_org_spans(
+                        raw_cell,
+                        max_bytes=MAX_ORG_NAME_BYTES,
+                        reject_header_fn=_is_candidate_name_header,
+                    )
+                    if not org_spans:
+                        continue
+                    for sp in org_spans:
+                        nm = re.sub(r"[\s()（）]+", "", (clean_org_name(sp.text) or sp.text))
+                        if nm:
+                            prescan_names.setdefault(pre_lk, set()).add(nm)
+                    rk = len(prescan_ranks.get(pre_lk, ())) + 1
+                    if rank_col is not None and rank_col < len(row) and row[rank_col] is not None and row[rank_col].row == r:
+                        raw_pr = (
+                            row[rank_col].text.replace("第", "")
+                            .replace("名", "")
+                            .replace("中标", "")
+                            .replace("成交", "")
+                            .replace("候选人", "")
+                            .strip()
+                        )
+                        rk = _parse_rank(raw_pr, rk)
+                    prescan_ranks.setdefault(pre_lk, []).append(rk)
+                for pre_lk, new_names in prescan_names.items():
+                    if pre_lk in lots_map and new_names:
+                        existing_brs = lots_map[pre_lk]["bid_results"]
+                        prev_names = {
+                            re.sub(
+                                r"[\s()（）]+",
+                                "",
+                                (clean_org_name((br.get("bidder") or {}).get("name_raw")) or (br.get("bidder") or {}).get("name_raw") or ""),
+                            )
+                            for br in existing_brs
+                            if isinstance(br, dict)
+                        } - {""}
+                        max_prev_rank = max((int(br.get("rank") or 0) for br in existing_brs if isinstance(br, dict)), default=0)
+                        min_new_rank = min(prescan_ranks.get(pre_lk) or [999999])
+                        if not (prev_names & new_names) and min_new_rank <= max_prev_rank:
+                            skip_lots_in_table.add(pre_lk)
+
+            table_touched_lots: set[str] = set()
             for r in range(binding.data_start_row, len(pgrid.rows)):
                 grid_row = pgrid.rows[r]
                 row = pgrid.raw_spans[r]
@@ -1873,7 +1953,14 @@ class ResultNoticeExtractor:
                     continue
                 if rank_col is not None and rank_col < len(row) and (rcell := row[rank_col]) is not None and rcell.row == r:
                     raw_r_orig = re.sub(r"\s+", "", rcell.text)
-                    raw_r_clean = rcell.text.replace("第", "").replace("名", "").strip()
+                    raw_r_clean = (
+                        rcell.text.replace("第", "")
+                        .replace("名", "")
+                        .replace("中标", "")
+                        .replace("成交", "")
+                        .replace("候选人", "")
+                        .strip()
+                    )
                     if raw_r_orig and _parse_rank(raw_r_clean, -1) == -1:
                         if _CANDIDATE_TABLE_STOP_RE.match(raw_r_orig) and table_has_results:
                             break
@@ -1893,7 +1980,7 @@ class ResultNoticeExtractor:
                     continue
                 lot_cell = row[lot_col] if (lot_col is not None and lot_col < len(row)) else None
                 row_lkey = LotKeyCellSpec.extract_lot_key(lot_cell, fallback=row_current_lot)
-                if row_lkey is None or is_footnote_or_junk_lot_key(row_lkey):
+                if row_lkey is None or is_footnote_or_junk_lot_key(row_lkey) or row_lkey in skip_lots_in_table:
                     continue
                 org_spans = OrgCellSpec.extract_org_spans(
                     raw_cell,
@@ -1915,8 +2002,15 @@ class ResultNoticeExtractor:
                 row_rank = rank_by_lot.get(row_lkey, 0) + 1
                 rank_by_lot[row_lkey] = row_rank
                 rank = row_rank
-                if rank_col is not None and row[rank_col] is not None:
-                    raw_r = row[rank_col].text.replace("第", "").replace("名", "").strip()
+                if rank_col is not None and row[rank_col] is not None and row[rank_col].row == r:
+                    raw_r = (
+                        row[rank_col].text.replace("第", "")
+                        .replace("名", "")
+                        .replace("中标", "")
+                        .replace("成交", "")
+                        .replace("候选人", "")
+                        .strip()
+                    )
                     rank = _parse_rank(raw_r, rank)
                 lot_results = lot_obj["bid_results"]
                 created = self._append_cell_org_results(
@@ -1931,6 +2025,8 @@ class ResultNoticeExtractor:
                 if price_col is not None and (p := row[price_col]) is not None:
                     self._attach_candidate_price(ctx, first_res, p, default_unit=unit, header=binding.header[price_col])
                 table_has_results = True
+                table_touched_lots.add(row_lkey)
+            completed_table_lots.update(table_touched_lots)
         return [
             {
                 **lot_obj,

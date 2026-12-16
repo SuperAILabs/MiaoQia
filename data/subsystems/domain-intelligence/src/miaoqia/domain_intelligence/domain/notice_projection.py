@@ -377,6 +377,36 @@ def effective_region_code(fact: dict, *, source_id: str | None = None, source_ke
     )
 
 
+def resolve_cluster_finer_region(project: dict, members: Sequence[dict] = ()) -> str | None:
+    """Resolve project region, upgrading *0000 to unanimous same-province finer city/district when members agree."""
+    base = effective_region_code(project)
+    if isinstance(base, str) and len(base) == 6 and base not in ("000000", "100000") and not base.endswith("0000"):
+        return base
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for fact in (project, *members):
+        if not isinstance(fact, dict):
+            continue
+        loc = fact.get("location")
+        raw_loc_code = _canon.normalize_region_code6(loc.get("code")) if isinstance(loc, dict) else None
+        for reg in (raw_loc_code, effective_region_code(fact)):
+            if isinstance(reg, str) and len(reg) == 6 and reg not in ("000000", "100000") and reg not in seen:
+                seen.add(reg)
+                candidates.append(reg)
+    target_prov = base[:2] if isinstance(base, str) and len(base) == 6 and base not in ("000000", "100000") else None
+    if target_prov is None:
+        provs = {c[:2] for c in candidates}
+        if len(provs) == 1 and candidates:
+            target_prov = next(iter(provs))
+    if target_prov is not None:
+        finer = [c for c in candidates if c[:2] == target_prov and not c.endswith("0000")]
+        prefs = {c[:4] for c in finer}
+        if len(prefs) == 1 and finer:
+            districts = [c for c in finer if not c.endswith("00")]
+            return districts[0] if districts else finer[0]
+    return base
+
+
 def derive_fallback_project_stage(fact: dict) -> str:
     """Derive canonical project_stage from an unlinked notice's own notice_type without fabricating project_id."""
     return stage_from_notice_type(
@@ -2346,8 +2376,8 @@ def synthesize_deterministic_decision_brief(fact: dict) -> str | None:
     lots = [l for l in (fact.get("lots") or ()) if isinstance(l, dict)]
     if len(lots) > 1:
         parts.append(f"共{len(lots)}个标包")
-    budget_s = _fmt_brief_cny(fact.get("budget")) or (_fmt_brief_cny(lots[0].get("budget")) if lots else None)
-    max_s = _fmt_brief_cny(fact.get("max_price")) or (_fmt_brief_cny(lots[0].get("max_price")) if lots else None)
+    budget_s = _fmt_brief_cny(fact.get("budget")) or (_fmt_brief_cny(lots[0].get("budget")) if len(lots) == 1 else None)
+    max_s = _fmt_brief_cny(fact.get("max_price")) or (_fmt_brief_cny(lots[0].get("max_price")) if len(lots) == 1 else None)
     if budget_s:
         parts.append(f"预算{budget_s}")
     elif max_s:
@@ -2369,7 +2399,7 @@ def synthesize_deterministic_decision_brief(fact: dict) -> str | None:
                         has_items_prio = 0 if (isinstance(br.get("awarded_items"), list) and len(br["awarded_items"]) > 0) else 1
                         win_candidates.append((has_items_prio, seq_idx, label))
                         seq_idx += 1
-                    if not award_s:
+                    if not award_s and len(lots) == 1:
                         award_s = _fmt_brief_cny(br.get("price"))
     win_candidates.sort(key=lambda item: (item[0], item[1]))
     win_names = [label for _, _, label in win_candidates[:6]]
