@@ -2075,3 +2075,57 @@ func TestFacetPrecisionThresholdBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchF3MunicipalityFacetDedup(t *testing.T) {
+	var capturedBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "_search"):
+			raw, _ := io.ReadAll(r.Body)
+			capturedBody = string(raw)
+			putPublicJSON(t, w, map[string]any{
+				"hits": map[string]any{
+					"hits":  []any{},
+					"total": map[string]any{"value": 0, "relation": "eq"},
+				},
+				"aggregations": map[string]any{
+					"regions": map[string]any{
+						"buckets": []map[string]any{
+							{"key": "310000", "doc_count": 50},
+							{"key": "310100", "doc_count": 50},
+							{"key": "310115", "doc_count": 20},
+							{"key": "110100", "doc_count": 10},
+							{"key": "120100", "doc_count": 8},
+							{"key": "500100", "doc_count": 5},
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	idx, err := NewPublicOpenSearch(srv.URL, "p1", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := idx.find(context.Background(), "", api.PublicQuery{Kind: api.PublicNotice}, api.PublicSortRelevance, api.PublicGroupByNone, time.Time{}, nil, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(capturedBody, syntheticMunicipalityCityExcludePattern) {
+		t.Fatalf("expected municipality exclude pattern in regions agg DSL, got %s", capturedBody)
+	}
+	if res.Facets == nil {
+		t.Fatal("expected non-nil Facets")
+	}
+	var gotKeys []string
+	for _, b := range res.Facets.Regions {
+		gotKeys = append(gotKeys, b.Value)
+	}
+	if !slices.Equal(gotKeys, []string{"310000", "310115"}) {
+		t.Fatalf("expected synthetic municipality codes filtered out, got %v", gotKeys)
+	}
+}

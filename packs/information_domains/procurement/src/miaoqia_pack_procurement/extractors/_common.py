@@ -1210,6 +1210,18 @@ def extract_procurement_category(
 _NATIONAL_URL_AREA_RE = re.compile(r"/information/(?:deal/)?html/[ab]/([1-6]\d{5})(?:/|\b|[?#.])")
 
 
+def find_approval_code_span(doc: Document) -> Span | None:
+    """Locate structured 投资项目代码 / 审批核准备案项目代码 for project-level region resolution."""
+    for raw in iter_labeled(
+        doc,
+        ["投资项目代码", "投资项目统一代码", "审批核准备案项目代码", "项目统一代码"],
+        skip_horizontal_table_headers=True,
+    ):
+        if raw.text and resolve_region_from_project_code(raw.text):
+            return raw
+    return None
+
+
 def resolve_fallback_location(
     doc: Document,
     ctx: ExtractionContext,
@@ -1217,16 +1229,24 @@ def resolve_fallback_location(
     loc_span: Span | None,
     project_code_span: Span | None,
     title_span: Span | None,
+    source_area_span: Span | None = None,
+    approval_code_span: Span | None = None,
     confidence: float = 0.9,
     method: str = "rule",
 ) -> dict | None:
-    """Resolve notice location from verbatim span, structured project_code, or source_url fallback."""
+    """Resolve notice location from explicit span, approval/project code, portal metadata, or source_url."""
     if loc_span is not None:
         if (loc := ctx.region(loc_span, confidence=confidence, method=method)) is not None:
             return loc
+    if approval_code_span is not None and approval_code_span.text:
+        if code := resolve_region_from_project_code(approval_code_span.text):
+            return {"code": code, "prov": ctx.prov(approval_code_span, confidence=min(confidence, 0.85), method=method)}
     if project_code_span is not None and project_code_span.text:
         if code := resolve_region_from_project_code(project_code_span.text):
             return {"code": code, "prov": ctx.prov(project_code_span, confidence=min(confidence, 0.85), method=method)}
+    if source_area_span is not None:
+        if (loc := ctx.region(source_area_span, confidence=confidence, method=method)) is not None:
+            return loc
     src_url = doc.data.get("source_url") if isinstance(doc.data, dict) else None
     if isinstance(src_url, str) and title_span is not None:
         if m := _NATIONAL_URL_AREA_RE.search(src_url):
@@ -1280,8 +1300,8 @@ def attach_common_metadata(
         loc_span = find_title_region_span(doc, title_span)
     if loc_span is None and buyer_span is not None:
         loc_span = find_buyer_region_span(doc, buyer_span)
-    if loc_span is None:
-        loc_span = find_source_area_region_span(doc)
+    source_area_span = find_source_area_region_span(doc) if loc_span is None else None
+    approval_code_span = find_approval_code_span(doc) if loc_span is None else None
     if (
         loc := resolve_fallback_location(
             doc,
@@ -1289,6 +1309,8 @@ def attach_common_metadata(
             loc_span=loc_span,
             project_code_span=code,
             title_span=title_span,
+            source_area_span=source_area_span,
+            approval_code_span=approval_code_span,
         )
     ) is not None:
         fact["location"] = loc

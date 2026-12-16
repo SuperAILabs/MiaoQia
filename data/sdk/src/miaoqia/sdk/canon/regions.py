@@ -10,6 +10,7 @@ from .taxonomy import strip_agency_about_prefix
 _PROJECT_CODE_REGION_RES = (
     re.compile(r"^[Ee]([1-6]\d{5})[0-9A-Za-z]{8,}"),
     re.compile(r"^([1-6]\d{5})-202\d-"),
+    re.compile(r"^(?:20[1-3]\d|[1-3]\d(?:0[1-9]|1[0-2]))-([1-6]\d{5})-\d{2}-\d{2}-\d{6}(?:$|[^0-9])"),
 )
 _NATIONAL_SOURCE_KEY_REGION_RE = re.compile(r"^notice:00([1-6]\d)[0-9a-fA-F]{16,}$")
 
@@ -637,9 +638,39 @@ def effective_region_code(
                         and (same_prov[:4] != code[:4] or code.endswith("0000"))
                     ):
                         return _refine_province_district(same_prov, refine_texts)
+            if (
+                fallback
+                and code == fallback
+                and is_six_digits(pcode_region)
+                and pcode_region[:2] == code[:2]
+                and not pcode_region.endswith("0000")
+                and pcode_region[:4] != code[:4]
+                and not (is_six_digits(buyer_code) and buyer_code[:4] == code[:4])
+                and not (is_six_digits(title_code) and title_code[:4] == code[:4])
+            ):
+                return _refine_province_district(pcode_region, refine_texts)
         return _refine_province_district(code, refine_texts)
 
     if fallback:
+        fb_candidates: list[str | None] = [
+            location_raw,
+            *condition_locations,
+            None if (buyer_name and is_central_soe_hq(buyer_name)) else buyer_name,
+            None if (project_owner_name and is_central_soe_hq(project_owner_name)) else project_owner_name,
+            title_core,
+            brief,
+        ]
+        for txt in fb_candidates:
+            resolved = _clean_region_hint(txt)
+            if resolved and resolved[:2] == fallback[:2] and not resolved.endswith("0000"):
+                return _refine_province_district(resolved, refine_texts)
+        if pcode_region and pcode_region[:2] == fallback[:2] and not pcode_region.endswith("0000"):
+            return _refine_province_district(pcode_region, refine_texts)
+        for uscc_val, org_nm in ((buyer_uscc, buyer_name), (project_owner_uscc, project_owner_name)):
+            if uscc_val and not is_central_soe_hq(org_nm or ""):
+                uc = resolve_region_from_uscc(uscc_val)
+                if uc and uc[:2] == fallback[:2] and not uc.endswith("0000"):
+                    return _refine_province_district(uc, refine_texts)
         return _refine_province_district(fallback, refine_texts)
 
     if sk_prov:

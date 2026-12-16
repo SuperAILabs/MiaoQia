@@ -745,7 +745,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.28"
+    assert ex.version == "0.2.29"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -784,7 +784,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.28"
+    assert ex.version == "0.2.29"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -2626,6 +2626,29 @@ def test_batch_f2_f5_hebei_cross_block_objection_dept_unit_rate_sum_and_emall():
     ag_res = ex.extract(agency_obj_doc, ag_ctx)
     assert "buyer" not in ag_res.facts[0]
     assert ag_res.facts[0]["method"] == "e_mall"
+
+
+def test_batch_f3_approval_code_region_priority_over_source_area():
+    ex = ResultNoticeExtractor()
+    doc = Document({
+        "snapshot_ref": "snp_" + "5" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text_html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "level": 1, "text": "某农林综合开发项目中标结果公告"},
+            {"index": 1, "kind": "paragraph", "text": "信息来源地区：广州市"},
+            {"index": 2, "kind": "paragraph", "text": "投资项目代码：2408-440983-04-01-123456"},
+            {"index": 3, "kind": "paragraph", "text": "招标人：某某建设开发有限公司"},
+            {"index": 4, "kind": "paragraph", "text": "中标供应商：某某工程有限公司；中标金额：1200万元"},
+        ],
+    })
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert not validate_extraction(doc, res.facts, ctx.evidence)
+    fact = res.facts[0]
+    assert fact["location"]["code"] == "440983"
+    loc_ev = ctx.evidence[fact["location"]["prov"]["evidence_ref"]]
+    assert doc.quote(loc_ev["locator"]) == "2408-440983-04-01-123456"
 
 
 

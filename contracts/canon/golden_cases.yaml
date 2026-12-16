@@ -549,3 +549,9 @@ taxonomy:
   - {id: tx_134, op: classify_title, title: "南山门户区商住地块项目（景观、精装修及智能化工程等）招标公告", expected: ["construction_engineering"]}
   - {id: tx_135, op: classify_title, title: "某市老旧供热管网更新改造及智能化工程招标公告", expected: ["municipal_infrastructure"]}
   - {id: tx_136, op: classify_title, title: "浙江求是招标代理有限公司关于浙江交通职业技术学院多通道软件无线电基站实训系统设备更新的公开招标公告", expected: ["education_research"]}
+  - {id: tx_137, op: classify_title, title: "某精密制造车间超声脱脂清洗设备采购项目", expected: []}
+  - {id: tx_138, op: classify_title, title: "某医院4K荧光腹腔镜摄像头采购项目", expected: ["medical_equipment"]}
+  - {id: tx_139, op: classify_title, title: "某单位安防保卫值守服务外包项目", expected: []}
+  - {id: tx_140, op: classify_title, title: "某灌区信息化改造及渠道施工总承包项目", expected: ["water_conservancy_agriculture", "construction_engineering"]}
+  - {id: tx_141, op: classify_title, title: "某高校中国知网与北大法宝数据库续订项目", expected: []}
+  - {id: tx_142, op: classify_title, title: "某医院骨科植入类耗材及体外诊断试剂采购项目", expected: ["medical_consumables"]}

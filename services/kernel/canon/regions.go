@@ -13,6 +13,7 @@ import (
 var (
 	regProjectCodeERe      = regexp.MustCompile(`^[Ee]([1-6]\d{5})[0-9A-Za-z]{8,}`)
 	regProjectCodeHyRe     = regexp.MustCompile(`^([1-6]\d{5})-202\d-`)
+	regProjectCodeInvRe    = regexp.MustCompile(`^(?:20[1-3]\d|[1-3]\d(?:0[1-9]|1[0-2]))-([1-6]\d{5})-\d{2}-\d{2}-\d{6}(?:$|[^0-9])`)
 	regNationalSourceKeyRe = regexp.MustCompile(`^notice:00([1-6]\d)[0-9a-fA-F]{16,}$`)
 )
 
@@ -659,7 +660,7 @@ func ResolveRegionFromProjectCode(code string) string {
 	if cleaned == "" {
 		return ""
 	}
-	for _, re := range []*regexp.Regexp{regProjectCodeERe, regProjectCodeHyRe} {
+	for _, re := range []*regexp.Regexp{regProjectCodeERe, regProjectCodeHyRe, regProjectCodeInvRe} {
 		if m := re.FindStringSubmatch(cleaned); len(m) >= 2 {
 			if resolved := normalizeCode6Hierarchy(m[1]); resolved != "" {
 				return resolved
@@ -869,10 +870,45 @@ func EffectiveRegionCodeWithHints(rawCode, sourceID string, rightsTags []string,
 					}
 				}
 			}
+			if fallback != "" && code == fallback && IsSixDigits(pcodeRegion) &&
+				pcodeRegion[:2] == code[:2] && !strings.HasSuffix(pcodeRegion, "0000") && pcodeRegion[:4] != code[:4] &&
+				!(IsSixDigits(getBuyerCode()) && getBuyerCode()[:4] == code[:4]) &&
+				!(IsSixDigits(titleCode) && titleCode[:4] == code[:4]) {
+				return refineProvinceDistrict(pcodeRegion, refineTexts)
+			}
 		}
 		return refineProvinceDistrict(code, refineTexts)
 	}
 	if fallback != "" {
+		fbCandidates := make([]string, 0, 5+len(hints.ConditionLocations))
+		fbCandidates = append(fbCandidates, hints.LocationRaw)
+		fbCandidates = append(fbCandidates, hints.ConditionLocations...)
+		if !IsCentralSOEHQ(hints.BuyerName) {
+			fbCandidates = append(fbCandidates, hints.BuyerName)
+		} else {
+			fbCandidates = append(fbCandidates, "")
+		}
+		if !IsCentralSOEHQ(hints.ProjectOwnerName) {
+			fbCandidates = append(fbCandidates, hints.ProjectOwnerName)
+		} else {
+			fbCandidates = append(fbCandidates, "")
+		}
+		fbCandidates = append(fbCandidates, titleCore, hints.Brief)
+		for _, txt := range fbCandidates {
+			if resolved := cleanRegionHint(txt); resolved != "" && resolved[:2] == fallback[:2] && !strings.HasSuffix(resolved, "0000") {
+				return refineProvinceDistrict(resolved, refineTexts)
+			}
+		}
+		if pcodeRegion != "" && pcodeRegion[:2] == fallback[:2] && !strings.HasSuffix(pcodeRegion, "0000") {
+			return refineProvinceDistrict(pcodeRegion, refineTexts)
+		}
+		for _, pair := range [2][2]string{{hints.BuyerUSCC, hints.BuyerName}, {hints.ProjectOwnerUSCC, hints.ProjectOwnerName}} {
+			if pair[0] != "" && !IsCentralSOEHQ(pair[1]) {
+				if uc := ResolveRegionFromUSCC(pair[0]); uc != "" && uc[:2] == fallback[:2] && !strings.HasSuffix(uc, "0000") {
+					return refineProvinceDistrict(uc, refineTexts)
+				}
+			}
+		}
 		return refineProvinceDistrict(fallback, refineTexts)
 	}
 	if skProv != "" {

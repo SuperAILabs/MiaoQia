@@ -877,3 +877,30 @@ func TestBatchECanonHelpers(t *testing.T) {
 		t.Fatalf("expected non-midnight unchanged, got %s", got.Format(time.RFC3339))
 	}
 }
+
+func TestBatchF3AndF6CanonHelpers(t *testing.T) {
+	if got := ResolveRegionFromProjectCode("2408-440983-04-01-123456"); got != "440983" {
+		t.Fatalf("ResolveRegionFromProjectCode = %q, want 440983", got)
+	}
+	if got := EffectiveRegionCodeWithHints("440100", "guangzhou-ggzy", nil, RegionHints{
+		ApprovalCode: "2408-440983-04-01-123456",
+		Title:        "某农业基础设施综合工程施工总承包招标公告",
+	}); got != "440983" {
+		t.Fatalf("EffectiveRegionCodeWithHints approval override = %q, want 440983", got)
+	}
+	if got := EffectiveRegionCodeWithHints("", "guangzhou-ggzy", nil, RegionHints{
+		ApprovalCode: "2408-440983-04-01-123456",
+		Title:        "某农业基础设施综合工程施工总承包招标公告",
+	}); got != "440983" {
+		t.Fatalf("EffectiveRegionCodeWithHints empty raw approval refine = %q, want 440983", got)
+	}
+	if got := FilterBlockedCategories([]string{"medical_equipment", "security_weak_current"}, "某医院4K荧光腹腔镜摄像头采购项目"); !slices.Equal(got, []string{"medical_equipment"}) {
+		t.Fatalf("endoscope camera filter = %v, want [medical_equipment]", got)
+	}
+	if got := FilterBlockedCategories([]string{"it_software", "water_conservancy_agriculture"}, "某灌区信息化改造及渠道施工总承包项目"); !slices.Equal(got, []string{"water_conservancy_agriculture"}) {
+		t.Fatalf("irrigation epc filter = %v, want [water_conservancy_agriculture]", got)
+	}
+	if got := ClassifyTitleSubjectCategories("某医院骨科植入类耗材及体外诊断试剂采购项目"); !slices.Equal(got, []string{"medical_consumables"}) {
+		t.Fatalf("medical_consumables classify = %v, want [medical_consumables]", got)
+	}
+}

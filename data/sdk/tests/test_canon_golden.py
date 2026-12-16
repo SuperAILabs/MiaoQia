@@ -774,3 +774,36 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
         "智慧医院弱电系统集成与HIS/OA系统定制开发、等保运维服务",
         procurement_category="services",
     ) == ["security_weak_current", "it_software"]
+
+    # Batch F3 + F6: 24-digit NDRC approval code region priority & same-province fallback refinement
+    assert canon.resolve_region_from_project_code("2408-440983-04-01-123456") == "440983"
+    assert canon.effective_region_code(
+        "440100",
+        source_id="guangzhou-ggzy",
+        approval_code="2408-440983-04-01-123456",
+        title="某农业基础设施综合工程施工总承包招标公告",
+    ) == "440983"
+    assert canon.effective_region_code(
+        None,
+        source_id="guangzhou-ggzy",
+        approval_code="2408-440983-04-01-123456",
+        title="某农业基础设施综合工程施工总承包招标公告",
+    ) == "440983"
+    assert canon.filter_blocked_categories(
+        ["medical_equipment", "industrial_equipment"],
+        "某精密制造车间超声脱脂清洗设备采购项目",
+    ) == ["industrial_equipment"]
+    assert canon.filter_blocked_categories(
+        ["medical_equipment", "security_weak_current"],
+        "某医院4K荧光腹腔镜摄像头采购项目",
+    ) == ["medical_equipment"]
+    assert canon.filter_blocked_categories(
+        ["security_weak_current", "property_service"],
+        "某单位安防保卫值守服务外包项目",
+    ) == ["property_service"]
+    assert canon.filter_blocked_categories(
+        ["it_software", "water_conservancy_agriculture"],
+        "某灌区信息化改造及渠道施工总承包项目",
+    ) == ["water_conservancy_agriculture"]
+    assert canon.filter_blocked_categories(["it_software"], "某高校中国知网与北大法宝数据库续订项目") == []
+    assert canon.classify_title_subject_categories("某医院骨科植入类耗材及体外诊断试剂采购项目") == ["medical_consumables"]

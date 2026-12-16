@@ -58,6 +58,7 @@ from ._common import (
     extract_buyer,
     extract_project_code,
     extract_published_at,
+    find_approval_code_span,
     find_labeled_money,
     is_unit_rate_price,
     iter_labeled,
@@ -273,7 +274,7 @@ def _has_positive_consortium_doc_cue(doc: Document) -> bool:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.28"
+    version = "0.2.29"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -355,8 +356,8 @@ class ResultNoticeExtractor:
             loc_span = find_title_region_span(doc, title)
         if loc_span is None:
             loc_span = find_buyer_region_span(doc, buyer_span)
-        if loc_span is None:
-            loc_span = find_source_area_region_span(doc)
+        source_area_span = find_source_area_region_span(doc) if loc_span is None else None
+        approval_code_span = find_approval_code_span(doc) if loc_span is None else None
         if (
             loc := resolve_fallback_location(
                 doc,
@@ -364,6 +365,8 @@ class ResultNoticeExtractor:
                 loc_span=loc_span,
                 project_code_span=code,
                 title_span=title,
+                source_area_span=source_area_span,
+                approval_code_span=approval_code_span,
             )
         ) is not None:
             fact["location"] = loc

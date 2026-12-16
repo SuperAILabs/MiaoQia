@@ -50,6 +50,7 @@ from ._common import (
     _HEADER_CODE_NOISE_RE,
     block_clause_prefix_before_span,
     extract_emall_method,
+    find_approval_code_span,
     has_strong_body_termination,
     is_bare_generic_org_suffix,
     is_blocked_medical_title,
@@ -1520,14 +1521,17 @@ def verify_model_extraction(
             find_region_span(doc, buyer_span=buyer_loc_span, allow_title_or_buyer=not enrichment_mode)
             or find_title_region_span(doc, title_loc_span)
             or find_buyer_region_span(doc, buyer_loc_span)
-            or find_source_area_region_span(doc)
         )
+        source_area_span = find_source_area_region_span(doc) if fallback_span is None else None
+        approval_code_span = find_approval_code_span(doc) if fallback_span is None else None
         fallback_loc = resolve_fallback_location(
             doc,
             staged,
             loc_span=fallback_span,
             project_code_span=pcode_loc_span,
             title_span=title_loc_span,
+            source_area_span=source_area_span,
+            approval_code_span=approval_code_span,
             confidence=confidence,
             method="model",
         )

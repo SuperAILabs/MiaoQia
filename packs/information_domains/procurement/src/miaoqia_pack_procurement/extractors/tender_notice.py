@@ -50,6 +50,7 @@ from ._common import (
     extract_narrative_buyer,
     extract_published_at,
     extract_title_bracket_project_code,
+    find_approval_code_span,
     find_labeled_money,
     is_implausible_service_budget,
     is_unit_rate_price,
@@ -186,7 +187,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.22"
+    version = "0.5.23"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -342,8 +343,8 @@ class TenderNoticeExtractor:
             loc_span = find_title_region_span(doc, title)
         if loc_span is None:
             loc_span = find_buyer_region_span(doc, buyer_span)
-        if loc_span is None:
-            loc_span = find_source_area_region_span(doc)
+        source_area_span = find_source_area_region_span(doc) if loc_span is None else None
+        approval_code_span = find_approval_code_span(doc) if loc_span is None else None
         if (
             loc := resolve_fallback_location(
                 doc,
@@ -351,6 +352,8 @@ class TenderNoticeExtractor:
                 loc_span=loc_span,
                 project_code_span=code_span if self._valid_code(code_span) else None,
                 title_span=title,
+                source_area_span=source_area_span,
+                approval_code_span=approval_code_span,
             )
         ) is not None:
             fact["location"] = loc
