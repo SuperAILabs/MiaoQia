@@ -253,11 +253,8 @@ def find_stuck_award_announced_projects(
         last_id = str(proj_rows[-1].id)
 
         pids = [str(r.id) for r in proj_rows]
-        mem_params: dict[str, Any] = {"pids": pids}
-        if excl:
-            mem_params["excl"] = excl
         mem_rows = conn.execute(
-            text(f"""
+            text("""
                 SELECT cur.fact_id,
                        cur.project_id,
                        mv.content->>'notice_type' AS notice_type,
@@ -276,9 +273,8 @@ def find_stuck_award_announced_projects(
                       SELECT 1 FROM dom_fact_retractions fr2
                       WHERE fr2.fact_id = mf.id AND fr2.fact_version >= mf.current_version
                   )
-                  {excl_clause}
             """),
-            mem_params,
+            {"pids": pids},
         ).all()
         members_by_pid: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for mr in mem_rows:
