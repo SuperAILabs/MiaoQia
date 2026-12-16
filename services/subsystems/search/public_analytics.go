@@ -704,7 +704,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			},
 			"top_agencies":       analyticsTermsAgg("agency.raw", req.TopN, "", "", req.RankBy, sa),
 			"top_provinces":      analyticsTermsAgg("region", req.TopN, "[0-9]{2}0000", "", req.RankBy, sa),
-			"top_cities":         analyticsTermsAgg("region", req.TopN, "[0-9]{2}[0-9]{2}00", "[0-9]{2}0000", req.RankBy, sa),
+			"top_cities":         analyticsTermsAgg("region", req.TopN, "[0-9]{2}[0-9]{2}00", regionCityExcludePattern, req.RankBy, sa),
 			"top_categories":     analyticsTermsAgg("categories", req.TopN, "", "", req.RankBy, sa),
 			"top_semantic_tags":  analyticsTermsAgg("semantic_tags.raw", req.TopN, "", "", req.RankBy, sa),
 			"stage_breakdown":    analyticsTermsAgg("project_stage", 16, "", "", req.RankBy, sa),
@@ -722,12 +722,12 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		return sa, aggsMap
 	}
 	stageSubAggs, _ := buildTermsAndTrend(amountOSField)
+	_ = stageSubAggs
 	dedupSubAggs, dedupAggs := buildTermsAndTrend(dedupAmountOSField)
 	topWinnersAgg := nestedWinnerAgg(req.TopN, req.AmountField, dedupMode, req.Query, req.RankBy)
 	topBuyersAgg := nestedBuyerOrBrandAgg(req.TopN, "buyer_entities", "buyer_entities.buyer_name.raw", amountOSField, req.AmountField, dedupMode, req.Query, req.RankBy)
 	topBrandsAgg := nestedBuyerOrBrandAgg(req.TopN, "brand_entries", "brand_entries.brand", amountOSField, req.AmountField, dedupMode, req.Query, req.RankBy)
 	topCandidatesAgg := nestedCandidateRank1Agg(req.TopN, req.RankBy)
-	noticeTypeBreakdownAgg := analyticsTermsAgg("notice_type", 24, "", "", req.RankBy, stageSubAggs)
 
 	aggs := map[string]any{
 		"total_projects": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 40000}},
@@ -740,24 +740,27 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			aggs[k] = v
 		}
 		aggs["top_candidates"] = topCandidatesAgg
-		aggs["notice_type_breakdown"] = noticeTypeBreakdownAgg
+		aggs["notice_type_breakdown"] = analyticsTermsAgg("notice_type", 24, "", "", req.RankBy, dedupSubAggs)
+	} else if dedupMode == api.PublicDedupModeProject {
+		dedupAggs["top_candidates"] = topCandidatesAgg
+		dedupAggs["notice_type_breakdown"] = analyticsTermsAgg("notice_type", 24, "", "", req.RankBy, dedupSubAggs)
+		aggs["dedup_scope"] = map[string]any{
+			"filter": map[string]any{"term": map[string]any{"dedup_roles": primaryRole}},
+			"aggs":   dedupAggs,
+		}
 	} else {
-		stageAggs := map[string]any{
-			"notice_type_breakdown": noticeTypeBreakdownAgg,
-		}
-		if dedupMode == api.PublicDedupModeProject {
-			dedupAggs["top_candidates"] = topCandidatesAgg
-			dedupAggs["notice_type_breakdown"] = analyticsTermsAgg("notice_type", 24, "", "", req.RankBy, dedupSubAggs)
-		} else {
-			stageAggs["top_candidates"] = topCandidatesAgg
-		}
+		delete(dedupAggs, "stage_breakdown")
 		aggs["dedup_scope"] = map[string]any{
 			"filter": map[string]any{"term": map[string]any{"dedup_roles": primaryRole}},
 			"aggs":   dedupAggs,
 		}
 		aggs["stage_scope"] = map[string]any{
 			"filter": map[string]any{"term": map[string]any{"dedup_roles": "stage_rep"}},
-			"aggs":   stageAggs,
+			"aggs": map[string]any{
+				"notice_type_breakdown": analyticsTermsAgg("notice_type", 24, "", "", req.RankBy, dedupSubAggs),
+				"stage_breakdown":       analyticsTermsAgg("project_stage", 16, "", "", req.RankBy, dedupSubAggs),
+				"top_candidates":        topCandidatesAgg,
+			},
 		}
 	}
 	var srcFilter []string
@@ -834,25 +837,30 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 	}
 
 	ag := result.Aggregations
-	dedupScope := ag.DedupScope
-	if dedupScope == nil {
-		dedupScope = &ag.rawAnalyticsScope
+	dedupScope := &ag.rawAnalyticsScope
+	if dedupMode != api.PublicDedupModeRaw && ag.DedupScope != nil {
+		dedupScope = ag.DedupScope
 	}
-	stageScope := ag.StageScope
-	if stageScope == nil {
-		stageScope = &ag.rawAnalyticsScope
+	stageScope := dedupScope
+	if (dedupMode == api.PublicDedupModeAuto || dedupMode == api.PublicDedupModeStage) && ag.StageScope != nil {
+		stageScope = ag.StageScope
 	}
 
 	totalNotices := totalObj.Value
-	useStageScope := dedupMode != api.PublicDedupModeRaw && ag.StageScope != nil && (ag.StageScope.DocCount > 0 || totalObj.Value == 0)
-	if useStageScope {
+	useDedupScopeTotal := dedupMode == api.PublicDedupModeProject && ag.DedupScope != nil && (ag.DedupScope.DocCount > 0 || totalObj.Value == 0)
+	useStageScopeTotal := (dedupMode == api.PublicDedupModeAuto || dedupMode == api.PublicDedupModeStage) && ag.StageScope != nil && (ag.StageScope.DocCount > 0 || totalObj.Value == 0)
+	if useDedupScopeTotal {
+		totalNotices = ag.DedupScope.DocCount
+	} else if useStageScopeTotal {
 		totalNotices = ag.StageScope.DocCount
 	}
 
 	var totalProjects int64
 	if ag.TotalProjects != nil && ag.TotalProjects.Value > 0 {
 		totalProjects = ag.TotalProjects.Value
-	} else if useStageScope && ag.StageScope.TotalProjects != nil && ag.StageScope.TotalProjects.Value > 0 {
+	} else if useDedupScopeTotal && ag.DedupScope.TotalProjects != nil && ag.DedupScope.TotalProjects.Value > 0 {
+		totalProjects = ag.DedupScope.TotalProjects.Value
+	} else if useStageScopeTotal && ag.StageScope.TotalProjects != nil && ag.StageScope.TotalProjects.Value > 0 {
 		totalProjects = ag.StageScope.TotalProjects.Value
 	}
 	if totalProjects > totalNotices {
@@ -967,9 +975,11 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		return ag.TopCandidates
 	}
 
-	ntBreakdownAgg := stageScope.NoticeTypeBreakdown
-	if dedupMode == api.PublicDedupModeProject && dedupScope.NoticeTypeBreakdown != nil {
-		ntBreakdownAgg = dedupScope.NoticeTypeBreakdown
+	stageBreakdownAgg := dedupScope.StageBreakdown
+	ntBreakdownAgg := dedupScope.NoticeTypeBreakdown
+	if dedupMode == api.PublicDedupModeAuto || dedupMode == api.PublicDedupModeStage {
+		stageBreakdownAgg = pickTerms(stageScope.StageBreakdown, dedupScope.StageBreakdown)
+		ntBreakdownAgg = pickTerms(stageScope.NoticeTypeBreakdown, dedupScope.NoticeTypeBreakdown)
 	}
 
 	return api.PublicAnalyticsResponse{
@@ -989,7 +999,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		TopCities:           finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopCities, ag.TopCities), totalProjects), req.RankBy, req.TopN),
 		TopCategories:       finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopCategories, ag.TopCategories), totalProjects), req.RankBy, req.TopN),
 		TopSemanticTags:     finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopSemanticTags, ag.TopSemanticTags), totalProjects), req.RankBy, req.TopN),
-		StageBreakdown:      finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.StageBreakdown, ag.StageBreakdown), totalProjects), req.RankBy, 16),
+		StageBreakdown:      finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(stageBreakdownAgg, ag.StageBreakdown), totalProjects), req.RankBy, 16),
 		NoticeTypeBreakdown: finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(ntBreakdownAgg, ag.NoticeTypeBreakdown), totalProjects), req.RankBy, 24),
 		Trend:               trend,
 	}, probeRefs, nil

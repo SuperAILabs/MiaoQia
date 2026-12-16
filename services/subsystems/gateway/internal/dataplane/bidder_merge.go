@@ -697,7 +697,7 @@ func dpFilterLotRequirements(lot map[string]any) ([]any, bool) {
 			filtered = append(filtered, rr)
 			continue
 		}
-		if tv := strings.TrimSpace(dpTextVal(req["text"])); tv != "" && (canon.IsDisqualificationReasonText(tv) || canon.IsJunkRequirementText(tv)) {
+		if tv := strings.TrimSpace(dpTextVal(req["text"])); tv != "" && (canon.IsDisqualificationReasonText(tv) || canon.IsJunkRequirementText(tv) || canon.IsNonEligibilitySlotText(tv)) {
 			changed = true
 			continue
 		}

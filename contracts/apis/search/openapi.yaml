@@ -268,8 +268,8 @@ components:
             project_stage: *queryString
             project_stages: *queryStringList
             exclude_project_stages: *queryStringList
-        sort: &publicSort {type: string, enum: [relevance, opportunity, research, urgent, high_value, published_desc, budget_desc, deadline_asc]}
-        group_by: &publicGroupBy {type: string, enum: [project, none]}
+        sort: &publicSort {type: string, enum: [relevance, opportunity, research, urgent, high_value, published_desc, budget_desc, deadline_asc], description: 'Ordering: relevance (BM25+recency), opportunity (open/urgent tenders), research (awarded/historical comps), urgent (nearest bid_submission deadline), high_value (amount_cny desc), published_desc, budget_desc, deadline_asc'}
+        group_by: &publicGroupBy {type: string, enum: [project, none], description: 'project collapses cluster siblings to 1 hit per procurement project; none returns uncollapsed notices'}
         page_size: {type: integer, minimum: 1, maximum: 50, default: 20}
         cursor: &cursor {type: string, maxLength: 16384}
     PublicSearchPage:
@@ -409,9 +409,10 @@ components:
         amount_field:
           type: string
           enum: [effective, budget, max_price, award, candidate_bid, effective_amount_cny, budget_cny, max_price_cny, award_amount_cny, candidate_rank1_amount_cny]
-        interval: &analyticsInterval {type: string, enum: [day, week, month]}
-        rank_by: &analyticsRankBy {type: string, enum: [count, projects, amount]}
-        dedup_mode: &analyticsDedupMode {type: string, enum: [auto, project, stage, raw]}
+          description: 'Monetary measure for amount_stats, trend sums, and top_* rankings; *_cny forms are accepted aliases'
+        interval: &analyticsInterval {type: string, enum: [day, week, month], description: 'Calendar histogram bucket size in +08:00 (Asia/Shanghai)'}
+        rank_by: &analyticsRankBy {type: string, enum: [count, projects, amount], description: 'Sort dimension for top_* buckets (notice_count vs distinct project_count vs amount_sum_cny)'}
+        dedup_mode: &analyticsDedupMode {type: string, enum: [auto, project, stage, raw], description: 'auto selects cluster_rep (or stage_rep/budget_active by filter/amount_field); project forces cluster_rep; stage forces stage_rep; raw disables deduplication'}
         top_n: {type: integer, minimum: 1, maximum: 100}
     PublicAmountStats:
       type: object

@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
 	"github.com/superailabs/miaoqia/services/kernel/canon"
@@ -339,6 +340,14 @@ type noticeRef struct {
 	Version int    `json:"version"`
 }
 
+type wireNoticeCluster struct {
+	ClusterID    string
+	ClusterStage string
+	MemberCount  int64
+	IsContentDup bool
+	IsClusterRep bool
+}
+
 // fact 是一次读取得到的、已核对过对象与口径的事实。
 type fact struct {
 	meta        factMeta
@@ -346,6 +355,7 @@ type fact struct {
 	at          time.Time
 	projectLink *wireProjectLink
 	temporal    *wireNoticeTemporal
+	cluster     *wireNoticeCluster
 	related     []wireRelatedProject
 }
 
@@ -558,6 +568,7 @@ func (p PublicData) readBatchNoticeFacts(ctx context.Context, refs []noticeRef, 
 		}
 		respLinks, _ := resp.ProjectLinks.Get()
 		respTemps, _ := resp.NoticeTemporals.Get()
+		respClusters, _ := resp.NoticeClusters.Get()
 		for i := range resp.Items {
 			rawBytes, err := resp.Items[i].MarshalJSON()
 			if err != nil {
@@ -604,7 +615,17 @@ func (p PublicData) readBatchNoticeFacts(ctx context.Context, refs []noticeRef, 
 				}
 				nt = wnt
 			}
-			out[meta.ID] = &fact{meta: meta, raw: raw, at: at, projectLink: pl, temporal: nt}
+			var nc *wireNoticeCluster
+			if cl, ok := respClusters[meta.ID]; ok {
+				nc = &wireNoticeCluster{
+					ClusterID:    cl.ClusterID,
+					ClusterStage: cl.ClusterStage,
+					MemberCount:  cl.MemberCount,
+					IsContentDup: cl.IsContentDup,
+					IsClusterRep: cl.IsClusterRep,
+				}
+			}
+			out[meta.ID] = &fact{meta: meta, raw: raw, at: at, projectLink: pl, temporal: nt, cluster: nc}
 		}
 		for _, r := range chunk {
 			if _, ok := out[r.ID]; !ok {
@@ -1124,14 +1145,23 @@ var (
 		"medical_consumables": true,
 	}
 	tlTitleStripRe      = regexp.MustCompile(`[\s\p{P}\p{S}]+`)
+	tlBracketTagRe      = regexp.MustCompile(`(?:\s*(?:【[^】]*】|\[[^\]]*\]))+$`)
+	tlEchoTailRe        = regexp.MustCompile(`(?:\s*(?:--+|[—–]+|-)\s*)([^\-—–]{8,})$`)
+	tlNoticeSuffixRe    = regexp.MustCompile(`(?:公开|邀请|竞争性磋商|竞争性谈判|单一来源|资格预审)?(?:中标[（(]?成交[）)]?候选人|中标候选人|成交候选人|中标[（(]?成交[）)]?结果|中标结果|成交结果|招标|采购|中标|成交|变更|更正|澄清|答疑|终止|废标|流标|合同|验收)?(?:公告|公示|通知书|通知|信息)$`)
 	footnoteLotPrefixRe = regexp.MustCompile(`^(?:(?:注|备注|附注|说明|特别说明|温馨提示|提示|友情提示|注\s*[一二三四五六七八九十\d])\s*[：:、.．,，]|[*※★●▲]\s*(?:注|说明|备注|上述|以上|本表))`)
 	footnoteLotBodyRe   = regexp.MustCompile(`上述.{0,24}预估量|仅供参考|以实际.{0,12}为准`)
 	footnoteLotPunctRe  = regexp.MustCompile(`[，,。；;]`)
+	junkSectionLotKeys  = map[string]bool{
+		"主要信息": true, "供货明细": true, "中标信息": true, "成交信息": true,
+		"标的信息": true, "采购标的": true, "基本信息": true, "项目概况": true,
+		"合同信息": true, "附件": true, "其他补充事宜": true,
+		"中标（成交）信息": true, "中标(成交)信息": true,
+	}
 )
 
 func isFootnoteLotKey(raw string) bool {
 	s := strings.Join(strings.Fields(raw), " ")
-	if s == "" {
+	if s == "" || junkSectionLotKeys[s] {
 		return true
 	}
 	if footnoteLotPrefixRe.MatchString(s) || footnoteLotBodyRe.MatchString(s) {
@@ -1221,6 +1251,56 @@ func factPublicSourceID(n *fact) string {
 	return ""
 }
 
+func normalizeTimelineTitle(rawTitle string) string {
+	t := strings.TrimSpace(canon.ToHalfwidthASCII(strings.TrimSpace(rawTitle)))
+	t = tlBracketTagRe.ReplaceAllString(t, "")
+	t = strings.TrimSpace(t)
+	for range 2 {
+		m := tlEchoTailRe.FindStringSubmatchIndex(t)
+		if m == nil {
+			break
+		}
+		tail := strings.TrimSpace(t[m[2]:m[3]])
+		prefix := strings.TrimSpace(t[:m[0]])
+		if utf8.RuneCountInString(tail) >= 8 && len(prefix) > len(tail) && strings.HasPrefix(prefix, tail) {
+			t = prefix
+			continue
+		}
+		break
+	}
+	if stripped := strings.TrimSpace(tlNoticeSuffixRe.ReplaceAllString(t, "")); utf8.RuneCountInString(stripped) >= 6 {
+		t = stripped
+	}
+	return strings.ToLower(tlTitleStripRe.ReplaceAllString(t, ""))
+}
+
+func factEffectiveTime(n *fact) (time.Time, bool) {
+	if n == nil {
+		return time.Time{}, false
+	}
+	if n.raw != nil {
+		if ts, ok := parseGatewayInstant(n.raw["published_at"]); ok {
+			return ts, true
+		}
+	}
+	if n.temporal != nil && n.temporal.PublishedAt != "" {
+		if ts, ok := parseGatewayInstant(n.temporal.PublishedAt); ok {
+			return ts, true
+		}
+	}
+	if n.raw != nil {
+		if ts, ok := parseGatewayInstant(n.raw["observed_at"]); ok {
+			return ts, true
+		}
+	}
+	if n.temporal != nil && n.temporal.FirstObservedAt != "" {
+		if ts, ok := parseGatewayInstant(n.temporal.FirstObservedAt); ok {
+			return ts, true
+		}
+	}
+	return time.Time{}, false
+}
+
 func timelineDedupKey(n *fact) (string, bool) {
 	if n == nil || n.raw == nil {
 		return "", false
@@ -1232,7 +1312,7 @@ func timelineDedupKey(n *fact) (string, bool) {
 	}
 	titleObj, _ := n.raw["title"].(map[string]any)
 	titleVal, _ := titleObj["value"].(string)
-	normTitle := strings.ToLower(tlTitleStripRe.ReplaceAllString(canon.ToHalfwidthASCII(strings.TrimSpace(titleVal)), ""))
+	normTitle := normalizeTimelineTitle(titleVal)
 	if len([]rune(normTitle)) < 6 {
 		return "", false
 	}
@@ -1245,6 +1325,110 @@ func timelineDedupKey(n *fact) (string, bool) {
 		return nt + "|src:" + src + "|" + normTitle + "|" + obsDay + "|" + lotSig, true
 	}
 	return "", false
+}
+
+type timelineGroupMeta struct {
+	idx           int
+	primaryID     string
+	primarySource string
+	noticeType    string
+	normTitle     string
+	lotSig        string
+	clusterID     string
+	effTime       time.Time
+	hasEffTime    bool
+	authDup       bool
+}
+
+type timelineCollapseIndex struct {
+	keyToIdx map[string]int
+	groups   []timelineGroupMeta
+}
+
+func newTimelineCollapseIndex() *timelineCollapseIndex {
+	return &timelineCollapseIndex{keyToIdx: map[string]int{}}
+}
+
+// accept registers a member notice and returns (matchedIdx, upgraded, prevPrimaryID).
+// matchedIdx >= 0 means the member collapsed into an existing timeline entry.
+func (tc *timelineCollapseIndex) accept(noticeID string, n *fact) (int, bool, string) {
+	curSrc := factPublicSourceID(n)
+	isAuthDup := n != nil && n.cluster != nil && n.cluster.IsContentDup
+	clusterID := ""
+	if n != nil && n.cluster != nil {
+		clusterID = strings.TrimSpace(n.cluster.ClusterID)
+	}
+	dk, hasDK := timelineDedupKey(n)
+	nt := ""
+	normTitle := ""
+	lotSig := ""
+	if n != nil && n.raw != nil {
+		nt, _ = n.raw["notice_type"].(string)
+		nt = strings.TrimSpace(nt)
+		titleObj, _ := n.raw["title"].(map[string]any)
+		tv, _ := titleObj["value"].(string)
+		normTitle = normalizeTimelineTitle(tv)
+		lotSig = timelineExplicitLotSig(n.raw)
+	}
+	ts, hasTs := factEffectiveTime(n)
+
+	matchedIdx := -1
+	if hasDK {
+		if idx, seen := tc.keyToIdx[dk]; seen {
+			matchedIdx = idx
+		}
+	}
+	if matchedIdx < 0 && nt != "" {
+		for idx := range tc.groups {
+			g := &tc.groups[idx]
+			if g.noticeType != nt || g.lotSig != lotSig {
+				continue
+			}
+			sameNormTitle := normTitle != "" && g.normTitle != "" && utf8.RuneCountInString(normTitle) >= 6 && g.normTitle == normTitle
+			nearWindow := sameNormTitle && hasTs && g.hasEffTime && math.Abs(ts.Sub(g.effTime).Hours()) <= 72.0
+			authDupMatch := (isAuthDup || g.authDup) && (sameNormTitle || (clusterID != "" && g.clusterID == clusterID))
+			if nearWindow || authDupMatch {
+				matchedIdx = g.idx
+				break
+			}
+		}
+	}
+	if matchedIdx >= 0 {
+		g := &tc.groups[matchedIdx]
+		if !isAuthDup && g.primarySource == "national-public-resources" && curSrc != "" && curSrc != "national-public-resources" {
+			prevID := g.primaryID
+			g.primaryID = noticeID
+			g.primarySource = curSrc
+			g.authDup = false
+			if hasTs {
+				g.effTime = ts
+				g.hasEffTime = true
+			}
+			return matchedIdx, true, prevID
+		}
+		return matchedIdx, false, ""
+	}
+	newIdx := len(tc.groups)
+	if hasDK {
+		tc.keyToIdx[dk] = newIdx
+	}
+	tc.groups = append(tc.groups, timelineGroupMeta{
+		idx:           newIdx,
+		primaryID:     noticeID,
+		primarySource: curSrc,
+		noticeType:    nt,
+		normTitle:     normTitle,
+		lotSig:        lotSig,
+		clusterID:     clusterID,
+		effTime:       ts,
+		hasEffTime:    hasTs,
+		authDup:       isAuthDup,
+	})
+	return -1, false, ""
+}
+
+func (tc *timelineCollapseIndex) count() int {
+	return len(tc.groups)
 }
 
 func mapLotItemsToAwardedItems(rawItems any) []any {
@@ -2049,21 +2233,14 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 
 func summaryNoticeCount(ppRaw map[string]any, members []*fact) int {
 	if len(members) > 0 {
-		seenKeys := map[string]bool{}
-		count := 0
+		collapser := newTimelineCollapseIndex()
 		for _, m := range members {
 			if m == nil {
 				continue
 			}
-			if k, ok := timelineDedupKey(m); ok {
-				if seenKeys[k] {
-					continue
-				}
-				seenKeys[k] = true
-			}
-			count++
+			collapser.accept(m.meta.ID, m)
 		}
-		return count
+		return collapser.count()
 	}
 	if refs, ok := ppRaw["notice_refs"].([]any); ok && len(refs) > 0 {
 		return len(refs)
@@ -2284,6 +2461,18 @@ func synthesizeUnpartitionedLotFromMembers(ppRaw map[string]any, members []*fact
 				substantive = true
 			}
 		}
+		if ctr, ok := m.raw["contract"].(map[string]any); ok && len(ctr) > 0 {
+			if ctr["supplier"] != nil || ctr["amount"] != nil || ctr["items"] != nil {
+				substantive = true
+			}
+		}
+		if nt, _ := m.raw["notice_type"].(string); nt == "award" || nt == "contract" {
+			if amtMap, ok := m.raw["award_amount"].(map[string]any); ok {
+				if val, _ := amtMap["value"].(string); strings.TrimSpace(val) != "" {
+					substantive = true
+				}
+			}
+		}
 	}
 	if !substantive {
 		return nil
@@ -2301,7 +2490,7 @@ func synthesizeUnpartitionedLotFromMembers(ppRaw map[string]any, members []*fact
 	if err := enrichSummaryFromNoticeRefsWithLotContext(synth, active, false, nil); err != nil {
 		return nil
 	}
-	for _, copyKey := range []string{"budget", "max_price"} {
+	for _, copyKey := range []string{"budget", "max_price", "award_amount"} {
 		if _, has := synth[copyKey]; !has {
 			if v, ok := ppRaw[copyKey]; ok && v != nil {
 				synth[copyKey] = v
@@ -2706,7 +2895,7 @@ func extractEligibility(f *fact, members []*fact) []map[string]any {
 			} else if ts, ok := rm["text"].(string); ok {
 				tv = ts
 			}
-			if isEmptyEligibilityStub(tv) || isDisqualificationReasonText(tv) || canon.IsJunkRequirementText(tv) {
+			if isEmptyEligibilityStub(tv) || isDisqualificationReasonText(tv) || canon.IsJunkRequirementText(tv) || canon.IsNonEligibilitySlotText(tv) {
 				continue
 			}
 			cleanReqs = append(cleanReqs, rm)
@@ -3054,8 +3243,7 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 	}
 
 	collapsed := make([]map[string]any, 0, min(len(refs), limit))
-	keyToIdx := map[string]int{}
-	primarySourceByIdx := map[int]string{}
+	collapser := newTimelineCollapseIndex()
 	loadedFacts := make([]*fact, 0, len(refs))
 	lazyFirstPage := offset == 0 && !projectHasAggregator(f)
 	stoppedEarly := false
@@ -3079,29 +3267,22 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 		}
 		n := prefetched[r.ID]
 		loadedFacts = append(loadedFacts, n)
-		curSrc := factPublicSourceID(n)
-		if dk, ok := timelineDedupKey(n); ok {
-			if idx, seen := keyToIdx[dk]; seen {
-				prim := collapsed[idx]
-				primID, _ := prim["notice_id"].(string)
-				dupIDs, _ := prim["duplicate_notice_ids"].([]string)
-				if primarySourceByIdx[idx] == "national-public-resources" && curSrc != "" && curSrc != "national-public-resources" {
-					upgraded := buildTimelineItem(r.ID, r.Version, n, loadedFacts)
-					dupIDs = append(dupIDs, primID)
-					upgraded["duplicate_notice_ids"] = dupIDs
-					upgraded["duplicate_count"] = len(dupIDs)
-					collapsed[idx] = upgraded
-					primarySourceByIdx[idx] = curSrc
-				} else {
-					dupIDs = append(dupIDs, r.ID)
-					prim["duplicate_notice_ids"] = dupIDs
-					prim["duplicate_count"] = len(dupIDs)
-				}
-				continue
+		if idx, upgraded, prevID := collapser.accept(r.ID, n); idx >= 0 {
+			prim := collapsed[idx]
+			dupIDs, _ := prim["duplicate_notice_ids"].([]string)
+			if upgraded {
+				upgradedItem := buildTimelineItem(r.ID, r.Version, n, loadedFacts)
+				dupIDs = append(dupIDs, prevID)
+				upgradedItem["duplicate_notice_ids"] = dupIDs
+				upgradedItem["duplicate_count"] = len(dupIDs)
+				collapsed[idx] = upgradedItem
+			} else {
+				dupIDs = append(dupIDs, r.ID)
+				prim["duplicate_notice_ids"] = dupIDs
+				prim["duplicate_count"] = len(dupIDs)
 			}
-			keyToIdx[dk] = len(collapsed)
+			continue
 		}
-		primarySourceByIdx[len(collapsed)] = curSrc
 		collapsed = append(collapsed, buildTimelineItem(r.ID, r.Version, n, loadedFacts))
 		if lazyFirstPage && len(collapsed) >= limit {
 			if i+1 < len(refs) {

@@ -34,8 +34,17 @@ func TestPolicyHelpersAuthJunkLotAndOwnerBrands(t *testing.T) {
 	if req, ok := ExtractOEMAuthRequired([]string{"无需原厂授权，仅提供常规维保"}); ok || req {
 		t.Fatalf("expected negated OEM auth ignored, got (%v, %v)", req, ok)
 	}
+	if req, ok := ExtractOEMAuthRequired([]string{"分支机构投标的，须提供总公司授权文件且授权书载明其民事责任由总公司承担"}); ok || req {
+		t.Fatalf("expected parent/branch company auth ignored, got (%v, %v)", req, ok)
+	}
 	if req, ok := ExtractOEMAuthRequired([]string{"须提供原厂针对本项目的专项授权书"}); !ok || !req {
 		t.Fatalf("expected positive OEM auth, got (%v, %v)", req, ok)
+	}
+	if !IsNonEligibilitySlotText("https://ggzy.gz.gov.cn/jyyw/index.html") ||
+		!IsNonEligibilitySlotText("2026-12-01 09:00至2026-12-10 17:00") ||
+		!IsNonEligibilitySlotText("投标文件递交截止时间：2026年12月15日 09:30") ||
+		IsNonEligibilitySlotText("具有有效的医疗器械经营许可证") {
+		t.Fatalf("IsNonEligibilitySlotText mismatch")
 	}
 	if !IsJunkLotName("□允许进口设备投标") || IsJunkLotName("一标段：MRI主机采购") {
 		t.Fatalf("IsJunkLotName mismatch")

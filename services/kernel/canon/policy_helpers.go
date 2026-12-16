@@ -26,8 +26,15 @@ var (
 	smePolicyCueRe        *regexp.Regexp
 	smeUncheckedClauseRe  *regexp.Regexp
 
-	oemAuthReqPosRe *regexp.Regexp
-	oemAuthReqNegRe *regexp.Regexp
+	oemAuthReqPosRe  *regexp.Regexp
+	oemAuthReqNegRe  *regexp.Regexp
+	nonOEMAuthMaskRe = regexp.MustCompile(`(?:总公司|上级公司|上级单位|母公司|集团公司|总院|法定代表人|法人|负责人|分支机构|分公司|委托人|委托代理人)[^。；;，,\n]{0,20}(?:合法有效的)?授权(?:委托)?(?:书|函|文件|证明)?|(?:合法有效的)?授权(?:委托)?(?:书|函|文件|证明)?[^。；;，,\n]{0,16}(?:总公司|上级公司|上级单位|母公司|法定代表人|委托人|委托代理人|分支机构|分公司)`)
+
+	nonEligibilityURLRe           = regexp.MustCompile(`(?i)^(?:https?://|www\.)\S+$`)
+	nonEligibilityDateTimeRangeRe = regexp.MustCompile(`^\d{4}\s*[-/年]\s*\d{1,2}\s*[-/月]\s*\d{1,2}日?(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?(?:\s*(?:至|到|~|～|-|—)\s*(?:\d{4}\s*[-/年]\s*)?\d{1,2}\s*[-/月]\s*\d{1,2}日?(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?)?[。；;\s]*$`)
+	nonEligibilityTimeRangeRe     = regexp.MustCompile(`^(?:每天|每日|上午|下午)?\s*\d{1,2}:\d{2}\s*(?:至|到|~|～|-|—)\s*(?:每天|每日|上午|下午)?\s*\d{1,2}:\d{2}[。；;\s]*$`)
+	nonEligibilityEmptyXrefRe     = regexp.MustCompile(`^(?:具体(?:内容|要求)|资格要求)?详?见(?:本(?:项目|次))?(?:招标|采购|磋商|谈判|询价)?(?:公告|文件|附件|正文)(?:[（(][^）)]{1,20}[）)])?[。；;\s]*$`)
+	nonEligibilitySubmissionRe    = regexp.MustCompile(`^(?:电子)?(?:投标|响应|磋商|谈判|询价)?(?:文件)?(?:的)?(?:递交|上传|解密|提交|获取|下载|发售)(?:方式|时间|期限|截止时间|地点|网址)[：:]|^(?:在线递交|网上递交|电子递交|线上获取|网上下载|免费下载|在线获取|现场递交)[。；;\s]*$`)
 
 	junkLotPrefixChars    string
 	junkLotClausePrefixes []string
@@ -122,7 +129,7 @@ func initPolicy(b *contractcanon.Bundle) {
 	for _, s := range oem.StandaloneAuthCues {
 		standaloneParts = append(standaloneParts, regexp.QuoteMeta(s))
 	}
-	oemAuthReqPosRe = regexp.MustCompile(`(?:` + strings.Join(actorParts, "|") + `)\s*` + modPat.String() + `(?:` + strings.Join(nounParts, "|") + `)|` + strings.Join(standaloneParts, "|"))
+	oemAuthReqPosRe = regexp.MustCompile(`(?:` + strings.Join(actorParts, "|") + `)[^。；;\n]{0,18}` + modPat.String() + `(?:` + strings.Join(nounParts, "|") + `)|` + strings.Join(standaloneParts, "|"))
 
 	negParts := make([]string, 0, len(oem.NegCues))
 	for _, n := range oem.NegCues {
@@ -403,12 +410,30 @@ func ClassifySMEReserved(raw string) (bool, bool) {
 	return false, false
 }
 
+// IsNonEligibilitySlotText rejects pure URLs, timestamp ranges, empty cross-references, and bid-submission boilerplate.
+func IsNonEligibilitySlotText(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || IsJunkRequirementText(s) {
+		return true
+	}
+	compact := smeSpaceRe.ReplaceAllString(s, "")
+	return nonEligibilityURLRe.MatchString(compact) ||
+		nonEligibilityDateTimeRangeRe.MatchString(compact) ||
+		nonEligibilityTimeRangeRe.MatchString(compact) ||
+		nonEligibilityEmptyXrefRe.MatchString(compact) ||
+		nonEligibilitySubmissionRe.MatchString(compact)
+}
+
 // ExtractOEMAuthRequired inspects authorization requirement strings and returns (required, hasSignal).
 func ExtractOEMAuthRequired(texts []string) (bool, bool) {
 	ensureInit()
 	for _, raw := range texts {
 		t := strings.TrimSpace(raw)
-		if t != "" && oemAuthReqPosRe.MatchString(t) && !oemAuthReqNegRe.MatchString(t) {
+		if t == "" || oemAuthReqNegRe.MatchString(t) {
+			continue
+		}
+		masked := nonOEMAuthMaskRe.ReplaceAllString(t, " ")
+		if oemAuthReqPosRe.MatchString(masked) {
 			return true, true
 		}
 	}

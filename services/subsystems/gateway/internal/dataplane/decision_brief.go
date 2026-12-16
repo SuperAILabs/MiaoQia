@@ -93,7 +93,10 @@ func synthesizeDeterministicDecisionBrief(f *fact, members []*fact) string {
 			awardAmt = fmtCNYBriefAmount(ctr["amount"])
 		}
 	}
-	var winNames []string
+	const maxDecisionBriefWinners = 6
+	var prioritizedWins []string
+	var fallbackWins []string
+	seenWin := map[string]bool{}
 	collectWinner := func(br map[string]any) {
 		if st, _ := br["stage"].(string); st != "award" {
 			return
@@ -110,7 +113,14 @@ func synthesizeDeterministicDecisionBrief(f *fact, members []*fact) string {
 		if len(cms) > 0 {
 			label = fmt.Sprintf("%s等%d家联合体", bName, len(cms)+1)
 		}
-		winNames = append(winNames, label)
+		if !seenWin[label] {
+			seenWin[label] = true
+			if items, ok := br["awarded_items"].([]any); ok && len(items) > 0 {
+				prioritizedWins = append(prioritizedWins, label)
+			} else {
+				fallbackWins = append(fallbackWins, label)
+			}
+		}
 		if awardAmt == "" {
 			awardAmt = fmtCNYBriefAmount(br["price"])
 		}
@@ -122,20 +132,18 @@ func synthesizeDeterministicDecisionBrief(f *fact, members []*fact) string {
 		}
 		ws, _ := lot["winners"].([]any)
 		for _, wRaw := range ws {
-			if w, okW := wRaw.(map[string]any); okW && len(winNames) < 2 {
+			if w, okW := wRaw.(map[string]any); okW {
 				collectWinner(w)
 			}
 		}
-		if len(winNames) < 2 {
-			brs, _ := lot["bid_results"].([]any)
-			for _, brRaw := range brs {
-				if br, okB := brRaw.(map[string]any); okB && len(winNames) < 2 {
-					collectWinner(br)
-				}
+		brs, _ := lot["bid_results"].([]any)
+		for _, brRaw := range brs {
+			if br, okB := brRaw.(map[string]any); okB {
+				collectWinner(br)
 			}
 		}
 	}
-	if len(winNames) == 0 {
+	if len(prioritizedWins)+len(fallbackWins) == 0 {
 		for _, m := range members {
 			if m == nil || m.raw == nil {
 				continue
@@ -151,18 +159,23 @@ func synthesizeDeterministicDecisionBrief(f *fact, members []*fact) string {
 				}
 				brs, _ := lot["bid_results"].([]any)
 				for _, brRaw := range brs {
-					if br, okB := brRaw.(map[string]any); okB && len(winNames) < 2 {
+					if br, okB := brRaw.(map[string]any); okB {
 						collectWinner(br)
 					}
 				}
 			}
-			if len(winNames) > 0 {
+			if len(prioritizedWins)+len(fallbackWins) > 0 {
 				break
 			}
 		}
 	}
+	winNames := append(prioritizedWins, fallbackWins...)
 	if len(winNames) > 0 {
-		parts = append(parts, "中标人："+strings.Join(winNames, "、"))
+		if len(winNames) > maxDecisionBriefWinners {
+			parts = append(parts, fmt.Sprintf("中标人：%s等%d家", strings.Join(winNames[:maxDecisionBriefWinners], "、"), len(winNames)))
+		} else {
+			parts = append(parts, "中标人："+strings.Join(winNames, "、"))
+		}
 	}
 	if awardAmt != "" {
 		parts = append(parts, "成交金额"+awardAmt)

@@ -36,6 +36,7 @@ const (
 	publicFacetPrecisionNarrow   = 12000
 
 	syntheticMunicipalityCityExcludePattern = "110[12]00|120[12]00|310[12]00|500[12]00"
+	regionCityExcludePattern                = "[0-9]{2}0000|" + syntheticMunicipalityCityExcludePattern + "|[0-9]{2}9000"
 )
 
 func isSyntheticMunicipalityCityCode(code string) bool {
@@ -405,7 +406,11 @@ func facetPrecisionThreshold(q api.PublicQuery, field string) int {
 		len(q.KeywordsAny) > 0 || len(q.KeywordsAll) > 0 || len(q.TitleKeywords) > 0 ||
 		q.Buyer != "" || q.Winner != "" || q.Candidate != "" || q.Brand != "" ||
 		q.Agency != "" || q.ProjectOwner != "" || q.SingleSourceSupplier != "" ||
-		q.Region != "" || len(q.Regions) == 1 {
+		q.Region != "" || len(q.Regions) == 1 ||
+		q.SMEReserved != nil || q.ExcludeSMEReserved != nil ||
+		q.AuthorizationRequired != nil || q.ConsortiumAllowed != nil ||
+		len(q.Categories) > 1 ||
+		len(q.NoticeTypes) > 0 || q.NoticeType != "" {
 		base = min(base, publicFacetPrecisionNarrow)
 	} else if q.Category != "" || len(q.Categories) == 1 {
 		base = min(base, publicFacetPrecisionCategory)
@@ -465,7 +470,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			}
 		}
 		aggs := map[string]any{
-			"regions":                facetTerms("region", 32, syntheticMunicipalityCityExcludePattern),
+			"regions":                facetTerms("region", 32, syntheticMunicipalityCityExcludePattern+"|[0-9]{2}9000"),
 			"notice_types":           facetTerms("notice_type", 16, ""),
 			"procurement_categories": facetTerms("procurement_category", 8, ""),
 			"categories":             facetTerms("categories", 24, ""),

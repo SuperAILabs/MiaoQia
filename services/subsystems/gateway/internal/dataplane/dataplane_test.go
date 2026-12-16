@@ -3154,3 +3154,150 @@ func TestBatchEFixDataplaneDocObtainEndCausalClamp(t *testing.T) {
 	}
 }
 
+func TestM3GatewayMirrorWinnersContractSynthAndTimelineParity(t *testing.T) {
+	t.Parallel()
+
+	// 1) Junk section headers rejected by isFootnoteLotKey
+	for _, hdr := range []string{"主要信息", "供货明细", "中标（成交）信息", "其他补充事宜"} {
+		if !isFootnoteLotKey(hdr) {
+			t.Fatalf("expected %q to be treated as junk/footnote lot key", hdr)
+		}
+	}
+
+	// 2) Five mirror award notices carrying 5 distinct priced winners preserve ALL 5 winners and prices
+	mirrorMembers := make([]*fact, 0, 5)
+	for i := range 5 {
+		fid := fmt.Sprintf("ntc_01M9TDRK51FY5BKB24W3WGJ78%d", i)
+		amt := fmt.Sprintf("%d000000", 30+i*10)
+		mirrorMembers = append(mirrorMembers, &fact{
+			meta: factMeta{ID: fid, Version: 1, InfoDomain: procDomain},
+			raw: map[string]any{
+				"id":           fid,
+				"notice_type":  "award",
+				"published_at": "2026-12-01T08:00:00Z",
+				"title":        map[string]any{"value": fmt.Sprintf("某大型框架招标项目中标结果公告（包%d）", i+1)},
+				"lots": []any{
+					map[string]any{
+						"lot_key": fmt.Sprintf("包%d", i+1),
+						"bid_results": []any{
+							map[string]any{
+								"stage":     "award",
+								"is_winner": true,
+								"bidder":    map[string]any{"name_raw": fmt.Sprintf("中标供应商%d有限公司", i+1)},
+								"price":     map[string]any{"value": amt, "currency": "CNY"},
+							},
+						},
+					},
+				},
+			},
+		})
+	}
+	summaryItem := map[string]any{"stage": "awarded"}
+	if err := enrichSummaryFromNoticeRefsWithLotContext(summaryItem, mirrorMembers, true, nil); err != nil {
+		t.Fatalf("enrichSummaryFromNoticeRefsWithLotContext failed: %v", err)
+	}
+	mWins, _ := summaryItem["winners"].([]any)
+	if len(mWins) != 5 {
+		t.Fatalf("expected all 5 mirror winners preserved, got %d (%+v)", len(mWins), mWins)
+	}
+	for i, rw := range mWins {
+		wm := rw.(map[string]any)
+		if pr, _ := wm["price"].(map[string]any); pr == nil || fmt.Sprint(pr["value"]) == "" {
+			t.Fatalf("expected winner %d price preserved, got %+v", i, wm)
+		}
+	}
+
+	// 3) synthesizeUnpartitionedLotFromMembers recovers substantive contract/award_amount lot when pp.lots is empty
+	ctrMember := &fact{
+		meta: factMeta{ID: "ntc_01M9X0ZTNNTMT0ZGHQHA8F3MMR", Version: 1, InfoDomain: procDomain},
+		raw: map[string]any{
+			"id":           "ntc_01M9X0ZTNNTMT0ZGHQHA8F3MMR",
+			"notice_type":  "contract",
+			"award_amount": map[string]any{"value": "580000", "currency": "CNY"},
+			"contract": map[string]any{
+				"amount":   map[string]any{"value": "580000", "currency": "CNY"},
+				"supplier": map[string]any{"name_raw": "深圳迈瑞医疗科技股份有限公司"},
+			},
+			"lots": []any{map[string]any{"lot_key": "1"}},
+		},
+	}
+	ppRaw := map[string]any{
+		"stage":        "contracted",
+		"title":        map[string]any{"value": "某医院设备合同公告"},
+		"award_amount": map[string]any{"value": "580000", "currency": "CNY"},
+	}
+	synth := synthesizeUnpartitionedLotFromMembers(ppRaw, []*fact{ctrMember})
+	if synth == nil {
+		t.Fatalf("expected substantive synthesized lot from contract member")
+	}
+	if aw, _ := synth["award_amount"].(map[string]any); aw == nil || aw["value"] != "580000" {
+		t.Fatalf("expected synthesized lot award_amount=580000, got %+v", synth)
+	}
+
+	// 4) timelineCollapseIndex & summaryNoticeCount unify cluster.IsContentDup + <=72h near-dup collapse
+	dupA := &fact{
+		meta: factMeta{ID: "ntc_dupA", Version: 1},
+		cluster: &wireNoticeCluster{
+			ClusterID:    "pcl_dup",
+			IsClusterRep: true,
+			IsContentDup: false,
+		},
+		raw: map[string]any{
+			"notice_type":  "tender",
+			"source_id":    "national-public-resources",
+			"published_at": "2026-12-01T08:00:00Z",
+			"title":        map[string]any{"value": "某综合管廊工程施工招标公告"},
+		},
+	}
+	dupB := &fact{
+		meta: factMeta{ID: "ntc_dupB", Version: 1},
+		cluster: &wireNoticeCluster{
+			ClusterID:    "pcl_dup",
+			IsClusterRep: false,
+			IsContentDup: false,
+		},
+		raw: map[string]any{
+			"notice_type":  "tender",
+			"source_id":    "guangzhou-ggzy",
+			"published_at": "2026-12-03T08:00:00Z", // 48h <= 72h near-dup + provincial upgrade
+			"title":        map[string]any{"value": "某综合管廊工程施工招标公告【电子标】"},
+		},
+	}
+	dupC := &fact{
+		meta: factMeta{ID: "ntc_dupC", Version: 1},
+		cluster: &wireNoticeCluster{
+			ClusterID:    "pcl_dup",
+			IsClusterRep: false,
+			IsContentDup: true,
+		},
+		raw: map[string]any{
+			"notice_type":  "tender",
+			"source_id":    "mirror-site",
+			"published_at": "2026-12-10T08:00:00Z", // > 72h but authoritative IsContentDup=true
+			"title":        map[string]any{"value": "某综合管廊工程施工招标公告-某综合管廊工程施工"},
+		},
+	}
+	if ncnt := summaryNoticeCount(ppRaw, []*fact{dupA, dupB, dupC}); ncnt != 1 {
+		t.Fatalf("expected 3 content/window dups to collapse to notice_count=1, got %d", ncnt)
+	}
+
+	// 5) extractDecisionBrief caps at 6 unique winners prioritizing awarded_items and formats 等N家
+	eightLots := make([]any, 0, 8)
+	for i := range 8 {
+		br := map[string]any{
+			"stage":     "award",
+			"is_winner": true,
+			"bidder":    map[string]any{"name_raw": fmt.Sprintf("中标企业%d公司", i+1)},
+		}
+		if i == 7 {
+			br["awarded_items"] = []any{map[string]any{"name": map[string]any{"value": "核心设备"}}}
+		}
+		eightLots = append(eightLots, map[string]any{"lot_key": fmt.Sprintf("%d", i+1), "winners": []any{br}})
+	}
+	brief := extractDecisionBrief(&fact{raw: map[string]any{"title": map[string]any{"value": "多标段设备招标"}, "lots": eightLots}}, nil)
+	if !strings.Contains(fmt.Sprint(brief["summary"]), "等8家") || !strings.Contains(fmt.Sprint(brief["summary"]), "中标企业8公司") {
+		t.Fatalf("expected decision brief to prioritize awarded_items holder and show 等8家, got %+v", brief)
+	}
+}
+
+

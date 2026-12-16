@@ -158,8 +158,8 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 	}
 	rawJSON, _ := json.Marshal(lastReq)
 	for _, want := range []string{
-		`"ref.kind":"notice"`, `"withdrawn":false`, `"active_award_amount_cny"`, `"award_amount_cny"`,
-		`"calendar_interval":"week"`, `"include":"[0-9]{2}0000"`, `"exclude":"[0-9]{2}0000"`,
+		`"ref.kind":"notice"`, `"withdrawn":false`, `"active_award_amount_cny"`,
+		`"calendar_interval":"week"`, `"include":"[0-9]{2}0000"`, `"exclude":"[0-9]{2}0000|`, `[0-9]{2}9000`,
 		`"order":{"amount_sum":"desc"}`, `"shard_size":60`, `"size":5`,
 		`"超声"`, `"彩超"`, `"维保"`,
 		`"nested":{"path":"winner_entries"}`, `"field":"winner_entries.winner_name.raw"`, `"field":"winner_entries.pro_rata_amount_cny"`,
@@ -213,7 +213,7 @@ func TestPublicAnalyticsQueryMatrixAndResponseParsing(t *testing.T) {
 		t.Fatalf("encode rank_by=projects request: %v", err)
 	}
 	rawDefault := rawProjBuf.String()
-	for _, want := range []string{`"effective_amount_cny"`, `"calendar_interval":"month"`, `"collect_mode":"breadth_first"`, `"size":50`} {
+	for _, want := range []string{`"active_effective_amount_cny"`, `"buyer_entities.effective_amount_cny"`, `"calendar_interval":"month"`, `"collect_mode":"breadth_first"`, `"size":50`} {
 		if !strings.Contains(rawDefault, want) {
 			t.Fatalf("missing %s in rank_by=projects analytics request: %s", want, rawDefault)
 		}
@@ -813,7 +813,11 @@ func TestWave18A1TotalProjectsNeverExceedsTotalNotices(t *testing.T) {
 		if resp.TotalProjects > resp.TotalNotices {
 			t.Fatalf("mode %s violated total_projects <= total_notices: %d > %d", mode, resp.TotalProjects, resp.TotalNotices)
 		}
-		if mode != api.PublicDedupModeRaw {
+		if mode == api.PublicDedupModeProject {
+			if resp.TotalNotices != 10000 || resp.TotalProjects != 10000 {
+				t.Fatalf("project mode expected 10000/10000 (clamped to dedup_scope), got notices=%d projects=%d", resp.TotalNotices, resp.TotalProjects)
+			}
+		} else if mode != api.PublicDedupModeRaw {
 			if resp.TotalNotices != 15506 || resp.TotalProjects != 15506 {
 				t.Fatalf("mode %s expected 15506/15506, got notices=%d projects=%d", mode, resp.TotalNotices, resp.TotalProjects)
 			}
@@ -1184,10 +1188,115 @@ func TestAnalyticsProjectDedupModeNoticeTypeBreakdownParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Analyze failed: %v", err)
 	}
-	if resp.TotalNotices != 110 {
-		t.Fatalf("expected TotalNotices=110 (stage_scope), got %d", resp.TotalNotices)
+	// M3.2 single-scope convergence: project mode derives total_notices, stage_breakdown, and notice_type_breakdown from dedup_scope.
+	if resp.TotalNotices != 105 {
+		t.Fatalf("expected TotalNotices=105 (dedup_scope), got %d", resp.TotalNotices)
 	}
 	if len(resp.NoticeTypeBreakdown) != 1 || resp.NoticeTypeBreakdown[0].AmountSumCNY != resp.AmountStats.SumCNY {
 		t.Fatalf("expected project dedup_mode NoticeTypeBreakdown to match AmountStats SumCNY %.2f, got %+v", resp.AmountStats.SumCNY, resp.NoticeTypeBreakdown)
+	}
+}
+
+func TestPublicAnalyticsM3SingleScopeAndCityExclude(t *testing.T) {
+	t.Parallel()
+
+	generation := randomPublicID()
+	physical, alias := "mq-public-test-"+generation, "mq-public-test-current"
+	activation := generation + ":1795068000000"
+
+	var captured map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/_alias/"):
+			publicAliasFixture(t, w, physical, alias, activation)
+		case strings.HasSuffix(r.URL.Path, "/_search"):
+			captured = nil
+			_ = json.NewDecoder(r.Body).Decode(&captured)
+			putPublicJSON(t, w, map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]any{"total": 1, "successful": 1, "skipped": 0, "failed": 0},
+				"hits":      map[string]any{"total": map[string]any{"value": 150, "relation": "eq"}, "hits": []map[string]any{{"_source": map[string]any{"ref": publicNoticeRef("ntc_01JXYZ00000000000000000001")}}}},
+				"aggregations": map[string]any{
+					"total_projects":        map[string]any{"value": 100},
+					"notice_type_breakdown": map[string]any{"buckets": []map[string]any{{"key": "award", "doc_count": 150}}},
+					"stage_breakdown":       map[string]any{"buckets": []map[string]any{{"key": "awarded", "doc_count": 150}}},
+					"dedup_scope": map[string]any{
+						"doc_count": 102,
+						"notice_type_breakdown": map[string]any{
+							"buckets": []map[string]any{{"key": "award", "doc_count": 102, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 200000.0}}},
+						},
+						"stage_breakdown": map[string]any{
+							"buckets": []map[string]any{{"key": "awarded", "doc_count": 102, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 200000.0}}},
+						},
+					},
+					"stage_scope": map[string]any{
+						"doc_count": 115,
+						"notice_type_breakdown": map[string]any{
+							"buckets": []map[string]any{{"key": "award", "doc_count": 115, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 200000.0}}},
+						},
+						"stage_breakdown": map[string]any{
+							"buckets": []map[string]any{{"key": "awarded", "doc_count": 115, "project_count": map[string]any{"value": 100}, "amount_sum": map[string]any{"value": 200000.0}}},
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	index, err := NewPublicOpenSearch(srv.URL, "test", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyzer, err := NewPublicAnalyzer(index, publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		return []api.PublicHit{{Ref: refs[0]}}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(context.Background(), publicUser())
+
+	modeCases := []struct {
+		mode    api.PublicDedupMode
+		wantTot int64
+	}{
+		{api.PublicDedupModeAuto, 115},
+		{api.PublicDedupModeStage, 115},
+		{api.PublicDedupModeProject, 102},
+		{api.PublicDedupModeRaw, 150},
+	}
+	for _, tc := range modeCases {
+		mode, wantTot := tc.mode, tc.wantTot
+		resp, err := analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
+			Query:     api.PublicQuery{Category: "medical_equipment"},
+			DedupMode: mode,
+		})
+		if err != nil {
+			t.Fatalf("Analyze(%s) failed: %v", mode, err)
+		}
+		if resp.TotalNotices != wantTot {
+			t.Fatalf("mode %s expected TotalNotices=%d, got %d", mode, wantTot, resp.TotalNotices)
+		}
+		if resp.TotalProjects > resp.TotalNotices {
+			t.Fatalf("mode %s violated TotalProjects <= TotalNotices: %d > %d", mode, resp.TotalProjects, resp.TotalNotices)
+		}
+		if len(resp.NoticeTypeBreakdown) == 0 || resp.NoticeTypeBreakdown[0].NoticeCount != resp.TotalNotices {
+			t.Fatalf("mode %s notice_type_breakdown mismatch: %+v vs TotalNotices=%d", mode, resp.NoticeTypeBreakdown, resp.TotalNotices)
+		}
+		if len(resp.StageBreakdown) == 0 || resp.StageBreakdown[0].NoticeCount != resp.TotalNotices {
+			t.Fatalf("mode %s stage_breakdown mismatch: %+v vs TotalNotices=%d", mode, resp.StageBreakdown, resp.TotalNotices)
+		}
+		if mode != api.PublicDedupModeRaw {
+			aggsMap, _ := captured["aggs"].(map[string]any)
+			ds, _ := aggsMap["dedup_scope"].(map[string]any)
+			dsAggs, _ := ds["aggs"].(map[string]any)
+			topCities, _ := dsAggs["top_cities"].(map[string]any)
+			termsSpec, _ := topCities["terms"].(map[string]any)
+			if excl, _ := termsSpec["exclude"].(string); !strings.Contains(excl, "[0-9]{2}9000") {
+				t.Fatalf("mode %s expected top_cities exclude to contain XX9000 pattern, got %q", mode, excl)
+			}
+		}
 	}
 }

@@ -83,6 +83,7 @@
             "type": "boolean"
           },
           "group_by": {
+            "description": "project collapses cluster siblings to 1 hit per procurement project; none returns uncollapsed notices",
             "enum": [
               "project",
               "none"
@@ -98,6 +99,7 @@
             "$ref": "#/components/schemas/SavedSearchWatchQuery"
           },
           "sort": {
+            "description": "Ordering: relevance (BM25+recency), opportunity (open/urgent tenders), research (awarded/historical comps), urgent (nearest bid_submission deadline), high_value (amount_cny desc), published_desc, budget_desc, deadline_asc",
             "enum": [
               "relevance",
               "opportunity",
@@ -807,6 +809,7 @@
         "additionalProperties": false,
         "properties": {
           "amount_field": {
+            "description": "Monetary measure for amount_stats, trend sums, and top_* rankings; *_cny forms are accepted aliases",
             "enum": [
               "effective",
               "budget",
@@ -822,6 +825,7 @@
             "type": "string"
           },
           "dedup_mode": {
+            "description": "auto selects cluster_rep (or stage_rep/budget_active by filter/amount_field); project forces cluster_rep; stage forces stage_rep; raw disables deduplication",
             "enum": [
               "auto",
               "project",
@@ -831,6 +835,7 @@
             "type": "string"
           },
           "interval": {
+            "description": "Calendar histogram bucket size in +08:00 (Asia/Shanghai)",
             "enum": [
               "day",
               "week",
@@ -1174,6 +1179,7 @@
             "type": "object"
           },
           "rank_by": {
+            "description": "Sort dimension for top_* buckets (notice_count vs distinct project_count vs amount_sum_cny)",
             "enum": [
               "count",
               "projects",
@@ -1209,6 +1215,7 @@
             "$ref": "#/components/schemas/PublicAmountStats"
           },
           "dedup_mode": {
+            "description": "auto selects cluster_rep (or stage_rep/budget_active by filter/amount_field); project forces cluster_rep; stage forces stage_rep; raw disables deduplication",
             "enum": [
               "auto",
               "project",
@@ -1222,6 +1229,7 @@
             "type": "string"
           },
           "interval": {
+            "description": "Calendar histogram bucket size in +08:00 (Asia/Shanghai)",
             "enum": [
               "day",
               "week",
@@ -1237,6 +1245,7 @@
             "type": "array"
           },
           "rank_by": {
+            "description": "Sort dimension for top_* buckets (notice_count vs distinct project_count vs amount_sum_cny)",
             "enum": [
               "count",
               "projects",
@@ -1797,6 +1806,7 @@
             "type": "string"
           },
           "group_by": {
+            "description": "project collapses cluster siblings to 1 hit per procurement project; none returns uncollapsed notices",
             "enum": [
               "project",
               "none"
@@ -2145,6 +2155,7 @@
             "type": "object"
           },
           "sort": {
+            "description": "Ordering: relevance (BM25+recency), opportunity (open/urgent tenders), research (awarded/historical comps), urgent (nearest bid_submission deadline), high_value (amount_cny desc), published_desc, budget_desc, deadline_asc",
             "enum": [
               "relevance",
               "opportunity",
@@ -3238,6 +3249,7 @@
             "type": "boolean"
           },
           "group_by": {
+            "description": "project collapses cluster siblings to 1 hit per procurement project; none returns uncollapsed notices",
             "enum": [
               "project",
               "none"
@@ -3253,6 +3265,7 @@
             "$ref": "#/components/schemas/SavedSearchWatchQuery"
           },
           "sort": {
+            "description": "Ordering: relevance (BM25+recency), opportunity (open/urgent tenders), research (awarded/historical comps), urgent (nearest bid_submission deadline), high_value (amount_cny desc), published_desc, budget_desc, deadline_asc",
             "enum": [
               "relevance",
               "opportunity",
