@@ -1036,6 +1036,20 @@ components:
                   notice_count: {type: integer, format: int64, minimum: 0}
                   earliest_published_at: {type: string, format: date-time}
                   latest_published_at: {type: string, format: date-time}
+            by_category:
+              type: array
+              maxItems: 64
+              items:
+                type: object
+                additionalProperties: false
+                required: [category, notice_count, result_notice_count]
+                properties:
+                  category: {type: string, minLength: 1, maxLength: 64}
+                  notice_count: {type: integer, format: int64, minimum: 0}
+                  result_notice_count: {type: integer, format: int64, minimum: 0}
+                  earliest_published_at: {type: string, format: date-time}
+                  latest_published_at: {type: string, format: date-time}
+                  dense_window_start: {type: string, format: date-time}
             fill_rates:
               type: object
               additionalProperties: {type: number, format: double}

@@ -67,27 +67,50 @@ def test_capabilities_reader_real_pg_excludes_retracted_and_aggregates(plane, tm
 
     now = datetime(2026, 12, 17, 10, 0, tzinfo=timezone.utc)
     f_active = ids.new("ntc")
+    f_revived = ids.new("ntc")
     f_retracted = ids.new("ntc")
+    f_revoked = ids.new("ntc")
+    f_staged = ids.new("ntc")
     pp1 = ids.new("pp")
+    pp2 = ids.new("pp")
+    pp_revoked = ids.new("pp")
 
     ctx = reqctx.Context(reqctx.Principal("svc:data", "service"), "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA", "cell-01", "interactive")
     with reqctx.use(ctx), dom_db.tx() as conn:
-        for idx, fid in enumerate((f_active, f_retracted), start=1):
+        for idx, (fid, src, cur_ver) in enumerate(
+            (
+                (f_active, "anhui-ggzy", 1),
+                (f_revived, "anhui-ggzy", 2),
+                (f_retracted, "zhejiang-gp", 1),
+                (f_revoked, "zhejiang-gp", 1),
+                (f_staged, "staged-portal", 1),
+            ),
+            start=1,
+        ):
             conn.execute(
                 text(
                     "INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version, created_at) "
-                    "VALUES (:id, 'INF-PROC', 'procurement_notice', :src, :skey, :ord, 1, :ts)"
+                    "VALUES (:id, 'INF-PROC', 'procurement_notice', :src, :skey, :ord, :ver, :ts)"
                 ),
-                {"id": fid, "src": "anhui-ggzy" if idx == 1 else "zhejiang-gp", "skey": f"k-{idx}", "ord": 1, "ts": now},
+                {"id": fid, "src": src, "skey": f"k-{idx}", "ord": 1, "ver": cur_ver, "ts": now},
             )
-            conn.execute(
-                text(
-                    "INSERT INTO dom_fact_versions "
-                    "(fact_id, version, content, value_hash, snapshot_ref, revision_ref, schema_version, changed_fields, rights_tags, observed_at, recorded_at) "
-                    "VALUES (:id, 1, '{}'::jsonb, :vhash, :snp, :rev, '1', '[\"title\"]'::jsonb, '[\"public:anhui-ggzy\"]'::jsonb, :ts, :ts)"
-                ),
-                {"id": fid, "vhash": f"sha256:{str(idx) * 64}", "snp": ids.new("snp"), "rev": ids.new("exr"), "ts": now},
-            )
+            for ver in range(1, cur_ver + 1):
+                conn.execute(
+                    text(
+                        "INSERT INTO dom_fact_versions "
+                        "(fact_id, version, content, value_hash, snapshot_ref, revision_ref, schema_version, changed_fields, rights_tags, observed_at, recorded_at) "
+                        "VALUES (:id, :ver, '{}'::jsonb, :vhash, :snp, :rev, '1', '[\"title\"]'::jsonb, :rtags, :ts, :ts)"
+                    ),
+                    {
+                        "id": fid,
+                        "ver": ver,
+                        "vhash": f"sha256:{str((idx * 10 + ver) % 10) * 64}",
+                        "snp": ids.new("snp"),
+                        "rev": ids.new("exr"),
+                        "rtags": f'["public:{src}"]',
+                        "ts": now,
+                    },
+                )
         conn.execute(
             text(
                 """
@@ -99,25 +122,50 @@ def test_capabilities_reader_real_pg_excludes_retracted_and_aggregates(plane, tm
                 ) VALUES
                 (
                     :fa, 1, 'anhui-ggzy', 'award', 'government_procurement', 'open_tender',
-                    'goods', 'Active Notice', 'PRJ-001', :pp, 'Buyer A', ARRAY['Winner A'],
+                    'goods', 'Active Notice', 'PRJ-001', :pp1, 'Buyer A', ARRAY['Winner A'],
                     ARRAY['medical_equipment'], '340100', 1000.00, 900.00, :pub1, :sub1,
                     :obs1, :obs1, :obs1, 'notice_body', false, ARRAY['迈瑞']
                 ),
                 (
+                    :fv, 2, 'anhui-ggzy', 'tender', 'government_procurement', 'open_tender',
+                    'goods', 'Revived Notice', 'PRJ-002', :pp2, 'Buyer V', '{}',
+                    ARRAY['medical_equipment'], '340100', 500.00, NULL, :pub_revived, NULL,
+                    :obs_old, :obs_old, :obs_old, 'notice_body', false, '{}'
+                ),
+                (
                     :fr, 1, 'zhejiang-gp', 'tender', 'construction_bidding', 'open_tender',
-                    'works', 'Retracted Notice', 'PRJ-002', NULL, 'Buyer B', '{}',
+                    'works', 'Retracted Notice', 'PRJ-003', NULL, 'Buyer B', '{}',
                     '{}', '330100', 2000.00, NULL, :pub2, NULL,
                     :obs2, :obs2, :obs2, 'notice_body', false, '{}'
+                ),
+                (
+                    :fk, 1, 'zhejiang-gp', 'award', 'construction_bidding', 'open_tender',
+                    'works', 'Revoked Notice', 'PRJ-004', :pp_rev, 'Buyer R', ARRAY['Winner R'],
+                    ARRAY['it_software'], '330100', 3000.00, 2900.00, :pub1, NULL,
+                    :obs1, :obs1, :obs1, 'notice_body', false, '{}'
+                ),
+                (
+                    :fs, 1, 'staged-portal', 'award', 'construction_bidding', 'open_tender',
+                    'works', 'Staged Notice', 'PRJ-005', NULL, 'Buyer S', ARRAY['Winner S'],
+                    ARRAY['it_software'], '310000', 4000.00, 3900.00, :pub1, NULL,
+                    :obs1, :obs1, :obs1, 'notice_body', false, '{}'
                 )
                 """
             ),
             {
                 "fa": f_active,
+                "fv": f_revived,
                 "fr": f_retracted,
-                "pp": pp1,
+                "fk": f_revoked,
+                "fs": f_staged,
+                "pp1": pp1,
+                "pp2": pp2,
+                "pp_rev": pp_revoked,
                 "pub1": now - timedelta(days=2),
+                "pub_revived": now - timedelta(days=10),
                 "sub1": now + timedelta(days=5),
                 "obs1": datetime.now(timezone.utc) - timedelta(days=1),
+                "obs_old": now - timedelta(days=20),
                 "pub2": now - timedelta(days=30),
                 "obs2": now - timedelta(days=30),
             },
@@ -126,10 +174,20 @@ def test_capabilities_reader_real_pg_excludes_retracted_and_aggregates(plane, tm
             text(
                 """
                 INSERT INTO dom_fact_retractions (fact_id, fact_version, snapshot_ref, revision_ref, reason_code, retracted_at)
-                VALUES (:fr, 1, :snp, :rev, 'manual_retraction', :ts)
+                VALUES
+                (:fr, 1, :snp1, :rev1, 'manual_retraction', :ts),
+                (:fv, 1, :snp2, :rev2, 'superseded_retraction', :ts)
                 """
             ),
-            {"fr": f_retracted, "snp": ids.new("snp"), "rev": ids.new("exr"), "ts": now},
+            {
+                "fr": f_retracted,
+                "fv": f_revived,
+                "snp1": ids.new("snp"),
+                "rev1": ids.new("exr"),
+                "snp2": ids.new("snp"),
+                "rev2": ids.new("exr"),
+                "ts": now,
+            },
         )
         conn.execute(
             text(
@@ -138,23 +196,40 @@ def test_capabilities_reader_real_pg_excludes_retracted_and_aggregates(plane, tm
                     line_id, fact_id, fact_version, source_id, notice_type, project_id, cluster_id,
                     stage, stage_rank, allocation_method, published_at, observed_at
                 ) VALUES
-                (:l1, :fa, 1, 'anhui-ggzy', 'award', :pp, 'pcl_01JAAAAAAAAAAAAAAAAAAAAAAA',
+                (:l1, :fa, 1, 'anhui-ggzy', 'award', :pp1, 'pcl_01JAAAAAAAAAAAAAAAAAAAAAAA',
                  'award', 2, 'consortium_pro_rata', :ts, :ts),
                 (:l2, :fr, 1, 'zhejiang-gp', 'tender', NULL, 'pcl_01JAAAAAAAAAAAAAAAAAAAAAAB',
-                 'tender', 0, 'budget_estimate', :ts, :ts)
+                 'tender', 0, 'budget_estimate', :ts, :ts),
+                (:l3, :fk, 1, 'zhejiang-gp', 'award', :pp_rev, 'pcl_01JAAAAAAAAAAAAAAAAAAAAAAC',
+                 'award', 2, 'explicit_line_price', :ts, :ts),
+                (:l4, :fs, 1, 'staged-portal', 'award', NULL, 'pcl_01JAAAAAAAAAAAAAAAAAAAAAAD',
+                 'award', 2, 'explicit_line_price', :ts, :ts)
                 """
             ),
-            {"l1": "awl_01JAAAAAAAAAAAAAAAAAAAAAAA", "l2": "awl_01JAAAAAAAAAAAAAAAAAAAAAAB", "fa": f_active, "fr": f_retracted, "pp": pp1, "ts": now},
+            {
+                "l1": "awl_01JAAAAAAAAAAAAAAAAAAAAAAA",
+                "l2": "awl_01JAAAAAAAAAAAAAAAAAAAAAAB",
+                "l3": "awl_01JAAAAAAAAAAAAAAAAAAAAAAC",
+                "l4": "awl_01JAAAAAAAAAAAAAAAAAAAAAAD",
+                "fa": f_active,
+                "fr": f_retracted,
+                "fk": f_revoked,
+                "fs": f_staged,
+                "pp1": pp1,
+                "pp_rev": pp_revoked,
+                "ts": now,
+            },
         )
 
     rights = _StubRights(
         {
-            "fetch_succeeded_7d": 2,
+            "fetch_succeeded_7d": 1,
             "currently_healthy": 1,
-            "degraded": 1,
+            "degraded": 0,
             "unavailable": 0,
-            "revoked": 0,
+            "revoked": 1,
             "health_status": "ok",
+            "approved_source_ids": ["anhui-ggzy"],
         }
     )
     reader = DomainCapabilitiesReader(dom_db, rights=rights, packs_dir=packs_dir, ttl_seconds=45.0)
@@ -166,23 +241,30 @@ def test_capabilities_reader_real_pg_excludes_retracted_and_aggregates(plane, tm
     assert out["sources"]["deferred_access_review"] == 2
     assert out["sources"]["decommissioned"] == 1
     assert out["sources"]["deferred_blocker_reasons"] == {"captcha_gate": 1, "login_required": 1}
-    assert out["sources"]["fetch_succeeded_7d"] == 2
+    assert out["sources"]["fetch_succeeded_7d"] == 1
     assert out["sources"]["notices_produced_7d"] == 1
     assert out["sources"]["currently_healthy"] == 1
+    assert out["sources"]["revoked"] == 1
     assert out["sources"]["health_status"] == "ok"
     assert rights.calls == [["anhui-ggzy", "zhejiang-gp"]]
 
     cov = out["coverage"]
-    assert cov["total_notices"] == 1
-    assert cov["total_projects"] == 1
+    # zhejiang-gp is revoked and staged-portal is staged; f_revived (v2 > retracted v1) stays included.
+    assert cov["total_notices"] == 2
+    assert cov["total_projects"] == 2
     assert cov["fill_rates"]["buyer_name"] == 1.0
-    assert cov["fill_rates"]["brands"] == 1.0
+    assert cov["fill_rates"]["brands"] == 0.5
     assert [t["track"] for t in cov["by_track"]] == ["government_procurement"]
     assert [p["province_code"] for p in cov["by_province"]] == ["340000"]
-    # Retracted award line must be excluded from allocation_method_mix
+    assert len(cov["by_category"]) == 1
+    assert cov["by_category"][0]["category"] == "medical_equipment"
+    assert cov["by_category"][0]["notice_count"] == 2
+    assert cov["by_category"][0]["result_notice_count"] == 1
+    assert cov["by_category"][0]["dense_window_start"].startswith("2026-12-15")
+    # Retracted, revoked, and staged award lines must all be excluded from allocation_method_mix
     assert cov["allocation_method_mix"] == {"consortium_pro_rata": 1}
 
-    # Degraded rights backend must still return domain stats transparently with health_status="unavailable"
+    # Degraded rights backend falls back to catalog active_ids (revoked status unknown, staged still excluded)
     with reqctx.use(ctx):
         degraded = DomainCapabilitiesReader(
             dom_db,
@@ -191,7 +273,7 @@ def test_capabilities_reader_real_pg_excludes_retracted_and_aggregates(plane, tm
             ttl_seconds=45.0,
         ).read()
     assert degraded["sources"]["health_status"] == "unavailable"
-    assert degraded["coverage"]["total_notices"] == 1
+    assert degraded["coverage"]["total_notices"] == 3
 
 
 def test_read_transport_get_capabilities_route():
@@ -271,10 +353,10 @@ def test_capabilities_reader_two_tier_cache_refreshes_health_without_dom_sql(pla
     sql_calls = 0
     orig_read_coverage = reader._read_coverage
 
-    def _counting_coverage(*, deadline=None):
+    def _counting_coverage(approved_ids, *, deadline=None):
         nonlocal sql_calls
         sql_calls += 1
-        return orig_read_coverage(deadline=deadline)
+        return orig_read_coverage(approved_ids, deadline=deadline)
 
     reader._read_coverage = _counting_coverage
 
@@ -295,3 +377,58 @@ def test_capabilities_reader_two_tier_cache_refreshes_health_without_dom_sql(pla
         assert rights.calls == 2
         assert sql_calls == 1
         assert second["coverage"] == first["coverage"]
+
+
+def test_capabilities_reader_invalidates_coverage_cache_on_dynamic_revocation(plane, tmp_path):
+    _, dom_db, _, _, _ = plane
+    packs_dir = _write_pack_catalog(tmp_path)
+
+    class _DynamicRevokeRights:
+        def __init__(self):
+            self.approved = ["anhui-ggzy", "zhejiang-gp"]
+
+        def health(self, active_sources, *, deadline=None):
+            return {
+                "fetch_succeeded_7d": len(self.approved),
+                "currently_healthy": len(self.approved),
+                "degraded": 0,
+                "unavailable": 0,
+                "revoked": 2 - len(self.approved),
+                "health_status": "ok",
+                "approved_source_ids": list(self.approved),
+            }
+
+    rights = _DynamicRevokeRights()
+    reader = DomainCapabilitiesReader(
+        dom_db, rights=rights, packs_dir=packs_dir, ttl_seconds=45.0, coverage_ttl_seconds=300.0
+    )
+    sql_calls = 0
+    orig_read_coverage = reader._read_coverage
+
+    def _counting_coverage(approved_ids, *, deadline=None):
+        nonlocal sql_calls
+        sql_calls += 1
+        return orig_read_coverage(approved_ids, deadline=deadline)
+
+    reader._read_coverage = _counting_coverage
+
+    ctx = reqctx.Context(reqctx.Principal("svc:data", "service"), "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA", "cell-01", "interactive")
+    with reqctx.use(ctx):
+        reader.read()
+        assert sql_calls == 1
+
+        # Same approved_ids on health refresh -> coverage cache stays warm
+        with reader._lock:
+            reader._health_expires = 0.0
+            reader._cache_expires = 0.0
+        reader.read()
+        assert sql_calls == 1
+
+        # Revoking one source alters approved_source_ids -> coverage must refresh before 300s TTL expires
+        rights.approved = ["anhui-ggzy"]
+        with reader._lock:
+            reader._health_expires = 0.0
+            reader._cache_expires = 0.0
+        after_revoke = reader.read()
+        assert sql_calls == 2
+        assert after_revoke["sources"]["revoked"] == 1

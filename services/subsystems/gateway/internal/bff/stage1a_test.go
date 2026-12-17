@@ -148,12 +148,15 @@ func TestBatchParentIdempotencyAndDerivedSubKeys(t *testing.T) {
 		Principal: reqctx.Principal{ID: "usr_01JAAAAAAAAAAAAAAAAAAAAAAA", Kind: "user"},
 	}
 	svc := &Service{}
-	parentKey, err := validateBatchIdempotencyKey("batch-key-0123456789abcdef")
-	if err != nil {
-		t.Fatalf("valid key failed: %v", err)
+	parentKey, explicitKey, err := validateBatchIdempotencyKey("batch-key-0123456789abcdef")
+	if err != nil || !explicitKey {
+		t.Fatalf("valid key failed: explicit=%v err=%v", explicitKey, err)
 	}
-	if _, badErr := validateBatchIdempotencyKey("short"); badErr == nil {
+	if _, _, badErr := validateBatchIdempotencyKey("short"); badErr == nil {
 		t.Fatalf("expected short Idempotency-Key to fail")
+	}
+	if anonKey, anonExplicit, anonErr := validateBatchIdempotencyKey(""); anonErr != nil || anonExplicit || anonKey == "" {
+		t.Fatalf("expected ephemeral non-explicit key, got key=%q explicit=%v err=%v", anonKey, anonExplicit, anonErr)
 	}
 
 	reqA := map[string]any{"evidence_ids": []string{"ev_1", "ev_2"}}

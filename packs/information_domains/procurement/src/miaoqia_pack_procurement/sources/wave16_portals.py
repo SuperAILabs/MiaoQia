@@ -253,7 +253,7 @@ class SjtuCg:
     windowed = False
     page_size = 25
     channels = ("gg",)
-    _OPS_UUID = "369aaf6de1e312b34944f6fdb6622b0f"
+    _OPS_UUID = "ead4b3c9fdc3e9249a77d85b02335735"
 
     def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
         if channel != "gg":
@@ -286,6 +286,8 @@ class SjtuCg:
         rows = _json_rows(payload.get("resultset"))
         if type(total) is not int or total < 0:
             raise ValueError(f"invalid total count in {self.source_id} response")
+        if total == 0 and not rows and payload.get("perpage") == 0 and payload.get("queryId") is None:
+            raise ValueError(f"empty zero-count {self.source_id} listing (possible ops_uuid rotation)")
         offset = OffsetPage(total, self.page_size, len(rows))
         refs: dict[str, DetailRef] = {}
         for row in rows:

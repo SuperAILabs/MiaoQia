@@ -593,6 +593,7 @@ type CapabilitiesCoverageSummary struct {
 	DenseWindowStart    OptDateTime                                       `json:"dense_window_start"`
 	ByTrack             []TrackCoverageItem                               `json:"by_track"`
 	ByProvince          []ProvinceCoverageItem                            `json:"by_province"`
+	ByCategory          []CategoryCoverageItem                            `json:"by_category"`
 	FillRates           CapabilitiesCoverageSummaryFillRates              `json:"fill_rates"`
 	AllocationMethodMix OptCapabilitiesCoverageSummaryAllocationMethodMix `json:"allocation_method_mix"`
 }
@@ -630,6 +631,11 @@ func (s *CapabilitiesCoverageSummary) GetByTrack() []TrackCoverageItem {
 // GetByProvince returns the value of ByProvince.
 func (s *CapabilitiesCoverageSummary) GetByProvince() []ProvinceCoverageItem {
 	return s.ByProvince
+}
+
+// GetByCategory returns the value of ByCategory.
+func (s *CapabilitiesCoverageSummary) GetByCategory() []CategoryCoverageItem {
+	return s.ByCategory
 }
 
 // GetFillRates returns the value of FillRates.
@@ -675,6 +681,11 @@ func (s *CapabilitiesCoverageSummary) SetByTrack(val []TrackCoverageItem) {
 // SetByProvince sets the value of ByProvince.
 func (s *CapabilitiesCoverageSummary) SetByProvince(val []ProvinceCoverageItem) {
 	s.ByProvince = val
+}
+
+// SetByCategory sets the value of ByCategory.
+func (s *CapabilitiesCoverageSummary) SetByCategory(val []CategoryCoverageItem) {
+	s.ByCategory = val
 }
 
 // SetFillRates sets the value of FillRates.
@@ -1031,6 +1042,77 @@ func (s *CapabilitiesSourcesSummaryDeferredBlockerReasons) init() CapabilitiesSo
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/CategoryCoverageItem
+type CategoryCoverageItem struct {
+	Category            string      `json:"category"`
+	NoticeCount         int64       `json:"notice_count"`
+	ResultNoticeCount   int64       `json:"result_notice_count"`
+	EarliestPublishedAt OptDateTime `json:"earliest_published_at"`
+	LatestPublishedAt   OptDateTime `json:"latest_published_at"`
+	// Result-notice (award/contract) p5 earliest timestamp for this category.
+	DenseWindowStart OptDateTime `json:"dense_window_start"`
+}
+
+// GetCategory returns the value of Category.
+func (s *CategoryCoverageItem) GetCategory() string {
+	return s.Category
+}
+
+// GetNoticeCount returns the value of NoticeCount.
+func (s *CategoryCoverageItem) GetNoticeCount() int64 {
+	return s.NoticeCount
+}
+
+// GetResultNoticeCount returns the value of ResultNoticeCount.
+func (s *CategoryCoverageItem) GetResultNoticeCount() int64 {
+	return s.ResultNoticeCount
+}
+
+// GetEarliestPublishedAt returns the value of EarliestPublishedAt.
+func (s *CategoryCoverageItem) GetEarliestPublishedAt() OptDateTime {
+	return s.EarliestPublishedAt
+}
+
+// GetLatestPublishedAt returns the value of LatestPublishedAt.
+func (s *CategoryCoverageItem) GetLatestPublishedAt() OptDateTime {
+	return s.LatestPublishedAt
+}
+
+// GetDenseWindowStart returns the value of DenseWindowStart.
+func (s *CategoryCoverageItem) GetDenseWindowStart() OptDateTime {
+	return s.DenseWindowStart
+}
+
+// SetCategory sets the value of Category.
+func (s *CategoryCoverageItem) SetCategory(val string) {
+	s.Category = val
+}
+
+// SetNoticeCount sets the value of NoticeCount.
+func (s *CategoryCoverageItem) SetNoticeCount(val int64) {
+	s.NoticeCount = val
+}
+
+// SetResultNoticeCount sets the value of ResultNoticeCount.
+func (s *CategoryCoverageItem) SetResultNoticeCount(val int64) {
+	s.ResultNoticeCount = val
+}
+
+// SetEarliestPublishedAt sets the value of EarliestPublishedAt.
+func (s *CategoryCoverageItem) SetEarliestPublishedAt(val OptDateTime) {
+	s.EarliestPublishedAt = val
+}
+
+// SetLatestPublishedAt sets the value of LatestPublishedAt.
+func (s *CategoryCoverageItem) SetLatestPublishedAt(val OptDateTime) {
+	s.LatestPublishedAt = val
+}
+
+// SetDenseWindowStart sets the value of DenseWindowStart.
+func (s *CategoryCoverageItem) SetDenseWindowStart(val OptDateTime) {
+	s.DenseWindowStart = val
 }
 
 // Ref: #/components/schemas/CompositeSectionResult

@@ -27,13 +27,14 @@ from .heavy_disk_lock import acquire_heavy_disk_lock, is_heavy_disk_lock_held
 _DEFAULT_RETENTION_HOURS = 168
 _DEFAULT_PUBLIC_INBOX_RETENTION_HOURS = 1080
 _DEFAULT_TENANT_INBOX_RETENTION_HOURS = 336
+_DEFAULT_BATCH_ATTEMPTS_RETENTION_HOURS = 336
 _DEFAULT_RETAIN_GENERATIONS = 2
 _DEFAULT_BATCH_SIZE = 10_000
 _DEFAULT_MAX_BATCHES = 500
 _SEA_PUBLIC_PROJECTION_LOCK_ID = 714423091892431
 
 _PUBLIC_DOMAIN_DBS = frozenset({"acq", "evd", "dom", "ent", "sea_public"})
-_TENANT_PLATFORM_DBS = frozenset({"sea", "det"})
+_TENANT_PLATFORM_DBS = frozenset({"sea", "det", "gwy"})
 
 _DB_DSN_ENV_KEYS: dict[str, tuple[str, ...]] = {
     "acq": ("MIAOQIA_ACQ_OWNER_DB_DSN", "MIAOQIA_ACQUISITION_DB_DSN"),
@@ -43,6 +44,7 @@ _DB_DSN_ENV_KEYS: dict[str, tuple[str, ...]] = {
     "sea_public": ("MIAOQIA_SEA_PUBLIC_OWNER_DB_DSN", "MIAOQIA_PUBLIC_SEARCH_DB_DSN", "MIAOQIA_SEARCH_PUBLIC_DB_DSN"),
     "sea": ("MIAOQIA_SEA_OWNER_DB_DSN", "MIAOQIA_SEARCH_DB_DSN"),
     "det": ("MIAOQIA_DET_OWNER_DB_DSN", "MIAOQIA_DETECTION_DB_DSN"),
+    "gwy": ("MIAOQIA_GWY_OWNER_DB_DSN", "MIAOQIA_GATEWAY_DB_DSN"),
 }
 
 
@@ -590,6 +592,52 @@ def _prune_evd_cleaning_runs(
     }
 
 
+def _prune_gw_batch_attempts(
+    conn: psycopg.Connection,
+    *,
+    retention_hours: int,
+    batch_size: int,
+    max_batches: int,
+    execute: bool,
+) -> dict[str, Any]:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT count(*)::bigint
+            FROM public.gw_batch_attempts
+            WHERE created_at < now() - make_interval(hours => %s)
+            """,
+            (retention_hours,),
+        )
+        eligible = int(cur.fetchone()[0] or 0)
+    conn.rollback()
+    if not execute or eligible == 0:
+        return {"present": True, "eligible": eligible, "deleted": 0}
+
+    deleted = 0
+    for _ in range(max_batches):
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM public.gw_batch_attempts
+                WHERE (tenant_id, actor, operation, request_key) IN (
+                    SELECT tenant_id, actor, operation, request_key
+                    FROM public.gw_batch_attempts
+                    WHERE created_at < now() - make_interval(hours => %s)
+                    ORDER BY created_at, tenant_id, actor, operation, request_key
+                    LIMIT %s
+                )
+                """,
+                (retention_hours, batch_size),
+            )
+            n = int(cur.rowcount or 0)
+        conn.commit()
+        deleted += n
+        if n < batch_size:
+            break
+    return {"present": True, "eligible": eligible, "deleted": deleted}
+
+
 def run_db_prune(
     *,
     db_dsns: dict[str, str],
@@ -597,6 +645,7 @@ def run_db_prune(
     inbox_retention_hours: int | None = None,
     public_inbox_retention_hours: int = _DEFAULT_PUBLIC_INBOX_RETENTION_HOURS,
     tenant_inbox_retention_hours: int = _DEFAULT_TENANT_INBOX_RETENTION_HOURS,
+    batch_attempts_retention_hours: int = _DEFAULT_BATCH_ATTEMPTS_RETENTION_HOURS,
     retain_generations: int = _DEFAULT_RETAIN_GENERATIONS,
     active_cleaner_versions: Sequence[str] = (),
     batch_size: int = _DEFAULT_BATCH_SIZE,
@@ -611,7 +660,12 @@ def run_db_prune(
         raise ValueError("batch_size must be in 100..50000")
     if max_batches < 1:
         raise ValueError("max_batches must be >= 1")
-    if retention_hours < 1 or public_inbox_retention_hours < 1 or tenant_inbox_retention_hours < 1:
+    if (
+        retention_hours < 1
+        or public_inbox_retention_hours < 1
+        or tenant_inbox_retention_hours < 1
+        or batch_attempts_retention_hours < 1
+    ):
         raise ValueError("retention hours must be >= 1")
     if inbox_retention_hours is not None and inbox_retention_hours < 1:
         raise ValueError("inbox_retention_hours must be >= 1")
@@ -698,6 +752,16 @@ def run_db_prune(
                             execute=execute,
                         )
                         db_rep["tables"]["evd_cleaning_runs"] = cr_res
+
+                    if db_name == "gwy":
+                        ba_res = _prune_gw_batch_attempts(
+                            conn,
+                            retention_hours=batch_attempts_retention_hours,
+                            batch_size=batch_size,
+                            max_batches=max_batches,
+                            execute=execute,
+                        )
+                        db_rep["tables"]["gw_batch_attempts"] = ba_res
                 finally:
                     try:
                         with conn.cursor() as cur:
@@ -721,6 +785,7 @@ def run_db_prune(
         "inbox_retention_hours": inbox_retention_hours,
         "public_inbox_retention_hours": public_inbox_retention_hours,
         "tenant_inbox_retention_hours": tenant_inbox_retention_hours,
+        "batch_attempts_retention_hours": batch_attempts_retention_hours,
         "retain_generations": retain_generations,
         "skip_vacuum": skip_vacuum,
         "summary": {
@@ -741,6 +806,7 @@ def _resolve_dsns(args) -> dict[str, str]:
         "sea_public": args.sea_public_dsn,
         "sea": args.sea_dsn,
         "det": args.det_dsn,
+        "gwy": args.gwy_dsn,
     }
     resolved: dict[str, str] = {}
     for db_name, keys in _DB_DSN_ENV_KEYS.items():
@@ -765,6 +831,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--inbox-retention-hours", type=int, default=None, help="Optional uniform override for all DB kernel_inbox")
     ap.add_argument("--public-inbox-retention-hours", type=int, default=_DEFAULT_PUBLIC_INBOX_RETENTION_HOURS)
     ap.add_argument("--tenant-inbox-retention-hours", type=int, default=_DEFAULT_TENANT_INBOX_RETENTION_HOURS)
+    ap.add_argument("--batch-attempts-retention-hours", type=int, default=_DEFAULT_BATCH_ATTEMPTS_RETENTION_HOURS)
     ap.add_argument("--retain-generations", type=int, default=_DEFAULT_RETAIN_GENERATIONS)
     ap.add_argument("--batch-size", type=int, default=_DEFAULT_BATCH_SIZE)
     ap.add_argument("--max-batches", type=int, default=_DEFAULT_MAX_BATCHES)
@@ -784,6 +851,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--sea-public-dsn", default="")
     ap.add_argument("--sea-dsn", default="")
     ap.add_argument("--det-dsn", default="")
+    ap.add_argument("--gwy-dsn", default="")
     args = ap.parse_args(argv)
 
     db_dsns = _resolve_dsns(args)
@@ -799,6 +867,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             inbox_retention_hours=args.inbox_retention_hours,
             public_inbox_retention_hours=args.public_inbox_retention_hours,
             tenant_inbox_retention_hours=args.tenant_inbox_retention_hours,
+            batch_attempts_retention_hours=args.batch_attempts_retention_hours,
             retain_generations=args.retain_generations,
             active_cleaner_versions=active_versions,
             batch_size=args.batch_size,

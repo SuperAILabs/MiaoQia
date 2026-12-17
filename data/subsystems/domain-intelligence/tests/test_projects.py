@@ -3432,6 +3432,34 @@ def test_stage1_batch_pinned_v1_detail_amount_fill_and_short_title_bootstrap_rea
     assert isinstance(short_pid, str) and short_pid.startswith("pp_")
     assert title_keys == 0
 
+    # 4. Detail-capture v2 (different snapshot_ref) filling buyer/explicit lots/winners without amount change also refreshes pp_*
+    win_stub_f = copy.deepcopy(list(award.facts))
+    win_stub_f[0]["project_code"] = {"value": "DETAIL-WIN-FILL-2026-01", "prov": prov}
+    win_stub_f[0]["buyer"] = {"name_raw": "杭州市第一人民医院", "prov": prov}
+    win_stub_f[0]["title"]["value"] = "杭州市第一人民医院超声采购中标公告"
+    win_stub_f[0]["lots"] = [{"lot_key": "1"}]
+    r_win_stub = dataclasses.replace(award, id=ids.new("exr"), source_id=src, source_key="detail-win-fill-1", rights_tags=(f"public:{src}",), facts=tuple(win_stub_f))
+    _materialize(plane, r_win_stub)
+
+    win_detail_f = copy.deepcopy(win_stub_f)
+    win_detail_f[0]["lots"] = [{
+        "lot_key": "A",
+        "name": {"value": "第一包", "prov": prov},
+        "bid_results": award.facts[0]["lots"][0]["bid_results"],
+    }]
+    r_win_detail = dataclasses.replace(
+        r_win_stub,
+        id=ids.new("exr"),
+        snapshot_ref=ids.new("snp"),
+        facts=tuple(win_detail_f),
+    )
+    n_win_detail = _materialize(plane, r_win_detail)[0]
+    assert n_win_detail["version"] == 2
+    wf_pp = next(p for p in _projects(plane) if (p.get("project_code") or {}).get("value") == "DETAIL-WIN-FILL-2026-01")
+    assert wf_pp["version"] == 2
+    assert any(l.get("winners") for l in (wf_pp.get("lots") or ()))
+    assert any(l.get("lot_key") == "A" for l in (wf_pp.get("lots") or ()))
+
 
 
 

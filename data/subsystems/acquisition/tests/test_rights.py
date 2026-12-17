@@ -629,6 +629,7 @@ def test_source_health_summary_aggregates_7d_healthy_degraded_unavailable_and_re
     assert summary["degraded"] == 1
     assert summary["unavailable"] == 2
     assert summary["revoked"] == 1
+    assert summary["approved_source_ids"] == ["s-blk", "s-deg", "s-down", "s-ok"]
     assert empty_summary == {
         "revoked": 0,
         "fetch_succeeded_7d": 0,
@@ -636,4 +637,5 @@ def test_source_health_summary_aggregates_7d_healthy_degraded_unavailable_and_re
         "degraded": 0,
         "unavailable": 0,
         "health_status": "ok",
+        "approved_source_ids": [],
     }

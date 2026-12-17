@@ -298,6 +298,13 @@
             },
             "type": "object"
           },
+          "by_category": {
+            "items": {
+              "$ref": "#/components/schemas/CategoryCoverageItem"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
           "by_province": {
             "items": {
               "$ref": "#/components/schemas/ProvinceCoverageItem"
@@ -511,6 +518,45 @@
           "degraded",
           "unavailable",
           "revoked"
+        ],
+        "type": "object"
+      },
+      "CategoryCoverageItem": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "dense_window_start": {
+            "description": "Result-notice (award/contract) p5 earliest timestamp for this category",
+            "format": "date-time",
+            "type": "string"
+          },
+          "earliest_published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "latest_published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "notice_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "result_notice_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category",
+          "notice_count",
+          "result_notice_count"
         ],
         "type": "object"
       },

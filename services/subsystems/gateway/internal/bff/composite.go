@@ -191,7 +191,7 @@ func (s *Service) BatchObjects(ctx context.Context, input BatchObjectsInput, raw
 	if err != nil {
 		return nil, err
 	}
-	parentKey, err := validateBatchIdempotencyKey(rawKey)
+	parentKey, explicitKey, err := validateBatchIdempotencyKey(rawKey)
 	if err != nil {
 		return nil, err
 	}
@@ -220,16 +220,18 @@ func (s *Service) BatchObjects(ctx context.Context, input BatchObjectsInput, raw
 		sectionLimit = pageLimit
 	}
 
-	canonicalReq := map[string]any{
-		"object_ids":    input.ObjectIDs,
-		"view":          v.basis.View,
-		"signal_id":     input.SignalID,
-		"sections":      reqSections,
-		"section_limit": sectionLimit,
-		"mine":          input.Mine,
-	}
-	if err := s.checkBatchParentAttempt(ctx, v.rc, "objects_batch", parentKey, canonicalReq); err != nil {
-		return nil, err
+	if explicitKey {
+		canonicalReq := map[string]any{
+			"object_ids":    input.ObjectIDs,
+			"view":          v.basis.View,
+			"signal_id":     input.SignalID,
+			"sections":      reqSections,
+			"section_limit": sectionLimit,
+			"mine":          input.Mine,
+		}
+		if err := s.checkBatchParentAttempt(ctx, v.rc, "objects_batch", parentKey, canonicalReq); err != nil {
+			return nil, err
+		}
 	}
 	if preparer, ok := s.Public.(interface {
 		PrepareSectionCache(context.Context, string) context.Context

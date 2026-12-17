@@ -45,13 +45,15 @@ func (s *Service) ResolveEvidenceBatch(ctx context.Context, evidenceIDs []string
 	if len(evidenceIDs) == 0 || len(evidenceIDs) > maxBatchEvidence {
 		return nil, &Error{Status: 400, Code: "invalid_request", Detail: fmt.Sprintf("evidence_ids 数量须在 1 到 %d 之间", maxBatchEvidence)}
 	}
-	parentKey, err := validateBatchIdempotencyKey(rawKey)
+	parentKey, explicitKey, err := validateBatchIdempotencyKey(rawKey)
 	if err != nil {
 		return nil, err
 	}
-	canonicalReq := map[string]any{"evidence_ids": evidenceIDs}
-	if err := s.checkBatchParentAttempt(ctx, rc, "evidence_resolve", parentKey, canonicalReq); err != nil {
-		return nil, err
+	if explicitKey {
+		canonicalReq := map[string]any{"evidence_ids": evidenceIDs}
+		if err := s.checkBatchParentAttempt(ctx, rc, "evidence_resolve", parentKey, canonicalReq); err != nil {
+			return nil, err
+		}
 	}
 
 	items := make([]BatchEvidenceItem, 0, len(evidenceIDs))

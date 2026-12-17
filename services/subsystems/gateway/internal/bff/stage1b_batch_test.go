@@ -466,3 +466,53 @@ func TestBatchParentAdvisoryLockKeyIsASCIIWithoutNULBytes(t *testing.T) {
 		t.Fatalf("invalid PostgreSQL advisory lock key: k1=%q k2=%q", k1, k2)
 	}
 }
+
+func TestUnkeyedBatchRequestsSkipParentAttemptPersistence(t *testing.T) {
+	ppOK := "pp_01JAAAAAAAAAAAAAAAAAAAAAAA"
+	evOK := "ev_01JAAAAAAAAAAAAAAAAAAAAAAA"
+	user := reqctx.With(context.Background(), reqctx.Context{
+		Tenant:    "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA",
+		Cell:      "cell-01",
+		Principal: reqctx.Principal{ID: "usr_01JAAAAAAAAAAAAAAAAAAAAAAA", Kind: "user"},
+	})
+	allow := decider(func(authz.Request) (bool, error) { return true, nil })
+	asOf := time.Date(2026, 12, 17, 8, 0, 0, 0, time.UTC)
+
+	pub := stubStage1Public{
+		resolveFn: func(_ context.Context, id string, _ api.Basis) (*api.Object, error) {
+			return &api.Object{ID: id, Type: "procurement_project", Name: "Allowed Project", InfoDomain: "INF-PROC", Region: "330100"}, nil
+		},
+		sectionFn: func(_ context.Context, req api.SectionRequest) (*api.SectionData, error) {
+			return &api.SectionData{Status: "ok", Basis: req.Basis, Items: []map[string]any{{"id": req.Object.ID}}}, nil
+		},
+	}
+	evMap := map[string]*api.Evidence{
+		evOK: {
+			ID: evOK, Kind: "document", InfoDomain: "INF-PROC", Region: "330100",
+			DisplayLevel: api.FullText, Snippet: "snip",
+			Source: api.EvidenceSource{Name: "S1", Title: "T1", URL: "https://example.invalid/1", Reachable: true},
+		},
+	}
+	svc := &Service{
+		Authz:        allow,
+		Public:       pub,
+		Evidence:     stubMultiEvidence{data: evMap},
+		Entitlements: &stubEntitlements{covered: true},
+		Meter:        newRecordingQuotaMeter(100, 0),
+		CursorKey:    []byte(strings.Repeat("b", MinCursorKey)),
+		Now:          func() time.Time { return asOf },
+	}
+
+	if _, err := svc.BatchObjects(user, BatchObjectsInput{ObjectIDs: []string{ppOK}, Sections: []string{"summary"}}, ""); err != nil {
+		t.Fatalf("unkeyed BatchObjects failed: %v", err)
+	}
+	if _, err := svc.ResolveEvidenceBatch(user, []string{evOK}, ""); err != nil {
+		t.Fatalf("unkeyed ResolveEvidenceBatch failed: %v", err)
+	}
+	svc.batchAttemptMu.Lock()
+	attemptsCount := len(svc.batchAttemptMem)
+	svc.batchAttemptMu.Unlock()
+	if attemptsCount != 0 {
+		t.Fatalf("expected 0 parent batch attempts recorded for unkeyed calls, got %d", attemptsCount)
+	}
+}

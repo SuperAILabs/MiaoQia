@@ -1594,6 +1594,16 @@ func (s *CapabilitiesCoverageSummary) encodeFields(e *jx.Encoder) {
 		e.ArrEnd()
 	}
 	{
+		if s.ByCategory != nil {
+			e.FieldStart("by_category")
+			e.ArrStart()
+			for _, elem := range s.ByCategory {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		e.FieldStart("fill_rates")
 		s.FillRates.Encode(e)
 	}
@@ -1605,7 +1615,7 @@ func (s *CapabilitiesCoverageSummary) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfCapabilitiesCoverageSummary = [9]string{
+var jsonFieldsNameOfCapabilitiesCoverageSummary = [10]string{
 	0: "total_notices",
 	1: "total_projects",
 	2: "earliest_published_at",
@@ -1613,8 +1623,9 @@ var jsonFieldsNameOfCapabilitiesCoverageSummary = [9]string{
 	4: "dense_window_start",
 	5: "by_track",
 	6: "by_province",
-	7: "fill_rates",
-	8: "allocation_method_mix",
+	7: "by_category",
+	8: "fill_rates",
+	9: "allocation_method_mix",
 }
 
 // Decode decodes CapabilitiesCoverageSummary from json.
@@ -1716,8 +1727,25 @@ func (s *CapabilitiesCoverageSummary) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"by_province\"")
 			}
+		case "by_category":
+			if err := func() error {
+				s.ByCategory = make([]CategoryCoverageItem, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem CategoryCoverageItem
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.ByCategory = append(s.ByCategory, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"by_category\"")
+			}
 		case "fill_rates":
-			requiredBitSet[0] |= 1 << 7
+			requiredBitSet[1] |= 1 << 0
 			if err := func() error {
 				if err := s.FillRates.Decode(d); err != nil {
 					return err
@@ -1746,8 +1774,8 @@ func (s *CapabilitiesCoverageSummary) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
-		0b11100011,
-		0b00000000,
+		0b01100011,
+		0b00000001,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -2735,6 +2763,187 @@ func (s CapabilitiesSourcesSummaryDeferredBlockerReasons) MarshalJSON() ([]byte,
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *CapabilitiesSourcesSummaryDeferredBlockerReasons) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *CategoryCoverageItem) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *CategoryCoverageItem) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("category")
+		e.Str(s.Category)
+	}
+	{
+		e.FieldStart("notice_count")
+		e.Int64(s.NoticeCount)
+	}
+	{
+		e.FieldStart("result_notice_count")
+		e.Int64(s.ResultNoticeCount)
+	}
+	{
+		if s.EarliestPublishedAt.Set {
+			e.FieldStart("earliest_published_at")
+			s.EarliestPublishedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.LatestPublishedAt.Set {
+			e.FieldStart("latest_published_at")
+			s.LatestPublishedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DenseWindowStart.Set {
+			e.FieldStart("dense_window_start")
+			s.DenseWindowStart.Encode(e, json.EncodeDateTime)
+		}
+	}
+}
+
+var jsonFieldsNameOfCategoryCoverageItem = [6]string{
+	0: "category",
+	1: "notice_count",
+	2: "result_notice_count",
+	3: "earliest_published_at",
+	4: "latest_published_at",
+	5: "dense_window_start",
+}
+
+// Decode decodes CategoryCoverageItem from json.
+func (s *CategoryCoverageItem) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode CategoryCoverageItem to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "category":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Str()
+				s.Category = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"category\"")
+			}
+		case "notice_count":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Int64()
+				s.NoticeCount = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_count\"")
+			}
+		case "result_notice_count":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Int64()
+				s.ResultNoticeCount = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"result_notice_count\"")
+			}
+		case "earliest_published_at":
+			if err := func() error {
+				s.EarliestPublishedAt.Reset()
+				if err := s.EarliestPublishedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"earliest_published_at\"")
+			}
+		case "latest_published_at":
+			if err := func() error {
+				s.LatestPublishedAt.Reset()
+				if err := s.LatestPublishedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"latest_published_at\"")
+			}
+		case "dense_window_start":
+			if err := func() error {
+				s.DenseWindowStart.Reset()
+				if err := s.DenseWindowStart.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"dense_window_start\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode CategoryCoverageItem")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000111,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfCategoryCoverageItem) {
+					name = jsonFieldsNameOfCategoryCoverageItem[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *CategoryCoverageItem) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *CategoryCoverageItem) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

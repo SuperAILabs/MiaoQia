@@ -690,11 +690,11 @@ portals:
     verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
     primary_domain: zfcg.gxzf.gov.cn
     alt_domains: []
-    status: active
+    status: deferred_access_review
     linked_source_id: guangxi-government-procurement
     tech:
       engine_family: zcy_json
-      access_mode: http_json
+      access_mode: auth_or_challenge_gated
       channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: null }
       endpoints:
         home_url: https://zfcg.gxzf.gov.cn/
@@ -703,14 +703,14 @@ portals:
         detail_url_pattern: "https://zfcg.gxzf.gov.cn/portal/detail?articleId={encoded_id}"
         sample_detail_url: https://zfcg.gxzf.gov.cn/portal/detail?articleId=nm3RWK72WMRD1EQ7wY5JKg%3D%3D
     probes:
-      last_probed_at: "2026-12-07"
+      last_probed_at: "2026-12-17"
       local_mac_result: "POST /portal/category 200 (77,350 total) -> detail 20,955B"
-      cn_vps_result: "Wave 8B active_on_prod (197 OS docs)"
-      detail_verified: true
-      blocker_reason: null
-      recheck_after: null
+      cn_vps_result: "HTTP 403 WAF block in acq_source_health since 2026-12-08"
+      detail_verified: false
+      blocker_reason: "http_403_waf_block"
+      recheck_after: "2027-01-17"
     priority: P0
-    notes: "ZCY 家族 Tier S：CN-VPS 零 WAF 直通。"
+    notes: "CN-VPS 自 2026-12-08 起在 ZCY 接口持续返回 HTTP 403 WAF 阻断，按门禁政策降级为 staged 并转入 deferred_access_review 定期复核。"
 
   # ==================== 21. 海南省 (460000) ====================
   - portal_id: prov-hainan-ggzy

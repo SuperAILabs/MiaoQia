@@ -37,7 +37,7 @@ def test_wave16a2_registry_documents_and_region_fallbacks():
         "sjtu-cg": "310000",
         "china-tower-cg": "100000",
     }
-    assert len(loaded) == 52
+    assert len(loaded) == 50
     assert "sysu-cg" not in loaded
     assert "china-post-cg" not in loaded
     for sid, region_code in expected.items():
@@ -228,6 +228,17 @@ def test_sjtu_cg_list_detail_pdf_attachment_and_cap():
     assert h.max_attachment_bytes == 15 * 1024 * 1024
     req1 = h.list_request("gg", WIN, 1)
     assert req1.url == "https://pboffice.sjtu.edu.cn/sfw_cms/e"
+    assert ("ops_uuid", "ead4b3c9fdc3e9249a77d85b02335735") in req1.form
+    with pytest.raises(ValueError, match="ops_uuid rotation"):
+        h.parse_list(
+            "gg",
+            FetchResponse(
+                200,
+                "application/json",
+                b'{"count":0,"perpage":0,"pageno":1,"start":0,"resultset":[],"totals":{},"queryId":null}',
+                req1.url,
+            ),
+        )
     guid = "15ee9f97-4561-4ea2-b732-93a6f1021ead"
     rec_id = "4a1d7195aeb201e5e2feef68686b4211"
     list_payload = {

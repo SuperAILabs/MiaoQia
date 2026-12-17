@@ -75,8 +75,15 @@ func TestGetCapabilitiesAuthBeforeCacheSingleflightTTLExternalDomainsAndGraceful
 					DeferredBlockerReasons: map[string]int{"login_required": 5},
 				},
 				Coverage: api.CapabilitiesCoverage{
-					TotalNotices:        140000,
-					TotalProjects:       80000,
+					TotalNotices:  140000,
+					TotalProjects: 80000,
+					ByCategory: []api.CategoryCoverage{
+						{
+							Category:          "medical_equipment",
+							NoticeCount:       7546,
+							ResultNoticeCount: 5268,
+						},
+					},
 					FillRates:           map[string]float64{"buyer_name": 0.99},
 					AllocationMethodMix: map[string]int64{"solo_award": 50},
 				},
@@ -138,6 +145,9 @@ func TestGetCapabilitiesAuthBeforeCacheSingleflightTTLExternalDomainsAndGraceful
 	}
 	if results[0].Limits.BatchObjectsMax != maxBatchObjects || results[0].Limits.BatchEvidenceMax != maxBatchEvidence {
 		t.Fatalf("unexpected limits: %+v", results[0].Limits)
+	}
+	if len(results[0].Coverage.ByCategory) != 1 || results[0].Coverage.ByCategory[0].Category != "medical_equipment" || results[0].Coverage.ByCategory[0].ResultNoticeCount != 5268 {
+		t.Fatalf("unexpected by_category: %+v", results[0].Coverage.ByCategory)
 	}
 	extByID := map[string]string{}
 	for _, ed := range results[0].ExternalDomains {

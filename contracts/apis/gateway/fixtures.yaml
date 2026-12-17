@@ -710,6 +710,18 @@ fixtures:
   - name: 省份覆盖拒绝负公告数
     valid: false
     patch: [{op: replace, path: /notice_count, value: -1}]
+- schema: CategoryCoverageItem
+  base:
+    category: medical_equipment
+    notice_count: 7546
+    result_notice_count: 5268
+    earliest_published_at: '2026-06-15T00:00:00Z'
+    latest_published_at: '2026-12-17T08:00:00Z'
+    dense_window_start: '2026-07-03T00:00:00Z'
+  cases:
+  - name: 品目覆盖拒绝负结果公告数
+    valid: false
+    patch: [{op: replace, path: /result_notice_count, value: -1}]
 - schema: CapabilitiesCoverageSummary
   base:
     total_notices: 143774
@@ -723,6 +735,13 @@ fixtures:
     by_province:
     - province_code: '330000'
       notice_count: 12000
+    by_category:
+    - category: medical_equipment
+      notice_count: 7546
+      result_notice_count: 5268
+      earliest_published_at: '2026-06-15T00:00:00Z'
+      latest_published_at: '2026-12-17T08:00:00Z'
+      dense_window_start: '2026-07-03T00:00:00Z'
     fill_rates:
       buyer_name: 0.897
       award_amount_cny: 0.7097

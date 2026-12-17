@@ -1808,6 +1808,7 @@ def check_inv07_parity_replay_and_smoke(
     opensearch_index: str = "mq-public-procurement-current",
     gateway_url: str | None = None,
     bearer: str | None = None,
+    bearer_file: str | Path | None = None,
     opensearch_ssl: ssl.SSLContext | None = None,
     gateway_ssl: ssl.SSLContext | None = None,
 ) -> dict[str, Any]:
@@ -2383,14 +2384,43 @@ def check_inv07_parity_replay_and_smoke(
     null_total_hits = 0
     global_analytics_total_projects: int | None = None
     global_project_drift_pct: float | None = None
+    capabilities_total_notices: int | None = None
+    capabilities_by_category_count: int | None = None
     project_parity_slices: dict[str, dict[str, Any]] = {}
     if gateway_url and bearer:
         headers = {"Authorization": f"Bearer {bearer}"}
-        st_stage, stage_body = http_json(
+        bf_str = str(bearer_file) if bearer_file else None
+        st_cap, cap_body = _gw_http_json(
+            "GET",
+            f"{gateway_url.rstrip('/')}/v1/capabilities",
+            headers=headers,
+            bearer_file=bf_str,
+            ssl_context=gateway_ssl,
+        )
+        if st_cap != 200 or not isinstance(cap_body, dict) or not isinstance(cap_body.get("coverage"), dict):
+            failures.append(f"GET /v1/capabilities HTTP {st_cap}")
+        else:
+            cap_cov = cap_body["coverage"]
+            if cap_cov.get("total_notices") is None:
+                failures.append("/v1/capabilities coverage.total_notices missing")
+            else:
+                capabilities_total_notices = int(cap_cov["total_notices"])
+                if os_active_count is not None and abs(capabilities_total_notices - os_active_count) > max_parity_drift:
+                    failures.append(
+                        f"/v1/capabilities total_notices ({capabilities_total_notices}) != OpenSearch active ({os_active_count})"
+                    )
+            by_cat = cap_cov.get("by_category")
+            if isinstance(by_cat, list):
+                capabilities_by_category_count = len(by_cat)
+            if (capabilities_total_notices or 0) > 0 and (not isinstance(by_cat, list) or len(by_cat) == 0):
+                failures.append("/v1/capabilities coverage.by_category empty with non-zero notices")
+
+        st_stage, stage_body = _gw_http_json(
             "POST",
             f"{gateway_url.rstrip('/')}/v1/search/analytics",
             payload={"query": {"kind": "notice"}, "dedup_mode": "stage", "top_n": 10},
             headers=headers,
+            bearer_file=bf_str,
             ssl_context=gateway_ssl,
         )
         if st_stage != 200 or not isinstance(stage_body, dict):
@@ -2742,6 +2772,8 @@ def check_inv07_parity_replay_and_smoke(
             "gateway_active_notices": gw_active_count,
             "gateway_stage_deduped_notices": gw_stage_deduped_count,
             "gateway_auto_total_notices": gw_auto_total_notices,
+            "capabilities_total_notices": capabilities_total_notices,
+            "capabilities_by_category_count": capabilities_by_category_count,
             "global_pg_distinct_clusters": global_pg_distinct_clusters,
             "global_analytics_total_projects": global_analytics_total_projects,
             "global_hll_precision_threshold": _GLOBAL_HLL_EXACT_THRESHOLD,
@@ -4111,6 +4143,7 @@ def run_invariant_gate(
                     opensearch_index=opensearch_index,
                     gateway_url=gateway_url,
                     bearer=_fresh_bearer(),
+                    bearer_file=bearer_file,
                     opensearch_ssl=opensearch_ssl,
                     gateway_ssl=gateway_ssl,
                 ),

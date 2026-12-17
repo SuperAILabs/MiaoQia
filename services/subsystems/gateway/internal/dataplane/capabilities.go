@@ -84,6 +84,28 @@ func (a CapabilitiesAdapter) ReadCapabilities(ctx context.Context) (*api.Capabil
 		byProvince = append(byProvince, item)
 	}
 
+	byCategory := make([]api.CategoryCoverage, 0, len(res.Coverage.ByCategory))
+	for _, cr := range res.Coverage.ByCategory {
+		item := api.CategoryCoverage{
+			Category:          cr.Category,
+			NoticeCount:       cr.NoticeCount,
+			ResultNoticeCount: cr.ResultNoticeCount,
+		}
+		if v, ok := cr.EarliestPublishedAt.Get(); ok {
+			t := v
+			item.EarliestPublishedAt = &t
+		}
+		if v, ok := cr.LatestPublishedAt.Get(); ok {
+			t := v
+			item.LatestPublishedAt = &t
+		}
+		if v, ok := cr.DenseWindowStart.Get(); ok {
+			t := v
+			item.DenseWindowStart = &t
+		}
+		byCategory = append(byCategory, item)
+	}
+
 	fillRates := make(map[string]float64, len(res.Coverage.FillRates))
 	for k, v := range res.Coverage.FillRates {
 		fillRates[k] = v
@@ -98,6 +120,7 @@ func (a CapabilitiesAdapter) ReadCapabilities(ctx context.Context) (*api.Capabil
 		TotalProjects:       res.Coverage.TotalProjects,
 		ByTrack:             byTrack,
 		ByProvince:          byProvince,
+		ByCategory:          byCategory,
 		FillRates:           fillRates,
 		AllocationMethodMix: allocMix,
 	}

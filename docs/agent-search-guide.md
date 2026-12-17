@@ -148,7 +148,7 @@
 - **`POST /v1/evidence/resolve`**：单次最多批量解析 **20 条** `ev_*` 原文证据，完整复用 4 级 `strictest` 展示降级（`full_text -> excerpt -> citation_only -> none`）与 `metadata_only` 片段剥离，支持父请求体幂等重放与逐项 `evidence_view` 配额计量及 `quota` 快照返回。
 - **`GET /v1/capabilities`**：无需逐探即可掌握平台实时数据覆盖清单（短缓存 `45s` TTL，鉴权严格在读缓存之前）：
   - **四口径数据源漏斗（`sources`）**：`configured_active` / `staged` / `deferred_access_review`（含 `deferred_blocker_reasons`） / `decommissioned` / `fetch_succeeded_7d` / `notices_produced_7d` / `currently_healthy` / `degraded` / `unavailable` / `revoked`；
-  - **覆蓋与填充率（`coverage`）**：全库有效 `total_notices` / `total_projects`、最早/最晚发布时间与 `dense_window_start`、按采购赛道 `by_track` 与省级行政区 `by_province` 分布、关键结构化字段 `fill_rates` 以及 `allocation_method_mix`；
+  - **覆蓋与填充率（`coverage`）**：全库有效 `total_notices` / `total_projects`、最早/最晚发布时间与 `dense_window_start`、按采购赛道 `by_track`、省级行政区 `by_province` 与品目 `by_category`（含 `result_notice_count` 与结果公告 `dense_window_start` 窗口）分布、关键结构化字段 `fill_rates` 以及 `allocation_method_mix`；
   - **检索索引与外部边界**：`search_index` 当前生效代际与时间、各外部域状态 `external_domains`（`INF-PROC` `connected`；`INF-ENTREG`/`INF-CRED`/`INF-INVP`/`INF-DRUG` 显式标为 `not_connected`）及接口硬上限 `limits`。
 - **`GET /v1/objects/{objectID}/sections/{section}`**：按分区按需读取采购项目（`pp_*`）详情：
   - `summary`：采购项目摘要与核心结构化字段（含 `project_stage`、`notice_count`、`budget`、`max_price`、`location`、`procurement_category`、`first_published_at`、`trading_system`、`method`、`agency`、`project_owner`，以及由项目标包与关联公告自动归并、联合体拆分去重后的 `winners` / `candidates` 与精确求和的 `award_amount`）；

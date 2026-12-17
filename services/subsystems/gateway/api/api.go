@@ -304,6 +304,16 @@ type ProvinceCoverage struct {
 	LatestPublishedAt   *time.Time `json:"latest_published_at,omitempty"`
 }
 
+// CategoryCoverage 描述单类采购品目的全库覆盖及中标/合同结果密度窗口。
+type CategoryCoverage struct {
+	Category            string     `json:"category"`
+	NoticeCount         int64      `json:"notice_count"`
+	ResultNoticeCount   int64      `json:"result_notice_count"`
+	EarliestPublishedAt *time.Time `json:"earliest_published_at,omitempty"`
+	LatestPublishedAt   *time.Time `json:"latest_published_at,omitempty"`
+	DenseWindowStart    *time.Time `json:"dense_window_start,omitempty"`
+}
+
 // CapabilitiesCoverage 描述全库覆盖量、时间跨度、字段填充率与口径分配结构。
 type CapabilitiesCoverage struct {
 	TotalNotices        int64              `json:"total_notices"`
@@ -313,6 +323,7 @@ type CapabilitiesCoverage struct {
 	DenseWindowStart    *time.Time         `json:"dense_window_start,omitempty"`
 	ByTrack             []TrackCoverage    `json:"by_track"`
 	ByProvince          []ProvinceCoverage `json:"by_province"`
+	ByCategory          []CategoryCoverage `json:"by_category,omitempty"`
 	FillRates           map[string]float64 `json:"fill_rates"`
 	AllocationMethodMix map[string]int64   `json:"allocation_method_mix,omitempty"`
 }

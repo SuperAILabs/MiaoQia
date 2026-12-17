@@ -15,18 +15,18 @@ import (
 
 var idempotencyKeyRE = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
 
-func validateBatchIdempotencyKey(raw string) (string, error) {
+func validateBatchIdempotencyKey(raw string) (string, bool, error) {
 	if raw == "" {
-		return requestKey(""), nil
+		return requestKey(""), false, nil
 	}
 	if !idempotencyKeyRE.MatchString(raw) {
-		return "", &Error{
+		return "", false, &Error{
 			Status: 400,
 			Code:   "invalid_idempotency_key",
 			Detail: "Idempotency-Key 须为 16-128 位字母、数字、下划线或连字符",
 		}
 	}
-	return raw, nil
+	return raw, true, nil
 }
 
 // deriveSubKey 为批量请求中的每个目标项生成确定性的 51 字符子幂等键，避免 commerce_view_attempts 自冲突 409。

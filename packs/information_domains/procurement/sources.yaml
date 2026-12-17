@@ -91,7 +91,8 @@ sources:
     access: {min_interval_seconds: 4, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 40}
   - source_id: guangxi-government-procurement
-    admission: active
+    # CN VPS HTTP 403 WAF block since 2026-12-08; demoted to staged & tracked under deferred_access_review.
+    admission: staged
     handler: miaoqia_pack_procurement.sources.zcy_portal:GuangxiGovernmentProcurement
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2, backfill_max_pages: 8}
@@ -221,7 +222,8 @@ sources:
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 15}
   - source_id: chnenergy-bidding
-    admission: active
+    # CN VPS HTTP 403 WAF block since 2026-12-10; demoted to staged & tracked under deferred_access_review.
+    admission: staged
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:ChnEnergyBidding
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2, backfill_max_pages: 5}

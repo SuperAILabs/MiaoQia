@@ -125,6 +125,7 @@ class Snapshot:
                     "degraded": 0,
                     "unavailable": 0,
                     "health_status": "ok",
+                    "approved_source_ids": [],
                 }
             row = self.conn.execute(
                 text("""
@@ -151,7 +152,12 @@ class Snapshot:
                         COUNT(*) FILTER (
                             WHERE NOT COALESCE(r.revoked, false)
                               AND (h.state = 'unavailable' OR h.state IS NULL OR s.state = 'blocked')
-                        )::bigint AS unavailable
+                        )::bigint AS unavailable,
+                        COALESCE(
+                            array_agg(t.source_id ORDER BY t.source_id)
+                            FILTER (WHERE s.source_id IS NOT NULL AND NOT COALESCE(r.revoked, false)),
+                            ARRAY[]::text[]
+                        ) AS approved_source_ids
                     FROM targets t
                     LEFT JOIN public.acq_sources s USING (source_id)
                     LEFT JOIN acq_rights.public_source_state r USING (source_id)
@@ -179,7 +185,12 @@ class Snapshot:
                         COUNT(*) FILTER (
                             WHERE s.state = 'active' AND NOT COALESCE(r.revoked, false)
                               AND (h.state = 'unavailable' OR h.state IS NULL)
-                        )::bigint AS unavailable
+                        )::bigint AS unavailable,
+                        COALESCE(
+                            array_agg(s.source_id ORDER BY s.source_id)
+                            FILTER (WHERE s.state = 'active' AND NOT COALESCE(r.revoked, false)),
+                            ARRAY[]::text[]
+                        ) AS approved_source_ids
                     FROM public.acq_sources s
                     LEFT JOIN acq_rights.public_source_state r USING (source_id)
                     LEFT JOIN public.acq_source_health h USING (source_id)
@@ -192,6 +203,7 @@ class Snapshot:
             "degraded": int(row["degraded"] or 0),
             "unavailable": int(row["unavailable"] or 0),
             "health_status": "ok",
+            "approved_source_ids": [str(x) for x in (row["approved_source_ids"] or ())],
         }
 
     def versions(self, source):

@@ -1470,6 +1470,7 @@ type CapabilitiesReadCoverage struct {
 	DenseWindowStart    OptDateTime                                    `json:"dense_window_start"`
 	ByTrack             []CapabilitiesReadCoverageByTrackItem          `json:"by_track"`
 	ByProvince          []CapabilitiesReadCoverageByProvinceItem       `json:"by_province"`
+	ByCategory          []CapabilitiesReadCoverageByCategoryItem       `json:"by_category"`
 	FillRates           CapabilitiesReadCoverageFillRates              `json:"fill_rates"`
 	AllocationMethodMix OptCapabilitiesReadCoverageAllocationMethodMix `json:"allocation_method_mix"`
 }
@@ -1507,6 +1508,11 @@ func (s *CapabilitiesReadCoverage) GetByTrack() []CapabilitiesReadCoverageByTrac
 // GetByProvince returns the value of ByProvince.
 func (s *CapabilitiesReadCoverage) GetByProvince() []CapabilitiesReadCoverageByProvinceItem {
 	return s.ByProvince
+}
+
+// GetByCategory returns the value of ByCategory.
+func (s *CapabilitiesReadCoverage) GetByCategory() []CapabilitiesReadCoverageByCategoryItem {
+	return s.ByCategory
 }
 
 // GetFillRates returns the value of FillRates.
@@ -1554,6 +1560,11 @@ func (s *CapabilitiesReadCoverage) SetByProvince(val []CapabilitiesReadCoverageB
 	s.ByProvince = val
 }
 
+// SetByCategory sets the value of ByCategory.
+func (s *CapabilitiesReadCoverage) SetByCategory(val []CapabilitiesReadCoverageByCategoryItem) {
+	s.ByCategory = val
+}
+
 // SetFillRates sets the value of FillRates.
 func (s *CapabilitiesReadCoverage) SetFillRates(val CapabilitiesReadCoverageFillRates) {
 	s.FillRates = val
@@ -1573,6 +1584,75 @@ func (s *CapabilitiesReadCoverageAllocationMethodMix) init() CapabilitiesReadCov
 		*s = m
 	}
 	return m
+}
+
+type CapabilitiesReadCoverageByCategoryItem struct {
+	Category            string      `json:"category"`
+	NoticeCount         int64       `json:"notice_count"`
+	ResultNoticeCount   int64       `json:"result_notice_count"`
+	EarliestPublishedAt OptDateTime `json:"earliest_published_at"`
+	LatestPublishedAt   OptDateTime `json:"latest_published_at"`
+	DenseWindowStart    OptDateTime `json:"dense_window_start"`
+}
+
+// GetCategory returns the value of Category.
+func (s *CapabilitiesReadCoverageByCategoryItem) GetCategory() string {
+	return s.Category
+}
+
+// GetNoticeCount returns the value of NoticeCount.
+func (s *CapabilitiesReadCoverageByCategoryItem) GetNoticeCount() int64 {
+	return s.NoticeCount
+}
+
+// GetResultNoticeCount returns the value of ResultNoticeCount.
+func (s *CapabilitiesReadCoverageByCategoryItem) GetResultNoticeCount() int64 {
+	return s.ResultNoticeCount
+}
+
+// GetEarliestPublishedAt returns the value of EarliestPublishedAt.
+func (s *CapabilitiesReadCoverageByCategoryItem) GetEarliestPublishedAt() OptDateTime {
+	return s.EarliestPublishedAt
+}
+
+// GetLatestPublishedAt returns the value of LatestPublishedAt.
+func (s *CapabilitiesReadCoverageByCategoryItem) GetLatestPublishedAt() OptDateTime {
+	return s.LatestPublishedAt
+}
+
+// GetDenseWindowStart returns the value of DenseWindowStart.
+func (s *CapabilitiesReadCoverageByCategoryItem) GetDenseWindowStart() OptDateTime {
+	return s.DenseWindowStart
+}
+
+// SetCategory sets the value of Category.
+func (s *CapabilitiesReadCoverageByCategoryItem) SetCategory(val string) {
+	s.Category = val
+}
+
+// SetNoticeCount sets the value of NoticeCount.
+func (s *CapabilitiesReadCoverageByCategoryItem) SetNoticeCount(val int64) {
+	s.NoticeCount = val
+}
+
+// SetResultNoticeCount sets the value of ResultNoticeCount.
+func (s *CapabilitiesReadCoverageByCategoryItem) SetResultNoticeCount(val int64) {
+	s.ResultNoticeCount = val
+}
+
+// SetEarliestPublishedAt sets the value of EarliestPublishedAt.
+func (s *CapabilitiesReadCoverageByCategoryItem) SetEarliestPublishedAt(val OptDateTime) {
+	s.EarliestPublishedAt = val
+}
+
+// SetLatestPublishedAt sets the value of LatestPublishedAt.
+func (s *CapabilitiesReadCoverageByCategoryItem) SetLatestPublishedAt(val OptDateTime) {
+	s.LatestPublishedAt = val
+}
+
+// SetDenseWindowStart sets the value of DenseWindowStart.
+func (s *CapabilitiesReadCoverageByCategoryItem) SetDenseWindowStart(val OptDateTime) {
+	s.DenseWindowStart = val
 }
 
 type CapabilitiesReadCoverageByProvinceItem struct {

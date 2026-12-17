@@ -1450,6 +1450,33 @@ components:
         latest_published_at:
           type: string
           format: date-time
+    CategoryCoverageItem:
+      type: object
+      additionalProperties: false
+      required: [category, notice_count, result_notice_count]
+      properties:
+        category:
+          type: string
+          minLength: 1
+          maxLength: 64
+        notice_count:
+          type: integer
+          format: int64
+          minimum: 0
+        result_notice_count:
+          type: integer
+          format: int64
+          minimum: 0
+        earliest_published_at:
+          type: string
+          format: date-time
+        latest_published_at:
+          type: string
+          format: date-time
+        dense_window_start:
+          type: string
+          format: date-time
+          description: Result-notice (award/contract) p5 earliest timestamp for this category
     CapabilitiesCoverageSummary:
       type: object
       additionalProperties: false
@@ -1482,6 +1509,11 @@ components:
           maxItems: 64
           items:
             $ref: '#/components/schemas/ProvinceCoverageItem'
+        by_category:
+          type: array
+          maxItems: 64
+          items:
+            $ref: '#/components/schemas/CategoryCoverageItem'
         fill_rates:
           type: object
           additionalProperties:

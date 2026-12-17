@@ -153,8 +153,9 @@ func TestSearchAndAnalyticsCoverageContextAndFailClosedStripping(t *testing.T) {
 		t.Fatalf("Search page1: %v", err)
 	}
 	if page1.CoverageContext == nil || page1.CoverageContext.MatchedSourceCount != 7 ||
-		page1.CoverageContext.ActiveSourceCount != 15 ||
+		page1.CoverageContext.ActiveSourceCount != 2 ||
 		page1.CoverageContext.SourceHealthSummary == nil ||
+		page1.CoverageContext.SourceHealthSummary.ConfiguredActive != 15 ||
 		page1.CoverageContext.MatchedEarliestAt == nil {
 		t.Fatalf("unexpected page1 coverage_context: %+v", page1.CoverageContext)
 	}

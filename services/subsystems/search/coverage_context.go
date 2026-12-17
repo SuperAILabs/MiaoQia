@@ -196,13 +196,10 @@ func enrichCoverageContext(ctx context.Context, auth any, cov *api.PublicCoverag
 		return
 	}
 	if provider, ok := auth.(api.PublicSourceHealthProvider); ok {
-		health, cfgActive := provider.SourceHealth(ctx)
+		health, _ := provider.SourceHealth(ctx)
 		if health != nil {
 			copyHealth := *health
 			cov.SourceHealthSummary = &copyHealth
-		}
-		if cfgActive > cov.ActiveSourceCount {
-			cov.ActiveSourceCount = cfgActive
 		}
 	}
 	if stripped {

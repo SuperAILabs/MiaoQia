@@ -150,6 +150,25 @@ class _MockServer:
                 elif self.path.startswith("/v1/evidence/"):
                     evid = self.path.split("/")[-1]
                     self._send(200, {"evidence_id": evid, "source": {"url": "https://example.gov.cn/n/1"}})
+                elif self.path == "/v1/capabilities":
+                    self._send(
+                        s.get("capabilities_status", 200),
+                        s.get(
+                            "capabilities_body",
+                            {
+                                "coverage": {
+                                    "total_notices": s["active_count"],
+                                    "by_category": [
+                                        {
+                                            "category": "medical_equipment",
+                                            "notice_count": s["active_count"],
+                                            "result_notice_count": s["active_count"],
+                                        }
+                                    ],
+                                }
+                            },
+                        ),
+                    )
                 elif self.path == "/_nodes/stats/jvm":
                     self._send(200, {"nodes": {"n1": {"jvm": {"mem": {
                         "heap_used_in_bytes": 268435456,
@@ -918,6 +937,13 @@ def test_inv07_scopes_conflicts_to_active_generation_and_allows_page2_null_total
         def do_GET(self):  # noqa: N802
             if self.path == "/openapi.json":
                 raw = json.dumps({"paths": {"/v1/search": {}}}).encode()
+            elif self.path == "/v1/capabilities":
+                raw = json.dumps({
+                    "coverage": {
+                        "total_notices": 1,
+                        "by_category": [{"category": "medical_equipment", "notice_count": 1, "result_notice_count": 1}],
+                    }
+                }).encode()
             elif self.path.startswith("/v1/notices/"):
                 raw = json.dumps({"notice_id": self.path.split("/")[-1], "version": 1}).encode()
             else:
@@ -1244,6 +1270,13 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
                 def do_GET(self):  # noqa: N802
                     if self.path == "/openapi.json":
                         raw = json.dumps({"paths": {"/v1/search": {}}}).encode()
+                    elif self.path == "/v1/capabilities":
+                        raw = json.dumps({
+                            "coverage": {
+                                "total_notices": os_raw_total,
+                                "by_category": [{"category": "medical_equipment", "notice_count": os_raw_total, "result_notice_count": 1}],
+                            }
+                        }).encode()
                     elif self.path.startswith("/v1/notices/"):
                         nid = self.path.split("/")[-1]
                         raw = json.dumps({"notice_id": nid, "version": 1}).encode()
@@ -1541,6 +1574,13 @@ def test_wave18a_inv07_multilot_and_inv04_analytics_guard(gate_dbs):
             def do_GET(self):  # noqa: N802
                 if self.path == "/openapi.json":
                     raw = json.dumps({"paths": {"/v1/search": {}}}).encode()
+                elif self.path == "/v1/capabilities":
+                    raw = json.dumps({
+                        "coverage": {
+                            "total_notices": 3,
+                            "by_category": [{"category": "medical_equipment", "notice_count": 3, "result_notice_count": 1}],
+                        }
+                    }).encode()
                 elif self.path.startswith("/v1/notices/"):
                     raw = json.dumps({"notice_id": self.path.split("/")[-1], "version": 1}).encode()
                 elif self.path.startswith("/v1/organizations/lookup"):
@@ -2967,6 +3007,32 @@ def test_inv07_os_retracted_pp_and_stale_project_id_drift(gate_dbs):
             )
             assert r_missing["status"] == "FAIL"
             assert r_missing["metrics"]["os_stale_project_id_drift"] == 1
+
+            # Capabilities parity gate: drift vs OpenSearch or empty by_category fails INV-07
+            seeded["state"]["os_drift_hits"] = [
+                {"_source": {"ref": {"kind": "notice", "id": seeded["f_id"]}}, "fields": {}}
+            ]
+            seeded["state"]["capabilities_body"] = {
+                "coverage": {
+                    "total_notices": 99,
+                    "by_category": [{"category": "medical_equipment", "notice_count": 99, "result_notice_count": 1}],
+                }
+            }
+            r_cap_drift = check_inv07_parity_replay_and_smoke(
+                dom_db, excluded_sources={"excluded-src"}, opensearch_url=srv.url, gateway_url=srv.url, bearer="tok", cross_surface_samples=1,
+            )
+            assert r_cap_drift["status"] == "FAIL"
+            assert r_cap_drift["metrics"]["capabilities_total_notices"] == 99
+            assert any("/v1/capabilities total_notices (99) != OpenSearch active (1)" in f for f in r_cap_drift["failures"])
+
+            seeded["state"]["capabilities_body"] = {
+                "coverage": {"total_notices": 1, "by_category": []}
+            }
+            r_cap_cat = check_inv07_parity_replay_and_smoke(
+                dom_db, excluded_sources={"excluded-src"}, opensearch_url=srv.url, gateway_url=srv.url, bearer="tok", cross_surface_samples=1,
+            )
+            assert r_cap_cat["status"] == "FAIL"
+            assert any("by_category empty" in f for f in r_cap_cat["failures"])
     finally:
         dom_db.close()
 

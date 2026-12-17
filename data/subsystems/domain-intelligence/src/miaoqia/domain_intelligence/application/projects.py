@@ -953,6 +953,37 @@ def _sum_money_dicts(amts: list[dict]) -> dict | None:
     return {"value": _format_decimal_str(total), "currency": next(iter(currencies)), "prov": first_prov}
 
 
+def _has_buyer(notice: dict | None) -> bool:
+    return bool(isinstance(notice, dict) and (((notice.get("buyer") or {}).get("name_raw") or "").strip()))
+
+
+def _has_explicit_lots(notice: dict | None) -> bool:
+    if not isinstance(notice, dict):
+        return False
+    lots = [l for l in (notice.get("lots") or ()) if isinstance(l, dict)]
+    if len(lots) > 1:
+        return True
+    for lot in lots:
+        if ((lot.get("name") or {}).get("value") or "").strip():
+            return True
+        lkey = str(lot.get("lot_key") or "").strip()
+        if lkey and lkey not in ("1", "default"):
+            return True
+    return False
+
+
+def _has_winners(notice: dict | None) -> bool:
+    if not isinstance(notice, dict):
+        return False
+    for lot in notice.get("lots") or ():
+        if not isinstance(lot, dict):
+            continue
+        for br in lot.get("bid_results") or ():
+            if isinstance(br, dict) and br.get("is_winner") is True:
+                return True
+    return False
+
+
 def _win_dedupe_pair(br: dict) -> tuple[str, str] | None:
     name = re.sub(r"[\s()（）]+", "", ((br.get("bidder") or {}).get("name_raw") or "").strip())
     pr = br.get("price")
@@ -3979,16 +4010,20 @@ def aggregate_notice(
                     )
                     old_snap = old_member.get("snapshot_ref") if isinstance(old_member, dict) else None
                     new_snap = notice.get("snapshot_ref")
-                    is_detail_amount_fill = (
+                    is_detail_fill = (
                         isinstance(old_member, dict)
-                        and not old_has_amount
-                        and new_has_amount
                         and bool(old_snap)
                         and bool(new_snap)
                         and old_snap != new_snap
+                        and (
+                            (not old_has_amount and new_has_amount)
+                            or (not _has_buyer(old_member) and _has_buyer(notice))
+                            or (not _has_explicit_lots(old_member) and _has_explicit_lots(notice))
+                            or (not _has_winners(old_member) and _has_winners(notice))
+                        )
                     )
                     rejoin_or_revive = prior_retracted or not notice_in_members
-                    if rejoin_or_revive or stage_diff or (not conflicting_code and (is_llm_clean or is_rule_upgrade or is_detail_amount_fill)):
+                    if rejoin_or_revive or stage_diff or (not conflicting_code and (is_llm_clean or is_rule_upgrade or is_detail_fill)):
                         project = _write_project(
                             conn, revision, notice, prior_pid, updated_members, prev, proj_row.source_id, proj_row.source_key,
                             body_prev=None if prior_retracted else prev,

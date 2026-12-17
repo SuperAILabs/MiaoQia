@@ -99,9 +99,10 @@ class DomainCapabilitiesReader:
         )
         self._lock = threading.Lock()
         self._refresh_lock = threading.Lock()
-        self._health_cache: dict[str, Any] | None = None
+        self._health_cache: tuple[dict[str, Any], tuple[str, ...]] | None = None
         self._health_expires = 0.0
         self._coverage_cache: tuple[dict[str, Any], int] | None = None
+        self._coverage_approved_ids: tuple[str, ...] | None = None
         self._coverage_expires = 0.0
         self._cache_expires = 0.0
         self._cache_payload: dict[str, Any] | None = None
@@ -127,7 +128,7 @@ class DomainCapabilitiesReader:
                     return json.loads(json.dumps(self._cache_payload, ensure_ascii=False))
             return self._read_uncached(deadline=deadline)
 
-    def _read_health(self, active_ids: list[str], *, deadline=None) -> dict[str, Any]:
+    def _read_health(self, active_ids: list[str], *, deadline=None) -> tuple[dict[str, Any], tuple[str, ...]]:
         health = {
             "fetch_succeeded_7d": 0,
             "currently_healthy": 0,
@@ -136,6 +137,8 @@ class DomainCapabilitiesReader:
             "revoked": 0,
             "health_status": "unavailable",
         }
+        active_set = set(active_ids)
+        approved = tuple(sorted(active_set))
         if self.rights is not None:
             try:
                 res = self.rights.health(active_ids, deadline=deadline)
@@ -148,14 +151,41 @@ class DomainCapabilitiesReader:
                         "revoked": int(res.get("revoked") or 0),
                         "health_status": str(res.get("health_status") or "ok"),
                     }
+                    raw_approved = res.get("approved_source_ids")
+                    if isinstance(raw_approved, list):
+                        approved = tuple(
+                            sorted({str(s) for s in raw_approved if isinstance(s, str) and s in active_set})
+                        )
             except Exception:
                 pass
-        return health
+        return health, approved
 
-    def _read_coverage(self, *, deadline=None) -> tuple[dict[str, Any], int]:
+    def _read_coverage(self, approved_ids: tuple[str, ...], *, deadline=None) -> tuple[dict[str, Any], int]:
+        if not approved_ids:
+            return {
+                "total_notices": 0,
+                "total_projects": 0,
+                "by_track": [],
+                "by_province": [],
+                "by_category": [],
+                "fill_rates": {
+                    "buyer_name": 0.0,
+                    "project_code": 0.0,
+                    "budget_cny": 0.0,
+                    "award_amount_cny": 0.0,
+                    "winner_names": 0.0,
+                    "region_code": 0.0,
+                    "bid_submission_at": 0.0,
+                    "brands": 0.0,
+                    "categories": 0.0,
+                },
+                "allocation_method_mix": {},
+            }, 0
+
+        params = {"approved_ids": list(approved_ids)}
         with self.dom_db.tx(deadline=deadline) as conn:
             if deadline is None:
-                conn.execute(text("SET LOCAL statement_timeout = '3500ms'"))
+                conn.execute(text("SET LOCAL statement_timeout = '4000ms'"))
             overall = conn.execute(
                 text("""
                     SELECT
@@ -174,20 +204,28 @@ class DomainCapabilitiesReader:
                         COUNT(*) FILTER (WHERE COALESCE(cardinality(c.brands), 0) > 0)::bigint AS fill_brands,
                         COUNT(*) FILTER (WHERE COALESCE(cardinality(c.categories), 0) > 0)::bigint AS fill_categories
                     FROM dom_proc_notices_current c
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM dom_fact_retractions fr WHERE fr.fact_id = c.fact_id
-                    )
-                """)
+                    WHERE c.source_id = ANY(CAST(:approved_ids AS text[]))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = c.fact_id
+                            AND fr.fact_version >= c.current_version
+                      )
+                """),
+                params,
             ).mappings().one()
 
             dense_window_start = conn.execute(
                 text("""
                     SELECT percentile_disc(0.05) WITHIN GROUP (ORDER BY c.published_at)
                     FROM dom_proc_notices_current c
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM dom_fact_retractions fr WHERE fr.fact_id = c.fact_id
-                    )
-                """)
+                    WHERE c.source_id = ANY(CAST(:approved_ids AS text[]))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = c.fact_id
+                            AND fr.fact_version >= c.current_version
+                      )
+                """),
+                params,
             ).scalar_one_or_none()
 
             track_rows = conn.execute(
@@ -199,12 +237,16 @@ class DomainCapabilitiesReader:
                         MAX(c.published_at) AS latest_published_at,
                         percentile_disc(0.05) WITHIN GROUP (ORDER BY c.published_at) AS dense_window_start
                     FROM dom_proc_notices_current c
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM dom_fact_retractions fr WHERE fr.fact_id = c.fact_id
-                    )
+                    WHERE c.source_id = ANY(CAST(:approved_ids AS text[]))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = c.fact_id
+                            AND fr.fact_version >= c.current_version
+                      )
                     GROUP BY 1
                     ORDER BY notice_count DESC, track ASC
-                """)
+                """),
+                params,
             ).mappings().all()
 
             province_rows = conn.execute(
@@ -215,26 +257,59 @@ class DomainCapabilitiesReader:
                         MIN(c.published_at) AS earliest_published_at,
                         MAX(c.published_at) AS latest_published_at
                     FROM dom_proc_notices_current c
-                    WHERE c.region_code ~ '^[0-9]{6}$'
+                    WHERE c.source_id = ANY(CAST(:approved_ids AS text[]))
+                      AND c.region_code ~ '^[0-9]{6}$'
                       AND NOT EXISTS (
-                          SELECT 1 FROM dom_fact_retractions fr WHERE fr.fact_id = c.fact_id
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = c.fact_id
+                            AND fr.fact_version >= c.current_version
                       )
                     GROUP BY 1
                     ORDER BY notice_count DESC, province_code ASC
                     LIMIT 34
-                """)
+                """),
+                params,
+            ).mappings().all()
+
+            category_rows = conn.execute(
+                text("""
+                    SELECT
+                        cat AS category,
+                        COUNT(*)::bigint AS notice_count,
+                        COUNT(*) FILTER (WHERE c.notice_type IN ('award', 'contract'))::bigint AS result_notice_count,
+                        MIN(c.published_at) AS earliest_published_at,
+                        MAX(c.published_at) AS latest_published_at,
+                        percentile_disc(0.05) WITHIN GROUP (ORDER BY c.published_at)
+                            FILTER (WHERE c.notice_type IN ('award', 'contract')) AS dense_window_start
+                    FROM dom_proc_notices_current c
+                    CROSS JOIN LATERAL unnest(c.categories) AS cat
+                    WHERE c.source_id = ANY(CAST(:approved_ids AS text[]))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = c.fact_id
+                            AND fr.fact_version >= c.current_version
+                      )
+                    GROUP BY 1
+                    ORDER BY notice_count DESC, category ASC
+                    LIMIT 32
+                """),
+                params,
             ).mappings().all()
 
             alloc_rows = conn.execute(
                 text("""
                     SELECT al.allocation_method, COUNT(*)::bigint AS row_count
                     FROM dom_award_lines al
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM dom_fact_retractions fr WHERE fr.fact_id = al.fact_id
-                    )
+                    WHERE al.source_id = ANY(CAST(:approved_ids AS text[]))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = al.fact_id
+                            AND fr.fact_version >= al.fact_version
+                      )
                     GROUP BY al.allocation_method
                     ORDER BY row_count DESC, al.allocation_method ASC
-                """)
+                """),
+                params,
             ).mappings().all()
 
         total_n = int(overall["total_notices"] or 0)
@@ -277,6 +352,21 @@ class DomainCapabilitiesReader:
                 entry["latest_published_at"] = ts
             by_province.append(entry)
 
+        by_category: list[dict[str, Any]] = []
+        for cr in category_rows:
+            entry = {
+                "category": str(cr["category"]),
+                "notice_count": int(cr["notice_count"] or 0),
+                "result_notice_count": int(cr["result_notice_count"] or 0),
+            }
+            if ts := _isoformat_utc(cr["earliest_published_at"]):
+                entry["earliest_published_at"] = ts
+            if ts := _isoformat_utc(cr["latest_published_at"]):
+                entry["latest_published_at"] = ts
+            if ts := _isoformat_utc(cr["dense_window_start"]):
+                entry["dense_window_start"] = ts
+            by_category.append(entry)
+
         alloc_mix = {str(r["allocation_method"]): int(r["row_count"] or 0) for r in alloc_rows}
 
         coverage: dict[str, Any] = {
@@ -284,6 +374,7 @@ class DomainCapabilitiesReader:
             "total_projects": int(overall["total_projects"] or 0),
             "by_track": by_track,
             "by_province": by_province,
+            "by_category": by_category,
             "fill_rates": fill_rates,
             "allocation_method_mix": alloc_mix,
         }
@@ -301,14 +392,19 @@ class DomainCapabilitiesReader:
         now = time.monotonic()
 
         if self._health_cache is None or now >= self._health_expires:
-            health = self._read_health(active_ids, deadline=deadline)
-            self._health_cache = health
+            health, approved_ids = self._read_health(active_ids, deadline=deadline)
+            self._health_cache = (health, approved_ids)
             self._health_expires = time.monotonic() + self.ttl_seconds
         else:
-            health = self._health_cache
+            health, approved_ids = self._health_cache
 
-        if self._coverage_cache is None or now >= self._coverage_expires:
-            self._coverage_cache = self._read_coverage(deadline=deadline)
+        if (
+            self._coverage_cache is None
+            or now >= self._coverage_expires
+            or approved_ids != self._coverage_approved_ids
+        ):
+            self._coverage_cache = self._read_coverage(approved_ids, deadline=deadline)
+            self._coverage_approved_ids = approved_ids
             self._coverage_expires = time.monotonic() + self.coverage_ttl_seconds
         coverage, notices_produced_7d = self._coverage_cache
 

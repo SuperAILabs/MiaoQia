@@ -572,4 +572,57 @@ def test_db_prune_gc_abandoned_generations_real_pg(prune_dbs, tmp_path: Path):
         assert c.execute("SELECT count(*) FROM sea_public_event").fetchone()[0] == 0
 
 
+def test_db_prune_gw_batch_attempts_14d_real_pg():
+    admin = os.environ.get("MIAOQIA_TEST_PG")
+    if not admin:
+        pytest.skip("未设置 MIAOQIA_TEST_PG")
+    name = f"prngw{int(time.time()) % 100000}_{random.randint(0, 99999):05d}"
+    with psycopg.connect(admin, autocommit=True) as c:
+        c.execute(f"CREATE ROLE {name}_owner LOGIN PASSWORD 'pw'")
+        c.execute(f"CREATE ROLE {name}_app LOGIN PASSWORD 'pw'")
+        c.execute(f"CREATE DATABASE {name} OWNER {name}_owner")
+    owner_dsn = _db_url(admin, f"{name}_owner", name)
+    try:
+        kernel_ddl = KERNEL_SQL.read_text(encoding="utf-8")
+        batch_sql_path = REPO / "services" / "subsystems" / "gateway" / "migrations" / "00001_batch_attempts.sql"
+        batch_sql = batch_sql_path.read_text(encoding="utf-8").split("-- +goose Down")[0]
+        batch_sql = batch_sql.replace("-- +goose Up", "").replace("-- +goose ENVSUB ON", "").replace("-- +goose ENVSUB OFF", "")
+        batch_sql = batch_sql.replace("${MIAOQIA_DB_APP_ROLE}", f"{name}_app")
+        with psycopg.connect(owner_dsn, autocommit=True) as c:
+            c.execute(kernel_ddl)
+            c.execute(batch_sql)
+            now = datetime.now(timezone.utc)
+            c.execute(
+                """
+                INSERT INTO gw_batch_attempts (tenant_id, actor, operation, request_key, fingerprint, created_at)
+                VALUES
+                  ('tnt_01JAAAAAAAAAAAAAAAAAAAAAAA', 'usr_1', 'objects_batch', 'key_old_14d_expired_01', repeat('a', 64), %s),
+                  ('tnt_01JAAAAAAAAAAAAAAAAAAAAAAA', 'usr_1', 'evidence_resolve', 'key_fresh_recent_0001', repeat('b', 64), %s)
+                """,
+                (now - timedelta(hours=340), now - timedelta(hours=24)),
+            )
+
+        dry = run_db_prune(db_dsns={"gwy": owner_dsn}, execute=False)
+        assert dry["databases"]["gwy"]["tables"]["gw_batch_attempts"]["eligible"] == 1
+        assert dry["databases"]["gwy"]["tables"]["gw_batch_attempts"]["deleted"] == 0
+
+        res = run_db_prune(db_dsns={"gwy": owner_dsn}, execute=True)
+        assert res["databases"]["gwy"]["tables"]["gw_batch_attempts"]["deleted"] == 1
+        with psycopg.connect(owner_dsn) as c:
+            rem = [r[0] for r in c.execute("SELECT request_key FROM gw_batch_attempts").fetchall()]
+            assert rem == ["key_fresh_recent_0001"]
+    finally:
+        try:
+            with psycopg.connect(admin, autocommit=True) as c:
+                c.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+                    (name,),
+                )
+                c.execute(f"DROP DATABASE IF EXISTS {name}")
+                c.execute(f"DROP ROLE IF EXISTS {name}_app")
+                c.execute(f"DROP ROLE IF EXISTS {name}_owner")
+        except Exception:
+            pass
+
+
 

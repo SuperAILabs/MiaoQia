@@ -217,11 +217,11 @@ portals:
     verticals: [energy_power, oil_chem_mining, construction_epc, general_goods_services]
     primary_domain: www.chnenergybidding.com.cn
     alt_domains: []
-    status: active
+    status: deferred_access_review
     linked_source_id: chnenergy-bidding
     tech:
       engine_family: custom_html
-      access_mode: http_html
+      access_mode: auth_or_challenge_gated
       channels: { tender: true, award: null, candidate: null, contract: null, amendment: true, termination: null }
       endpoints:
         home_url: https://www.chnenergybidding.com.cn/bidweb/
@@ -230,14 +230,14 @@ portals:
         detail_url_pattern: "https://www.chnenergybidding.com.cn/bidweb/001/.../{date}/{uuid}.html"
         sample_detail_url: https://www.chnenergybidding.com.cn/bidweb/001/001001/001001001/20261203/a8d06fa5-1ab0-4715-8f58-504c4519bb52.html
     probes:
-      last_probed_at: "2026-12-07"
+      last_probed_at: "2026-12-17"
       local_mac_result: "HTTP 200 HTML + .jspx day/week feeds (4,502 chars)"
-      cn_vps_result: "Wave 8B active_on_prod (47 OS docs)"
-      detail_verified: true
-      blocker_reason: null
-      recheck_after: null
+      cn_vps_result: "HTTP 403 WAF block in acq_source_health since 2026-12-10"
+      detail_verified: false
+      blocker_reason: "http_403_waf_block"
+      recheck_after: "2027-01-17"
     priority: P0
-    notes: "支持 searchdayList.jspx / searchweekList.jspx；仅导航栏含登录链接，公告正文完全公开。"
+    notes: "CN-VPS 自 2026-12-10 起持续触发 HTTP 403 WAF 阻断，按门禁政策降级为 staged 并转入 deferred_access_review 定期复核。"
 
   - portal_id: soe-china-tender
     name: 中国通用招标网（中国通用技术集团）
