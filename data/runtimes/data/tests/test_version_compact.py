@@ -622,3 +622,58 @@ def test_s3_archive_sink_get_bytes_roundtrip(monkeypatch):
     assert sink.get_bytes("run1/manifest.json") == b'{"ok":true}'
 
 
+def test_c1_cold_archive_verify_legacy_manifest_without_pk_fingerprint(tmp_path: Path):
+    """Legacy C.1 manifests lacking pk_fingerprint must still verify SHA-256/sizes/rows and compute md5_64x2."""
+    import hashlib
+
+    ev_ref = ids.new("ev")
+    fact1 = ids.new("ntc")
+    fact2 = ids.new("ntc")
+    sink = LocalArchiveSink(tmp_path / "legacy-arch", "archives/c1-version-compaction")
+    raw_lines = (
+        json.dumps({"fact_id": fact1, "version": 1, "req": ev_ref}) + "\n"
+        + json.dumps({"fact_id": fact2, "version": 2}) + "\n"
+    ).encode("utf-8")
+    comp = zstd.compress(raw_lines)
+    part_key = "20261213T123033Z-legacy/dom_version_requirements/part-00000.jsonl.zst"
+    sink.put_bytes(part_key, comp)
+    manifest_key = "20261213T123033Z-legacy/dom_version_requirements/manifest.json"
+    manifest = {
+        "schema": "miaoqia.c1.version_archive/v1",
+        "run_id": "20261213T123033Z-legacy",
+        "database": "dom",
+        "table": "dom_version_requirements",
+        "total_rows": 2,
+        "total_raw_bytes": len(raw_lines),
+        "total_compressed_bytes": len(comp),
+        "parts": [
+            {
+                "key": part_key,
+                "rows": 2,
+                "raw_bytes": len(raw_lines),
+                "compressed_bytes": len(comp),
+                "sha256": hashlib.sha256(comp).hexdigest(),
+            }
+        ],
+    }
+    sink.put_bytes(manifest_key, json.dumps(manifest).encode("utf-8"))
+
+    res = verify_cold_archive(
+        sink=sink,
+        manifest_key=manifest_key,
+        lookup_keys=[f"{fact1}:1"],
+    )
+    assert res["verdict"] == "PASS"
+    assert res["total_rows"] == 2
+    assert res["pk_fingerprint_verified"]["pk_hash_alg"] == "md5_64x2"
+    assert res["pk_fingerprint_verified"]["manifest_hash_alg"] is None
+    assert res["restored_records"][0]["ev_refs"] == [ev_ref]
+
+    # Corrupt total_rows on legacy manifest still fails closed
+    manifest["total_rows"] = 3
+    sink.put_bytes(manifest_key, json.dumps(manifest).encode("utf-8"))
+    with pytest.raises(RuntimeError, match="Total rows mismatch"):
+        verify_cold_archive(sink=sink, manifest_key=manifest_key)
+
+
+

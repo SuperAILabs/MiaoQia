@@ -888,15 +888,18 @@ def verify_cold_archive(
             f"Total compressed bytes mismatch: got={total_comp} expected={manifest['total_compressed_bytes']}"
         )
 
-    decl_fp = manifest.get("pk_fingerprint") or {}
-    if int(decl_fp.get("row_count", -1)) != total_rows:
-        raise RuntimeError(f"Fingerprint row_count mismatch: got={total_rows} expected={decl_fp.get('row_count')}")
-    if decl_fp.get("pk_hash_alg") == "md5_64x2":
-        if int(decl_fp.get("pk_xor_hash", 0)) != xor_val or str(decl_fp.get("pk_sum_hash", "")) != str(sum_val):
-            raise RuntimeError(
-                f"PK md5_64x2 fingerprint mismatch on {manifest_key}: "
-                f"computed=({xor_val}, {sum_val}) manifest=({decl_fp.get('pk_xor_hash')}, {decl_fp.get('pk_sum_hash')})"
-            )
+    decl_fp = manifest.get("pk_fingerprint")
+    if decl_fp is not None:
+        if not isinstance(decl_fp, dict):
+            raise RuntimeError(f"Invalid pk_fingerprint block in {manifest_key}")
+        if int(decl_fp.get("row_count", -1)) != total_rows:
+            raise RuntimeError(f"Fingerprint row_count mismatch: got={total_rows} expected={decl_fp.get('row_count')}")
+        if decl_fp.get("pk_hash_alg") == "md5_64x2":
+            if int(decl_fp.get("pk_xor_hash", 0)) != xor_val or str(decl_fp.get("pk_sum_hash", "")) != str(sum_val):
+                raise RuntimeError(
+                    f"PK md5_64x2 fingerprint mismatch on {manifest_key}: "
+                    f"computed=({xor_val}, {sum_val}) manifest=({decl_fp.get('pk_xor_hash')}, {decl_fp.get('pk_sum_hash')})"
+                )
 
     missing_keys = sorted(wanted - {r["pk"] for r in restored_records})
     if missing_keys:
@@ -924,7 +927,7 @@ def verify_cold_archive(
             "pk_xor_hash": xor_val,
             "pk_sum_hash": str(sum_val),
             "pk_hash_alg": "md5_64x2",
-            "manifest_hash_alg": decl_fp.get("pk_hash_alg"),
+            "manifest_hash_alg": decl_fp.get("pk_hash_alg") if isinstance(decl_fp, dict) else None,
         },
         "unique_ev_refs_count": len(ev_refs_found),
         "lookup_keys_requested": sorted(wanted),

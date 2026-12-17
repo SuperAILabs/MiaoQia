@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+import contextlib
 from dataclasses import dataclass
 from pathlib import Path
 import hashlib
@@ -20,7 +21,7 @@ from typing import Any
 import psycopg
 from psycopg import sql
 
-from .heavy_disk_lock import is_heavy_disk_lock_held
+from .heavy_disk_lock import acquire_heavy_disk_lock, is_heavy_disk_lock_held
 
 
 _DEFAULT_RETENTION_HOURS = 168
@@ -60,14 +61,6 @@ def _advisory_lock_key(label: str) -> int:
         return _SEA_PUBLIC_PROJECTION_LOCK_ID
     digest = hashlib.sha256(f"mq-db-prune:{label}".encode("utf-8")).digest()
     return int.from_bytes(digest[:8], "big", signed=True)
-
-
-def _table_exists(conn: psycopg.Connection, table_name: str) -> bool:
-    with conn.cursor() as cur:
-        cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{table_name}",))
-        exists = bool(cur.fetchone()[0])
-    conn.rollback()
-    return exists
 
 
 def _vacuum_analyze(dsn: str, table_name: str) -> str:
@@ -273,6 +266,75 @@ def _compute_sea_public_watermarks(
     )
 
 
+def _gc_abandoned_sea_public_generations(
+    conn: psycopg.Connection,
+    *,
+    execute: bool,
+) -> dict[str, Any]:
+    """Delete historical unsealed applied_seq=0 generations strictly older than latest sealed generation."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT MAX(COALESCE(basis->>'as_of', ''))
+            FROM public.sea_public_generation
+            WHERE COALESCE(final_batch_digest, '') <> ''
+            """
+        )
+        latest_sealed_as_of = str(cur.fetchone()[0] or "").strip()
+    conn.rollback()
+    if not latest_sealed_as_of:
+        return {
+            "eligible": 0,
+            "deleted": 0,
+            "skipped_reason": "no_sealed_generation",
+            "generations": [],
+        }
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT name
+            FROM public.sea_public_generation
+            WHERE COALESCE(final_batch_digest, '') = ''
+              AND COALESCE(applied_seq, 0) = 0
+              AND COALESCE(basis->>'as_of', '') <> ''
+              AND COALESCE(basis->>'as_of', '') < %s
+            ORDER BY COALESCE(basis->>'as_of', ''), name
+            """,
+            (latest_sealed_as_of,),
+        )
+        candidates = [str(r[0]) for r in cur.fetchall()]
+    conn.rollback()
+    if not execute or not candidates:
+        return {
+            "eligible": len(candidates),
+            "deleted": 0,
+            "latest_sealed_as_of": latest_sealed_as_of,
+            "generations": candidates,
+        }
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            DELETE FROM public.sea_public_generation
+            WHERE name = ANY(%s)
+              AND COALESCE(final_batch_digest, '') = ''
+              AND COALESCE(applied_seq, 0) = 0
+              AND COALESCE(basis->>'as_of', '') <> ''
+              AND COALESCE(basis->>'as_of', '') < %s
+            """,
+            (candidates, latest_sealed_as_of),
+        )
+        deleted = int(cur.rowcount or 0)
+    conn.commit()
+    return {
+        "eligible": len(candidates),
+        "deleted": deleted,
+        "latest_sealed_as_of": latest_sealed_as_of,
+        "generations": candidates,
+    }
+
+
 def _prune_sea_public(
     conn: psycopg.Connection,
     *,
@@ -282,17 +344,19 @@ def _prune_sea_public(
     max_batches: int,
     execute: bool,
     heavy_disk_lock_path: str | Path | None = None,
+    heavy_disk_lock_owned: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    heavy_held, heavy_holder = is_heavy_disk_lock_held(lock_path=heavy_disk_lock_path)
-    if heavy_held:
-        meta = {
-            "present": True,
-            "eligible": 0,
-            "deleted": 0,
-            "skipped_reason": "heavy_disk_lock_held",
-            "heavy_disk_holder": heavy_holder,
-        }
-        return {"sea_public_delivery": dict(meta), "sea_public_event": dict(meta)}
+    if not heavy_disk_lock_owned:
+        heavy_held, heavy_holder = is_heavy_disk_lock_held(lock_path=heavy_disk_lock_path)
+        if heavy_held:
+            meta = {
+                "present": True,
+                "eligible": 0,
+                "deleted": 0,
+                "skipped_reason": "heavy_disk_lock_held",
+                "heavy_disk_holder": heavy_holder,
+            }
+            return {"sea_public_delivery": dict(meta), "sea_public_event": dict(meta)}
     with conn.cursor() as cur:
         wm = _compute_sea_public_watermarks(cur, retain_generations=retain_generations)
     conn.rollback()
@@ -540,6 +604,7 @@ def run_db_prune(
     execute: bool = False,
     skip_vacuum: bool = False,
     heavy_disk_lock_path: str | Path | None = None,
+    gc_abandoned_generations: bool = False,
 ) -> dict[str, Any]:
     """Run fail-closed PostgreSQL bloat pruning across configured subsystem databases."""
     if not 100 <= batch_size <= 50_000:
@@ -574,74 +639,72 @@ def run_db_prune(
             "inbox_retention_hours": eff_inbox_hours,
             "tables": {},
         }
-        with psycopg.connect(dsn, autocommit=False) as conn:
-            lock_id = _advisory_lock_key(db_name)
-            with conn.cursor() as cur:
-                cur.execute("SELECT pg_try_advisory_lock(%s)", (lock_id,))
-                got_lock = bool(cur.fetchone()[0])
-            conn.commit()
-            if not got_lock:
-                db_rep["skipped_reason"] = "advisory_lock_held"
-                results[db_name] = db_rep
-                continue
-            try:
-                has_outbox = _table_exists(conn, "kernel_outbox")
-                if db_name in ("acq", "evd", "dom", "ent", "sea", "det") or has_outbox:
-                    if has_outbox:
-                        outbox_res = _prune_kernel_outbox(
+        with contextlib.ExitStack() as lock_stack:
+            if db_name == "sea_public" and gc_abandoned_generations and execute:
+                lock_stack.enter_context(
+                    acquire_heavy_disk_lock("mq-db-prune-gc", lock_path=heavy_disk_lock_path)
+                )
+            with psycopg.connect(dsn, autocommit=False) as conn:
+                lock_id = _advisory_lock_key(db_name)
+                with conn.cursor() as cur:
+                    cur.execute("SELECT pg_try_advisory_lock(%s)", (lock_id,))
+                    got_lock = bool(cur.fetchone()[0])
+                conn.commit()
+                if not got_lock:
+                    db_rep["skipped_reason"] = "advisory_lock_held"
+                    results[db_name] = db_rep
+                    continue
+                try:
+                    db_rep["tables"]["kernel_outbox"] = _prune_kernel_outbox(
+                        conn,
+                        retention_hours=retention_hours,
+                        batch_size=batch_size,
+                        max_batches=max_batches,
+                        execute=execute,
+                    )
+                    db_rep["tables"]["kernel_inbox"] = _prune_kernel_inbox(
+                        conn,
+                        inbox_retention_hours=eff_inbox_hours,
+                        batch_size=batch_size,
+                        max_batches=max_batches,
+                        execute=execute,
+                    )
+
+                    if db_name == "sea_public":
+                        if gc_abandoned_generations:
+                            db_rep["gc_abandoned_generations"] = _gc_abandoned_sea_public_generations(
+                                conn,
+                                execute=execute,
+                            )
+                        sp_res = _prune_sea_public(
                             conn,
                             retention_hours=retention_hours,
+                            retain_generations=retain_generations,
                             batch_size=batch_size,
                             max_batches=max_batches,
                             execute=execute,
+                            heavy_disk_lock_path=heavy_disk_lock_path,
+                            heavy_disk_lock_owned=bool(gc_abandoned_generations and execute),
                         )
-                        db_rep["tables"]["kernel_outbox"] = outbox_res
-                    elif db_name != "sea_public":
-                        db_rep["tables"]["kernel_outbox"] = {"present": False, "eligible": 0, "deleted": 0}
+                        db_rep["tables"].update(sp_res)
 
-                has_inbox = _table_exists(conn, "kernel_inbox")
-                if db_name in ("acq", "evd", "dom", "ent", "sea", "det") or has_inbox:
-                    if has_inbox:
-                        inbox_res = _prune_kernel_inbox(
+                    if db_name == "evd":
+                        cr_res = _prune_evd_cleaning_runs(
                             conn,
-                            inbox_retention_hours=eff_inbox_hours,
+                            retention_hours=retention_hours,
+                            active_cleaner_versions=active_cleaner_versions,
                             batch_size=batch_size,
                             max_batches=max_batches,
                             execute=execute,
                         )
-                        db_rep["tables"]["kernel_inbox"] = inbox_res
-                    elif db_name != "sea_public":
-                        db_rep["tables"]["kernel_inbox"] = {"present": False, "eligible": 0, "deleted": 0}
-
-                if db_name == "sea_public":
-                    sp_res = _prune_sea_public(
-                        conn,
-                        retention_hours=retention_hours,
-                        retain_generations=retain_generations,
-                        batch_size=batch_size,
-                        max_batches=max_batches,
-                        execute=execute,
-                        heavy_disk_lock_path=heavy_disk_lock_path,
-                    )
-                    db_rep["tables"].update(sp_res)
-
-                if db_name == "evd":
-                    cr_res = _prune_evd_cleaning_runs(
-                        conn,
-                        retention_hours=retention_hours,
-                        active_cleaner_versions=active_cleaner_versions,
-                        batch_size=batch_size,
-                        max_batches=max_batches,
-                        execute=execute,
-                    )
-                    db_rep["tables"]["evd_cleaning_runs"] = cr_res
-            finally:
-                try:
-                    with conn.cursor() as cur:
-                        cur.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
-                    conn.commit()
-                except Exception:
-                    pass
+                        db_rep["tables"]["evd_cleaning_runs"] = cr_res
+                finally:
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
+                        conn.commit()
+                    except Exception:
+                        pass
 
         for tbl_name, tbl_res in db_rep["tables"].items():
             total_eligible += int(tbl_res.get("eligible") or 0)
@@ -708,6 +771,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--skip-vacuum", action="store_true", help="Skip VACUUM (ANALYZE) after deleting")
     ap.add_argument("--active-cleaner-versions", default="", help="Optional comma-separated extra cleaner_version tombstones to preserve")
     ap.add_argument("--heavy-disk-lock-path", default=None, help="Override single-disk heavy job flock path")
+    ap.add_argument(
+        "--gc-abandoned-generations",
+        action="store_true",
+        help="Safely GC historical unsealed applied_seq=0 sea_public_generation rows older than latest sealed generation while holding both flock and PG advisory lock",
+    )
     ap.add_argument("--json-out", type=Path)
     ap.add_argument("--acq-dsn", default="")
     ap.add_argument("--evd-dsn", default="")
@@ -724,20 +792,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     active_versions = [tok.strip() for tok in (args.active_cleaner_versions or "").split(",") if tok.strip()]
-    report = run_db_prune(
-        db_dsns=db_dsns,
-        retention_hours=args.retention_hours,
-        inbox_retention_hours=args.inbox_retention_hours,
-        public_inbox_retention_hours=args.public_inbox_retention_hours,
-        tenant_inbox_retention_hours=args.tenant_inbox_retention_hours,
-        retain_generations=args.retain_generations,
-        active_cleaner_versions=active_versions,
-        batch_size=args.batch_size,
-        max_batches=args.max_batches,
-        execute=bool(args.execute),
-        skip_vacuum=bool(args.skip_vacuum),
-        heavy_disk_lock_path=args.heavy_disk_lock_path,
-    )
+    try:
+        report = run_db_prune(
+            db_dsns=db_dsns,
+            retention_hours=args.retention_hours,
+            inbox_retention_hours=args.inbox_retention_hours,
+            public_inbox_retention_hours=args.public_inbox_retention_hours,
+            tenant_inbox_retention_hours=args.tenant_inbox_retention_hours,
+            retain_generations=args.retain_generations,
+            active_cleaner_versions=active_versions,
+            batch_size=args.batch_size,
+            max_batches=args.max_batches,
+            execute=bool(args.execute),
+            skip_vacuum=bool(args.skip_vacuum),
+            heavy_disk_lock_path=args.heavy_disk_lock_path,
+            gc_abandoned_generations=bool(args.gc_abandoned_generations),
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"mq-db-prune failed: {exc}", file=sys.stderr)
+        return 1
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)

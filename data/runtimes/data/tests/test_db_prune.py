@@ -16,7 +16,7 @@ from miaoqia import domain_intelligence, evidence
 from miaoqia.kernel import ids
 from miaoqia.kernel import db
 from miaoqia.runtime_data.db_prune import main as cli_main, run_db_prune
-from miaoqia.runtime_data.heavy_disk_lock import acquire_heavy_disk_lock
+from miaoqia.runtime_data.heavy_disk_lock import HeavyDiskLockError, acquire_heavy_disk_lock
 
 REPO = Path(__file__).resolve().parents[4]
 PUBLIC_MIGRATIONS = REPO / "services" / "subsystems" / "search" / "publicmigrations"
@@ -470,5 +470,106 @@ def test_db_prune_skips_sea_public_when_heavy_disk_lock_held(prune_dbs, tmp_path
     sp_ok = rep_ok["databases"]["sea_public"]["tables"]
     assert sp_ok["sea_public_delivery"]["deleted"] == 1
     assert sp_ok["sea_public_event"]["deleted"] == 1
+
+
+def test_db_prune_gc_abandoned_generations_real_pg(prune_dbs, tmp_path: Path):
+    """Stage 0A closure: --gc-abandoned-generations requires BOTH locks, preserves newer unsealed rows, and unblocks sea_public prune."""
+    with psycopg.connect(prune_dbs["sea_public"]) as c:
+        c.execute(
+            """
+            INSERT INTO sea_public_event(event_id, envelope)
+            VALUES ('ev_gc_1', '{"time":"2026-01-01T00:00:00Z"}'::jsonb)
+            """
+        )
+        c.execute(
+            """
+            INSERT INTO sea_public_delivery(topic, kafka_partition, kafka_offset, value_sha256, outcome, journal_seq)
+            VALUES ('domain.facts', 0, 10, decode(repeat('66', 32), 'hex'), 'journaled', 1)
+            """
+        )
+        c.execute(
+            """
+            INSERT INTO sea_public_generation(name, basis, final_batch_digest, applied_seq)
+            VALUES
+              ('gen_abandoned_1', '{"as_of":"2026-12-08T00:00:00Z","replay_start":{"domain.facts":{"0":50}}}'::jsonb, '', 0),
+              ('gen_abandoned_2', '{"as_of":"2026-12-09T00:00:00Z","replay_start":{"domain.facts":{"0":60}}}'::jsonb, '', 0),
+              ('gen_sealed_cur',  '{"as_of":"2026-12-10T00:00:00Z","replay_start":{"domain.facts":{"0":100}}}'::jsonb, 'dig_sealed', 10),
+              ('gen_active_wip',  '{"as_of":"2026-12-11T00:00:00Z","replay_start":{"domain.facts":{"0":120}}}'::jsonb, '', 0)
+            """
+        )
+        c.commit()
+
+    lock_path = tmp_path / "heavy-disk.lock"
+
+    # 1) Refuses fail-closed if heavy_disk_lock is held
+    with acquire_heavy_disk_lock("mq-search-build", lock_path=lock_path):
+        with pytest.raises(HeavyDiskLockError, match="mq-search-build"):
+            run_db_prune(
+                db_dsns={"sea_public": prune_dbs["sea_public"]},
+                execute=True,
+                heavy_disk_lock_path=lock_path,
+                gc_abandoned_generations=True,
+            )
+
+    # 2) Skips if PG advisory lock 714423091892431 is held
+    with psycopg.connect(prune_dbs["sea_public"], autocommit=True) as locker:
+        locker.execute("SELECT pg_advisory_lock(714423091892431)")
+        try:
+            rep_pg_locked = run_db_prune(
+                db_dsns={"sea_public": prune_dbs["sea_public"]},
+                execute=True,
+                heavy_disk_lock_path=lock_path,
+                gc_abandoned_generations=True,
+            )
+            assert rep_pg_locked["databases"]["sea_public"]["skipped_reason"] == "advisory_lock_held"
+        finally:
+            locker.execute("SELECT pg_advisory_unlock(714423091892431)")
+
+    # 3) Dry-run reports eligible older abandoned rows without deleting
+    rep_dry = run_db_prune(
+        db_dsns={"sea_public": prune_dbs["sea_public"]},
+        execute=False,
+        heavy_disk_lock_path=lock_path,
+        gc_abandoned_generations=True,
+    )
+    gc_dry = rep_dry["databases"]["sea_public"]["gc_abandoned_generations"]
+    assert gc_dry["eligible"] == 2
+    assert gc_dry["deleted"] == 0
+    assert gc_dry["generations"] == ["gen_abandoned_1", "gen_abandoned_2"]
+
+    # 4) Execute deletes ONLY rows strictly older than latest sealed generation; preserves gen_active_wip!
+    rep_exec = run_db_prune(
+        db_dsns={"sea_public": prune_dbs["sea_public"]},
+        execute=True,
+        heavy_disk_lock_path=lock_path,
+        gc_abandoned_generations=True,
+    )
+    gc_exec = rep_exec["databases"]["sea_public"]["gc_abandoned_generations"]
+    assert gc_exec["deleted"] == 2
+    assert rep_exec["databases"]["sea_public"]["tables"]["sea_public_delivery"]["skipped_reason"] == "generation_unapplied_seq:gen_active_wip"
+
+    with psycopg.connect(prune_dbs["sea_public"]) as c:
+        remaining_gens = [r[0] for r in c.execute("SELECT name FROM sea_public_generation ORDER BY name").fetchall()]
+        assert remaining_gens == ["gen_active_wip", "gen_sealed_cur"]
+        # Remove newer wip so sea_public pruning recovery can be verified via CLI
+        c.execute("DELETE FROM sea_public_generation WHERE name = 'gen_active_wip'")
+        c.execute(
+            "INSERT INTO sea_public_generation(name, basis, final_batch_digest, applied_seq) "
+            "VALUES ('gen_abandoned_3', '{\"as_of\":\"2026-12-09T12:00:00Z\",\"replay_start\":{\"domain.facts\":{\"0\":70}}}'::jsonb, '', 0)"
+        )
+        c.commit()
+
+    rc = cli_main([
+        "--execute",
+        "--gc-abandoned-generations",
+        "--sea-public-dsn", prune_dbs["sea_public"],
+        "--heavy-disk-lock-path", str(lock_path),
+    ])
+    assert rc == 0
+    with psycopg.connect(prune_dbs["sea_public"]) as c:
+        assert [r[0] for r in c.execute("SELECT name FROM sea_public_generation").fetchall()] == ["gen_sealed_cur"]
+        assert c.execute("SELECT count(*) FROM sea_public_delivery").fetchone()[0] == 0
+        assert c.execute("SELECT count(*) FROM sea_public_event").fetchone()[0] == 0
+
 
 
