@@ -766,27 +766,6 @@ func cleanOrgDisplayField(obj map[string]any, key string) {
 	obj[key] = cloned
 }
 
-// page 对固定的条目列表做偏移分页（游标为下一条的偏移）。
-func page(items []map[string]any, cursor string, limit int) ([]map[string]any, string, error) {
-	offset := 0
-	if cursor != "" {
-		n, err := strconv.Atoi(cursor)
-		if err != nil || n < 0 || n > len(items) {
-			return nil, "", fmt.Errorf("dataplane：分区游标无效")
-		}
-		offset = n
-	}
-	if limit < 1 {
-		limit = 1
-	}
-	end := min(offset+limit, len(items))
-	next := ""
-	if end < len(items) {
-		next = strconv.Itoa(end)
-	}
-	return items[offset:end], next, nil
-}
-
 func appendCategoryCodes(out []string, raw any) []string {
 	cats, _ := raw.([]any)
 	for _, c := range cats {
@@ -898,11 +877,11 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 			}
 			all = append(all, entry)
 		}
-		items, next, err := page(all, req.Cursor, req.Limit)
+		items, next, anchorNext, err := pageStable(req.Section, all, req.Cursor, req.AnchorCursor, req.Limit)
 		if err != nil {
 			return nil, err
 		}
-		out.Status, out.Items, out.NextCursor = "ok", items, next
+		out.Status, out.Items, out.NextCursor, out.AnchorNext = "ok", items, next, anchorNext
 		return out, nil
 	}
 	f, err := p.projectCached(ctx, req.Object.ID, req.Basis, false)
@@ -1079,11 +1058,11 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 	default:
 		return nil, fmt.Errorf("dataplane：采购项目没有分区 %q", req.Section)
 	}
-	items, next, err := page(all, req.Cursor, req.Limit)
+	items, next, anchorNext, err := pageStable(req.Section, all, req.Cursor, req.AnchorCursor, req.Limit)
 	if err != nil {
 		return nil, err
 	}
-	out.Status, out.Items, out.NextCursor = "ok", items, next
+	out.Status, out.Items, out.NextCursor, out.AnchorNext = "ok", items, next, anchorNext
 	return out, nil
 }
 
@@ -3401,13 +3380,13 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 	if err != nil {
 		return nil, err
 	}
-	offset := 0
-	if req.Cursor != "" {
-		n, err := strconv.Atoi(req.Cursor)
-		if err != nil || n < 0 || n > len(refs) {
-			return nil, fmt.Errorf("dataplane：分区游标无效")
-		}
-		offset = n
+	rawCur := req.AnchorCursor
+	if rawCur == "" {
+		rawCur = req.Cursor
+	}
+	offset, v2, curErr := decodeSectionPageCursor(rawCur)
+	if curErr != nil || (v2 == nil && offset > len(refs)) {
+		return nil, fmt.Errorf("dataplane：分区游标无效")
 	}
 	limit := req.Limit
 	if limit < 1 {
@@ -3432,7 +3411,7 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 	collapsed := make([]map[string]any, 0, min(len(refs), limit))
 	collapser := newTimelineCollapseIndex()
 	loadedFacts := make([]*fact, 0, len(refs))
-	lazyFirstPage := offset == 0 && !projectHasAggregator(f)
+	lazyFirstPage := v2 == nil && offset == 0 && !projectHasAggregator(f)
 	stoppedEarly := false
 
 	prefetched := map[string]*fact{}
@@ -3481,21 +3460,29 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 
 	var items []map[string]any
 	next := ""
+	anchorNext := ""
 	if lazyFirstPage {
 		items = collapsed
-		if stoppedEarly {
+		if stoppedEarly && len(collapsed) > 0 {
 			next = strconv.Itoa(len(collapsed))
+			lastKey, lastID, _ := sectionItemIdentity(req.Section, collapsed[len(collapsed)-1])
+			anchorNext, err = encodeSectionPageCursor(sectionPageCursor{
+				Digest:  "lazy",
+				Offset:  len(collapsed),
+				LastKey: lastKey,
+				LastID:  lastID,
+			})
+			if err != nil {
+				return nil, err
+			}
 		}
 	} else {
-		start := min(offset, len(collapsed))
-		end := min(start+limit, len(collapsed))
-		items = make([]map[string]any, end-start)
-		copy(items, collapsed[start:end])
-		if end < len(collapsed) {
-			next = strconv.Itoa(end)
+		items, next, anchorNext, err = pageStable(req.Section, collapsed, req.Cursor, req.AnchorCursor, limit)
+		if err != nil {
+			return nil, err
 		}
 	}
-	out.Status, out.Items, out.NextCursor = "ok", items, next
+	out.Status, out.Items, out.NextCursor, out.AnchorNext = "ok", items, next, anchorNext
 	if req.Basis.View == api.ViewSignalTime {
 		if cur, err := p.read(ctx, f.meta.ID, dataread.Basis{View: "current"}, nil); err == nil {
 			if currentRefs, err := refsOf(cur); err == nil {
@@ -3990,10 +3977,10 @@ func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequ
 		}
 		all = []map[string]any{item}
 	}
-	items, next, err := page(all, req.Cursor, req.Limit)
+	items, next, anchorNext, err := pageStable(req.Section, all, req.Cursor, req.AnchorCursor, req.Limit)
 	if err != nil {
 		return nil, err
 	}
-	out.Status, out.Items, out.NextCursor = "ok", items, next
+	out.Status, out.Items, out.NextCursor, out.AnchorNext = "ok", items, next, anchorNext
 	return out, nil
 }

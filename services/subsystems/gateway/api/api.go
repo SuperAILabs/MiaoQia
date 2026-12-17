@@ -4,6 +4,8 @@ package api
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -49,9 +51,37 @@ type Basis struct {
 	Pinned         []Pinned
 }
 
-// Same 判断两个口径是否相同（视角与记录截止时点）。
+// CanonicalPinned 返回按 (Name, ID, Version) 确定性排序的固定项副本。
+func CanonicalPinned(items []Pinned) []Pinned {
+	if len(items) == 0 {
+		return nil
+	}
+	out := slices.Clone(items)
+	slices.SortFunc(out, func(a, b Pinned) int {
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.ID, b.ID); c != 0 {
+			return c
+		}
+		switch {
+		case a.Version < b.Version:
+			return -1
+		case a.Version > b.Version:
+			return 1
+		default:
+			return 0
+		}
+	})
+	return out
+}
+
+// Same 判断两个口径是否相同（视角、记录截止时点与排序归一后的固定项）。
 func (b Basis) Same(o Basis) bool {
-	return b.View == o.View && b.RecordedCutoff.Equal(o.RecordedCutoff)
+	if b.View != o.View || !b.RecordedCutoff.Equal(o.RecordedCutoff) {
+		return false
+	}
+	return slices.Equal(CanonicalPinned(b.Pinned), CanonicalPinned(o.Pinned))
 }
 
 // Merge 是一次合并或撤销（state 为 merged 或 reverted）。
@@ -76,12 +106,13 @@ type Object struct {
 
 // SectionRequest 是一个分区的读取。Categories 为“含我方品类”筛选（本租户档案品类，只用于本次查询，不写入公共数据）。
 type SectionRequest struct {
-	Object     Object
-	Section    string
-	Basis      Basis
-	Cursor     string
-	Limit      int
-	Categories []string
+	Object       Object
+	Section      string
+	Basis        Basis
+	Cursor       string
+	AnchorCursor string
+	Limit        int
+	Categories   []string
 }
 
 // SectionData 是分区内容。Status 为 ok、empty、unavailable、history_unavailable 或 not_connected；Basis 为实际所用口径。
@@ -95,6 +126,7 @@ type SectionData struct {
 	StatsVersion  string
 	Items         []map[string]any
 	NextCursor    string
+	AnchorNext    string
 	LaterCount    *int
 }
 

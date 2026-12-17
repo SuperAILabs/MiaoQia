@@ -83,6 +83,9 @@ type Service struct {
 	profileCache       *presetProfileCache
 	profileFlight      singleflight.Group
 	profileSyncTimeout time.Duration
+
+	batchAttemptMu  sync.Mutex
+	batchAttemptMem map[batchAttemptMemKey]string
 }
 
 // Error 是可在传输边界暴露的错误。
@@ -673,7 +676,36 @@ func (s *Service) GetSection(ctx context.Context, objectID, section, viewName, s
 	if limit <= 0 || limit > pageLimit {
 		limit = pageLimit
 	}
-	bind := bindingOf(v.rc.Tenant, v.rc.Principal.ID, obj.ID, section, v.basis.View, v.basis.RecordedCutoff.UnixNano(), mine)
+	bindParts := []any{
+		v.rc.Tenant, v.rc.Principal.ID, obj.ID, section,
+		v.basis.View, v.basis.RecordedCutoff.UnixNano(), api.CanonicalPinned(v.basis.Pinned), mine,
+	}
+	var categories []string
+	if mine {
+		if v.basis.View == api.ViewSignalTime && slices.Contains(noHistory, section) {
+			out := &Section{ObjectID: obj.ID, Section: section, Basis: basisOut(v.basis), Items: []map[string]any{}, Status: "history_unavailable", ReasonCode: "history_not_supported"}
+			return out, nil
+		}
+		if v.basis.View == api.ViewSignalTime && slices.Contains(snapshotSections, section) && !v.snapshotAvailable {
+			out := &Section{ObjectID: obj.ID, Section: section, Basis: basisOut(v.basis), Items: []map[string]any{}, Status: "history_unavailable", ReasonCode: "view_snapshot_expired"}
+			return out, nil
+		}
+		if s.Context == nil {
+			return &Section{ObjectID: obj.ID, Section: section, Basis: basisOut(v.basis), Items: []map[string]any{}, Status: "unavailable", ReasonCode: "customer_context_unavailable"}, nil
+		}
+		snap, err := s.Context.ContextSnapshot(ctx, v.orgUnit, v.contextVersion)
+		if err != nil {
+			return &Section{ObjectID: obj.ID, Section: section, Basis: basisOut(v.basis), Items: []map[string]any{}, Status: "unavailable", ReasonCode: "customer_context_unavailable"}, nil
+		}
+		categories = append([]string{}, snap.PolicyView.OfferingCategories...)
+		if len(categories) == 0 {
+			return &Section{ObjectID: obj.ID, Section: section, Basis: basisOut(v.basis), Items: []map[string]any{}, Status: "empty", ReasonCode: "no_profile_categories"}, nil
+		}
+		sortedCats := slices.Clone(categories)
+		slices.Sort(sortedCats)
+		bindParts = append(bindParts, snap.ContextVersion, sortedCats)
+	}
+	bind := bindingOf(bindParts...)
 	pos := sectionCursor{Binding: bind}
 	if after != "" {
 		if pos, err = s.openCursor(after, bind); err != nil {
@@ -696,28 +728,17 @@ func (s *Service) GetSection(ctx context.Context, objectID, section, viewName, s
 			return out, nil
 		}
 	}
-	var categories []string
-	if mine {
-		if s.Context == nil {
-			out.Status, out.ReasonCode = "unavailable", "customer_context_unavailable"
-			return out, nil
-		}
-		snap, err := s.Context.ContextSnapshot(ctx, v.orgUnit, v.contextVersion)
-		if err != nil {
-			out.Status, out.ReasonCode = "unavailable", "customer_context_unavailable"
-			return out, nil
-		}
-		categories = append([]string{}, snap.PolicyView.OfferingCategories...)
-		if len(categories) == 0 {
-			out.Status, out.ReasonCode = "empty", "no_profile_categories"
-			return out, nil
-		}
-	}
 	if s.Public == nil {
 		out.Status, out.ReasonCode = "unavailable", "public_data_unavailable"
 		return out, nil
 	}
-	data, err := s.Public.Section(ctx, api.SectionRequest{Object: *obj, Section: section, Basis: v.basis, Cursor: pos.Inner, Limit: limit, Categories: categories})
+	secReq := api.SectionRequest{Object: *obj, Section: section, Basis: v.basis, Limit: limit, Categories: categories}
+	if strings.HasPrefix(pos.Inner, "v2:") {
+		secReq.AnchorCursor = pos.Inner
+	} else {
+		secReq.Cursor = pos.Inner
+	}
+	data, err := s.Public.Section(ctx, secReq)
 	if err != nil {
 		if !errors.Is(err, api.ErrNotWired) {
 			s.logger().WarnContext(ctx, "分区读取失败", "section", section, "error", err)
@@ -752,16 +773,20 @@ func (s *Service) GetSection(ctx context.Context, objectID, section, viewName, s
 	if v.basis.View == api.ViewSignalTime {
 		out.LaterCount = data.LaterCount
 	}
-	if data.NextCursor != "" {
+	innerNext := data.AnchorNext
+	if innerNext == "" {
+		innerNext = data.NextCursor
+	}
+	if innerNext != "" {
 		next := pos.Offset + len(out.Items)
 		switch {
 		case next >= depthCap:
 			out.Capped = true
-		case len(data.NextCursor) > maxInnerCursor || len(out.Items) == 0:
-			s.logger().WarnContext(ctx, "数据平面游标无效", "section", section, "length", len(data.NextCursor), "items", len(out.Items))
+		case len(innerNext) > maxInnerCursor || len(out.Items) == 0:
+			s.logger().WarnContext(ctx, "数据平面游标无效", "section", section, "length", len(innerNext), "items", len(out.Items))
 			return &Section{ObjectID: obj.ID, Section: section, Basis: out.Basis, Items: []map[string]any{}, Status: "unavailable", ReasonCode: "public_data_unavailable"}, nil
 		default:
-			if out.NextCursor, err = s.sealCursor(sectionCursor{Binding: bind, Offset: next, Inner: data.NextCursor}); err != nil {
+			if out.NextCursor, err = s.sealCursor(sectionCursor{Binding: bind, Offset: next, Inner: innerNext}); err != nil {
 				return nil, err
 			}
 		}

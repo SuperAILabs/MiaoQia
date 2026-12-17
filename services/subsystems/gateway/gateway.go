@@ -31,6 +31,7 @@ import (
 	"github.com/superailabs/miaoqia/services/subsystems/gateway/internal/auth"
 	"github.com/superailabs/miaoqia/services/subsystems/gateway/internal/bff"
 	"github.com/superailabs/miaoqia/services/subsystems/gateway/internal/dataplane"
+	"github.com/superailabs/miaoqia/services/subsystems/gateway/migrations"
 	identityapi "github.com/superailabs/miaoqia/services/subsystems/identity/api"
 )
 
@@ -147,8 +148,9 @@ func ModuleWith(adapters Adapters) runtime.Module {
 		writeGatewayProblem(w, http.StatusServiceUnavailable, "search_unavailable")
 	})
 	return runtime.Module{
-		Name:     api.Name,
-		Database: "gwy",
+		Name:       api.Name,
+		Database:   "gwy",
+		Migrations: migrations.FS,
 		Start: func(ctx context.Context, env *runtime.Env) error {
 			a, ok := runtime.Lookup[identityapi.Authorizer](env.Bindings, identityapi.AuthorizerBinding)
 			if !ok {
