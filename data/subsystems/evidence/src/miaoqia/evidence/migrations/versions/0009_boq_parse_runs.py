@@ -45,11 +45,9 @@ CREATE TABLE IF NOT EXISTS public.evd_boq_parse_runs (
 );
 
 CREATE INDEX IF NOT EXISTS ix_evd_boq_runs_att_snp
-    ON public.evd_boq_parse_runs (attachment_snapshot_id)
-    WHERE attachment_snapshot_id IS NOT NULL;
+    ON public.evd_boq_parse_runs (attachment_snapshot_id);
 CREATE INDEX IF NOT EXISTS ix_evd_boq_runs_rev
-    ON public.evd_boq_parse_runs (revision_id)
-    WHERE revision_id IS NOT NULL;
+    ON public.evd_boq_parse_runs (revision_id);
 
 DO $$
 BEGIN

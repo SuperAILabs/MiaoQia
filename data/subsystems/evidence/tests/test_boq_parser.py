@@ -201,3 +201,51 @@ def test_boq_parser_llm_fallback_runs_outside_pg_tx_and_caches(pg_factory, tmp_p
         )
         assert res2.cached_hit is True
         assert proposer.calls == 1
+
+
+def test_boq_parser_distinct_attachments_mint_distinct_ev_ids(pg_factory, tmp_path) -> None:
+    evd_db, _ = _make_evd_db(pg_factory)
+    store = FilesystemObjectStore(tmp_path / "store")
+    rows_a = [
+        ["序号", "货物名称", "品牌", "规格型号", "数量", "单位", "单价（元）", "总价（元）"],
+        ["1", "彩色多普勒超声", "迈瑞", "Resona R9", "1", "台", "1200000", "1200000"],
+    ]
+    rows_b = [
+        ["序号", "货物名称", "品牌", "规格型号", "数量", "单位", "单价（元）", "总价（元）"],
+        ["1", "全自动生化分析仪", "联影", "BS-2000M", "1", "台", "850000", "850000"],
+    ]
+    bytes_a = _build_minimal_xlsx_bytes(rows_a)
+    bytes_b = _build_minimal_xlsx_bytes(rows_b)
+    sha_a = hashlib.sha256(bytes_a).hexdigest()
+    sha_b = hashlib.sha256(bytes_b).hexdigest()
+    store.put(f"raw/{sha_a}", bytes_a)
+    store.put(f"raw/{sha_b}", bytes_b)
+
+    with reqctx.use(reqctx.service("test-boq-distinct")):
+        res_a = parse_attachment_boq(
+            evd_db, store, attachment_sha256=sha_a, artifact_ref=f"raw/{sha_a}",
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            filename="a.xlsx", parent_source_id="zhejiang-ggzy",
+            parent_rights_tags=["public:zhejiang-ggzy"], allow_llm=False,
+        )
+        res_b = parse_attachment_boq(
+            evd_db, store, attachment_sha256=sha_b, artifact_ref=f"raw/{sha_b}",
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            filename="b.xlsx", parent_source_id="sjtu-cg",
+            parent_rights_tags=["public:sjtu-cg"], allow_llm=False,
+        )
+        ev_a = res_a.extracted_items[0]["unit_price"]["prov"]["evidence_ref"]
+        ev_b = res_b.extracted_items[0]["unit_price"]["prov"]["evidence_ref"]
+        assert res_a.attachment_snapshot_id != res_b.attachment_snapshot_id
+        assert ev_a != ev_b
+        with evd_db.tx() as econn:
+            snp_by_ev = dict(
+                econn.execute(
+                    text("SELECT id, snapshot_id FROM evd_evidence_refs WHERE id = ANY(CAST(:ids AS text[]))"),
+                    {"ids": [ev_a, ev_b]},
+                ).all()
+            )
+    assert snp_by_ev == {
+        ev_a: res_a.attachment_snapshot_id,
+        ev_b: res_b.attachment_snapshot_id,
+    }

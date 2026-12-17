@@ -395,6 +395,8 @@ def _persist_parse_result(
     store: ObjectStore,
     *,
     attachment_sha256: str,
+    artifact_ref: str | None = None,
+    child_snapshot_id: str | None = None,
     raw_bytes: bytes | None,
     media_type: str | None,
     filename: str | None,
@@ -414,7 +416,7 @@ def _persist_parse_result(
     child_snp: str | None = None
     child_rev: str | None = None
     if doc_dict is not None and ctx is not None and extracted_items and raw_bytes is not None:
-        child_snp = ids.new("snp")
+        child_snp = child_snapshot_id or str(doc_dict.get("snapshot_ref") or ids.new("snp"))
         doc_dict["snapshot_ref"] = child_snp
         doc_ref = f"normalized/{BOQ_PIPELINE_VERSION.replace('@', '/')}/{child_snp}.json"
         doc_bytes = json.dumps(doc_dict, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -422,7 +424,7 @@ def _persist_parse_result(
         norm_h = normalized_hash(doc_dict)
         body_h, _, _ = body_fingerprint_from_document(doc_dict)
         raw_h = raw_hash(raw_bytes)
-        art_ref = f"raw/{attachment_sha256}"
+        art_ref = artifact_ref or f"raw/{attachment_sha256}"
         rights_json = json.dumps(list(parent_rights_tags or [f"public:{parent_source_id}"]))
         child_rev = ids.new("exr")
         ext_ref = f"proc.boq-parser@{BOQ_PARSER_VERSION}"
@@ -473,7 +475,6 @@ def _persist_parse_result(
                     text("""
                         INSERT INTO evd_evidence_refs (id, snapshot_id, pipeline_version, locator, quote_hash)
                         VALUES (:id, :snp, :pv, CAST(:loc AS jsonb), :qh)
-                        ON CONFLICT (id) DO NOTHING
                     """),
                     {
                         "id": ref["id"],
@@ -613,14 +614,15 @@ def parse_attachment_boq(
             attachment_snapshot_id=None, revision_id=None, extracted_items=[],
         )
 
-    placeholder = f"snp_{'0' * 26}"
+    # Mint distinct child_snp before Document/ExtractionContext so ev_* IDs never collide across attachments.
+    child_snp = ids.new("snp")
     try:
         if fmt == "pdf":
-            doc_dict, warns = parse_pdf_to_document(raw, placeholder, pipeline_version=BOQ_PIPELINE_VERSION)
+            doc_dict, warns = parse_pdf_to_document(raw, child_snp, pipeline_version=BOQ_PIPELINE_VERSION)
         elif fmt == "docx":
-            doc_dict, warns = parse_docx_to_document(raw, placeholder, pipeline_version=BOQ_PIPELINE_VERSION)
+            doc_dict, warns = parse_docx_to_document(raw, child_snp, pipeline_version=BOQ_PIPELINE_VERSION)
         else:
-            doc_dict, warns = parse_xlsx_to_document(raw, placeholder, pipeline_version=BOQ_PIPELINE_VERSION)
+            doc_dict, warns = parse_xlsx_to_document(raw, child_snp, pipeline_version=BOQ_PIPELINE_VERSION)
     except ValueError as exc:
         _persist_parse_result(
             evd_db, store,
@@ -656,7 +658,8 @@ def parse_attachment_boq(
     if det_items:
         csnp, crev = _persist_parse_result(
             evd_db, store,
-            attachment_sha256=attachment_sha256, raw_bytes=raw, media_type=media_type, filename=filename,
+            attachment_sha256=attachment_sha256, artifact_ref=artifact_ref, child_snapshot_id=child_snp,
+            raw_bytes=raw, media_type=media_type, filename=filename,
             parent_source_id=parent_source_id, parent_rights_tags=parent_rights_tags,
             doc_dict=doc_dict, ctx=det_ctx, extracted_items=det_items,
             status="parsed_deterministic", parse_mode="deterministic",
@@ -698,7 +701,10 @@ def parse_attachment_boq(
             st = "parsed_llm" if llm_items else "no_boq_table"
             csnp, crev = _persist_parse_result(
                 evd_db, store,
-                attachment_sha256=attachment_sha256, raw_bytes=raw if llm_items else None,
+                attachment_sha256=attachment_sha256,
+                artifact_ref=artifact_ref,
+                child_snapshot_id=child_snp if llm_items else None,
+                raw_bytes=raw if llm_items else None,
                 media_type=media_type, filename=filename,
                 parent_source_id=parent_source_id, parent_rights_tags=parent_rights_tags,
                 doc_dict=doc_dict if llm_items else None, ctx=llm_ctx if llm_items else None,
