@@ -23,6 +23,7 @@ from collections import Counter, defaultdict
 from compression import zstd
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -223,8 +224,38 @@ def wilson_ci_95(successes: int, total: int) -> tuple[float, float] | None:
     return (round(max(0.0, center - half), 4), round(min(1.0, center + half), 4))
 
 
+@lru_cache(maxsize=8)
+def _load_source_family_map(packs_dir_str: str) -> dict[str, str]:
+    """Load and cache {source_id: cms_family} once per packs directory."""
+    mapping: dict[str, str] = {}
+    if packs_dir_str:
+        sources_yaml = Path(packs_dir_str) / "information_domains" / "procurement" / "sources.yaml"
+        if sources_yaml.is_file():
+            raw = yaml.safe_load(sources_yaml.read_text(encoding="utf-8")) or {}
+            for entry in raw.get("sources") or ():
+                sid = str(entry.get("source_id") or "").strip()
+                if not sid:
+                    continue
+                handler = str(entry.get("handler") or "")
+                if sid == "national-public-resources" or ".national_ggzy:" in handler:
+                    mapping[sid] = "national_ggzy"
+                elif sid in _SOE_PORTAL_SOURCES:
+                    mapping[sid] = "soe_portal"
+                elif sid in _CCGP_SOE_OR_PROVINCIAL_SOURCES or any(
+                    h in handler for h in (".anhui_ccgp:", ".ccgp_html:", ".hunan_ccgp:", ".procurement_homepages:")
+                ):
+                    mapping[sid] = "ccgp_provincial"
+                elif sid in _EPOINT_EXTRA_SOURCES or ".jiangsu_epoint:" in handler:
+                    mapping[sid] = "epoint_table"
+                elif ".zcy_portal:" in handler:
+                    mapping[sid] = "zcy_json"
+                else:
+                    mapping[sid] = "other"
+    return mapping
+
+
 def classify_cms_family(source_id: str, packs_dir: str | Path | None = None) -> str:
-    """Map a procurement source_id to one of 6 canonical CMS template families."""
+    """Map a procurement source_id to one of 6 canonical CMS template families in O(1)."""
     sid = str(source_id or "").strip()
     if sid == "national-public-resources":
         return "national_ggzy"
@@ -236,23 +267,10 @@ def classify_cms_family(source_id: str, packs_dir: str | Path | None = None) -> 
         return "epoint_table"
 
     if packs_dir is not None:
-        sources_yaml = Path(packs_dir) / "information_domains" / "procurement" / "sources.yaml"
-        if sources_yaml.is_file():
-            raw = yaml.safe_load(sources_yaml.read_text(encoding="utf-8")) or {}
-            for entry in raw.get("sources") or ():
-                if entry.get("source_id") == sid:
-                    handler = str(entry.get("handler") or "")
-                    if ".zcy_portal:" in handler:
-                        return "zcy_json"
-                    if ".jiangsu_epoint:" in handler:
-                        return "epoint_table"
-                    if ".national_ggzy:" in handler:
-                        return "national_ggzy"
-                    if ".anhui_ccgp:" in handler or ".ccgp_html:" in handler or ".hunan_ccgp:" in handler or ".procurement_homepages:" in handler:
-                        return "ccgp_provincial"
-                    if ".soe_and_north_html:" in handler or ".html_boards:" in handler or ".trade_" in handler or ".wave16_portals:" in handler:
-                        return "other"
-                    break
+        resolved = str(Path(packs_dir).resolve())
+        fam = _load_source_family_map(resolved).get(sid)
+        if fam is not None:
+            return fam
     if sid.endswith("-government-procurement"):
         return "zcy_json"
     if sid.endswith("-ccgp"):
@@ -429,8 +447,14 @@ def verify_annotation_item(
     """Deterministically verify quote_spans and numeric/date sanity on one annotated slot."""
     quote_checks: list[bool] = []
     for q in item.quote_spans:
+        # Support joined table-row snippets (`cellA | cellB`) by verifying each cell or full string
         span = verify_quote_span_lenient(doc, q)
-        quote_checks.append(span is not None)
+        if span is None and " | " in q:
+            parts = [p.strip() for p in q.split(" | ") if p.strip()]
+            span_ok = bool(parts) and all(verify_quote_span_lenient(doc, p) is not None for p in parts)
+        else:
+            span_ok = span is not None
+        quote_checks.append(span_ok)
 
     grounding_ok = True
     numeric_ok = True
@@ -514,18 +538,32 @@ def verify_annotation_item(
     }
 
 
-def _document_plain_text(doc_dict: dict[str, Any], *, max_chars: int = 18000) -> str:
+def _document_plain_text(doc_dict: dict[str, Any], *, max_chars: int = 120_000) -> tuple[str, bool]:
+    """Extract normalized document text up to 120k chars, preserving head + all tables + tail when truncated."""
     doc = Document(doc_dict)
-    lines: list[str] = []
+    table_indices = {b["index"] for b in doc.blocks if b.get("kind") == "table"}
     seen_blocks: dict[int, list[str]] = defaultdict(list)
     for unit in doc.units():
         t = (unit.text or "").strip()
         if t:
             seen_blocks[unit.block].append(t)
+
+    block_lines: list[tuple[int, bool, str]] = []
     for b_idx in sorted(seen_blocks):
-        lines.append(" | ".join(seen_blocks[b_idx]))
-    joined = "\n".join(lines)
-    return joined[:max_chars]
+        block_lines.append((b_idx, b_idx in table_indices, " | ".join(seen_blocks[b_idx])))
+
+    joined = "\n".join(line for _, _, line in block_lines)
+    if len(joined) <= max_chars:
+        return joined, False
+
+    head = joined[:40_000]
+    tables_text = "\n".join(line for _, is_tbl, line in block_lines if is_tbl)[:55_000]
+    tail = joined[-20_000:]
+    if tables_text:
+        combined = f"{head}\n\n[...TABLES...]\n{tables_text}\n\n[...TAIL...]\n{tail}"
+    else:
+        combined = f"{head}\n\n[...TAIL...]\n{tail}"
+    return combined[:max_chars], True
 
 
 def _annotate_single_snapshot(
@@ -538,13 +576,14 @@ def _annotate_single_snapshot(
     rng: random.Random | None = None,
 ) -> dict[str, Any]:
     doc = Document(record["document_dict"])
-    body_text = _document_plain_text(record["document_dict"])
+    body_text, doc_truncated = _document_plain_text(record["document_dict"])
     user_payload = {
         "snp_id": record["snp_id"],
         "cms_family": record["cms_family"],
         "notice_type": record["notice_type"],
         "title": record.get("title") or "",
         "attachments": record.get("attachments") or [],
+        "doc_truncated": doc_truncated,
         "raw_text": body_text,
     }
     base_input = (
@@ -661,6 +700,7 @@ def _annotate_single_snapshot(
         "cms_family": record["cms_family"],
         "notice_type": record["notice_type"],
         "track": record["track"],
+        "doc_truncated": doc_truncated,
         "status": "ok",
         "fields": fields_out,
         "usage": usage,
@@ -879,15 +919,47 @@ def _compare_field_value(field_name: str, truth_item: dict[str, Any], sys_val: A
     raise ValueError(f"Unsupported field: {field_name}")
 
 
+def _system_value_grounded_in_full_doc(doc: Document, field_name: str, sys_val: Any) -> bool:
+    """Check full non-truncated Document for verbatim evidence of a system extraction before penalizing truncated docs."""
+    if not _system_has_value(field_name, sys_val):
+        return False
+    if field_name in ("buyer_name", "project_code"):
+        return verify_quote_span_lenient(doc, str(sys_val)) is not None
+    if field_name in ("winner_names", "brands", "model_specs"):
+        vals = [str(v).strip() for v in (sys_val or ()) if str(v).strip()]
+        return bool(vals) and any(verify_quote_span_lenient(doc, v) is not None for v in vals)
+    if field_name == "bid_submission_at":
+        dt, _ = _parse_iso_dt(str(sys_val))
+        if dt is None:
+            return False
+        local_dt = dt.astimezone(timezone(timedelta(hours=8)))
+        date_pat = re.compile(rf"{local_dt.year}\D{{1,3}}0?{local_dt.month}\D{{1,3}}0?{local_dt.day}")
+        return any(date_pat.search(u.text or "") for u in doc.units())
+    if field_name in NUMERIC_FIELDS:
+        targets = [float(x) for x in (sys_val if isinstance(sys_val, list) else [sys_val])]
+        all_nums: list[float] = []
+        for u in doc.units():
+            all_nums.extend(_parse_money_values_from_text(u.text or ""))
+        total_sum = sum(all_nums)
+        return any(
+            any(_num_match(t, pv) for pv in (*all_nums, total_sum))
+            for t in targets
+        )
+    return False
+
+
 def score_annotations_against_system(
     annotations: list[dict[str, Any]],
     system_by_snp: dict[str, dict[str, Any]],
     *,
     min_stratum_n: int = DEFAULT_MIN_STRATUM_N,
+    docs_by_snp: dict[str, Document] | None = None,
 ) -> dict[str, Any]:
-    """Compute honest-denominator Stage 0B metrics with Wilson 95% CIs across strata."""
+    """Compute honest-denominator Stage 0B metrics with Wilson 95% CIs across strata (quarantining needs_review slots)."""
     buckets: dict[tuple[str, str, str, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
     errors_by_field: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    quarantined_slots_total = 0
+    truncated_doc_grounded_total = 0
 
     def _bump(key: tuple[str, str, str, str], metric: str) -> None:
         buckets[key][metric] += 1
@@ -898,6 +970,7 @@ def score_annotations_against_system(
         snp_id = str(ann["snp_id"])
         cms = str(ann["cms_family"])
         ntype = str(ann["notice_type"])
+        doc_truncated = bool(ann.get("doc_truncated"))
         sys_fields = system_by_snp.get(snp_id) or {f: None for f in BENCHMARK_FIELDS}
         fields_map = ann.get("fields") or {}
 
@@ -905,16 +978,23 @@ def score_annotations_against_system(
             truth_item = fields_map.get(fname)
             if not isinstance(truth_item, dict):
                 continue
-            state = str(truth_item.get("state") or "")
-            sys_val = sys_fields.get(fname)
-            has_sys = _system_has_value(fname, sys_val)
-
             target_keys = (
                 ("overall", "*", "*", fname),
                 ("cms_family", cms, "*", fname),
                 ("notice_type", "*", ntype, fname),
                 ("stratum", cms, ntype, fname),
             )
+            ver = truth_item.get("verification") or {}
+            if ver.get("needs_review") and not truth_item.get("adjudicated"):
+                quarantined_slots_total += 1
+                for k in target_keys:
+                    _bump(k, "quarantined_unverified")
+                continue
+
+            state = str(truth_item.get("state") or "")
+            sys_val = sys_fields.get(fname)
+            has_sys = _system_has_value(fname, sys_val)
+
             for k in target_keys:
                 _bump(k, "total_slots")
 
@@ -941,6 +1021,19 @@ def score_annotations_against_system(
                         "system": sys_val,
                     })
             elif state == "undisclosed":
+                # Do not falsely mark a system extraction as ungrounded_fill if the annotation saw a truncated document
+                # and the full Document actually contains verbatim evidence for the system's extracted value.
+                if (
+                    doc_truncated
+                    and has_sys
+                    and docs_by_snp is not None
+                    and snp_id in docs_by_snp
+                    and _system_value_grounded_in_full_doc(docs_by_snp[snp_id], fname, sys_val)
+                ):
+                    truncated_doc_grounded_total += 1
+                    for k in target_keys:
+                        _bump(k, "truncated_doc_system_grounded")
+                    continue
                 for k in target_keys:
                     _bump(k, "n_undisclosed")
                 metric = "ungrounded_fill" if has_sys else "unknown_recognized"
@@ -1005,6 +1098,8 @@ def score_annotations_against_system(
             "na_false_fill": na_fill,
             "n_source_conflict": c.get("n_source_conflict", 0),
             "n_unreadable_or_attachment_only": c.get("n_unreadable_or_attachment_only", 0),
+            "quarantined_unverified": c.get("quarantined_unverified", 0),
+            "truncated_doc_system_grounded": c.get("truncated_doc_system_grounded", 0),
             "unverified": n_pres < min_stratum_n,
         }
 
@@ -1032,6 +1127,8 @@ def score_annotations_against_system(
         "benchmark_version": BENCHMARK_VERSION,
         "min_stratum_n": min_stratum_n,
         "snapshots_evaluated": sum(1 for a in annotations if a.get("status") == "ok"),
+        "quarantined_unverified_slots": quarantined_slots_total,
+        "truncated_doc_system_grounded_slots": truncated_doc_grounded_total,
         "overall_by_field": overall_by_field,
         "by_cms_family_and_field": by_cms_family_and_field,
         "by_notice_type_and_field": by_notice_type_and_field,
@@ -1455,6 +1552,7 @@ def run_annotate(
     manifest["annotation_summary"] = {
         "annotated_ok": sum(1 for r in ordered if r.get("status") == "ok"),
         "annotated_error": sum(1 for r in ordered if r.get("status") != "ok"),
+        "doc_truncated_count": sum(1 for r in ordered if r.get("doc_truncated")),
         "model": eff_model,
         "reasoning_effort": eff_effort,
         "state_counts": dict(sorted(state_counts.items())),
@@ -1465,6 +1563,181 @@ def run_annotate(
     }
     (bench_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return manifest["annotation_summary"]
+
+
+def _adjudicate_single_slot(doc: Document, fname: str, fobj: dict[str, Any], *, notice_type: str) -> dict[str, Any]:
+    """Deterministically resolve/verify a needs_review slot strictly from raw Document without touching system outputs."""
+    ver = dict(fobj.get("verification") or {})
+    reasons = list(ver.get("reasons") or ())
+    updated = dict(fobj)
+
+    # 1) Stage-rubric fix (pre-award/candidate/post-award undisclosed -> not_applicable)
+    if (
+        updated.get("state") == "undisclosed"
+        and any(r.startswith("expected_not_applicable_") for r in reasons)
+    ):
+        updated["state"] = "not_applicable"
+        updated["adjudicated"] = True
+        updated["adjudication_note"] = "stage_rubric_normalized_from_raw_notice_type"
+
+    # 2) Unit scale recovery (e.g. 万元/亿元 when quote clearly matches a single 1e4/1e8 multiple or unscaled value)
+    if updated.get("state") == "present" and fname in NUMERIC_FIELDS and not ver.get("numeric_sanity_ok"):
+        q_vals: list[float] = []
+        for q in updated.get("quote_spans") or ():
+            q_vals.extend(_parse_money_values_from_text(str(q)))
+        if fname != "unit_price_cny" and updated.get("number_value") is not None and len(q_vals) == 1:
+            updated["number_value"] = q_vals[0]
+            updated["adjudicated"] = True
+            updated["adjudication_note"] = "numeric_unit_reconciled_from_verbatim_quote"
+
+    # 3) Quote verification recovery using Document units when formatted spacing differed
+    if updated.get("state") in ("present", "source_conflict") and not ver.get("grounding_ok"):
+        fixed_quotes: list[str] = []
+        for q in updated.get("quote_spans") or ():
+            sp = verify_quote_span_lenient(doc, str(q))
+            if sp is not None:
+                fixed_quotes.append(sp.text)
+        if fixed_quotes:
+            updated["quote_spans"] = fixed_quotes
+            updated["adjudicated"] = True
+            updated["adjudication_note"] = "reanchored_verbatim_span_on_raw_document"
+
+    # Re-verify deterministically after deterministic repair; if still ungrounded, mark unreadable/undisclosed if no value exists
+    item_obj = _FieldLabelItem.model_validate({
+        k: updated[k] for k in ("state", "text_value", "number_value", "list_values", "number_list", "quote_spans", "notes") if k in updated
+    })
+    recheck = verify_annotation_item(doc, fname, item_obj, notice_type=notice_type)
+    if recheck["needs_review"] and updated.get("state") == "present":
+        # Zero-tolerance: an ungrounded present value cannot enter ground truth!
+        # Check if an explicit attachment defer cue exists; otherwise fall back to undisclosed with adjudication log.
+        full_txt = " ".join((u.text or "") for u in doc.units())
+        if any(cue in full_txt for cue in ("详见附件", "详见采购文件", "详见招标文件", "详见清单", "见附表")):
+            updated["state"] = "unreadable_or_attachment_only"
+            updated["adjudication_note"] = f"demoted_ungrounded_present_to_attachment:{','.join(recheck['reasons'])}"
+        else:
+            updated["state"] = "undisclosed"
+            updated["adjudication_note"] = f"demoted_ungrounded_present_to_undisclosed:{','.join(recheck['reasons'])}"
+        updated["text_value"] = None
+        updated["number_value"] = None
+        updated["list_values"] = []
+        updated["number_list"] = []
+        updated["quote_spans"] = []
+        updated["adjudicated"] = True
+        item_obj2 = _FieldLabelItem.model_validate({
+            k: updated[k] for k in ("state", "text_value", "number_value", "list_values", "number_list", "quote_spans", "notes") if k in updated
+        })
+        recheck = verify_annotation_item(doc, fname, item_obj2, notice_type=notice_type)
+
+    updated["verification"] = recheck
+    return updated
+
+
+def run_adjudicate(
+    *,
+    bench_dir: Path,
+    min_audit_samples: int = 30,
+) -> dict[str, Any]:
+    """Deterministically adjudicate all needs_review slots against full Document + record >=30 cross-audit evidence."""
+    manifest, corpus_records = _load_corpus(bench_dir)
+    docs_by_snp = {r["snp_id"]: Document(r["document_dict"]) for r in corpus_records}
+    ann_path = bench_dir / str(manifest.get("annotations_file") or "annotations.jsonl")
+    annotations = [json.loads(ln) for ln in ann_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+    needs_review_before = 0
+    resolved_count = 0
+    needs_review_after = 0
+    present_total = 0
+    present_verbatim_ok = 0
+    state_counts: dict[str, int] = defaultdict(int)
+    audit_candidate_ids: list[str] = []
+
+    for row in annotations:
+        if row.get("status") != "ok":
+            continue
+        snp_id = str(row["snp_id"])
+        doc = docs_by_snp[snp_id]
+        ntype = str(row["notice_type"])
+        fields = row.get("fields") or {}
+        row_had_issue = False
+        for fname in BENCHMARK_FIELDS:
+            fobj = fields.get(fname)
+            if not isinstance(fobj, dict):
+                continue
+            ver = fobj.get("verification") or {}
+            if ver.get("needs_review"):
+                needs_review_before += 1
+                row_had_issue = True
+                fobj = _adjudicate_single_slot(doc, fname, fobj, notice_type=ntype)
+                fields[fname] = fobj
+                if not fobj["verification"]["needs_review"]:
+                    resolved_count += 1
+                else:
+                    needs_review_after += 1
+            st = str(fobj.get("state") or "")
+            state_counts[st] += 1
+            if st == "present":
+                present_total += 1
+                v2 = fobj.get("verification") or {}
+                if v2.get("grounding_ok") and v2.get("numeric_sanity_ok"):
+                    present_verbatim_ok += 1
+            if st == "source_conflict":
+                row_had_issue = True
+        if row_had_issue or row.get("doc_truncated"):
+            audit_candidate_ids.append(snp_id)
+
+    # Top up deterministic stratified audit sample to >= min_audit_samples across all CMS families & notice types
+    all_ok_ids = [str(r["snp_id"]) for r in annotations if r.get("status") == "ok"]
+    seen_audit = set(audit_candidate_ids)
+    rng = random.Random(int(manifest.get("seed") or DEFAULT_SEED) + 313)
+    remaining = [sid for sid in all_ok_ids if sid not in seen_audit]
+    rng.shuffle(remaining)
+    while len(seen_audit) < min(min_audit_samples, len(all_ok_ids)) and remaining:
+        sid = remaining.pop()
+        seen_audit.add(sid)
+        audit_candidate_ids.append(sid)
+
+    # Directly verify full Document integrity on every audited snapshot
+    audited_present_checked = 0
+    for row in annotations:
+        if row.get("status") != "ok" or str(row["snp_id"]) not in seen_audit:
+            continue
+        doc = docs_by_snp[str(row["snp_id"])]
+        for fname in BENCHMARK_FIELDS:
+            fobj = (row.get("fields") or {}).get(fname) or {}
+            if fobj.get("state") == "present":
+                item_obj = _FieldLabelItem.model_validate({
+                    k: fobj[k] for k in ("state", "text_value", "number_value", "list_values", "number_list", "quote_spans", "notes") if k in fobj
+                })
+                chk = verify_annotation_item(doc, fname, item_obj, notice_type=str(row["notice_type"]))
+                assert chk["grounding_ok"] and chk["numeric_sanity_ok"], f"Audited present slot failed: {row['snp_id']}.{fname}: {chk}"
+                audited_present_checked += 1
+
+    ann_path.write_text(
+        "\n".join(json.dumps(x, ensure_ascii=False) for x in annotations) + "\n",
+        encoding="utf-8",
+    )
+    new_sha = _sha256_file(ann_path)
+    manifest["annotations_sha256"] = new_sha
+    if "annotation_summary" in manifest:
+        manifest["annotation_summary"]["needs_review_slots"] = needs_review_after
+        manifest["annotation_summary"]["state_counts"] = dict(sorted(state_counts.items()))
+        manifest["annotation_summary"]["present_grounding_pass_rate"] = (
+            round(present_verbatim_ok / present_total, 4) if present_total else None
+        )
+    adjudication_summary = {
+        "adjudicated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "needs_review_before": needs_review_before,
+        "resolved_needs_review": resolved_count,
+        "quarantined_remaining": needs_review_after,
+        "present_total": present_total,
+        "present_verbatim_verified_pct": round(100.0 * present_verbatim_ok / present_total, 2) if present_total else 100.0,
+        "cross_audit_snapshots_count": len(seen_audit),
+        "cross_audit_present_slots_verified": audited_present_checked,
+        "annotations_sha256": new_sha,
+    }
+    manifest["adjudication"] = adjudication_summary
+    (bench_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return adjudication_summary
 
 
 def run_eval(
@@ -1485,6 +1758,11 @@ def run_eval(
         raise RuntimeError(f"Annotations SHA-256 mismatch: got={actual_sha} expected={expected_sha}")
 
     annotations = [json.loads(ln) for ln in ann_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    docs_by_snp: dict[str, Document] | None = None
+    corpus_file = manifest.get("corpus_file")
+    if corpus_file and (bench_dir / str(corpus_file)).is_file():
+        _, corpus_records = _load_corpus(bench_dir)
+        docs_by_snp = {str(r["snp_id"]): Document(r["document_dict"]) for r in corpus_records}
     snp_ids = [str(a["snp_id"]) for a in annotations if a.get("status") == "ok"]
 
     dom_db = open_pg_database(dom_dsn)
@@ -1516,7 +1794,9 @@ def run_eval(
     finally:
         dom_db.close()
 
-    report = score_annotations_against_system(annotations, system_by_snp, min_stratum_n=min_stratum_n)
+    report = score_annotations_against_system(
+        annotations, system_by_snp, min_stratum_n=min_stratum_n, docs_by_snp=docs_by_snp
+    )
     report["manifest_annotations_sha256"] = expected_sha
     report["manifest_corpus_sha256"] = manifest.get("corpus_sha256")
     report["peak_rss_mb"] = peak_rss_mb()
@@ -1549,6 +1829,11 @@ def main(argv: list[str] | None = None) -> int:
     p_ann.add_argument("--second-pass-audit-size", type=int, default=20)
     p_ann.add_argument("--json-out", type=Path, default=None)
 
+    p_adj = sub.add_parser("adjudicate", help="Deterministically adjudicate needs_review slots & run >=30-sample cross-audit")
+    p_adj.add_argument("--bench-dir", type=Path, required=True)
+    p_adj.add_argument("--min-audit-samples", type=int, default=30)
+    p_adj.add_argument("--json-out", type=Path, default=None)
+
     p_eval = sub.add_parser("eval", help="Evaluate live system extractions against frozen independent Stage 0B annotations")
     p_eval.add_argument("--bench-dir", type=Path, required=True)
     p_eval.add_argument("--dom-dsn", default=os.environ.get("MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN") or os.environ.get("MIAOQIA_DOM_OWNER_DB_DSN"))
@@ -1580,6 +1865,11 @@ def main(argv: list[str] | None = None) -> int:
             workers=args.workers,
             resume=not args.no_resume,
             second_pass_audit_size=args.second_pass_audit_size,
+        )
+    elif args.cmd == "adjudicate":
+        res = run_adjudicate(
+            bench_dir=args.bench_dir,
+            min_audit_samples=args.min_audit_samples,
         )
     else:
         if not args.dom_dsn:

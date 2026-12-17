@@ -12,9 +12,12 @@ from miaoqia.runtime_data.field_benchmark import (
     BENCHMARK_FIELDS,
     NoticeAnnotationPayload,
     _FieldLabelItem,
+    _document_plain_text,
+    _load_source_family_map,
     classify_cms_family,
     extract_system_fields,
     main as cli_main,
+    run_adjudicate,
     run_eval,
     score_annotations_against_system,
     select_equivalence_stratified_candidates,
@@ -268,3 +271,118 @@ def test_score_annotations_honest_denominator_and_tamper_guard(tmp_path: Path):
     with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
         run_eval(bench_dir=bdir, dom_dsn="postgresql://u:p@127.0.0.1:5432/dom")
     assert cli_main(["eval", "--bench-dir", str(bdir), "--dom-dsn", "postgresql://u:p@127.0.0.1:5432/dom"]) == 1
+
+
+def test_cms_family_cache_truncation_quarantine_and_adjudication(tmp_path: Path):
+    from compression import zstd
+    import hashlib
+
+    # 1) lru_cache hits on classify_cms_family
+    _load_source_family_map.cache_clear()
+    for _ in range(1000):
+        assert classify_cms_family("zhejiang-government-procurement", PACKS_DIR) == "zcy_json"
+    info = _load_source_family_map.cache_info()
+    assert info.misses == 1 and info.hits == 999
+
+    # 2) >120k doc preserves head + tables + tail + marks doc_truncated=True; full Document rescues undisclosed system hit
+    long_doc_dict = {
+        "snapshot_ref": "snp_long1",
+        "pipeline_version": "doc.html@1.0.0",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "采购人：安徽省立医院"},
+            {"index": 1, "kind": "paragraph", "text": "正文填充" * 20000},  # ~80k chars
+            {"index": 2, "kind": "table", "rows": [[{"text": "中标单位：安徽迈瑞医疗科技有限公司"}, {"text": "中标金额：350万元"}]]},
+            {"index": 3, "kind": "paragraph", "text": "补充说明" * 20000},  # pushes >120k
+            {"index": 4, "kind": "paragraph", "text": "项目编号：AHCG-2026-8888"},
+        ],
+    }
+    plain, trunc = _document_plain_text(long_doc_dict, max_chars=120_000)
+    assert trunc is True and len(plain) <= 120_000
+    assert "安徽迈瑞医疗科技有限公司" in plain
+    assert "AHCG-2026-8888" in plain
+
+    # 3) Quarantine unverified needs_review slots & rescue truncated doc system value via full Document
+    long_doc = Document(long_doc_dict)
+    fields = {f: {"state": "not_applicable"} for f in BENCHMARK_FIELDS}
+    fields["buyer_name"] = {"state": "present", "text_value": "安徽省立医院", "verification": {"needs_review": False}}
+    fields["project_code"] = {"state": "present", "text_value": "WRONG", "verification": {"needs_review": True, "reasons": ["unverified_quote_span"]}}
+    fields["award_amount_cny"] = {"state": "undisclosed", "verification": {"needs_review": False}}
+    rep_q = score_annotations_against_system(
+        [{
+            "snp_id": "snp_long1", "cms_family": "zcy_json", "notice_type": "award", "status": "ok",
+            "doc_truncated": True, "fields": fields,
+        }],
+        {
+            "snp_long1": {
+                "buyer_name": "安徽省立医院",
+                "project_code": None,
+                "award_amount_cny": 3500000.0,
+            }
+        },
+        docs_by_snp={"snp_long1": long_doc},
+    )
+    assert rep_q["quarantined_unverified_slots"] == 1
+    assert rep_q["truncated_doc_system_grounded_slots"] == 1
+    assert "project_code" not in rep_q["overall_by_field"] or rep_q["overall_by_field"]["project_code"]["n_present"] == 0
+    assert rep_q["overall_by_field"]["award_amount_cny"]["ungrounded_fill"] == 0
+
+    # 4) run_adjudicate repairs stage-rubric, unit scaling (万元), and demotes ungrounded guesses -> 0 remaining
+    bdir = tmp_path / "adj"
+    bdir.mkdir()
+    adj_doc = {
+        "snapshot_ref": "snp_adj1",
+        "pipeline_version": "doc.html@1.0.0",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "采购人：苏州大学附属第一医院"},
+            {"index": 1, "kind": "paragraph", "text": "预算金额：85万元"},
+        ],
+    }
+    corpus_line = json.dumps({
+        "snp_id": "snp_adj1", "fact_id": "ntc_adj1", "source_id": "jiangsu-ggzy-construction",
+        "cms_family": "epoint_table", "notice_type": "tender", "track": "medical_equipment",
+        "document_dict": adj_doc,
+    }, ensure_ascii=False) + "\n"
+    comp = zstd.compress(corpus_line.encode("utf-8"))
+    (bdir / "corpus.jsonl.zst").write_bytes(comp)
+
+    adj_fields = {f: {"state": "not_applicable", "verification": {"needs_review": False, "reasons": []}} for f in BENCHMARK_FIELDS}
+    adj_fields["buyer_name"] = {
+        "state": "present", "text_value": "苏州大学附属第一医院", "quote_spans": ["采购人：苏州大学附属第一医院"],
+        "verification": {"grounding_ok": True, "numeric_sanity_ok": True, "rubric_ok": True, "needs_review": False, "reasons": []},
+    }
+    adj_fields["budget_cny"] = {
+        "state": "present", "number_value": 85.0, "quote_spans": ["预算金额：85万元"],
+        "verification": {"grounding_ok": True, "numeric_sanity_ok": False, "rubric_ok": True, "needs_review": True, "reasons": ["numeric_quote_mismatch"]},
+    }
+    adj_fields["winner_names"] = {
+        "state": "undisclosed", "list_values": [], "quote_spans": [],
+        "verification": {"grounding_ok": True, "numeric_sanity_ok": True, "rubric_ok": False, "needs_review": True, "reasons": ["expected_not_applicable_on_preaward"]},
+    }
+    adj_fields["project_code"] = {
+        "state": "present", "text_value": "FAKE-999", "quote_spans": ["项目编号：FAKE-999"],
+        "verification": {"grounding_ok": False, "numeric_sanity_ok": True, "rubric_ok": True, "needs_review": True, "reasons": ["unverified_quote_span"]},
+    }
+    ann_line = json.dumps({
+        "snp_id": "snp_adj1", "fact_id": "ntc_adj1", "source_id": "jiangsu-ggzy-construction",
+        "cms_family": "epoint_table", "notice_type": "tender", "track": "medical_equipment",
+        "status": "ok", "fields": adj_fields,
+    }, ensure_ascii=False) + "\n"
+    (bdir / "annotations.jsonl").write_text(ann_line, encoding="utf-8")
+    (bdir / "manifest.json").write_text(json.dumps({
+        "seed": 123,
+        "corpus_file": "corpus.jsonl.zst",
+        "corpus_sha256": "sha256:" + hashlib.sha256(comp).hexdigest(),
+        "annotations_file": "annotations.jsonl",
+        "annotations_sha256": "sha256:" + hashlib.sha256(ann_line.encode("utf-8")).hexdigest(),
+    }), encoding="utf-8")
+
+    adj_res = run_adjudicate(bench_dir=bdir, min_audit_samples=1)
+    assert adj_res["needs_review_before"] == 3
+    assert adj_res["resolved_needs_review"] == 3
+    assert adj_res["quarantined_remaining"] == 0
+    rows_after = [json.loads(x) for x in (bdir / "annotations.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+    f_after = rows_after[0]["fields"]
+    assert f_after["budget_cny"]["number_value"] == 850000.0
+    assert f_after["winner_names"]["state"] == "not_applicable"
+    assert f_after["project_code"]["state"] == "undisclosed"
+
