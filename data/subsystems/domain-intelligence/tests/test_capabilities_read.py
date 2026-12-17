@@ -237,8 +237,61 @@ def test_read_transport_get_capabilities_route():
         evidence_groups=lambda *a, **k: [],
         capabilities=_StubCaps(),
     )
-    op, handler = route_map["/internal/v1/data/capabilities"]
+    result = route_map["/internal/v1/data/capabilities"]
+    op, handler = result
     assert op == "data.get_capabilities"
     res = handler({}, None)
     assert res.payload["sources"]["configured_active"] == 3
     assert res.payload["coverage"]["total_notices"] == 10
+
+
+def test_capabilities_reader_two_tier_cache_refreshes_health_without_dom_sql(plane, tmp_path):
+    _, dom_db, _, _, _ = plane
+    packs_dir = _write_pack_catalog(tmp_path)
+
+    class _CountingHealthRights:
+        def __init__(self):
+            self.calls = 0
+
+        def health(self, active_sources, *, deadline=None):
+            self.calls += 1
+            return {
+                "fetch_succeeded_7d": 2,
+                "currently_healthy": self.calls,
+                "degraded": 0,
+                "unavailable": 0,
+                "revoked": 0,
+                "health_status": "ok",
+            }
+
+    rights = _CountingHealthRights()
+    reader = DomainCapabilitiesReader(
+        dom_db, rights=rights, packs_dir=packs_dir, ttl_seconds=45.0, coverage_ttl_seconds=300.0
+    )
+    sql_calls = 0
+    orig_read_coverage = reader._read_coverage
+
+    def _counting_coverage(*, deadline=None):
+        nonlocal sql_calls
+        sql_calls += 1
+        return orig_read_coverage(deadline=deadline)
+
+    reader._read_coverage = _counting_coverage
+
+    ctx = reqctx.Context(reqctx.Principal("svc:data", "service"), "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA", "cell-01", "interactive")
+    with reqctx.use(ctx):
+        first = reader.read()
+        assert first["sources"]["currently_healthy"] == 1
+        assert rights.calls == 1
+        assert sql_calls == 1
+
+        # Expire only health tier while keeping 300s coverage cache fresh.
+        with reader._lock:
+            reader._health_expires = 0.0
+            reader._cache_expires = 0.0
+
+        second = reader.read()
+        assert second["sources"]["currently_healthy"] == 2
+        assert rights.calls == 2
+        assert sql_calls == 1
+        assert second["coverage"] == first["coverage"]

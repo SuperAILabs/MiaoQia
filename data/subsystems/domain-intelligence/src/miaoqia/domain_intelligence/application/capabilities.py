@@ -87,13 +87,22 @@ class DomainCapabilitiesReader:
         rights=None,
         packs_dir: str | Path | None = None,
         ttl_seconds: float = 45.0,
+        coverage_ttl_seconds: float | None = None,
     ):
         self.dom_db = dom_db
         self.rights = rights
         self.packs_dir = Path(packs_dir) if packs_dir else Path("packs")
         self.ttl_seconds = max(1.0, float(ttl_seconds))
+        self.coverage_ttl_seconds = max(
+            self.ttl_seconds,
+            float(coverage_ttl_seconds) if coverage_ttl_seconds is not None else max(self.ttl_seconds, 300.0),
+        )
         self._lock = threading.Lock()
         self._refresh_lock = threading.Lock()
+        self._health_cache: dict[str, Any] | None = None
+        self._health_expires = 0.0
+        self._coverage_cache: tuple[dict[str, Any], int] | None = None
+        self._coverage_expires = 0.0
         self._cache_expires = 0.0
         self._cache_payload: dict[str, Any] | None = None
         self._catalog_lock = threading.Lock()
@@ -118,10 +127,7 @@ class DomainCapabilitiesReader:
                     return json.loads(json.dumps(self._cache_payload, ensure_ascii=False))
             return self._read_uncached(deadline=deadline)
 
-    def _read_uncached(self, *, deadline=None) -> dict[str, Any]:
-        catalog = self._catalog()
-        active_ids: list[str] = list(catalog["active_source_ids"])
-
+    def _read_health(self, active_ids: list[str], *, deadline=None) -> dict[str, Any]:
         health = {
             "fetch_succeeded_7d": 0,
             "currently_healthy": 0,
@@ -144,7 +150,9 @@ class DomainCapabilitiesReader:
                     }
             except Exception:
                 pass
+        return health
 
+    def _read_coverage(self, *, deadline=None) -> tuple[dict[str, Any], int]:
         with self.dom_db.tx(deadline=deadline) as conn:
             if deadline is None:
                 conn.execute(text("SET LOCAL statement_timeout = '3500ms'"))
@@ -285,6 +293,24 @@ class DomainCapabilitiesReader:
             coverage["latest_published_at"] = ts
         if ts := _isoformat_utc(dense_window_start):
             coverage["dense_window_start"] = ts
+        return coverage, int(overall["notices_produced_7d"] or 0)
+
+    def _read_uncached(self, *, deadline=None) -> dict[str, Any]:
+        catalog = self._catalog()
+        active_ids: list[str] = list(catalog["active_source_ids"])
+        now = time.monotonic()
+
+        if self._health_cache is None or now >= self._health_expires:
+            health = self._read_health(active_ids, deadline=deadline)
+            self._health_cache = health
+            self._health_expires = time.monotonic() + self.ttl_seconds
+        else:
+            health = self._health_cache
+
+        if self._coverage_cache is None or now >= self._coverage_expires:
+            self._coverage_cache = self._read_coverage(deadline=deadline)
+            self._coverage_expires = time.monotonic() + self.coverage_ttl_seconds
+        coverage, notices_produced_7d = self._coverage_cache
 
         sources: dict[str, Any] = {
             "configured_active": catalog["configured_active"],
@@ -292,7 +318,7 @@ class DomainCapabilitiesReader:
             "deferred_access_review": catalog["deferred_access_review"],
             "decommissioned": catalog["decommissioned"],
             "fetch_succeeded_7d": health["fetch_succeeded_7d"],
-            "notices_produced_7d": int(overall["notices_produced_7d"] or 0),
+            "notices_produced_7d": notices_produced_7d,
             "currently_healthy": health["currently_healthy"],
             "degraded": health["degraded"],
             "unavailable": health["unavailable"],
@@ -305,10 +331,10 @@ class DomainCapabilitiesReader:
         payload = {
             "generated_at": _isoformat_utc(datetime.now(timezone.utc)),
             "sources": sources,
-            "coverage": coverage,
+            "coverage": json.loads(json.dumps(coverage, ensure_ascii=False)),
         }
 
         with self._lock:
             self._cache_payload = json.loads(json.dumps(payload, ensure_ascii=False))
-            self._cache_expires = time.monotonic() + self.ttl_seconds
+            self._cache_expires = min(self._health_expires, self._coverage_expires)
         return payload
