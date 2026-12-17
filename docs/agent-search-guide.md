@@ -20,7 +20,7 @@
   - `total_hits` & `total_relation`：`eq` 表示精确总数，`gte` 表示匹配数超过追踪上限；开启 `group_by: "project"` 时返回去重后的项目分组数。
   - `next_cursor`：若存在下一页则返回加密 PIT 游标；末页不返回。
   - `facets`（首页返回）：当前查询条件下各维度命中分布（`regions`、`notice_types`、`procurement_categories`、`categories`、`project_stages`、`semantic_tags`，每项包含 `value`、`label`、`count`）。
-  - `hits[]`：经权限与版本一致性实时核验后的结果列表，包含 `ref`、`title`、`excerpt` 及结构化 `summary`（含 `notice_type`、`procurement_category`、`region`、`region_name`、`published_at`（公告正文/页面明确标注的发布时间，部分源缺失时为 `null`）、`observed_at`（平台采集观察时间戳，始终存在）、`deadline_at`、`doc_obtain_end_at`、`budget_cny`、`max_price_cny`、`award_amount_cny`、`effective_amount_cny`、`buyer`、`winners`、`candidates`、`categories`、`evaluation_method`、`consortium_allowed`、`authorization_required`、`sme_reserved`、`sme_policy`、`brands`、`semantic_tags`、`search_keywords`、`decision_brief`、`flexible_attributes`、`primary_evidence_id`（首选实证溯源 ID `ev_...`，未归属项目的独立公告亦可直接据此溯源原文，切勿由 `req_*`/`lot_*`/`ntc_*` 改写前缀臆造）、`project_id`、`project_stage`、`project_notice_count`）。
+  - `hits[]`：经权限与版本一致性实时核验后的结果列表，包含 `ref`、`title`、`excerpt` 及结构化 `summary`（含 `notice_type`、`procurement_category`、`method`（采购方式标准码）、`region`、`region_name`、`published_at`（公告正文/页面明确标注的发布时间，部分源缺失时为 `null`）、`observed_at`（平台采集观察时间戳，始终存在）、`deadline_at`、`doc_obtain_end_at`、`budget_cny`、`max_price_cny`、`award_amount_cny`、`effective_amount_cny`、`project_effective_amount_cny`（所属采购项目汇总有效金额，供 `group_by: "project"` 下大额排序与展示对齐）、`buyer`、`winners`、`candidates`、`categories`、`evaluation_method`、`consortium_allowed`、`authorization_required`、`sme_reserved`、`sme_policy`、`brands`、`semantic_tags`、`search_keywords`、`decision_brief`、`flexible_attributes`、`primary_evidence_id`（首选实证溯源 ID `ev_...`，切勿由 `req_*`/`lot_*`/`ntc_*` 改写前缀臆造）、`project_id`、`project_stage`、`project_notice_count`）。
 
 ---
 
@@ -53,18 +53,18 @@
 3. **招采业务分类与阶段**：
    - `notice_type` / `notice_types`：`intent`、`plan`、`prequalification`、`tender`、`negotiation`、`consultation`、`inquiry`、`single_source`、`framework`、`amendment`、`clarification`、`termination`、`candidate`、`award`、`failure`、`contract`、`acceptance`、`price_limit`、`supplier_enrollment`；
    - `procurement_category` / `procurement_categories`：`goods`（货物）、`works`（工程）、`services`（服务）；
-   - `category` / `categories`：全部 **19 个行业主题分类完整枚举**：
-     - `construction_engineering`（房屋建筑工程）、`municipal_infrastructure`（市政基础设施）、`water_conservancy_agriculture`（水利农林）、`electrical_power`（电力电气）、`consulting_design`（勘察设计监理）、`property_service`（物业管理服务）、`environmental_protection`（环保环卫水务）、`transport_logistics`（交通运输物流）、`financial_legal_admin`（金融法律审计）、`it_software`（信息化软件）、`security_weak_current`（安防弱电集成）、`medical_equipment`（医疗器械设备）、`industrial_equipment`（工业机电设备）、`education_research`（教育科研仪器）、`building_materials`（建筑材料）、`office_supplies`（办公设备家具）、`food_catering`（食堂食材餐饮）、`vehicles_fuel`（车辆燃油）、`other`（其他）；
-   - `exclude_categories`：按行业主题分类反向排除多标签交叉噪声（数组，支持上述 19 个标准枚举及中文别名），在 `POST /v1/search` 与 `POST /v1/search/analytics` 均生效；典型多标签消歧组合如 `categories: ["it_software"], exclude_categories: ["medical_equipment", "property_service"]` 或工程大标排除物业/维修混贴 `procurement_categories: ["works"], exclude_categories: ["property_service"]`；
+   - `category` / `categories`：全部 **20 个行业主题分类完整枚举**：
+     - `construction_engineering`（房屋建筑工程）、`municipal_infrastructure`（市政基础设施）、`water_conservancy_agriculture`（水利农林）、`electrical_power`（电力电气）、`consulting_design`（勘察设计监理）、`property_service`（物业管理服务）、`environmental_protection`（环保环卫水务）、`transport_logistics`（交通运输物流）、`financial_legal_admin`（金融法律审计）、`it_software`（信息化软件）、`security_weak_current`（安防弱电集成）、`medical_equipment`（医疗器械设备）、`medical_consumables`（医用耗材试剂）、`industrial_equipment`（工业机电设备）、`education_research`（教育科研仪器）、`building_materials`（建筑材料）、`office_supplies`（办公设备家具）、`food_catering`（食堂食材餐饮）、`vehicles_fuel`（车辆燃油）、`other`（其他）；
+   - `exclude_categories`：按行业主题分类反向排除多标签交叉噪声（数组，支持上述 20 个标准枚举及中文别名），在 `POST /v1/search` 与 `POST /v1/search/analytics` 均生效；典型多标签消歧组合如纯医疗整机排除试剂耗材 `categories: ["medical_equipment"], exclude_categories: ["medical_consumables"]`、信息化排除医疗/物业交叉 `categories: ["it_software"], exclude_categories: ["medical_equipment", "property_service"]` 或工程大标排除物业/维修混贴 `procurement_categories: ["works"], exclude_categories: ["property_service"]`；
    - `method` / `methods`：采购方式（`open_tender`、`invited_tender`、`negotiation`、`consultation`、`inquiry`、`single_source`、`framework`、`comparison`、`direct`、`e_mall`、`selection`、`other`）；
    - `trading_system` / `trading_systems`：`government_procurement`（政采）、`construction_bidding`（工程）、`soe_procurement`（国企采购）；
    - `evaluation_method` / `evaluation_methods`：`comprehensive_scoring`（综合评分法）、`lowest_price`（最低评标价法）、`other`；
    - **项目生命周期追踪与钻取**：
      - `project_id`：传入命中摘要中的 `summary.project_id`（`pp_...`），下钻拉取该采购项目全生命周期下的全部关联公告；
-     - `project_stage` / `project_stages`：按项目当前进度阶段过滤，支持标准枚举及中文别名：`intent`（采购意向）、`announced`（已公告/招标中）、`amended`（已更正/澄清）、`evaluating`（评标中）、`candidate_published`（候选人公示中）、`awarded`（已中标/成交）、`failed`（流标/废标）、`terminated`（已终止）、`contracted`（已签合同）、`accepted`（已验收）、`shortlisted`（框架入围）、`acceptance_failed`（验收未通过）、`partially_accepted`（部分验收）、`acceptance_pending`（待验收）。**重要说明**：尚未归属 `pp_` 项目的单篇公告现亦根据自身 `notice_type` 自动推导兜底 `project_stage`（不伪造 `project_id`），因此按 `project_stages` 过滤可覆盖全量公告；
+     - `project_stage` / `project_stages`：按项目当前进度阶段过滤，支持标准枚举及中文别名：`intent`（采购意向）、`announced`（已公告/招标中）、`amended`（已更正/澄清）、`evaluating`（评标中）、`candidate_published`（候选人公示中）、`awarded`（已中标/成交）、`failed`（流标/废标）、`terminated`（已终止）、`contracted`（已签合同）、`accepted`（已验收）、`shortlisted`（框架入围）、`acceptance_failed`（验收未通过）、`partially_accepted`（部分验收）、`acceptance_pending`（待验收）。线上 `>99.9%` 的活跃公开公告均已确定性归属 `pp_*` 采购项目（含单公告项目实时铸造与无编号跨门户镜像聚类），在 `POST /v1/search` 与 `POST /v1/search/analytics` 中均支持按 `project_stages` / `exclude_project_stages` 过滤；
      - `exclude_project_stages`：排除指定项目阶段（数组，同样支持标准枚举与中文别名），例如传 `["awarded", "contracted", "terminated", "failed"]` 或 `["已中标", "已签合同", "已终止", "流标"]`，可稳定保留全量仍在招商/公告/更正/公示中的潜在商机线索。
-4. **组织与文本专项过滤**（字段内按分词 `AND` 匹配）：
-   `buyer`（采购人）、`agency`（代理机构）、`project_owner`（项目业主）、`winner`（同时检索 `award` 中标人与 `candidate` 候选人）、`single_source_supplier`（单一来源供应商）、`funding_source`（资金来源）、`brand`（品牌，建议做全量监控时与 `keywords_any` 配合）、`requirement`（资质/业绩/技术要求）、`sme_policy`（中小企业政策）、`tag` / `tags`（精确语义标签）。
+4. **组织、联合体角色与文本专项过滤**（字段内按分词 `AND` 匹配）：
+   `buyer`（采购人）、`agency`（代理机构）、`project_owner`（项目业主）、`winner`（同时检索 `award` 中标人与 `candidate` 候选人）、`consortium_role`（`lead` 联合体牵头人/独立中标 | `member` 联合体成员，配合 `winner` 精确区分牵头与参建角色）、`single_source_supplier`（单一来源供应商）、`funding_source`（资金来源）、`brand`（品牌，建议做全量监控时与 `keywords_any` 配合）、`requirement`（资质/业绩/技术要求）、`sme_policy`（中小企业政策）、`tag` / `tags`（精确语义标签）。
 5. **准入布尔标记**：
    - `consortium_allowed`（`true` | `false`）：是否允许联合体投标；
    - `authorization_required`（`true` | `false`）：是否明确要求原厂/品牌授权；
@@ -90,7 +90,7 @@
 | `opportunity` | 寻找可参与的最新商机线索 | 基础相关性 × 有效发布时间指数衰减（优先 `published_at`，缺省自动回退 `observed_at`；2 天内满权重，`scale=10d, decay=0.5`）× **仍在截标期内**（`bid_submission_at > anchor` 权重 `1.35`，已过截止期 `0.55`，已过标书获取截止期 `doc_obtain_end_at <= anchor` 再降权 `0.45`）× **信息完整度**（`decision_brief` `1.1`、`effective_amount_cny` `1.1`） |
 | `research` | 历史行情调研、中标复盘与竞品情报 | 基础相关性 × 极缓时间衰减（30 天内无衰减，`scale=180d, decay=0.85`）× **结果阶段强加权**（`award`/`candidate`/`contract` `2.5`、`tender`/`amendment`/`intent` `0.4`；做纯中标统计仍可显式限 `notice_types`）× **结果情报完整度**（`winners` 或 `candidates` `1.2`、`award_amount_cny` `1.15`、`brands` `1.15`、`decision_brief` `1.1`） |
 | `urgent` | 临近截标的紧急商机排查 | 基础相关性 × **距截标越近越靠前**（未截止标按 `bid_submission_at` 指数衰减 `offset=0s, scale=5d, decay=0.5, weight=2.0`；已过期或无截止日降权至 `0.15`） |
-| `high_value` | 高相关性下的大额项目发现 | 基础相关性 × **平方根缩放金额加权**（`sqrt(effective_amount_cny * 0.0001)`，`missing=100`）× 缓和有效发布时间衰减（7 天内满权重，`scale=45d, decay=0.7`） |
+| `high_value` | 高价值大额项目排序发现 | 在满足 `query` 相关性/过滤条件的结果集内执行**严格单调金额降序**：单公告模式下按 `effective_amount_cny DESC`（缺失置后）；`group_by: "project"` 模式下按项目级汇总金额 `project_effective_amount_cny DESC`（缺失置后），不叠加时间衰减，确保跨页浏览零金额倒挂 |
 | `relevance` | 默认纯文本相关性排序 | 按加权多字段相关性 `_score` 降序、文档键升序 |
 | `published_desc` | 纯最新公告浏览 | 按有效发布时间 `effective_published_at` 降序（缺失置后） |
 | `budget_desc` | 纯金额规模排查 | 按 `effective_amount_cny` 降序（缺失置后） |
@@ -117,15 +117,16 @@
 除逐条拉取公告外，Agent 可直接调用 `POST /v1/search/analytics` 对全量匹配的公开招采公告执行实时聚合统计（`size` 仅采样核验，不返还明细，免除手动翻页累加），用于一次请求掌握细分市场规模、价格中位数/分位数、头部采购人/中标人/代理/品牌格局及时间趋势。
 
 - **请求参数**：
-  - `query`（必填）：与 `POST /v1/search` 完全一致的结构化过滤与关键词条件，同样支持全量中文枚举别名（`医疗器械`、`安徽省`、`已中标`、`长三角` 等）及 `exclude_categories` 分类反向排除（如 `categories: ["it_software"], exclude_categories: ["medical_equipment", "property_service"]`）；仅支持 `kind: "notice"`（未传时自动设为 `notice`）。
+  - `query`（必填）：与 `POST /v1/search` 完全一致的结构化过滤与关键词条件，同样支持全量 20 个行业分类及中文别名、`exclude_categories`、`project_stages` / `exclude_project_stages`、`consortium_role` 等过滤；仅支持 `kind: "notice"`（未传时自动设为 `notice`）。
+  - `dedup_mode`（可选，默认 `auto`）：去重统计作用域：`auto`（按查询条件与 `amount_field` 自动选择最优去重代表角色）、`project`（按项目簇代表统计；当指定了 `notice_type(s)` 或 `project_stage` 时自动切至对应阶段代表避免漏计）、`stage`（按项目×阶段去重代表统计）、`raw`（不去重原始公告口径）。所有模式下保证单作用域恒等：`total_notices == Σ(notice_type_breakdown) == Σ(stage_breakdown) == Σ(trend.notice_count)`。
   - `amount_field`（可选，默认 `effective`）：指定统计金额与分布分位数所用的金额口径：`effective`（有效金额，按预算→最高限价→中标额优先级）、`budget`（预算）、`max_price`（最高限价）、`award`（中标/合同额）。
   - `interval`（可选，默认 `month`）：时间趋势 `trend` 的时间桶粒度，支持 `day` | `week` | `month`（按东八区 `+08:00` 对齐，优先使用 `effective_published_at`）。
   - `rank_by`（可选，默认 `count`）：各排行维度分桶排序依据：`count`（按公告数降序）、`projects`（按去重项目数降序）、`amount`（按指定 `amount_field` 总金额降序）。
   - `top_n`（可选，默认 `10`，范围 `1..30`）：每个头部排行维度的返回条数上限。
 - **响应核心字段**：
-  - **规模概览**：`indexed_as_of`、`total_notices`（精确命中公告数）、`total_projects`（按 `project_group_key` 统计的去重项目总数）。
-  - **金额统计（`amount_stats`）**：`priced_count`（有报价公告数）、`sum_cny`、`avg_cny`、`min_cny`、`max_cny` 及 `p25_cny` / `p50_cny`（中位数）/ `p75_cny` / `p90_cny`（分位数；无有效金额时仅返回 `priced_count: 0, sum_cny: 0`）。
-  - **多维排行榜**：`top_buyers`（采购人）、`top_winners`（中标人）、`top_candidates`（候选人）、`top_agencies`（代理机构）、`top_brands`（品牌）、`top_provinces`（省级区域，已自动规避省市区重复计数并附中文 `label`）、`top_cities`（地市级区域）、`top_categories`（行业主题分类）、`top_semantic_tags`（语义标签）；以及完整分布 `stage_breakdown`（项目阶段）、`notice_type_breakdown`（公告类型）。每个分桶包含 `value`、`label`、`notice_count`、`project_count`、`amount_sum_cny`。其中 `top_winners` 的 `amount_sum_cny` 是归属到该中标人的中标额（优先明细单价；独立中标计整标段额，联合体只计成员份额，与组织档案 `statistics` 中"独立中标额 + `consortium_award_pro_rata_cny`"同口径；`total_award_cny` 对联合体按整标段额计，因此联合体企业两者会有差异），`amount_field` 为 `effective`/`award` 时都不会用预算顶替未披露的中标额，仅 `budget`/`max_price` 改按预算/限价份额统计；`top_buyers` 对联合采购人按参与方数 `1/K` **均分归因**，`top_brands` 对多品目多品牌按明细行数量**均分归因**（避免同一张公告金额被放大多倍），而全局 `amount_stats.sum_cny` 及 `top_provinces` 仍严格保持单公告/激活口径精确总和（与 PostgreSQL 零元偏差对账）。
+  - **规模概览**：`indexed_as_of`、`dedup_mode`、`total_notices`（当前去重口径下的精确命中公告数）、`total_projects`（去重项目总数）。
+  - **金额统计（`amount_stats`）**：`priced_count`（有报价记录数）、`sum_cny`、`avg_cny`、`min_cny`、`max_cny` 及 `p25_cny` / `p50_cny`（中位数）/ `p75_cny` / `p90_cny`（分位数；注意：当前公告/标包级聚合分位数反映项目或标包成交规模分布，不等同于单台设备 SKU 单价）。
+  - **多维排行榜**：`top_buyers`（采购人）、`top_winners`（中标人）、`top_candidates`（候选人）、`top_agencies`（代理机构）、`top_brands`（品牌）、`top_methods`（采购方式分布）、`top_provinces`（省级区域，已自动规避省市区重复计数与虚拟直辖市汇总码并附中文 `label`）、`top_cities`（地市级区域）、`top_categories`（行业主题分类）、`top_semantic_tags`（语义标签）；以及完整分布 `stage_breakdown`（项目阶段）、`notice_type_breakdown`（公告类型）。每个分桶包含 `value`、`label`、`notice_count`、`project_count`、`amount_sum_cny`。其中 `top_winners` 的 `amount_sum_cny` 是归属到该中标人的中标额（独立中标计整标段额，联合体只计成员 `1/K` 份额，与组织档案 `statistics` 中"独立中标额 + `consortium_award_pro_rata_cny`"同口径），`amount_field` 为 `effective`/`award` 时绝不用预算顶替未披露的中标额；`top_buyers` 对联合采购人按参与方数 `1/K` 均分归因，`top_brands` 对单标包多品牌无行级价格时按 `equal_split` 均摊或标为未分配（杜绝整单总额被多品牌重复放大），而全局 `amount_stats.sum_cny` 及 `top_provinces` 严格保持激活口径精确总和。
   - **时间趋势（`trend`）**：按时间升序返回非空时间桶序列（`bucket_start`、`notice_count`、`project_count`、`amount_sum_cny`）。
 - **典型用法与跨阶段口径提示**：
   - **避免跨阶段重复累加金额**：同一项目往往同时存在预算阶段（`tender`/`consultation`/`negotiation`）与结果阶段（`award`/`contract`）公告。计算市场份额、中标规模或竞品排名时，建议显式过滤 `notice_types: ["award"]`（或配合 `amount_field: "award"`）；测算在招预算盘子时，建议过滤 `notice_types: ["tender", "consultation", "negotiation", "inquiry"]`（配合 `amount_field: "budget"`）。
@@ -138,14 +139,17 @@
 平台网关（`:8090`）现已统一托管公开检索、市场统计与对象钻取的对外接口（使用同一用户 Bearer Token 鉴权）：
 - **`POST /v1/search`**：公共招采与机构检索主入口（由网关验签并按配置的 HTTPS CA 转发至公共检索服务）。
 - **`POST /v1/search/analytics`**：全量条件实时市场统计与分位分析入口。
-- **`GET /v1/objects/{objectID}`**：深度聚合采购项目对象页入口。
-  - **支持对象范围**：当前阶段**仅支持 `pp_*` 采购项目 ID**（取自检索命中 `summary.project_id`；线上约 56.9% 公告已归属项目，未关联项目的单条公告 `summary.project_id` 为 `null`，无对象页可查）。
-  - **返回内容**：对象页头（`object.id`、`object.name`、`object.type`）、可用分区列表 `sections`（`["summary", "lots", "parent_projects", "notice_timeline"]`）、视角口径 `basis` 与查看计量 `meter`。
-- **`GET /v1/objects/{objectID}/sections/{section}`**：按分区按需读取采购项目详情：
-  - `summary`：采购项目摘要与核心结构化字段（含 `budget`、`max_price`、`location`、`procurement_category`、`first_published_at`、`trading_system`、`method`、`agency`、`project_owner`，以及由项目标包与关联公告自动归并、联合体拆分去重后的 `winners`（若尚无中标结果而处于候选人公示期则返回 `candidates`）与 `award_amount`（单标包保留原 `prov`，多标包或跨分段合同按 `(currency, value)` 去重并精确十进制求和））；
-  - `lots`：标包与中标明细（多标包、单非默认标号标包或带独立名称/中标明细的确认标包；`winners` 与 `candidates` 均已自动执行联合体实体拆分与去重；支持 `?mine=true` 按当前租户档案品类前缀匹配过滤，若项目尚无确认标包则返回 `status: "empty"`、`reason_code: "no_confirmed_lots"`，若标包存在但均不命中我方品类则返回 `reason_code: "no_matching_categories"`）；
-  - `notice_timeline`：该项目关联的全生命周期公告时间线（支持 `limit` `1..20` 与 `cursor` 翻页，透传 `procurement_category`、`location`、`budget`、`max_price`、`award_amount`、`decision_brief`、`amendment` 等关键元字段）；
-  - `parent_projects`：上级投资项目（当前阶段返回 `status: "not_connected"`）。
+- **`GET /v1/objects/{objectID}`**：深度聚合对象页头入口。
+  - **支持对象范围**：现已全面支持 **`pp_*` 采购项目 ID**（取自检索命中 `summary.project_id`，线上 `>99.9%` 活跃公告均已关联 `pp_*`）与 **`org_*` 组织/采购人/中标商 ID**（取自 `GET /v1/organizations/lookup` 或详情引用）。
+  - **返回内容**：对象页头（`object.id`、`object.name`、`object.type`）、可用分区列表 `sections`（`pp_*` 包含全部 **6 个分区** `["summary", "lots", "bid_schedule", "eligibility", "parent_projects", "notice_timeline"]`；`org_*` 包含 **8 个分区** `["summary", "registration", "people", "won_history", "supplied_brands", "procured_history", "statistics", "credit"]`）、视角口径 `basis` 与查看计量 `meter`。
+- **`GET /v1/objects/{objectID}/sections/{section}`**：按分区按需读取采购项目（`pp_*`）详情：
+  - `summary`：采购项目摘要与核心结构化字段（含 `project_stage`、`notice_count`、`budget`、`max_price`、`location`、`procurement_category`、`first_published_at`、`trading_system`、`method`、`agency`、`project_owner`，以及由项目标包与关联公告自动归并、联合体拆分去重后的 `winners` / `candidates` 与精确求和的 `award_amount`）；
+  - `lots`：标包与中标明细（完整物化单包、多包与合同阶段标包、`winners` / `candidates` 独立报价与 `awarded_items`；支持 `?mine=true` 按当前租户档案品类前缀匹配过滤）；
+  - `bid_schedule`：关键时间节点日程（文件获取起止、答疑澄清截止、投标递交截止 `bid_submission_at`、开标时间及地点，跨公告按 `(kind, timestamp)` 自动去重）；
+  - `eligibility`：投标人资格、资质、业绩、信用、联合体与是否接受进口产品（`imported_products`）等准入条件条款及逐条 `ev_*` 引用；
+  - `notice_timeline`：该项目关联的全生命周期公告时间线（自动折叠跨门户重复镜像并标注 `duplicate_count`，支持 `limit` `1..20` 与 `cursor` 翻页，透传 `procurement_category`、`location`、`budget`、`max_price`、`award_amount`、`decision_brief`、`amendment` 等关键元字段）；
+  - `parent_projects`：上级投资项目（当前未接入外部立项域，规范返回 `status: "not_connected"`）。
+- **`GET /v1/notices/{noticeID}`**：按 `ntc_*` ID 直接读取单篇公告权威结构化详情与关联 `procurement_project_id`。
 - **`GET /v1/evidence/{evidenceID}`**：原文证据溯源详情入口（传入任意由检索 `summary.primary_evidence_id` 或字段 `prov.evidence_ref` 提供的 `ev_...` ID 返回 `200`，含 `evidence_id`、`display_level`、`snippet`、`context`、`locator`、`source` 与当证据归属项目时的 `object_id`；关联项目与独立公告均受来源权利与租户覆盖校验保护。注意：`req_*`/`lot_*`/`ntc_*`/`bdr_*` 不是证据 ID，切勿篡改前缀调用此接口）。
 - **`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`**：岗位化预制模板入口（`0.3.0`，支持 `role` 传 `ROLE-MFR`、`ROLE-BIDDER`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` 或 `tier=primary|enriched` 过滤；在投商机类预设默认启用 `group_by: "project"` 与 `exclude_project_stages: ["awarded", "contracted", "terminated", "failed", "candidate_published"]` 自动剔除已结束/终止项目；`SP-TENDER-WORKS-CANDIDATE` 聚焦工程总包与渠道分包切入（已从 `ROLE-MFR` 移除），其中 `ROLE-PRIME` 仍提供包含 `SP-TENDER-WORKS-EPC-LARGE`、`SP-TENDER-WORKS-CANDIDATE`、`SP-TENDER-DOC-DEADLINE`、`SP-TENDER-INTENT-EARLY` 在内的 9 个专属预设，租户画像经多级缓存与请求合并加速）。当当前租户尚未配置 `CustomerContext` 企业画像时，接口正常降级返回 `profile_applied: false` 及通用可执行 `request` 模板；Agent 可在此基础上叠加 `keywords_any`、`exclude_keywords` 或切换 `sort` 发起细粒度探查。
 - **`GET /v1/organizations/lookup`**：按名称、常见简称别名或统一社会信用代码（`?q=...`、`?name=...` 或 `?uscc=...`，`limit` `1..50` 默认 `10`）检索公开组织档案与 `org_*` 对象标识，便于随后下钻组织页详情；仅返回调用方当前有权查看的公共来源提及，不暴露内部来源标签。
@@ -156,7 +160,7 @@
 
 当需要将高价值搜索条件固化为长期自动监控（无需 Agent 每次全量轮询 `POST /v1/search`）时，可使用 `:8090` 网关上的租户级检索订阅接口：
 
-- **`POST /v1/search/watches`**：创建订阅（传入 `name`、`description` 及结构化过滤条件 `query`，支持 `fact_types`、`regions`、`categories`、`exclude_categories`、`procurement_categories`、`notice_types`、`exclude_project_stages`、`keywords_any`、`keywords_all`、`exclude_keywords`、`brands`、`buyers`、`winners`、`min_amount_cny`、`max_amount_cny`、`consortium_allowed`、`authorization_required`，除 `fact_types`、`exclude_categories`、`exclude_keywords` 与 `exclude_project_stages` 外至少须指定一个正向过滤维度；单租户上限 100 条）。
+- **`POST /v1/search/watches`**：创建订阅（传入 `name`、`description` 及结构化过滤条件 `query`，支持 `fact_types`、`regions`、`categories`、`exclude_categories`、`procurement_categories`、`notice_types`、`methods`、`project_stages`、`exclude_project_stages`、`keywords_any`、`keywords_all`、`exclude_keywords`、`brands`、`buyers`、`winners`、`consortium_role`、`min_amount_cny`、`max_amount_cny`、`consortium_allowed`、`authorization_required`，除 `fact_types`、`exclude_categories`、`exclude_keywords` 与 `exclude_project_stages` 外至少须指定一个正向过滤维度；单租户上限 100 条）。
 - **`GET /v1/search/watches`**：列出当前租户的检索订阅（可选 `?status=active|paused`）。
-- **`GET /v1/search/watches/{watchID}` / `PATCH /v1/search/watches/{watchID}` / `DELETE /v1/search/watches/{watchID}`**：查看详情、暂停/恢复监控（`status: "paused" | "active"`）或更新过滤条件（传入 `query` 时完整替换）、删除订阅（同时级联清理命中流）。
+- **`GET /v1/search/watches/{watchID}` / `PATCH /v1/search/watches/{watchID}` / `DELETE /v1/search/watches/{watchID}`**：查看详情、暂停/恢复监控（`status: "paused" | "active"`）、更新过滤条件或传入 `null` 清空可选字段、删除订阅（同时级联清理命中流）。
 - **`GET /v1/search/watches/{watchID}/hits`**：按 `matched_at DESC` 倒序分页拉取新入库公告命中结果（`limit` 默认 20/最大 50、支持 `next_cursor` 游标翻页以及 `since` RFC3339 时间戳增量拉取），返回公告标题、类型、区域、采购人、中标人、金额、决策简报与所属项目 `procurement_project_id`。

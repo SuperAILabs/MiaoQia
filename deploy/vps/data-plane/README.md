@@ -110,7 +110,7 @@ podman build --platform linux/amd64 --timestamp "$MQ_DATA_PLANE_BUILD_EPOCH" --i
 | `public-search-export` | 用 `mq_search_export_dom` 和 `mq_search_export_acq_ro` 配置领域 DSN 与来源权利 reader DSN。启用公告分块或组织时用 `mq_search_export_evd_ro`，启用组织时另用 `mq_search_export_ent`。配置 `MIAOQIA_PUBLIC_SEARCH_EXPORT_LISTEN`、专用服务证书和与检索 API 一致的发现白名单。对象权限见 [公共检索部署](../../platform/public-search.md)。 |
 | `public-search-api`、`public-search-consumer`、`public-search-workflow-worker`、`public-search-secondary-worker` | 按 [公共检索环境示例](../../platform/public-search.env.example) 配置 OpenSearch 读取与写入、journal、所有者接口和 Kafka。两个 worker 使用各自的配置目录和固定 generation。常驻 worker 持 writer 证书，一次性索引构建和别名发布使用独立 publisher 证书。示例中的证书路径按角色改为 `/run/miaoqia/<文件名>`。 |
 
-使用 S3 的进程显式配置 `AWS_ENDPOINT_URL_S3`、区域和角色凭据。采集与证据共用获准存放的原件前缀。Kafka 端点、广播地址、主题、消费组和操作按角色授权，令牌和数据库所有者连接只进入相应环境文件。TLS 与 SCRAM 的配置见[发布与消费规则](../../../docs/03-architecture/03-integration-contracts.md#34-发布与消费规则)。将公开数据主题 `public.acquisition`、`public.evidence`、`public.domain`、`public.entity` 及各消费角色的死信主题预先登记，公开数据开发主题保留期不超过七天。
+使用 S3 的进程显式配置 `AWS_ENDPOINT_URL_S3`、区域和角色凭据。采集与证据共用获准存放的原件前缀。Kafka 端点、广播地址、主题、消费组和操作按角色授权，令牌和数据库所有者连接只进入相应环境文件。TLS 与 SCRAM 的配置见[发布与消费规则](../../../docs/03-architecture/03-integration-contracts.md#34-发布与消费规则)。将公开数据主题 `public.acquisition`、`public.evidence`、`public.domain`、`public.entity` 及各消费角色的死信主题预先登记（开发单机主题保留期默认 7 天 / `168h`，标准公共域 30 天）；各库 `kernel_inbox` 消费去重表保留期必须严格大于对应 Kafka 主题保留期加安全缓冲（对齐 [数据架构](../../../docs/03-architecture/02-data-architecture.md#8-数据库设计约定) 与 Go `services/kernel/db/prune.go`：公共域 `kernel_inbox` 默认 45 天、租户与平台域 `kernel_inbox` 默认 14 天、已发布 `kernel_outbox` 默认 7 天，严禁以 72 小时提前裁剪去重表；`sea_public` 建索引代际登记与 `mq-db-prune` 共享咨询锁，OpenSearch 蓝绿重建与 `mq-version-compact` 在单盘环境下互斥串行执行）。
 
 ## 发布顺序
 
