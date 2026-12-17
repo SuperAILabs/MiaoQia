@@ -35,20 +35,24 @@ type publicSearchAuthority struct {
 }
 
 type sourceHealthCache struct {
-	mu        sync.Mutex
-	flight    singleflight.Group
-	ttl       time.Duration
-	expires   time.Time
-	summary   *searchapi.PublicCoverageSourceHealth
-	cfgActive int
-	now       func() time.Time
+	mu         sync.Mutex
+	flight     singleflight.Group
+	ttl        time.Duration
+	staleTTL   time.Duration
+	freshUntil time.Time
+	staleUntil time.Time
+	refreshing atomic.Bool
+	summary    *searchapi.PublicCoverageSourceHealth
+	cfgActive  int
+	now        func() time.Time
 }
 
 func newSourceHealthCache(ttl time.Duration) *sourceHealthCache {
 	if ttl <= 0 {
 		ttl = 45 * time.Second
 	}
-	return &sourceHealthCache{ttl: ttl}
+	staleTTL := max(ttl*10, 10*time.Minute)
+	return &sourceHealthCache{ttl: ttl, staleTTL: staleTTL}
 }
 
 func (c *sourceHealthCache) clockNow() time.Time {
@@ -58,17 +62,18 @@ func (c *sourceHealthCache) clockNow() time.Time {
 	return time.Now().UTC()
 }
 
-func (c *sourceHealthCache) get(now time.Time) (*searchapi.PublicCoverageSourceHealth, int, bool) {
+func (c *sourceHealthCache) getWithStale(now time.Time) (*searchapi.PublicCoverageSourceHealth, int, bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.summary == nil || !now.Before(c.expires) {
-		return nil, 0, false
+	if c.summary == nil || !now.Before(c.staleUntil) {
+		return nil, 0, false, false
 	}
 	cp := *c.summary
-	return &cp, c.cfgActive, true
+	stale := !now.Before(c.freshUntil)
+	return &cp, c.cfgActive, true, stale
 }
 
-func (c *sourceHealthCache) set(summary *searchapi.PublicCoverageSourceHealth, cfgActive int, now time.Time, ttl time.Duration) {
+func (c *sourceHealthCache) setWithWindows(summary *searchapi.PublicCoverageSourceHealth, cfgActive int, now time.Time, freshTTL, staleTTL time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if summary != nil {
@@ -78,22 +83,47 @@ func (c *sourceHealthCache) set(summary *searchapi.PublicCoverageSourceHealth, c
 		c.summary = nil
 	}
 	c.cfgActive = cfgActive
-	if ttl <= 0 {
-		ttl = c.ttl
+	if freshTTL <= 0 {
+		freshTTL = c.ttl
 	}
-	c.expires = now.Add(ttl)
+	if staleTTL < freshTTL {
+		staleTTL = freshTTL
+	}
+	c.freshUntil = now.Add(freshTTL)
+	c.staleUntil = now.Add(staleTTL)
 }
 
-func (a publicSearchAuthority) SourceHealth(ctx context.Context) (*searchapi.PublicCoverageSourceHealth, int) {
-	if !publicSearchScope(ctx) {
-		return nil, 0
+func (c *sourceHealthCache) recordFailure(now time.Time, negTTL time.Duration) (*searchapi.PublicCoverageSourceHealth, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if negTTL <= 0 {
+		negTTL = min(c.ttl, 15*time.Second)
 	}
+	if c.summary != nil && c.summary.HealthStatus != "unavailable" && now.Before(c.staleUntil) {
+		// Retain last healthy summary until staleUntil while backing off refreshes.
+		c.freshUntil = now.Add(negTTL)
+		cp := *c.summary
+		return &cp, c.cfgActive
+	}
+	neg := &searchapi.PublicCoverageSourceHealth{HealthStatus: "unavailable"}
+	c.summary = neg
+	c.cfgActive = 0
+	c.freshUntil = now.Add(negTTL)
+	c.staleUntil = now.Add(negTTL)
+	cp := *neg
+	return &cp, 0
+}
+
+func (a publicSearchAuthority) refreshSourceHealth(ctx context.Context, fetchTimeout time.Duration) (*searchapi.PublicCoverageSourceHealth, int) {
 	capReader, ok := a.reader.(dataread.CapabilitiesReader)
 	if !ok || capReader == nil {
 		return nil, 0
 	}
+	if fetchTimeout <= 0 {
+		fetchTimeout = 2500 * time.Millisecond
+	}
 	fetch := func() (*searchapi.PublicCoverageSourceHealth, int, error) {
-		rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
 		defer cancel()
 		snap, err := capReader.ReadCapabilities(rpcCtx)
 		if err != nil || snap == nil {
@@ -114,27 +144,21 @@ func (a publicSearchAuthority) SourceHealth(ctx context.Context) (*searchapi.Pub
 		}
 		return summary, cfgActive
 	}
-	if cached, cfgActive, hit := a.healthCache.get(a.healthCache.clockNow()); hit {
-		return cached, cfgActive
-	}
 	type healthRes struct {
 		summary   *searchapi.PublicCoverageSourceHealth
 		cfgActive int
 	}
 	v, _, _ := a.healthCache.flight.Do("source_health", func() (any, error) {
-		now := a.healthCache.clockNow()
-		if cached, cfgActive, hit := a.healthCache.get(now); hit {
+		if cached, cfgActive, hit, stale := a.healthCache.getWithStale(a.healthCache.clockNow()); hit && !stale {
 			return healthRes{summary: cached, cfgActive: cfgActive}, nil
 		}
 		summary, cfgActive, err := fetch()
+		nowAfter := a.healthCache.clockNow()
 		if err != nil {
-			// Negative-cache transient capabilities failures briefly so search traffic never amplifies outages.
-			neg := &searchapi.PublicCoverageSourceHealth{HealthStatus: "unavailable"}
-			negTTL := min(a.healthCache.ttl, 15*time.Second)
-			a.healthCache.set(neg, 0, a.healthCache.clockNow(), negTTL)
-			return healthRes{summary: neg, cfgActive: 0}, nil
+			resSummary, resCfg := a.healthCache.recordFailure(nowAfter, min(a.healthCache.ttl, 15*time.Second))
+			return healthRes{summary: resSummary, cfgActive: resCfg}, nil
 		}
-		a.healthCache.set(summary, cfgActive, a.healthCache.clockNow(), a.healthCache.ttl)
+		a.healthCache.setWithWindows(summary, cfgActive, nowAfter, a.healthCache.ttl, a.healthCache.staleTTL)
 		return healthRes{summary: summary, cfgActive: cfgActive}, nil
 	})
 	out, ok := v.(healthRes)
@@ -143,6 +167,54 @@ func (a publicSearchAuthority) SourceHealth(ctx context.Context) (*searchapi.Pub
 	}
 	cp := *out.summary
 	return &cp, out.cfgActive
+}
+
+func (a publicSearchAuthority) WarmSourceHealth(ctx context.Context) {
+	if _, ok := a.reader.(dataread.CapabilitiesReader); !ok || a.reader == nil {
+		return
+	}
+	a.refreshSourceHealth(reqctx.Service(ctx, publicSearchAPI), 3*time.Second)
+}
+
+func (a publicSearchAuthority) SourceHealth(ctx context.Context) (*searchapi.PublicCoverageSourceHealth, int) {
+	if !publicSearchScope(ctx) {
+		return nil, 0
+	}
+	capReader, ok := a.reader.(dataread.CapabilitiesReader)
+	if !ok || capReader == nil {
+		return nil, 0
+	}
+	if a.healthCache == nil {
+		return a.refreshSourceHealth(ctx, 2500*time.Millisecond)
+	}
+	if cached, cfgActive, hit, stale := a.healthCache.getWithStale(a.healthCache.clockNow()); hit {
+		if stale && a.healthCache.refreshing.CompareAndSwap(false, true) {
+			go func() {
+				defer a.healthCache.refreshing.Store(false)
+				a.refreshSourceHealth(reqctx.Service(context.Background(), publicSearchAPI), 2500*time.Millisecond)
+			}()
+		}
+		return cached, cfgActive
+	}
+	type healthRes struct {
+		summary   *searchapi.PublicCoverageSourceHealth
+		cfgActive int
+	}
+	ch := make(chan healthRes, 1)
+	go func() {
+		summary, cfgActive := a.refreshSourceHealth(ctx, 2500*time.Millisecond)
+		ch <- healthRes{summary: summary, cfgActive: cfgActive}
+	}()
+	timer := time.NewTimer(450 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case out := <-ch:
+		return out.summary, out.cfgActive
+	case <-timer.C:
+		return &searchapi.PublicCoverageSourceHealth{HealthStatus: "unavailable"}, 0
+	case <-ctx.Done():
+		return &searchapi.PublicCoverageSourceHealth{HealthStatus: "unavailable"}, 0
+	}
 }
 
 type factCanonKey struct {

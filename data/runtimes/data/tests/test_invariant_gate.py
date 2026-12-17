@@ -3003,3 +3003,44 @@ def test_inv10_published_desc_top100_null_project_id_fail_closed(gate_dbs):
             assert r_pg_bad["metrics"]["gw_published_desc_top100_null_project_id"] == 0
     finally:
         dom_db.close()
+
+
+def test_bearer_file_rotation_refreshes_on_401(tmp_path, monkeypatch):
+    from miaoqia.runtime_data import invariant_gate
+
+    tok_file = tmp_path / "bearer.txt"
+    tok_file.write_text("tok-initial\n", encoding="utf-8")
+    assert invariant_gate._current_bearer("fallback", str(tok_file)) == "tok-initial"
+
+    tok_file.write_text("tok-rotated-1\n", encoding="utf-8")
+    assert invariant_gate._current_bearer("tok-initial", str(tok_file)) == "tok-rotated-1"
+
+    calls: list[str] = []
+
+    def _fake_http(method, url, *, payload=None, headers=None, timeout=8.0, ssl_context=None):
+        auth = (headers or {}).get("Authorization", "")
+        calls.append(auth)
+        if auth == "Bearer tok-stale":
+            tok_file.write_text("tok-rotated-2\n", encoding="utf-8")
+            return 401, {"error": "expired"}
+        return 200, {"ok": True}
+
+    monkeypatch.setattr(invariant_gate, "http_json", _fake_http)
+
+    # Rotated token on 401 retries once and succeeds.
+    tok_file.write_text("tok-stale\n", encoding="utf-8")
+    hdrs = {"Authorization": "Bearer tok-stale"}
+    st, body = invariant_gate._gw_http_json("GET", "https://example.invalid/x", headers=hdrs, bearer_file=str(tok_file))
+    assert (st, body) == (200, {"ok": True})
+    assert calls == ["Bearer tok-stale", "Bearer tok-rotated-2"]
+
+    # Unchanged token on 401 does NOT retry and returns 401.
+    calls.clear()
+    def _static_401(method, url, *, payload=None, headers=None, timeout=8.0, ssl_context=None):
+        calls.append((headers or {}).get("Authorization", ""))
+        return 401, {"error": "bad"}
+
+    monkeypatch.setattr(invariant_gate, "http_json", _static_401)
+    st2, _ = invariant_gate._gw_http_json("GET", "https://example.invalid/x", headers={"Authorization": "Bearer tok-rotated-2"}, bearer_file=str(tok_file))
+    assert st2 == 401
+    assert calls == ["Bearer tok-rotated-2"]

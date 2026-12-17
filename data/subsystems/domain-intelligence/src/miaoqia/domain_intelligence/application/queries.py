@@ -956,14 +956,15 @@ class Queries:
 
         rows = conn.execute(
             text("""SELECT f.id, v.version, v.content
-                    FROM dom_facts f
-                    JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
-                    WHERE f.id = ANY(:ids)
-                      AND NOT EXISTS (
-                          SELECT 1 FROM dom_fact_retractions fr
-                          WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
-                      )"""),
-            {"ids": ordered_ids},
+                    FROM unnest(CAST(:ids AS text[]), CAST(:vers AS integer[])) AS req(fact_id, version)
+                    JOIN dom_facts f ON f.id = req.fact_id
+                    JOIN dom_fact_versions v ON v.fact_id = req.fact_id AND v.version = req.version
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM dom_fact_retractions fr
+                        WHERE fr.fact_id = f.id
+                          AND (fr.fact_version >= f.current_version OR fr.fact_version >= v.version)
+                    )"""),
+            {"ids": ordered_ids, "vers": [wanted[fid] for fid in ordered_ids]},
         ).all()
         by_id = {row[0]: row[2] for row in rows if row[1] == wanted.get(row[0])}
         matched = [by_id[fid] for fid in ordered_ids if fid in by_id]
@@ -974,10 +975,10 @@ class Queries:
             raise Unbound("fact closure schema unavailable")
         req_rows = conn.execute(
             text("""SELECT r.fact_id, r.version, r.subject_hash, r.closure, r.proof_hash
-                    FROM dom_version_requirements r
-                    JOIN dom_facts f ON f.id = r.fact_id AND f.current_version = r.version
-                    WHERE f.id = ANY(:ids)"""),
-            {"ids": [f["id"] for f in matched]},
+                    FROM unnest(CAST(:ids AS text[]), CAST(:vers AS integer[])) AS req(fact_id, version)
+                    JOIN dom_version_requirements r
+                      ON r.fact_id = req.fact_id AND r.version = req.version"""),
+            {"ids": [f["id"] for f in matched], "vers": [int(f["version"]) for f in matched]},
         ).mappings().all()
         return matched, {(r["fact_id"], r["version"]): dict(r) for r in req_rows}
 

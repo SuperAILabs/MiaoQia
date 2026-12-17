@@ -3333,6 +3333,106 @@ def test_m41_pending_conflicting_code_and_qilu_fallback_and_legacy_relink(plane)
     _ = dom_facts
 
 
+def test_stage1_batch_pinned_v1_detail_amount_fill_and_short_title_bootstrap_real_pg(plane):
+    """Real PG: (1) batch read honors pinned v1 when current_version=2, (2) detail-capture v2 filling blank amount updates pp_*, (3) short-title >=4 named-buyer singleton bootstraps cluster pp_*."""
+    from miaoqia import evidence
+    from miaoqia.kernel import ids
+
+    tender, award = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+    src = "anhui-ggzy-construction"
+
+    # 1. Batch read pinned v1 even after n1 advances to v2 (pending_revision).
+    f1 = copy.deepcopy(list(tender.facts))
+    f1[0]["project_code"] = {"value": "BATCH-PIN-2026-01", "prov": prov}
+    f1[0]["buyer"] = {"name_raw": "安徽省立医院", "prov": prov}
+    f1[0]["title"]["value"] = "安徽省立医院设备采购招标公告"
+    f2 = copy.deepcopy(list(award.facts))
+    f2[0]["project_code"] = {"value": "BATCH-PIN-2026-01", "prov": prov}
+    f2[0]["buyer"] = {"name_raw": "安徽省立医院", "prov": prov}
+    f2[0]["title"]["value"] = "安徽省立医院设备采购中标公告"
+
+    r1 = dataclasses.replace(tender, id=ids.new("exr"), source_id=src, source_key="pin-v1-a", rights_tags=(f"public:{src}",), facts=tuple(f1))
+    r2 = dataclasses.replace(award, id=ids.new("exr"), source_id=src, source_key="pin-v1-b", rights_tags=(f"public:{src}",), facts=tuple(f2))
+    n1_v1 = _materialize(plane, r1)[0]
+    n2_v1 = _materialize(plane, r2)[0]
+
+    # Advance n1 to v2 with a conflicting project_code so pp stays pinned to (n1_v1, version=1).
+    f1_v2 = copy.deepcopy(f1)
+    f1_v2[0]["project_code"] = {"value": "BATCH-PIN-OTHER-99", "prov": prov}
+    r1_v2 = dataclasses.replace(r1, id=ids.new("exr"), facts=tuple(f1_v2))
+    n1_v2 = _materialize(plane, r1_v2)[0]
+    assert n1_v2["version"] == 2
+
+    q = domain_intelligence.queries(
+        plane[1],
+        provenance=evidence.source_requirements(plane[0]),
+        authorize=lambda groups, purpose: True,
+    )
+    with reqctx.use(dataclasses.replace(reqctx.service("test"), purpose="object_page")):
+        loaded, _, _, _, _ = q.prepare_facts_batch_with_preloaded([(n1_v1["id"], 1), (n2_v1["id"], 1)])
+    assert [(f["id"], f["version"]) for f, _ in loaded] == [(n1_v1["id"], 1), (n2_v1["id"], 1)]
+
+    # 2. Detail-capture v2 (different snapshot_ref) filling budget from None advances pp_* to v2 automatically.
+    stub_f = copy.deepcopy(list(tender.facts))
+    stub_f[0].pop("budget", None)
+    stub_f[0].pop("max_price", None)
+    stub_f[0]["lots"] = [{"lot_key": "01", "name": {"value": "核心设备", "prov": prov}}]
+    stub_f[0]["project_code"] = {"value": "DETAIL-FILL-2026-01", "prov": prov}
+    stub_f[0]["buyer"] = {"name_raw": "宁波市第一医院", "prov": prov}
+    stub_f[0]["title"]["value"] = "宁波市第一医院智能化采购招标公告"
+    r_stub = dataclasses.replace(tender, id=ids.new("exr"), source_id=src, source_key="detail-fill-1", rights_tags=(f"public:{src}",), facts=tuple(stub_f))
+    n_stub = _materialize(plane, r_stub)[0]
+
+    detail_f = copy.deepcopy(stub_f)
+    detail_f[0]["budget"] = {"value": "215000000", "currency": "CNY", "raw": "21500万元", "prov": prov}
+    r_detail = dataclasses.replace(
+        r_stub,
+        id=ids.new("exr"),
+        snapshot_ref=ids.new("snp"),
+        facts=tuple(detail_f),
+    )
+    n_detail = _materialize(plane, r_detail)[0]
+    assert n_detail["version"] == 2
+    df_pp = next(p for p in _projects(plane) if (p.get("project_code") or {}).get("value") == "DETAIL-FILL-2026-01")
+    assert df_pp["version"] == 2
+    assert (df_pp.get("budget") or {}).get("value") == "215000000"
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        dep_ver = conn.execute(
+            text("SELECT notice_version FROM dom_project_dependencies WHERE project_id = :p AND project_version = 2 AND notice_id = :n"),
+            {"p": df_pp["id"], "n": n_stub["id"]},
+        ).scalar_one()
+    assert dep_ver == 2
+
+    # 3. Short-title (>=4 core chars) named-buyer singleton candidate notice bootstraps cluster pp_* without polluting dom_project_keys.
+    short_f = copy.deepcopy(list(award.facts))
+    short_f[0].pop("project_code", None)
+    short_f[0]["notice_type"] = "candidate"
+    short_f[0]["title"] = {"value": "纵五路南段", "prov": prov}
+    short_f[0]["buyer"] = {"name_raw": "徐州市新泉建设发展有限公司", "prov": prov}
+    short_f[0]["lots"] = [{"lot_key": "1", "bid_results": short_f[0]["lots"][0]["bid_results"]}]
+    r_short = dataclasses.replace(
+        award,
+        id=ids.new("exr"),
+        source_id="jiangsu-ggzy-construction",
+        source_key="short-title-singleton-1",
+        rights_tags=("public:jiangsu-ggzy-construction",),
+        facts=tuple(short_f),
+    )
+    n_short = _materialize(plane, r_short)[0]
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        short_pid = conn.execute(
+            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
+            {"fid": n_short["id"]},
+        ).scalar_one()
+        title_keys = conn.execute(
+            text("SELECT count(*) FROM dom_project_keys WHERE project_id = :pid AND project_code LIKE 'title:%'"),
+            {"pid": short_pid},
+        ).scalar_one()
+    assert isinstance(short_pid, str) and short_pid.startswith("pp_")
+    assert title_keys == 0
+
+
 
 
 

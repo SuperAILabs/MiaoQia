@@ -15,6 +15,14 @@ import yaml
 
 
 def _isoformat_utc(value: Any) -> str | None:
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        try:
+            value = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            return None
     if not isinstance(value, datetime):
         return None
     if value.tzinfo is None:
@@ -85,6 +93,7 @@ class DomainCapabilitiesReader:
         self.packs_dir = Path(packs_dir) if packs_dir else Path("packs")
         self.ttl_seconds = max(1.0, float(ttl_seconds))
         self._lock = threading.Lock()
+        self._refresh_lock = threading.Lock()
         self._cache_expires = 0.0
         self._cache_payload: dict[str, Any] | None = None
         self._catalog_lock = threading.Lock()
@@ -102,6 +111,14 @@ class DomainCapabilitiesReader:
             if self._cache_payload is not None and now < self._cache_expires:
                 return json.loads(json.dumps(self._cache_payload, ensure_ascii=False))
 
+        with self._refresh_lock:
+            now = time.monotonic()
+            with self._lock:
+                if self._cache_payload is not None and now < self._cache_expires:
+                    return json.loads(json.dumps(self._cache_payload, ensure_ascii=False))
+            return self._read_uncached(deadline=deadline)
+
+    def _read_uncached(self, *, deadline=None) -> dict[str, Any]:
         catalog = self._catalog()
         active_ids: list[str] = list(catalog["active_source_ids"])
 
@@ -133,7 +150,7 @@ class DomainCapabilitiesReader:
                 conn.execute(text("SET LOCAL statement_timeout = '3500ms'"))
             overall = conn.execute(
                 text("""
-                    WITH active_notices AS (
+                    WITH active_notices AS MATERIALIZED (
                         SELECT
                             c.fact_id,
                             c.source_id,
@@ -154,61 +171,65 @@ class DomainCapabilitiesReader:
                         WHERE NOT EXISTS (
                             SELECT 1 FROM dom_fact_retractions fr WHERE fr.fact_id = c.fact_id
                         )
+                    ),
+                    overall AS (
+                        SELECT
+                            COUNT(*)::bigint AS total_notices,
+                            COUNT(DISTINCT project_id) FILTER (WHERE project_id IS NOT NULL)::bigint AS total_projects,
+                            COUNT(DISTINCT source_id) FILTER (WHERE observed_at >= now() - interval '7 days')::bigint AS notices_produced_7d,
+                            MIN(published_at) AS earliest_published_at,
+                            MAX(published_at) AS latest_published_at,
+                            percentile_disc(0.05) WITHIN GROUP (ORDER BY published_at) AS dense_window_start,
+                            COUNT(*) FILTER (WHERE NULLIF(BTRIM(buyer_name), '') IS NOT NULL)::bigint AS fill_buyer,
+                            COUNT(*) FILTER (WHERE NULLIF(BTRIM(project_code), '') IS NOT NULL)::bigint AS fill_project_code,
+                            COUNT(*) FILTER (WHERE budget_cny IS NOT NULL)::bigint AS fill_budget,
+                            COUNT(*) FILTER (WHERE award_amount_cny IS NOT NULL)::bigint AS fill_award_amount,
+                            COUNT(*) FILTER (WHERE COALESCE(cardinality(winner_names), 0) > 0)::bigint AS fill_winners,
+                            COUNT(*) FILTER (WHERE NULLIF(BTRIM(region_code), '') IS NOT NULL)::bigint AS fill_region,
+                            COUNT(*) FILTER (WHERE bid_submission_at IS NOT NULL)::bigint AS fill_bid_submission,
+                            COUNT(*) FILTER (WHERE COALESCE(cardinality(brands), 0) > 0)::bigint AS fill_brands,
+                            COUNT(*) FILTER (WHERE COALESCE(cardinality(categories), 0) > 0)::bigint AS fill_categories
+                        FROM active_notices
+                    ),
+                    by_track AS (
+                        SELECT
+                            COALESCE(NULLIF(BTRIM(trading_system), ''), 'other') AS track,
+                            COUNT(*)::bigint AS notice_count,
+                            MIN(published_at) AS earliest_published_at,
+                            MAX(published_at) AS latest_published_at,
+                            percentile_disc(0.05) WITHIN GROUP (ORDER BY published_at) AS dense_window_start
+                        FROM active_notices
+                        GROUP BY 1
+                        ORDER BY notice_count DESC, track ASC
+                    ),
+                    by_province AS (
+                        SELECT
+                            LEFT(region_code, 2) || '0000' AS province_code,
+                            COUNT(*)::bigint AS notice_count,
+                            MIN(published_at) AS earliest_published_at,
+                            MAX(published_at) AS latest_published_at
+                        FROM active_notices
+                        WHERE region_code ~ '^[0-9]{6}$'
+                        GROUP BY 1
+                        ORDER BY notice_count DESC, province_code ASC
+                        LIMIT 34
                     )
                     SELECT
-                        COUNT(*)::bigint AS total_notices,
-                        COUNT(DISTINCT project_id) FILTER (WHERE project_id IS NOT NULL)::bigint AS total_projects,
-                        COUNT(DISTINCT source_id) FILTER (WHERE observed_at >= now() - interval '7 days')::bigint AS notices_produced_7d,
-                        MIN(published_at) AS earliest_published_at,
-                        MAX(published_at) AS latest_published_at,
-                        percentile_disc(0.05) WITHIN GROUP (ORDER BY published_at) AS dense_window_start,
-                        COUNT(*) FILTER (WHERE NULLIF(BTRIM(buyer_name), '') IS NOT NULL)::bigint AS fill_buyer,
-                        COUNT(*) FILTER (WHERE NULLIF(BTRIM(project_code), '') IS NOT NULL)::bigint AS fill_project_code,
-                        COUNT(*) FILTER (WHERE budget_cny IS NOT NULL)::bigint AS fill_budget,
-                        COUNT(*) FILTER (WHERE award_amount_cny IS NOT NULL)::bigint AS fill_award_amount,
-                        COUNT(*) FILTER (WHERE COALESCE(cardinality(winner_names), 0) > 0)::bigint AS fill_winners,
-                        COUNT(*) FILTER (WHERE NULLIF(BTRIM(region_code), '') IS NOT NULL)::bigint AS fill_region,
-                        COUNT(*) FILTER (WHERE bid_submission_at IS NOT NULL)::bigint AS fill_bid_submission,
-                        COUNT(*) FILTER (WHERE COALESCE(cardinality(brands), 0) > 0)::bigint AS fill_brands,
-                        COUNT(*) FILTER (WHERE COALESCE(cardinality(categories), 0) > 0)::bigint AS fill_categories
-                    FROM active_notices
+                        o.*,
+                        COALESCE(
+                            (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.notice_count DESC, t.track ASC) FROM by_track t),
+                            '[]'::jsonb
+                        ) AS track_rows_json,
+                        COALESCE(
+                            (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.notice_count DESC, p.province_code ASC) FROM by_province p),
+                            '[]'::jsonb
+                        ) AS province_rows_json
+                    FROM overall o
                 """)
             ).mappings().one()
 
-            track_rows = conn.execute(
-                text("""
-                    SELECT
-                        COALESCE(NULLIF(BTRIM(c.trading_system), ''), 'other') AS track,
-                        COUNT(*)::bigint AS notice_count,
-                        MIN(c.published_at) AS earliest_published_at,
-                        MAX(c.published_at) AS latest_published_at,
-                        percentile_disc(0.05) WITHIN GROUP (ORDER BY c.published_at) AS dense_window_start
-                    FROM dom_proc_notices_current c
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM dom_fact_retractions fr WHERE fr.fact_id = c.fact_id
-                    )
-                    GROUP BY 1
-                    ORDER BY notice_count DESC, track ASC
-                """)
-            ).mappings().all()
-
-            province_rows = conn.execute(
-                text("""
-                    SELECT
-                        LEFT(c.region_code, 2) || '0000' AS province_code,
-                        COUNT(*)::bigint AS notice_count,
-                        MIN(c.published_at) AS earliest_published_at,
-                        MAX(c.published_at) AS latest_published_at
-                    FROM dom_proc_notices_current c
-                    WHERE c.region_code ~ '^[0-9]{6}$'
-                      AND NOT EXISTS (
-                          SELECT 1 FROM dom_fact_retractions fr WHERE fr.fact_id = c.fact_id
-                      )
-                    GROUP BY 1
-                    ORDER BY notice_count DESC, province_code ASC
-                    LIMIT 34
-                """)
-            ).mappings().all()
+            track_rows = list(overall["track_rows_json"] or ())
+            province_rows = list(overall["province_rows_json"] or ())
 
             alloc_rows = conn.execute(
                 text("""

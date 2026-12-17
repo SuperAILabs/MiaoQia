@@ -119,3 +119,121 @@ func TestPublicSearchAuthoritySourceHealthCache(t *testing.T) {
 		t.Fatalf("expected 1 upstream call with 45s cache, got %d", calls.Load())
 	}
 }
+
+func TestPublicSearchAuthoritySourceHealthStaleWhileRevalidateAndColdBound(t *testing.T) {
+	userCtx := reqctx.With(context.Background(), reqctx.Context{
+		Tenant:    "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA",
+		Cell:      "cell-01",
+		Purpose:   "interactive",
+		Principal: reqctx.Principal{ID: "usr_1", Kind: "user"},
+	})
+
+	t.Run("stale_while_revalidate_nonblocking", func(t *testing.T) {
+		var calls atomic.Int32
+		gate := make(chan struct{})
+		refreshed := make(chan struct{})
+		now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+		cache := newSourceHealthCache(45 * time.Second)
+		cache.now = func() time.Time { return now }
+		auth := publicSearchAuthority{
+			reader: stubAuthorityCapabilitiesReader{
+				capFn: func(context.Context) (*dataapi.CapabilitiesRead, error) {
+					n := calls.Add(1)
+					if n == 2 {
+						<-gate
+						defer close(refreshed)
+					}
+					return &dataapi.CapabilitiesRead{
+						Sources: dataapi.CapabilitiesReadSources{
+							ConfiguredActive: 52,
+							CurrentlyHealthy: 10 + int(n),
+							HealthStatus:     dataapi.NewOptString("ok"),
+						},
+					}, nil
+				},
+			},
+			healthCache: cache,
+		}
+
+		s1, c1 := auth.SourceHealth(userCtx)
+		if s1 == nil || c1 != 52 || s1.CurrentlyHealthy != 11 {
+			t.Fatalf("unexpected initial result: %+v c1=%d", s1, c1)
+		}
+
+		// Advance beyond 45s fresh TTL, within 10m stale TTL.
+		now = now.Add(60 * time.Second)
+		t0 := time.Now()
+		s2, c2 := auth.SourceHealth(userCtx)
+		if elapsed := time.Since(t0); elapsed > 100*time.Millisecond {
+			t.Fatalf("expected immediate stale return, took %v", elapsed)
+		}
+		if s2 == nil || c2 != 52 || s2.CurrentlyHealthy != 11 {
+			t.Fatalf("expected stale value 11, got %+v", s2)
+		}
+
+		close(gate)
+		select {
+		case <-refreshed:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for background refresh")
+		}
+		// Give setWithWindows a moment after stub returns.
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			s3, _ := auth.SourceHealth(userCtx)
+			if s3 != nil && s3.CurrentlyHealthy == 12 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		s3, _ := auth.SourceHealth(userCtx)
+		t.Fatalf("expected refreshed CurrentlyHealthy=12, got %+v", s3)
+	})
+
+	t.Run("cold_miss_bounded_wait_warms_background", func(t *testing.T) {
+		doneFetch := make(chan struct{})
+		cache := newSourceHealthCache(45 * time.Second)
+		auth := publicSearchAuthority{
+			reader: stubAuthorityCapabilitiesReader{
+				capFn: func(context.Context) (*dataapi.CapabilitiesRead, error) {
+					defer close(doneFetch)
+					time.Sleep(650 * time.Millisecond)
+					return &dataapi.CapabilitiesRead{
+						Sources: dataapi.CapabilitiesReadSources{
+							ConfiguredActive: 52,
+							CurrentlyHealthy: 20,
+							HealthStatus:     dataapi.NewOptString("ok"),
+						},
+					}, nil
+				},
+			},
+			healthCache: cache,
+		}
+
+		t0 := time.Now()
+		s1, c1 := auth.SourceHealth(userCtx)
+		elapsed := time.Since(t0)
+		if elapsed > 600*time.Millisecond {
+			t.Fatalf("expected bounded cold wait <=600ms, took %v", elapsed)
+		}
+		if s1 == nil || s1.HealthStatus != "unavailable" || c1 != 0 {
+			t.Fatalf("expected degraded cold fallback, got %+v c1=%d", s1, c1)
+		}
+
+		select {
+		case <-doneFetch:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for background cold fill")
+		}
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			s2, c2 := auth.SourceHealth(userCtx)
+			if s2 != nil && s2.HealthStatus == "ok" && c2 == 52 && s2.CurrentlyHealthy == 20 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		s2, c2 := auth.SourceHealth(userCtx)
+		t.Fatalf("expected warmed cache on retry, got %+v c2=%d", s2, c2)
+	})
+}

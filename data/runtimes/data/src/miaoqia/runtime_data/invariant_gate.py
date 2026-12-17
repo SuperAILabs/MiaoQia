@@ -2896,17 +2896,54 @@ def _multi_lot_clause_sum(raw_text: str) -> tuple[int, float | None]:
     return len(matches), total
 
 
+def _current_bearer(bearer_token: str | None, bearer_file: str | None) -> str | None:
+    if bearer_file:
+        try:
+            txt = Path(bearer_file).read_text(encoding="utf-8").strip()
+            if txt:
+                return txt
+        except OSError:
+            pass
+    return bearer_token
+
+
+def _gw_http_json(
+    method: str,
+    url: str,
+    *,
+    payload: Any = None,
+    headers: dict[str, str],
+    bearer_file: str | None = None,
+    ssl_context: ssl.SSLContext | None = None,
+    timeout: float = 8.0,
+) -> tuple[int, Any]:
+    cur_tok = headers.get("Authorization", "").removeprefix("Bearer ").strip() or None
+    latest_tok = _current_bearer(cur_tok, bearer_file)
+    if latest_tok and latest_tok != cur_tok:
+        headers["Authorization"] = f"Bearer {latest_tok}"
+        cur_tok = latest_tok
+    st, body = http_json(method, url, payload=payload, headers=headers, timeout=timeout, ssl_context=ssl_context)
+    if st == 401 and bearer_file:
+        rotated_tok = _current_bearer(None, bearer_file)
+        if rotated_tok and rotated_tok != cur_tok:
+            headers["Authorization"] = f"Bearer {rotated_tok}"
+            return http_json(method, url, payload=payload, headers=headers, timeout=timeout, ssl_context=ssl_context)
+    return st, body
+
+
 def check_inv09_extreme_values(
     dom_db,
     *,
     excluded_sources: set[str],
     gateway_url: str | None = None,
     bearer: str | None = None,
+    bearer_file: str | None = None,
     gateway_ssl: ssl.SSLContext | None = None,
     top_n: int = 50,
     slices: tuple[tuple[str, dict[str, Any]], ...] = _EXTREME_SLICES,
 ) -> dict[str, Any]:
     """INV-09 (P0): Top-50 extreme-value audit across 6 slices x (award_desc, budget_desc)."""
+    bearer = _current_bearer(bearer, bearer_file)
     if not gateway_url or not bearer:
         return {
             "id": "INV-09",
@@ -2923,11 +2960,12 @@ def check_inv09_extreme_values(
 
     for slice_name, extra_q in slices:
         for sort_mode in ("high_value", "budget_desc"):
-            st, body = http_json(
+            st, body = _gw_http_json(
                 "POST",
                 f"{base_url}/v1/search",
                 payload={"query": {"kind": "notice", **extra_q}, "sort": sort_mode, "page_size": top_n},
                 headers=headers,
+                bearer_file=bearer_file,
                 ssl_context=gateway_ssl,
             )
             if st != 200 or not isinstance(body, dict):
@@ -2989,7 +3027,7 @@ def check_inv09_extreme_values(
 
     pp_cache: dict[str, tuple[dict[str, Any] | None, list[dict[str, Any]]]] = {}
     for ntc_id, rec in collected.items():
-        st_n, n_body = http_json("GET", f"{base_url}/v1/notices/{ntc_id}", headers=headers, ssl_context=gateway_ssl)
+        st_n, n_body = _gw_http_json("GET", f"{base_url}/v1/notices/{ntc_id}", headers=headers, bearer_file=bearer_file, ssl_context=gateway_ssl)
         if st_n != 200 or not isinstance(n_body, dict):
             gw_errors.append(f"GET /v1/notices/{ntc_id} HTTP {st_n}")
             continue
@@ -3096,8 +3134,8 @@ def check_inv09_extreme_values(
         s_bud = rec.get("search_budget_cny")
         if isinstance(pp_id, str) and pp_id.startswith("pp_") and s_bud is not None and s_bud > 0:
             if pp_id not in pp_cache:
-                st_ps, ps_body = http_json("GET", f"{base_url}/v1/objects/{pp_id}/sections/summary", headers=headers, ssl_context=gateway_ssl)
-                st_pl, pl_body = http_json("GET", f"{base_url}/v1/objects/{pp_id}/sections/lots", headers=headers, ssl_context=gateway_ssl)
+                st_ps, ps_body = _gw_http_json("GET", f"{base_url}/v1/objects/{pp_id}/sections/summary", headers=headers, bearer_file=bearer_file, ssl_context=gateway_ssl)
+                st_pl, pl_body = _gw_http_json("GET", f"{base_url}/v1/objects/{pp_id}/sections/lots", headers=headers, bearer_file=bearer_file, ssl_context=gateway_ssl)
                 if st_ps != 200 or not isinstance(ps_body, dict):
                     gw_errors.append(f"GET /v1/objects/{pp_id}/sections/summary HTTP {st_ps}")
                     continue
@@ -3196,6 +3234,7 @@ def _fetch_section_pages(
     *,
     headers: dict[str, str],
     ssl_context: ssl.SSLContext | None,
+    bearer_file: str | None = None,
     limit: int = 20,
     max_pages: int = 10,
 ) -> tuple[int, list[dict[str, Any]], bool]:
@@ -3208,7 +3247,7 @@ def _fetch_section_pages(
         url = f"{base_url}/v1/objects/{object_id}/sections/{section}?limit={limit}"
         if cursor:
             url = f"{url}&cursor={url_quote(cursor, safe='')}"
-        st, body = http_json("GET", url, headers=headers, ssl_context=ssl_context)
+        st, body = _gw_http_json("GET", url, headers=headers, bearer_file=bearer_file, ssl_context=ssl_context)
         last_status = st
         if st != 200 or not isinstance(body, dict):
             return st, items, capped
@@ -3229,6 +3268,7 @@ def check_inv10_metamorphic_cross_surface(
     excluded_sources: set[str],
     gateway_url: str | None = None,
     bearer: str | None = None,
+    bearer_file: str | None = None,
     gateway_ssl: ssl.SSLContext | None = None,
     require_180d_depth: bool = False,
     min_monthly_medical_count: int = 25,
@@ -3380,17 +3420,19 @@ def check_inv10_metamorphic_cross_surface(
                     if cnt < min_monthly_medical_count:
                         failures.append(f"{cat} month {ym} count={cnt} < {min_monthly_medical_count}")
 
+    bearer = _current_bearer(bearer, bearer_file)
     if gateway_url and bearer:
         base_url = gateway_url.rstrip("/")
         headers = {"Authorization": f"Bearer {bearer}"}
 
         # (a) 4-mode analytics identity & zero duplicate top_cities labels
         for mode in ("auto", "project", "stage", "raw"):
-            st_m, body_m = http_json(
+            st_m, body_m = _gw_http_json(
                 "POST",
                 f"{base_url}/v1/search/analytics",
                 payload={"query": {"kind": "notice"}, "dedup_mode": mode, "interval": "month", "top_n": 30},
                 headers=headers,
+                bearer_file=bearer_file,
                 ssl_context=gateway_ssl,
             )
             if st_m != 200 or not isinstance(body_m, dict):
@@ -3447,6 +3489,7 @@ def check_inv10_metamorphic_cross_surface(
                     pp_id,
                     "eligibility",
                     headers=headers,
+                    bearer_file=bearer_file,
                     ssl_context=gateway_ssl,
                     limit=20,
                     max_pages=3,
@@ -3459,10 +3502,11 @@ def check_inv10_metamorphic_cross_surface(
                             if is_non_eligibility_slot_text(txt):
                                 eligibility_leaks.append({"project_id": pp_id, "notice_id": ntc_id, "text": txt[:120]})
 
-            st_n, n_body = http_json(
+            st_n, n_body = _gw_http_json(
                 "GET",
                 f"{base_url}/v1/notices/{ntc_id}",
                 headers=headers,
+                bearer_file=bearer_file,
                 ssl_context=gateway_ssl,
             )
             if st_n != 200 or not isinstance(n_body, dict):
@@ -3482,14 +3526,16 @@ def check_inv10_metamorphic_cross_surface(
                 pp_id,
                 "lots",
                 headers=headers,
+                bearer_file=bearer_file,
                 ssl_context=gateway_ssl,
                 limit=20,
                 max_pages=5,
             )
-            st_s, s_body = http_json(
+            st_s, s_body = _gw_http_json(
                 "GET",
                 f"{base_url}/v1/objects/{pp_id}/sections/summary",
                 headers=headers,
+                bearer_file=bearer_file,
                 ssl_context=gateway_ssl,
             )
             st_t, tl_items, tl_capped = _fetch_section_pages(
@@ -3497,6 +3543,7 @@ def check_inv10_metamorphic_cross_surface(
                 pp_id,
                 "notice_timeline",
                 headers=headers,
+                bearer_file=bearer_file,
                 ssl_context=gateway_ssl,
                 limit=20,
                 max_pages=10,
@@ -3542,11 +3589,12 @@ def check_inv10_metamorphic_cross_surface(
 
         # (e) sme_reserved: true latency & purity
         t0 = time.monotonic()
-        st_sme, sme_body = http_json(
+        st_sme, sme_body = _gw_http_json(
             "POST",
             f"{base_url}/v1/search",
             payload={"query": {"sme_reserved": True}, "page_size": 20},
             headers=headers,
+            bearer_file=bearer_file,
             ssl_context=gateway_ssl,
         )
         sme_true_latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
@@ -3574,11 +3622,12 @@ def check_inv10_metamorphic_cross_surface(
             }
             if gw_cursor:
                 payload_top["cursor"] = gw_cursor
-            st_top, top_body = http_json(
+            st_top, top_body = _gw_http_json(
                 "POST",
                 f"{base_url}/v1/search",
                 payload=payload_top,
                 headers=headers,
+                bearer_file=bearer_file,
                 ssl_context=gateway_ssl,
             )
             if st_top != 200 or not isinstance(top_body, dict):
@@ -3968,6 +4017,7 @@ def run_invariant_gate(
     gateway_url: str | None = None,
     gateway_ca: str | None = None,
     bearer_token: str | None = None,
+    bearer_file: str | None = None,
     replay_status_json: str | Path | None = None,
     packs_dir: str | Path = "packs",
     cross_surface_samples: int = 100,
@@ -4013,6 +4063,9 @@ def run_invariant_gate(
                         }
             excluded = staged_sources | revoked_sources
 
+            def _fresh_bearer() -> str | None:
+                return _current_bearer(bearer_token, bearer_file)
+
             results = [
                 check_inv01_evidence_integrity(dom_db, evd_db),
                 check_inv02_clustering_hygiene(dom_db, excluded_sources=excluded, require_clusters=require_clusters),
@@ -4021,7 +4074,7 @@ def run_invariant_gate(
                     excluded_sources=excluded,
                     max_null_region_ratio=max_null_region_ratio,
                     gateway_url=gateway_url,
-                    bearer=bearer_token,
+                    bearer=_fresh_bearer(),
                     gateway_ssl=gateway_ssl,
                 ),
                 check_inv04_canon_and_org_dossiers(
@@ -4030,7 +4083,7 @@ def run_invariant_gate(
                     excluded_sources=excluded,
                     top_n=top_n_hygiene,
                     gateway_url=gateway_url,
-                    bearer=bearer_token,
+                    bearer=_fresh_bearer(),
                     opensearch_url=opensearch_url,
                     opensearch_index=opensearch_index,
                     opensearch_ssl=opensearch_ssl,
@@ -4057,7 +4110,7 @@ def run_invariant_gate(
                     opensearch_url=opensearch_url,
                     opensearch_index=opensearch_index,
                     gateway_url=gateway_url,
-                    bearer=bearer_token,
+                    bearer=_fresh_bearer(),
                     opensearch_ssl=opensearch_ssl,
                     gateway_ssl=gateway_ssl,
                 ),
@@ -4073,7 +4126,8 @@ def run_invariant_gate(
                         dom_db,
                         excluded_sources=excluded,
                         gateway_url=gateway_url,
-                        bearer=bearer_token,
+                        bearer=_fresh_bearer(),
+                        bearer_file=bearer_file,
                         gateway_ssl=gateway_ssl,
                     )
                 )
@@ -4083,17 +4137,19 @@ def run_invariant_gate(
                         dom_db,
                         excluded_sources=excluded,
                         gateway_url=gateway_url,
-                        bearer=bearer_token,
+                        bearer=_fresh_bearer(),
+                        bearer_file=bearer_file,
                         gateway_ssl=gateway_ssl,
                         require_180d_depth=bool(strict_all),
                     )
                 )
             stress_report: dict[str, Any] | None = None
             should_run_stress = include_stress if include_stress is not None else strict_all
-            if should_run_stress and gateway_url and bearer_token:
+            stress_bearer = _fresh_bearer()
+            if should_run_stress and gateway_url and stress_bearer:
                 stress_report = run_stress_gate(
                     gateway_url=gateway_url,
-                    bearer_token=bearer_token,
+                    bearer_token=stress_bearer,
                     gateway_ca=gateway_ca,
                     dom_db=dom_db,
                     opensearch_url=opensearch_url,
@@ -4240,6 +4296,7 @@ def main(argv: list[str] | None = None) -> int:
             gateway_url=args.gateway_url,
             gateway_ca=args.gateway_ca,
             bearer_token=bearer,
+            bearer_file=args.bearer_file,
             replay_status_json=args.replay_status_json,
             packs_dir=args.packs,
             cross_surface_samples=args.cross_surface_samples,

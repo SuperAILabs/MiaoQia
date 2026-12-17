@@ -3667,7 +3667,17 @@ def _bootstrap_cluster_project(
                 continue
             if raw_code_str and len(raw_code_str.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
                 continue
-            if valid_code is None and len(core_title) < 8:
+            has_clean_named_buyer = bool(
+                raw_buyer_name
+                and not _canon.is_junk_org(raw_buyer_name)
+                and _canon.clean_org_name(raw_buyer_name)
+            )
+            min_core_title_len = (
+                4
+                if has_clean_named_buyer and notice.get("notice_type") in ("tender", "candidate", "award", "contract")
+                else 8
+            )
+            if valid_code is None and len(core_title) < min_core_title_len:
                 continue
             if notice.get("notice_type") in ("amendment", "clarification") and valid_code is None and len(core_title) < 12:
                 continue
@@ -3961,8 +3971,24 @@ def aggregate_notice(
                         and cur_ext.split("@", 1)[0] == old_ext.split("@", 1)[0]
                         and cur_ext != old_ext
                     )
+                    old_has_amount = isinstance(old_member, dict) and any(
+                        old_member.get(k) is not None for k in ("budget", "max_price", "award_amount")
+                    )
+                    new_has_amount = any(
+                        notice.get(k) is not None for k in ("budget", "max_price", "award_amount")
+                    )
+                    old_snap = old_member.get("snapshot_ref") if isinstance(old_member, dict) else None
+                    new_snap = notice.get("snapshot_ref")
+                    is_detail_amount_fill = (
+                        isinstance(old_member, dict)
+                        and not old_has_amount
+                        and new_has_amount
+                        and bool(old_snap)
+                        and bool(new_snap)
+                        and old_snap != new_snap
+                    )
                     rejoin_or_revive = prior_retracted or not notice_in_members
-                    if rejoin_or_revive or stage_diff or (not conflicting_code and (is_llm_clean or is_rule_upgrade)):
+                    if rejoin_or_revive or stage_diff or (not conflicting_code and (is_llm_clean or is_rule_upgrade or is_detail_amount_fill)):
                         project = _write_project(
                             conn, revision, notice, prior_pid, updated_members, prev, proj_row.source_id, proj_row.source_key,
                             body_prev=None if prior_retracted else prev,

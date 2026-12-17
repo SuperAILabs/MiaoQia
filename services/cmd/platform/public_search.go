@@ -186,7 +186,11 @@ func bindPublicSearchQuery(env *runtime.Env, index *search.PublicOpenSearch) err
 	env.Bindings.Provide(identityapi.SessionBinding, resolver)
 	env.Bindings.Provide(searchapi.PublicSearchBinding, searcher)
 	env.Bindings.Provide(searchapi.PublicAnalyticsBinding, analyzer)
-	env.Bindings.Provide(publicSearchWarmupBinding, index.Warmup)
+	env.Bindings.Provide(publicSearchWarmupBinding, func(warmCtx context.Context) error {
+		err := index.Warmup(warmCtx)
+		auth.WarmSourceHealth(warmCtx)
+		return err
+	})
 	env.Bindings.Provide(publicIndexStatusBinding, index.Current)
 	return nil
 }
