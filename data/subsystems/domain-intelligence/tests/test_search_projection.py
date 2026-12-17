@@ -2635,7 +2635,7 @@ def test_wave15g_export_singleton_check_works_under_column_level_grants(plane, e
         "dom_proc_notices_current", "dom_project_clusters", "dom_project_cluster_members",
         "dom_version_requirements", "dom_buyer_aliases", "dom_project_key_aliases",
         "dom_notice_canonical_keys", "dom_project_cluster_events",
-        "dom_award_lines", "dom_award_brand_lines", "dom_notice_search_enrichments", "dom_fact_retractions",
+        "dom_award_lines", "dom_award_brand_lines", "dom_award_item_quotes", "dom_notice_search_enrichments", "dom_fact_retractions",
     )
     ident = sql.Identifier(restricted_role)
     with psycopg.connect(dom_dsns["owner"], autocommit=True) as conn:

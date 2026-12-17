@@ -114,14 +114,14 @@ GRANT SELECT (id, info_domain, object_type, current_version, source_id, source_k
 GRANT SELECT (fact_id, version, recorded_at, content, changed_fields, rights_tags) ON public.dom_fact_versions TO mq_data_api_dom_ro;
 GRANT SELECT ON public.dom_version_requirements, public.dom_notice_links, public.dom_notice_link_resolutions, public.dom_proc_notices_current, public.dom_enrichment_receipts,
     public.dom_project_clusters, public.dom_project_cluster_members, public.dom_notice_canonical_keys,
-    public.dom_award_lines, public.dom_award_brand_lines, public.dom_fact_retractions TO mq_data_api_dom_ro;
+    public.dom_award_lines, public.dom_award_brand_lines, public.dom_award_item_quotes, public.dom_fact_retractions TO mq_data_api_dom_ro;
 GRANT SELECT (project_id, project_version, notice_id, notice_version)
     ON public.dom_project_dependencies TO mq_data_api_dom_ro, mq_search_export_dom;
 GRANT SELECT (fact_id, version, content, snapshot_ref, revision_ref, schema_version, changed_fields, rights_tags)
     ON public.dom_fact_versions TO mq_search_export_dom;
 GRANT SELECT ON public.dom_version_requirements, public.dom_notice_links, public.dom_notice_link_resolutions, public.dom_proc_notices_current,
     public.dom_project_clusters, public.dom_project_cluster_members, public.dom_notice_canonical_keys,
-    public.dom_award_lines, public.dom_award_brand_lines, public.dom_fact_retractions TO mq_search_export_dom;
+    public.dom_award_lines, public.dom_award_brand_lines, public.dom_award_item_quotes, public.dom_fact_retractions TO mq_search_export_dom;
 GRANT SELECT, INSERT ON public.dom_search_projection TO mq_search_export_dom;
 GRANT UPDATE (public_version, revision, digest, source_ids, chunk_slots)
     ON public.dom_search_projection TO mq_search_export_dom;

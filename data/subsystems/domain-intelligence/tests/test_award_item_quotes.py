@@ -1,0 +1,458 @@
+"""Unit and real-PG lifecycle tests for dom_award_item_quotes."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from decimal import Decimal
+import json
+
+from sqlalchemy import text
+
+from miaoqia.domain_intelligence.application.award_item_quotes import (
+    backfill_body_item_quotes,
+    upsert_boq_item_quotes,
+)
+from miaoqia.domain_intelligence.application.award_line_sync import AwardLineProjectSyncService
+from miaoqia.domain_intelligence.application.award_lines import sync_award_lines_for_notice
+from miaoqia.domain_intelligence.application.clusters import cluster_notice
+from miaoqia.domain_intelligence.application.facts import Materializer
+from miaoqia.domain_intelligence.domain.award_item_quotes import (
+    build_item_quote_row,
+    evaluate_comparability,
+    extract_body_item_quotes,
+    is_discrete_unit,
+    normalize_model,
+    normalize_unit,
+)
+from miaoqia.kernel import ids, outbox, reqctx
+from test_facts import plane  # noqa: F401
+
+
+def test_unit_normalization_and_zero_fabrication_comparability() -> None:
+    assert normalize_unit("台") == "台"
+    assert normalize_unit("元/套") == "套"
+    assert normalize_unit("㎡") == "平方米"
+    assert normalize_unit("元") == "unknown"
+    assert normalize_unit("万元") == "unknown"
+    assert normalize_unit("%") == "unknown"
+    assert normalize_unit("批") == "svc:批"
+    assert is_discrete_unit("台")
+    assert is_discrete_unit("盒")
+    assert not is_discrete_unit("unknown")
+    assert not is_discrete_unit("svc:批")
+    assert not is_discrete_unit("arbitrary_unlisted_unit")
+    assert normalize_model("m9 pro / rev-2") == "M9PROREV2"
+
+    # 1. Explicit unit price + consistent total -> comparable
+    ok = evaluate_comparability(
+        item_name="彩超",
+        brand_canonical="迈瑞",
+        model_norm="M9PRO",
+        spec_raw=None,
+        quantity_value=Decimal("2"),
+        quantity_unit_norm="台",
+        raw_unit_price_cny=Decimal("500000"),
+        unit_price_unit_norm="台",
+        total_price_cny=Decimal("1000000"),
+        unit_price_evidence_ref="ev_" + "A" * 26,
+        total_price_evidence_ref="ev_" + "B" * 26,
+    )
+    assert ok["is_comparable_unit_price"] is True
+    assert ok["arithmetic_consistent"] is True
+    assert ok["unit_price_cny"] == Decimal("500000")
+
+    # 2. Arithmetic mismatch (2 * 500000 != 2500000) -> NOT comparable
+    bad_arith = evaluate_comparability(
+        item_name="彩超",
+        brand_canonical="迈瑞",
+        model_norm="M9PRO",
+        spec_raw=None,
+        quantity_value=Decimal("2"),
+        quantity_unit_norm="台",
+        raw_unit_price_cny=Decimal("500000"),
+        unit_price_unit_norm="台",
+        total_price_cny=Decimal("2500000"),
+        unit_price_evidence_ref="ev_" + "A" * 26,
+        total_price_evidence_ref="ev_" + "B" * 26,
+    )
+    assert bad_arith["is_comparable_unit_price"] is False
+    assert bad_arith["comparability_reason"] == "arithmetic_mismatch"
+
+    # 3. Quantity == 1 with discrete unit + brand/model + total_price -> comparable
+    qty1 = evaluate_comparability(
+        item_name="多导睡眠呼吸监测系统",
+        brand_canonical="神踪",
+        model_norm="PSME",
+        spec_raw=None,
+        quantity_value=Decimal("1"),
+        quantity_unit_norm="套",
+        raw_unit_price_cny=None,
+        unit_price_unit_norm="unknown",
+        total_price_cny=Decimal("150000"),
+        unit_price_evidence_ref=None,
+        total_price_evidence_ref="ev_" + "C" * 26,
+    )
+    assert qty1["is_comparable_unit_price"] is True
+    assert qty1["price_basis"] == "explicit_qty1_item_total"
+    assert qty1["unit_price_cny"] == Decimal("150000")
+    assert qty1["unit_price_unit_norm"] == "套"
+
+    # 4. Quantity == 5 with line total ONLY -> NEVER divide total_price / quantity
+    never_divide = evaluate_comparability(
+        item_name="便携式彩超",
+        brand_canonical="迈瑞",
+        model_norm="M9PRO",
+        spec_raw=None,
+        quantity_value=Decimal("5"),
+        quantity_unit_norm="台",
+        raw_unit_price_cny=None,
+        unit_price_unit_norm="unknown",
+        total_price_cny=Decimal("2500000"),
+        unit_price_evidence_ref=None,
+        total_price_evidence_ref="ev_" + "D" * 26,
+    )
+    assert never_divide["is_comparable_unit_price"] is False
+    assert never_divide["unit_price_cny"] is None
+    assert never_divide["price_basis"] == "line_total_only"
+    assert never_divide["comparability_reason"] == "no_explicit_unit_price_never_divide"
+
+    # 5. Bundled lot scope -> NOT comparable
+    bundled = evaluate_comparability(
+        item_name="检验设备一批",
+        brand_canonical="迈瑞",
+        model_norm="BS800",
+        spec_raw="一批打包",
+        quantity_value=Decimal("1"),
+        quantity_unit_norm="批",
+        raw_unit_price_cny=Decimal("800000"),
+        unit_price_unit_norm="批",
+        total_price_cny=None,
+        unit_price_evidence_ref="ev_" + "E" * 26,
+        total_price_evidence_ref=None,
+    )
+    assert bundled["is_comparable_unit_price"] is False
+
+
+def test_extract_body_item_quotes_handles_award_and_contract_items() -> None:
+    fid_aw = ids.new("ntc")
+    snp = ids.new("snp")
+    exr = ids.new("exr")
+    ev1, ev2, ev3, ev4 = ids.new("ev"), ids.new("ev"), ids.new("ev"), ids.new("ev")
+
+    aw_fact = {
+        "id": fid_aw,
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某医院彩超中标公告", "prov": {"evidence_ref": ev1}},
+        "buyer": {"name_raw": "某市人民医院", "org_id": ids.new("org"), "prov": {"evidence_ref": ev1}},
+        "subject_categories": [{"category": {"code": "medical_equipment", "scheme": "proc.cat", "version": "1"}}],
+        "published_at": {"value": "2026-12-10T01:00:00Z", "prov": {"evidence_ref": ev1}},
+        "observed_at": "2026-12-10T02:00:00Z",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "id": ids.new("bdr"),
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "杭州某器械公司", "org_id": ids.new("org"), "prov": {"evidence_ref": ev2}},
+                "awarded_items": [{
+                    "name": {"value": "便携式彩超", "prov": {"evidence_ref": ev3}},
+                    "brand": {"value": "迈瑞", "prov": {"evidence_ref": ev3}},
+                    "model": {"value": "M9 Pro", "prov": {"evidence_ref": ev3}},
+                    "quantity": {"value": "2", "unit_raw": "台", "prov": {"evidence_ref": ev3}},
+                    "unit_price": {"value": "700000", "currency": "CNY", "prov": {"evidence_ref": ev4}},
+                    "unit_price_unit": {"value": "台", "prov": {"evidence_ref": ev4}},
+                    "total_price": {"value": "1400000", "currency": "CNY", "prov": {"evidence_ref": ev4}},
+                }],
+            }],
+        }],
+    }
+    aw_rows = extract_body_item_quotes(
+        aw_fact, source_id="zhejiang-gp", fact_version=1, snapshot_ref=snp, revision_ref=exr,
+    )
+    assert len(aw_rows) == 1
+    assert aw_rows[0]["quote_source"] == "body_item"
+    assert aw_rows[0]["brand_canonical"] == "迈瑞"
+    assert aw_rows[0]["model_norm"] == "M9PRO"
+    assert aw_rows[0]["is_comparable_unit_price"] is True
+    assert aw_rows[0]["unit_price_cny"] == Decimal("700000.0000")
+    assert aw_rows[0]["unit_price_evidence_ref"] == ev4
+
+    fid_ctr = ids.new("ntc")
+    ctr_fact = {
+        "id": fid_ctr,
+        "version": 1,
+        "notice_type": "contract",
+        "title": {"value": "某医院彩超合同公告", "prov": {"evidence_ref": ev1}},
+        "buyer": {"name_raw": "某市人民医院", "prov": {"evidence_ref": ev1}},
+        "published_at": {"value": "2026-12-12T01:00:00Z", "prov": {"evidence_ref": ev1}},
+        "observed_at": "2026-12-12T02:00:00Z",
+        "contract": {
+            "id": ids.new("ctr"),
+            "supplier": {"name_raw": "杭州某器械公司", "prov": {"evidence_ref": ev2}},
+            "amount": {"value": "1400000", "currency": "CNY", "prov": {"evidence_ref": ev2}},
+            "items": [{
+                "name": {"value": "便携式彩超", "prov": {"evidence_ref": ev3}},
+                "brand": {"value": "迈瑞", "prov": {"evidence_ref": ev3}},
+                "model": {"value": "M9 Pro", "prov": {"evidence_ref": ev3}},
+                "quantity": {"value": "2", "unit_raw": "台", "prov": {"evidence_ref": ev3}},
+                "total_price": {"value": "1400000", "currency": "CNY", "prov": {"evidence_ref": ev4}},
+            }],
+        },
+    }
+    ctr_rows = extract_body_item_quotes(
+        ctr_fact, source_id="zhejiang-gp", fact_version=1, snapshot_ref=snp, revision_ref=exr,
+    )
+    assert len(ctr_rows) == 1
+    assert ctr_rows[0]["quote_source"] == "contract_item"
+    # No explicit unit_price and qty=2 -> NEVER divide 1400000 / 2!
+    assert ctr_rows[0]["is_comparable_unit_price"] is False
+    assert ctr_rows[0]["unit_price_cny"] is None
+    assert ctr_rows[0]["total_price_cny"] == Decimal("1400000.0000")
+
+
+def test_award_item_quotes_pg_lifecycle_supersession_retraction_and_inv01(plane) -> None:
+    evd_db, dom_db, _, _, _ = plane
+    from miaoqia.runtime_data.invariant_gate import check_inv01_evidence_integrity
+
+    snp_aw, exr_aw = ids.new("snp"), ids.new("exr")
+    snp_ctr, exr_ctr = ids.new("snp"), ids.new("exr")
+    ev_aw1, ev_aw2 = ids.new("ev"), ids.new("ev")
+    ev_ctr1, ev_ctr2 = ids.new("ev"), ids.new("ev")
+    ev_boq = ids.new("ev")
+
+    with reqctx.use(reqctx.service("test-aiq")), evd_db.tx() as econn:
+        for seq_i, (sid, src) in enumerate(((snp_aw, "src-a"), (snp_ctr, "src-a")), start=1):
+            econn.execute(
+                text("""
+                    INSERT INTO evd_snapshots (
+                        id, source_id, source_key, seq, normalized_hash, raw_sha256,
+                        artifact_ref, document_ref, media_type, pipeline_version, rights_tags, observed_at
+                    )
+                    VALUES (
+                        :id, :src, :sk, :seq, :nh, :rh,
+                        :aref, :dref, 'text/html', 'doc.html@1.0.0', jsonb_build_array('public:' || :src), now()
+                    )
+                """),
+                {
+                    "id": sid,
+                    "src": src,
+                    "sk": sid,
+                    "seq": seq_i,
+                    "nh": f"sha256:{'a' * 64}",
+                    "rh": f"sha256:{'a' * 64}",
+                    "aref": f"raw/{'a' * 64}",
+                    "dref": f"normalized/doc/1/{sid}.json",
+                },
+            )
+        for rid, sid in ((exr_aw, snp_aw), (exr_ctr, snp_ctr)):
+            econn.execute(
+                text("""
+                    INSERT INTO evd_extraction_revisions (
+                        id, snapshot_id, pack_id, pack_version, extractor, quality_status, facts, warnings
+                    )
+                    VALUES (:id, :sid, 'INF-PROC', '1.0.0', 'proc.result-notice@0.3.0', 'ok', '[]'::jsonb, '[]'::jsonb)
+                """),
+                {"id": rid, "sid": sid},
+            )
+        for eid, sid, qh in (
+            (ev_aw1, snp_aw, "1" * 64),
+            (ev_aw2, snp_aw, "2" * 64),
+            (ev_ctr1, snp_ctr, "3" * 64),
+            (ev_ctr2, snp_ctr, "4" * 64),
+            (ev_boq, snp_aw, "5" * 64),
+        ):
+            econn.execute(
+                text("""
+                    INSERT INTO evd_evidence_refs (id, snapshot_id, pipeline_version, locator, quote_hash)
+                    VALUES (:id, :sid, 'doc.html@1.0.0', '{"block": 0}'::jsonb, :qh)
+                """),
+                {"id": eid, "sid": sid, "qh": f"sha256:{qh}"},
+            )
+
+    fid_aw = ids.new("ntc")
+    fid_ctr = ids.new("ntc")
+    cid = ids.new("pcl")
+    pid = ids.new("pp")
+
+    aw_content = {
+        "id": fid_aw,
+        "version": 1,
+        "classification": "public",
+        "rights_tags": ["public:src-a"],
+        "notice_type": "award",
+        "title": {"value": "某医院彩超采购中标公告", "prov": {"evidence_ref": ev_aw1}},
+        "buyer": {"name_raw": "某医院", "prov": {"evidence_ref": ev_aw1}},
+        "project_code": {"value": "P-2026-01", "prov": {"evidence_ref": ev_aw1}},
+        "published_at": {"value": "2026-12-10T01:00:00Z", "prov": {"evidence_ref": ev_aw1}},
+        "observed_at": "2026-12-10T02:00:00Z",
+        "recorded_at": "2026-12-10T02:01:00Z",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "id": ids.new("bdr"),
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "中标公司", "prov": {"evidence_ref": ev_aw1}},
+                "price": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": ev_aw1}},
+                "price_kind": "total",
+                "price_kind_prov": {"evidence_ref": ev_aw1},
+                "awarded_items": [{
+                    "name": {"value": "彩超", "prov": {"evidence_ref": ev_aw1}},
+                    "brand": {"value": "迈瑞", "prov": {"evidence_ref": ev_aw2}},
+                    "model": {"value": "Resona R9", "prov": {"evidence_ref": ev_aw2}},
+                    "quantity": {"value": "1", "unit_raw": "台", "prov": {"evidence_ref": ev_aw2}},
+                    "unit_price": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": ev_aw2}},
+                    "unit_price_unit": {"value": "台", "prov": {"evidence_ref": ev_aw2}},
+                }],
+            }],
+        }],
+    }
+    ctr_content = {
+        "id": fid_ctr,
+        "version": 1,
+        "classification": "public",
+        "rights_tags": ["public:src-a"],
+        "notice_type": "contract",
+        "title": {"value": "某医院彩超采购合同公告", "prov": {"evidence_ref": ev_ctr1}},
+        "buyer": {"name_raw": "某医院", "prov": {"evidence_ref": ev_ctr1}},
+        "project_code": {"value": "P-2026-01", "prov": {"evidence_ref": ev_ctr1}},
+        "published_at": {"value": "2026-12-15T01:00:00Z", "prov": {"evidence_ref": ev_ctr1}},
+        "observed_at": "2026-12-15T02:00:00Z",
+        "recorded_at": "2026-12-15T02:01:00Z",
+        "contract": {
+            "id": ids.new("ctr"),
+            "supplier": {"name_raw": "中标公司", "prov": {"evidence_ref": ev_ctr1}},
+            "amount": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": ev_ctr1}},
+            "items": [{
+                "name": {"value": "彩超", "prov": {"evidence_ref": ev_ctr1}},
+                "brand": {"value": "迈瑞", "prov": {"evidence_ref": ev_ctr2}},
+                "model": {"value": "Resona R9", "prov": {"evidence_ref": ev_ctr2}},
+                "quantity": {"value": "1", "unit_raw": "台", "prov": {"evidence_ref": ev_ctr2}},
+                "unit_price": {"value": "990000", "currency": "CNY", "prov": {"evidence_ref": ev_ctr2}},
+                "unit_price_unit": {"value": "台", "prov": {"evidence_ref": ev_ctr2}},
+            }],
+        },
+    }
+
+    with reqctx.use(reqctx.service("test-aiq")), dom_db.tx() as dconn:
+        for fid, sref, rref, nt, cnt in (
+            (fid_aw, snp_aw, exr_aw, "award", aw_content),
+            (fid_ctr, snp_ctr, exr_ctr, "contract", ctr_content),
+        ):
+            dconn.execute(
+                text("""
+                    INSERT INTO dom_facts (id, info_domain, object_type, current_version, source_id, source_key, ordinal)
+                    VALUES (:id, 'INF-PROC', 'tendering.notice', 1, 'src-a', :id, 1)
+                """),
+                {"id": fid},
+            )
+            dconn.execute(
+                text("""
+                    INSERT INTO dom_fact_versions (fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at)
+                    VALUES (:id, 1, CAST(:cnt AS jsonb), :vh, '1.0.0', :sref, :rref, '["/title"]'::jsonb, jsonb_build_array('public:src-a'), now())
+                """),
+                {"id": fid, "cnt": json.dumps(cnt, ensure_ascii=False), "vh": f"sha256:{'0' * 64}", "sref": sref, "rref": rref},
+            )
+            dconn.execute(
+                text("""
+                    INSERT INTO dom_proc_notices_current (
+                        fact_id, current_version, source_id, notice_type, procurement_category,
+                        title, buyer_name, region_code, published_at, observed_at, recorded_at,
+                        first_observed_at, published_at_source, published_at_estimated
+                    )
+                    VALUES (
+                        :id, 1, 'src-a', :nt, 'goods',
+                        :title, '某医院', '330100', now(), now(), now(),
+                        now(), 'notice_body', false
+                    )
+                """),
+                {"id": fid, "nt": nt, "title": cnt["title"]["value"]},
+            )
+        c1 = cluster_notice(dconn, aw_content, source_id="src-a", source_key=fid_aw)
+        c2 = cluster_notice(dconn, ctr_content, source_id="src-a", source_key=fid_ctr)
+        cid = str(c2["cluster_id"] or c1["cluster_id"])
+        sync_award_lines_for_notice(dconn, aw_content, source_id="src-a", cluster_id=cid, recompute_cluster=True)
+        sync_award_lines_for_notice(dconn, ctr_content, source_id="src-a", cluster_id=cid, recompute_cluster=True)
+
+        # Upsert an async BoQ attachment quote row on fid_aw and verify re-syncing body does NOT clobber it.
+        boq_row = build_item_quote_row(
+            fact_id=fid_aw,
+            fact_version=1,
+            snapshot_ref=snp_aw,
+            revision_ref=exr_aw,
+            source_id="src-a",
+            notice_type="award",
+            project_id=None,
+            cluster_id=cid,
+            lot_key_norm="1",
+            quote_source="boq_attachment",
+            row_ordinal=0,
+            item_dict={
+                "name": {"value": "探头", "prov": {"evidence_ref": ev_boq}},
+                "unit_price": {"value": "50000", "currency": "CNY", "prov": {"evidence_ref": ev_boq}},
+                "unit_price_unit": {"value": "把", "prov": {"evidence_ref": ev_boq}},
+            },
+            winner_name="中标公司",
+            winner_org_id=None,
+            winner_evidence_ref=ev_aw1,
+            buyer_name="某医院",
+            buyer_org_id=None,
+            region_code=None,
+            province_code=None,
+            categories=[],
+            published_at=datetime.now(timezone.utc),
+            observed_at=datetime.now(timezone.utc),
+            is_medical=True,
+            attachment_sha256="b" * 64,
+            attachment_name="boq.xlsx",
+            parser_version="boq.v1.0",
+        )
+        assert boq_row is not None
+        assert upsert_boq_item_quotes(dconn, fact_id=fid_aw, attachment_sha256="b" * 64, quote_rows=[boq_row]) == 1
+        sync_award_lines_for_notice(dconn, aw_content, source_id="src-a", cluster_id=cid, recompute_cluster=True)
+        q_rows = dconn.execute(
+            text("SELECT quote_source, is_project_active, unit_price_cny FROM dom_award_item_quotes ORDER BY quote_source")
+        ).all()
+        by_src = {r[0]: (bool(r[1]), Decimal(str(r[2]))) for r in q_rows}
+        # Contract supersedes award inside the cluster (`is_project_active = False` on award, `True` on contract); BoQ preserved.
+        assert by_src["body_item"][0] is False
+        assert by_src["boq_attachment"][1] == Decimal("50000.0000")
+        assert by_src["contract_item"] == (True, Decimal("990000.0000"))
+
+        # Project metadata sync propagates project_id
+        dconn.execute(text("UPDATE dom_proc_notices_current SET project_id = :pid"), {"pid": pid})
+        AwardLineProjectSyncService.sync_project_metadata_for_notices(
+            dconn, notice_ids=[fid_aw, fid_ctr], project_id=pid, project_stage="contract",
+        )
+        pids = dconn.execute(text("SELECT DISTINCT project_id FROM dom_award_item_quotes")).scalars().all()
+        assert pids == [pid]
+
+    # INV-01 check passes with scanned quotes > 0 and 0 orphans
+    with reqctx.use(reqctx.service("test-inv01")):
+        inv01 = check_inv01_evidence_integrity(dom_db, evd_db)
+    assert inv01["status"] == "PASS", inv01
+    assert inv01["metrics"]["award_item_quotes_scanned"] == 3
+    assert inv01["metrics"]["orphan_award_item_quote_ev_count"] == 0
+
+    # Retraction removes dom_award_item_quotes rows cleanly
+    with reqctx.use(reqctx.service("test-retract")), dom_db.tx() as dconn:
+        Materializer(None).retract(
+            dconn,
+            pack_id="INF-PROC",
+            source_id="src-a",
+            source_key=fid_aw,
+            snapshot_ref=snp_aw,
+            revision_ref=exr_aw,
+            reason_code="non_procurement",
+        )
+        aw_left = dconn.execute(
+            text("SELECT count(*) FROM dom_award_item_quotes WHERE fact_id = :fid"),
+            {"fid": fid_aw},
+        ).scalar_one()
+        assert aw_left == 0
+
+    # Backfill runs idempotently over remaining contract notice
+    with reqctx.use(reqctx.service("mq-award-item-quotes-backfill")):
+        bf = backfill_body_item_quotes(dom_db, batch_size=50, dry_run=False)
+    assert bf["notices_scanned"] == 1
+    assert bf["quotes_written"] == 1

@@ -242,6 +242,10 @@ class Materializer:
                             text("UPDATE dom_award_brand_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
                             {"fids": promoted_dup_fids},
                         )
+                        conn.execute(
+                            text("UPDATE dom_award_item_quotes SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                            {"fids": promoted_dup_fids},
+                        )
                     for child_fid, new_prim_fid in repointed_dups:
                         conn.execute(
                             text("""
@@ -256,6 +260,7 @@ class Materializer:
                     "DELETE FROM dom_proc_notices_current WHERE fact_id = :f",
                     "DELETE FROM dom_award_lines WHERE fact_id = :f",
                     "DELETE FROM dom_award_brand_lines WHERE fact_id = :f",
+                    "DELETE FROM dom_award_item_quotes WHERE fact_id = :f",
                     "DELETE FROM dom_notice_search_enrichments WHERE fact_id = :f",
                     "DELETE FROM dom_project_cluster_members WHERE fact_id = :f",
                     "DELETE FROM dom_notice_canonical_keys WHERE fact_id = :f",

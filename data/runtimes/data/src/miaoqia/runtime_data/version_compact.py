@@ -326,6 +326,7 @@ def _populate_dom_keep_temp_table(conn: psycopg.Connection) -> None:
             ("dom_proc_notices_current", "SELECT fact_id, current_version AS version FROM dom_proc_notices_current"),
             ("dom_award_lines", "SELECT DISTINCT fact_id, fact_version AS version FROM dom_award_lines"),
             ("dom_award_brand_lines", "SELECT DISTINCT fact_id, fact_version AS version FROM dom_award_brand_lines"),
+            ("dom_award_item_quotes", "SELECT DISTINCT fact_id, fact_version AS version FROM dom_award_item_quotes"),
             ("dom_notice_search_enrichments", "SELECT fact_id, fact_version AS version FROM dom_notice_search_enrichments"),
             ("dom_fact_retractions", "SELECT fact_id, fact_version AS version FROM dom_fact_retractions"),
             (
@@ -399,6 +400,9 @@ def _collect_kept_dom_revision_refs(dom_conn: psycopg.Connection) -> list[str]:
                 UNION ALL
                 SELECT fr.revision_ref AS rev_ref
                 FROM public.dom_fact_retractions fr
+                UNION ALL
+                SELECT q.revision_ref AS rev_ref
+                FROM public.dom_award_item_quotes q
             ) refs
             WHERE rev_ref IS NOT NULL AND rev_ref <> ''
         """)

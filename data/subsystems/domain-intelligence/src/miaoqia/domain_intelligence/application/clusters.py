@@ -403,6 +403,17 @@ def _sync_award_lines_cluster_state(
         """),
         {"target": target_cid, "dup": is_content_dup, "fid": fact_id},
     )
+    conn.execute(
+        text("""
+            UPDATE dom_award_item_quotes
+            SET cluster_id = :target,
+                is_content_dup = :dup,
+                updated_at = now()
+            WHERE fact_id = :fid
+              AND (cluster_id IS DISTINCT FROM :target OR is_content_dup IS DISTINCT FROM :dup)
+        """),
+        {"target": target_cid, "dup": is_content_dup, "fid": fact_id},
+    )
     recompute_cluster_award_lines(conn, target_cid, acquire_locks=acquire_locks)
     for ocid in sorted({c for c in old_cids if c and c != target_cid}):
         if conn.execute(text("SELECT 1 FROM dom_project_clusters WHERE cluster_id = :c"), {"c": ocid}).first():
@@ -442,6 +453,7 @@ def cluster_notice(
             from .award_lines import recompute_cluster_award_lines
             conn.execute(text("DELETE FROM dom_award_lines WHERE fact_id = :fid"), {"fid": fact_id})
             conn.execute(text("DELETE FROM dom_award_brand_lines WHERE fact_id = :fid"), {"fid": fact_id})
+            conn.execute(text("DELETE FROM dom_award_item_quotes WHERE fact_id = :fid"), {"fid": fact_id})
             recompute_cluster_award_lines(conn, prev_cid, acquire_locks=acquire_locks)
         return {
             "cluster_id": None,
@@ -1709,6 +1721,10 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
                     text("UPDATE dom_award_brand_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
                     {"fids": member_fids},
                 )
+                conn.execute(
+                    text("UPDATE dom_award_item_quotes SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                    {"fids": member_fids},
+                )
                 new_cids: set[str] = set()
                 direct_fids: set[str] = set()
                 for r in member_rows:
@@ -1876,6 +1892,10 @@ def _apply_cluster_merge(
     )
     conn.execute(
         text("UPDATE dom_award_brand_lines SET cluster_id = :target WHERE cluster_id = :other"),
+        {"target": target_cid, "other": other_cid},
+    )
+    conn.execute(
+        text("UPDATE dom_award_item_quotes SET cluster_id = :target WHERE cluster_id = :other"),
         {"target": target_cid, "other": other_cid},
     )
     conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :other"), {"other": other_cid})

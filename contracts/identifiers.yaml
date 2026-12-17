@@ -27,6 +27,7 @@ prefixes:
   bdr: { object: BidResult, owner: domain-intelligence, pack: INF-PROC }
   ctr: { object: ContractRecord, owner: domain-intelligence, pack: INF-PROC }
   acc: { object: AcceptanceRecord, owner: domain-intelligence, pack: INF-PROC }
+  aiq: { object: AwardItemQuote, owner: domain-intelligence, pack: INF-PROC }
   # domain-intelligence · INF-INVP
   ivr: { object: InvestmentRecord, owner: domain-intelligence, pack: INF-INVP }
   # domain-intelligence · INF-ORG

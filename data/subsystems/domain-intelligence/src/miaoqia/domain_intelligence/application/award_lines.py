@@ -10,6 +10,10 @@ from pathlib import Path
 from sqlalchemy import Connection, text
 import yaml
 
+from .award_item_quotes import (
+    recompute_cluster_quote_state,
+    sync_body_item_quotes_for_notice,
+)
 from ..domain.award_lines import (
     extract_award_brand_lines,
     extract_award_lines,
@@ -272,6 +276,7 @@ def recompute_cluster_award_lines(
         """),
         {"cid": cluster_id},
     )
+    recompute_cluster_quote_state(conn, cluster_id)
     return len(lids)
 
 
@@ -378,6 +383,18 @@ def sync_award_lines_for_notice(
         conn.execute(_INSERT_BRAND_LINE_SQL, brow)
     brand_lines_written = len(brand_rows)
 
+    quotes_written = sync_body_item_quotes_for_notice(
+        conn,
+        fact_in,
+        source_id=source_id,
+        cluster_id=eff_cluster_id,
+        project_id=eff_project_id,
+        is_content_dup=bool(eff_is_dup),
+        published_at_override=eff_pub_override,
+        portal_published_on=portal_published_on,
+        first_observed_at=first_observed_at,
+    )
+
     recomputed = 0
     if recompute_cluster:
         for cid in lock_cids:
@@ -386,6 +403,7 @@ def sync_award_lines_for_notice(
     return {
         "lines_written": len(lines),
         "brand_lines_written": brand_lines_written,
+        "quotes_written": quotes_written,
         "cluster_id": eff_cluster_id,
         "recomputed_changes": recomputed,
     }

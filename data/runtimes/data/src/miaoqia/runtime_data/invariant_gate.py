@@ -445,6 +445,79 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
                     if len(orphan_retraction_revs) < 20:
                         orphan_retraction_revs.append(missing)
 
+    award_item_quotes_scanned = 0
+    orphan_award_item_quote_evs: list[str] = []
+    orphan_award_item_quote_revs: list[str] = []
+    orphan_award_item_quote_snps: list[str] = []
+    aiq_cursor = ""
+    while True:
+        with dom_db.tx() as dom_conn:
+            dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+            aiq_rows = dom_conn.execute(
+                text("""
+                    SELECT quote_id, snapshot_ref, revision_ref,
+                           item_evidence_ref, brand_evidence_ref, model_evidence_ref,
+                           unit_price_evidence_ref, total_price_evidence_ref, winner_evidence_ref
+                    FROM dom_award_item_quotes
+                    WHERE quote_id > :after
+                    ORDER BY quote_id ASC
+                    LIMIT :limit
+                """),
+                {"after": aiq_cursor, "limit": batch_size},
+            ).all()
+        if not aiq_rows:
+            break
+        batch_aiq_evs: set[str] = set()
+        batch_aiq_revs: set[str] = set()
+        batch_aiq_snps: set[str] = set()
+        for qid, sref, rref, *ev_cols in aiq_rows:
+            aiq_cursor = str(qid)
+            award_item_quotes_scanned += 1
+            if isinstance(sref, str) and sref:
+                batch_aiq_snps.add(sref)
+            if isinstance(rref, str) and rref:
+                batch_aiq_revs.add(rref)
+            for ev_ref in ev_cols:
+                if isinstance(ev_ref, str) and ev_ref:
+                    batch_aiq_evs.add(ev_ref)
+        if batch_aiq_evs or batch_aiq_revs or batch_aiq_snps:
+            ev_refs_checked += len(batch_aiq_evs)
+            with evd_db.tx() as evd_conn:
+                evd_conn.execute(text("SET TRANSACTION READ ONLY"))
+                if batch_aiq_evs:
+                    found_aiq_evs = {
+                        r[0]
+                        for r in evd_conn.execute(
+                            text("SELECT id FROM evd_evidence_refs WHERE id = ANY(:ids)"),
+                            {"ids": sorted(batch_aiq_evs)},
+                        ).all()
+                    }
+                    for missing in sorted(batch_aiq_evs - found_aiq_evs):
+                        if len(orphan_award_item_quote_evs) < 20:
+                            orphan_award_item_quote_evs.append(missing)
+                if batch_aiq_revs:
+                    found_aiq_revs = {
+                        r[0]
+                        for r in evd_conn.execute(
+                            text("SELECT id FROM evd_extraction_revisions WHERE id = ANY(:ids)"),
+                            {"ids": sorted(batch_aiq_revs)},
+                        ).all()
+                    }
+                    for missing in sorted(batch_aiq_revs - found_aiq_revs):
+                        if len(orphan_award_item_quote_revs) < 20:
+                            orphan_award_item_quote_revs.append(missing)
+                if batch_aiq_snps:
+                    found_aiq_snps = {
+                        r[0]
+                        for r in evd_conn.execute(
+                            text("SELECT id FROM evd_snapshots WHERE id = ANY(:ids)"),
+                            {"ids": sorted(batch_aiq_snps)},
+                        ).all()
+                    }
+                    for missing in sorted(batch_aiq_snps - found_aiq_snps):
+                        if len(orphan_award_item_quote_snps) < 20:
+                            orphan_award_item_quote_snps.append(missing)
+
     with evd_db.tx() as evd_conn:
         evd_conn.execute(text("SET TRANSACTION READ ONLY"))
         total_live, with_url = evd_conn.execute(
@@ -462,6 +535,9 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
         and not orphan_enrichment_revs
         and not stale_enrichment_version_fids
         and not orphan_retraction_revs
+        and not orphan_award_item_quote_evs
+        and not orphan_award_item_quote_revs
+        and not orphan_award_item_quote_snps
     )
     return {
         "id": "INV-01",
@@ -471,12 +547,16 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
             "dom_notices_scanned": notices_scanned,
             "award_lines_scanned": award_lines_scanned,
             "award_brand_lines_scanned": award_brand_lines_scanned,
+            "award_item_quotes_scanned": award_item_quotes_scanned,
             "search_enrichments_scanned": search_enrichments_scanned,
             "fact_retractions_scanned": fact_retractions_scanned,
             "evd_revisions_scanned": rev_scanned,
             "ev_refs_checked": ev_refs_checked,
             "orphan_dom_ev_count": len(orphan_ev_refs),
             "orphan_award_line_ev_count": len(orphan_award_line_evs),
+            "orphan_award_item_quote_ev_count": len(orphan_award_item_quote_evs),
+            "orphan_award_item_quote_revision_count": len(orphan_award_item_quote_revs),
+            "orphan_award_item_quote_snapshot_count": len(orphan_award_item_quote_snps),
             "orphan_enrichment_ev_count": len(orphan_enrichment_evs),
             "orphan_enrichment_revision_count": len(orphan_enrichment_revs),
             "orphan_retraction_revision_count": len(orphan_retraction_revs),
@@ -490,6 +570,9 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
         "samples": {
             "orphan_ev_refs": orphan_ev_refs,
             "orphan_award_line_evs": orphan_award_line_evs,
+            "orphan_award_item_quote_evs": orphan_award_item_quote_evs,
+            "orphan_award_item_quote_revs": orphan_award_item_quote_revs,
+            "orphan_award_item_quote_snps": orphan_award_item_quote_snps,
             "orphan_enrichment_evs": orphan_enrichment_evs,
             "orphan_enrichment_revs": orphan_enrichment_revs,
             "orphan_retraction_revs": orphan_retraction_revs,
@@ -2092,6 +2175,34 @@ def check_inv07_parity_replay_and_smoke(
             )
             if candidate_dup_award_lines > 0:
                 failures.append(f"dom_award_lines candidate_dup_award_lines={candidate_dup_award_lines}")
+        aiq_chk = conn.execute(
+            text(f"""
+                SELECT
+                    (
+                        SELECT count(*)
+                        FROM dom_award_item_quotes q
+                        JOIN dom_proc_notices_current c ON c.fact_id = q.fact_id
+                        WHERE {filt_sql}
+                          AND q.project_id IS DISTINCT FROM c.project_id
+                    )::bigint AS aiq_project_id_drift,
+                    (
+                        SELECT count(*)
+                        FROM dom_award_item_quotes
+                        WHERE is_comparable_unit_price
+                          AND (
+                              unit_price_cny IS NULL
+                              OR unit_price_cny <= 0
+                              OR unit_price_unit_norm = 'unknown'
+                              OR unit_price_unit_norm LIKE 'svc:%'
+                          )
+                    )::bigint AS aiq_invalid_comparable
+            """),
+            filt_params,
+        ).one()
+        if int(aiq_chk[0] or 0) > 0:
+            failures.append(f"dom_award_item_quotes project_id_drift={int(aiq_chk[0])}")
+        if int(aiq_chk[1] or 0) > 0:
+            failures.append(f"dom_award_item_quotes invalid_comparable={int(aiq_chk[1])}")
     pg_deduped_count = pg_active_count - pg_effective_content_dups
 
     os_active_count: int | None = None

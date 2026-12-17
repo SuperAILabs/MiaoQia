@@ -111,6 +111,47 @@ class AwardLineProjectSyncService:
             """),
             {"pid": project_id, "fids": fids},
         )
+        conn.execute(
+            text("""
+                UPDATE dom_award_item_quotes
+                SET project_id = :pid,
+                    region_code = CASE
+                        WHEN CAST(:preg AS text) IS NOT NULL
+                             AND region_code IS NOT NULL
+                             AND char_length(region_code) = 6
+                             AND right(region_code, 4) = '0000'
+                             AND region_code NOT IN ('000000', '100000')
+                             AND left(region_code, 2) = left(CAST(:preg AS text), 2)
+                        THEN CAST(:preg AS text)
+                        ELSE region_code
+                    END,
+                    province_code = CASE
+                        WHEN CAST(:preg AS text) IS NOT NULL
+                             AND region_code IS NOT NULL
+                             AND char_length(region_code) = 6
+                             AND right(region_code, 4) = '0000'
+                             AND region_code NOT IN ('000000', '100000')
+                             AND left(region_code, 2) = left(CAST(:preg AS text), 2)
+                        THEN COALESCE(CAST(:pprov AS text), province_code)
+                        ELSE province_code
+                    END,
+                    updated_at = now()
+                WHERE fact_id = ANY(:fids)
+                  AND (
+                      project_id IS DISTINCT FROM :pid
+                      OR (
+                          CAST(:preg AS text) IS NOT NULL
+                          AND region_code IS NOT NULL
+                          AND char_length(region_code) = 6
+                          AND right(region_code, 4) = '0000'
+                          AND region_code NOT IN ('000000', '100000')
+                          AND left(region_code, 2) = left(CAST(:preg AS text), 2)
+                          AND region_code IS DISTINCT FROM CAST(:preg AS text)
+                      )
+                  )
+            """),
+            {"pid": project_id, "fids": fids, "preg": finer_region, "pprov": finer_prov},
+        )
         return int(al_res.rowcount or 0), int(abl_res.rowcount or 0)
 
     @staticmethod
@@ -181,6 +222,43 @@ class AwardLineProjectSyncService:
             """),
             {"cid": cluster_id},
         )
+        conn.execute(
+            text("""
+                UPDATE dom_award_item_quotes AS q
+                SET project_id = c.project_id,
+                    region_code = CASE
+                        WHEN c.region_code IS NOT NULL
+                             AND char_length(c.region_code) = 6
+                             AND right(c.region_code, 4) <> '0000'
+                             AND q.region_code IS NOT NULL
+                             AND char_length(q.region_code) = 6
+                             AND right(q.region_code, 4) = '0000'
+                             AND q.region_code NOT IN ('000000', '100000')
+                             AND left(q.region_code, 2) = left(c.region_code, 2)
+                        THEN c.region_code
+                        ELSE q.region_code
+                    END,
+                    updated_at = now()
+                FROM dom_proc_notices_current AS c
+                WHERE q.cluster_id = :cid
+                  AND c.fact_id = q.fact_id
+                  AND (
+                      q.project_id IS DISTINCT FROM c.project_id
+                      OR (
+                          c.region_code IS NOT NULL
+                          AND char_length(c.region_code) = 6
+                          AND right(c.region_code, 4) <> '0000'
+                          AND q.region_code IS NOT NULL
+                          AND char_length(q.region_code) = 6
+                          AND right(q.region_code, 4) = '0000'
+                          AND q.region_code NOT IN ('000000', '100000')
+                          AND left(q.region_code, 2) = left(c.region_code, 2)
+                          AND q.region_code IS DISTINCT FROM c.region_code
+                      )
+                  )
+            """),
+            {"cid": cluster_id},
+        )
         return int(al_res.rowcount or 0), int(abl_res.rowcount or 0)
 
     @staticmethod
@@ -214,6 +292,18 @@ class AwardLineProjectSyncService:
                 WHERE abl.fact_id = ANY(:fids)
                   AND c.fact_id = abl.fact_id
                   AND abl.project_id IS DISTINCT FROM c.project_id
+            """),
+            {"fids": fids},
+        )
+        conn.execute(
+            text("""
+                UPDATE dom_award_item_quotes AS q
+                SET project_id = c.project_id,
+                    updated_at = now()
+                FROM dom_proc_notices_current AS c
+                WHERE q.fact_id = ANY(:fids)
+                  AND c.fact_id = q.fact_id
+                  AND q.project_id IS DISTINCT FROM c.project_id
             """),
             {"fids": fids},
         )
@@ -258,6 +348,12 @@ class AwardLineProjectSyncService:
                             JOIN dom_proc_notices_current AS c ON c.fact_id = abl.fact_id
                             WHERE abl.fact_id > :after
                               AND abl.project_id IS DISTINCT FROM c.project_id
+                            UNION
+                            SELECT q.fact_id
+                            FROM dom_award_item_quotes AS q
+                            JOIN dom_proc_notices_current AS c ON c.fact_id = q.fact_id
+                            WHERE q.fact_id > :after
+                              AND q.project_id IS DISTINCT FROM c.project_id
                         ) AS drifted
                         ORDER BY fact_id ASC
                         LIMIT :take
