@@ -100,6 +100,9 @@ type AwardedItem struct {
 	// Categories corresponds to the JSON schema field "categories".
 	Categories []Category `json:"categories,omitempty,omitzero"`
 
+	// DeliveryScope corresponds to the JSON schema field "delivery_scope".
+	DeliveryScope *Text `json:"delivery_scope,omitempty,omitzero"`
+
 	// 能一一对应时引用要求侧标的；无法对应或原文未列要求标的时省略
 	ItemId *string `json:"item_id,omitempty,omitzero"`
 
@@ -118,12 +121,28 @@ type AwardedItem struct {
 	// Spec corresponds to the JSON schema field "spec".
 	Spec *Text `json:"spec,omitempty,omitzero"`
 
+	// 该标的报价的含税/不含税口径
+	TaxRegime *AwardedItemTaxRegime `json:"tax_regime,omitempty,omitzero"`
+
+	// TaxRegimeProv corresponds to the JSON schema field "tax_regime_prov".
+	TaxRegimeProv *Provenance `json:"tax_regime_prov,omitempty,omitzero"`
+
+	// TotalPrice corresponds to the JSON schema field "total_price".
+	TotalPrice *Money `json:"total_price,omitempty,omitzero"`
+
 	// UnitPrice corresponds to the JSON schema field "unit_price".
 	UnitPrice *Money `json:"unit_price,omitempty,omitzero"`
 
 	// UnitPriceUnit corresponds to the JSON schema field "unit_price_unit".
 	UnitPriceUnit *Text `json:"unit_price_unit,omitempty,omitzero"`
 }
+
+type AwardedItemTaxRegime string
+
+const AwardedItemTaxRegimeTaxExcluded AwardedItemTaxRegime = "tax_excluded"
+const AwardedItemTaxRegimeTaxIncluded AwardedItemTaxRegime = "tax_included"
+const AwardedItemTaxRegimeUnknown AwardedItemTaxRegime = "unknown"
+const AwardedItemTaxRegimeVatRateStated AwardedItemTaxRegime = "vat_rate_stated"
 
 // 页面坐标（左上角为原点，单位为点），用于界面高亮
 type Bbox struct {

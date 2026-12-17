@@ -20,6 +20,7 @@ from miaoqia.sdk.canon import (
 from miaoqia.sdk.fingerprint import is_footnote_or_junk_lot_key
 from miaoqia.sdk.validation import evidence_links
 
+from .spec_filter import is_valid_model_or_spec
 from ._common import (
     _HEADER_CODE_NOISE_RE,
     extract_emall_method,
@@ -375,6 +376,11 @@ def merge_verified_fact(
             if "term_end" not in base_ctr and "term_end" in llm_ctr:
                 base_ctr["term_end"] = copy.deepcopy(llm_ctr["term_end"])
                 fields_added.append("contract.term_end")
+        if not base_ctr.get("items") and isinstance(llm_ctr.get("items"), list) and llm_ctr["items"]:
+            cleaned_ci = _clean_awarded_items_brands(llm_ctr["items"])
+            if cleaned_ci:
+                base_ctr["items"] = cleaned_ci
+                fields_added.append("contract.items")
 
     # Subject categories: prune blocked legacy bleed on base_fact, then union-merge verified LLM categories
     # (including /body) onto valid base categories without losing cross-domain recall, capped at 5.
@@ -599,8 +605,8 @@ def merge_verified_fact(
                         target_lot[lf] = copy.deepcopy(llm_list)
                         lot_meta_added.add(f"lots.{lf}")
                 elif lf == "items":
-                    llm_list = llm_lot[lf]
-                    if not isinstance(llm_list, list) or not llm_list:
+                    llm_list = _clean_awarded_items_brands(llm_lot[lf])
+                    if not llm_list:
                         continue
                     if not target_lot.get(lf):
                         target_lot[lf] = copy.deepcopy(llm_list)
@@ -958,6 +964,13 @@ def extract_model_only_overlay(
             for cf in ("signed_at", "code", "name", "term_start", "term_end")
             if isinstance(llm_fact["contract"].get(cf), dict) and _is_model_prov_obj(llm_fact["contract"][cf])
         }
+        if isinstance(llm_fact["contract"].get("items"), list):
+            c_items = [
+                ai for ai in _clean_awarded_items_brands(llm_fact["contract"]["items"])
+                if isinstance(ai, dict) and _is_model_prov_obj(ai.get("name"))
+            ]
+            if c_items:
+                ctr_out["items"] = c_items
         if ctr_out:
             overlay["contract"] = ctr_out
 
@@ -1047,6 +1060,11 @@ def extract_model_only_overlay(
                 oit = copy.deepcopy(it)
                 if "brand_required" in oit and _clean_overlay_brand(oit["brand_required"]) is None:
                     oit.pop("brand_required", None)
+                for sf, is_m in (("model_required", True), ("spec", False)):
+                    if isinstance(oit.get(sf), dict):
+                        sval = oit[sf].get("value")
+                        if not isinstance(sval, str) or not is_valid_model_or_spec(sval, is_model=is_m):
+                            oit.pop(sf, None)
                 items_out.append(oit)
             if items_out:
                 ol["items"] = items_out
@@ -1101,6 +1119,11 @@ def extract_model_only_overlay(
                     oai = copy.deepcopy(ai)
                     if "brand" in oai and _clean_overlay_brand(oai["brand"]) is None:
                         oai.pop("brand", None)
+                    for sf, is_m in (("model", True), ("spec", False)):
+                        if isinstance(oai.get(sf), dict):
+                            sval = oai[sf].get("value")
+                            if not isinstance(sval, str) or not is_valid_model_or_spec(sval, is_model=is_m):
+                                oai.pop(sf, None)
                     model_aitems.append(oai)
                 if not bidder_is_model and not ((stage, bname) in existing_bidders and (price_is_model or uscc_is_model or model_aitems)):
                     continue
@@ -1238,11 +1261,19 @@ def sanitize_llm_only_fact(
                 lots_changed = True
             if isinstance(lot.get("items"), list):
                 for it in lot["items"]:
-                    if isinstance(it, dict) and isinstance(it.get("brand_required"), dict):
+                    if not isinstance(it, dict):
+                        continue
+                    if isinstance(it.get("brand_required"), dict):
                         braw = it["brand_required"].get("value")
                         if not isinstance(braw, str) or _is_junk_brand(braw):
                             it.pop("brand_required", None)
                             lots_changed = True
+                    for sf, is_m in (("model_required", True), ("spec", False)):
+                        if isinstance(it.get(sf), dict):
+                            sval = it[sf].get("value")
+                            if not isinstance(sval, str) or not is_valid_model_or_spec(sval, is_model=is_m):
+                                it.pop(sf, None)
+                                lots_changed = True
             if isinstance(lot.get("requirements"), list):
                 if notice_type in _STRICT_NON_ELIGIBILITY_NOTICE_TYPES:
                     lot.pop("requirements", None)
@@ -1288,11 +1319,19 @@ def sanitize_llm_only_fact(
                         continue
                     if isinstance(br.get("awarded_items"), list):
                         for ai in br["awarded_items"]:
-                            if isinstance(ai, dict) and isinstance(ai.get("brand"), dict):
+                            if not isinstance(ai, dict):
+                                continue
+                            if isinstance(ai.get("brand"), dict):
                                 braw = ai["brand"].get("value")
                                 if not isinstance(braw, str) or _is_junk_brand(braw):
                                     ai.pop("brand", None)
                                     lots_changed = True
+                            for sf, is_m in (("model", True), ("spec", False)):
+                                if isinstance(ai.get(sf), dict):
+                                    sval = ai[sf].get("value")
+                                    if not isinstance(sval, str) or not is_valid_model_or_spec(sval, is_model=is_m):
+                                        ai.pop(sf, None)
+                                        lots_changed = True
                     kept_brs.append(br)
                 if len(kept_brs) != len(lot["bid_results"]):
                     lots_changed = True
@@ -1304,6 +1343,13 @@ def sanitize_llm_only_fact(
         if lots_changed:
             changed_fields.append("lots")
             sanitized["lots"] = kept_lots
+
+    if isinstance(sanitized.get("contract"), dict) and isinstance(sanitized["contract"].get("items"), list):
+        ctr_items = sanitized["contract"]["items"]
+        cleaned_ctr = _clean_awarded_items_brands(ctr_items)
+        if cleaned_ctr != ctr_items:
+            sanitized["contract"]["items"] = cleaned_ctr
+            changed_fields.append("contract")
 
     if isinstance(sanitized.get("decision_brief"), dict) and doc is not None:
         db = sanitized["decision_brief"]

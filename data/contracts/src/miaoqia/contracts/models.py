@@ -33,6 +33,13 @@ class Attachment(BaseModel):
     media_type: str | None = None
 
 
+class TaxRegime(Enum):
+    tax_included = "tax_included"
+    tax_excluded = "tax_excluded"
+    vat_rate_stated = "vat_rate_stated"
+    unknown = "unknown"
+
+
 class Bbox(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1331,6 +1338,12 @@ class AwardedItem(BaseModel):
     quantity: Quantity | None = None
     unit_price: Money | None = None
     unit_price_unit: Text | None = None
+    total_price: Money | None = None
+    tax_regime: TaxRegime | None = Field(
+        None, description="该标的报价的含税/不含税口径"
+    )
+    tax_regime_prov: Provenance | None = None
+    delivery_scope: Text | None = None
 
 
 class BidResult(BaseModel):

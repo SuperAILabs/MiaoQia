@@ -264,7 +264,7 @@ def test_capabilities_reader_real_pg_excludes_retracted_and_aggregates(plane, tm
     # Retracted, revoked, and staged award lines must all be excluded from allocation_method_mix
     assert cov["allocation_method_mix"] == {"consortium_pro_rata": 1}
 
-    # Degraded rights backend falls back to catalog active_ids (revoked status unknown, staged still excluded)
+    # Degraded or malformed rights backend fails closed (revoked sources must never leak).
     with reqctx.use(ctx):
         degraded = DomainCapabilitiesReader(
             dom_db,
@@ -273,7 +273,22 @@ def test_capabilities_reader_real_pg_excludes_retracted_and_aggregates(plane, tm
             ttl_seconds=45.0,
         ).read()
     assert degraded["sources"]["health_status"] == "unavailable"
-    assert degraded["coverage"]["total_notices"] == 3
+    assert degraded["coverage"]["total_notices"] == 0
+    assert degraded["coverage"]["total_projects"] == 0
+    assert degraded["coverage"]["allocation_method_mix"] == {}
+
+    class _MissingApprovedRights:
+        def health(self, active_ids, *, deadline=None):
+            return {"fetch_succeeded_7d": len(active_ids), "health_status": "ok"}
+
+    with reqctx.use(ctx):
+        missing_approved = DomainCapabilitiesReader(
+            dom_db,
+            rights=_MissingApprovedRights(),
+            packs_dir=packs_dir,
+            ttl_seconds=45.0,
+        ).read()
+    assert missing_approved["coverage"]["total_notices"] == 0
 
 
 def test_read_transport_get_capabilities_route():

@@ -69,6 +69,7 @@ from .awarded_items import (
     attach_awarded_item_manufacturers as _attach_awarded_item_manufacturers_impl,
     attach_awarded_items_by_lot as _attach_awarded_items_by_lot_impl,
     extract_table_awarded_item as _extract_table_awarded_item_impl,
+    item_dedup_key as _item_dedup_key,
 )
 from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, classify_title_text, primary_title
 from .table_grid import (
@@ -968,7 +969,7 @@ class ResultNoticeExtractor:
             if isinstance(entry.get("awarded_items"), list):
                 p_items = matched_prev.setdefault("awarded_items", [])
                 for ai in entry["awarded_items"]:
-                    if isinstance(ai, dict) and not any((x.get("name") or {}).get("value") == (ai.get("name") or {}).get("value") for x in p_items):
+                    if isinstance(ai, dict) and not any(_item_dedup_key(x) == _item_dedup_key(ai) for x in p_items):
                         p_items.append(ai)
         return deduped
 
@@ -1099,8 +1100,9 @@ class ResultNoticeExtractor:
             price_col = binding.price_col
             lot_col, lot_name_col = binding.lot_col, binding.lot_name_col
             uscc_col, addr_col, unit_col, role_col = binding.uscc_col, binding.addr_col, binding.unit_col, binding.role_col
-            mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col = binding.item_cols
+            mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col, total_price_col = binding.item_cols
             cur_header = binding.header
+            cur_header_spans = pgrid.raw_spans[binding.header_rows[-1]] if not continuation else None
             hdr_unit = binding.hdr_unit
             rate_spans: dict[str, list[Span]] = {}
             non_rate_lots: set[str] = set()
@@ -1214,10 +1216,10 @@ class ResultNoticeExtractor:
                 if item_col is not None and len(created) == 1 and name_col != item_col:
                     if (aitem := _extract_table_awarded_item_impl(
                         ctx, row, cur_header, item_col, brand_col, model_col, mfr_col, qty_col, unit_price_col, item_unit_col,
-                        money_fn=self._money,
-                    )) is not None and any(k in aitem for k in ("brand", "model", "manufacturer", "quantity", "unit_price")):
+                        money_fn=self._money, total_price_col=total_price_col, header_spans=cur_header_spans,
+                    )) is not None and any(k in aitem for k in ("brand", "model", "spec", "manufacturer", "quantity", "unit_price", "total_price")):
                         aitems = first_res.setdefault("awarded_items", [])
-                        if not any((ai.get("name") or {}).get("value") == (aitem.get("name") or {}).get("value") for ai in aitems):
+                        if not any(_item_dedup_key(ai) == _item_dedup_key(aitem) for ai in aitems):
                             aitems.append(aitem)
 
                 if price_col is None or (reused_res is not None and "price" in reused_res):

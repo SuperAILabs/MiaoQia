@@ -479,9 +479,19 @@ def _is_manufacturer_header(h: str) -> bool:
 
 def _is_item_name_header(h: str) -> bool:
     cleaned = re.sub(r"\s+", "", h)
-    if any(bad in cleaned for bad in ("地址", "代码", "电话", "联系", "报价", "金额", "单价", "总价", "数量", "品牌", "型号", "规格")):
+    if any(
+        bad in cleaned
+        for bad in (
+            "地址", "代码", "电话", "联系", "报价", "金额", "单价", "总价", "数量",
+            "品牌", "型号", "规格", "供应商", "中标人", "成交人", "采购人", "招标人",
+            "代理", "项目", "标段", "包件", "标项",
+        )
+    ):
         return False
-    return any(k in cleaned for k in ("货物名称", "设备名称", "产品名称", "标的名称", "采购内容", "品目名称", "服务名称"))
+    return cleaned == "名称" or any(
+        k in cleaned
+        for k in ("货物名称", "设备名称", "产品名称", "标的名称", "采购内容", "品目名称", "服务名称", "商品名称", "物资名称", "主要标的名称")
+    )
 
 
 def _is_valid_legal_manufacturer(raw: str) -> bool:
@@ -508,7 +518,7 @@ def _detect_lot_cols(header: list[str]) -> tuple[int | None, int | None]:
 
 def _detect_item_cols(
     header: list[str],
-) -> tuple[int | None, int | None, int | None, int | None, int | None, int | None, int | None]:
+) -> tuple[int | None, int | None, int | None, int | None, int | None, int | None, int | None, int | None]:
     norm_headers = [re.sub(r"\s+", "", h or "") for h in header]
     mfr_col = next((i for i, h in enumerate(header) if _is_manufacturer_header(h)), None)
     item_col = next((i for i, h in enumerate(header) if _is_item_name_header(h)), None)
@@ -526,7 +536,19 @@ def _detect_item_cols(
         (i for i, nh in enumerate(norm_headers) if nh in ("单位", "计量单位", "计价单位") and "中标" not in nh and "成交" not in nh and "采购" not in nh and "招标" not in nh),
         None,
     )
-    return mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col
+    total_price_col = next(
+        (
+            i for i, nh in enumerate(norm_headers)
+            if "数量" not in nh
+            and "单价" not in nh
+            and "评审" not in nh
+            and "中标" not in nh
+            and "成交" not in nh
+            and any(k in nh for k in ("总价", "合价", "小计"))
+        ),
+        None,
+    )
+    return mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col, total_price_col
 
 
 def _build_item_quantity(ctx: ExtractionContext, qcell: Span, default_unit_span: Span | None = None) -> dict | None:
@@ -551,15 +573,20 @@ def _build_item_quantity(ctx: ExtractionContext, qcell: Span, default_unit_span:
     return out
 
 
+_SPEC_PACK_UNIT_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?\s*[A-Za-z\u4e00-\u9fa5]{0,4}\s*[/／]\s*([A-Za-z\u4e00-\u9fa5²³]{1,6})")
+
+
 def _resolve_unit_price_unit_span(
     up_cell: Span,
     qty_cell: Span | None,
     item_unit_cell: Span | None,
-    header_text: str,
+    header_text: str | Span | None = None,
+    *,
+    spec_cell: Span | None = None,
 ) -> Span | None:
     if (um := _UNIT_PRICE_UNIT_RE.search(up_cell.text or "")) is not None:
         u_txt = um.group(1).strip()
-        if u_txt:
+        if u_txt and u_txt not in _STRICT_CNY_UNITS and not u_txt.isdigit():
             return Span(
                 text=u_txt,
                 block=up_cell.block,
@@ -570,11 +597,11 @@ def _resolve_unit_price_unit_span(
             )
     if item_unit_cell is not None:
         ut = item_unit_cell.text.strip()
-        if ut and not PLACEHOLDER_ORG.fullmatch(ut) and not re.fullmatch(r"(?:无|/|暂无|-+)", ut):
+        if ut and not PLACEHOLDER_ORG.fullmatch(ut) and not re.fullmatch(r"(?:无|/|暂无|-+)", ut) and ut not in _STRICT_CNY_UNITS:
             return item_unit_cell
     if qty_cell is not None and (qm := _QTY_VAL_UNIT_RE.match(qty_cell.text or "")) is not None and qm.group(2):
         u_txt = qm.group(2).strip()
-        if u_txt and u_txt not in _STRICT_CNY_UNITS:
+        if u_txt and u_txt not in _STRICT_CNY_UNITS and not u_txt.isdigit():
             return Span(
                 text=u_txt,
                 block=qty_cell.block,
@@ -582,6 +609,28 @@ def _resolve_unit_price_unit_span(
                 char_end=qty_cell.char_start + qm.end(2),
                 row=qty_cell.row,
                 col=qty_cell.col,
+            )
+    if isinstance(header_text, Span) and (hm := _UNIT_PRICE_UNIT_RE.search(header_text.text or "")) is not None:
+        u_txt = hm.group(1).strip()
+        if u_txt and u_txt not in _STRICT_CNY_UNITS and not u_txt.isdigit():
+            return Span(
+                text=u_txt,
+                block=header_text.block,
+                char_start=header_text.char_start + hm.start(1),
+                char_end=header_text.char_start + hm.end(1),
+                row=header_text.row,
+                col=header_text.col,
+            )
+    if spec_cell is not None and (sm := _SPEC_PACK_UNIT_RE.search(spec_cell.text or "")) is not None:
+        u_txt = sm.group(1).strip()
+        if u_txt and u_txt not in _STRICT_CNY_UNITS and not u_txt.isdigit():
+            return Span(
+                text=u_txt,
+                block=spec_cell.block,
+                char_start=spec_cell.char_start + sm.start(1),
+                char_end=spec_cell.char_start + sm.end(1),
+                row=spec_cell.row,
+                col=spec_cell.col,
             )
     return None
 
@@ -1060,7 +1109,7 @@ class AwardColumnBinding:
     addr_col: int | None
     unit_col: int | None
     role_col: int | None
-    item_cols: tuple[int | None, int | None, int | None, int | None, int | None, int | None, int | None]
+    item_cols: tuple[int | None, int | None, int | None, int | None, int | None, int | None, int | None, int | None]
     hdr_unit: str | None
     is_kv: bool
     is_valid_no_price: bool

@@ -514,6 +514,15 @@ cases:
         unit_price_unit:
           value: 米
           prov: *id001
+        total_price:
+          value: '185000'
+          currency: CNY
+          prov: *id001
+        tax_regime: tax_included
+        tax_regime_prov: *id001
+        delivery_scope:
+          value: 含运输及现场安装调试
+          prov: *id001
 - name: 交付地区划
   valid: true
   patch:

@@ -13,6 +13,7 @@ from miaoqia.sdk import Document, ExtractionContext, ExtractionResult
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.zh import parse_datetime, parse_money
 
+from .awarded_items import extract_contract_items
 from ._common import (
     PLACEHOLDER_TEXT,
     attach_common_metadata,
@@ -79,7 +80,7 @@ ESTIMATED_RE = re.compile(r"暂估价|暂估金额|预估金额|估算金额|暂
 
 class ContractNoticeExtractor:
     id = "proc.contract-notice"
-    version = "0.1.5"
+    version = "0.2.0"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -130,6 +131,9 @@ class ContractNoticeExtractor:
             amount_kind, kind_span = kind_hit
             contract["amount_kind"] = amount_kind
             contract["amount_kind_prov"] = ctx.prov(kind_span, 0.9)
+
+        if (citems := extract_contract_items(doc, ctx)):
+            contract["items"] = citems
 
         lot_key = extract_lot_key_from_title(title_span.text) or "1"
         fact: dict = {

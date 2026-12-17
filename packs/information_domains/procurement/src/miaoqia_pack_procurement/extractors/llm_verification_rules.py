@@ -28,6 +28,7 @@ from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE
 from miaoqia.sdk.validation import evidence_links
 from miaoqia.sdk.zh import UNITS as MONEY_UNITS
 
+from .spec_filter import is_valid_model_or_spec
 from ._common import is_junk_org_name
 from .table_grid import (
     AwardTableColumnStrategy,
@@ -523,6 +524,11 @@ def _clean_awarded_items_brands(raw_items: object, *, is_medical: bool = False) 
         b_val = b_obj.get("value") if isinstance(b_obj, dict) else (b_obj if isinstance(b_obj, str) else "")
         if b_obj is not None and _canon.is_junk_brand(b_val, is_medical=is_medical):
             item_copy.pop("brand", None)
+        for sf, is_m in (("model", True), ("model_required", True), ("spec", False)):
+            s_obj = item_copy.get(sf)
+            s_val = s_obj.get("value") if isinstance(s_obj, dict) else (s_obj if isinstance(s_obj, str) else "")
+            if s_obj is not None and not is_valid_model_or_spec(s_val, is_model=is_m):
+                item_copy.pop(sf, None)
         out.append(item_copy)
     return out
 

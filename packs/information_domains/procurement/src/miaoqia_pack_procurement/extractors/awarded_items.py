@@ -1,4 +1,4 @@
-"""Dedicated awarded-item & manufacturer attachment helpers for ResultNoticeExtractor."""
+"""Dedicated awarded-item & manufacturer attachment helpers for ResultNoticeExtractor & ContractNoticeExtractor."""
 from __future__ import annotations
 
 import re
@@ -9,6 +9,7 @@ from miaoqia.sdk import Document, ExtractionContext
 from miaoqia.sdk.canon import is_junk_brand
 from miaoqia.sdk.document import Span, TextUnit
 
+from .spec_filter import is_valid_model_or_spec
 from .table_grid import (
     DOMTableGridParser,
     PENDING,
@@ -19,8 +20,8 @@ from .table_grid import (
     _detect_lot_cols,
     _is_candidate_name_header,
     _is_header_noise_org,
-    _is_item_name_header,
     _is_manufacturer_header,
+    _is_item_name_header,
     _is_valid_legal_manufacturer,
     _is_winner_name_header,
     _resolve_unit_price_unit_span,
@@ -34,15 +35,43 @@ from .table_grid import (
 
 _INLINE_AWARDED_ITEM_RE = re.compile(
     r"(?:(?:采购包|合同包|标段|标包|包件|分包|标项|包)\s*([0-9A-Za-z一二三四五六七八九十]+)\s*[：:]\s*)?"
-    r"(?:品目|货物|产品|标的)?名称\s*[：:]\s*([^\s；;，,。]+)"
+    r"(?:主要)?(?:品目|货物|产品|标的)?名称\s*[：:]\s*([^\s；;，,。]+)"
     r"(?:(?!名称\s*[：:]).){0,120}?"
     r"品牌\s*[：:]\s*([^\s；;，,。]+)"
-    r"(?:(?:(?!名称\s*[：:]).){0,40}?规格型号\s*[：:]\s*([^\s；;，,。]+(?:\s+[A-Za-z0-9._/\-]+)*?)(?=\s+(?:数量|单价|总价|服务|合同|采购包|合同包|标段|标包|名称)|[；;，,。]|$))?",
+    r"(?:(?:(?!名称\s*[：:]).){0,40}?规格型号(?:[（(][^）)]*[)）])?\s*[：:]\s*([^\s；;，,。]+(?:\s+[A-Za-z0-9._/\-]+)*?)(?=\s+(?:数量|单价|总价|服务|合同|采购包|合同包|标段|标包|名称)|[；;，,。]|$))?",
     re.S,
 )
 _BRAND_ORIGIN_SUFFIX_RE = re.compile(
     r"[/／](?:中国|国产|进口|美国|德国|日本|荷兰|瑞典|瑞士|韩国|英国|法国|以色列|意大利|芬兰|奥地利)$"
 )
+_EMBEDDED_BRAND_PREFIX_RE = re.compile(r"(?:^|[；;，,\s])品牌\s*[:：]\s*([^\s；;，,。]+)")
+_KV_LABEL_VALUE_RE = re.compile(r"^\s*([^\n:：]{1,28}?)\s*[:：]\s*(.+?)\s*$")
+_TRAILING_DENG_MONEY_RE = re.compile(r"^(.+?)\s*等\s*$")
+_ITEM_STOP_HEADING_RE = re.compile(r"^(?:[二三四五六七八九十]、|六、|五、|七、|八、|九、|十、|合同金额|供应商|附件)")
+_DENG_EXEMPT_STEMS = frozenset({"一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "特", "优", "同", "平", "中", "初", "高", "上", "下", "低"})
+
+
+def _subspan(parent: Span, start: int, end: int) -> Span:
+    return Span(
+        text=parent.text[start:end],
+        block=parent.block,
+        char_start=parent.char_start + start,
+        char_end=parent.char_start + end,
+        row=getattr(parent, "row", None),
+        col=getattr(parent, "col", None),
+    )
+
+
+def item_dedup_key(entry: dict) -> tuple[object, ...]:
+    """Deduplicate items by SKU tuple instead of item name alone so distinct models/prices are preserved."""
+    return (
+        (entry.get("name") or {}).get("value"),
+        (entry.get("brand") or {}).get("value"),
+        (entry.get("model") or {}).get("value"),
+        (entry.get("spec") or {}).get("value"),
+        (entry.get("unit_price") or {}).get("value"),
+        (entry.get("total_price") or {}).get("value"),
+    )
 
 
 def _single_unambiguous_winner(lot: dict | None) -> dict | None:
@@ -69,6 +98,9 @@ def _resolve_single_lot_winner(
             parent_lk = lk.split("-", 1)[0]
             if parent_lk in lots:
                 resolved_key = parent_lk
+        elif len(lots) == 1:
+            # E.g. item tables whose 标项名称 column repeats a descriptive lot title rather than a lot number.
+            resolved_key = next(iter(lots))
     elif current_heading_lot:
         if current_heading_lot in lots:
             resolved_key = current_heading_lot
@@ -77,9 +109,6 @@ def _resolve_single_lot_winner(
     if resolved_key is None:
         return None
     return _single_unambiguous_winner(lots.get(resolved_key))
-
-
-_DENG_EXEMPT_STEMS = frozenset({"一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "特", "优", "同", "平", "中", "初", "高", "上", "下", "低"})
 
 
 def _trim_trailing_deng_span(span: Span) -> Span:
@@ -108,6 +137,105 @@ def _trim_trailing_deng_span(span: Span) -> Span:
     )
 
 
+def _strip_embedded_brand(cell: Span) -> tuple[Span | None, Span | None]:
+    """Split `品牌:Foo 型号:Bar` inside a single spec/model span into (brand_span, remainder_span)."""
+    m = _EMBEDDED_BRAND_PREFIX_RE.search(cell.text)
+    if m is None:
+        return None, cell
+    b_raw = m.group(1)
+    b_end = m.end(1)
+    if suffix_m := _BRAND_ORIGIN_SUFFIX_RE.search(b_raw):
+        b_end = m.start(1) + suffix_m.start()
+    brand_span = _trim_trailing_deng_span(_subspan(cell, m.start(1), b_end))
+    # Remove the `品牌:...` prefix if anything meaningful remains after it.
+    rem = cell.text[m.end(1):].lstrip(" ；;，,\t")
+    rem_span: Span | None = None
+    if rem:
+        off = cell.text.find(rem, m.end(1))
+        if off >= 0:
+            rem_span = _subspan(cell, off, off + len(rem))
+    return brand_span, rem_span
+
+
+def _parse_money_with_optional_deng(
+    ctx: ExtractionContext,
+    span: Span,
+    *,
+    money_fn: Callable[..., dict | None],
+    default_unit: str | None = None,
+) -> dict | None:
+    if (dm := _TRAILING_DENG_MONEY_RE.match(span.text)) is not None:
+        prefix = dm.group(1).strip()
+        if prefix:
+            off = span.text.find(prefix)
+            if off >= 0:
+                trimmed = _subspan(span, off, off + len(prefix))
+                if (m := money_fn(ctx, trimmed, default_unit=default_unit)) is not None:
+                    return m
+    return money_fn(ctx, span, default_unit=default_unit)
+
+
+def _default_money_fn(ctx: ExtractionContext, span: Span, default_unit: str | None = None) -> dict | None:
+    return ctx.money(span, default_unit=default_unit)
+
+
+def _money_unit_from_label(text: str) -> str | None:
+    if "亿元" in text:
+        return "亿元"
+    if "万元" in text:
+        return "万元"
+    if "元" in text:
+        return "元"
+    return None
+
+
+def _attach_clean_brand(ctx: ExtractionContext, entry: dict, bcell: Span | None) -> None:
+    if bcell is None:
+        return
+    raw_txt = bcell.text
+    if suffix_m := _BRAND_ORIGIN_SUFFIX_RE.search(raw_txt.strip()):
+        end_pos = raw_txt.rfind(suffix_m.group(0))
+        if end_pos > 0:
+            bcell = _subspan(bcell, 0, end_pos)
+    bcell = _trim_trailing_deng_span(bcell)
+    bt = bcell.text.strip()
+    if (
+        bt
+        and not PLACEHOLDER_ORG.fullmatch(bt)
+        and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", bt)
+        and not is_junk_brand(bt)
+    ):
+        entry["brand"] = ctx.text(bcell)
+
+
+def _attach_clean_model_or_spec(
+    ctx: ExtractionContext,
+    entry: dict,
+    mcell: Span | None,
+    *,
+    prefer_model: bool = True,
+) -> Span | None:
+    """Attach validated `model` or `spec` (rejecting construction prose & boilerplate); return cleaned cell span."""
+    if mcell is None:
+        return None
+    if "brand" not in entry:
+        bspan, rem_span = _strip_embedded_brand(mcell)
+        if bspan is not None:
+            _attach_clean_brand(ctx, entry, bspan)
+        mcell = rem_span
+        if mcell is None:
+            return None
+    mcell = _trim_trailing_deng_span(mcell)
+    mt = mcell.text.strip()
+    if prefer_model and is_valid_model_or_spec(mt, is_model=True):
+        entry["model"] = ctx.text(mcell)
+        return mcell
+    if is_valid_model_or_spec(mt, is_model=False):
+        entry["spec"] = ctx.text(mcell)
+        return mcell
+    return None
+
+
 def extract_table_awarded_item(
     ctx: ExtractionContext,
     row: list[Span | None],
@@ -121,8 +249,10 @@ def extract_table_awarded_item(
     item_unit_col: int | None,
     *,
     money_fn: Callable[..., dict | None],
+    total_price_col: int | None = None,
+    header_spans: list[Span | None] | None = None,
 ) -> dict | None:
-    """Extract one structured awarded-item dict (name, brand, model, manufacturer, quantity, unit_price)."""
+    """Extract one structured awarded-item dict (name, brand, model/spec, manufacturer, quantity, unit_price, total_price)."""
     if item_col is None or item_col >= len(row):
         return None
     item_cell = row[item_col]
@@ -134,26 +264,11 @@ def extract_table_awarded_item(
     ):
         return None
     entry: dict = {"name": ctx.text(item_cell)}
-    if brand_col is not None and brand_col < len(row) and (bcell := row[brand_col]) is not None:
-        bcell = _trim_trailing_deng_span(bcell)
-        bt = bcell.text.strip()
-        if (
-            bt
-            and not PLACEHOLDER_ORG.fullmatch(bt)
-            and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", bt)
-            and not is_junk_brand(bt)
-        ):
-            entry["brand"] = ctx.text(bcell)
-    if model_col is not None and model_col < len(row) and (mcell := row[model_col]) is not None:
-        mcell = _trim_trailing_deng_span(mcell)
-        mt = mcell.text.strip()
-        if (
-            mt
-            and not PLACEHOLDER_ORG.fullmatch(mt)
-            and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", mt)
-            and not re.search(r"^(?:详见|见附件|报价明细|见报价)", mt)
-        ):
-            entry["model"] = ctx.text(mcell)
+    if brand_col is not None and brand_col < len(row):
+        _attach_clean_brand(ctx, entry, row[brand_col])
+    raw_model_cell = row[model_col] if (model_col is not None and model_col < len(row)) else None
+    cleaned_spec_cell = _attach_clean_model_or_spec(ctx, entry, raw_model_cell, prefer_model=True)
+
     if mfr_col is not None and mfr_col < len(row) and (mfr_cell := row[mfr_col]) is not None:
         if (
             not PENDING.search(mfr_cell.text)
@@ -169,26 +284,32 @@ def extract_table_awarded_item(
         if (qty_obj := _build_item_quantity(ctx, qty_cell, item_unit_cell)) is not None:
             entry["quantity"] = qty_obj
     if unit_price_col is not None and unit_price_col < len(row) and (up_cell := row[unit_price_col]) is not None and up_cell.text.strip():
-        up_hdr = header[unit_price_col] if unit_price_col < len(header) else ""
-        up_unit_span = _resolve_unit_price_unit_span(up_cell, qty_cell, item_unit_cell, up_hdr)
+        up_hdr_txt = header[unit_price_col] if unit_price_col < len(header) else ""
+        up_hdr_span = header_spans[unit_price_col] if (header_spans and unit_price_col < len(header_spans)) else None
+        up_unit_span = _resolve_unit_price_unit_span(
+            up_cell,
+            qty_cell,
+            item_unit_cell,
+            up_hdr_span if up_hdr_span is not None else up_hdr_txt,
+            spec_cell=cleaned_spec_cell or raw_model_cell,
+        )
         if up_unit_span is not None:
             up_money_span = up_cell
             if (slash_m := re.search(r"[/／]\s*[A-Za-z\u4e00-\u9fa5²³]{1,10}\s*$", up_cell.text)) is not None:
                 prefix = up_cell.text[:slash_m.start()].strip()
                 if prefix:
                     p_off = up_cell.text.find(prefix)
-                    up_money_span = Span(
-                        text=prefix,
-                        block=up_cell.block,
-                        char_start=up_cell.char_start + p_off,
-                        char_end=up_cell.char_start + p_off + len(prefix),
-                        row=up_cell.row,
-                        col=up_cell.col,
-                    )
-            default_unit = "亿元" if "亿元" in up_hdr else ("万元" if "万元" in up_hdr else ("元" if "元" in up_hdr else None))
-            if (up_money := money_fn(ctx, up_money_span, default_unit=default_unit)) is not None:
+                    up_money_span = _subspan(up_cell, p_off, p_off + len(prefix))
+            default_unit = _money_unit_from_label(up_hdr_txt)
+            if (up_money := _parse_money_with_optional_deng(ctx, up_money_span, money_fn=money_fn, default_unit=default_unit)) is not None:
                 entry["unit_price"] = up_money
                 entry["unit_price_unit"] = ctx.text(up_unit_span)
+    if total_price_col is not None and total_price_col < len(row) and (tp_cell := row[total_price_col]) is not None and tp_cell.text.strip():
+        tp_hdr_txt = header[total_price_col] if total_price_col < len(header) else ""
+        if (tp_money := _parse_money_with_optional_deng(
+            ctx, tp_cell, money_fn=money_fn, default_unit=_money_unit_from_label(tp_hdr_txt),
+        )) is not None:
+            entry["total_price"] = tp_money
     return entry
 
 
@@ -261,7 +382,7 @@ def attach_awarded_items_by_lot(
     *,
     money_fn: Callable[..., dict | None],
 ) -> None:
-    """Attach item name/brand/model from non-winner item breakdown tables keyed by lot or winner match."""
+    """Attach item name/brand/model/spec/quantity/unit_price/total_price from non-winner item tables."""
     if not lots:
         return
 
@@ -304,12 +425,20 @@ def attach_awarded_items_by_lot(
         pgrid = DOMTableGridParser.parse_block(doc, b["index"])
         if len(pgrid.rows) < 2:
             continue
-        header = [c.text if c else "" for c in pgrid.rows[0]]
+        header_start = 0
+        first_unique = {(c.origin_row, c.origin_col): c.text.strip() for c in pgrid.rows[0] if c is not None and c.text.strip()}
+        if len(pgrid.rows) >= 3 and len(first_unique) <= 1:
+            row1_hdr = [c.text if c else "" for c in pgrid.rows[1]]
+            if _detect_item_cols(row1_hdr)[1] is not None:
+                header_start = 1
+        header_rows, header = DOMTableGridParser.compose_header_rows(pgrid, header_start)
         if any(_is_winner_name_header(h) or _is_candidate_name_header(h) for h in header):
             continue
         norm_headers = [re.sub(r"\s+", "", h) for h in header]
-        mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col = _detect_item_cols(header)
-        if item_col is None or (brand_col is None and model_col is None and qty_col is None and unit_price_col is None):
+        mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col, total_price_col = _detect_item_cols(header)
+        if item_col is None or (
+            brand_col is None and model_col is None and qty_col is None and unit_price_col is None and total_price_col is None
+        ):
             continue
         lot_col, _ = _detect_lot_cols(header)
         if lot_col is None and len(lots) > 1 and not (current_heading_lot and current_heading_lot in lots):
@@ -320,10 +449,12 @@ def attach_awarded_items_by_lot(
             None,
         )
         price_scale = Decimal("10000") if (price_col is not None and "万元" in norm_headers[price_col]) else Decimal("1")
-        expected_compact = tuple(c.compact if c else "" for c in pgrid.rows[0])
+        data_start = header_rows[-1] + 1
+        header_spans = pgrid.raw_spans[header_rows[-1]]
+        expected_compact = tuple(re.sub(r"\s+", "", h) for h in header)
 
         valid_rows: list[tuple[int, list[Span | None], Span]] = []
-        for r in range(1, len(pgrid.rows)):
+        for r in range(data_start, len(pgrid.rows)):
             row = pgrid.raw_spans[r]
             if DOMTableGridParser.classify_row(pgrid.rows[r], name_col=item_col, expected_compact_headers=expected_compact) in (
                 RowRole.SUBTOTAL,
@@ -383,9 +514,6 @@ def attach_awarded_items_by_lot(
 
             if target_br is None:
                 continue
-            existing_items = target_br.get("awarded_items") or []
-            if any((ai.get("name") or {}).get("value") == item_cell.text.strip() for ai in existing_items):
-                continue
             entry = extract_table_awarded_item(
                 ctx,
                 row,
@@ -398,14 +526,166 @@ def attach_awarded_items_by_lot(
                 unit_price_col,
                 item_unit_col,
                 money_fn=money_fn,
+                total_price_col=total_price_col,
+                header_spans=header_spans,
             )
-            if entry is not None and any(k in entry for k in ("brand", "model", "manufacturer", "quantity", "unit_price")):
-                target_br.setdefault("awarded_items", []).append(entry)
-    _attach_inline_awarded_items(doc, ctx, lots)
+            if entry is None or not any(
+                k in entry for k in ("brand", "model", "spec", "manufacturer", "quantity", "unit_price", "total_price")
+            ):
+                continue
+            existing_items = target_br.get("awarded_items") or []
+            ek = item_dedup_key(entry)
+            if any(item_dedup_key(ai) == ek for ai in existing_items):
+                continue
+            target_br.setdefault("awarded_items", []).append(entry)
+    _attach_inline_awarded_items(doc, ctx, lots, money_fn=money_fn)
 
 
-def _attach_inline_awarded_items(doc: Document, ctx: ExtractionContext, lots: dict[str, dict]) -> None:
-    """Attach verbatim item name/brand/model from inline key-value 主要标的信息 blocks when structured tables missed them."""
+def _assemble_kv_item(
+    doc: Document,
+    ctx: ExtractionContext,
+    fields: dict[str, tuple[Span, Span]],
+    *,
+    money_fn: Callable[..., dict | None],
+) -> dict | None:
+    """Build one validated `awarded_item` from labeled spans (`name`, `brand`, `model`, `spec`, `qty`, `unit_price`, `total_price`, `unit`)."""
+    name_pair = fields.get("name")
+    if name_pair is None:
+        return None
+    _, name_sp = name_pair
+    name_sp = _trim_trailing_deng_span(name_sp)
+    name_val = name_sp.text.strip()
+    if (
+        not name_val
+        or _is_header_noise_org(name_val)
+        or PLACEHOLDER_ORG.fullmatch(name_val)
+        or PENDING.search(name_val)
+        or doc.quote(name_sp.locator()) != name_sp.text
+    ):
+        return None
+
+    entry: dict = {"name": ctx.text(name_sp)}
+    if (b_pair := fields.get("brand")) is not None and doc.quote(b_pair[1].locator()) == b_pair[1].text:
+        _attach_clean_brand(ctx, entry, b_pair[1])
+
+    spec_or_model_span: Span | None = None
+    if (m_pair := fields.get("model")) is not None and doc.quote(m_pair[1].locator()) == m_pair[1].text:
+        spec_or_model_span = _attach_clean_model_or_spec(ctx, entry, m_pair[1], prefer_model=True)
+    if (s_pair := fields.get("spec")) is not None and doc.quote(s_pair[1].locator()) == s_pair[1].text:
+        sub_sp = _attach_clean_model_or_spec(ctx, entry, s_pair[1], prefer_model=False)
+        spec_or_model_span = spec_or_model_span or sub_sp
+
+    unit_pair = fields.get("unit")
+    unit_sp = unit_pair[1] if (unit_pair is not None and doc.quote(unit_pair[1].locator()) == unit_pair[1].text) else None
+    qty_pair = fields.get("qty")
+    qty_sp = qty_pair[1] if (qty_pair is not None and doc.quote(qty_pair[1].locator()) == qty_pair[1].text) else None
+    if qty_sp is not None:
+        if (q_obj := _build_item_quantity(ctx, qty_sp, unit_sp)) is not None:
+            entry["quantity"] = q_obj
+
+    if (up_pair := fields.get("unit_price")) is not None:
+        up_lbl_sp, up_val_sp = up_pair
+        if doc.quote(up_val_sp.locator()) == up_val_sp.text:
+            up_unit_sp = _resolve_unit_price_unit_span(
+                up_val_sp,
+                qty_sp,
+                unit_sp,
+                up_lbl_sp,
+                spec_cell=spec_or_model_span,
+            )
+            if up_unit_sp is not None and doc.quote(up_unit_sp.locator()) == up_unit_sp.text:
+                up_money_sp = up_val_sp
+                if (slash_m := re.search(r"[/／]\s*[A-Za-z\u4e00-\u9fa5²³]{1,10}(?:\s*等)?\s*$", up_val_sp.text)) is not None:
+                    prefix = up_val_sp.text[:slash_m.start()].strip()
+                    if prefix:
+                        p_off = up_val_sp.text.find(prefix)
+                        up_money_sp = _subspan(up_val_sp, p_off, p_off + len(prefix))
+                if (up_m := _parse_money_with_optional_deng(
+                    ctx, up_money_sp, money_fn=money_fn, default_unit=_money_unit_from_label(up_lbl_sp.text),
+                )) is not None:
+                    entry["unit_price"] = up_m
+                    entry["unit_price_unit"] = ctx.text(up_unit_sp)
+
+    if (tp_pair := fields.get("total_price")) is not None:
+        tp_lbl_sp, tp_val_sp = tp_pair
+        if doc.quote(tp_val_sp.locator()) == tp_val_sp.text:
+            if (tp_m := _parse_money_with_optional_deng(
+                ctx, tp_val_sp, money_fn=money_fn, default_unit=_money_unit_from_label(tp_lbl_sp.text),
+            )) is not None:
+                entry["total_price"] = tp_m
+
+    if not any(k in entry for k in ("brand", "model", "spec", "quantity", "unit_price", "total_price")):
+        return None
+    return entry
+
+
+def _classify_kv_label(label_raw: str) -> str | None:
+    nl = re.sub(r"\s+", "", label_raw).lstrip("0123456789.、)）")
+    if nl in ("主要标的名称", "标的名称", "货物名称", "产品名称", "设备名称", "品目名称", "名称"):
+        return "name"
+    if nl in ("品牌", "中标品牌", "产品品牌"):
+        return "brand"
+    if "规格型号" in nl or nl in ("型号", "产品型号"):
+        return "model"
+    if nl in ("规格", "技术参数", "参数", "规格参数"):
+        return "spec"
+    if nl in ("主要标的数量", "数量", "采购数量", "中标数量", "成交数量"):
+        return "qty"
+    if nl in ("单位", "计量单位", "计价单位"):
+        return "unit"
+    if "单价" in nl and "总" not in nl and "数量" not in nl:
+        return "unit_price"
+    if nl.startswith("总价") or nl.startswith("合价"):
+        return "total_price"
+    return None
+
+
+def _scan_multiline_kv_unit(
+    doc: Document,
+    ctx: ExtractionContext,
+    unit: TextUnit,
+    *,
+    money_fn: Callable[..., dict | None],
+) -> list[dict]:
+    """Parse MOF vertical `名称：...\n品牌：...\n规格型号：...\n数量：...\n单价：...` cells or blocks."""
+    out: list[dict] = []
+    cur: dict[str, tuple[Span, Span]] = {}
+    pos = 0
+    lines = unit.text.splitlines(keepends=True)
+    for raw_line in lines:
+        line = raw_line.rstrip("\r\n")
+        line_start = pos
+        pos += len(raw_line)
+        m = _KV_LABEL_VALUE_RE.match(line)
+        if m is None:
+            continue
+        kind = _classify_kv_label(m.group(1))
+        if kind is None:
+            continue
+        lbl_sp = unit.span(line_start + m.start(1), line_start + m.end(1))
+        val_sp = unit.span(line_start + m.start(2), line_start + m.end(2))
+        if kind == "name" and "name" in cur:
+            if (item := _assemble_kv_item(doc, ctx, cur, money_fn=money_fn)) is not None:
+                out.append(item)
+            cur = {}
+        # A second `规格型号` line (`品牌:X\n规格型号:10条/盒`) goes into `spec` without overwriting `brand`.
+        if kind in cur and kind == "model" and "spec" not in cur:
+            kind = "spec"
+        cur.setdefault(kind, (lbl_sp, val_sp))
+    if "name" in cur:
+        if (item := _assemble_kv_item(doc, ctx, cur, money_fn=money_fn)) is not None:
+            out.append(item)
+    return out
+
+
+def _attach_inline_awarded_items(
+    doc: Document,
+    ctx: ExtractionContext,
+    lots: dict[str, dict],
+    *,
+    money_fn: Callable[..., dict | None] = _default_money_fn,
+) -> None:
+    """Attach verbatim item name/brand/model/quantity/unit_price from inline/vertical 主要标的信息 blocks."""
     if not lots:
         return
     if not any((w := _single_unambiguous_winner(lot)) is not None and not w.get("awarded_items") for lot in lots.values()):
@@ -414,23 +694,37 @@ def _attach_inline_awarded_items(doc: Document, ctx: ExtractionContext, lots: di
     in_item_section = False
     current_heading_lot: str | None = None
 
-    def _scan_unit(unit: TextUnit) -> None:
-        for m in _INLINE_AWARDED_ITEM_RE.finditer(unit.text):
-            pkg_tok = m.group(1)
-            if pkg_tok:
-                target_lk = _lot_key(pkg_tok)
-                if target_lk not in lots:
-                    continue
-            elif current_heading_lot:
-                if current_heading_lot not in lots:
-                    continue
-                target_lk = current_heading_lot
-            elif len(lots) == 1:
-                target_lk = next(iter(lots))
-            else:
-                continue
+    def _target_for(pkg_tok: str | None = None) -> dict | None:
+        if pkg_tok:
+            target_lk = _lot_key(pkg_tok)
+            if target_lk not in lots:
+                return None
+        elif current_heading_lot and current_heading_lot in lots:
+            target_lk = current_heading_lot
+        elif len(lots) == 1:
+            target_lk = next(iter(lots))
+        else:
+            return None
+        return _single_unambiguous_winner(lots.get(target_lk))
 
-            target_br = _single_unambiguous_winner(lots.get(target_lk))
+    def _append_unique(target_br: dict, entry: dict) -> None:
+        items = target_br.setdefault("awarded_items", [])
+        ek = item_dedup_key(entry)
+        if not any(item_dedup_key(ai) == ek for ai in items):
+            items.append(entry)
+
+    def _scan_unit(unit: TextUnit) -> None:
+        # 1) Try structured multiline MOF vertical key-value cell first when it contains 名称： + item lines.
+        if "\n" in unit.text:
+            if (target_br := _target_for()) is not None:
+                kv_items = _scan_multiline_kv_unit(doc, ctx, unit, money_fn=money_fn)
+                if kv_items:
+                    for item in kv_items:
+                        _append_unique(target_br, item)
+                    return
+
+        for m in _INLINE_AWARDED_ITEM_RE.finditer(unit.text):
+            target_br = _target_for(m.group(1))
             if target_br is None:
                 continue
 
@@ -442,8 +736,6 @@ def _attach_inline_awarded_items(doc: Document, ctx: ExtractionContext, lots: di
                 or PLACEHOLDER_ORG.fullmatch(name_val)
                 or PENDING.search(name_val)
             ):
-                continue
-            if any((ai.get("name") or {}).get("value") == name_val for ai in (target_br.get("awarded_items") or [])):
                 continue
 
             b_s, b_e = m.start(3), m.end(3)
@@ -464,17 +756,10 @@ def _attach_inline_awarded_items(doc: Document, ctx: ExtractionContext, lots: di
 
             entry: dict = {"name": ctx.text(name_sp), "brand": ctx.text(brand_sp)}
             if m.group(4):
-                model_sp = _trim_trailing_deng_span(unit.span(m.start(4), m.end(4)))
-                model_val = model_sp.text.strip()
-                if (
-                    model_val
-                    and not PLACEHOLDER_ORG.fullmatch(model_val)
-                    and not re.fullmatch(r"(?:无|/|暂无|-+|不涉及)", model_val)
-                    and not re.search(r"^(?:详见|见附件|报价明细|见报价)", model_val)
-                    and doc.quote(model_sp.locator()) == model_sp.text
-                ):
-                    entry["model"] = ctx.text(model_sp)
-            target_br.setdefault("awarded_items", []).append(entry)
+                model_sp = unit.span(m.start(4), m.end(4))
+                if doc.quote(model_sp.locator()) == model_sp.text:
+                    _attach_clean_model_or_spec(ctx, entry, model_sp, prefer_model=True)
+            _append_unique(target_br, entry)
 
     for b in doc.blocks:
         if b["kind"] != "table":
@@ -486,7 +771,7 @@ def _attach_inline_awarded_items(doc: Document, ctx: ExtractionContext, lots: di
                 in_item_section = True
             elif (hlk := extract_standalone_lot_heading(btxt)) is not None:
                 current_heading_lot = hlk
-            if in_item_section and "名称" in btxt and "品牌" in btxt:
+            if in_item_section and "名称" in btxt and ("品牌" in btxt or "规格型号" in btxt or "单价" in btxt):
                 _scan_unit(TextUnit(btxt, b["index"]))
             continue
 
@@ -494,7 +779,7 @@ def _attach_inline_awarded_items(doc: Document, ctx: ExtractionContext, lots: di
         if not rows:
             continue
         is_narrow_inline_table = len(rows[0]) <= 2 and any(
-            "名称" in (c.get("text") or "") and "品牌" in (c.get("text") or "")
+            "名称" in (c.get("text") or "") and any(k in (c.get("text") or "") for k in ("品牌", "规格型号", "单价"))
             for row in rows
             for c in row
         )
@@ -503,5 +788,104 @@ def _attach_inline_awarded_items(doc: Document, ctx: ExtractionContext, lots: di
         for r, row in enumerate(rows):
             for c, cell in enumerate(row):
                 ctxt = cell.get("text") or ""
-                if "名称" in ctxt and "品牌" in ctxt:
+                if "名称" in ctxt and any(k in ctxt for k in ("品牌", "规格型号", "单价")):
                     _scan_unit(TextUnit(ctxt, b["index"], r, c))
+
+
+def extract_contract_items(
+    doc: Document,
+    ctx: ExtractionContext,
+    *,
+    money_fn: Callable[..., dict | None] = _default_money_fn,
+) -> list[dict]:
+    """Extract verbatim `contract.items` from contract tables and sequential `主要标的名称：` paragraphs."""
+    items: list[dict] = []
+    seen_keys: set[tuple[object, ...]] = set()
+
+    def _add(entry: dict | None) -> None:
+        if entry is None:
+            return
+        if not any(k in entry for k in ("brand", "model", "spec", "manufacturer", "quantity", "unit_price", "total_price")):
+            return
+        ek = item_dedup_key(entry)
+        if ek in seen_keys:
+            return
+        seen_keys.add(ek)
+        items.append(entry)
+
+    # Pass 1: structured tables in the contract notice.
+    for b in doc.blocks:
+        if b["kind"] == "table":
+            pgrid = DOMTableGridParser.parse_block(doc, b["index"])
+            if len(pgrid.rows) < 2:
+                continue
+            header_rows, header = DOMTableGridParser.compose_header_rows(pgrid, 0)
+            mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col, total_price_col = _detect_item_cols(header)
+            if item_col is None or (
+                brand_col is None and model_col is None and qty_col is None and unit_price_col is None and total_price_col is None
+            ):
+                continue
+            expected_compact = tuple(re.sub(r"\s+", "", h) for h in header)
+            header_spans = pgrid.raw_spans[header_rows[-1]]
+            for r in range(header_rows[-1] + 1, len(pgrid.rows)):
+                row = pgrid.raw_spans[r]
+                if DOMTableGridParser.classify_row(pgrid.rows[r], name_col=item_col, expected_compact_headers=expected_compact) in (
+                    RowRole.SUBTOTAL,
+                    RowRole.FOOTNOTE,
+                    RowRole.HEADER,
+                ):
+                    continue
+                _add(extract_table_awarded_item(
+                    ctx, row, header, item_col, brand_col, model_col, mfr_col, qty_col, unit_price_col, item_unit_col,
+                    money_fn=money_fn, total_price_col=total_price_col, header_spans=header_spans,
+                ))
+            for r, cell_row in enumerate(pgrid.raw_spans):
+                for cell in cell_row:
+                    if cell is not None and "名称" in cell.text and "\n" in cell.text:
+                        for kv_it in _scan_multiline_kv_unit(doc, ctx, TextUnit(cell.text, b["index"], cell.row, cell.col), money_fn=money_fn):
+                            _add(kv_it)
+
+    # Pass 2: sequential paragraph key-value items (`主要标的名称：` ... `规格型号（或服务要求）：` ... `主要标的单价：` / `单价（元）：`).
+    cur: dict[str, tuple[Span, Span]] = {}
+    in_section = False
+    for b in doc.blocks:
+        if b["kind"] == "table":
+            continue
+        btxt = b.get("text", "")
+        if not btxt.strip():
+            continue
+        if "主要标的信息" in btxt or "货物类主要标的信息" in btxt:
+            in_section = True
+            continue
+        if in_section and _ITEM_STOP_HEADING_RE.match(btxt.strip()):
+            if "name" in cur:
+                _add(_assemble_kv_item(doc, ctx, cur, money_fn=money_fn))
+                cur = {}
+            in_section = False
+            continue
+        unit = TextUnit(btxt, b["index"])
+        if "\n" in btxt and "名称" in btxt:
+            for kv_it in _scan_multiline_kv_unit(doc, ctx, unit, money_fn=money_fn):
+                _add(kv_it)
+            continue
+        m = _KV_LABEL_VALUE_RE.match(btxt)
+        if m is None:
+            continue
+        kind = _classify_kv_label(m.group(1))
+        if kind is None:
+            continue
+        if not in_section and "主要标的" not in m.group(1) and "name" not in cur:
+            continue
+        in_section = True
+        lbl_sp = unit.span(m.start(1), m.end(1))
+        val_sp = unit.span(m.start(2), m.end(2))
+        if kind == "name" and "name" in cur:
+            _add(_assemble_kv_item(doc, ctx, cur, money_fn=money_fn))
+            cur = {}
+        if kind in cur and kind == "model" and "spec" not in cur:
+            kind = "spec"
+        cur.setdefault(kind, (lbl_sp, val_sp))
+    if "name" in cur:
+        _add(_assemble_kv_item(doc, ctx, cur, money_fn=money_fn))
+
+    return items

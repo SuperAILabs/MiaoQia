@@ -73,6 +73,7 @@ from miaoqia.sdk.canon import (
     is_blocked_security_weak_current_title as _is_blocked_security_weak_current_title,
 )
 
+from .spec_filter import is_valid_model_or_spec
 from .llm_verification_rules import (
     AmountPlausibilityRule,
     DecisionBriefGroundingRule,
@@ -975,8 +976,16 @@ def _verify_lot_items(
                 f"{item_path}/{field_name}", confidence, warnings,
             )) is not None:
                 if field_name == "brand_required" and _is_junk_brand(val["value"]):
+                    ctx.evidence.pop((val.get("prov") or {}).get("evidence_ref"), None)
                     _warn(warnings, "UNVERIFIED_MODEL_BRAND", f"{item_path}/{field_name}",
                           f"模型候选品牌为占位词或无效描述：{val['value']!r}")
+                    continue
+                if field_name in ("spec", "model_required") and not is_valid_model_or_spec(
+                    val["value"], is_model=(field_name == "model_required"),
+                ):
+                    ctx.evidence.pop((val.get("prov") or {}).get("evidence_ref"), None)
+                    _warn(warnings, "UNVERIFIED_MODEL_SPEC", f"{item_path}/{field_name}",
+                          f"模型候选规格/型号为施工概况或模板套话：{val['value']!r}")
                     continue
                 entry[field_name] = val
 
@@ -1132,7 +1141,19 @@ def _verify_awarded_items(
                     _warn(warnings, "UNVERIFIED_MODEL_BRAND", f"{item_path}/{field_name}",
                           f"模型候选品牌为占位词或无效描述：{val['value']!r}")
                     continue
+                if field_name in ("spec", "model") and not is_valid_model_or_spec(
+                    val["value"], is_model=(field_name == "model"),
+                ):
+                    _warn(warnings, "UNVERIFIED_MODEL_SPEC", f"{item_path}/{field_name}",
+                          f"模型候选规格/型号为施工概况或模板套话：{val['value']!r}")
+                    continue
                 entry[field_name] = val
+
+        if (mfr_org := _verify_org(
+            doc, item_staged, item.get("manufacturer_quote"), _hint_block(item, "manufacturer"),
+            None, None, f"{item_path}/manufacturer", confidence, warnings,
+        )) is not None:
+            entry["manufacturer"] = mfr_org
 
         dedup_key = (
             name["value"],
@@ -1167,12 +1188,40 @@ def _verify_awarded_items(
             f"{item_path}/unit_price_unit", confidence, warnings,
         )
         if unit_price_unit is not None:
-            entry["unit_price_unit"] = unit_price_unit
             if (unit_price := _verify_money(
                 doc, item_staged, item.get("unit_price_quote"), _hint_block(item, "unit_price"),
                 f"{item_path}/unit_price", confidence, warnings,
             )) is not None:
+                entry["unit_price_unit"] = unit_price_unit
                 entry["unit_price"] = unit_price
+
+        if (total_price := _verify_money(
+            doc, item_staged, item.get("total_price_quote"), _hint_block(item, "total_price"),
+            f"{item_path}/total_price", confidence, warnings,
+        )) is not None:
+            entry["total_price"] = total_price
+
+        if (tax_txt := _verify_text(
+            doc, item_staged, item.get("tax_regime_quote"), _hint_block(item, "tax_regime"),
+            f"{item_path}/tax_regime", confidence, warnings,
+        )) is not None:
+            tv = tax_txt["value"]
+            if any(k in tv for k in ("不含税", "未税", "除税")):
+                treg = "tax_excluded"
+            elif "%" in tv or "％" in tv or "税率" in tv:
+                treg = "vat_rate_stated"
+            elif "含税" in tv:
+                treg = "tax_included"
+            else:
+                treg = "unknown"
+            entry["tax_regime"] = treg
+            entry["tax_regime_prov"] = copy.deepcopy(tax_txt["prov"])
+
+        if (dscope := _verify_text(
+            doc, item_staged, item.get("delivery_scope_quote"), _hint_block(item, "delivery_scope"),
+            f"{item_path}/delivery_scope", confidence, warnings,
+        )) is not None:
+            entry["delivery_scope"] = dscope
 
         used_here = {ref for _, ref in evidence_links([entry])}
         ctx.evidence.update({k: v for k, v in item_staged.evidence.items() if k in used_here})
@@ -1857,6 +1906,10 @@ def verify_model_extraction(
                     f"/contract/{cf}", confidence, warnings,
                 )) is not None:
                     ctr_obj[cf] = cv
+            if (c_items := _verify_awarded_items(
+                doc, contract_staged, contract_cand.get("items"), "/contract", confidence, warnings,
+            )):
+                ctr_obj["items"] = c_items
             if ctr_obj:
                 fact["contract"] = ctr_obj
                 staged.evidence.update(contract_staged.evidence)

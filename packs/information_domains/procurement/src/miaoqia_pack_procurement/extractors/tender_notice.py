@@ -37,6 +37,7 @@ from miaoqia.sdk.document import (
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE, is_footnote_or_junk_lot_key
 from miaoqia.sdk.zh import parse_money, parse_multi_lot_money
 
+from .spec_filter import is_valid_model_or_spec
 from ._common import (
     CN_NUM,
     MAX_ORG_NAME_BYTES,
@@ -1381,8 +1382,9 @@ class TenderNoticeExtractor:
                 if name is None:
                     continue
                 item = {"id": ctx.new_id("itm", key, str(len(lot["items"]))), "name": ctx.text(name)}
-                if "规格型号" in col and row[col["规格型号"]]:
-                    item["spec"] = ctx.text(row[col["规格型号"]])
+                if "规格型号" in col and (sp_cell := row[col["规格型号"]]) is not None:
+                    if is_valid_model_or_spec(sp_cell.text, is_model=False):
+                        item["spec"] = ctx.text(sp_cell)
                 qcol = col.get("包件数量", col.get("数量"))
                 if qcol is not None and row[qcol]:
                     unit = row[col["计量单位"]] if "计量单位" in col else None

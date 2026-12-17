@@ -138,26 +138,27 @@ class DomainCapabilitiesReader:
             "health_status": "unavailable",
         }
         active_set = set(active_ids)
-        approved = tuple(sorted(active_set))
-        if self.rights is not None:
-            try:
-                res = self.rights.health(active_ids, deadline=deadline)
-                if isinstance(res, dict):
-                    health = {
-                        "fetch_succeeded_7d": int(res.get("fetch_succeeded_7d") or 0),
-                        "currently_healthy": int(res.get("currently_healthy") or 0),
-                        "degraded": int(res.get("degraded") or 0),
-                        "unavailable": int(res.get("unavailable") or 0),
-                        "revoked": int(res.get("revoked") or 0),
-                        "health_status": str(res.get("health_status") or "ok"),
-                    }
-                    raw_approved = res.get("approved_source_ids")
-                    if isinstance(raw_approved, list):
-                        approved = tuple(
-                            sorted({str(s) for s in raw_approved if isinstance(s, str) and s in active_set})
-                        )
-            except Exception:
-                pass
+        if self.rights is None:
+            return health, tuple(sorted(active_set))
+        approved: tuple[str, ...] = ()
+        try:
+            res = self.rights.health(active_ids, deadline=deadline)
+            if isinstance(res, dict):
+                health = {
+                    "fetch_succeeded_7d": int(res.get("fetch_succeeded_7d") or 0),
+                    "currently_healthy": int(res.get("currently_healthy") or 0),
+                    "degraded": int(res.get("degraded") or 0),
+                    "unavailable": int(res.get("unavailable") or 0),
+                    "revoked": int(res.get("revoked") or 0),
+                    "health_status": str(res.get("health_status") or "ok"),
+                }
+                raw_approved = res.get("approved_source_ids")
+                if isinstance(raw_approved, list):
+                    approved = tuple(
+                        sorted({str(s) for s in raw_approved if isinstance(s, str) and s in active_set})
+                    )
+        except Exception:
+            approved = ()
         return health, approved
 
     def _read_coverage(self, approved_ids: tuple[str, ...], *, deadline=None) -> tuple[dict[str, Any], int]:

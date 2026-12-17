@@ -1,0 +1,205 @@
+"""Stage 2 Commit 2A regression tests for spec/model filtering, MOF/table awarded items, and contract.items."""
+from __future__ import annotations
+
+from miaoqia.sdk import Document, ExtractionContext
+from miaoqia.sdk.validation import validate_extraction as validate_integrity
+from miaoqia_pack_procurement.validation import validate
+
+from miaoqia_pack_procurement.extractors.contract_notice import ContractNoticeExtractor
+from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
+from miaoqia_pack_procurement.extractors.spec_filter import is_valid_model_or_spec
+
+
+def _doc(blocks: list[dict]) -> Document:
+    return Document({
+        "blocks": blocks,
+        "media_type": "text/html",
+        "pipeline_version": "doc.html@1.0.0",
+        "snapshot_ref": "snp_01TEST00000000000000000001",
+    })
+
+
+def _validate(doc: Document, facts: list[dict], evidence: dict) -> None:
+    errs = validate_integrity(doc, facts, evidence, semantic_validator=validate)
+    assert not errs, errs
+
+
+def test_spec_filter_rejects_stage0b_noise_and_preserves_real_skus() -> None:
+    noise_samples = [
+        "配套入户支管、检查井等设施，恢复混凝土路面",
+        "安装路灯约213盏，配套电缆、控制器等设施设备",
+        "工程设计建筑行业（建筑工程）甲级",
+        "检测涉及的业务包括固网语音业务和移动网全业务（含5G）",
+        "主要建设内容包括：1、建筑及室内装饰工程：新建建筑面积约3300平方米，包括客房、餐厅、会议室等功能；2、景观工程：停车场及室外景观环境打造；3、基础设施配套：生态沟渠、污水处理设施、水箱、给排水管网、电力设施配套等。",
+        "具体详见工程量清单及图纸",
+        "包括但不限于投资控制、施工前期、施工图设计、图纸会审、质量保修期和审计过程服务期各阶段监理。",
+        "分别为新建酸胡椒湾水池约5km3、清明村盖草坪供水工程新建取水泵站1处、太和村柿子坪供水工程新建拦河堰1处",
+        "国产化改造升级",
+        "/",
+        "无",
+    ]
+    for sample in noise_samples:
+        assert not is_valid_model_or_spec(sample, is_model=True), f"expected model reject: {sample}"
+        assert not is_valid_model_or_spec(sample, is_model=False), f"expected spec reject: {sample}"
+
+    valid_models = [
+        "CV-1500",
+        "M9 Pro",
+        "CardioCare H1210",
+        "PSM-E",
+        "G6080",
+        "DN20~DN40涂塑复合管",
+        "3+3厚（上部带保护层）",
+        "400克",
+        "全生物降解地膜",
+        "10 条/盒",
+    ]
+    for sample in valid_models:
+        assert is_valid_model_or_spec(sample, is_model=True), f"expected model valid: {sample}"
+
+
+def test_result_notice_extracts_guangxi_lot_name_table_and_header_unit() -> None:
+    doc = _doc([
+        {"index": 0, "kind": "paragraph", "text": "平乐县人民医院便携式彩色多普勒超声系统采购中标结果公告"},
+        {"index": 1, "kind": "paragraph", "text": "采购人名称：平乐县人民医院"},
+        {
+            "index": 2,
+            "kind": "table",
+            "rows": [
+                [{"text": "序号"}, {"text": "中标（成交）金额(元)"}, {"text": "中标供应商名称"}],
+                [{"text": "1"}, {"text": "728000"}, {"text": "广西中轩科技有限公司"}],
+            ],
+        },
+        {
+            "index": 3,
+            "kind": "table",
+            "rows": [
+                [{"text": "序号"}, {"text": "标项名称"}, {"text": "标的名称"}, {"text": "品牌"}, {"text": "规格型号"}, {"text": "数量"}, {"text": "单价(元)"}],
+                [{"text": "1"}, {"text": "便携式彩色多普勒超声系统采购"}, {"text": "便携式彩色多普勒超声系统"}, {"text": "迈瑞"}, {"text": "M9 Pro"}, {"text": "1套"}, {"text": "728000"}],
+            ],
+        },
+    ])
+    ex = ResultNoticeExtractor()
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert res.facts
+    _validate(doc, res.facts, ctx.evidence)
+    aitems = res.facts[0]["lots"][0]["bid_results"][0]["awarded_items"]
+    assert len(aitems) == 1
+    assert aitems[0]["brand"]["value"] == "迈瑞"
+    assert aitems[0]["model"]["value"] == "M9 Pro"
+    assert aitems[0]["unit_price"]["value"] == "728000"
+    assert aitems[0]["unit_price_unit"]["value"] == "套"
+
+
+def test_result_notice_extracts_zhejiang_total_price_and_anhui_vertical_cell() -> None:
+    doc_zj = _doc([
+        {"index": 0, "kind": "paragraph", "text": "杭州师范大学附属医院多导睡眠呼吸监测系统中标结果公告"},
+        {"index": 1, "kind": "paragraph", "text": "采购人名称：杭州师范大学附属医院"},
+        {
+            "index": 2,
+            "kind": "table",
+            "rows": [
+                [{"text": "序号"}, {"text": "中标（成交）金额(元)"}, {"text": "中标供应商名称"}],
+                [{"text": "1"}, {"text": "150000"}, {"text": "绍兴润泽健康科技有限公司"}],
+            ],
+        },
+        {
+            "index": 3,
+            "kind": "table",
+            "rows": [
+                [{"text": "序号"}, {"text": "标项名称"}, {"text": "标的名称"}, {"text": "品牌"}, {"text": "规格型号"}, {"text": "数量"}, {"text": "总价(元)"}],
+                [{"text": "1"}, {"text": "杭州师范大学附属医院多导睡眠呼吸监测系统"}, {"text": "多导睡眠呼吸监测系统"}, {"text": "神踪"}, {"text": "PSM-E"}, {"text": "1"}, {"text": "150000"}],
+            ],
+        },
+    ])
+    ex = ResultNoticeExtractor()
+    ctx = ExtractionContext(doc_zj, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc_zj, ctx)
+    assert res.facts
+    _validate(doc_zj, res.facts, ctx.evidence)
+    ai = res.facts[0]["lots"][0]["bid_results"][0]["awarded_items"][0]
+    assert ai["brand"]["value"] == "神踪"
+    assert ai["model"]["value"] == "PSM-E"
+    assert ai["total_price"]["value"] == "150000"
+    assert "unit_price" not in ai
+
+    doc_ah = _doc([
+        {"index": 0, "kind": "paragraph", "text": "池州市人民医院胃肠镜设备采购中标结果公告"},
+        {"index": 1, "kind": "paragraph", "text": "采购人：池州市人民医院"},
+        {"index": 2, "kind": "paragraph", "text": "中标供应商：合肥某医疗科技有限公司"},
+        {"index": 3, "kind": "paragraph", "text": "中标金额：7596900元"},
+        {"index": 4, "kind": "paragraph", "text": "四、主要标的信息"},
+        {
+            "index": 5,
+            "kind": "table",
+            "rows": [
+                [{"text": "货物类"}],
+                [{"text": "名称：胃肠镜主机①\n品牌：奥林巴斯等\n规格型号：CV-1500等\n数量：2套\n单价：950000元等"}],
+            ],
+        },
+    ])
+    ctx2 = ExtractionContext(doc_ah, f"{ex.id}@{ex.version}")
+    res2 = ex.extract(doc_ah, ctx2)
+    assert res2.facts
+    _validate(doc_ah, res2.facts, ctx2.evidence)
+    ai2 = res2.facts[0]["lots"][0]["bid_results"][0]["awarded_items"][0]
+    assert ai2["brand"]["value"] == "奥林巴斯"
+    assert ai2["model"]["value"] == "CV-1500"
+    assert ai2["quantity"]["value"] == "2"
+    assert ai2["unit_price"]["value"] == "950000"
+    assert ai2["unit_price_unit"]["value"] == "套"
+
+
+def test_result_notice_header_unit_span() -> None:
+    doc = _doc([
+        {"index": 0, "kind": "paragraph", "text": "某医院医疗设备中标公告"},
+        {"index": 1, "kind": "paragraph", "text": "采购人：某市人民医院"},
+        {
+            "index": 2,
+            "kind": "table",
+            "rows": [
+                [{"text": "中标供应商"}, {"text": "中标金额(元)"}, {"text": "货物名称"}, {"text": "品牌"}, {"text": "型号"}, {"text": "数量"}, {"text": "单价（元/台）"}],
+                [{"text": "杭州某器械有限公司"}, {"text": "400000"}, {"text": "彩超"}, {"text": "迈瑞"}, {"text": "DC-80"}, {"text": "2"}, {"text": "200000"}],
+            ],
+        },
+    ])
+    ex = ResultNoticeExtractor()
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert res.facts
+    _validate(doc, res.facts, ctx.evidence)
+    ai = res.facts[0]["lots"][0]["bid_results"][0]["awarded_items"][0]
+    assert ai["unit_price"]["value"] == "200000"
+    assert ai["unit_price_unit"]["value"] == "台"
+
+
+def test_contract_notice_extracts_items_without_fabricating_missing_unit() -> None:
+    doc = _doc([
+        {"index": 0, "kind": "paragraph", "text": "大连市农产品质量安全检测试剂采购合同公告"},
+        {"index": 1, "kind": "paragraph", "text": "供应商名称：大连某生物科技有限公司"},
+        {"index": 2, "kind": "paragraph", "text": "合同金额：120000.00元"},
+        {"index": 3, "kind": "paragraph", "text": "1.主要标的信息："},
+        {"index": 4, "kind": "paragraph", "text": "主要标的名称：多菌灵残留检测试剂条"},
+        {"index": 5, "kind": "paragraph", "text": "单价（元）：10.00"},
+        {"index": 6, "kind": "paragraph", "text": "规格型号（或服务要求）：品牌:壹拾智检"},
+        {"index": 7, "kind": "paragraph", "text": "规格型号:10 条/盒"},
+        {"index": 8, "kind": "paragraph", "text": "主要标的名称：动态心电图机"},
+        {"index": 9, "kind": "paragraph", "text": "规格型号（或服务要求）：CardioCare H1210"},
+        {"index": 10, "kind": "paragraph", "text": "主要标的数量：3.00"},
+        {"index": 11, "kind": "paragraph", "text": "主要标的单价：99666.00 元"},
+    ])
+    ex = ContractNoticeExtractor()
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert res.facts
+    _validate(doc, res.facts, ctx.evidence)
+    citems = res.facts[0]["contract"]["items"]
+    assert len(citems) == 2
+    assert citems[0]["brand"]["value"] == "壹拾智检"
+    assert citems[0]["spec"]["value"] == "10 条/盒"
+    assert citems[0]["unit_price"]["value"] == "10"
+    assert citems[0]["unit_price_unit"]["value"] == "盒"
+    assert citems[1]["model"]["value"] == "CardioCare H1210"
+    assert citems[1]["quantity"]["value"] == "3.00"
+    assert "unit_price" not in citems[1]

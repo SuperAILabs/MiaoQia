@@ -1323,6 +1323,13 @@ export interface AwardedItem {
   quantity?: Quantity;
   unit_price?: Money;
   unit_price_unit?: Text;
+  total_price?: Money;
+  /**
+   * 该标的报价的含税/不含税口径
+   */
+  tax_regime?: "tax_included" | "tax_excluded" | "vat_rate_stated" | "unknown";
+  tax_regime_prov?: Provenance;
+  delivery_scope?: Text;
 }
 export interface Category {
   /**

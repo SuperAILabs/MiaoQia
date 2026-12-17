@@ -121,6 +121,16 @@ cases:
       brand_required:
         value: 某品牌
         prov: *id001
+- name: 中标标的含税口径缺出处
+  valid: false
+  patch:
+  - op: add
+    path: /lots/0/winners/0/awarded_items
+    value:
+    - name:
+        value: 商品混凝土
+        prov: *id001
+      tax_regime: tax_included
 - name: 项目地点带区划代码表版本
   valid: true
   patch:
