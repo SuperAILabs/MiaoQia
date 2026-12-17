@@ -1,0 +1,286 @@
+"""CLI entrypoint & orchestrator for Stage 2 async idempotent BoQ attachment table parsing."""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sys
+from typing import Any
+
+from sqlalchemy import text
+
+from miaoqia.domain_intelligence.application.award_item_quotes import upsert_boq_item_quotes
+from miaoqia.domain_intelligence.domain.award_item_quotes import build_item_quote_row
+from miaoqia.domain_intelligence.domain.award_lines import _valid_ev_ref, canonical_lot_key
+from miaoqia.domain_intelligence.domain.notice_projection import _safe_org_names, extract_notice_current
+from miaoqia.evidence.application.boq_parser import BOQ_PARSER_VERSION, parse_attachment_boq
+from miaoqia.evidence.infrastructure.llm_proposer import build_cleaner_proposer_from_env
+from miaoqia.kernel import reqctx
+from miaoqia.kernel.objectstore import open_object_store
+from miaoqia.kernel.pg import open_pg_database
+
+
+def _load_env_file(path: str | Path) -> None:
+    p = Path(path)
+    if not p.is_file():
+        return
+    for raw_line in p.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.strip().strip('"').strip("'")
+        if k and k not in os.environ:
+            os.environ[k] = v
+
+
+def _load_notice_meta_batch(dom_db, *, notice_types: list[str], source_id: str | None, limit: int) -> list[dict[str, Any]]:
+    rows_out: list[dict[str, Any]] = []
+    with dom_db.tx() as dconn:
+        dconn.execute(text("SET TRANSACTION READ ONLY"))
+        sql = """
+            SELECT
+                c.fact_id, c.current_version, c.source_id, c.notice_type,
+                c.project_id, c.published_at, c.first_observed_at,
+                dv.snapshot_ref, dv.content,
+                pcm.cluster_id, COALESCE(pcm.is_content_dup, false) AS is_content_dup
+            FROM dom_proc_notices_current c
+            JOIN dom_fact_versions dv
+              ON dv.fact_id = c.fact_id AND dv.version = c.current_version
+            LEFT JOIN dom_project_cluster_members pcm ON pcm.fact_id = c.fact_id
+            WHERE c.notice_type = ANY(:nts)
+              AND dv.snapshot_ref IS NOT NULL
+        """
+        params: dict[str, Any] = {"nts": notice_types, "lim": max(1, int(limit))}
+        if source_id:
+            sql += " AND c.source_id = :src"
+            params["src"] = source_id
+        sql += " ORDER BY c.published_at DESC NULLS LAST, c.fact_id DESC LIMIT :lim"
+        for r in dconn.execute(text(sql), params).mappings().all():
+            rows_out.append(dict(r))
+    return rows_out
+
+
+def run_boq_parse_batch(
+    *,
+    dom_db,
+    evd_db,
+    store,
+    proposer=None,
+    notice_types: tuple[str, ...] = ("award", "contract"),
+    source_id: str | None = None,
+    limit: int = 600,
+    allow_llm: bool = False,
+    max_llm_calls: int = 50,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Scan award/contract notices with available attachments, parse BoQ tables, and persist dom_award_item_quotes."""
+    nts = [str(nt).strip().lower() for nt in notice_types if str(nt).strip()]
+    # Preload attachment receipts in evd first so we only load full notice facts that actually have available files.
+    att_by_snp: dict[str, list[dict[str, Any]]] = {}
+    rights_by_snp: dict[str, list[str]] = {}
+    with evd_db.tx() as econn:
+        econn.execute(text("SET TRANSACTION READ ONLY"))
+        for r in econn.execute(
+            text("""
+                SELECT a.snapshot_id, a.receipts, s.rights_tags
+                FROM evd_snapshot_attachments a
+                JOIN evd_snapshots s ON s.id = a.snapshot_id
+                WHERE jsonb_array_length(a.receipts) > 0
+            """)
+        ).all():
+            recs = [x for x in (r[1] or ()) if isinstance(x, dict) and x.get("status") == "available" and x.get("artifact_ref")]
+            if recs:
+                att_by_snp[str(r[0])] = recs
+                rights_by_snp[str(r[0])] = [str(t) for t in (r[2] or ()) if isinstance(t, str)]
+
+    candidates = _load_notice_meta_batch(dom_db, notice_types=nts, source_id=source_id, limit=max(limit * 4, 2000))
+    matched_notices = [c for c in candidates if str(c["snapshot_ref"]) in att_by_snp][:limit]
+
+    stats: dict[str, Any] = {
+        "candidate_available_snapshots": len(att_by_snp),
+        "notices_matched": len(matched_notices),
+        "attachments_seen": 0,
+        "cached_hits": 0,
+        "parsed_deterministic": 0,
+        "parsed_llm": 0,
+        "no_boq_table": 0,
+        "unsupported_format": 0,
+        "scanned_no_text": 0,
+        "errors": 0,
+        "llm_calls_used": 0,
+        "quotes_written": 0,
+        "dry_run": dry_run,
+    }
+
+    for ntc in matched_notices:
+        snp_ref = str(ntc["snapshot_ref"])
+        fid = str(ntc["fact_id"])
+        fv = int(ntc["current_version"])
+        src_id = str(ntc["source_id"])
+        nt = str(ntc["notice_type"])
+        fact_in = dict(ntc["content"]) if isinstance(ntc["content"], dict) else {}
+        fact_in.setdefault("id", fid)
+        if not fact_in.get("recorded_at"):
+            fact_in["recorded_at"] = fact_in.get("observed_at") or datetime.now(timezone.utc).isoformat()
+        proj = extract_notice_current(fact_in, source_id=src_id, first_observed_at=ntc.get("first_observed_at"))
+        cats = list(proj.get("categories") or ())
+        is_medical = "medical_equipment" in cats or "medical_consumables" in cats
+        buyer_obj = fact_in.get("buyer") if isinstance(fact_in.get("buyer"), dict) else {}
+        buyer_name = (buyer_obj.get("name_raw") or "").strip() or proj.get("buyer_name")
+        buyer_org_id = (buyer_obj.get("org_id") or "").strip() or None
+        pub_at = ntc.get("published_at") or proj.get("published_at")
+        obs_at = proj.get("observed_at") or datetime.now(timezone.utc)
+
+        winner_name = None
+        winner_org_id = None
+        winner_ev = None
+        lk_norm = "1"
+        if nt == "award":
+            for lot in fact_in.get("lots") or ():
+                if not isinstance(lot, dict):
+                    continue
+                lk_norm = canonical_lot_key(lot.get("lot_key"))
+                for br in (lot.get("bid_results") or ()) + (lot.get("winners") or ()):
+                    if isinstance(br, dict) and br.get("is_winner") is True:
+                        bo = br.get("bidder") if isinstance(br.get("bidder"), dict) else {}
+                        wn = _safe_org_names(bo)
+                        if wn:
+                            winner_name = wn[0]
+                            winner_org_id = (bo.get("org_id") or "").strip() or None
+                            winner_ev = _valid_ev_ref(bo)
+                            break
+                if winner_name:
+                    break
+        elif nt == "contract" and isinstance(fact_in.get("contract"), dict):
+            supp = fact_in["contract"].get("supplier") or {}
+            sn = _safe_org_names(supp)
+            winner_name = sn[0] if sn else None
+            winner_org_id = (supp.get("org_id") or "").strip() or None
+            winner_ev = _valid_ev_ref(supp)
+
+        for rec in att_by_snp[snp_ref]:
+            stats["attachments_seen"] += 1
+            art_ref = str(rec.get("artifact_ref") or "")
+            raw_hash_str = str(rec.get("content_hash") or "")
+            att_sha = raw_hash_str.removeprefix("sha256:") if raw_hash_str.startswith("sha256:") else (
+                art_ref.removeprefix("raw/") if art_ref.startswith("raw/") else ""
+            )
+            if len(att_sha) != 64:
+                continue
+            if dry_run:
+                continue
+
+            can_llm = bool(allow_llm and proposer is not None and stats["llm_calls_used"] < max_llm_calls)
+            res = parse_attachment_boq(
+                evd_db,
+                store,
+                attachment_sha256=att_sha,
+                artifact_ref=art_ref,
+                media_type=rec.get("media_type"),
+                filename=rec.get("name") or rec.get("part_key"),
+                parent_source_id=src_id,
+                parent_rights_tags=rights_by_snp.get(snp_ref) or [f"public:{src_id}"],
+                proposer=proposer,
+                allow_llm=can_llm,
+            )
+            if res.cached_hit:
+                stats["cached_hits"] += 1
+            if res.parse_mode == "llm_fallback" and not res.cached_hit:
+                stats["llm_calls_used"] += 1
+            stats[res.status if res.status in stats else "errors"] += 1
+
+            if res.extracted_items and res.attachment_snapshot_id and res.revision_id:
+                quote_rows: list[dict[str, Any]] = []
+                for idx_row, item_dict in enumerate(res.extracted_items):
+                    qrow = build_item_quote_row(
+                        fact_id=fid,
+                        fact_version=fv,
+                        snapshot_ref=res.attachment_snapshot_id,
+                        revision_ref=res.revision_id,
+                        source_id=src_id,
+                        notice_type=nt,
+                        project_id=str(ntc["project_id"]) if ntc.get("project_id") else None,
+                        cluster_id=str(ntc["cluster_id"]) if ntc.get("cluster_id") else (str(ntc["project_id"]) if ntc.get("project_id") else fid),
+                        lot_key_norm=lk_norm,
+                        quote_source="boq_attachment",
+                        row_ordinal=idx_row,
+                        item_dict=item_dict,
+                        winner_name=winner_name,
+                        winner_org_id=winner_org_id,
+                        winner_evidence_ref=winner_ev,
+                        buyer_name=buyer_name,
+                        buyer_org_id=buyer_org_id,
+                        region_code=proj.get("region_code"),
+                        province_code=proj.get("province_code"),
+                        categories=cats,
+                        published_at=pub_at,
+                        observed_at=obs_at,
+                        is_medical=is_medical,
+                        is_content_dup=bool(ntc.get("is_content_dup")),
+                        attachment_sha256=att_sha,
+                        attachment_name=str(rec.get("name") or rec.get("part_key") or "")[:256] or None,
+                        parser_version=BOQ_PARSER_VERSION,
+                    )
+                    if qrow is not None:
+                        quote_rows.append(qrow)
+                if quote_rows:
+                    with dom_db.tx() as dconn:
+                        stats["quotes_written"] += upsert_boq_item_quotes(
+                            dconn, fact_id=fid, attachment_sha256=att_sha, quote_rows=quote_rows,
+                        )
+    return stats
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="mq-boq-parse", description=__doc__)
+    ap.add_argument("--dom-dsn", default=os.environ.get("MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN") or os.environ.get("MIAOQIA_DOM_OWNER_DB_DSN") or "")
+    ap.add_argument("--evd-dsn", default=os.environ.get("MIAOQIA_EVIDENCE_DB_DSN") or os.environ.get("MIAOQIA_EVD_OWNER_DB_DSN") or "")
+    ap.add_argument("--notice-type", default="award,contract")
+    ap.add_argument("--source-id", default=None)
+    ap.add_argument("--limit", type=int, default=600)
+    ap.add_argument("--allow-llm", action="store_true")
+    ap.add_argument("--max-llm-calls", type=int, default=50)
+    ap.add_argument("--llm-env-file", default=None)
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args(argv)
+
+    if args.llm_env_file:
+        _load_env_file(args.llm_env_file)
+    dom_dsn = args.dom_dsn or os.environ.get("MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN") or ""
+    evd_dsn = args.evd_dsn or os.environ.get("MIAOQIA_EVIDENCE_DB_DSN") or ""
+    if not dom_dsn or not evd_dsn:
+        print("missing --dom-dsn or --evd-dsn", file=sys.stderr)
+        return 2
+
+    dom_db = open_pg_database(dom_dsn)
+    evd_db = open_pg_database(evd_dsn)
+    store = open_object_store()
+    proposer = build_cleaner_proposer_from_env() if args.allow_llm else None
+    nts = tuple(x.strip() for x in args.notice_type.split(",") if x.strip())
+    try:
+        with reqctx.use(reqctx.service("mq-boq-parse")):
+            out = run_boq_parse_batch(
+                dom_db=dom_db,
+                evd_db=evd_db,
+                store=store,
+                proposer=proposer,
+                notice_types=nts,
+                source_id=args.source_id,
+                limit=args.limit,
+                allow_llm=bool(args.allow_llm),
+                max_llm_calls=args.max_llm_calls,
+                dry_run=bool(args.dry_run),
+            )
+        print(json.dumps(out, ensure_ascii=False))
+        return 0
+    finally:
+        dom_db.close()
+        evd_db.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

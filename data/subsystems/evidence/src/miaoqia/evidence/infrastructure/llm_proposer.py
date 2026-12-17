@@ -21,10 +21,12 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, TypeVar
 
 import openai
 from pydantic import BaseModel, ConfigDict, ValidationError
+
+_TModel = TypeVar("_TModel", bound=BaseModel)
 
 from miaoqia.sdk import Document
 
@@ -822,19 +824,19 @@ class OpenAIResponsesProposer:
             default_headers={"User-Agent": "miaoqia-evidence/0.2"},
         )
 
-    def propose_with_usage(
+    def stream_structured(
         self,
-        doc: Document,
         *,
-        focus_keywords: tuple[str, ...] | list[str] = (),
-    ) -> ProposalOutcome:
+        instructions: str,
+        input_text: str,
+        text_format: type[_TModel],
+        reasoning_effort: str | None = None,
+    ) -> tuple[_TModel | None, dict[str, int], int, str | None]:
+        """Execute a streaming OpenAI Responses API structured-output call with retries and token metering."""
         started = time.monotonic()
-        rendered = _render_blocks(doc, focus_keywords=focus_keywords)
-        if not rendered:
-            return ProposalOutcome(candidate=None, status="error", model=self.model, error="empty_document")
-
-        wrapped_input = f"<untrusted_document>\n{rendered}\n</untrusted_document>"
-        effective_effort = _resolve_reasoning_effort(self.reasoning_effort, rendered, doc)
+        eff_effort = str(reasoning_effort or self.reasoning_effort or "medium").strip().lower()
+        if eff_effort not in ("none", "low", "medium", "high", "xhigh", "max"):
+            eff_effort = "medium"
         last_error = "unknown_error"
 
         for attempt in range(self.max_retries + 1):
@@ -847,32 +849,30 @@ class OpenAIResponsesProposer:
                 last_event_type = "none"
                 with client.responses.stream(
                     model=self.model,
-                    instructions=_SYSTEM_INSTRUCTIONS,
-                    input=wrapped_input,
-                    reasoning={"effort": effective_effort},
-                    text_format=ProcurementExtractionCandidate,
+                    instructions=instructions,
+                    input=input_text,
+                    reasoning={"effort": eff_effort},
+                    text_format=text_format,
                     store=False,
                 ) as stream:
                     for event in stream:
                         event_count += 1
                         if event_count > _MAX_STREAM_EVENTS:
-                            return ProposalOutcome(
-                                candidate=None,
-                                status="error",
-                                model=self.model,
-                                latency_ms=max(0, int((time.monotonic() - started) * 1000)),
-                                error="response_too_large",
+                            return (
+                                None,
+                                {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                                max(0, int((time.monotonic() - started) * 1000)),
+                                "response_too_large",
                             )
                         delta = getattr(event, "delta", None)
                         if isinstance(delta, str):
                             stream_chars += len(delta)
                             if stream_chars > _MAX_STREAM_CHARS:
-                                return ProposalOutcome(
-                                    candidate=None,
-                                    status="error",
-                                    model=self.model,
-                                    latency_ms=max(0, int((time.monotonic() - started) * 1000)),
-                                    error="response_too_large",
+                                return (
+                                    None,
+                                    {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                                    max(0, int((time.monotonic() - started) * 1000)),
+                                    "response_too_large",
                                 )
                         etype = getattr(event, "type", "")
                         if etype:
@@ -892,12 +892,11 @@ class OpenAIResponsesProposer:
                             )
                             self._backoff(attempt)
                             continue
-                        return ProposalOutcome(
-                            candidate=None,
-                            status="error",
-                            model=self.model,
-                            latency_ms=max(0, int((time.monotonic() - started) * 1000)),
-                            error=label,
+                        return (
+                            None,
+                            {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                            max(0, int((time.monotonic() - started) * 1000)),
+                            label,
                         )
                     final_resp = stream.get_final_response()
             except openai.APIStatusError as exc:
@@ -910,12 +909,11 @@ class OpenAIResponsesProposer:
                     self._backoff(attempt)
                     continue
                 log.warning("responses http error model=%s status=%s", self.model, exc.status_code)
-                return ProposalOutcome(
-                    candidate=None,
-                    status="error",
-                    model=self.model,
-                    latency_ms=max(0, int((time.monotonic() - started) * 1000)),
-                    error=last_error,
+                return (
+                    None,
+                    {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                    max(0, int((time.monotonic() - started) * 1000)),
+                    last_error,
                 )
             except (openai.APIConnectionError, openai.APITimeoutError, TimeoutError, OSError) as exc:
                 last_error = type(exc).__name__
@@ -927,12 +925,11 @@ class OpenAIResponsesProposer:
                     self._backoff(attempt)
                     continue
                 log.warning("responses transport failed model=%s error=%s", self.model, last_error)
-                return ProposalOutcome(
-                    candidate=None,
-                    status="error",
-                    model=self.model,
-                    latency_ms=max(0, int((time.monotonic() - started) * 1000)),
-                    error=last_error,
+                return (
+                    None,
+                    {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                    max(0, int((time.monotonic() - started) * 1000)),
+                    last_error,
                 )
             except openai.APIError as exc:
                 transient, label = _is_transient_api_error(exc)
@@ -945,12 +942,11 @@ class OpenAIResponsesProposer:
                     self._backoff(attempt)
                     continue
                 log.warning("responses api error model=%s error=%s", self.model, label)
-                return ProposalOutcome(
-                    candidate=None,
-                    status="error",
-                    model=self.model,
-                    latency_ms=max(0, int((time.monotonic() - started) * 1000)),
-                    error=label,
+                return (
+                    None,
+                    {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                    max(0, int((time.monotonic() - started) * 1000)),
+                    label,
                 )
             except ValidationError as exc:
                 last_error = _sanitize_exception_label(exc)
@@ -969,28 +965,27 @@ class OpenAIResponsesProposer:
                     self.model, last_error, schema_title, err_loc, err_type,
                     last_event_type, event_count,
                 )
-                return ProposalOutcome(
-                    candidate=None,
-                    status="error",
-                    model=self.model,
-                    latency_ms=max(0, int((time.monotonic() - started) * 1000)),
-                    error=last_error,
+                return (
+                    None,
+                    {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                    max(0, int((time.monotonic() - started) * 1000)),
+                    last_error,
                 )
             except Exception as exc:  # noqa: BLE001
                 last_error = _sanitize_exception_label(exc)
                 log.warning("responses call failed model=%s error=%s", self.model, last_error)
-                return ProposalOutcome(
-                    candidate=None,
-                    status="error",
-                    model=self.model,
-                    latency_ms=max(0, int((time.monotonic() - started) * 1000)),
-                    error=last_error,
+                return (
+                    None,
+                    {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                    max(0, int((time.monotonic() - started) * 1000)),
+                    last_error,
                 )
             finally:
                 client.close()
 
             latency_ms = max(0, int((time.monotonic() - started) * 1000))
             in_tok, out_tok, reas_tok = _extract_usage(final_resp)
+            usage = {"input_tokens": in_tok, "output_tokens": out_tok, "reasoning_tokens": reas_tok}
 
             resp_status = getattr(final_resp, "status", None)
             if resp_status == "failed":
@@ -1003,62 +998,71 @@ class OpenAIResponsesProposer:
                     )
                     self._backoff(attempt)
                     continue
-                return ProposalOutcome(
-                    candidate=None,
-                    status="error",
-                    model=self.model,
-                    prompt_tokens=in_tok,
-                    completion_tokens=out_tok,
-                    reasoning_tokens=reas_tok,
-                    latency_ms=latency_ms,
-                    error=label,
-                )
+                return None, usage, latency_ms, label
             if resp_status not in (None, "completed"):
-                return ProposalOutcome(
-                    candidate=None,
-                    status="error",
-                    model=self.model,
-                    prompt_tokens=in_tok,
-                    completion_tokens=out_tok,
-                    reasoning_tokens=reas_tok,
-                    latency_ms=latency_ms,
-                    error=f"status_{resp_status}",
-                )
+                return None, usage, latency_ms, f"status_{resp_status}"
 
             parsed_model = getattr(final_resp, "output_parsed", None)
+            if isinstance(parsed_model, text_format):
+                return parsed_model, usage, latency_ms, None
             if isinstance(parsed_model, BaseModel):
-                candidate: dict | None = parsed_model.model_dump()
-            else:
-                output_text = getattr(final_resp, "output_text", "") or ""
-                candidate = _extract_json_object(output_text)
+                try:
+                    return text_format.model_validate(parsed_model.model_dump()), usage, latency_ms, None
+                except ValidationError as exc:
+                    return None, usage, latency_ms, _sanitize_exception_label(exc)
+            output_text = getattr(final_resp, "output_text", "") or ""
+            raw_obj = _extract_json_object(output_text)
+            if raw_obj is None:
+                return None, usage, latency_ms, "invalid_json_content"
+            try:
+                return text_format.model_validate(raw_obj), usage, latency_ms, None
+            except ValidationError:
+                return None, usage, latency_ms, "invalid_json_content"
 
-            if candidate is None:
-                return ProposalOutcome(
-                    candidate=None,
-                    status="error",
-                    model=self.model,
-                    prompt_tokens=in_tok,
-                    completion_tokens=out_tok,
-                    reasoning_tokens=reas_tok,
-                    latency_ms=latency_ms,
-                    error="invalid_json_content",
-                )
+        return (
+            None,
+            {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+            max(0, int((time.monotonic() - started) * 1000)),
+            last_error,
+        )
+
+    def propose_with_usage(
+        self,
+        doc: Document,
+        *,
+        focus_keywords: tuple[str, ...] | list[str] = (),
+    ) -> ProposalOutcome:
+        rendered = _render_blocks(doc, focus_keywords=focus_keywords)
+        if not rendered:
+            return ProposalOutcome(candidate=None, status="error", model=self.model, error="empty_document")
+
+        wrapped_input = f"<untrusted_document>\n{rendered}\n</untrusted_document>"
+        effective_effort = _resolve_reasoning_effort(self.reasoning_effort, rendered, doc)
+        parsed, usage, latency_ms, err = self.stream_structured(
+            instructions=_SYSTEM_INSTRUCTIONS,
+            input_text=wrapped_input,
+            text_format=ProcurementExtractionCandidate,
+            reasoning_effort=effective_effort,
+        )
+        if err is not None or parsed is None:
             return ProposalOutcome(
-                candidate=candidate,
-                status="ok",
+                candidate=None,
+                status="error",
                 model=self.model,
-                prompt_tokens=in_tok,
-                completion_tokens=out_tok,
-                reasoning_tokens=reas_tok,
+                prompt_tokens=usage["input_tokens"],
+                completion_tokens=usage["output_tokens"],
+                reasoning_tokens=usage["reasoning_tokens"],
                 latency_ms=latency_ms,
+                error=err or "invalid_json_content",
             )
-
         return ProposalOutcome(
-            candidate=None,
-            status="error",
+            candidate=parsed.model_dump(),
+            status="ok",
             model=self.model,
-            latency_ms=max(0, int((time.monotonic() - started) * 1000)),
-            error=last_error,
+            prompt_tokens=usage["input_tokens"],
+            completion_tokens=usage["output_tokens"],
+            reasoning_tokens=usage["reasoning_tokens"],
+            latency_ms=latency_ms,
         )
 
     def __call__(self, doc: Document) -> dict | None:

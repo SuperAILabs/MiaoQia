@@ -449,6 +449,8 @@ def _populate_evd_keep_temp_table(
         ]
         if _table_exists(cur, "evd_enrichments"):
             unions.append("SELECT revision_ref AS revision_id FROM public.evd_enrichments WHERE revision_ref IS NOT NULL")
+        if _table_exists(cur, "evd_boq_parse_runs"):
+            unions.append("SELECT revision_id FROM public.evd_boq_parse_runs WHERE revision_id IS NOT NULL")
 
         if active_extractor_refs:
             cur.execute("DROP TABLE IF EXISTS pg_temp._c1_active_ext")
