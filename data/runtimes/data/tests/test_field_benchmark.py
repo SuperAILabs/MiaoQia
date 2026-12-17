@@ -19,6 +19,7 @@ from miaoqia.runtime_data.field_benchmark import (
     main as cli_main,
     run_adjudicate,
     run_eval,
+    run_sample,
     score_annotations_against_system,
     select_equivalence_stratified_candidates,
     verify_annotation_item,
@@ -385,4 +386,148 @@ def test_cms_family_cache_truncation_quarantine_and_adjudication(tmp_path: Path)
     assert f_after["budget_cny"]["number_value"] == 850000.0
     assert f_after["winner_names"]["state"] == "not_applicable"
     assert f_after["project_code"]["state"] == "undisclosed"
+
+
+def test_run_sample_real_pg_attachments_receipts_and_golden_exclusion(tmp_path: Path):
+    import os
+    import random
+    import time
+    from urllib.parse import urlsplit, urlunsplit
+    import psycopg
+    from compression import zstd
+    from miaoqia import domain_intelligence, evidence
+    from miaoqia.kernel import db, ids
+    from miaoqia.kernel.objectstore import open_object_store
+
+    admin = os.environ.get("MIAOQIA_TEST_PG")
+    if not admin:
+        pytest.skip("未设置 MIAOQIA_TEST_PG")
+
+    def _dsn(u_name: str, db_name: str) -> str:
+        u = urlsplit(admin)
+        return urlunsplit((u.scheme, f"{u_name}:pw@{u.hostname}:{u.port or 5432}", f"/{db_name}", u.query, ""))
+
+    created: list[str] = []
+
+    def _make():
+        name = f"fbench{int(time.time()) % 100000}_{random.randint(0, 99999):05d}"
+        with psycopg.connect(admin, autocommit=True) as c:
+            c.execute(f"CREATE ROLE {name}_owner LOGIN PASSWORD 'pw'")
+            c.execute(f"CREATE DATABASE {name} OWNER {name}_owner")
+        created.append(name)
+        return _dsn(f"{name}_owner", name)
+
+    try:
+        dom_dsn, evd_dsn = _make(), _make()
+        db.migrate(dom_dsn, domain_intelligence.MIGRATIONS)
+        db.migrate(evd_dsn, evidence.MIGRATIONS)
+
+        obj_dir = tmp_path / "objects"
+        obj_dir.mkdir()
+        store = open_object_store(str(obj_dir))
+        snp_id = ids.new("snp")
+        doc_ref = f"normalized/doc.html@1.0.0/{snp_id}.json"
+        doc_bytes = json.dumps({
+            "snapshot_ref": snp_id,
+            "pipeline_version": "doc.html@1.0.0",
+            "blocks": [{"index": 0, "kind": "paragraph", "text": "采购人：合肥市第一人民医院"}],
+        }, ensure_ascii=False).encode("utf-8")
+        store.put(doc_ref, doc_bytes)
+        store.put(f"raw/{snp_id}.html", b"<html>ok</html>")
+
+        with psycopg.connect(evd_dsn, autocommit=True) as ec:
+            ec.execute(
+                """
+                INSERT INTO evd_snapshots
+                    (id, source_id, source_key, seq, normalized_hash, raw_sha256, body_sha256,
+                     artifact_ref, document_ref, media_type, pipeline_version, rights_tags, observed_at)
+                VALUES (%s, %s, %s, 1, %s, %s, %s, %s, %s, 'text/html', 'doc.html@1.0.0', '["public:zhejiang-zcy"]'::jsonb, now())
+                """,
+                (snp_id, "zhejiang-zcy", "k1", "sha256:" + "a" * 64, "sha256:" + "b" * 64, "sha256:" + "c" * 64, f"raw/{snp_id}.html", doc_ref),
+            )
+            ec.execute(
+                "INSERT INTO evd_snapshot_attachments (snapshot_id, receipts) VALUES (%s, %s::jsonb)",
+                (snp_id, json.dumps([{"part_key": "att1", "required": False, "status": "stored", "name": "boq.xlsx", "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}])),
+            )
+
+        fact_id = ids.new("ntc")
+        rev_id = ids.new("exr")
+        fact_content = {
+            "id": fact_id,
+            "version": 1,
+            "info_domain": "INF-PROC",
+            "classification": "public",
+            "notice_type": "tender",
+            "title": {"value": "医院CT采购招标公告"},
+            "rights_tags": ["public:zhejiang-zcy"],
+            "observed_at": "2026-12-01T00:00:00Z",
+        }
+        with psycopg.connect(dom_dsn, autocommit=True) as dc:
+            dc.execute(
+                "INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version) VALUES (%s, 'INF-PROC', 'tendering.notice', 'zhejiang-zcy', 'k1', 1, 1)",
+                (fact_id,),
+            )
+            dc.execute(
+                """
+                INSERT INTO dom_fact_versions
+                    (fact_id, version, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, content, observed_at, recorded_at)
+                VALUES (%s, 1, %s, '1.0.0', %s, %s, '["title"]'::jsonb, '["public:zhejiang-zcy"]'::jsonb, %s::jsonb, now(), now())
+                """,
+                (fact_id, "sha256:" + "d" * 64, snp_id, rev_id, json.dumps(fact_content, ensure_ascii=False)),
+            )
+            dc.execute(
+                """
+                INSERT INTO dom_proc_notices_current
+                    (fact_id, current_version, source_id, notice_type, title, region_code,
+                     observed_at, published_at, published_at_source, published_at_estimated, first_observed_at, recorded_at)
+                VALUES (%s, 1, 'zhejiang-zcy', 'tender', '医院CT采购招标公告', '330100', now(), now(), 'notice_body', false, now(), now())
+                """,
+                (fact_id,),
+            )
+
+        excl_path = tmp_path / "golden_excl.json"
+        excl_path.write_text(json.dumps({"sample_ids": ["ntc_01TESTFB000000000000000999"]}), encoding="utf-8")
+
+        out_dir = tmp_path / "out"
+        manifest = run_sample(
+            out_dir=out_dir,
+            dom_dsn=dom_dsn,
+            evd_dsn=evd_dsn,
+            object_store_dir=str(obj_dir),
+            packs_dir=PACKS_DIR,
+            sample_size=1,
+            seed=2026121701,
+            exclude_ids_from=excl_path,
+        )
+        assert manifest["sample_size"] == 1
+        assert manifest["golden_bench_overlap_count"] == 0
+        assert manifest["golden_bench_exclusion_count"] == 1
+        rows = [
+            json.loads(line)
+            for line in zstd.decompress((out_dir / "corpus.jsonl.zst").read_bytes()).decode("utf-8").splitlines()
+            if line.strip()
+        ]
+        assert len(rows) == 1
+        assert rows[0]["attachments"] == [{"filename": "boq.xlsx", "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}]
+
+        # Also exercise the inline single-pass golden_stratified_select exclusion path (without exclude_ids_from)
+        out_dir2 = tmp_path / "out2"
+        manifest2 = run_sample(
+            out_dir=out_dir2,
+            dom_dsn=dom_dsn,
+            evd_dsn=evd_dsn,
+            object_store_dir=str(obj_dir),
+            packs_dir=PACKS_DIR,
+            sample_size=1,
+            seed=2026121701,
+        )
+        assert manifest2["golden_bench_exclusion_count"] == 1
+        assert manifest2["sample_size"] == 0  # single record in DB was picked by golden_bench (size 200) and cleanly excluded
+        assert manifest2["golden_bench_overlap_count"] == 0
+    finally:
+        for name in created:
+            with psycopg.connect(admin, autocommit=True) as c:
+                c.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+                c.execute(f"DROP ROLE IF EXISTS {name}_owner")
+
 

@@ -60,8 +60,9 @@ from .category_precision_eval import (
     _is_transient_error_obj,
     resolve_llm_config,
 )
+from .golden_bench import CandidateMeta, _domain_bucket
 from .golden_bench import FIXED_SEED as GOLDEN_FIXED_SEED
-from .golden_bench import run_db_benchmark
+from .golden_bench import stratified_select as golden_stratified_select
 from .quality_common import load_source_catalog_sets, open_pg_database, peak_rss_mb
 
 BENCHMARK_VERSION = "stage0b-field-benchmark/v1"
@@ -1137,29 +1138,6 @@ def score_annotations_against_system(
     }
 
 
-def _collect_golden_bench_exclusion_ids(
-    *,
-    dom_dsn: str,
-    evd_dsn: str | None,
-    acq_dsn: str | None,
-    packs_dir: str | Path | None,
-    exclude_ids_from: Path | None,
-) -> set[str]:
-    if exclude_ids_from is not None and exclude_ids_from.is_file():
-        data = json.loads(exclude_ids_from.read_text(encoding="utf-8"))
-        return {str(x) for x in (data.get("sample_ids") or ()) if x}
-    rep = run_db_benchmark(
-        dom_dsn=dom_dsn,
-        evd_dsn=evd_dsn,
-        acq_dsn=acq_dsn,
-        packs_dir=packs_dir,
-        seed_mode="fixed",
-        seed_value=GOLDEN_FIXED_SEED,
-        sample_size=200,
-    )
-    return {str(x) for x in (rep.get("sample_ids") or ()) if x}
-
-
 def run_sample(
     *,
     out_dir: Path,
@@ -1174,13 +1152,10 @@ def run_sample(
 ) -> dict[str, Any]:
     """Freeze a blind, equivalence-group-deduped stratified corpus of raw evd_snapshots."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    golden_excl = _collect_golden_bench_exclusion_ids(
-        dom_dsn=dom_dsn,
-        evd_dsn=evd_dsn,
-        acq_dsn=acq_dsn,
-        packs_dir=packs_dir,
-        exclude_ids_from=exclude_ids_from,
-    )
+    golden_excl_preloaded: set[str] | None = None
+    if exclude_ids_from is not None and exclude_ids_from.is_file():
+        data = json.loads(exclude_ids_from.read_text(encoding="utf-8"))
+        golden_excl_preloaded = {str(x) for x in (data.get("sample_ids") or ()) if x}
 
     excluded_sources: set[str] = set()
     if packs_dir is not None and Path(packs_dir).exists():
@@ -1207,6 +1182,14 @@ def run_sample(
 
     try:
         with reqctx.use(reqctx.service("mq-field-benchmark")):
+            att_snapshot_ids: set[str] = set()
+            if golden_excl_preloaded is None:
+                with evd_db.tx() as econn:
+                    econn.execute(text("SET TRANSACTION READ ONLY"))
+                    for (sid,) in econn.execute(text("SELECT snapshot_id FROM evd_snapshot_attachments")).all():
+                        att_snapshot_ids.add(str(sid))
+
+            golden_pool: list[CandidateMeta] = []
             candidates_raw: list[dict[str, Any]] = []
             cursor = ""
             with dom_db.tx() as dconn:
@@ -1215,8 +1198,7 @@ def run_sample(
                     where_extra = "AND NOT (c.source_id = ANY(:excl))" if excl_list else ""
                     params: dict[str, Any] = {
                         "after": cursor,
-                        "types": list(CORE_NOTICE_TYPES),
-                        "limit": 1000,
+                        "limit": 5000,
                     }
                     if excl_list:
                         params["excl"] = excl_list
@@ -1227,20 +1209,18 @@ def run_sample(
                                 c.fact_id,
                                 c.source_id,
                                 c.notice_type,
+                                COALESCE(NULLIF(substring(c.region_code from 1 for 2), ''), '00'),
                                 c.procurement_category,
                                 c.categories,
                                 c.title,
                                 c.project_id,
-                                cm.cluster_id,
-                                c.observed_at
+                                cm.cluster_id
                             FROM dom_proc_notices_current c
                             JOIN dom_fact_versions dv
                               ON dv.fact_id = c.fact_id AND dv.version = c.current_version
                             LEFT JOIN dom_project_cluster_members cm
                               ON cm.fact_id = c.fact_id
                             WHERE c.fact_id > :after
-                              AND c.notice_type = ANY(:types)
-                              AND dv.snapshot_ref IS NOT NULL
                               {where_extra}
                             ORDER BY c.fact_id ASC
                             LIMIT :limit
@@ -1249,24 +1229,46 @@ def run_sample(
                     ).all()
                     if not rows:
                         break
-                    for snp_id, fid, sid, ntype, pcat, cats, title, proj_id, cluster_id, _obs_at in rows:
+                    for snp_id, fid, sid, ntype, prov, pcat, cats, title, proj_id, cluster_id in rows:
                         cursor = str(fid)
-                        candidates_raw.append({
-                            "snp_id": str(snp_id),
-                            "fact_id": str(fid),
-                            "cms_family": classify_cms_family(str(sid), packs_dir),
-                            "notice_type": str(ntype),
-                            "track": _classify_track(str(title or ""), pcat, cats or ()),
-                            "project_id": str(proj_id) if proj_id else None,
-                            "cluster_id": str(cluster_id) if cluster_id else None,
-                        })
+                        ntype_s = str(ntype)
+                        sid_s = str(sid)
+                        if golden_excl_preloaded is None:
+                            golden_pool.append(
+                                CandidateMeta(
+                                    fact_id=str(fid),
+                                    notice_type=ntype_s,
+                                    source_id=sid_s,
+                                    province_prefix=str(prov),
+                                    domain_bucket=_domain_bucket(pcat, cats or ()),
+                                    has_attachment=(snp_id in att_snapshot_ids),
+                                )
+                            )
+                        if snp_id is not None and ntype_s in CORE_NOTICE_TYPES:
+                            candidates_raw.append({
+                                "snp_id": str(snp_id),
+                                "fact_id": str(fid),
+                                "cms_family": classify_cms_family(sid_s, packs_dir),
+                                "notice_type": ntype_s,
+                                "track": _classify_track(str(title or ""), pcat, cats or ()),
+                                "project_id": str(proj_id) if proj_id else None,
+                                "cluster_id": str(cluster_id) if cluster_id else None,
+                            })
+
+            if golden_excl_preloaded is not None:
+                golden_excl = golden_excl_preloaded
+            else:
+                g_sel, _ = golden_stratified_select(golden_pool, sample_size=200, seed_value=GOLDEN_FIXED_SEED)
+                golden_excl = {s.fact_id for s in g_sel}
+            golden_pool.clear()
+            att_snapshot_ids.clear()
 
             snp_hash_map: dict[str, str] = {}
             snp_ids = [c["snp_id"] for c in candidates_raw]
             with evd_db.tx() as econn:
                 econn.execute(text("SET TRANSACTION READ ONLY"))
-                for i in range(0, len(snp_ids), 2000):
-                    batch = snp_ids[i : i + 2000]
+                for i in range(0, len(snp_ids), 10000):
+                    batch = snp_ids[i : i + 10000]
                     for sid, nhash in econn.execute(
                         text("SELECT id, normalized_hash FROM evd_snapshots WHERE id = ANY(:ids)"),
                         {"ids": batch},
@@ -1317,11 +1319,17 @@ def run_sample(
                     {"ids": sel_snp_ids},
                 ).all():
                     doc_ref_by_snp[str(sid)] = str(dref)
-                for sid, fname, mtype in econn.execute(
-                    text("SELECT snapshot_id, filename, media_type FROM evd_snapshot_attachments WHERE snapshot_id = ANY(:ids)"),
+                for sid, receipts in econn.execute(
+                    text("SELECT snapshot_id, receipts FROM evd_snapshot_attachments WHERE snapshot_id = ANY(:ids)"),
                     {"ids": sel_snp_ids},
                 ).all():
-                    att_map[str(sid)].append({"filename": str(fname or ""), "media_type": str(mtype or "")})
+                    if isinstance(receipts, list):
+                        for rec in receipts:
+                            if isinstance(rec, dict):
+                                att_map[str(sid)].append({
+                                    "filename": str(rec.get("name") or rec.get("part_key") or ""),
+                                    "media_type": str(rec.get("media_type") or ""),
+                                })
 
             corpus_records: list[dict[str, Any]] = []
             skipped_unreadable = 0
