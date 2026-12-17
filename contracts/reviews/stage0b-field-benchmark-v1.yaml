@@ -1,7 +1,7 @@
 kind: independent_field_benchmark
 benchmark_id: stage0b-field-benchmark/v1
-frozen_at: '2026-12-17T09:48:39.083731Z'
-release_commit: fe21606a
+frozen_at: '2026-12-17T10:23:21.622003Z'
+release_commit: 43dcaf3b
 sampling:
   seed: 2026121701
   sample_size: 160
@@ -40,28 +40,54 @@ annotation_and_adjudication:
   annotated_error: 0
   doc_truncated_count: 0
   usage:
-    input_tokens: 808043
-    output_tokens: 312229
-    reasoning_tokens: 35646
+    input_tokens: 715999
+    output_tokens: 278896
+    reasoning_tokens: 30584
   second_pass_audit:
     audit_snapshots: 20
     compared_slots: 200
-    state_agreement: 0.985
+    state_agreement: 0.975
     state_and_value_agreement: 0.975
+    disagreements:
+    - snp_id: snp_01M9WWE7NT0Z4MJPSMSWN19KNB
+      field: bid_submission_at
+      type: state_diff
+      pass1: undisclosed
+      pass2: unreadable_or_attachment_only
+    - snp_id: snp_01M85N51ZTJ822PEJBHZC78RWC
+      field: brands
+      type: state_diff
+      pass1: unreadable_or_attachment_only
+      pass2: undisclosed
+    - snp_id: snp_01M85N51ZTJ822PEJBHZC78RWC
+      field: model_specs
+      type: state_diff
+      pass1: unreadable_or_attachment_only
+      pass2: undisclosed
+    - snp_id: snp_01M85N51ZTJ822PEJBHZC78RWC
+      field: unit_price_cny
+      type: state_diff
+      pass1: unreadable_or_attachment_only
+      pass2: undisclosed
+    - snp_id: snp_01M9C6SBVC3FTTM7JZD97FRKQ6
+      field: buyer_name
+      type: state_diff
+      pass1: undisclosed
+      pass2: present
   adjudication:
-    needs_review_before: 31
-    resolved_needs_review: 31
+    needs_review_before: 0
+    resolved_needs_review: 0
     quarantined_remaining: 0
-    present_total: 538
+    present_total: 568
     present_verbatim_verified_pct: 100.0
     cross_audit_snapshots_count: 30
-    cross_audit_present_slots_verified: 90
+    cross_audit_present_slots_verified: 95
   state_counts:
     not_applicable: 295
-    present: 538
+    present: 568
     source_conflict: 6
-    undisclosed: 697
-    unreadable_or_attachment_only: 64
+    undisclosed: 668
+    unreadable_or_attachment_only: 63
 evaluation_summary:
   min_stratum_n: 5
   snapshots_evaluated: 160
@@ -70,94 +96,94 @@ evaluation_summary:
   overall_by_field:
     buyer_name:
       total_slots: 160
-      n_present: 145
-      correct: 129
+      n_present: 150
+      correct: 134
       wrong_value: 3
       missed: 13
-      present_recall: 0.8897
-      present_value_precision: 0.9773
-      overall_precision: 0.9214
-      n_undisclosed: 14
-      unknown_recognition_rate: 0.4286
-      ungrounded_fill: 8
+      present_recall: 0.8933
+      present_value_precision: 0.9781
+      overall_precision: 0.9571
+      n_undisclosed: 9
+      unknown_recognition_rate: 0.6667
+      ungrounded_fill: 3
       na_false_fill: 0
     project_code:
       total_slots: 160
-      n_present: 136
-      correct: 118
+      n_present: 137
+      correct: 119
       wrong_value: 5
       missed: 13
-      present_recall: 0.8676
-      present_value_precision: 0.9593
-      overall_precision: 0.9516
-      n_undisclosed: 21
-      unknown_recognition_rate: 0.9524
-      ungrounded_fill: 1
+      present_recall: 0.8686
+      present_value_precision: 0.9597
+      overall_precision: 0.9597
+      n_undisclosed: 20
+      unknown_recognition_rate: 1.0
+      ungrounded_fill: 0
       na_false_fill: 0
     budget_cny:
       total_slots: 160
-      n_present: 31
-      correct: 21
+      n_present: 33
+      correct: 22
       wrong_value: 0
-      missed: 10
-      present_recall: 0.6774
+      missed: 11
+      present_recall: 0.6667
       present_value_precision: 1.0
-      overall_precision: 0.875
-      n_undisclosed: 126
-      unknown_recognition_rate: 0.9762
+      overall_precision: 0.88
+      n_undisclosed: 125
+      unknown_recognition_rate: 0.976
       ungrounded_fill: 3
       na_false_fill: 0
     max_price_cny:
       total_slots: 160
-      n_present: 25
-      correct: 16
-      wrong_value: 1
-      missed: 8
-      present_recall: 0.64
-      present_value_precision: 0.9412
-      overall_precision: 0.8889
-      n_undisclosed: 130
-      unknown_recognition_rate: 0.9923
-      ungrounded_fill: 1
+      n_present: 29
+      correct: 19
+      wrong_value: 0
+      missed: 10
+      present_recall: 0.6552
+      present_value_precision: 1.0
+      overall_precision: 1.0
+      n_undisclosed: 128
+      unknown_recognition_rate: 1.0
+      ungrounded_fill: 0
       na_false_fill: 0
     bid_submission_at:
       total_slots: 160
-      n_present: 47
-      correct: 35
+      n_present: 48
+      correct: 36
       wrong_value: 0
       missed: 12
-      present_recall: 0.7447
+      present_recall: 0.75
       present_value_precision: 1.0
-      overall_precision: 0.9722
-      n_undisclosed: 19
-      unknown_recognition_rate: 0.9474
-      ungrounded_fill: 1
+      overall_precision: 1.0
+      n_undisclosed: 18
+      unknown_recognition_rate: 1.0
+      ungrounded_fill: 0
       na_false_fill: 0
     winner_names:
       total_slots: 160
-      n_present: 50
-      correct: 46
+      n_present: 55
+      correct: 51
       wrong_value: 1
       missed: 3
-      present_recall: 0.92
-      present_value_precision: 0.9787
-      overall_precision: 0.8846
-      n_undisclosed: 8
-      unknown_recognition_rate: 0.375
-      ungrounded_fill: 5
+      present_recall: 0.9273
+      present_value_precision: 0.9808
+      overall_precision: 0.9808
+      n_undisclosed: 3
+      unknown_recognition_rate: 1.0
+      ungrounded_fill: 0
       na_false_fill: 0
     award_amount_cny:
       total_slots: 160
-      n_present: 38
-      correct: 34
+      n_present: 47
+      correct: 42
       wrong_value: 0
-      missed: 4
-      present_recall: 0.8947
+      missed: 5
+      present_recall: 0.8936
       present_value_precision: 1.0
-      overall_precision: 0.8095
-      n_undisclosed: 20
-      unknown_recognition_rate: 0.6
-      ungrounded_fill: 8
+      overall_precision: 1.0
+      n_undisclosed: 11
+      unknown_recognition_rate: 1.0
+      ungrounded_fill: 0
       na_false_fill: 0
     brands:
       total_slots: 160
@@ -168,7 +194,7 @@ evaluation_summary:
       present_recall: 0.0588
       present_value_precision: 0.5
       overall_precision: 0.5
-      n_undisclosed: 125
+      n_undisclosed: 123
       unknown_recognition_rate: 1.0
       ungrounded_fill: 0
       na_false_fill: 0
@@ -187,14 +213,14 @@ evaluation_summary:
       na_false_fill: 0
     unit_price_cny:
       total_slots: 160
-      n_present: 26
+      n_present: 29
       correct: 1
       wrong_value: 1
-      missed: 24
-      present_recall: 0.0385
+      missed: 27
+      present_recall: 0.0345
       present_value_precision: 0.5
       overall_precision: 0.5
-      n_undisclosed: 27
+      n_undisclosed: 117
       unknown_recognition_rate: 1.0
       ungrounded_fill: 0
       na_false_fill: 0
@@ -203,9 +229,9 @@ artifacts:
   local_backup_dir: /Users/sean/Backups/miaoqia-benchmarks/stage0b-field-benchmark-v1
   files:
     corpus.jsonl.zst: sha256:2897f499afd53879b2514c0b1f62f36701a1143dcf08280934d1933bbebf409b
-    annotations.jsonl: sha256:4e720e12fea635b3b9eec17020181263147ffd52a44ce5bb0eaff30c14899421
-    manifest.json: sha256:299bdcd097756d22a86e29a31d17c68fed75f329fda0e2b04c8d9986fbf131a99
+    annotations.jsonl: sha256:6340074fbe5ce2cdc7d1e064a5f2e0aace145c928e98f617ff2527e608f3f5c1
+    manifest.json: sha256:721ba6df64a5c6b6c1c5e9dd97b7b70e52e5faccc4a7356d099a0745fefab7b7
     sample_summary.json: sha256:fd62c37d02ec8b9c568004dd04c37eacfe859b6670436fd916dd20bd2c56887d
-    annotate_summary.json: sha256:fb92208a05ce269ff3883e4865a1b2f9ba3cf9f272cf3dcdb1f5a4b951fa1f56
-    adjudicate_summary.json: sha256:7424fc598222dcbc9741fdbcb031b415854214ed43a6ffa44581d8d4a2d065bf
-    baseline_report.json: sha256:186406a106ee24195964686770b5bb512d22d79fc4634df7fac9e7df8939a4f5
+    annotate_summary.json: sha256:88ffcc6c5f0caa60405ec4fe13a68d3ff8e087309673aad02f62401c747bbab8
+    adjudicate_summary.json: sha256:e6d3860e508174e9c8ef7b24031e6392071897704371df9d1acbb2d50897f6df
+    baseline_report.json: sha256:def4e0ded5002d41a4b0bb0c289f4997a9740033af6dcc65fe80fac7354769d4

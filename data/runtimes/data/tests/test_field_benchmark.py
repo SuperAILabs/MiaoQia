@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import yaml
 
 import pytest
@@ -730,5 +731,27 @@ def test_adjudicate_recovers_missing_date_quote_reconciles_list_and_never_demote
     assert res_num["state"] == "present"
     assert res_num["number_value"] == 999999.0
     assert res_num["verification"]["needs_review"] is True
+
+
+def test_stage0b_manifest_yaml_hashes_and_zero_quarantine():
+    manifest_path = REPO / "contracts" / "reviews" / "stage0b-field-benchmark-v1.yaml"
+    assert manifest_path.is_file(), f"Missing frozen Stage 0B review manifest: {manifest_path}"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    files = data["artifacts"]["files"]
+    assert set(files.keys()) == {
+        "corpus.jsonl.zst",
+        "annotations.jsonl",
+        "manifest.json",
+        "sample_summary.json",
+        "annotate_summary.json",
+        "adjudicate_summary.json",
+        "baseline_report.json",
+    }
+    for name, digest in files.items():
+        assert isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest), f"Bad sha256 for {name}: {digest!r}"
+    adj = data["annotation_and_adjudication"]["adjudication"]
+    assert adj["quarantined_remaining"] == 0
+    assert adj["present_verbatim_verified_pct"] == 100.0
+    assert data["evaluation_summary"]["quarantined_unverified_slots"] == 0
 
 
