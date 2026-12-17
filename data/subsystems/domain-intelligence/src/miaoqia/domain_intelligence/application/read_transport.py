@@ -529,20 +529,18 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 and isinstance(value.fact.get("id"), str)
                 and value.fact["id"].startswith("ntc_")
             ):
-                if hasattr(facts, "project_links_batch"):
-                    try:
-                        pl = facts.project_links_batch([value.fact], deadline=deadline).get(value.fact["id"])
-                    except (ValueError, TypeError):
-                        raise Problem(503) from None
-                    if pl is not None:
-                        payload["project_link"] = pl
-                if hasattr(facts, "notice_temporal_for_fact"):
-                    try:
-                        nt = facts.notice_temporal_for_fact(value.fact, deadline=deadline)
-                    except (ValueError, TypeError):
-                        raise Problem(503) from None
-                    if nt is not None:
-                        payload["notice_temporal"] = nt
+                try:
+                    pl = facts.project_links_batch([value.fact], deadline=deadline).get(value.fact["id"])
+                except (ValueError, TypeError):
+                    raise Problem(503) from None
+                if pl is not None:
+                    payload["project_link"] = pl
+                try:
+                    nt = facts.notice_temporal_for_fact(value.fact, deadline=deadline)
+                except (ValueError, TypeError):
+                    raise Problem(503) from None
+                if nt is not None:
+                    payload["notice_temporal"] = nt
             return payload
 
         resp = prepare_fact(
@@ -557,8 +555,6 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             and isinstance(resp.payload.get("fact"), dict)
             and fact_id.startswith("ntc_")
             and "project_link" not in resp.payload
-            and hasattr(facts, "project_link_sources_batch")
-            and hasattr(facts, "project_links_batch")
         ):
             notice_fact = resp.payload["fact"]
             own_pub_sources = {
@@ -594,7 +590,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                                 _run_confirmations([_base, *_fns], final_deadline)
 
                             resp = PreparedResponse(resp.payload, _confirm_pl)
-        if not include_related or resp.payload is None or not fact_id.startswith("pp_") or not hasattr(facts, "related_project_candidates"):
+        if not include_related or resp.payload is None or not fact_id.startswith("pp_"):
             return resp
         try:
             raw_cands = facts.related_project_candidates(resp.payload["fact"], basis, deadline=deadline)
@@ -703,14 +699,9 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
 
         preloaded_extras = None
         try:
-            if hasattr(facts, "prepare_facts_batch_with_preloaded"):
-                loaded, bundle_sibs, bundle_pls, bundled_temps, preloaded_extras = (
-                    facts.prepare_facts_batch_with_preloaded(pairs_req, deadline=deadline)
-                )
-            else:
-                loaded, bundle_sibs, bundle_pls, bundled_temps = facts.prepare_facts_batch_bundle(
-                    pairs_req, deadline=deadline,
-                )
+            loaded, bundle_sibs, bundle_pls, bundled_temps, preloaded_extras = (
+                facts.prepare_facts_batch_with_preloaded(pairs_req, deadline=deadline)
+            )
         except (ValueError, TypeError):
             raise Problem(503) from None
         bundled_extra_sources = bundle_sibs | bundle_pls
@@ -839,10 +830,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 "locator": value.locator, "snippet": value.snippet,
                 "context": value.context, "derivation": None,
             }
-            ctx_meta = (
-                facts.evidence_context(value.source_id, value.source_key, deadline=deadline)
-                if hasattr(facts, "evidence_context") else None
-            )
+            ctx_meta = facts.evidence_context(value.source_id, value.source_key, deadline=deadline)
             if isinstance(ctx_meta, dict):
                 for opt_key in ("object_id", "notice_id", "region_code", "source_title"):
                     val = ctx_meta.get(opt_key)
@@ -1056,12 +1044,12 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         sibling_profile = None
         profile_sources_raw: set[str] = set()
         sibling_sources_raw: set[str] = set()
-        if org_profiles is not None and hasattr(org_profiles, "get_profile_with_sibling"):
+        if org_profiles is not None:
             profile, sibling_profile, profile_sources_raw, sibling_sources_raw = org_profiles.get_profile_with_sibling(
                 org_id, deadline=deadline,
             )
         else:
-            profile = org_profiles.get_profile_by_id(org_id, deadline=deadline) if org_profiles is not None else None
+            profile = None
         if reg_info is None and profile is not None and profile.linked_org_id and profile.linked_org_id != org_id:
             try:
                 reg_info, reg_confirm = _confirmed_registry_org(profile.linked_org_id, cutoff, deadline)
@@ -1598,19 +1586,14 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         search_terms = [t.strip() for t in (query_val, name_val) if isinstance(t, str) and t.strip()]
         brand_fut = (
             _submit_with_ctx(facts.brand_matches_summary, search_terms, limit=5, deadline=deadline)
-            if search_terms and hasattr(facts, "brand_matches_summary")
+            if search_terms
             else None
         )
         siblings_by_pkey = {}
         try:
-            if hasattr(org_profiles, "lookup_profiles_with_siblings"):
-                candidates, siblings_by_pkey = org_profiles.lookup_profiles_with_siblings(
-                    query=query_val, name=name_val, uscc=uscc_val, limit=limit, deadline=deadline,
-                )
-            else:
-                candidates = org_profiles.lookup_profiles(
-                    query=query_val, name=name_val, uscc=uscc_val, limit=limit, deadline=deadline,
-                )
+            candidates, siblings_by_pkey = org_profiles.lookup_profiles_with_siblings(
+                query=query_val, name=name_val, uscc=uscc_val, limit=limit, deadline=deadline,
+            )
         except Exception:
             if brand_fut is not None:
                 brand_fut.cancel()
@@ -1747,7 +1730,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 by_sources.setdefault(f_srcs, {})[cid] = oids
                 all_id_groups[cid] = oids
                 sources_by_cid[cid] = f_srcs
-            if len(by_sources) > 1 and hasattr(facts, "org_award_and_buyer_counts_by_sources"):
+            if len(by_sources) > 1:
                 reconciled_counts.update(
                     facts.org_award_and_buyer_counts_by_sources(
                         all_id_groups,
@@ -1776,19 +1759,15 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     m_cnt = int(profile.mention_count)
                     last_dt = profile.last_seen_at
             else:
-                agency_cnt = (
-                    int(
-                        org_profiles.count_role_facts(
-                            profile,
-                            role="agency",
-                            allowed_sources=frozenset(eff_sources),
-                            include_name_only=include_sib,
-                            deadline=deadline,
-                        )
-                        or 0
+                agency_cnt = int(
+                    org_profiles.count_role_facts(
+                        profile,
+                        role="agency",
+                        allowed_sources=frozenset(eff_sources),
+                        include_name_only=include_sib,
+                        deadline=deadline,
                     )
-                    if hasattr(org_profiles, "count_role_facts")
-                    else 0
+                    or 0
                 )
                 if a_cnt + b_cnt + agency_cnt == 0:
                     continue

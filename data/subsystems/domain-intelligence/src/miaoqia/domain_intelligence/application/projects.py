@@ -74,7 +74,7 @@ from ..domain.notice_projection import (
     resolve_cluster_finer_region,
     sanitize_published_at,
 )
-from .clusters import _cluster_tables_ready, resolve_buyer_uscc, upsert_buyer_alias
+from .clusters import resolve_buyer_uscc, upsert_buyer_alias
 from ..api import FACT_RETRACTED
 from .facts import fact_version, write_version, writer
 
@@ -2080,10 +2080,6 @@ def _candidate_buyer_keys(buyer: object, primary_buyer_key: str) -> list[str]:
 _BENIGN_ABSENT_PROJECT_CODES = frozenset({"", "无", "暂无", "无编号", "暂无编号", "未编号"})
 
 
-def _project_key_aliases_ready(conn) -> bool:
-    return bool(conn.execute(text("SELECT to_regclass('public.dom_project_key_aliases') IS NOT NULL")).scalar_one())
-
-
 _NON_REVIVABLE_PROJECT_RETRACTION_REASONS = frozenset({"project_consolidated", "orphan_project_retracted"})
 
 
@@ -2168,21 +2164,12 @@ def _active_project_dependency_members(conn, project_id: str, project_version: i
 
 
 def _lookup_project_keys(conn, namespace: str, cand_bks: list[str], code: str) -> list:
-    if _project_key_aliases_ready(conn):
-        return conn.execute(
-            text("""
-                SELECT buyer_key, project_id, 0 AS src_prio
-                FROM dom_project_key_aliases
-                WHERE namespace = :n AND buyer_key = ANY(:bks) AND project_code = :c
-                UNION ALL
-                SELECT buyer_key, project_id, 1 AS src_prio
-                FROM dom_project_keys
-                WHERE namespace = :n AND buyer_key = ANY(:bks) AND project_code = :c
-            """),
-            {"n": namespace, "bks": cand_bks, "c": code},
-        ).all()
     return conn.execute(
         text("""
+            SELECT buyer_key, project_id, 0 AS src_prio
+            FROM dom_project_key_aliases
+            WHERE namespace = :n AND buyer_key = ANY(:bks) AND project_code = :c
+            UNION ALL
             SELECT buyer_key, project_id, 1 AS src_prio
             FROM dom_project_keys
             WHERE namespace = :n AND buyer_key = ANY(:bks) AND project_code = :c
@@ -2192,8 +2179,6 @@ def _lookup_project_keys(conn, namespace: str, cand_bks: list[str], code: str) -
 
 
 def _record_project_key_alias(conn, namespace: str, buyer_key: str, code: str, project_id: str) -> None:
-    if not _project_key_aliases_ready(conn):
-        return
     conn.execute(
         text("""
             INSERT INTO dom_project_key_aliases (namespace, buyer_key, project_code, project_id, rule_version)
@@ -2352,10 +2337,8 @@ def _find_pending_buyer_siblings(
 ) -> list[dict]:
     """Find unlinked same-namespace pending_buyer siblings matching this confirmed notice's project."""
     ns_sids = sorted({sid for sid, ns in NAMESPACES.items() if ns == namespace} | {source_id})
-    has_ck = _cluster_tables_ready(conn)
     use_ck = bool(
-        has_ck
-        and notice.get("classification") == "public"
+        notice.get("classification") == "public"
         and sorted(notice.get("rights_tags") or ()) == [f"public:{source_id}"]
     )
     title_val = ((notice.get("title") or {}).get("value") or "").strip()
@@ -2630,7 +2613,7 @@ def _confirm_reverse_linked_siblings(
                     stage="award",
                     lot_ids=[],
                 )
-    if sib_fids and _cluster_tables_ready(conn):
+    if sib_fids:
         conn.execute(
             text("""
                 UPDATE dom_notice_canonical_keys
@@ -2758,16 +2741,15 @@ def _sync_notices_current_project(
         project_stage=project.get("stage"),
         project_region=finer_proj_region,
     )
-    if _cluster_tables_ready(conn):
-        conn.execute(
-            text("""
-                UPDATE dom_notice_canonical_keys
-                SET project_id = :pid, updated_at = now()
-                WHERE fact_id = ANY(:ids)
-                  AND project_id IS DISTINCT FROM :pid
-            """),
-            {"pid": project_id, "ids": notice_ids},
-        )
+    conn.execute(
+        text("""
+            UPDATE dom_notice_canonical_keys
+            SET project_id = :pid, updated_at = now()
+            WHERE fact_id = ANY(:ids)
+              AND project_id IS DISTINCT FROM :pid
+        """),
+        {"pid": project_id, "ids": notice_ids},
+    )
     if members and project.get("stage") not in TERMINAL_PROJECT_STAGES:
         eff_deadlines = derive_project_effective_deadlines(project.get("stage"), members)
         eff_bid_str = eff_deadlines.get("bid_submission_at")
@@ -2926,23 +2908,6 @@ def _is_project_compatible_for_stitch(
 
 def resolve_same_source_cluster_siblings(conn, source_id: str, notice: dict, *, same_source: bool = True) -> list[str]:
     """Return distinct confirmed project_ids from same-source or cross-source sibling notices in the same cluster."""
-    if not conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one():
-        return []
-    has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
-    res_clause = (
-        ""
-        if not has_res
-        else """,
-                    (
-                        SELECT nlr.project_id
-                        FROM dom_notice_link_resolutions nlr
-                        WHERE nlr.notice_id = m2.fact_id
-                          AND nlr.status = 'confirmed'
-                          AND nlr.project_id IS NOT NULL
-                        ORDER BY nlr.recorded_at DESC
-                        LIMIT 1
-                    )"""
-    )
     src_op = "=" if same_source else "<>"
     rows = conn.execute(
         text(
@@ -2957,7 +2922,16 @@ def resolve_same_source_cluster_siblings(conn, source_id: str, notice: dict, *, 
                       AND nl.project_id IS NOT NULL
                     ORDER BY nl.notice_version DESC
                     LIMIT 1
-                ){res_clause}
+                ),
+                (
+                    SELECT nlr.project_id
+                    FROM dom_notice_link_resolutions nlr
+                    WHERE nlr.notice_id = m2.fact_id
+                      AND nlr.status = 'confirmed'
+                      AND nlr.project_id IS NOT NULL
+                    ORDER BY nlr.recorded_at DESC
+                    LIMIT 1
+                )
             ) AS project_id
             FROM dom_project_cluster_members m1
             JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
@@ -3043,10 +3017,8 @@ def _resolve_fallback_project_id(
             valid.append(pid)
         return valid[0] if len(valid) == 1 else None
 
-    has_ck = _cluster_tables_ready(conn)
     use_ck = bool(
-        has_ck
-        and notice.get("classification") == "public"
+        notice.get("classification") == "public"
         and sorted(notice.get("rights_tags") or ()) == [f"public:{source_id}"]
     )
     norm_buyer = normalize_buyer_equiv_name(buyer.get("name_raw"))
@@ -3604,8 +3576,6 @@ def _bootstrap_cluster_project(
     allow_singleton_optional_buyer: bool = False,
 ) -> tuple[str, dict | None, bool] | None:
     """Attach to or bootstrap a public multi-member project when cluster cohesion holds without a full identity key."""
-    if not _cluster_tables_ready(conn):
-        return None
     source_id = revision.source_id
     if source_id not in NAMESPACES or notice.get("notice_type") not in PROJECT_ELIGIBLE_NOTICE_TYPES:
         return None
@@ -4060,10 +4030,8 @@ def aggregate_notice(
             notice_scope = classify_project_scope(title_val)
             raw_code_val = ((notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value") or "").strip()
             code_norm_n, code_base_norm_n, sub_tok_n, is_he_n = normalize_project_code(raw_code_val)
-            has_ck = _cluster_tables_ready(conn)
             use_ck = bool(
-                has_ck
-                and notice.get("classification") == "public"
+                notice.get("classification") == "public"
                 and sorted(notice.get("rights_tags") or ()) == [f"public:{revision.source_id}"]
             )
             if use_ck:
@@ -4104,28 +4072,6 @@ def aggregate_notice(
                         ).scalars().all()
                         for hp in hb_rows:
                             adopt_candidates.append((hp, "tier2_same_source_he_code_base"))
-                elif not has_ck:
-                    recent_cur = conn.execute(
-                        text("""
-                            SELECT project_id, project_code
-                            FROM dom_proc_notices_current
-                            WHERE source_id = :sid
-                              AND project_id IS NOT NULL
-                              AND fact_id <> :fid
-                              AND project_code IS NOT NULL
-                            ORDER BY published_at DESC NULLS LAST
-                            LIMIT 200
-                        """),
-                        {"sid": revision.source_id, "fid": notice["id"]},
-                    ).all()
-                    for r_cur in recent_cur:
-                        rcn, rcb, _, rhe = normalize_project_code(r_cur.project_code)
-                        if not rhe:
-                            continue
-                        if rcn == code_norm_n:
-                            adopt_candidates.append((r_cur.project_id, "tier2_same_source_he_code_norm"))
-                        elif code_base_norm_n and len(code_base_norm_n) >= 8 and rcb == code_base_norm_n:
-                            adopt_candidates.append((r_cur.project_id, "tier2_same_source_he_code_base"))
             notice_sub = sub_tok_n or extract_subproject_or_lot_token(code_norm_n, title_val)
             core_title_n = normalize_core_title(title_val)
             seen_adopt: set[tuple[str, str]] = set()
@@ -4695,15 +4641,14 @@ def aggregate_notice(
         """), {"n": notice["id"], "v": notice["version"], "r": resolution_rule,
                "p": project_id, "s": status, "reason": json.dumps(reason, ensure_ascii=False)})
         if project_id:
-            if _cluster_tables_ready(conn):
-                conn.execute(
-                    text("""
-                        UPDATE dom_notice_canonical_keys
-                        SET project_id = :pid, updated_at = now()
-                        WHERE fact_id = :fid AND project_id IS NULL
-                    """),
-                    {"pid": project_id, "fid": notice["id"]},
-                )
+            conn.execute(
+                text("""
+                    UPDATE dom_notice_canonical_keys
+                    SET project_id = :pid, updated_at = now()
+                    WHERE fact_id = :fid AND project_id IS NULL
+                """),
+                {"pid": project_id, "fid": notice["id"]},
+            )
             _emit(conn, "project.linked", notice, project_id, active_project["rights_tags"],
                   method=link_method, confidence=link_confidence, status="confirmed")
             if notice["notice_type"] == "award":

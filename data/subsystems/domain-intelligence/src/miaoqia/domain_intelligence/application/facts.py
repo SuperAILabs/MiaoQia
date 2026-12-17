@@ -394,19 +394,18 @@ class Materializer:
                     )
                     cluster_notice(conn, fact_with_sk, source_id=revision.source_id, source_key=revision.source_key)
                     aggregate_notice(conn, revision, full, allow_singleton_optional_buyer=True)
-                    if conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None:
-                        pid = conn.execute(
-                            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
-                            {"fid": full["id"]},
-                        ).scalar_one_or_none()
-                        if pid:
-                            cluster_notice(
-                                conn,
-                                fact_with_sk,
-                                source_id=revision.source_id,
-                                source_key=revision.source_key,
-                                project_id=pid,
-                            )
+                    pid = conn.execute(
+                        text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
+                        {"fid": full["id"]},
+                    ).scalar_one_or_none()
+                    if pid:
+                        cluster_notice(
+                            conn,
+                            fact_with_sk,
+                            source_id=revision.source_id,
+                            source_key=revision.source_key,
+                            project_id=pid,
+                        )
                     sync_award_lines_for_notice(
                         conn,
                         fact_with_sk,

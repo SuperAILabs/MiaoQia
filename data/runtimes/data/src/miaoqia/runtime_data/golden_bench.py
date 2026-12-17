@@ -333,16 +333,12 @@ def run_db_benchmark(
         try:
             with reqctx.use(reqctx.service("mq-golden-bench")), acq_db.tx() as aconn:
                 aconn.execute(text("SET TRANSACTION READ ONLY"))
-                has_state = bool(
-                    aconn.execute(text("SELECT to_regclass('acq_rights.public_source_state') IS NOT NULL")).scalar_one()
+                excluded_sources.update(
+                    r[0]
+                    for r in aconn.execute(
+                        text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
+                    ).all()
                 )
-                if has_state:
-                    excluded_sources.update(
-                        r[0]
-                        for r in aconn.execute(
-                            text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
-                        ).all()
-                    )
         finally:
             acq_db.close()
 
@@ -426,26 +422,17 @@ def run_db_benchmark(
             stratum_by_id = {s.fact_id: f"{s.notice_type}|{s.domain_bucket}|{s.province_prefix}" for s in selected}
             with dom_db.tx() as dconn:
                 dconn.execute(text("SET TRANSACTION READ ONLY"))
-                has_clusters = bool(
-                    dconn.execute(text("SELECT to_regclass('public.dom_project_cluster_members') IS NOT NULL")).scalar_one()
-                )
-                cluster_join = (
-                    "LEFT JOIN dom_project_cluster_members cm ON cm.fact_id = c.fact_id"
-                    if has_clusters
-                    else ""
-                )
-                cluster_col = "cm.cluster_id" if has_clusters else "NULL::text"
                 hydrated = dconn.execute(
-                    text(f"""
+                    text("""
                         SELECT c.fact_id, c.source_id, c.notice_type, c.title, c.procurement_category,
                                c.region_code, c.buyer_name, c.winner_names, c.categories,
                                c.budget_cny, c.award_amount_cny, c.published_at, c.observed_at,
                                c.first_observed_at, dv.snapshot_ref, dv.revision_ref, dv.content,
-                               {cluster_col}
+                               cm.cluster_id
                         FROM dom_proc_notices_current c
                         JOIN dom_fact_versions dv
                           ON dv.fact_id = c.fact_id AND dv.version = c.current_version
-                        {cluster_join}
+                        LEFT JOIN dom_project_cluster_members cm ON cm.fact_id = c.fact_id
                         WHERE c.fact_id = ANY(:ids)
                     """),
                     {"ids": sel_ids},
@@ -565,16 +552,12 @@ def run_cross_object_invariants(
         if acq_db is not None:
             with reqctx.use(reqctx.service("mq-golden-bench")), acq_db.tx() as aconn:
                 aconn.execute(text("SET TRANSACTION READ ONLY"))
-                has_state = bool(
-                    aconn.execute(text("SELECT to_regclass('acq_rights.public_source_state') IS NOT NULL")).scalar_one()
+                excluded.update(
+                    r[0]
+                    for r in aconn.execute(
+                        text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
+                    ).all()
                 )
-                if has_state:
-                    excluded.update(
-                        r[0]
-                        for r in aconn.execute(
-                            text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
-                        ).all()
-                    )
         filt = "c.source_id <> ALL(:excluded)" if excluded else "true"
         al_filt = "al.source_id <> ALL(:excluded)" if excluded else "true"
         params = {"excluded": sorted(excluded)} if excluded else {}
@@ -583,10 +566,8 @@ def run_cross_object_invariants(
         pg_stage_projects: int | None = None
         with reqctx.use(reqctx.service("mq-golden-bench")), dom_db.tx() as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            has_al = conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None
-            has_cl = conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
-            al_count = int(conn.execute(text("SELECT count(*) FROM dom_award_lines")).scalar_one() or 0) if has_al else 0
-            if has_al and al_count > 0:
+            al_count = int(conn.execute(text("SELECT count(*) FROM dom_award_lines")).scalar_one() or 0)
+            if al_count > 0:
                 # Exact PG truth for the analytics stage scope: stage_rep documents are notices with
                 # an is_stage_active line, and search_projection sets project_group_key to cluster_id
                 # when clustered ('pcl_%'), otherwise project_id or fact_id.
@@ -602,7 +583,7 @@ def run_cross_object_invariants(
                 )
 
             # 1. award_lines_coverage
-            if not has_al or al_count == 0:
+            if al_count == 0:
                 checks["award_lines_coverage"] = {"status": "SKIP", "reason": "dom_award_lines empty"}
             else:
                 cov = conn.execute(
@@ -639,7 +620,7 @@ def run_cross_object_invariants(
                 }
 
             # 2. multi_lot_mega_project_parity
-            if not has_al or al_count == 0:
+            if al_count == 0:
                 checks["multi_lot_mega_project_parity"] = {"status": "SKIP", "reason": "dom_award_lines empty"}
             else:
                 multi = conn.execute(
@@ -723,7 +704,7 @@ def run_cross_object_invariants(
                 }
 
             # 3. notice_boundary_hygiene
-            if not has_al or al_count == 0:
+            if al_count == 0:
                 checks["notice_boundary_hygiene"] = {"status": "SKIP", "reason": "dom_award_lines empty"}
             else:
                 names = conn.execute(
@@ -745,31 +726,28 @@ def run_cross_object_invariants(
                 }
 
             # 4. cross_source_he_code_unification
-            if not has_cl:
-                checks["cross_source_he_code_unification"] = {"status": "SKIP", "reason": "cluster tables absent"}
-            else:
-                he_splits = conn.execute(
-                    text(f"""
-                        SELECT count(*) FROM (
-                            SELECT k.code_norm, k.buyer_equiv_key, k.scope
-                            FROM dom_notice_canonical_keys k
-                            JOIN dom_project_cluster_members m ON m.fact_id = k.fact_id
-                            JOIN dom_proc_notices_current c ON c.fact_id = k.fact_id
-                            WHERE {filt}
-                              AND k.code_high_entropy = true
-                              AND k.code_norm IS NOT NULL
-                              AND k.buyer_equiv_key IS NOT NULL
-                              AND k.is_content_dup = false
-                            GROUP BY k.code_norm, k.buyer_equiv_key, k.scope, COALESCE(k.subproject_token, '')
-                            HAVING count(DISTINCT m.cluster_id) > 1
-                        ) s
-                    """),
-                    params,
-                ).scalar_one()
-                checks["cross_source_he_code_unification"] = {
-                    "status": "PASS" if int(he_splits) == 0 else "FAIL",
-                    "split_count": int(he_splits),
-                }
+            he_splits = conn.execute(
+                text(f"""
+                    SELECT count(*) FROM (
+                        SELECT k.code_norm, k.buyer_equiv_key, k.scope
+                        FROM dom_notice_canonical_keys k
+                        JOIN dom_project_cluster_members m ON m.fact_id = k.fact_id
+                        JOIN dom_proc_notices_current c ON c.fact_id = k.fact_id
+                        WHERE {filt}
+                          AND k.code_high_entropy = true
+                          AND k.code_norm IS NOT NULL
+                          AND k.buyer_equiv_key IS NOT NULL
+                          AND k.is_content_dup = false
+                        GROUP BY k.code_norm, k.buyer_equiv_key, k.scope, COALESCE(k.subproject_token, '')
+                        HAVING count(DISTINCT m.cluster_id) > 1
+                    ) s
+                """),
+                params,
+            ).scalar_one()
+            checks["cross_source_he_code_unification"] = {
+                "status": "PASS" if int(he_splits) == 0 else "FAIL",
+                "split_count": int(he_splits),
+            }
 
         # 5. gateway_org_and_analytics_parity
         if not (gateway_url and bearer):

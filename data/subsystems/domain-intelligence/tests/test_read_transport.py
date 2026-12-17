@@ -95,6 +95,37 @@ class Facts:
     def org_award_and_buyer_counts_batch(self, org_id_groups, *, allowed_sources, deadline=None):
         return {cid: (0, 0) for cid in org_id_groups}
 
+    def org_award_and_buyer_counts_by_sources(self, org_id_groups, *, allowed_sources_by_cid, deadline=None):
+        out = {}
+        by_src = {}
+        for cid, oids in org_id_groups.items():
+            by_src.setdefault(allowed_sources_by_cid[cid], {})[cid] = oids
+        for srcs, grp in by_src.items():
+            out.update(self.org_award_and_buyer_counts_batch(grp, allowed_sources=srcs, deadline=deadline))
+        return out
+
+    def project_links_batch(self, items, *, approved_sources=None, deadline=None):
+        return {}
+
+    def notice_temporal_for_fact(self, fact, *, deadline=None):
+        return None
+
+    def project_link_sources_batch(self, items, *, deadline=None):
+        return set()
+
+    def related_project_candidates(self, fact, basis, *, deadline=None):
+        return []
+
+    def prepare_facts_batch_with_preloaded(self, items, *, deadline=None):
+        loaded, bundle_sibs, bundle_pls, bundled_temps = self.prepare_facts_batch_bundle(items, deadline=deadline)
+        return loaded, bundle_sibs, bundle_pls, bundled_temps, None
+
+    def evidence_context(self, source_id, source_key, *, deadline=None):
+        return None
+
+    def brand_matches_summary(self, terms, *, limit=5, deadline=None):
+        return []
+
 
 class Evidence:
     def resolve(self, evidence_ref, *, deadline=None):
@@ -517,6 +548,18 @@ class _FakeOrgProfiles:
                 continue
             out.append((p, set(self._sources.get(p.profile_key, set()))))
         return out[:limit]
+
+    def get_profile_with_sibling(self, org_id, *, deadline=None):
+        profile = self.get_profile_by_id(org_id, deadline=deadline)
+        if profile is None:
+            return None, None, set(), set()
+        return profile, None, self.profile_sources(profile, deadline=deadline), set()
+
+    def lookup_profiles_with_siblings(self, *, query=None, name=None, uscc=None, limit=20, deadline=None):
+        return self.lookup_profiles(query=query, name=name, uscc=uscc, limit=limit, deadline=deadline), {}
+
+    def count_role_facts(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
+        return len(self.role_fact_ids(profile, role=role, allowed_sources=allowed_sources, include_name_only=include_name_only, deadline=deadline))
 
 
 class _OrgFacts(Facts):
@@ -1634,6 +1677,9 @@ def test_wave14c_lookup_organizations_brand_matches_and_fail_closed(plane):
         def lookup_profiles_with_siblings(self, **kwargs):
             return [], {}
 
+        def count_role_facts(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
+            return 0
+
     facts_obj = domain_intelligence.queries(plane[1], provenance=evidence.source_requirements(plane[0]))
     denied: set[str] = set()
 
@@ -1770,6 +1816,9 @@ def test_read_authorization_prepare_subset_isolates_revoked_with_single_confirm(
         class _StubProfiles:
             def lookup_profiles_with_siblings(self, **kwargs):
                 return [], {}
+
+            def count_role_facts(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
+                return 0
 
         class _StubBrandFacts(Facts):
             def brand_matches_summary(self, terms, *, limit=5, deadline=None):
@@ -2557,6 +2606,9 @@ def test_wave17c1_lookup_organizations_resorts_after_sibling_consolidation_and_p
                     p_sub_high_u.profile_key: (p_sub_high_n, {"zhejiang-zcy"}),
                 },
             )
+
+        def count_role_facts(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
+            return 0
 
     class _EmptyBrandFacts(Facts):
         def brand_matches_summary(self, terms, *, limit=5, deadline=None):
@@ -3577,6 +3629,9 @@ def test_prepare_subset_warm_denied_hints_restoration_and_heterogeneous_counts()
         def lookup_profiles_with_siblings(self, **kwargs):
             return [(p_a, {"zhejiang-zfcg"}), (p_b, {"beijing-ccgp"})], {}
 
+        def count_role_facts(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
+            return 0
+
     class _HetFacts(Facts):
         def __init__(self):
             self.by_sources_calls = []
@@ -3827,6 +3882,9 @@ def test_wave20_direct_admitted_sources_5tier_ranking_and_brand_award_count():
 
         def get_unambiguous_name_sibling(self, p, *, deadline=None):
             return None
+
+        def count_role_facts(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
+            return 0
 
         def lookup_profiles_with_siblings(self, **kwargs):
             return [

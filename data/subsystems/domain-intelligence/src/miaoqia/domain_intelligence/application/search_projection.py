@@ -128,9 +128,9 @@ def _sources(conn, fact):
     return _sources_from_closure(fact, closure)
 
 
-def _sources_batch(conn, facts, *, has_req_table: bool | None = None):
+def _sources_batch(conn, facts):
     public_facts = [f for f in facts if f["classification"] == "public"]
-    closures = requirements.read_batch(conn, public_facts, has_table=has_req_table)
+    closures = requirements.read_batch(conn, public_facts)
     out = {}
     for f in facts:
         if f["classification"] != "public":
@@ -678,14 +678,8 @@ class Projection:
         ).scalars().all()
         same_tx_singleton = False
         if after == "" and fact_version == 1 and len(dep_ids) == 1:
-            has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
-            res_guard = (
-                "AND NOT EXISTS (SELECT 1 FROM dom_notice_link_resolutions r "
-                "WHERE r.notice_id = :nid AND r.project_id = :pid AND r.status = 'confirmed')"
-                if has_res else ""
-            )
             same_tx_singleton = bool(conn.execute(
-                text(f"""
+                text("""
                     SELECT EXISTS (
                         SELECT 1 FROM dom_fact_versions vp
                         JOIN dom_fact_versions vn ON vn.fact_id = :nid AND vn.version = 1
@@ -700,7 +694,10 @@ class Projection:
                           AND fn.current_version = 1
                           AND vp.revision_ref = vn.revision_ref
                           AND vp.snapshot_ref = vn.snapshot_ref
-                          {res_guard}
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_notice_link_resolutions r
+                              WHERE r.notice_id = :nid AND r.project_id = :pid AND r.status = 'confirmed'
+                          )
                     )
                 """),
                 {"pid": fact_id, "nid": dep_ids[0]},
@@ -742,11 +739,6 @@ class Projection:
 
     def _prepare_notice_upsert(self, conn, data, after, deadline):
         fact_id = data["fact_id"]
-        has_clusters = conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
-        if not has_clusters:
-            self._lock_facts(conn, (fact_id,), deadline)
-            return self._prepare(conn, self._for_fact(conn, data), deadline)
-
         sibling_ids = conn.execute(
             text("""
                 SELECT m2.fact_id
@@ -826,24 +818,18 @@ class Projection:
         return [row] if supported else []
 
     def _for_source(self, conn, source_id, *, after, include_new):
-        has_clusters = conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
-        cluster_branch = (
-            """
-              UNION
-              SELECT m2.fact_id
-              FROM dom_project_cluster_members m1
-              JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
-              WHERE m1.source_id = :source
-            """
-            if has_clusters else ""
-        )
-        return conn.execute(text(_CURRENT + f"""
+        return conn.execute(text(_CURRENT + """
           WHERE f.id IN (
               SELECT fact_id FROM dom_search_projection WHERE source_ids @> ARRAY[:source]::text[]
               UNION
               SELECT r.fact_id FROM dom_version_requirements r
               JOIN dom_facts cf ON (cf.id,cf.current_version)=(r.fact_id,r.version)
-              WHERE :include_new AND (r.closure->'sources') @> jsonb_build_array(jsonb_build_object('source_id', :source)){cluster_branch}
+              WHERE :include_new AND (r.closure->'sources') @> jsonb_build_array(jsonb_build_object('source_id', :source))
+              UNION
+              SELECT m2.fact_id
+              FROM dom_project_cluster_members m1
+              JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
+              WHERE m1.source_id = :source
           )
           AND f.info_domain=:domain AND f.object_type=ANY(:types)
           AND f.id COLLATE "C" > :after
@@ -854,21 +840,6 @@ class Projection:
     def _prepare(self, conn, rows, deadline, *, trigger=None):
         versions, candidates = {}, []
         notice_ids = []
-        reg = (
-            conn.execute(text("""
-                SELECT
-                    to_regclass('public.dom_version_requirements') IS NOT NULL AS has_req,
-                    to_regclass('public.dom_project_cluster_members') IS NOT NULL AS has_clusters,
-                    to_regclass('public.dom_award_lines') IS NOT NULL AS has_al,
-                    to_regclass('public.dom_award_brand_lines') IS NOT NULL AS has_abl,
-                    to_regclass('public.dom_proc_notices_current') IS NOT NULL AS has_curr,
-                    to_regclass('public.dom_notice_link_resolutions') IS NOT NULL AS has_res
-            """)).mappings().one()
-            if rows else {
-                "has_req": False, "has_clusters": False, "has_al": False,
-                "has_abl": False, "has_curr": False, "has_res": False,
-            }
-        )
         facts_in_page = []
         kinds_in_page = []
         source_keys_by_fid: dict[str, str] = {}
@@ -887,7 +858,7 @@ class Projection:
                 notice_ids.append(fact_id)
 
         try:
-            sources_by_key = _sources_batch(conn, facts_in_page, has_req_table=bool(reg["has_req"]))
+            sources_by_key = _sources_batch(conn, facts_in_page)
         except ProvenanceIntegrityError as exc:
             raise ProjectionUnavailable("fixed source closure is inconsistent") from exc
         for fact, kind in zip(facts_in_page, kinds_in_page):
@@ -915,16 +886,15 @@ class Projection:
 
         if notice_ids:
             enrich_by_fid = fetch_notice_search_enrichments(conn, notice_ids)
-            if reg["has_curr"]:
-                for cr in conn.execute(
-                    text("""
-                        SELECT fact_id, project_id, published_at, published_at_source, published_at_estimated, first_observed_at
-                        FROM dom_proc_notices_current
-                        WHERE fact_id = ANY(:fids)
-                    """),
-                    {"fids": notice_ids},
-                ).mappings().all():
-                    curr_by_fid[str(cr["fact_id"])] = dict(cr)
+            for cr in conn.execute(
+                text("""
+                    SELECT fact_id, project_id, published_at, published_at_source, published_at_estimated, first_observed_at
+                    FROM dom_proc_notices_current
+                    WHERE fact_id = ANY(:fids)
+                """),
+                {"fids": notice_ids},
+            ).mappings().all():
+                curr_by_fid[str(cr["fact_id"])] = dict(cr)
 
             # Batch-resolve linked procurement_project_ids and project metadata/deadlines.
             # Prefer live non-retracted dom_proc_notices_current.project_id first so consolidated splits never fall back
@@ -952,28 +922,24 @@ class Projection:
                     ).scalars().all()
                     if isinstance(pid, str) and pid
                 }
-            res_join = (
-                "LEFT JOIN LATERAL ("
-                "  SELECT r.project_id FROM dom_notice_link_resolutions r "
-                "  JOIN dom_facts pf ON pf.id = r.project_id "
-                "  WHERE r.notice_id = req.fid AND r.notice_version = req.ver AND r.status = 'confirmed' "
-                "    AND NOT EXISTS ("
-                "        SELECT 1 FROM dom_fact_retractions fr "
-                "        WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version"
-                "    ) "
-                "  ORDER BY r.recorded_at DESC LIMIT 1"
-                ") res ON true"
-                if reg["has_res"] else "LEFT JOIN (SELECT CAST(NULL AS text) AS project_id) res ON true"
-            )
             ntc_pairs = [(f["id"], int(f["version"])) for f, kind, srcs in candidates if kind == "notice" and srcs]
             pid_by_nid: dict[str, str] = {}
             if ntc_pairs:
                 for lr in conn.execute(
-                    text(f"""
+                    text("""
                         SELECT req.fid,
                                COALESCE(res.project_id, lnk.project_id) AS project_id
                         FROM unnest(CAST(:fids AS text[]), CAST(:vers AS integer[])) AS req(fid, ver)
-                        {res_join}
+                        LEFT JOIN LATERAL (
+                          SELECT r.project_id FROM dom_notice_link_resolutions r
+                          JOIN dom_facts pf ON pf.id = r.project_id
+                          WHERE r.notice_id = req.fid AND r.notice_version = req.ver AND r.status = 'confirmed'
+                            AND NOT EXISTS (
+                                SELECT 1 FROM dom_fact_retractions fr
+                                WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                            )
+                          ORDER BY r.recorded_at DESC LIMIT 1
+                        ) res ON true
                         LEFT JOIN LATERAL (
                             SELECT l.project_id FROM dom_notice_links l
                             JOIN dom_facts pf ON pf.id = l.project_id
@@ -1017,7 +983,7 @@ class Projection:
                 ]
                 if valid_pp_docs:
                     pp_closures = requirements.read_batch(
-                        conn, [doc for _, doc in valid_pp_docs], has_table=bool(reg["has_req"])
+                        conn, [doc for _, doc in valid_pp_docs]
                     )
                     non_term_refs: list[tuple[str, str, int]] = []
                     for pid, doc in valid_pp_docs:
@@ -1094,7 +1060,7 @@ class Projection:
         al_by_cluster: dict[str, list[dict]] = {}
         abl_by_fact: dict[str, list[dict]] = {}
         al_sources: set[str] = set()
-        if notice_ids and reg["has_al"]:
+        if notice_ids:
             al_rows = conn.execute(
                 text("""
                     WITH seed_clusters AS (
@@ -1124,22 +1090,22 @@ class Projection:
                     al_by_cluster.setdefault(str(d["cluster_id"]), []).append(d)
                 if isinstance(d.get("source_id"), str) and d["source_id"]:
                     al_sources.add(d["source_id"])
-            if reg["has_abl"]:
-                abl_rows = conn.execute(
-                    text("""
-                        SELECT line_id, fact_id, fact_version, source_id, notice_type, cluster_id,
-                               is_content_dup, lot_key_norm, stage, stage_rank,
-                               is_stage_active, is_project_active, is_budget_active,
-                               brand, attribution_basis,
-                               budget_cny, max_price_cny, award_amount_cny, effective_amount_cny, candidate_rank1_amount_cny
-                        FROM dom_award_brand_lines
-                        WHERE fact_id = ANY(:fids)
-                    """),
-                    {"fids": notice_ids},
-                ).mappings().all()
-                for abr in abl_rows:
-                    d = dict(abr)
-                    abl_by_fact.setdefault(str(d["fact_id"]), []).append(d)
+        if notice_ids:
+            abl_rows = conn.execute(
+                text("""
+                    SELECT line_id, fact_id, fact_version, source_id, notice_type, cluster_id,
+                           is_content_dup, lot_key_norm, stage, stage_rank,
+                           is_stage_active, is_project_active, is_budget_active,
+                           brand, attribution_basis,
+                           budget_cny, max_price_cny, award_amount_cny, effective_amount_cny, candidate_rank1_amount_cny
+                    FROM dom_award_brand_lines
+                    WHERE fact_id = ANY(:fids)
+                """),
+                {"fids": notice_ids},
+            ).mappings().all()
+            for abr in abl_rows:
+                d = dict(abr)
+                abl_by_fact.setdefault(str(d["fact_id"]), []).append(d)
 
         # Only query dom_project_cluster_members for synthetic fixtures lacking dom_award_lines rows.
         fallback_fids = [
@@ -1149,29 +1115,23 @@ class Projection:
         fb_cluster_id_by_fact: dict[str, str] = {}
         fb_members_by_cluster: dict[str, list[dict]] = {}
         fb_sources: set[str] = set()
-        if fallback_fids and reg["has_clusters"]:
-            fb_curr_join = (
-                "LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id"
-                if reg["has_curr"] else ""
-            )
-            fb_curr_cols = (
-                "cur.published_at AS cur_published_at, cur.first_observed_at AS cur_first_observed_at, cur.project_stage AS cur_project_stage"
-                if reg["has_curr"] else "NULL::timestamptz AS cur_published_at, NULL::timestamptz AS cur_first_observed_at, NULL::text AS cur_project_stage"
-            )
+        if fallback_fids:
             fb_rows = conn.execute(
-                text(f"""
+                text("""
                     WITH target_clusters AS (
                         SELECT DISTINCT cluster_id
                         FROM dom_project_cluster_members
                         WHERE fact_id = ANY(:fids)
                     )
                     SELECT m.cluster_id, m.fact_id, m.source_id, m.is_content_dup,
-                           dv.content, {fb_curr_cols}
+                           dv.content, cur.published_at AS cur_published_at,
+                           cur.first_observed_at AS cur_first_observed_at,
+                           cur.project_stage AS cur_project_stage
                     FROM target_clusters tc
                     JOIN dom_project_cluster_members m ON m.cluster_id = tc.cluster_id
                     JOIN dom_facts df ON df.id = m.fact_id
                     JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
-                    {fb_curr_join}
+                    LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
                     WHERE dv.content->>'classification' = 'public'
                       AND dv.rights_tags = jsonb_build_array('public:' || m.source_id)
                 """),

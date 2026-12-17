@@ -909,7 +909,7 @@ def count_profile_role_facts(
 
 
 def list_org_aliases(conn: Connection, *, name_norm: str) -> list[str]:
-    if not name_norm or conn.execute(text("SELECT to_regclass('public.ent_canonical_aliases')")).scalar_one() is None:
+    if not name_norm:
         return []
     rows = conn.execute(
         text("""

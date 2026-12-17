@@ -40,12 +40,10 @@ def _resolve_excluded_sources(packs_dir: str, acq_dsn: str, *, allow_default_pac
         try:
             with acq_db.tx() as conn:
                 conn.execute(text("SET TRANSACTION READ ONLY"))
-                has_tbl = bool(conn.execute(text("SELECT to_regclass('acq_rights.public_source_state') IS NOT NULL")).scalar_one())
-                if has_tbl:
-                    rows = conn.execute(
-                        text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
-                    ).all()
-                    excluded.update(str(r[0]) for r in rows if r[0])
+                rows = conn.execute(
+                    text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
+                ).all()
+                excluded.update(str(r[0]) for r in rows if r[0])
             explicit = True
         finally:
             acq_db.close()

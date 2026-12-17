@@ -184,6 +184,34 @@ def check(root=ROOT) -> list[str]:
                 rel = str(path.relative_to(root))
                 for error in check_canon_table_isolation(path.read_text(), rel):
                     errors.append(f"{rel}:{error}")
+    for path in sorted((root / "data/subsystems").glob("*/src/**/*.py")):
+        rel = str(path.relative_to(root))
+        for lineno, line in enumerate(path.read_text().splitlines(), 1):
+            if "to_regclass" in line:
+                errors.append(f"{rel}:{lineno}: 禁止使用 to_regclass 运行时兜底（zero-trust schema）")
+    for guarded_rel in (
+        "data/runtimes/data/src/miaoqia/runtime_data/db_prune.py",
+        "data/runtimes/data/src/miaoqia/runtime_data/golden_bench.py",
+        "data/runtimes/data/src/miaoqia/runtime_data/award_lines_backfill.py",
+    ):
+        path = root / guarded_rel
+        if path.exists():
+            for lineno, line in enumerate(path.read_text().splitlines(), 1):
+                if "to_regclass" in line:
+                    errors.append(f"{guarded_rel}:{lineno}: 禁止使用 to_regclass 运行时兜底（zero-trust schema）")
+    rt_rel = "data/subsystems/domain-intelligence/src/miaoqia/domain_intelligence/application/read_transport.py"
+    rt_path = root / rt_rel
+    if rt_path.exists():
+        for node in ast.walk(ast.parse(rt_path.read_text())):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "hasattr"
+                and node.args
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in {"facts", "org_profiles"}
+            ):
+                errors.append(f"{rt_rel}:{node.lineno}: 禁止对 {node.args[0].id} 使用 hasattr 运行时兼容性垫片")
     return errors
 
 

@@ -116,18 +116,6 @@ _INSERT_BRAND_LINE_SQL = text("""
 """)
 
 
-def _award_lines_table_ready(conn: Connection) -> bool:
-    return conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None
-
-
-def _award_brand_lines_table_ready(conn: Connection) -> bool:
-    return conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None
-
-
-def _has_cluster_tables(conn: Connection) -> bool:
-    return conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
-
-
 def _advisory_lock_clusters(conn: Connection, cluster_ids: Sequence[str]) -> None:
     for cid in sorted({c for c in cluster_ids if c}):
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"awl:{cid}"})
@@ -141,7 +129,7 @@ def recompute_cluster_award_lines(
     acquire_locks: bool = True,
 ) -> int:
     """Re-evaluate intra-stage dedup, cross-stage supersession, and brand flags across one cluster in batched SQL."""
-    if not cluster_id or not _award_lines_table_ready(conn):
+    if not cluster_id:
         return 0
     if acquire_locks:
         _advisory_lock_clusters(conn, [cluster_id])
@@ -219,72 +207,71 @@ def recompute_cluster_award_lines(
             {"lids": lids, "lks": lks, "sas": sas, "pas": pas, "bas": bas, "sup_bys": sup_bys, "sup_reasons": sup_reasons},
         )
 
-    if _award_brand_lines_table_ready(conn):
-        conn.execute(
-            text("""
-                UPDATE dom_award_brand_lines AS b
-                SET lot_key_norm = lk_agg.lk,
-                    updated_at = now()
-                FROM (
-                    SELECT fact_id, min(lot_key_norm) AS lk
-                    FROM dom_award_lines
-                    WHERE cluster_id = :cid
-                    GROUP BY fact_id
-                    HAVING count(DISTINCT lot_key_norm) = 1
-                ) AS lk_agg
-                WHERE b.cluster_id = :cid
-                  AND b.fact_id = lk_agg.fact_id
-                  AND (b.lot_key_norm = '1' OR starts_with(b.lot_key_norm, '1::'))
-                  AND b.lot_key_norm IS DISTINCT FROM lk_agg.lk
-            """),
-            {"cid": cluster_id},
-        )
-        conn.execute(
-            text("""
-                WITH lot_agg AS (
-                    SELECT fact_id,
-                           lot_key_norm,
-                           bool_or(is_stage_active) AS sa,
-                           bool_or(is_project_active) AS pa,
-                           bool_or(is_budget_active) AS ba
-                    FROM dom_award_lines
-                    WHERE cluster_id = :cid
-                    GROUP BY fact_id, lot_key_norm
-                ),
-                fact_agg AS (
-                    SELECT fact_id,
-                           bool_or(is_stage_active) AS sa,
-                           bool_or(is_project_active) AS pa,
-                           bool_or(is_budget_active) AS ba
-                    FROM dom_award_lines
-                    WHERE cluster_id = :cid
-                    GROUP BY fact_id
-                ),
-                resolved AS (
-                    SELECT b2.line_id,
-                           COALESCE(la.sa, fa.sa) AS sa,
-                           COALESCE(la.pa, fa.pa) AS pa,
-                           COALESCE(la.ba, fa.ba) AS ba
-                    FROM dom_award_brand_lines b2
-                    JOIN fact_agg fa ON fa.fact_id = b2.fact_id
-                    LEFT JOIN lot_agg la ON la.fact_id = b2.fact_id AND la.lot_key_norm = b2.lot_key_norm
-                    WHERE b2.cluster_id = :cid
-                )
-                UPDATE dom_award_brand_lines AS b
-                SET is_stage_active = r.sa,
-                    is_project_active = r.pa,
-                    is_budget_active = r.ba,
-                    updated_at = now()
-                FROM resolved r
-                WHERE b.line_id = r.line_id
-                  AND (
-                      b.is_stage_active IS DISTINCT FROM r.sa
-                      OR b.is_project_active IS DISTINCT FROM r.pa
-                      OR b.is_budget_active IS DISTINCT FROM r.ba
-                  )
-            """),
-            {"cid": cluster_id},
-        )
+    conn.execute(
+        text("""
+            UPDATE dom_award_brand_lines AS b
+            SET lot_key_norm = lk_agg.lk,
+                updated_at = now()
+            FROM (
+                SELECT fact_id, min(lot_key_norm) AS lk
+                FROM dom_award_lines
+                WHERE cluster_id = :cid
+                GROUP BY fact_id
+                HAVING count(DISTINCT lot_key_norm) = 1
+            ) AS lk_agg
+            WHERE b.cluster_id = :cid
+              AND b.fact_id = lk_agg.fact_id
+              AND (b.lot_key_norm = '1' OR starts_with(b.lot_key_norm, '1::'))
+              AND b.lot_key_norm IS DISTINCT FROM lk_agg.lk
+        """),
+        {"cid": cluster_id},
+    )
+    conn.execute(
+        text("""
+            WITH lot_agg AS (
+                SELECT fact_id,
+                       lot_key_norm,
+                       bool_or(is_stage_active) AS sa,
+                       bool_or(is_project_active) AS pa,
+                       bool_or(is_budget_active) AS ba
+                FROM dom_award_lines
+                WHERE cluster_id = :cid
+                GROUP BY fact_id, lot_key_norm
+            ),
+            fact_agg AS (
+                SELECT fact_id,
+                       bool_or(is_stage_active) AS sa,
+                       bool_or(is_project_active) AS pa,
+                       bool_or(is_budget_active) AS ba
+                FROM dom_award_lines
+                WHERE cluster_id = :cid
+                GROUP BY fact_id
+            ),
+            resolved AS (
+                SELECT b2.line_id,
+                       COALESCE(la.sa, fa.sa) AS sa,
+                       COALESCE(la.pa, fa.pa) AS pa,
+                       COALESCE(la.ba, fa.ba) AS ba
+                FROM dom_award_brand_lines b2
+                JOIN fact_agg fa ON fa.fact_id = b2.fact_id
+                LEFT JOIN lot_agg la ON la.fact_id = b2.fact_id AND la.lot_key_norm = b2.lot_key_norm
+                WHERE b2.cluster_id = :cid
+            )
+            UPDATE dom_award_brand_lines AS b
+            SET is_stage_active = r.sa,
+                is_project_active = r.pa,
+                is_budget_active = r.ba,
+                updated_at = now()
+            FROM resolved r
+            WHERE b.line_id = r.line_id
+              AND (
+                  b.is_stage_active IS DISTINCT FROM r.sa
+                  OR b.is_project_active IS DISTINCT FROM r.pa
+                  OR b.is_budget_active IS DISTINCT FROM r.ba
+              )
+        """),
+        {"cid": cluster_id},
+    )
     return len(lids)
 
 
@@ -305,9 +292,6 @@ def sync_award_lines_for_notice(
     excluded_sources: AbstractSet[str] | None = None,
 ) -> dict:
     """Materialize dom_award_lines for a single notice fact_id and recompute affected clusters."""
-    if not _award_lines_table_ready(conn):
-        return {"lines_written": 0, "cluster_id": cluster_id, "recomputed_changes": 0}
-
     fact_id = str(fact["id"])
     prev_clusters = {
         str(r[0])
@@ -320,7 +304,7 @@ def sync_award_lines_for_notice(
 
     eff_cluster_id = cluster_id
     eff_is_dup = is_content_dup
-    if (eff_cluster_id is None or eff_is_dup is None) and _has_cluster_tables(conn):
+    if eff_cluster_id is None or eff_is_dup is None:
         m_row = conn.execute(
             text("SELECT cluster_id, is_content_dup FROM dom_project_cluster_members WHERE fact_id = :fid"),
             {"fid": fact_id},
@@ -378,23 +362,21 @@ def sync_award_lines_for_notice(
     for row in lines:
         conn.execute(_INSERT_AWARD_LINE_SQL, row)
 
-    brand_lines_written = 0
-    if _award_brand_lines_table_ready(conn):
-        brand_rows = extract_award_brand_lines(
-            fact_in,
-            source_id=source_id,
-            cluster_id=eff_cluster_id,
-            project_id=eff_project_id,
-            is_content_dup=bool(eff_is_dup),
-            outcome_rows=lines,
-            portal_published_on=portal_published_on,
-            first_observed_at=first_observed_at,
-            published_at_override=eff_pub_override,
-        )
-        conn.execute(text("DELETE FROM dom_award_brand_lines WHERE fact_id = :fid"), {"fid": fact_id})
-        for brow in brand_rows:
-            conn.execute(_INSERT_BRAND_LINE_SQL, brow)
-        brand_lines_written = len(brand_rows)
+    brand_rows = extract_award_brand_lines(
+        fact_in,
+        source_id=source_id,
+        cluster_id=eff_cluster_id,
+        project_id=eff_project_id,
+        is_content_dup=bool(eff_is_dup),
+        outcome_rows=lines,
+        portal_published_on=portal_published_on,
+        first_observed_at=first_observed_at,
+        published_at_override=eff_pub_override,
+    )
+    conn.execute(text("DELETE FROM dom_award_brand_lines WHERE fact_id = :fid"), {"fid": fact_id})
+    for brow in brand_rows:
+        conn.execute(_INSERT_BRAND_LINE_SQL, brow)
+    brand_lines_written = len(brand_rows)
 
     recomputed = 0
     if recompute_cluster:
@@ -454,19 +436,8 @@ def backfill_award_lines(
         take = min(batch_size, limit - scanned) if limit else batch_size
 
         with database.tx() as conn:
-            if not _award_lines_table_ready(conn):
-                raise RuntimeError("dom_award_lines table missing (run migration 0010 first)")
-            has_clusters = _has_cluster_tables(conn)
-            join_cluster = (
-                "LEFT JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id"
-                if has_clusters
-                else ""
-            )
-            cluster_cols = (
-                "m.cluster_id AS cluster_id, COALESCE(m.is_content_dup, false) AS is_content_dup"
-                if has_clusters
-                else "NULL::text AS cluster_id, false AS is_content_dup"
-            )
+            join_cluster = "LEFT JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id"
+            cluster_cols = "m.cluster_id AS cluster_id, COALESCE(m.is_content_dup, false) AS is_content_dup"
             missing_clause = (
                 "AND NOT EXISTS (SELECT 1 FROM dom_award_lines al WHERE al.fact_id = c.fact_id)"
                 if only_missing
@@ -566,25 +537,23 @@ def backfill_award_lines(
     alloc_breakdown: dict[str, int] = {}
     with database.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        if _award_lines_table_ready(conn):
-            summary_row = conn.execute(
-                text("""
-                    SELECT
-                        count(*) FILTER (WHERE is_stage_active) AS sa,
-                        count(*) FILTER (WHERE is_project_active) AS pa,
-                        count(*) FILTER (WHERE is_budget_active) AS ba
-                    FROM dom_award_lines
-                """)
-            ).one()
-            stage_active = int(summary_row[0] or 0)
-            project_active = int(summary_row[1] or 0)
-            budget_active = int(summary_row[2] or 0)
-            for am, cnt in conn.execute(
-                text("SELECT allocation_method, count(*) FROM dom_award_lines GROUP BY allocation_method ORDER BY count(*) DESC")
-            ).all():
-                alloc_breakdown[str(am)] = int(cnt)
-        if _award_brand_lines_table_ready(conn):
-            brand_rows_total = int(conn.execute(text("SELECT count(*) FROM dom_award_brand_lines")).scalar_one() or 0)
+        summary_row = conn.execute(
+            text("""
+                SELECT
+                    count(*) FILTER (WHERE is_stage_active) AS sa,
+                    count(*) FILTER (WHERE is_project_active) AS pa,
+                    count(*) FILTER (WHERE is_budget_active) AS ba
+                FROM dom_award_lines
+            """)
+        ).one()
+        stage_active = int(summary_row[0] or 0)
+        project_active = int(summary_row[1] or 0)
+        budget_active = int(summary_row[2] or 0)
+        for am, cnt in conn.execute(
+            text("SELECT allocation_method, count(*) FROM dom_award_lines GROUP BY allocation_method ORDER BY count(*) DESC")
+        ).all():
+            alloc_breakdown[str(am)] = int(cnt)
+        brand_rows_total = int(conn.execute(text("SELECT count(*) FROM dom_award_brand_lines")).scalar_one() or 0)
 
     return {
         "notices_scanned": scanned,
@@ -658,8 +627,6 @@ def repair_b2_award_lines(
     line_cursor = ""
     while True:
         with database.tx() as conn:
-            if not _award_lines_table_ready(conn):
-                raise RuntimeError("dom_award_lines table missing (run migration 0011 first)")
             target_lids = [
                 str(r[0])
                 for r in conn.execute(
@@ -695,12 +662,11 @@ def repair_b2_award_lines(
     with database.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
         fids: set[str] = set()
-        if _award_brand_lines_table_ready(conn):
-            for (fid,) in conn.execute(
-                text("SELECT DISTINCT fact_id FROM dom_award_brand_lines WHERE array_length(winner_org_ids, 1) > 1")
-            ).all():
-                if fid:
-                    fids.add(str(fid))
+        for (fid,) in conn.execute(
+            text("SELECT DISTINCT fact_id FROM dom_award_brand_lines WHERE array_length(winner_org_ids, 1) > 1")
+        ).all():
+            if fid:
+                fids.add(str(fid))
         buyer_sep_re = r"([、,，/;；&+\r\n]|(?:公司|院|局|委|校|厅|部|所|馆|站|社|行|学|处|心|署|办|会)[和及与])"
         for (fid,) in conn.execute(
             text("""
@@ -716,33 +682,32 @@ def repair_b2_award_lines(
         ).all():
             if fid:
                 fids.add(str(fid))
-        if _has_cluster_tables(conn):
-            hyph_lot_re = r"[A-Za-z]{1,12}[-_][0-9]{1,3}\s*(标段|标包|分包|包件|标项)"
-            for (fid,) in conn.execute(
-                text("""
-                    SELECT DISTINCT m.fact_id
-                    FROM dom_project_cluster_members m
-                    JOIN dom_proc_notices_current c ON c.fact_id = m.fact_id
-                    WHERE m.cluster_id IN (
-                        SELECT cluster_id
-                        FROM dom_project_cluster_members
-                        GROUP BY cluster_id
-                        HAVING count(*) >= 2
-                    )
-                      AND (
-                          c.title ~ :hyph_lot_re
-                          OR EXISTS (
-                              SELECT 1
-                              FROM dom_award_lines al
-                              WHERE al.fact_id = m.fact_id
-                                AND al.lot_name ~ :hyph_lot_re
-                          )
+        hyph_lot_re = r"[A-Za-z]{1,12}[-_][0-9]{1,3}\s*(标段|标包|分包|包件|标项)"
+        for (fid,) in conn.execute(
+            text("""
+                SELECT DISTINCT m.fact_id
+                FROM dom_project_cluster_members m
+                JOIN dom_proc_notices_current c ON c.fact_id = m.fact_id
+                WHERE m.cluster_id IN (
+                    SELECT cluster_id
+                    FROM dom_project_cluster_members
+                    GROUP BY cluster_id
+                    HAVING count(*) >= 2
+                )
+                  AND (
+                      c.title ~ :hyph_lot_re
+                      OR EXISTS (
+                          SELECT 1
+                          FROM dom_award_lines al
+                          WHERE al.fact_id = m.fact_id
+                            AND al.lot_name ~ :hyph_lot_re
                       )
-                """),
-                {"hyph_lot_re": hyph_lot_re},
-            ).all():
-                if fid:
-                    fids.add(str(fid))
+                  )
+            """),
+            {"hyph_lot_re": hyph_lot_re},
+        ).all():
+            if fid:
+                fids.add(str(fid))
 
     sorted_fids = sorted(fids)
     rebackfill = (
@@ -787,8 +752,6 @@ def recompute_excluded_clusters(
 
     with database.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        if not _award_lines_table_ready(conn):
-            raise RuntimeError("dom_award_lines table missing (run migration 0010 first)")
         if excl_list:
             cluster_ids = [
                 str(r[0])
@@ -841,8 +804,6 @@ def recompute_b23_clusters(
 
     with database.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        if not _award_lines_table_ready(conn):
-            raise RuntimeError("dom_award_lines table missing (run migration 0010 first)")
         cluster_ids = [
             str(r[0])
             for r in conn.execute(

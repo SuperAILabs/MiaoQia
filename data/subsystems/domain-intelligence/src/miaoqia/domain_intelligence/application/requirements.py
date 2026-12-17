@@ -11,8 +11,6 @@ def base(revision):
 
 
 def read(conn, fact):
-    if conn.execute(text("SELECT to_regclass('public.dom_version_requirements')")).scalar_one() is None:
-        raise Unbound("fact closure schema unavailable")
     row = conn.execute(text("SELECT * FROM dom_version_requirements WHERE fact_id=:i AND version=:v"),
                        {"i": fact["id"], "v": fact["version"]}).mappings().one_or_none()
     if row is None:
@@ -24,14 +22,10 @@ def read(conn, fact):
     return closure
 
 
-def read_batch(conn, facts, *, has_table: bool | None = None):
+def read_batch(conn, facts):
     """Fetch and verify dom_version_requirements rows for many fixed facts in one SQL round-trip."""
     if not facts:
         return {}
-    if has_table is None:
-        has_table = conn.execute(text("SELECT to_regclass('public.dom_version_requirements')")).scalar_one() is not None
-    if not has_table:
-        return {(f["id"], int(f["version"])): Unbound("fact closure schema unavailable") for f in facts}
     fids = [f["id"] for f in facts]
     vers = [int(f["version"]) for f in facts]
     rows = conn.execute(

@@ -22,7 +22,7 @@ from .source import validate_source
 from ..domain.notice_projection import extract_search_metadata_fields
 from ..domain.versions import META
 from .award_line_sync import AwardLineProjectSyncService
-from .clusters import _cluster_tables_ready, _emit_fact_upserted_outbox
+from .clusters import _emit_fact_upserted_outbox
 from .current_notices import upsert_proc_notice_current
 from .facts import fact_version
 from .projects import (
@@ -36,7 +36,6 @@ from .projects import (
     _member_order_dt,
     _next_unused_resolution_rule,
     _no_conflicting_uscc,
-    _project_key_aliases_ready,
     _selected_title_member,
     _sync_notices_current_project,
     _valid_project_code_obj,
@@ -141,7 +140,6 @@ def _repair_confirmed_current_links(
             if not confirmed_pid:
                 continue
             with database.tx() as conn:
-                cluster_ready = _cluster_tables_ready(conn)
                 conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + confirmed_pid})
                 prev = fact_version(conn, confirmed_pid)
                 if prev is not None and conn.execute(
@@ -177,15 +175,14 @@ def _repair_confirmed_current_links(
                     ).scalars().all()
                     _sync_notices_current_project(conn, confirmed_pid, prev, members=members)
                     _emit_fact_upserted_outbox(conn, [nid])
-                    if cluster_ready:
-                        conn.execute(
-                            text("""
-                                UPDATE dom_notice_canonical_keys
-                                SET project_id = :pid, updated_at = now()
-                                WHERE fact_id = :fid AND project_id IS NULL
-                            """),
-                            {"pid": confirmed_pid, "fid": nid},
-                        )
+                    conn.execute(
+                        text("""
+                            UPDATE dom_notice_canonical_keys
+                            SET project_id = :pid, updated_at = now()
+                            WHERE fact_id = :fid AND project_id IS NULL
+                        """),
+                        {"pid": confirmed_pid, "fid": nid},
+                    )
                     repaired += 1
                     continue
 
@@ -223,15 +220,14 @@ def _repair_confirmed_current_links(
                         ).scalars().all()
                         _sync_notices_current_project(conn, other_pid, other_prev, members=other_members)
                         _emit_fact_upserted_outbox(conn, [nid])
-                        if cluster_ready:
-                            conn.execute(
-                                text("""
-                                    UPDATE dom_notice_canonical_keys
-                                    SET project_id = :pid, updated_at = now()
-                                    WHERE fact_id = :fid AND project_id IS NULL
-                                """),
-                                {"pid": other_pid, "fid": nid},
-                            )
+                        conn.execute(
+                            text("""
+                                UPDATE dom_notice_canonical_keys
+                                SET project_id = :pid, updated_at = now()
+                                WHERE fact_id = :fid AND project_id IS NULL
+                            """),
+                            {"pid": other_pid, "fid": nid},
+                        )
                         repaired += 1
                         continue
 
@@ -281,15 +277,14 @@ def _repair_confirmed_current_links(
                 active = written or prev
                 _sync_notices_current_project(conn, confirmed_pid, active, members=members)
                 _emit_fact_upserted_outbox(conn, [nid])
-                if cluster_ready:
-                    conn.execute(
-                        text("""
-                            UPDATE dom_notice_canonical_keys
-                            SET project_id = :pid, updated_at = now()
-                            WHERE fact_id = :fid AND project_id IS NULL
-                        """),
-                        {"pid": confirmed_pid, "fid": nid},
-                    )
+                conn.execute(
+                    text("""
+                        UPDATE dom_notice_canonical_keys
+                        SET project_id = :pid, updated_at = now()
+                        WHERE fact_id = :fid AND project_id IS NULL
+                    """),
+                    {"pid": confirmed_pid, "fid": nid},
+                )
                 repaired += 1
     return repaired
 
@@ -1195,7 +1190,7 @@ def _consolidate_group(
             outcome = retract_or_shrink_project(conn, src_pid, reason_code="project_consolidated")
             if outcome == "retracted":
                 retracted_pids.append(src_pid)
-        if retracted_pids and _project_key_aliases_ready(conn):
+        if retracted_pids:
             old_keys = conn.execute(
                 text("""
                     SELECT namespace, buyer_key, project_code
@@ -1264,13 +1259,11 @@ def consolidate_split_projects(
     consolidated_projects = 0
     moved_notices = 0
     cursor = after
-    has_res = False
+    has_res = True
 
     if not dry_run:
         while True:
             with database.tx() as conn:
-                if not _cluster_tables_ready(conn):
-                    break
                 synced = conn.execute(
                     text("""
                         WITH drifted AS (
@@ -1293,9 +1286,6 @@ def consolidate_split_projects(
     while limit == 0 or scanned_clusters < limit:
         fetch = batch_size if limit == 0 else min(batch_size, limit - scanned_clusters)
         with database.tx() as conn:
-            if not _cluster_tables_ready(conn):
-                break
-            has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions') IS NOT NULL")).scalar_one()
             split_clusters = conn.execute(
                 text("""
                     WITH split_cids AS (
@@ -1383,9 +1373,6 @@ def consolidate_split_projects(
     while limit == 0 or scanned_clusters < limit:
         fetch = batch_size if limit == 0 else min(batch_size, limit - scanned_clusters)
         with database.tx() as conn:
-            if not _cluster_tables_ready(conn):
-                break
-            has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions') IS NOT NULL")).scalar_one()
             p1b_clusters = conn.execute(
                 text("""
                     WITH p1b_cids AS (
@@ -1478,9 +1465,6 @@ def consolidate_split_projects(
     while limit == 0 or scanned_clusters < limit:
         fetch = batch_size if limit == 0 else min(batch_size, limit - scanned_clusters)
         with database.tx() as conn:
-            if not _cluster_tables_ready(conn):
-                break
-            has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions') IS NOT NULL")).scalar_one()
             cross_split_clusters = conn.execute(
                 text("""
                     WITH cross_split_cids AS (
@@ -1574,9 +1558,6 @@ def consolidate_split_projects(
     while limit == 0 or scanned_clusters < limit:
         fetch = batch_size if limit == 0 else min(batch_size, limit - scanned_clusters)
         with database.tx() as conn:
-            if not _cluster_tables_ready(conn):
-                break
-            has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions') IS NOT NULL")).scalar_one()
             cross2b_clusters = conn.execute(
                 text("""
                     WITH base_splits AS (

@@ -95,7 +95,7 @@ tier_a_brands:
     aliases: [曙光, 中科曙光, Sugon]
     strong_text_aliases: [中科曙光, Sugon]
     owner_orgs: [曙光信息产业股份有限公司]
-    exclude_patterns: ["曙光(?:医院|路|街|道|巷|桥|村|镇|乡|区|县|市|园|苑|社区|小学|中学|学校|大学|农场|林场|水库|电站|大厦|广场|小区|新村|花园|门诊|院区)"]
+    exclude_patterns: ["曙光(?:[路街道巷桥村镇乡区县市园苑]|医院|社区|[小中]学|学校|大学|[农林]场|水库|电站|大厦|广场|小区|新村|花园|门诊|院区)"]
   - canonical: 超聚变
     aliases: [超聚变, xFusion]
     strong_text_aliases: [超聚变, xFusion]

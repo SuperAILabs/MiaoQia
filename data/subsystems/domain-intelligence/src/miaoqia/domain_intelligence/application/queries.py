@@ -386,28 +386,12 @@ class Queries:
         self.database = database
         self.allowed = allowed
         self._collect_requirements = None
-        self._has_cur_table = False
-        self._has_cluster_tables = False
-        self._has_res_table = False
-        self._has_req_table = False
 
     def _detect_read_tables(self, conn) -> tuple[bool, bool]:
-        if not self._has_cur_table:
-            self._has_cur_table = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
-        if not self._has_cluster_tables:
-            self._has_cluster_tables = (
-                conn.execute(text("SELECT to_regclass('public.dom_project_cluster_members')")).scalar_one() is not None
-                and conn.execute(text("SELECT to_regclass('public.dom_notice_canonical_keys')")).scalar_one() is not None
-            )
-        return self._has_cur_table, self._has_cluster_tables
+        return True, True
 
     def _detect_opt_tables(self, conn) -> tuple[bool, bool, bool, bool]:
-        has_cur, has_clusters = self._detect_read_tables(conn)
-        if not self._has_res_table:
-            self._has_res_table = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
-        if not self._has_req_table:
-            self._has_req_table = conn.execute(text("SELECT to_regclass('public.dom_version_requirements')")).scalar_one() is not None
-        return has_cur, has_clusters, self._has_res_table, self._has_req_table
+        return True, True, True, True
 
     def _require_access(self):
         context = reqctx.current()
@@ -537,7 +521,7 @@ class Queries:
                     if isinstance(r, dict) and isinstance(r.get("id"), str)
                 ] or list(project_fact.get("notice_ids") or ())
 
-            if member_ids and conn.execute(text("SELECT to_regclass('public.dom_notice_canonical_keys')")).scalar_one() is not None:
+            if member_ids:
                 cur_join = "LEFT JOIN dom_proc_notices_current cur2 ON cur2.fact_id = k2.fact_id" if has_cur else ""
                 proj_expr = "COALESCE(k2.project_id, cur2.project_id)" if has_cur else "k2.project_id"
                 ck_rows = conn.execute(
@@ -809,7 +793,7 @@ class Queries:
                         continue
                 eligible_cfacts.append((cpid, cfact))
             closures_by_key = requirements.read_batch(
-                conn, [cf for _, cf in eligible_cfacts], has_table=has_req,
+                conn, [cf for _, cf in eligible_cfacts],
             )
             for cpid, cfact in eligible_cfacts:
                 c_res = closures_by_key.get((cfact["id"], int(cfact["version"])))
@@ -1367,18 +1351,15 @@ class Queries:
         from . import requirements
 
         notice_id, notice_ver = fact["id"], fact["version"]
-        project_id = None
-        has_res = conn.execute(text("SELECT to_regclass('public.dom_notice_link_resolutions')")).scalar_one() is not None
-        if has_res:
-            project_id = conn.execute(
-                text("""
-                    SELECT project_id FROM dom_notice_link_resolutions
-                    WHERE notice_id = :n AND notice_version = :v AND status = 'confirmed' AND project_id IS NOT NULL
-                      AND (CAST(:r AS timestamptz) IS NULL OR recorded_at <= :r)
-                    ORDER BY recorded_at DESC LIMIT 1
-                """),
-                {"n": notice_id, "v": notice_ver, "r": basis.recorded_cutoff},
-            ).scalar_one_or_none()
+        project_id = conn.execute(
+            text("""
+                SELECT project_id FROM dom_notice_link_resolutions
+                WHERE notice_id = :n AND notice_version = :v AND status = 'confirmed' AND project_id IS NOT NULL
+                  AND (CAST(:r AS timestamptz) IS NULL OR recorded_at <= :r)
+                ORDER BY recorded_at DESC LIMIT 1
+            """),
+            {"n": notice_id, "v": notice_ver, "r": basis.recorded_cutoff},
+        ).scalar_one_or_none()
         if project_id is None:
             project_id = conn.execute(
                 text("""
@@ -1389,11 +1370,10 @@ class Queries:
                 {"n": notice_id, "v": notice_ver},
             ).scalar_one_or_none()
         if project_id is None and basis.view == "current":
-            if conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None:
-                project_id = conn.execute(
-                    text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :n AND project_id IS NOT NULL LIMIT 1"),
-                    {"n": notice_id},
-                ).scalar_one_or_none()
+            project_id = conn.execute(
+                text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :n AND project_id IS NOT NULL LIMIT 1"),
+                {"n": notice_id},
+            ).scalar_one_or_none()
         if not project_id:
             return None
 
@@ -3205,8 +3185,7 @@ class Queries:
         out: dict[str, list[str]] = {}
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            has_cur = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None
-            if recorded_cutoff is None and has_cur:
+            if recorded_cutoff is None:
                 rows = conn.execute(
                     text("""
                         SELECT cur.project_id, cur.brands
@@ -3225,7 +3204,7 @@ class Queries:
                     for b in brands_arr:
                         if isinstance(b, str) and b and b not in bucket and len(bucket) < 32:
                             bucket.append(b)
-            if not out and conn.execute(text("SELECT to_regclass('public.dom_project_dependencies')")).scalar_one() is not None:
+            if not out:
                 dep_rows = conn.execute(
                     text("""
                         SELECT DISTINCT ON (d.project_id, df.id)

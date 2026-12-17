@@ -120,16 +120,6 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str) -> dict | No
     }
 
 
-def _cluster_tables_ready(conn: Connection) -> bool:
-    return bool(
-        conn.execute(text("SELECT to_regclass('public.dom_notice_canonical_keys') IS NOT NULL")).scalar_one()
-    )
-
-
-def _buyer_alias_table_ready(conn: Connection) -> bool:
-    return bool(conn.execute(text("SELECT to_regclass('public.dom_buyer_aliases') IS NOT NULL")).scalar_one())
-
-
 def upsert_buyer_alias(
     conn: Connection,
     *,
@@ -142,7 +132,7 @@ def upsert_buyer_alias(
         return
     uscc = (buyer.get("uscc") or "").strip()
     norm_name = normalize_buyer_equiv_name(buyer.get("name_raw"))
-    if not uscc or not norm_name or not _buyer_alias_table_ready(conn):
+    if not uscc or not norm_name:
         return
     conn.execute(
         text("""
@@ -161,7 +151,7 @@ def resolve_buyer_uscc(
     province_prefix: str = "",
 ) -> str | None:
     """Return unique USCC for normalized buyer name (province-scoped first, then global if unambiguous)."""
-    if not norm_name or not _buyer_alias_table_ready(conn):
+    if not norm_name:
         return None
     if province_prefix:
         rows = conn.execute(
@@ -389,8 +379,6 @@ def _sync_award_lines_cluster_state(
     acquire_locks: bool = True,
 ) -> None:
     """Keep dom_award_lines / dom_award_brand_lines aligned after cluster assignment, split, or dedup flip."""
-    if conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is None:
-        return
     from .award_lines import recompute_cluster_award_lines
 
     conn.execute(
@@ -404,18 +392,17 @@ def _sync_award_lines_cluster_state(
         """),
         {"target": target_cid, "dup": is_content_dup, "fid": fact_id},
     )
-    if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
-        conn.execute(
-            text("""
-                UPDATE dom_award_brand_lines
-                SET cluster_id = :target,
-                    is_content_dup = :dup,
-                    updated_at = now()
-                WHERE fact_id = :fid
-                  AND (cluster_id IS DISTINCT FROM :target OR is_content_dup IS DISTINCT FROM :dup)
-            """),
-            {"target": target_cid, "dup": is_content_dup, "fid": fact_id},
-        )
+    conn.execute(
+        text("""
+            UPDATE dom_award_brand_lines
+            SET cluster_id = :target,
+                is_content_dup = :dup,
+                updated_at = now()
+            WHERE fact_id = :fid
+              AND (cluster_id IS DISTINCT FROM :target OR is_content_dup IS DISTINCT FROM :dup)
+        """),
+        {"target": target_cid, "dup": is_content_dup, "fid": fact_id},
+    )
     recompute_cluster_award_lines(conn, target_cid, acquire_locks=acquire_locks)
     for ocid in sorted({c for c in old_cids if c and c != target_cid}):
         if conn.execute(text("SELECT 1 FROM dom_project_clusters WHERE cluster_id = :c"), {"c": ocid}).first():
@@ -434,16 +421,6 @@ def cluster_notice(
     acquire_locks: bool = True,
 ) -> dict:
     """Persistently assign/merge a materialized notice into dom_project_clusters."""
-    if not _cluster_tables_ready(conn):
-        return {
-            "cluster_id": None,
-            "is_content_dup": False,
-            "previous_cluster_id": None,
-            "was_content_dup": False,
-            "rep_changed": False,
-            "merged_from_clusters": [],
-        }
-
     fact_id = fact["id"]
     is_pure_public = (
         fact.get("classification") == "public"
@@ -462,12 +439,10 @@ def cluster_notice(
             conn.execute(text("DELETE FROM dom_project_cluster_members WHERE fact_id = :fid"), {"fid": fact_id})
             conn.execute(text("DELETE FROM dom_notice_canonical_keys WHERE fact_id = :fid"), {"fid": fact_id})
             _recompute_or_delete_cluster(conn, prev_cid)
-            if conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
-                from .award_lines import recompute_cluster_award_lines
-                conn.execute(text("DELETE FROM dom_award_lines WHERE fact_id = :fid"), {"fid": fact_id})
-                if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
-                    conn.execute(text("DELETE FROM dom_award_brand_lines WHERE fact_id = :fid"), {"fid": fact_id})
-                recompute_cluster_award_lines(conn, prev_cid, acquire_locks=acquire_locks)
+            from .award_lines import recompute_cluster_award_lines
+            conn.execute(text("DELETE FROM dom_award_lines WHERE fact_id = :fid"), {"fid": fact_id})
+            conn.execute(text("DELETE FROM dom_award_brand_lines WHERE fact_id = :fid"), {"fid": fact_id})
+            recompute_cluster_award_lines(conn, prev_cid, acquire_locks=acquire_locks)
         return {
             "cluster_id": None,
             "is_content_dup": False,
@@ -587,17 +562,14 @@ def cluster_notice(
             amt_d = Decimal(str(raw_amt)) if isinstance(raw_amt, (int, float)) and raw_amt > 0 else None
             bgt_d = Decimal(str(raw_bgt)) if isinstance(raw_bgt, (int, float)) and raw_bgt > 0 else None
         else:
-            has_cur = bool(conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current') IS NOT NULL")).scalar_one())
-            row = None
-            if has_cur:
-                row = conn.execute(
-                    text("""
-                        SELECT winner_names, award_amount_cny, budget_cny
-                        FROM dom_proc_notices_current
-                        WHERE fact_id = :fid
-                    """),
-                    {"fid": fid_key},
-                ).first()
+            row = conn.execute(
+                text("""
+                    SELECT winner_names, award_amount_cny, budget_cny
+                    FROM dom_proc_notices_current
+                    WHERE fact_id = :fid
+                """),
+                {"fid": fid_key},
+            ).first()
             if row is not None:
                 for wn in row.winner_names or ():
                     cw = _canon.clean_org_name(wn)
@@ -1579,22 +1551,19 @@ def _pair_is_cluster_split_conflict(a: dict, b: dict, *, has_whole_project_paren
 
 
 def _find_conflicting_clusters(conn: Connection) -> list[dict]:
-    has_curr = conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current') IS NOT NULL")).scalar_one()
-    curr_select = "cur.title AS raw_title" if has_curr else "NULL::text AS raw_title"
-    curr_join = "LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id" if has_curr else ""
     rows = conn.execute(
-        text(f"""
+        text("""
             SELECT m.cluster_id, m.match_rule, m.is_content_dup,
                    k.fact_id, k.source_id, k.source_tier, k.stage_bucket, k.scope,
                    k.region_code, k.province_prefix, k.code_norm, k.code_base_norm,
                    k.subproject_token, k.code_high_entropy, k.buyer_equiv_key, k.buyer_name_norm,
                    k.core_title_norm, k.title_stem_len, k.body_sha256, k.body_simhash,
                    k.effective_pub_at, k.orig_ref_code, k.orig_ref_title, k.project_id,
-                   {curr_select}
+                   cur.title AS raw_title
             FROM dom_project_cluster_members m
             JOIN dom_project_clusters c ON c.cluster_id = m.cluster_id
             JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
-            {curr_join}
+            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
             WHERE c.member_count > 1
             ORDER BY m.cluster_id COLLATE "C" ASC, k.fact_id COLLATE "C" ASC
         """)
@@ -1732,16 +1701,14 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
                 conn.execute(text("DELETE FROM dom_project_cluster_members WHERE cluster_id = :cid"), {"cid": cid})
                 conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :cid"), {"cid": cid})
                 conn.execute(text("DELETE FROM dom_notice_canonical_keys WHERE fact_id = ANY(:fids)"), {"fids": member_fids})
-                if conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
-                    conn.execute(
-                        text("UPDATE dom_award_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
-                        {"fids": member_fids},
-                    )
-                    if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
-                        conn.execute(
-                            text("UPDATE dom_award_brand_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
-                            {"fids": member_fids},
-                        )
+                conn.execute(
+                    text("UPDATE dom_award_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                    {"fids": member_fids},
+                )
+                conn.execute(
+                    text("UPDATE dom_award_brand_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                    {"fids": member_fids},
+                )
                 new_cids: set[str] = set()
                 direct_fids: set[str] = set()
                 for r in member_rows:
@@ -1797,7 +1764,7 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
 def _emit_fact_upserted_outbox(conn: Connection, fact_ids: list[str] | tuple[str, ...]) -> int:
     """Append domain.fact.upserted.v1 events inside the active transaction for cluster re-projection."""
     uniq = sorted({fid for fid in fact_ids if isinstance(fid, str) and fid})
-    if not uniq or conn.execute(text("SELECT to_regclass('public.kernel_outbox')")).scalar_one() is None:
+    if not uniq:
         return 0
     from miaoqia.kernel import outbox, payloads
     from ..api import FACT_UPSERTED
@@ -1850,7 +1817,7 @@ def _enrich_merged_pair_samples(conn: Connection, raw_pairs: list[dict]) -> list
         if isinstance(fid, str) and fid
     })
     meta_by_fid: dict[str, dict] = {}
-    if fids and conn.execute(text("SELECT to_regclass('public.dom_proc_notices_current')")).scalar_one() is not None:
+    if fids:
         rows = conn.execute(
             text("""
                 SELECT fact_id, source_id, notice_type, title, project_code, buyer_name
@@ -1903,16 +1870,14 @@ def _apply_cluster_merge(
         text("UPDATE dom_project_cluster_members SET cluster_id = :target WHERE cluster_id = :other"),
         {"target": target_cid, "other": other_cid},
     )
-    if conn.execute(text("SELECT to_regclass('public.dom_award_lines')")).scalar_one() is not None:
-        conn.execute(
-            text("UPDATE dom_award_lines SET cluster_id = :target WHERE cluster_id = :other"),
-            {"target": target_cid, "other": other_cid},
-        )
-        if conn.execute(text("SELECT to_regclass('public.dom_award_brand_lines')")).scalar_one() is not None:
-            conn.execute(
-                text("UPDATE dom_award_brand_lines SET cluster_id = :target WHERE cluster_id = :other"),
-                {"target": target_cid, "other": other_cid},
-            )
+    conn.execute(
+        text("UPDATE dom_award_lines SET cluster_id = :target WHERE cluster_id = :other"),
+        {"target": target_cid, "other": other_cid},
+    )
+    conn.execute(
+        text("UPDATE dom_award_brand_lines SET cluster_id = :target WHERE cluster_id = :other"),
+        {"target": target_cid, "other": other_cid},
+    )
     conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :other"), {"other": other_cid})
     _log_cluster_event(
         conn,
@@ -1932,14 +1897,6 @@ def unify_project_clusters(
     acquire_locks: bool = True,
 ) -> dict:
     """Unify pure-public project clusters whose members already share a canonical pp_* project_id."""
-    if not _cluster_tables_ready(conn):
-        return {
-            "unified_projects": 0,
-            "clusters_merged": 0,
-            "merged_pairs": [],
-            "outbox_emitted": 0,
-        }
-
     split_groups = conn.execute(
         text("""
             SELECT k.project_id,
