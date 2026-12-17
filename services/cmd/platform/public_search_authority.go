@@ -173,7 +173,7 @@ func (a publicSearchAuthority) WarmSourceHealth(ctx context.Context) {
 	if _, ok := a.reader.(dataread.CapabilitiesReader); !ok || a.reader == nil {
 		return
 	}
-	a.refreshSourceHealth(reqctx.Service(ctx, publicSearchAPI), 3*time.Second)
+	a.refreshSourceHealth(reqctx.Service(ctx, publicSearchAPI), 5*time.Second)
 }
 
 func (a publicSearchAuthority) SourceHealth(ctx context.Context) (*searchapi.PublicCoverageSourceHealth, int) {
@@ -185,13 +185,13 @@ func (a publicSearchAuthority) SourceHealth(ctx context.Context) (*searchapi.Pub
 		return nil, 0
 	}
 	if a.healthCache == nil {
-		return a.refreshSourceHealth(ctx, 2500*time.Millisecond)
+		return a.refreshSourceHealth(ctx, 4*time.Second)
 	}
 	if cached, cfgActive, hit, stale := a.healthCache.getWithStale(a.healthCache.clockNow()); hit {
 		if stale && a.healthCache.refreshing.CompareAndSwap(false, true) {
 			go func() {
 				defer a.healthCache.refreshing.Store(false)
-				a.refreshSourceHealth(reqctx.Service(context.Background(), publicSearchAPI), 2500*time.Millisecond)
+				a.refreshSourceHealth(reqctx.Service(context.Background(), publicSearchAPI), 4*time.Second)
 			}()
 		}
 		return cached, cfgActive
@@ -202,7 +202,7 @@ func (a publicSearchAuthority) SourceHealth(ctx context.Context) (*searchapi.Pub
 	}
 	ch := make(chan healthRes, 1)
 	go func() {
-		summary, cfgActive := a.refreshSourceHealth(ctx, 2500*time.Millisecond)
+		summary, cfgActive := a.refreshSourceHealth(ctx, 4*time.Second)
 		ch <- healthRes{summary: summary, cfgActive: cfgActive}
 	}()
 	timer := time.NewTimer(450 * time.Millisecond)

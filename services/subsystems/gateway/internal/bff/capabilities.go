@@ -11,7 +11,7 @@ import (
 const (
 	capabilitiesCacheTTL     = 45 * time.Second
 	capabilitiesDegradedTTL  = 10 * time.Second
-	capabilitiesFetchWait    = 1800 * time.Millisecond
+	capabilitiesFetchWait    = 3000 * time.Millisecond
 )
 
 // ExternalDomainCapability 描述外部信息域在本实例上的实时连通状态。
