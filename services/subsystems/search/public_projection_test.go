@@ -896,3 +896,68 @@ func TestCommit3BContinuedPublicEventAcceptsNoticesAndProjects(t *testing.T) {
 		}
 	}
 }
+
+func TestBeginBuildCoordinatesWithPublicProjectionAdvisoryLock(t *testing.T) {
+	dsn := os.Getenv("MIAOQIA_TEST_PG")
+	if dsn == "" {
+		t.Skip("未设置 MIAOQIA_TEST_PG")
+	}
+	database := publicProjectionDB(t, dsn)
+	osStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"acknowledged":true}`))
+	}))
+	t.Cleanup(osStub.Close)
+	index, err := NewPublicOpenSearch(osStub.URL, "test-"+randomPublicID(), osStub.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := publicProjectionFunc(func(context.Context, outbox.Envelope) ([]PublicMutation, error) { return nil, nil })
+	projector, err := NewPublicProjector(database, index, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.Service(t.Context(), "search")
+	basis := PublicBuildBasis{
+		SnapshotID: "snap-lock-coord",
+		AsOf:       time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC),
+		ReplayStart: PublicOffsets{
+			"public.evidence":    {0: 0},
+			"public.domain":      {0: 1},
+			"public.entity":      {0: 0},
+			"public.acquisition": {0: 0},
+		},
+	}
+
+	// Hold the shared sea_public advisory lock from a competing session (simulating mq-db-prune).
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(714423091892431::bigint)`); err != nil {
+		t.Fatal(err)
+	}
+	locked := true
+	defer func() {
+		if locked {
+			_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(714423091892431::bigint)`)
+		}
+	}()
+
+	blockedCtx, blockedCancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer blockedCancel()
+	if _, err := projector.BeginBuild(blockedCtx, basis); err == nil {
+		t.Fatal("expected BeginBuild to block while sea_public advisory lock 714423091892431 is held")
+	}
+
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_unlock(714423091892431::bigint)`); err != nil {
+		t.Fatal(err)
+	}
+	locked = false
+
+	gen, err := projector.BeginBuild(ctx, basis)
+	if err != nil || gen == "" {
+		t.Fatalf("expected BeginBuild to succeed once lock released, got gen=%q err=%v", gen, err)
+	}
+}

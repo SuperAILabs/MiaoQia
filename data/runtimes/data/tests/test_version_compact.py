@@ -15,12 +15,15 @@ import pytest
 
 from miaoqia import domain_intelligence, evidence
 from miaoqia.kernel import db, ids, reqctx
+from miaoqia.runtime_data.heavy_disk_lock import HeavyDiskLockError, acquire_heavy_disk_lock
 from miaoqia.runtime_data.invariant_gate import check_inv01_evidence_integrity
 from miaoqia.runtime_data.version_compact import (
     ALL_TABLE_SPECS,
     LocalArchiveSink,
+    S3ArchiveSink,
     main as cli_main,
     run_version_compaction,
+    verify_cold_archive,
 )
 
 REPO = Path(__file__).resolve().parents[4]
@@ -465,4 +468,157 @@ def test_c1_aborts_on_pk_fingerprint_drift_and_active_writers(c1_dbs, tmp_path: 
                 writer_roles_by_db={"dom": (app_role,)},
             )
     assert not list((tmp_path / "writer-abort").rglob("*"))
+
+
+def test_version_compact_rejects_when_heavy_disk_lock_held(c1_dbs, tmp_path: Path):
+    """Stage 0A Lock B: mq-version-compact --execute refuses concurrent run while mq-search-build holds lock."""
+    _seed_c1_fixture(c1_dbs)
+    lock_path = tmp_path / "heavy-disk.lock"
+    arch_dir = tmp_path / "locked-arch"
+    sink = LocalArchiveSink(arch_dir, "locked")
+    with acquire_heavy_disk_lock("mq-search-build", lock_path=lock_path):
+        with pytest.raises(HeavyDiskLockError, match="mq-search-build"):
+            run_version_compaction(
+                dom_owner_dsn=c1_dbs["dom_owner"],
+                evd_owner_dsn=c1_dbs["evd_owner"],
+                packs_dir=PACKS_DIR,
+                sink=sink,
+                tables=["dom_fact_versions"],
+                execute=True,
+                disk_path=tmp_path,
+                min_free_headroom_bytes=1024,
+                writer_roles_by_db={},
+                heavy_disk_lock_path=lock_path,
+            )
+    assert not list(arch_dir.rglob("*"))
+
+
+def test_c1_cold_archive_readback_integrity_and_tamper_detection_real_pg(c1_dbs, tmp_path: Path):
+    """Stage 0A.3: Cold archive readback verifies md5_64x2 PK parity, record lookup, and detects tampering."""
+    _seed_c1_fixture(c1_dbs)
+    arch_dir = tmp_path / "cold-arch"
+    prefix = "c1-test"
+    sink = LocalArchiveSink(arch_dir, prefix)
+    lock_path = tmp_path / "heavy-disk.lock"
+
+    report = run_version_compaction(
+        dom_owner_dsn=c1_dbs["dom_owner"],
+        evd_owner_dsn=c1_dbs["evd_owner"],
+        packs_dir=PACKS_DIR,
+        sink=sink,
+        tables=None,
+        execute=True,
+        disk_path=tmp_path,
+        min_free_headroom_bytes=1024,
+        writer_roles_by_db={},
+        heavy_disk_lock_path=lock_path,
+    )
+    tbl_rep = next(t for t in report["tables"] if t["table"] == "dom_fact_versions")
+    manifest_key = tbl_rep["archive_manifest_key"]
+    assert tbl_rep["action"] == "compacted"
+    assert tbl_rep["deleted_rows"] > 0
+
+    manifest_raw = sink.get_bytes(manifest_key)
+    manifest = json.loads(manifest_raw.decode("utf-8"))
+    assert manifest["pk_fingerprint"]["pk_hash_alg"] == "md5_64x2"
+    first_part_key = manifest["parts"][0]["key"]
+    first_part_raw = sink.get_bytes(first_part_key)
+    first_row = json.loads(zstd.decompress(first_part_raw).splitlines()[0].decode("utf-8"))
+    sample_pk = f"{first_row['fact_id']}:{first_row['version']}"
+
+    # 1) Programmatic cold verify + lookup
+    res = verify_cold_archive(sink=sink, manifest_key=manifest_key, lookup_keys=[sample_pk])
+    assert res["verdict"] == "PASS"
+    assert res["total_rows"] == tbl_rep["deleted_rows"]
+    assert res["pk_fingerprint_verified"]["pk_hash_alg"] == "md5_64x2"
+    assert res["pk_fingerprint_verified"]["pk_xor_hash"] == manifest["pk_fingerprint"]["pk_xor_hash"]
+    assert res["pk_fingerprint_verified"]["pk_sum_hash"] == manifest["pk_fingerprint"]["pk_sum_hash"]
+    assert len(res["restored_records"]) == 1
+    assert res["restored_records"][0]["pk"] == sample_pk
+    assert res["unique_ev_refs_count"] >= len(res["restored_records"][0]["ev_refs"])
+
+    # 2) CLI --verify-archive works WITHOUT --dom-owner-dsn / --evd-owner-dsn
+    out_records = tmp_path / "restored.jsonl"
+    out_json = tmp_path / "verify.json"
+    rc = cli_main([
+        "--verify-archive",
+        "--archive-dir", str(arch_dir),
+        "--s3-prefix", prefix,
+        "--manifest-key", manifest_key,
+        "--lookup-keys", sample_pk,
+        "--out-records", str(out_records),
+        "--json-out", str(out_json),
+    ])
+    assert rc == 0
+    cli_rep = json.loads(out_json.read_text(encoding="utf-8"))
+    assert cli_rep["verdict"] == "PASS"
+    jsonl_lines = [json.loads(line) for line in out_records.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(jsonl_lines) == 1 and jsonl_lines[0]["pk"] == sample_pk
+
+    # 3a) Missing lookup key must fail closed
+    with pytest.raises(RuntimeError, match="lookup key"):
+        verify_cold_archive(sink=sink, manifest_key=manifest_key, lookup_keys=["ntc_missing:999"])
+    assert cli_main([
+        "--verify-archive",
+        "--archive-dir", str(arch_dir),
+        "--s3-prefix", prefix,
+        "--manifest-key", manifest_key,
+        "--lookup-keys", "ntc_missing:999",
+    ]) == 1
+
+    # 3b) Manifest PK fingerprint tampering must fail closed
+    tampered_manifest = json.loads(manifest_raw.decode("utf-8"))
+    tampered_manifest["pk_fingerprint"]["pk_xor_hash"] ^= 1
+    sink.put_bytes(manifest_key, json.dumps(tampered_manifest).encode("utf-8"))
+    with pytest.raises(RuntimeError, match="md5_64x2 fingerprint mismatch"):
+        verify_cold_archive(sink=sink, manifest_key=manifest_key)
+    sink.put_bytes(manifest_key, manifest_raw)
+
+    # 3c) Corrupted .jsonl.zst part bytes must fail closed
+    bad_part = bytearray(first_part_raw)
+    bad_part[-1] ^= 0xFF
+    sink.put_bytes(first_part_key, bytes(bad_part))
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
+        verify_cold_archive(sink=sink, manifest_key=manifest_key)
+    assert cli_main([
+        "--verify-archive",
+        "--archive-dir", str(arch_dir),
+        "--s3-prefix", prefix,
+        "--manifest-key", manifest_key,
+    ]) == 1
+
+
+def test_s3_archive_sink_get_bytes_roundtrip(monkeypatch):
+    import io
+    import miaoqia.runtime_data.version_compact as vc_mod
+
+    store: dict[tuple[str, str], bytes] = {}
+
+    class _FakeS3:
+        def head_bucket(self, *, Bucket: str):
+            assert Bucket == "my-bucket"
+
+        def put_object(self, *, Bucket: str, Key: str, Body: bytes):
+            store[(Bucket, Key)] = Body
+
+        def head_object(self, *, Bucket: str, Key: str):
+            return {"ContentLength": len(store[(Bucket, Key)])}
+
+        def get_object(self, *, Bucket: str, Key: str):
+            return {"Body": io.BytesIO(store[(Bucket, Key)])}
+
+    monkeypatch.setattr(vc_mod.boto3, "client", lambda *_a, **_kw: _FakeS3())
+    sink = S3ArchiveSink(
+        endpoint="http://127.0.0.1:8333",
+        bucket="my-bucket",
+        prefix="/archives/c1/",
+        access_key="ak",
+        secret_key="sk",
+    )
+    sink.check_access()
+    sink.put_bytes("/run1/manifest.json", b'{"ok":true}')
+    assert ("my-bucket", "archives/c1/run1/manifest.json") in store
+    assert sink.stat_size("run1/manifest.json") == 11
+    assert sink.get_bytes("run1/manifest.json") == b'{"ok":true}'
+
 

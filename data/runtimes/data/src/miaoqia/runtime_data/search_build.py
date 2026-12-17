@@ -40,6 +40,7 @@ from miaoqia.domain_intelligence.application.search_snapshot import (
 from miaoqia.kernel import db, reqctx
 from miaoqia.kernel.jsoncodec import MAX_BODY
 
+from .heavy_disk_lock import acquire_heavy_disk_lock
 from .search_projection import SEARCH_EXPORT_MAX_BODY, SNAPSHOT_CALLER, _assembly
 from .search_snapshot import _capture
 
@@ -129,9 +130,42 @@ def run_build(
     resume_work_dir: Path | None = None,
     projection_factory: Callable[[dict[str, str]], Any] = _assembly,
     snapshot_capturer: Callable[..., dict[str, Any]] | None = None,
+    heavy_disk_lock_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Execute steps 1-4 of a public search generation build and return the build receipt."""
     started = time.monotonic()
+    with acquire_heavy_disk_lock("mq-search-build", lock_path=heavy_disk_lock_path, environ=environ):
+        return _run_build_locked(
+            work_dir=work_dir,
+            environ=environ,
+            run_platform=run_platform,
+            page_size=page_size,
+            max_handles=max_handles,
+            snapshot_timeout_seconds=snapshot_timeout_seconds,
+            page_timeout_seconds=page_timeout_seconds,
+            cmd_timeout_seconds=cmd_timeout_seconds,
+            resume_work_dir=resume_work_dir,
+            projection_factory=projection_factory,
+            snapshot_capturer=snapshot_capturer,
+            started=started,
+        )
+
+
+def _run_build_locked(
+    *,
+    work_dir: Path,
+    environ: dict[str, str],
+    run_platform: CommandRunner,
+    page_size: int,
+    max_handles: int,
+    snapshot_timeout_seconds: int,
+    page_timeout_seconds: float,
+    cmd_timeout_seconds: float,
+    resume_work_dir: Path | None,
+    projection_factory: Callable[[dict[str, str]], Any],
+    snapshot_capturer: Callable[..., dict[str, Any]] | None,
+    started: float,
+) -> dict[str, Any]:
     work_dir.mkdir(parents=True, exist_ok=True)
 
     if resume_work_dir is not None:
@@ -256,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cmd-timeout-seconds", type=float, default=DEFAULT_CMD_TIMEOUT_SECONDS,
                     help="Timeout for each Go search-build CLI invocation in seconds (5..120)")
     ap.add_argument("--resume-from", help="Optional existing work-dir with replay-start.json and owner-snapshot.json")
+    ap.add_argument("--heavy-disk-lock-path", default=None, help="Override single-disk heavy job flock path")
     args = ap.parse_args(argv)
 
     if default_page_size == 1 and args.page_size != 1:
@@ -283,6 +318,7 @@ def main(argv: list[str] | None = None) -> int:
             page_timeout_seconds=args.page_timeout_seconds,
             cmd_timeout_seconds=args.cmd_timeout_seconds,
             resume_work_dir=Path(args.resume_from) if args.resume_from else None,
+            heavy_disk_lock_path=args.heavy_disk_lock_path,
         )
     except SQLAlchemyError:
         print("mq-search-build failed: owner database unavailable", file=sys.stderr)

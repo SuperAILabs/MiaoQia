@@ -44,21 +44,25 @@ func Module() runtime.Module {
 			if err != nil {
 				panic(err)
 			}
-			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Cache-Control", "no-store")
-				if r.Method == http.MethodPatch {
-					var prepErr error
-					r, prepErr = prepareWatchPatchRequest(r)
-					if prepErr != nil {
-						writeWatchProtocolError(r.Context(), w, r, prepErr)
-						return
-					}
-				}
-				srv.ServeHTTP(w, r)
-			})
+			handler := wrapSavedWatchHandler(srv)
 			for _, pattern := range savedWatchRoutes {
 				public.Handle(pattern, handler)
 			}
 		},
 	}
+}
+
+func wrapSavedWatchHandler(srv http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodPatch {
+			var prepErr error
+			r, prepErr = prepareWatchPatchRequest(r)
+			if prepErr != nil {
+				writeWatchProtocolError(r.Context(), w, r, prepErr)
+				return
+			}
+		}
+		srv.ServeHTTP(w, r)
+	})
 }

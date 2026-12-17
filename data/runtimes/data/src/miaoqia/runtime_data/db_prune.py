@@ -20,12 +20,19 @@ from typing import Any
 import psycopg
 from psycopg import sql
 
+from .heavy_disk_lock import is_heavy_disk_lock_held
 
-_DEFAULT_RETENTION_HOURS = 72
-_DEFAULT_INBOX_RETENTION_HOURS = 72
+
+_DEFAULT_RETENTION_HOURS = 168
+_DEFAULT_PUBLIC_INBOX_RETENTION_HOURS = 1080
+_DEFAULT_TENANT_INBOX_RETENTION_HOURS = 336
 _DEFAULT_RETAIN_GENERATIONS = 2
 _DEFAULT_BATCH_SIZE = 10_000
 _DEFAULT_MAX_BATCHES = 500
+_SEA_PUBLIC_PROJECTION_LOCK_ID = 714423091892431
+
+_PUBLIC_DOMAIN_DBS = frozenset({"acq", "evd", "dom", "ent", "sea_public"})
+_TENANT_PLATFORM_DBS = frozenset({"sea", "det"})
 
 _DB_DSN_ENV_KEYS: dict[str, tuple[str, ...]] = {
     "acq": ("MIAOQIA_ACQ_OWNER_DB_DSN", "MIAOQIA_ACQUISITION_DB_DSN"),
@@ -34,6 +41,7 @@ _DB_DSN_ENV_KEYS: dict[str, tuple[str, ...]] = {
     "ent": ("MIAOQIA_ENT_OWNER_DB_DSN", "MIAOQIA_ENTITY_GRAPH_DB_DSN"),
     "sea_public": ("MIAOQIA_SEA_PUBLIC_OWNER_DB_DSN", "MIAOQIA_PUBLIC_SEARCH_DB_DSN", "MIAOQIA_SEARCH_PUBLIC_DB_DSN"),
     "sea": ("MIAOQIA_SEA_OWNER_DB_DSN", "MIAOQIA_SEARCH_DB_DSN"),
+    "det": ("MIAOQIA_DET_OWNER_DB_DSN", "MIAOQIA_DETECTION_DB_DSN"),
 }
 
 
@@ -48,8 +56,18 @@ class SeaPublicWatermarks:
 
 
 def _advisory_lock_key(label: str) -> int:
+    if label == "sea_public":
+        return _SEA_PUBLIC_PROJECTION_LOCK_ID
     digest = hashlib.sha256(f"mq-db-prune:{label}".encode("utf-8")).digest()
     return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def _table_exists(conn: psycopg.Connection, table_name: str) -> bool:
+    with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{table_name}",))
+        exists = bool(cur.fetchone()[0])
+    conn.rollback()
+    return exists
 
 
 def _vacuum_analyze(dsn: str, table_name: str) -> str:
@@ -182,11 +200,8 @@ def _compute_sea_public_watermarks(
         )
 
     retained = sealed[: max(retain_generations, 1)]
-    latest_sealed_as_of = str(retained[0][4] or "")
-    in_progress = [
-        r for r in rows
-        if not str(r[2]) and (not latest_sealed_as_of or str(r[4] or "") >= latest_sealed_as_of)
-    ]
+    # Protect all unsealed in_progress generations unconditionally regardless of as_of ordering.
+    in_progress = [r for r in rows if not str(r[2])]
     protected = retained + in_progress
 
     min_replay_start: dict[tuple[str, int], int] = {}
@@ -266,7 +281,18 @@ def _prune_sea_public(
     batch_size: int,
     max_batches: int,
     execute: bool,
+    heavy_disk_lock_path: str | Path | None = None,
 ) -> dict[str, dict[str, Any]]:
+    heavy_held, heavy_holder = is_heavy_disk_lock_held(lock_path=heavy_disk_lock_path)
+    if heavy_held:
+        meta = {
+            "present": True,
+            "eligible": 0,
+            "deleted": 0,
+            "skipped_reason": "heavy_disk_lock_held",
+            "heavy_disk_holder": heavy_holder,
+        }
+        return {"sea_public_delivery": dict(meta), "sea_public_event": dict(meta)}
     with conn.cursor() as cur:
         wm = _compute_sea_public_watermarks(cur, retain_generations=retain_generations)
     conn.rollback()
@@ -504,21 +530,26 @@ def run_db_prune(
     *,
     db_dsns: dict[str, str],
     retention_hours: int = _DEFAULT_RETENTION_HOURS,
-    inbox_retention_hours: int = _DEFAULT_INBOX_RETENTION_HOURS,
+    inbox_retention_hours: int | None = None,
+    public_inbox_retention_hours: int = _DEFAULT_PUBLIC_INBOX_RETENTION_HOURS,
+    tenant_inbox_retention_hours: int = _DEFAULT_TENANT_INBOX_RETENTION_HOURS,
     retain_generations: int = _DEFAULT_RETAIN_GENERATIONS,
     active_cleaner_versions: Sequence[str] = (),
     batch_size: int = _DEFAULT_BATCH_SIZE,
     max_batches: int = _DEFAULT_MAX_BATCHES,
     execute: bool = False,
     skip_vacuum: bool = False,
+    heavy_disk_lock_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run fail-closed PostgreSQL bloat pruning across configured subsystem databases."""
     if not 100 <= batch_size <= 50_000:
         raise ValueError("batch_size must be in 100..50000")
     if max_batches < 1:
         raise ValueError("max_batches must be >= 1")
-    if retention_hours < 1 or inbox_retention_hours < 1:
+    if retention_hours < 1 or public_inbox_retention_hours < 1 or tenant_inbox_retention_hours < 1:
         raise ValueError("retention hours must be >= 1")
+    if inbox_retention_hours is not None and inbox_retention_hours < 1:
+        raise ValueError("inbox_retention_hours must be >= 1")
     if retain_generations < 1:
         raise ValueError("retain_generations must be >= 1")
 
@@ -529,7 +560,20 @@ def run_db_prune(
     for db_name, dsn in db_dsns.items():
         if not dsn:
             continue
-        db_rep: dict[str, Any] = {"tables": {}}
+        eff_inbox_hours = (
+            inbox_retention_hours
+            if inbox_retention_hours is not None
+            else (
+                public_inbox_retention_hours
+                if db_name in _PUBLIC_DOMAIN_DBS
+                else tenant_inbox_retention_hours
+            )
+        )
+        db_rep: dict[str, Any] = {
+            "retention_hours": retention_hours,
+            "inbox_retention_hours": eff_inbox_hours,
+            "tables": {},
+        }
         with psycopg.connect(dsn, autocommit=False) as conn:
             lock_id = _advisory_lock_key(db_name)
             with conn.cursor() as cur:
@@ -541,24 +585,33 @@ def run_db_prune(
                 results[db_name] = db_rep
                 continue
             try:
-                if db_name in ("acq", "evd", "dom", "ent", "sea"):
-                    outbox_res = _prune_kernel_outbox(
-                        conn,
-                        retention_hours=retention_hours,
-                        batch_size=batch_size,
-                        max_batches=max_batches,
-                        execute=execute,
-                    )
-                    db_rep["tables"]["kernel_outbox"] = outbox_res
+                has_outbox = _table_exists(conn, "kernel_outbox")
+                if db_name in ("acq", "evd", "dom", "ent", "sea", "det") or has_outbox:
+                    if has_outbox:
+                        outbox_res = _prune_kernel_outbox(
+                            conn,
+                            retention_hours=retention_hours,
+                            batch_size=batch_size,
+                            max_batches=max_batches,
+                            execute=execute,
+                        )
+                        db_rep["tables"]["kernel_outbox"] = outbox_res
+                    elif db_name != "sea_public":
+                        db_rep["tables"]["kernel_outbox"] = {"present": False, "eligible": 0, "deleted": 0}
 
-                    inbox_res = _prune_kernel_inbox(
-                        conn,
-                        inbox_retention_hours=inbox_retention_hours,
-                        batch_size=batch_size,
-                        max_batches=max_batches,
-                        execute=execute,
-                    )
-                    db_rep["tables"]["kernel_inbox"] = inbox_res
+                has_inbox = _table_exists(conn, "kernel_inbox")
+                if db_name in ("acq", "evd", "dom", "ent", "sea", "det") or has_inbox:
+                    if has_inbox:
+                        inbox_res = _prune_kernel_inbox(
+                            conn,
+                            inbox_retention_hours=eff_inbox_hours,
+                            batch_size=batch_size,
+                            max_batches=max_batches,
+                            execute=execute,
+                        )
+                        db_rep["tables"]["kernel_inbox"] = inbox_res
+                    elif db_name != "sea_public":
+                        db_rep["tables"]["kernel_inbox"] = {"present": False, "eligible": 0, "deleted": 0}
 
                 if db_name == "sea_public":
                     sp_res = _prune_sea_public(
@@ -568,6 +621,7 @@ def run_db_prune(
                         batch_size=batch_size,
                         max_batches=max_batches,
                         execute=execute,
+                        heavy_disk_lock_path=heavy_disk_lock_path,
                     )
                     db_rep["tables"].update(sp_res)
 
@@ -602,6 +656,8 @@ def run_db_prune(
         "mode": "execute" if execute else "dry_run",
         "retention_hours": retention_hours,
         "inbox_retention_hours": inbox_retention_hours,
+        "public_inbox_retention_hours": public_inbox_retention_hours,
+        "tenant_inbox_retention_hours": tenant_inbox_retention_hours,
         "retain_generations": retain_generations,
         "skip_vacuum": skip_vacuum,
         "summary": {
@@ -621,6 +677,7 @@ def _resolve_dsns(args) -> dict[str, str]:
         "ent": args.ent_dsn,
         "sea_public": args.sea_public_dsn,
         "sea": args.sea_dsn,
+        "det": args.det_dsn,
     }
     resolved: dict[str, str] = {}
     for db_name, keys in _DB_DSN_ENV_KEYS.items():
@@ -642,12 +699,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode.add_argument("--dry-run", action="store_true", help="Inspect eligible rows without deleting (default)")
     mode.add_argument("--execute", action="store_true", help="Delete eligible rows in batches and run VACUUM (ANALYZE)")
     ap.add_argument("--retention-hours", type=int, default=_DEFAULT_RETENTION_HOURS)
-    ap.add_argument("--inbox-retention-hours", type=int, default=_DEFAULT_INBOX_RETENTION_HOURS)
+    ap.add_argument("--inbox-retention-hours", type=int, default=None, help="Optional uniform override for all DB kernel_inbox")
+    ap.add_argument("--public-inbox-retention-hours", type=int, default=_DEFAULT_PUBLIC_INBOX_RETENTION_HOURS)
+    ap.add_argument("--tenant-inbox-retention-hours", type=int, default=_DEFAULT_TENANT_INBOX_RETENTION_HOURS)
     ap.add_argument("--retain-generations", type=int, default=_DEFAULT_RETAIN_GENERATIONS)
     ap.add_argument("--batch-size", type=int, default=_DEFAULT_BATCH_SIZE)
     ap.add_argument("--max-batches", type=int, default=_DEFAULT_MAX_BATCHES)
     ap.add_argument("--skip-vacuum", action="store_true", help="Skip VACUUM (ANALYZE) after deleting")
     ap.add_argument("--active-cleaner-versions", default="", help="Optional comma-separated extra cleaner_version tombstones to preserve")
+    ap.add_argument("--heavy-disk-lock-path", default=None, help="Override single-disk heavy job flock path")
     ap.add_argument("--json-out", type=Path)
     ap.add_argument("--acq-dsn", default="")
     ap.add_argument("--evd-dsn", default="")
@@ -655,6 +715,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--ent-dsn", default="")
     ap.add_argument("--sea-public-dsn", default="")
     ap.add_argument("--sea-dsn", default="")
+    ap.add_argument("--det-dsn", default="")
     args = ap.parse_args(argv)
 
     db_dsns = _resolve_dsns(args)
@@ -667,12 +728,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         db_dsns=db_dsns,
         retention_hours=args.retention_hours,
         inbox_retention_hours=args.inbox_retention_hours,
+        public_inbox_retention_hours=args.public_inbox_retention_hours,
+        tenant_inbox_retention_hours=args.tenant_inbox_retention_hours,
         retain_generations=args.retain_generations,
         active_cleaner_versions=active_versions,
         batch_size=args.batch_size,
         max_batches=args.max_batches,
         execute=bool(args.execute),
         skip_vacuum=bool(args.skip_vacuum),
+        heavy_disk_lock_path=args.heavy_disk_lock_path,
     )
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     if args.json_out:

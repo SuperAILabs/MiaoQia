@@ -800,8 +800,9 @@ func TestWave18A6bSavedWatchSynchronousBackfill(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
+	wrappedSrv := wrapSavedWatchHandler(contractSrv)
 	for _, pattern := range savedWatchRoutes {
-		mux.Handle(pattern, contractSrv)
+		mux.Handle(pattern, wrappedSrv)
 	}
 
 	// 1. Active watch creation populates backfill hit immediately and forwards Bearer token
@@ -968,8 +969,9 @@ func TestSavedWatchPatchQueryChangeClearsStaleHitsAndUnretractsBackfill(t *testi
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
+	wrappedSrv := wrapSavedWatchHandler(contractSrv)
 	for _, pattern := range savedWatchRoutes {
-		mux.Handle(pattern, contractSrv)
+		mux.Handle(pattern, wrappedSrv)
 	}
 
 	// 1. Create watch -> gets backfill hit, plus record an old hit matching old query.

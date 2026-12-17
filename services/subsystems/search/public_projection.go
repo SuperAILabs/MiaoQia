@@ -183,9 +183,12 @@ func (p *PublicProjector) BeginBuild(ctx context.Context, basis PublicBuildBasis
 	if err := p.index.create(ctx, generation); err != nil {
 		return "", err
 	}
-	// A failure here leaves an unpublished generation; fresh build IDs prevent
-	// adoption of an orphan with unknown contents on retry.
+	// Serialize generation registration with public journal appends and db-prune
+	// watermarks using the shared projection advisory lock.
 	err := p.db.Tx(ctx, func(tx pgx.Tx) error {
+		if err := lockPublicProjection(ctx, tx); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `INSERT INTO sea_public_generation (name, basis) VALUES ($1, $2)`, generation, basis)
 		return err
 	})

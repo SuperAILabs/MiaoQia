@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable, Sequence
 from compression import zstd
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -9,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 from typing import Any, Protocol
@@ -18,6 +20,8 @@ import boto3
 import psycopg
 
 from miaoqia.evidence.extensions import packs as ext_packs
+
+from .heavy_disk_lock import acquire_heavy_disk_lock
 
 DOM_TABLE_SPECS: tuple[tuple[str, str, str], ...] = (
     ("dom", "dom_version_requirements", "dom_requirements_immutable"),
@@ -49,20 +53,70 @@ _DEFAULT_WRITER_ROLES_BY_DB: dict[str, tuple[str, ...]] = {
 }
 
 
+_EV_REF_RE = re.compile(r"\bev_[0-9A-HJKMNP-TV-Z]{26}\b")
+
+
+def _extract_row_pk(table_name: str, row: dict[str, Any]) -> str:
+    if table_name in ("dom_fact_versions", "dom_version_requirements"):
+        return f"{row['fact_id']}:{row['version']}"
+    if table_name == "dom_notice_links":
+        return f"{row['notice_id']}:{row['notice_version']}"
+    if table_name == "dom_notice_link_resolutions":
+        return f"{row['notice_id']}:{row['notice_version']}:{row['rule_version']}"
+    if table_name == "dom_project_dependencies":
+        return f"{row['project_id']}:{row['project_version']}:{row['notice_id']}"
+    if table_name == "evd_extraction_revisions":
+        return str(row["id"])
+    raise ValueError(f"Unsupported table: {table_name}")
+
+
+def _extract_ev_refs(obj: Any) -> list[str]:
+    found: set[str] = set()
+    stack: list[Any] = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            found.update(_EV_REF_RE.findall(cur))
+        elif isinstance(cur, dict):
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return sorted(found)
+
+
+def _python_pk_fingerprint(pks: Iterable[str]) -> dict[str, Any]:
+    count = 0
+    xor_val = 0
+    sum_val = 0
+    for pk in pks:
+        digest = hashlib.md5(pk.encode("utf-8")).digest()
+        h0 = int.from_bytes(digest[:8], "big", signed=True)
+        h1 = int.from_bytes(digest[8:16], "big", signed=True)
+        xor_val ^= h0
+        sum_val += h1
+        count += 1
+    return {
+        "row_count": count,
+        "pk_xor_hash": xor_val,
+        "pk_sum_hash": str(sum_val),
+        "pk_hash_alg": "md5_64x2",
+    }
+
+
 def _compute_prunable_pk_fingerprint(
     cur: psycopg.Cursor,
     *,
     table_name: str,
     predicate_sql: str,
 ) -> dict[str, Any]:
-    """Compute an order-independent PK-set cardinality + hash fingerprint for archival/delete parity."""
+    """Compute an order-independent PK-set cardinality + md5_64x2 hash fingerprint for archival/delete/cold-readback parity."""
     pk_expr = _TABLE_PK_EXPR[table_name]
     cur.execute(
         f"""
         SELECT
             count(*)::bigint,
-            COALESCE(bit_xor(hashtextextended(({pk_expr})::text, 0)), 0)::bigint,
-            COALESCE(sum(hashtextextended(({pk_expr})::text, 1)::numeric), 0)::text
+            COALESCE(bit_xor(('x' || substr(md5(({pk_expr})::text), 1, 16))::bit(64)::bigint), 0)::bigint,
+            COALESCE(sum((('x' || substr(md5(({pk_expr})::text), 17, 16))::bit(64)::bigint)::numeric), 0)::text
         FROM public.{table_name} t
         WHERE {predicate_sql}
         """
@@ -72,6 +126,7 @@ def _compute_prunable_pk_fingerprint(
         "row_count": int(row_cnt or 0),
         "pk_xor_hash": int(xor_hash or 0),
         "pk_sum_hash": str(sum_hash or "0"),
+        "pk_hash_alg": "md5_64x2",
     }
 
 
@@ -123,6 +178,7 @@ class ArchivePart:
 class ArchiveSink(Protocol):
     def check_access(self) -> None: ...
     def put_bytes(self, relative_key: str, data: bytes) -> None: ...
+    def get_bytes(self, relative_key: str) -> bytes: ...
     def stat_size(self, relative_key: str) -> int | None: ...
     def describe(self) -> str: ...
 
@@ -143,6 +199,12 @@ class LocalArchiveSink:
         target = self._path(relative_key)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
+
+    def get_bytes(self, relative_key: str) -> bytes:
+        target = self._path(relative_key)
+        if not target.is_file():
+            raise FileNotFoundError(f"Archive object not found: {relative_key}")
+        return target.read_bytes()
 
     def stat_size(self, relative_key: str) -> int | None:
         target = self._path(relative_key)
@@ -183,6 +245,10 @@ class S3ArchiveSink:
 
     def put_bytes(self, relative_key: str, data: bytes) -> None:
         self._client.put_object(Bucket=self.bucket, Key=self._key(relative_key), Body=data)
+
+    def get_bytes(self, relative_key: str) -> bytes:
+        resp = self._client.get_object(Bucket=self.bucket, Key=self._key(relative_key))
+        return resp["Body"].read()
 
     def stat_size(self, relative_key: str) -> int | None:
         try:
@@ -742,6 +808,130 @@ def _delete_and_vacuum_single_table(
     }
 
 
+def verify_cold_archive(
+    *,
+    sink: ArchiveSink,
+    manifest_key: str,
+    lookup_keys: Sequence[str] = (),
+    out_records_path: Path | None = None,
+) -> dict[str, Any]:
+    """Read back an archived C.1 manifest and all .jsonl.zst parts to verify SHA-256, PK fingerprint, and optional record lookup."""
+    sink.check_access()
+    manifest_raw = sink.get_bytes(manifest_key)
+    manifest = json.loads(manifest_raw.decode("utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("schema") != "miaoqia.c1.version_archive/v1":
+        raise RuntimeError(f"Invalid archive manifest schema for {manifest_key}")
+    table_name = str(manifest.get("table") or "")
+    if table_name not in TABLE_SPEC_BY_NAME:
+        raise RuntimeError(f"Unsupported archive manifest table: {table_name!r}")
+    parts = manifest.get("parts")
+    if not isinstance(parts, list):
+        raise RuntimeError(f"Archive manifest missing parts list: {manifest_key}")
+
+    wanted = {str(k).strip() for k in lookup_keys if str(k).strip()}
+    seen_pks: set[str] = set()
+    xor_val = 0
+    sum_val = 0
+    total_rows = 0
+    total_raw = 0
+    total_comp = 0
+    ev_refs_found: set[str] = set()
+    restored_records: list[dict[str, Any]] = []
+
+    for part in parts:
+        pkey = str(part["key"])
+        comp_bytes = sink.get_bytes(pkey)
+        if len(comp_bytes) != int(part["compressed_bytes"]):
+            raise RuntimeError(
+                f"Compressed size mismatch on {pkey}: got={len(comp_bytes)} expected={part['compressed_bytes']}"
+            )
+        actual_sha = hashlib.sha256(comp_bytes).hexdigest()
+        if actual_sha != str(part["sha256"]):
+            raise RuntimeError(f"SHA-256 mismatch on {pkey}: got={actual_sha} expected={part['sha256']}")
+
+        raw_bytes = zstd.decompress(comp_bytes)
+        if len(raw_bytes) != int(part["raw_bytes"]):
+            raise RuntimeError(f"Raw size mismatch on {pkey}: got={len(raw_bytes)} expected={part['raw_bytes']}")
+
+        lines = [ln for ln in raw_bytes.splitlines() if ln.strip()]
+        if len(lines) != int(part["rows"]):
+            raise RuntimeError(f"Row count mismatch on {pkey}: got={len(lines)} expected={part['rows']}")
+
+        for ln in lines:
+            row = json.loads(ln.decode("utf-8"))
+            pk = _extract_row_pk(table_name, row)
+            if pk in seen_pks:
+                raise RuntimeError(f"Duplicate primary key in archive {manifest_key}: {pk}")
+            seen_pks.add(pk)
+            digest = hashlib.md5(pk.encode("utf-8")).digest()
+            xor_val ^= int.from_bytes(digest[:8], "big", signed=True)
+            sum_val += int.from_bytes(digest[8:16], "big", signed=True)
+            row_ev_refs = _extract_ev_refs(row)
+            ev_refs_found.update(row_ev_refs)
+            if pk in wanted:
+                restored_records.append({
+                    "pk": pk,
+                    "ev_refs": row_ev_refs,
+                    "record": row,
+                })
+
+        total_rows += len(lines)
+        total_raw += len(raw_bytes)
+        total_comp += len(comp_bytes)
+
+    if total_rows != int(manifest["total_rows"]):
+        raise RuntimeError(f"Total rows mismatch: got={total_rows} expected={manifest['total_rows']}")
+    if total_raw != int(manifest["total_raw_bytes"]):
+        raise RuntimeError(f"Total raw bytes mismatch: got={total_raw} expected={manifest['total_raw_bytes']}")
+    if total_comp != int(manifest["total_compressed_bytes"]):
+        raise RuntimeError(
+            f"Total compressed bytes mismatch: got={total_comp} expected={manifest['total_compressed_bytes']}"
+        )
+
+    decl_fp = manifest.get("pk_fingerprint") or {}
+    if int(decl_fp.get("row_count", -1)) != total_rows:
+        raise RuntimeError(f"Fingerprint row_count mismatch: got={total_rows} expected={decl_fp.get('row_count')}")
+    if decl_fp.get("pk_hash_alg") == "md5_64x2":
+        if int(decl_fp.get("pk_xor_hash", 0)) != xor_val or str(decl_fp.get("pk_sum_hash", "")) != str(sum_val):
+            raise RuntimeError(
+                f"PK md5_64x2 fingerprint mismatch on {manifest_key}: "
+                f"computed=({xor_val}, {sum_val}) manifest=({decl_fp.get('pk_xor_hash')}, {decl_fp.get('pk_sum_hash')})"
+            )
+
+    missing_keys = sorted(wanted - {r["pk"] for r in restored_records})
+    if missing_keys:
+        raise RuntimeError(f"Requested lookup key(s) missing from archive {manifest_key}: {missing_keys}")
+
+    if out_records_path is not None:
+        out_records_path.parent.mkdir(parents=True, exist_ok=True)
+        out_lines = [json.dumps(r, ensure_ascii=False) for r in restored_records]
+        out_records_path.write_text(("\n".join(out_lines) + "\n") if out_lines else "", encoding="utf-8")
+
+    return {
+        "mode": "verify_archive",
+        "verdict": "PASS",
+        "archive_source": sink.describe(),
+        "manifest_key": manifest_key,
+        "run_id": manifest.get("run_id"),
+        "database": manifest.get("database"),
+        "table": table_name,
+        "parts_verified": len(parts),
+        "total_rows": total_rows,
+        "total_raw_bytes": total_raw,
+        "total_compressed_bytes": total_comp,
+        "pk_fingerprint_verified": {
+            "row_count": total_rows,
+            "pk_xor_hash": xor_val,
+            "pk_sum_hash": str(sum_val),
+            "pk_hash_alg": "md5_64x2",
+            "manifest_hash_alg": decl_fp.get("pk_hash_alg"),
+        },
+        "unique_ev_refs_count": len(ev_refs_found),
+        "lookup_keys_requested": sorted(wanted),
+        "restored_records": restored_records,
+    }
+
+
 def run_version_compaction(
     *,
     dom_owner_dsn: str,
@@ -756,6 +946,7 @@ def run_version_compaction(
     chunk_rows: int = 5000,
     run_id: str | None = None,
     writer_roles_by_db: dict[str, tuple[str, ...]] | None = None,
+    heavy_disk_lock_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run ADR-0011 dry-run or serial single-table archival + compaction on dom/evd version tables."""
     if chunk_rows < 1 or chunk_rows > 50000:
@@ -771,6 +962,54 @@ def run_version_compaction(
 
     if execute and sink is None:
         raise ValueError("Archive sink (--s3-bucket or --archive-dir) is required in --execute mode")
+
+    if execute:
+        with acquire_heavy_disk_lock("mq-version-compact", lock_path=heavy_disk_lock_path):
+            return _run_version_compaction_body(
+                dom_owner_dsn=dom_owner_dsn,
+                evd_owner_dsn=evd_owner_dsn,
+                packs_dir=packs_dir,
+                res_dsn=res_dsn,
+                sink=sink,
+                selected_specs=selected_specs,
+                execute=True,
+                disk_path=disk_path,
+                min_free_headroom_bytes=min_free_headroom_bytes,
+                chunk_rows=chunk_rows,
+                run_id=run_id,
+                writer_roles_by_db=writer_roles_by_db,
+            )
+    return _run_version_compaction_body(
+        dom_owner_dsn=dom_owner_dsn,
+        evd_owner_dsn=evd_owner_dsn,
+        packs_dir=packs_dir,
+        res_dsn=res_dsn,
+        sink=sink,
+        selected_specs=selected_specs,
+        execute=False,
+        disk_path=disk_path,
+        min_free_headroom_bytes=min_free_headroom_bytes,
+        chunk_rows=chunk_rows,
+        run_id=run_id,
+        writer_roles_by_db=writer_roles_by_db,
+    )
+
+
+def _run_version_compaction_body(
+    *,
+    dom_owner_dsn: str,
+    evd_owner_dsn: str,
+    packs_dir: str | Path | None,
+    res_dsn: str | None,
+    sink: ArchiveSink | None,
+    selected_specs: list[tuple[str, str, str]],
+    execute: bool,
+    disk_path: str | Path,
+    min_free_headroom_bytes: int,
+    chunk_rows: int,
+    run_id: str | None,
+    writer_roles_by_db: dict[str, tuple[str, ...]] | None,
+) -> dict[str, Any]:
     if sink is not None:
         sink.check_access()
 
@@ -1000,6 +1239,7 @@ def main(argv: list[str] | None = None) -> int:
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Inspect KEEP vs prunable counts and disk headroom without modifying DB or S3 (default)")
     mode.add_argument("--execute", action="store_true", help="Archive pruned rows (zstd) to SeaweedFS/dir, delete with transactional trigger handling, and VACUUM FULL")
+    mode.add_argument("--verify-archive", action="store_true", help="Cold-readback and integrity verification of an existing C.1 archive manifest & parts")
     tgt = ap.add_mutually_exclusive_group()
     tgt.add_argument("--table", choices=list(TABLE_SPEC_BY_NAME), help="Compact a single version table")
     tgt.add_argument("--all-tables", action="store_true", help="Process all version tables serially in safe FK order")
@@ -1014,11 +1254,38 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--s3-access-key")
     ap.add_argument("--s3-secret-key")
     ap.add_argument("--archive-dir", type=Path, help="Local directory archival backend (testing)")
+    ap.add_argument("--manifest-key", default="", help="Relative manifest key for --verify-archive (e.g. <run_id>/<table>/manifest.json)")
+    ap.add_argument("--lookup-keys", default="", help="Optional comma-separated PK keys to restore & inspect in --verify-archive")
+    ap.add_argument("--out-records", type=Path, help="Optional JSONL output path for restored records in --verify-archive")
+    ap.add_argument("--heavy-disk-lock-path", default=None, help="Override single-disk heavy job flock path")
     ap.add_argument("--disk-check-path", default="/", help="Filesystem path checked before DELETE and VACUUM FULL")
     ap.add_argument("--min-free-headroom-gb", type=float, default=1.5)
     ap.add_argument("--chunk-rows", type=int, default=5000)
     ap.add_argument("--json-out", type=Path)
     args = ap.parse_args(argv)
+
+    sink = _build_sink_from_args(args)
+    if args.verify_archive:
+        if sink is None or not args.manifest_key:
+            print("--verify-archive requires --manifest-key and (--s3-bucket or --archive-dir)", file=sys.stderr)
+            return 2
+        lookup = [tok.strip() for tok in (args.lookup_keys or "").split(",") if tok.strip()]
+        try:
+            report = verify_cold_archive(
+                sink=sink,
+                manifest_key=args.manifest_key,
+                lookup_keys=lookup,
+                out_records_path=args.out_records,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"mq-version-compact --verify-archive failed: {exc}", file=sys.stderr)
+            return 1
+        rendered = json.dumps(report, ensure_ascii=False, indent=2)
+        if args.json_out:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
+        return 0
 
     if not args.dom_owner_dsn or not args.evd_owner_dsn:
         print("--dom-owner-dsn and --evd-owner-dsn (or env vars) are required", file=sys.stderr)
@@ -1027,7 +1294,6 @@ def main(argv: list[str] | None = None) -> int:
         args.all_tables = True
 
     execute = bool(args.execute)
-    sink = _build_sink_from_args(args)
     if execute and sink is None:
         print("--execute requires SeaweedFS S3 (--s3-bucket) or --archive-dir", file=sys.stderr)
         return 2
@@ -1044,6 +1310,7 @@ def main(argv: list[str] | None = None) -> int:
             disk_path=args.disk_check_path,
             min_free_headroom_bytes=int(args.min_free_headroom_gb * (1024**3)),
             chunk_rows=args.chunk_rows,
+            heavy_disk_lock_path=args.heavy_disk_lock_path,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"mq-version-compact failed: {exc}", file=sys.stderr)

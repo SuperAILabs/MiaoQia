@@ -16,9 +16,11 @@ from miaoqia import domain_intelligence, evidence
 from miaoqia.kernel import ids
 from miaoqia.kernel import db
 from miaoqia.runtime_data.db_prune import main as cli_main, run_db_prune
+from miaoqia.runtime_data.heavy_disk_lock import acquire_heavy_disk_lock
 
 REPO = Path(__file__).resolve().parents[4]
 PUBLIC_MIGRATIONS = REPO / "services" / "subsystems" / "search" / "publicmigrations"
+KERNEL_SQL = REPO / "contracts" / "storage" / "kernel.sql"
 
 
 def _db_url(admin: str, user: str, dbname: str) -> str:
@@ -45,15 +47,20 @@ def prune_dbs():
         dom = make()
         evd = make()
         sea_pub = make()
+        det = make()
         db.migrate(dom["owner"], domain_intelligence.MIGRATIONS)
         db.migrate(evd["owner"], evidence.MIGRATIONS)
         # Apply public search goose Up SQL directly to test real sea_public schema & FK constraints
+        kernel_ddl = KERNEL_SQL.read_text(encoding="utf-8")
         with psycopg.connect(sea_pub["owner"], autocommit=True) as c:
             for sql_file in sorted(PUBLIC_MIGRATIONS.glob("0*.sql")):
                 up_sql = sql_file.read_text(encoding="utf-8").split("-- +goose Down")[0]
                 up_sql = up_sql.replace("-- +goose Up", "").strip()
                 c.execute(up_sql)
-        yield {"dom": dom["owner"], "evd": evd["owner"], "sea_public": sea_pub["owner"]}
+            c.execute(kernel_ddl)
+        with psycopg.connect(det["owner"], autocommit=True) as c:
+            c.execute(kernel_ddl)
+        yield {"dom": dom["owner"], "evd": evd["owner"], "sea_public": sea_pub["owner"], "det": det["owner"]}
     finally:
         for dbname in created:
             try:
@@ -70,29 +77,55 @@ def prune_dbs():
 
 def test_db_prune_fail_closed_invariants_real_pg(prune_dbs, tmp_path):
     now = datetime.now(timezone.utc)
-    old_ts = now - timedelta(hours=120)
+    mid_ts = now - timedelta(hours=120)     # 5d: must NOT prune under 7d/14d/45d defaults
+    outbox_old_ts = now - timedelta(hours=170)  # > 7d (168h)
+    tenant_old_ts = now - timedelta(hours=340)  # > 14d (336h)
+    public_old_ts = now - timedelta(hours=1085) # > 45d (1080h)
     fresh_ts = now - timedelta(hours=12)
 
-    # 1. Seed kernel_outbox & kernel_inbox on dom DB
+    # 1. Seed kernel_outbox & kernel_inbox on dom (public: 7d outbox, 45d inbox) & det (platform: 7d outbox, 14d inbox)
     with psycopg.connect(prune_dbs["dom"]) as c:
         c.execute(
             """
             INSERT INTO kernel_outbox(event_id, topic, partition_key, envelope, created_at, published_at)
             VALUES
               ('evt_old_pub', 't', 'p1', '{}'::jsonb, %s, %s),
-              ('evt_fresh_pub', 't', 'p2', '{}'::jsonb, %s, %s),
-              ('evt_old_pending', 't', 'p3', '{}'::jsonb, %s, NULL)
+              ('evt_mid_pub', 't', 'p2', '{}'::jsonb, %s, %s),
+              ('evt_fresh_pub', 't', 'p3', '{}'::jsonb, %s, %s),
+              ('evt_old_pending', 't', 'p4', '{}'::jsonb, %s, NULL)
             """,
-            (old_ts, old_ts, fresh_ts, fresh_ts, old_ts),
+            (outbox_old_ts, outbox_old_ts, mid_ts, mid_ts, fresh_ts, fresh_ts, public_old_ts),
         )
         c.execute(
             """
             INSERT INTO kernel_inbox(consumer, event_id, processed_at)
             VALUES
-              ('c1', 'inb_old', %s),
-              ('c1', 'inb_fresh', %s)
+              ('c1', 'inb_pub_old', %s),
+              ('c1', 'inb_pub_340h_keep', %s),
+              ('c1', 'inb_pub_fresh', %s)
             """,
-            (old_ts, fresh_ts),
+            (public_old_ts, tenant_old_ts, fresh_ts),
+        )
+        c.commit()
+
+    with psycopg.connect(prune_dbs["det"]) as c:
+        c.execute(
+            """
+            INSERT INTO kernel_outbox(event_id, topic, partition_key, envelope, created_at, published_at)
+            VALUES
+              ('det_out_old', 't', 'p1', '{}'::jsonb, %s, %s),
+              ('det_out_mid', 't', 'p2', '{}'::jsonb, %s, %s)
+            """,
+            (outbox_old_ts, outbox_old_ts, mid_ts, mid_ts),
+        )
+        c.execute(
+            """
+            INSERT INTO kernel_inbox(consumer, event_id, processed_at)
+            VALUES
+              ('c1', 'det_inb_old', %s),
+              ('c1', 'det_inb_120h_keep', %s)
+            """,
+            (tenant_old_ts, mid_ts),
         )
         c.commit()
 
@@ -116,7 +149,7 @@ def test_db_prune_fail_closed_invariants_real_pg(prune_dbs, tmp_path):
                     'raw/doc', 'normalized/doc', 'text/html', 'doc.html@1.0.0', '["public:shenzhen-ggzy"]'::jsonb, %s
                 )
                 """,
-                (sid, f"sk_{idx}", idx, "sha256:" + ("1" * 64), "sha256:" + ("2" * 64), old_ts),
+                (sid, f"sk_{idx}", idx, "sha256:" + ("1" * 64), "sha256:" + ("2" * 64), outbox_old_ts),
             )
         c.execute(
             """
@@ -130,22 +163,29 @@ def test_db_prune_fail_closed_invariants_real_pg(prune_dbs, tmp_path):
               (%s, 'llm@v2', 'dev', 'error', %s)
             """,
             (
-                snp_np, old_ts,
-                snp_unchanged, old_ts,
-                snp_skipped, old_ts,
-                snp_old_cleaned, old_ts,
-                snp_old_err, old_ts,
-                snp_fresh_err, fresh_ts,
+                snp_np, outbox_old_ts,
+                snp_unchanged, outbox_old_ts,
+                snp_skipped, outbox_old_ts,
+                snp_old_cleaned, outbox_old_ts,
+                snp_old_err, outbox_old_ts,
+                snp_fresh_err, mid_ts,  # 120h (<168h) must NOT be pruned
             ),
         )
         c.commit()
 
-    # 3. Seed sea_public_event & sea_public_delivery WITHOUT sealed generation first -> must FAIL CLOSED!
-    old_iso = old_ts.isoformat().replace("+00:00", "Z")
-    fresh_iso = fresh_ts.isoformat().replace("+00:00", "Z")
+    # 3. Seed sea_public_event, sea_public_delivery, and sea_public.kernel_inbox WITHOUT sealed generation first -> must FAIL CLOSED!
+    old_iso = outbox_old_ts.isoformat().replace("+00:00", "Z")
+    mid_iso = mid_ts.isoformat().replace("+00:00", "Z")
     with psycopg.connect(prune_dbs["sea_public"]) as c:
+        c.execute(
+            """
+            INSERT INTO kernel_inbox(consumer, event_id, processed_at)
+            VALUES ('sp', 'sp_inb_old', %s), ('sp', 'sp_inb_340h_keep', %s)
+            """,
+            (public_old_ts, tenant_old_ts),
+        )
         for i in range(1, 5):
-            ev_iso = old_iso if i <= 3 else fresh_iso
+            ev_iso = old_iso if i <= 3 else mid_iso
             c.execute(
                 "INSERT INTO sea_public_event(event_id, envelope) VALUES (%s, %s::jsonb)",
                 (f"ev_sp_{i}", json.dumps({"id": f"ev_sp_{i}", "time": ev_iso})),
@@ -167,25 +207,33 @@ def test_db_prune_fail_closed_invariants_real_pg(prune_dbs, tmp_path):
         )
         c.commit()
 
-    dsns = {"dom": prune_dbs["dom"], "evd": prune_dbs["evd"], "sea_public": prune_dbs["sea_public"]}
+    dsns = {"dom": prune_dbs["dom"], "evd": prune_dbs["evd"], "sea_public": prune_dbs["sea_public"], "det": prune_dbs["det"]}
 
     # Dry-run first -> zero deletes across all DBs
     rep_dry = run_db_prune(db_dsns=dsns, active_cleaner_versions=("rule@v2",), execute=False)
     assert rep_dry["mode"] == "dry_run"
+    assert rep_dry["retention_hours"] == 168
+    assert rep_dry["public_inbox_retention_hours"] == 1080
+    assert rep_dry["tenant_inbox_retention_hours"] == 336
     assert rep_dry["summary"]["total_deleted"] == 0
     assert rep_dry["databases"]["dom"]["tables"]["kernel_outbox"]["eligible"] == 1
     assert rep_dry["databases"]["dom"]["tables"]["kernel_inbox"]["eligible"] == 1
+    assert rep_dry["databases"]["det"]["tables"]["kernel_outbox"]["eligible"] == 1
+    assert rep_dry["databases"]["det"]["tables"]["kernel_inbox"]["eligible"] == 1
     assert rep_dry["databases"]["evd"]["tables"]["evd_cleaning_runs"]["eligible"] == 2
+    assert rep_dry["databases"]["sea_public"]["tables"]["kernel_inbox"]["eligible"] == 1
     assert rep_dry["databases"]["sea_public"]["tables"]["sea_public_delivery"]["skipped_reason"] == "no_sealed_generation"
 
-    # Fail closed on sea_public with no sealed generation even under --execute
+    # Fail closed on sea_public delivery/event with no sealed generation even under --execute
+    # (note sea_public.kernel_inbox already prunes expired 45d rows cleanly)
     rep_fail_closed = run_db_prune(db_dsns={"sea_public": prune_dbs["sea_public"]}, execute=True)
     sp_fail = rep_fail_closed["databases"]["sea_public"]["tables"]
     assert sp_fail["sea_public_delivery"]["deleted"] == 0
     assert sp_fail["sea_public_delivery"]["skipped_reason"] == "no_sealed_generation"
     assert sp_fail["sea_public_event"]["deleted"] == 0
+    assert sp_fail["kernel_inbox"]["deleted"] == 1
 
-    # Add 2 sealed generations + unsealed in-progress gen with applied_seq=0 -> must STILL fail closed on sea_public!
+    # Add 2 sealed generations + unsealed in-progress gen with OLDER as_of & applied_seq=0 -> STILL fail closed!
     with psycopg.connect(prune_dbs["sea_public"]) as c:
         c.execute(
             """
@@ -193,7 +241,7 @@ def test_db_prune_fail_closed_invariants_real_pg(prune_dbs, tmp_path):
             VALUES
               ('gen_old', '{"as_of":"2026-12-01T00:00:00Z","replay_start":{"domain.facts":{"0":100}}}'::jsonb, 'dig1', 3),
               ('gen_new', '{"as_of":"2026-12-10T00:00:00Z","replay_start":{"domain.facts":{"0":200}}}'::jsonb, 'dig2', 4),
-              ('gen_wip', '{"as_of":"2026-12-15T00:00:00Z","replay_start":{"domain.facts":{"0":220}}}'::jsonb, '', 0)
+              ('gen_wip', '{"as_of":"2026-11-01T00:00:00Z","replay_start":{"domain.facts":{"0":220}}}'::jsonb, '', 0)
             """
         )
         c.commit()
@@ -202,8 +250,13 @@ def test_db_prune_fail_closed_invariants_real_pg(prune_dbs, tmp_path):
     assert "generation_unapplied_seq:gen_wip" == rep_wip["databases"]["sea_public"]["tables"]["sea_public_delivery"]["skipped_reason"]
 
     # Remove gen_wip so retained generations [gen_new, gen_old] give min_replay_start=100, safe_applied_seq=3
+    # Also seed a second expired sea_public.kernel_inbox row so CLI run verifies it end-to-end.
     with psycopg.connect(prune_dbs["sea_public"]) as c:
         c.execute("DELETE FROM sea_public_generation WHERE name = 'gen_wip'")
+        c.execute(
+            "INSERT INTO kernel_inbox(consumer, event_id, processed_at) VALUES ('sp', 'sp_inb_old_2', %s)",
+            (public_old_ts,),
+        )
         c.commit()
 
     rep_dry2 = run_db_prune(db_dsns={"sea_public": prune_dbs["sea_public"]}, execute=False)
@@ -216,6 +269,7 @@ def test_db_prune_fail_closed_invariants_real_pg(prune_dbs, tmp_path):
         "--dom-dsn", prune_dbs["dom"],
         "--evd-dsn", prune_dbs["evd"],
         "--sea-public-dsn", prune_dbs["sea_public"],
+        "--det-dsn", prune_dbs["det"],
         "--active-cleaner-versions", "rule@v2",
         "--json-out", str(out_json),
     ])
@@ -223,17 +277,24 @@ def test_db_prune_fail_closed_invariants_real_pg(prune_dbs, tmp_path):
     rep_exec = json.loads(out_json.read_text(encoding="utf-8"))
     assert rep_exec["databases"]["dom"]["tables"]["kernel_outbox"] == {"present": True, "eligible": 1, "deleted": 1, "vacuum": "ok"}
     assert rep_exec["databases"]["dom"]["tables"]["kernel_inbox"] == {"present": True, "eligible": 1, "deleted": 1, "vacuum": "ok"}
+    assert rep_exec["databases"]["det"]["tables"]["kernel_outbox"] == {"present": True, "eligible": 1, "deleted": 1, "vacuum": "ok"}
+    assert rep_exec["databases"]["det"]["tables"]["kernel_inbox"] == {"present": True, "eligible": 1, "deleted": 1, "vacuum": "ok"}
     assert rep_exec["databases"]["evd"]["tables"]["evd_cleaning_runs"]["deleted"] == 2
     assert rep_exec["databases"]["evd"]["tables"]["evd_cleaning_runs"]["vacuum"] == "ok"
+    assert rep_exec["databases"]["sea_public"]["tables"]["kernel_inbox"] == {"present": True, "eligible": 1, "deleted": 1, "vacuum": "ok"}
     assert rep_exec["databases"]["sea_public"]["tables"]["sea_public_delivery"]["deleted"] == 2
     # Wait: seq=1 is eligible & deleted after offset=50 is gone; seq=2 stays because offset=120 kept by gen_old!
     assert rep_exec["databases"]["sea_public"]["tables"]["sea_public_event"]["deleted"] == 1
 
     with psycopg.connect(prune_dbs["dom"]) as c:
         remaining_outbox = sorted(r[0] for r in c.execute("SELECT event_id FROM kernel_outbox").fetchall())
-        assert remaining_outbox == ["evt_fresh_pub", "evt_old_pending"]
-        remaining_inbox = [r[0] for r in c.execute("SELECT event_id FROM kernel_inbox").fetchall()]
-        assert remaining_inbox == ["inb_fresh"]
+        assert remaining_outbox == ["evt_fresh_pub", "evt_mid_pub", "evt_old_pending"]
+        remaining_inbox = sorted(r[0] for r in c.execute("SELECT event_id FROM kernel_inbox").fetchall())
+        assert remaining_inbox == ["inb_pub_340h_keep", "inb_pub_fresh"]
+
+    with psycopg.connect(prune_dbs["det"]) as c:
+        assert [r[0] for r in c.execute("SELECT event_id FROM kernel_outbox").fetchall()] == ["det_out_mid"]
+        assert [r[0] for r in c.execute("SELECT event_id FROM kernel_inbox").fetchall()] == ["det_inb_120h_keep"]
 
     with psycopg.connect(prune_dbs["evd"]) as c:
         rem_cr = sorted((r[0], r[1], r[2]) for r in c.execute("SELECT snapshot_id, cleaner_version, status FROM evd_cleaning_runs").fetchall())
@@ -245,6 +306,7 @@ def test_db_prune_fail_closed_invariants_real_pg(prune_dbs, tmp_path):
         ])
 
     with psycopg.connect(prune_dbs["sea_public"]) as c:
+        assert [r[0] for r in c.execute("SELECT event_id FROM kernel_inbox").fetchall()] == ["sp_inb_340h_keep"]
         rem_offs = [r[0] for r in c.execute("SELECT kafka_offset FROM sea_public_delivery ORDER BY kafka_offset").fetchall()]
         assert rem_offs == [120, 250]
         rem_seqs = [r[0] for r in c.execute("SELECT seq FROM sea_public_event ORDER BY seq").fetchall()]
@@ -253,11 +315,11 @@ def test_db_prune_fail_closed_invariants_real_pg(prune_dbs, tmp_path):
 
 def test_db_prune_retains_delivery_for_fresh_event(prune_dbs):
     now = datetime.now(timezone.utc)
-    old_iso = (now - timedelta(hours=120)).isoformat().replace("+00:00", "Z")
-    fresh_iso = (now - timedelta(hours=12)).isoformat().replace("+00:00", "Z")
+    old_iso = (now - timedelta(hours=170)).isoformat().replace("+00:00", "Z")
+    fresh_iso = (now - timedelta(hours=120)).isoformat().replace("+00:00", "Z")  # 120h < 168h default
 
     with psycopg.connect(prune_dbs["sea_public"]) as c:
-        # seq=1 is expired (>72h), seq=2 is fresh (<72h); both below replay_start=100 & applied_seq=10.
+        # seq=1 is expired (>168h), seq=2 is fresh (<168h); both below replay_start=100 & applied_seq=10.
         c.execute(
             "INSERT INTO sea_public_event(event_id, envelope) VALUES (%s, %s::jsonb), (%s, %s::jsonb)",
             (
@@ -301,3 +363,112 @@ def test_db_prune_retains_delivery_for_fresh_event(prune_dbs):
             "SELECT count(*) FROM sea_public_event e WHERE NOT EXISTS (SELECT 1 FROM sea_public_delivery d WHERE d.journal_seq = e.seq)"
         ).fetchone()[0]
         assert orphan_events == 0
+
+
+def test_db_prune_protects_older_as_of_in_progress_and_shares_projection_lock(prune_dbs):
+    """Stage 0A.2: unsealed in_progress gen with earlier as_of is protected and lock 714423091892431 fails closed."""
+    now = datetime.now(timezone.utc)
+    old_iso = (now - timedelta(hours=200)).isoformat().replace("+00:00", "Z")
+
+    with psycopg.connect(prune_dbs["sea_public"]) as c:
+        for i in range(1, 5):
+            c.execute(
+                "INSERT INTO sea_public_event(event_id, envelope) VALUES (%s, %s::jsonb)",
+                (f"ev_p_{i}", json.dumps({"id": f"ev_p_{i}", "time": old_iso})),
+            )
+        c.execute(
+            """
+            INSERT INTO sea_public_delivery(topic, kafka_partition, kafka_offset, value_sha256, outcome, journal_seq)
+            VALUES
+              ('domain.facts', 0, 30, decode(repeat('11', 32), 'hex'), 'journaled', 1),
+              ('domain.facts', 0, 90, decode(repeat('22', 32), 'hex'), 'journaled', 2),
+              ('domain.facts', 0, 150, decode(repeat('33', 32), 'hex'), 'journaled', 3),
+              ('domain.facts', 0, 250, decode(repeat('44', 32), 'hex'), 'journaled', 4)
+            """
+        )
+        # gen_sealed has newer as_of (2026-12-10, replay_start=200, applied_seq=4).
+        # gen_old_wip has EARLIER as_of (2026-11-01, replay_start=80, applied_seq=2), unsealed!
+        c.execute(
+            """
+            INSERT INTO sea_public_generation(name, basis, final_batch_digest, applied_seq)
+            VALUES
+              ('gen_sealed', '{"as_of":"2026-12-10T00:00:00Z","replay_start":{"domain.facts":{"0":200}}}'::jsonb, 'dig_sealed', 4),
+              ('gen_old_wip', '{"as_of":"2026-11-01T00:00:00Z","replay_start":{"domain.facts":{"0":80}}}'::jsonb, '', 2)
+            """
+        )
+        c.commit()
+
+    # 1) Competing holder of 714423091892431 forces fail-closed skip without deleting anything.
+    with psycopg.connect(prune_dbs["sea_public"], autocommit=True) as locker:
+        locker.execute("SELECT pg_advisory_lock(714423091892431)")
+        try:
+            rep_locked = run_db_prune(db_dsns={"sea_public": prune_dbs["sea_public"]}, execute=True)
+            assert rep_locked["databases"]["sea_public"]["skipped_reason"] == "advisory_lock_held"
+            assert rep_locked["summary"]["total_deleted"] == 0
+        finally:
+            locker.execute("SELECT pg_advisory_unlock(714423091892431)")
+
+    # 2) Once unlocked, gen_old_wip protects offset 90 (>=80) and seq >= 2: ONLY offset 30 / seq 1 may be pruned!
+    rep_ok = run_db_prune(db_dsns={"sea_public": prune_dbs["sea_public"]}, execute=True)
+    sp = rep_ok["databases"]["sea_public"]["tables"]
+    assert sp["sea_public_delivery"]["deleted"] == 1
+    assert sp["sea_public_delivery"]["safe_applied_seq"] == 2
+    assert sp["sea_public_event"]["deleted"] == 1
+
+    with psycopg.connect(prune_dbs["sea_public"]) as c:
+        offs = [r[0] for r in c.execute("SELECT kafka_offset FROM sea_public_delivery ORDER BY kafka_offset").fetchall()]
+        assert offs == [90, 150, 250]
+        seqs = [r[0] for r in c.execute("SELECT seq FROM sea_public_event ORDER BY seq").fetchall()]
+        assert seqs == [2, 3, 4]
+
+
+def test_db_prune_skips_sea_public_when_heavy_disk_lock_held(prune_dbs, tmp_path: Path):
+    """Stage 0A Lock B: mq-db-prune skips sea_public_delivery/event fail-closed while heavy-disk lock is held."""
+    with psycopg.connect(prune_dbs["sea_public"]) as c:
+        c.execute(
+            """
+            INSERT INTO sea_public_event(event_id, envelope)
+            VALUES ('ev_hd_1', '{"time":"2026-01-01T00:00:00Z"}'::jsonb)
+            """
+        )
+        c.execute(
+            """
+            INSERT INTO sea_public_delivery(topic, kafka_partition, kafka_offset, value_sha256, outcome, journal_seq)
+            VALUES ('domain.facts', 0, 10, decode(repeat('55', 32), 'hex'), 'journaled', 1)
+            """
+        )
+        c.execute(
+            """
+            INSERT INTO sea_public_generation(name, basis, final_batch_digest, applied_seq)
+            VALUES ('gen_sealed_1', '{"as_of":"2026-12-10T00:00:00Z","replay_start":{"domain.facts":{"0":100}}}'::jsonb, 'dig1', 20)
+            """
+        )
+        c.commit()
+
+    lock_path = tmp_path / "heavy-disk.lock"
+    with acquire_heavy_disk_lock("mq-search-build", lock_path=lock_path):
+        rep_locked = run_db_prune(
+            db_dsns={"sea_public": prune_dbs["sea_public"]},
+            execute=True,
+            heavy_disk_lock_path=lock_path,
+        )
+        sp_locked = rep_locked["databases"]["sea_public"]["tables"]
+        assert sp_locked["sea_public_delivery"]["skipped_reason"] == "heavy_disk_lock_held"
+        assert sp_locked["sea_public_event"]["skipped_reason"] == "heavy_disk_lock_held"
+        assert sp_locked["sea_public_delivery"]["heavy_disk_holder"]["owner"] == "mq-search-build"
+        assert rep_locked["summary"]["total_deleted"] == 0
+
+    with psycopg.connect(prune_dbs["sea_public"]) as c:
+        assert c.execute("SELECT count(*) FROM sea_public_delivery").fetchone()[0] == 1
+        assert c.execute("SELECT count(*) FROM sea_public_event").fetchone()[0] == 1
+
+    rep_ok = run_db_prune(
+        db_dsns={"sea_public": prune_dbs["sea_public"]},
+        execute=True,
+        heavy_disk_lock_path=lock_path,
+    )
+    sp_ok = rep_ok["databases"]["sea_public"]["tables"]
+    assert sp_ok["sea_public_delivery"]["deleted"] == 1
+    assert sp_ok["sea_public_event"]["deleted"] == 1
+
+

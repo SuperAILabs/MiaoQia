@@ -5,11 +5,13 @@ import contextlib
 from hashlib import sha256
 import json
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
 from miaoqia.domain_intelligence.api.search_projection import ProjectionUnavailable
 from miaoqia.runtime_data import search_build
+from miaoqia.runtime_data.heavy_disk_lock import HeavyDiskLockError, acquire_heavy_disk_lock
 from miaoqia.runtime_data.search_projection import SEARCH_EXPORT_MAX_BODY
 
 
@@ -233,3 +235,26 @@ def test_run_build_empty_snapshot_and_fail_closed_guards(tmp_path):
             snapshot_capturer=lambda *_a, **_kw: two_page,
         )
     assert "seal" not in [c[0] for c in calls]
+
+
+def test_run_build_rejects_when_heavy_disk_lock_held(tmp_path: Path):
+    """Stage 0A Lock B: mq-search-build refuses concurrent execution while mq-version-compact holds lock."""
+    lock_path = tmp_path / "heavy-disk.lock"
+    good = _signed_manifest([[{"id": "ntc_00000000000000000000000001", "version": 1}]])
+    calls: list[tuple] = []
+
+    def fail_if_called(*_a, **_kw):
+        calls.append(("called",))
+        return good
+
+    with acquire_heavy_disk_lock("mq-version-compact", lock_path=lock_path):
+        with pytest.raises(HeavyDiskLockError, match="mq-version-compact"):
+            search_build.run_build(
+                work_dir=tmp_path / "blocked-build",
+                environ={},
+                run_platform=lambda *_a, **_kw: fail_if_called(),
+                snapshot_capturer=fail_if_called,
+                heavy_disk_lock_path=lock_path,
+            )
+    assert calls == []
+
