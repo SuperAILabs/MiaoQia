@@ -64,8 +64,11 @@ func (s *Service) checkBatchParentAttempt(ctx context.Context, rc reqctx.Context
 		return err
 	}
 	if s.DB != nil {
+		lockKey, err := payloadFingerprint([]string{"gw_batch", rc.Tenant, rc.Principal.ID, operation, parentKey})
+		if err != nil {
+			return err
+		}
 		return s.DB.Tx(ctx, func(tx pgx.Tx) error {
-			lockKey := rc.Tenant + "\x00" + rc.Principal.ID + "\x00" + operation + "\x00" + parentKey
 			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
 				return err
 			}

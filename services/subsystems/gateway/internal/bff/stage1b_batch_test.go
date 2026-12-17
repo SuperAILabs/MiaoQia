@@ -452,3 +452,17 @@ func TestResolveEvidenceBatchStrictestMetadataOnlyAndMidBatchQuotaExhaustion(t *
 		t.Fatalf("expected metadata_only stripped, got %+v", evOut)
 	}
 }
+
+func TestBatchParentAdvisoryLockKeyIsASCIIWithoutNULBytes(t *testing.T) {
+	k1, err := payloadFingerprint([]string{"gw_batch", "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA", "usr_1", "objects_batch", "key-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, err := payloadFingerprint([]string{"gw_batch", "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA", "usr_1", "evidence_resolve", "key-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(k1) != 64 || strings.ContainsRune(k1, '\x00') || k1 == k2 {
+		t.Fatalf("invalid PostgreSQL advisory lock key: k1=%q k2=%q", k1, k2)
+	}
+}
