@@ -179,6 +179,7 @@ _FALLBACK_PROCUREMENT_SOURCE_IDS = (
     "sysu-cg",
     "china-post-cg",
     "china-tower-cg",
+    "qilu-hospital",
 )
 
 
@@ -2981,7 +2982,7 @@ def _resolve_fallback_project_id(
     """Single-source Tier 2/3/4 conservative fallback stitching for pending notices."""
     if source_id not in NAMESPACES or notice.get("notice_type") not in PROJECT_ELIGIBLE_NOTICE_TYPES:
         return None
-    if status not in ("pending_buyer", "pending_project_code"):
+    if status not in ("pending_buyer", "pending_project_code", "pending_conflicting_code"):
         return None
 
     title_val = ((notice.get("title") or {}).get("value") or "").strip()
@@ -3720,7 +3721,13 @@ def _bootstrap_cluster_project(
         if not pairwise_ok:
             continue
 
-        existing_pids = sorted({m["linked_pid"] for m in cohort if m["linked_pid"]})
+        existing_pids = sorted({
+            pid
+            for m in cohort
+            if m["linked_pid"]
+            for pid in (_resolve_active_consolidated_project_id(conn, m["linked_pid"]),)
+            if pid
+        })
         if len(existing_pids) > 1:
             continue
 
@@ -4408,7 +4415,7 @@ def aggregate_notice(
         if project and (not prev or prev["stage"] != project["stage"]):
             _emit(conn, "project.stage_changed", notice, project_id, project["rights_tags"],
                   **{"from": prev["stage"] if prev else None, "to": project["stage"]})
-    elif not stage_refreshed and status in ("pending_buyer", "pending_project_code"):
+    elif not stage_refreshed and status in ("pending_buyer", "pending_project_code", "pending_conflicting_code"):
         fb = _resolve_fallback_project_id(conn, revision.source_id, notice, status)
         if fb is not None:
             fb_pid, cand_method, cand_conf, cand_rule = fb
@@ -4483,8 +4490,11 @@ def aggregate_notice(
                 matched_t_pid: str | None = None
                 at_cap = False
                 for r in sorted(t_rows, key=lambda row: t_prio.get(row.buyer_key, 999)):
-                    prev_t = fact_version(conn, r.project_id)
-                    if _no_conflicting_uscc(conn, r.project_id, notice) and _is_project_compatible_for_stitch(
+                    resolved_t_pid = _resolve_active_consolidated_project_id(conn, r.project_id)
+                    if not resolved_t_pid:
+                        continue
+                    prev_t = fact_version(conn, resolved_t_pid)
+                    if _no_conflicting_uscc(conn, resolved_t_pid, notice) and _is_project_compatible_for_stitch(
                         prev_t,
                         notice,
                         notice_scope=notice_scope,
@@ -4498,11 +4508,14 @@ def aggregate_notice(
                         ):
                             at_cap = True
                             continue
-                        matched_t_pid = r.project_id
+                        matched_t_pid = resolved_t_pid
                         break
                 pending_siblings: list[dict] = []
                 if matched_t_pid is None and not at_cap:
-                    for cl_pid in resolve_same_source_cluster_siblings(conn, revision.source_id, notice):
+                    for raw_cl_pid in resolve_same_source_cluster_siblings(conn, revision.source_id, notice):
+                        cl_pid = _resolve_active_consolidated_project_id(conn, raw_cl_pid)
+                        if not cl_pid:
+                            continue
                         prev_cl = fact_version(conn, cl_pid)
                         if _no_conflicting_uscc(conn, cl_pid, notice) and _is_project_compatible_for_stitch(
                             prev_cl,
@@ -4510,6 +4523,31 @@ def aggregate_notice(
                             notice_scope=notice_scope,
                             notice_sub=notice_sub,
                             max_days=180.0,
+                        ):
+                            matched_t_pid = cl_pid
+                            _record_project_key_alias(conn, ns_t, bk_t, t_code, cl_pid)
+                            break
+                is_pure_public = (
+                    notice.get("classification") == "public"
+                    and sorted(notice.get("rights_tags") or ()) == [f"public:{revision.source_id}"]
+                )
+                if matched_t_pid is None and not at_cap and is_pure_public:
+                    for raw_cl_pid in resolve_same_source_cluster_siblings(conn, revision.source_id, notice, same_source=False):
+                        cl_pid = _resolve_active_consolidated_project_id(conn, raw_cl_pid)
+                        if not cl_pid:
+                            continue
+                        prev_cl = fact_version(conn, cl_pid)
+                        if (
+                            _is_public_only_project(prev_cl)
+                            and _no_conflicting_uscc(conn, cl_pid, notice)
+                            and _is_project_compatible_for_stitch(
+                                prev_cl,
+                                notice,
+                                notice_scope=notice_scope,
+                                notice_sub=notice_sub,
+                                max_days=180.0,
+                                allow_cross_source_public=True,
+                            )
                         ):
                             matched_t_pid = cl_pid
                             _record_project_key_alias(conn, ns_t, bk_t, t_code, cl_pid)
@@ -4627,7 +4665,7 @@ def aggregate_notice(
                     if project and (not prev or prev["stage"] != project["stage"]):
                         _emit(conn, "project.stage_changed", notice, project_id, project["rights_tags"],
                               **{"from": prev["stage"] if prev else None, "to": project["stage"]})
-    if project_id is None and status in ("pending_buyer", "pending_project_code"):
+    if project_id is None and status in ("pending_buyer", "pending_project_code", "pending_conflicting_code"):
         boot = _bootstrap_cluster_project(
             conn,
             revision,

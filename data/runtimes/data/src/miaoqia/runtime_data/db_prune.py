@@ -1,0 +1,663 @@
+"""Formal PostgreSQL bloat pruning & VACUUM ANALYZE CLI (`mq-db-prune`).
+
+Safely prunes old processed `kernel_outbox`, `kernel_inbox`, `sea_public_delivery`,
+`sea_public_event`, and `evd_cleaning_runs` rows across subsystem DBs in bounded
+batches, enforcing fail-closed watermarks and tombstone/dedup preservation before
+optional VACUUM (ANALYZE).
+"""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+import hashlib
+import json
+import os
+import sys
+from typing import Any
+
+import psycopg
+from psycopg import sql
+
+
+_DEFAULT_RETENTION_HOURS = 72
+_DEFAULT_INBOX_RETENTION_HOURS = 72
+_DEFAULT_RETAIN_GENERATIONS = 2
+_DEFAULT_BATCH_SIZE = 10_000
+_DEFAULT_MAX_BATCHES = 500
+
+_DB_DSN_ENV_KEYS: dict[str, tuple[str, ...]] = {
+    "acq": ("MIAOQIA_ACQ_OWNER_DB_DSN", "MIAOQIA_ACQUISITION_DB_DSN"),
+    "evd": ("MIAOQIA_EVD_OWNER_DB_DSN", "MIAOQIA_EVIDENCE_DB_DSN"),
+    "dom": ("MIAOQIA_DOM_OWNER_DB_DSN", "MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN"),
+    "ent": ("MIAOQIA_ENT_OWNER_DB_DSN", "MIAOQIA_ENTITY_GRAPH_DB_DSN"),
+    "sea_public": ("MIAOQIA_SEA_PUBLIC_OWNER_DB_DSN", "MIAOQIA_PUBLIC_SEARCH_DB_DSN", "MIAOQIA_SEARCH_PUBLIC_DB_DSN"),
+    "sea": ("MIAOQIA_SEA_OWNER_DB_DSN", "MIAOQIA_SEARCH_DB_DSN"),
+}
+
+
+@dataclass(frozen=True)
+class SeaPublicWatermarks:
+    ok: bool
+    skipped_reason: str | None
+    retained_generations: tuple[str, ...]
+    in_progress_generations: tuple[str, ...]
+    safe_applied_seq: int
+    min_replay_start: dict[tuple[str, int], int]
+
+
+def _advisory_lock_key(label: str) -> int:
+    digest = hashlib.sha256(f"mq-db-prune:{label}".encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def _vacuum_analyze(dsn: str, table_name: str) -> str:
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("VACUUM (ANALYZE) public.{}").format(sql.Identifier(table_name)))
+    return "ok"
+
+
+def _prune_kernel_outbox(
+    conn: psycopg.Connection,
+    *,
+    retention_hours: int,
+    batch_size: int,
+    max_batches: int,
+    execute: bool,
+) -> dict[str, Any]:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT count(*)::bigint
+            FROM public.kernel_outbox
+            WHERE published_at IS NOT NULL
+              AND published_at < now() - make_interval(hours => %s)
+            """,
+            (retention_hours,),
+        )
+        eligible = int(cur.fetchone()[0] or 0)
+    conn.rollback()
+    if not execute or eligible == 0:
+        return {"present": True, "eligible": eligible, "deleted": 0}
+
+    deleted = 0
+    for _ in range(max_batches):
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM public.kernel_outbox
+                WHERE seq IN (
+                    SELECT seq
+                    FROM public.kernel_outbox
+                    WHERE published_at IS NOT NULL
+                      AND published_at < now() - make_interval(hours => %s)
+                    ORDER BY seq
+                    LIMIT %s
+                )
+                """,
+                (retention_hours, batch_size),
+            )
+            n = int(cur.rowcount or 0)
+        conn.commit()
+        deleted += n
+        if n < batch_size:
+            break
+    return {"present": True, "eligible": eligible, "deleted": deleted}
+
+
+def _prune_kernel_inbox(
+    conn: psycopg.Connection,
+    *,
+    inbox_retention_hours: int,
+    batch_size: int,
+    max_batches: int,
+    execute: bool,
+) -> dict[str, Any]:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT count(*)::bigint
+            FROM public.kernel_inbox
+            WHERE processed_at < now() - make_interval(hours => %s)
+            """,
+            (inbox_retention_hours,),
+        )
+        eligible = int(cur.fetchone()[0] or 0)
+    conn.rollback()
+    if not execute or eligible == 0:
+        return {"present": True, "eligible": eligible, "deleted": 0}
+
+    deleted = 0
+    for _ in range(max_batches):
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM public.kernel_inbox
+                WHERE ctid IN (
+                    SELECT ctid
+                    FROM public.kernel_inbox
+                    WHERE processed_at < now() - make_interval(hours => %s)
+                    LIMIT %s
+                )
+                """,
+                (inbox_retention_hours, batch_size),
+            )
+            n = int(cur.rowcount or 0)
+        conn.commit()
+        deleted += n
+        if n < batch_size:
+            break
+    return {"present": True, "eligible": eligible, "deleted": deleted}
+
+
+def _compute_sea_public_watermarks(
+    cur: psycopg.Cursor,
+    *,
+    retain_generations: int,
+) -> SeaPublicWatermarks:
+    """Fail-closed computation of sea_public_generation watermarks for delivery/event pruning."""
+    cur.execute(
+        """
+        SELECT name, basis, COALESCE(final_batch_digest, '') AS digest,
+               applied_seq, COALESCE(basis->>'as_of', '') AS as_of
+        FROM public.sea_public_generation
+        ORDER BY (COALESCE(final_batch_digest, '') <> '') DESC,
+                 COALESCE(basis->>'as_of', '') DESC,
+                 applied_seq DESC,
+                 name DESC
+        """
+    )
+    rows = cur.fetchall()
+    sealed = [r for r in rows if str(r[2])]
+    if not sealed:
+        return SeaPublicWatermarks(
+            ok=False,
+            skipped_reason="no_sealed_generation",
+            retained_generations=(),
+            in_progress_generations=(),
+            safe_applied_seq=0,
+            min_replay_start={},
+        )
+
+    retained = sealed[: max(retain_generations, 1)]
+    latest_sealed_as_of = str(retained[0][4] or "")
+    in_progress = [
+        r for r in rows
+        if not str(r[2]) and (not latest_sealed_as_of or str(r[4] or "") >= latest_sealed_as_of)
+    ]
+    protected = retained + in_progress
+
+    min_replay_start: dict[tuple[str, int], int] = {}
+    safe_seq: int | None = None
+    for name, basis, _digest, app_seq, _as_of in protected:
+        app_seq_i = int(app_seq or 0)
+        if app_seq_i <= 0:
+            return SeaPublicWatermarks(
+                ok=False,
+                skipped_reason=f"generation_unapplied_seq:{name}",
+                retained_generations=tuple(str(r[0]) for r in retained),
+                in_progress_generations=tuple(str(r[0]) for r in in_progress),
+                safe_applied_seq=0,
+                min_replay_start={},
+            )
+        safe_seq = app_seq_i if safe_seq is None else min(safe_seq, app_seq_i)
+        rs = basis.get("replay_start") if isinstance(basis, dict) else None
+        if not isinstance(rs, dict) or not rs:
+            return SeaPublicWatermarks(
+                ok=False,
+                skipped_reason=f"generation_missing_replay_start:{name}",
+                retained_generations=tuple(str(r[0]) for r in retained),
+                in_progress_generations=tuple(str(r[0]) for r in in_progress),
+                safe_applied_seq=0,
+                min_replay_start={},
+            )
+        has_partition = False
+        for topic, parts in rs.items():
+            if not isinstance(parts, dict):
+                continue
+            for part_str, off_val in parts.items():
+                try:
+                    part_i = int(part_str)
+                    off_i = int(off_val)
+                except (TypeError, ValueError):
+                    continue
+                if off_i < 0:
+                    continue
+                has_partition = True
+                key = (str(topic), part_i)
+                prev_off = min_replay_start.get(key)
+                min_replay_start[key] = off_i if prev_off is None else min(prev_off, off_i)
+        if not has_partition:
+            return SeaPublicWatermarks(
+                ok=False,
+                skipped_reason=f"generation_empty_replay_start:{name}",
+                retained_generations=tuple(str(r[0]) for r in retained),
+                in_progress_generations=tuple(str(r[0]) for r in in_progress),
+                safe_applied_seq=0,
+                min_replay_start={},
+            )
+
+    if safe_seq is None or not min_replay_start:
+        return SeaPublicWatermarks(
+            ok=False,
+            skipped_reason="empty_watermarks",
+            retained_generations=tuple(str(r[0]) for r in retained),
+            in_progress_generations=tuple(str(r[0]) for r in in_progress),
+            safe_applied_seq=0,
+            min_replay_start={},
+        )
+    return SeaPublicWatermarks(
+        ok=True,
+        skipped_reason=None,
+        retained_generations=tuple(str(r[0]) for r in retained),
+        in_progress_generations=tuple(str(r[0]) for r in in_progress),
+        safe_applied_seq=safe_seq,
+        min_replay_start=min_replay_start,
+    )
+
+
+def _prune_sea_public(
+    conn: psycopg.Connection,
+    *,
+    retention_hours: int,
+    retain_generations: int,
+    batch_size: int,
+    max_batches: int,
+    execute: bool,
+) -> dict[str, dict[str, Any]]:
+    with conn.cursor() as cur:
+        wm = _compute_sea_public_watermarks(cur, retain_generations=retain_generations)
+    conn.rollback()
+
+    if not wm.ok:
+        meta = {
+            "present": True,
+            "eligible": 0,
+            "deleted": 0,
+            "skipped_reason": wm.skipped_reason,
+            "retained_generations": list(wm.retained_generations),
+            "in_progress_generations": list(wm.in_progress_generations),
+        }
+        return {"sea_public_delivery": dict(meta), "sea_public_event": dict(meta)}
+
+    # Build exact parameterized predicate for offsets strictly below min_replay_start per (topic, partition)
+    range_clauses: list[str] = []
+    range_params: list[Any] = []
+    for (topic, part_i), min_off in sorted(wm.min_replay_start.items()):
+        range_clauses.append("(topic = %s AND kafka_partition = %s AND kafka_offset < %s)")
+        range_params.extend([topic, part_i, min_off])
+    range_sql = "(" + " OR ".join(range_clauses) + ")"
+
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""
+            SELECT count(*)::bigint
+            FROM public.sea_public_delivery
+            WHERE {range_sql}
+              AND (journal_seq IS NULL OR journal_seq < %s)
+            """,
+            [*range_params, wm.safe_applied_seq],
+        )
+        del_eligible = int(cur.fetchone()[0] or 0)
+    conn.rollback()
+
+    del_deleted = 0
+    if execute and del_eligible > 0:
+        for _ in range(max_batches):
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    DELETE FROM public.sea_public_delivery d
+                    WHERE (d.topic, d.kafka_partition, d.kafka_offset) IN (
+                        SELECT d2.topic, d2.kafka_partition, d2.kafka_offset
+                        FROM public.sea_public_delivery d2
+                        WHERE {range_sql.replace("topic", "d2.topic").replace("kafka_partition", "d2.kafka_partition").replace("kafka_offset", "d2.kafka_offset")}
+                          AND (d2.journal_seq IS NULL OR d2.journal_seq < %s)
+                        ORDER BY d2.topic, d2.kafka_partition, d2.kafka_offset
+                        LIMIT %s
+                    )
+                    """,
+                    [*range_params, wm.safe_applied_seq, batch_size],
+                )
+                n = int(cur.rowcount or 0)
+            conn.commit()
+            del_deleted += n
+            if n < batch_size:
+                break
+
+    # Child delivery rows removed first; now inspect parent sea_public_event eligibility.
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT count(*)::bigint
+            FROM public.sea_public_event e
+            WHERE e.seq < %s
+              AND (e.envelope->>'time')::timestamptz < now() - make_interval(hours => %s)
+              AND NOT EXISTS (
+                  SELECT 1 FROM public.sea_public_delivery d WHERE d.journal_seq = e.seq
+              )
+            """,
+            (wm.safe_applied_seq, retention_hours),
+        )
+        evt_eligible = int(cur.fetchone()[0] or 0)
+    conn.rollback()
+
+    evt_deleted = 0
+    if execute and evt_eligible > 0:
+        for _ in range(max_batches):
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    DELETE FROM public.sea_public_event
+                    WHERE seq IN (
+                        SELECT e.seq
+                        FROM public.sea_public_event e
+                        WHERE e.seq < %s
+                          AND (e.envelope->>'time')::timestamptz < now() - make_interval(hours => %s)
+                          AND NOT EXISTS (
+                              SELECT 1 FROM public.sea_public_delivery d WHERE d.journal_seq = e.seq
+                          )
+                        ORDER BY e.seq
+                        LIMIT %s
+                    )
+                    """,
+                    (wm.safe_applied_seq, retention_hours, batch_size),
+                )
+                n = int(cur.rowcount or 0)
+            conn.commit()
+            evt_deleted += n
+            if n < batch_size:
+                break
+
+    return {
+        "sea_public_delivery": {
+            "present": True,
+            "eligible": del_eligible,
+            "deleted": del_deleted,
+            "safe_applied_seq": wm.safe_applied_seq,
+            "retained_generations": list(wm.retained_generations),
+        },
+        "sea_public_event": {
+            "present": True,
+            "eligible": evt_eligible,
+            "deleted": evt_deleted,
+            "safe_applied_seq": wm.safe_applied_seq,
+            "retained_generations": list(wm.retained_generations),
+        },
+    }
+
+
+def _prune_evd_cleaning_runs(
+    conn: psycopg.Connection,
+    *,
+    retention_hours: int,
+    active_cleaner_versions: Sequence[str],
+    batch_size: int,
+    max_batches: int,
+    execute: bool,
+) -> dict[str, Any]:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT DISTINCT ON (run_mode) cleaner_version
+            FROM public.evd_cleaning_runs
+            ORDER BY run_mode, cleaned_at DESC
+            """
+        )
+        discovered_active = {str(r[0]) for r in cur.fetchall() if isinstance(r[0], str) and r[0]}
+        active_list = sorted(discovered_active | {str(v).strip() for v in active_cleaner_versions if str(v).strip()})
+        if not active_list:
+            conn.rollback()
+            return {
+                "present": True,
+                "eligible": 0,
+                "deleted": 0,
+                "active_cleaner_versions": [],
+            }
+        # Never delete non_procurement; preserve all active-version non-error skip/unchanged/cleaned rows.
+        cur.execute(
+            """
+            SELECT count(*)::bigint
+            FROM public.evd_cleaning_runs
+            WHERE cleaned_at < now() - make_interval(hours => %s)
+              AND (
+                  status = 'error'
+                  OR (
+                      status <> 'non_procurement'
+                      AND NOT (cleaner_version = ANY(%s))
+                  )
+              )
+            """,
+            (retention_hours, active_list),
+        )
+        eligible = int(cur.fetchone()[0] or 0)
+    conn.rollback()
+    if not execute or eligible == 0:
+        return {
+            "present": True,
+            "eligible": eligible,
+            "deleted": 0,
+            "active_cleaner_versions": active_list,
+        }
+
+    deleted = 0
+    for _ in range(max_batches):
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM public.evd_cleaning_runs
+                WHERE (snapshot_id, cleaner_version) IN (
+                    SELECT snapshot_id, cleaner_version
+                    FROM public.evd_cleaning_runs
+                    WHERE cleaned_at < now() - make_interval(hours => %s)
+                      AND (
+                          status = 'error'
+                          OR (
+                              status <> 'non_procurement'
+                              AND NOT (cleaner_version = ANY(%s))
+                          )
+                      )
+                    LIMIT %s
+                )
+                """,
+                (retention_hours, active_list, batch_size),
+            )
+            n = int(cur.rowcount or 0)
+        conn.commit()
+        deleted += n
+        if n < batch_size:
+            break
+    return {
+        "present": True,
+        "eligible": eligible,
+        "deleted": deleted,
+        "active_cleaner_versions": active_list,
+    }
+
+
+def run_db_prune(
+    *,
+    db_dsns: dict[str, str],
+    retention_hours: int = _DEFAULT_RETENTION_HOURS,
+    inbox_retention_hours: int = _DEFAULT_INBOX_RETENTION_HOURS,
+    retain_generations: int = _DEFAULT_RETAIN_GENERATIONS,
+    active_cleaner_versions: Sequence[str] = (),
+    batch_size: int = _DEFAULT_BATCH_SIZE,
+    max_batches: int = _DEFAULT_MAX_BATCHES,
+    execute: bool = False,
+    skip_vacuum: bool = False,
+) -> dict[str, Any]:
+    """Run fail-closed PostgreSQL bloat pruning across configured subsystem databases."""
+    if not 100 <= batch_size <= 50_000:
+        raise ValueError("batch_size must be in 100..50000")
+    if max_batches < 1:
+        raise ValueError("max_batches must be >= 1")
+    if retention_hours < 1 or inbox_retention_hours < 1:
+        raise ValueError("retention hours must be >= 1")
+    if retain_generations < 1:
+        raise ValueError("retain_generations must be >= 1")
+
+    results: dict[str, Any] = {}
+    total_eligible = 0
+    total_deleted = 0
+
+    for db_name, dsn in db_dsns.items():
+        if not dsn:
+            continue
+        db_rep: dict[str, Any] = {"tables": {}}
+        with psycopg.connect(dsn, autocommit=False) as conn:
+            lock_id = _advisory_lock_key(db_name)
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_try_advisory_lock(%s)", (lock_id,))
+                got_lock = bool(cur.fetchone()[0])
+            conn.commit()
+            if not got_lock:
+                db_rep["skipped_reason"] = "advisory_lock_held"
+                results[db_name] = db_rep
+                continue
+            try:
+                if db_name in ("acq", "evd", "dom", "ent", "sea"):
+                    outbox_res = _prune_kernel_outbox(
+                        conn,
+                        retention_hours=retention_hours,
+                        batch_size=batch_size,
+                        max_batches=max_batches,
+                        execute=execute,
+                    )
+                    db_rep["tables"]["kernel_outbox"] = outbox_res
+
+                    inbox_res = _prune_kernel_inbox(
+                        conn,
+                        inbox_retention_hours=inbox_retention_hours,
+                        batch_size=batch_size,
+                        max_batches=max_batches,
+                        execute=execute,
+                    )
+                    db_rep["tables"]["kernel_inbox"] = inbox_res
+
+                if db_name == "sea_public":
+                    sp_res = _prune_sea_public(
+                        conn,
+                        retention_hours=retention_hours,
+                        retain_generations=retain_generations,
+                        batch_size=batch_size,
+                        max_batches=max_batches,
+                        execute=execute,
+                    )
+                    db_rep["tables"].update(sp_res)
+
+                if db_name == "evd":
+                    cr_res = _prune_evd_cleaning_runs(
+                        conn,
+                        retention_hours=retention_hours,
+                        active_cleaner_versions=active_cleaner_versions,
+                        batch_size=batch_size,
+                        max_batches=max_batches,
+                        execute=execute,
+                    )
+                    db_rep["tables"]["evd_cleaning_runs"] = cr_res
+            finally:
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
+                    conn.commit()
+                except Exception:
+                    pass
+
+        for tbl_name, tbl_res in db_rep["tables"].items():
+            total_eligible += int(tbl_res.get("eligible") or 0)
+            del_cnt = int(tbl_res.get("deleted") or 0)
+            total_deleted += del_cnt
+            if execute and del_cnt > 0 and not skip_vacuum:
+                tbl_res["vacuum"] = _vacuum_analyze(dsn, tbl_name)
+
+        results[db_name] = db_rep
+
+    return {
+        "mode": "execute" if execute else "dry_run",
+        "retention_hours": retention_hours,
+        "inbox_retention_hours": inbox_retention_hours,
+        "retain_generations": retain_generations,
+        "skip_vacuum": skip_vacuum,
+        "summary": {
+            "databases_checked": len(results),
+            "total_eligible": total_eligible,
+            "total_deleted": total_deleted,
+        },
+        "databases": results,
+    }
+
+
+def _resolve_dsns(args) -> dict[str, str]:
+    cli_map = {
+        "acq": args.acq_dsn,
+        "evd": args.evd_dsn,
+        "dom": args.dom_dsn,
+        "ent": args.ent_dsn,
+        "sea_public": args.sea_public_dsn,
+        "sea": args.sea_dsn,
+    }
+    resolved: dict[str, str] = {}
+    for db_name, keys in _DB_DSN_ENV_KEYS.items():
+        val = (cli_map.get(db_name) or "").strip()
+        if not val:
+            for env_name in keys:
+                cand = os.environ.get(env_name, "").strip()
+                if cand:
+                    val = cand
+                    break
+        if val:
+            resolved[db_name] = val
+    return resolved
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="mq-db-prune", description=__doc__)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Inspect eligible rows without deleting (default)")
+    mode.add_argument("--execute", action="store_true", help="Delete eligible rows in batches and run VACUUM (ANALYZE)")
+    ap.add_argument("--retention-hours", type=int, default=_DEFAULT_RETENTION_HOURS)
+    ap.add_argument("--inbox-retention-hours", type=int, default=_DEFAULT_INBOX_RETENTION_HOURS)
+    ap.add_argument("--retain-generations", type=int, default=_DEFAULT_RETAIN_GENERATIONS)
+    ap.add_argument("--batch-size", type=int, default=_DEFAULT_BATCH_SIZE)
+    ap.add_argument("--max-batches", type=int, default=_DEFAULT_MAX_BATCHES)
+    ap.add_argument("--skip-vacuum", action="store_true", help="Skip VACUUM (ANALYZE) after deleting")
+    ap.add_argument("--active-cleaner-versions", default="", help="Optional comma-separated extra cleaner_version tombstones to preserve")
+    ap.add_argument("--json-out", type=Path)
+    ap.add_argument("--acq-dsn", default="")
+    ap.add_argument("--evd-dsn", default="")
+    ap.add_argument("--dom-dsn", default="")
+    ap.add_argument("--ent-dsn", default="")
+    ap.add_argument("--sea-public-dsn", default="")
+    ap.add_argument("--sea-dsn", default="")
+    args = ap.parse_args(argv)
+
+    db_dsns = _resolve_dsns(args)
+    if not db_dsns:
+        print("mq-db-prune requires at least one database DSN via flag or MIAOQIA_*_DB_DSN", file=sys.stderr)
+        return 2
+
+    active_versions = [tok.strip() for tok in (args.active_cleaner_versions or "").split(",") if tok.strip()]
+    report = run_db_prune(
+        db_dsns=db_dsns,
+        retention_hours=args.retention_hours,
+        inbox_retention_hours=args.inbox_retention_hours,
+        retain_generations=args.retain_generations,
+        active_cleaner_versions=active_versions,
+        batch_size=args.batch_size,
+        max_batches=args.max_batches,
+        execute=bool(args.execute),
+        skip_vacuum=bool(args.skip_vacuum),
+    )
+    rendered = json.dumps(report, ensure_ascii=False, indent=2)
+    if args.json_out:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

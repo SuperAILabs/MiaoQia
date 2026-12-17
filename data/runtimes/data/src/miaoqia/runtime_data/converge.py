@@ -234,6 +234,8 @@ class CascadeReconciler:
         consolidate_splits: bool = False,
         relink_pending: bool = False,
         retract_orphans: bool = False,
+        force_recheck: bool = False,
+        mint_singleton_optional_buyer: bool = True,
         force_reextract: bool = False,
         wait_reextract_sec: float = 10.0,
         recompute_award_lines: bool = False,
@@ -349,6 +351,8 @@ class CascadeReconciler:
                 self._evd_reader,
                 batch_size=min(max(batch_size, 1), 500),
                 limit=limit,
+                force_recheck=force_recheck,
+                mint_singleton_optional_buyer=mint_singleton_optional_buyer,
             )
 
         # 5. Refresh projects & retract orphan projects
@@ -429,6 +433,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--no-auto-stuck", action="store_true", help="Disable automatic detection of stuck award/contract announced projects")
     ap.add_argument("--consolidate-splits", action="store_true", help="Include split-project consolidation in targeted mode")
     ap.add_argument("--relink-pending", action="store_true", help="Include pending notice relinking in targeted mode")
+    ap.add_argument("--force-recheck", action="store_true", help="Re-evaluate already checked pending notices during relinking")
+    ap.add_argument(
+        "--mint-singleton-optional-buyer",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Allow singleton public notices lacking buyer to mint optional-buyer projects (default true)",
+    )
     ap.add_argument("--retract-orphans", action="store_true", help="Include orphan project retraction in targeted mode")
     ap.add_argument("--force-reextract", action="store_true", help="Force revision bump even when semantic values match")
     ap.add_argument("--wait-reextract-sec", type=float, default=10.0, help="Max seconds to wait for consumer ingestion after reextract")
@@ -470,6 +481,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 consolidate_splits=args.consolidate_splits,
                 relink_pending=args.relink_pending,
                 retract_orphans=args.retract_orphans,
+                force_recheck=args.force_recheck,
+                mint_singleton_optional_buyer=args.mint_singleton_optional_buyer,
                 force_reextract=args.force_reextract,
                 wait_reextract_sec=args.wait_reextract_sec,
                 recompute_award_lines=args.recompute_award_lines,

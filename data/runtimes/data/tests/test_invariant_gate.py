@@ -163,10 +163,16 @@ class _MockServer:
                 s = outer.state
                 body = self._read_json()
                 if self.path.endswith("/_count"):
-                    self._send(200, {"count": s["active_count"]})
+                    qstr_c = json.dumps(body, ensure_ascii=False)
+                    if '"project_id"' in qstr_c or '"key"' in qstr_c:
+                        self._send(200, {"count": s.get("retracted_pp_active_count", 0)})
+                    else:
+                        self._send(200, {"count": s["active_count"]})
                 elif self.path.endswith("/_search"):
                     qstr = json.dumps(body, ensure_ascii=False)
-                    if "orgs" in (body.get("aggs") or {}):
+                    if "docvalue_fields" in body:
+                        self._send(200, {"hits": {"hits": s.get("os_drift_hits", [])}})
+                    elif "orgs" in (body.get("aggs") or {}):
                         fld = body["aggs"]["orgs"]["composite"]["sources"][0]["org"]["terms"]["field"]
                         os_orgs = s.get("os_org_composite") or {
                             "buyer.raw": [s["buyer"]],
@@ -402,8 +408,8 @@ def _seed_clean_corpus(dbs: dict[str, str]):
         "brands": ["迈瑞"],
         "watches": {},
         "sort_hits": [
-            {"ref": {"id": f_id}, "summary": {"published_at": "2026-12-08T10:00:00Z", "published_at_estimated": False}},
-            {"ref": {"id": f_id}, "summary": {"published_at": "2026-12-08T09:00:00Z", "published_at_estimated": True}},
+            {"ref": {"id": f_id}, "summary": {"project_id": pp_id, "published_at": "2026-12-08T10:00:00Z", "published_at_estimated": False}},
+            {"ref": {"id": f_id}, "summary": {"project_id": pp_id, "published_at": "2026-12-08T09:00:00Z", "published_at_estimated": True}},
         ],
         "sme_false_hits": [{"ref": {"id": f_id}, "summary": {"sme_reserved": False}}],
         "search_hits": [{"ref": {"id": f_id}, "summary": {"project_id": pp_id, "primary_evidence_id": ev_title}}],
@@ -451,7 +457,7 @@ def _seed_medical_180d_depth(dbs: dict[str, str], seeded: dict) -> None:
                 }
                 dom_facts_rows.append((fid, "INF-PROC", "tendering.notice", src, f"med:{cat}:{m}:{idx}", 0, 1))
                 dom_ver_rows.append((fid, 1, json.dumps(doc, ensure_ascii=False), base_title_hash, "1.3.0", snp_ref, exr_ref, '["/title"]', rights, pub_dt, pub_dt))
-                cur_rows.append((fid, 1, src, "tender", "goods", [cat], ttl, buyer, "440305", pub_dt, pub_dt, pub_dt, pub_dt, "notice_body", False))
+                cur_rows.append((fid, 1, src, "tender", "goods", [cat], ttl, seeded["pp_id"], buyer, "440305", pub_dt, pub_dt, pub_dt, pub_dt, "notice_body", False))
                 ck_rows.append((fid, 1, src, 1, "tender", "tender", "goods", "44", f"M{m:02d}{idx:02d}", False, "b1", f"h{added}", 1, 1, 1, 1, 1, pub_dt))
                 pcl_rows.append((pcl, f"44|goods|med|{added}", "goods", "44", False, 1, fid))
                 mem_rows.append((pcl, fid, src, 1, "exact_title", 1.0))
@@ -475,7 +481,7 @@ def _seed_medical_180d_depth(dbs: dict[str, str], seeded: dict) -> None:
                 dom_ver_rows,
             )
             cur.executemany(
-                "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, categories, title, buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, categories, title, project_id, buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 cur_rows,
             )
             cur.executemany(
@@ -1229,8 +1235,14 @@ def test_inv07_gateway_analytics_accounts_for_effective_content_dups_and_promote
                         self.wfile.write(raw)
                         return
                     elif self.path.endswith("/_count"):
-                        is_stage = "stage_rep" in json.dumps(body)
-                        out = {"count": os_stage_total if is_stage else os_raw_total}
+                        qstr_c = json.dumps(body)
+                        if '"project_id"' in qstr_c or '"key"' in qstr_c:
+                            out = {"count": 0}
+                        else:
+                            is_stage = "stage_rep" in qstr_c
+                            out = {"count": os_stage_total if is_stage else os_raw_total}
+                    elif self.path.endswith("/_search") and "docvalue_fields" in body:
+                        out = {"hits": {"hits": []}}
                     else:
                         out = {}
                     raw = json.dumps(out).encode()
@@ -2722,10 +2734,17 @@ def test_m3_inv10_metamorphic_cross_surface_mock_http(gate_dbs):
                     ],
                 }
             elif self.path == "/v1/search":
-                resp = {
-                    "total_hits": 1,
-                    "hits": [{"ref": {"id": ntc_id}, "summary": {"sme_reserved": True}}],
-                }
+                req_b = body if isinstance(body, dict) else {}
+                if req_b.get("sort") == "published_desc":
+                    resp = {
+                        "total_hits": 1,
+                        "hits": [{"ref": {"id": ntc_id}, "summary": {"project_id": pp_id}}],
+                    }
+                else:
+                    resp = {
+                        "total_hits": 1,
+                        "hits": [{"ref": {"id": ntc_id}, "summary": {"sme_reserved": True}}],
+                    }
             else:
                 resp = {}
             raw = json.dumps(resp).encode("utf-8")
@@ -2803,4 +2822,93 @@ def test_m3_inv10_metamorphic_cross_surface_mock_http(gate_dbs):
     finally:
         srv.shutdown()
         srv.server_close()
+        dom_db.close()
+
+
+def test_inv07_os_retracted_pp_and_stale_project_id_drift(gate_dbs):
+    """INV-07 (P0): fails on retracted pp_ active OS refs or docvalue_fields project_id drift vs PG."""
+    from miaoqia.kernel import db as kdb
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    ret_pp = ids.new("pp")
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+    with psycopg.connect(gate_dbs["dom"]) as dc:
+        dc.execute(
+            "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+            "VALUES (%s, 'INF-PROC', 'tendering.procurement_project', 'shenzhen-ggzy', 'ret-pp-1', 0, 1)",
+            (ret_pp,),
+        )
+        dc.execute(
+            "INSERT INTO dom_fact_retractions(fact_id, fact_version, snapshot_ref, revision_ref, reason_code, retracted_at) "
+            "VALUES (%s, 1, %s, %s, 'project_consolidated', %s)",
+            (ret_pp, seeded["snp_id"], ids.new("exr"), now),
+        )
+        dc.commit()
+
+    dom_db = kdb.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        with reqctx.use(reqctx.service("test-inv07-drift")), _MockServer(seeded["state"]) as srv:
+            seeded["state"]["os_drift_hits"] = [
+                {"_source": {"ref": {"kind": "notice", "id": seeded["f_id"]}}, "fields": {"project_id": [seeded["pp_id"]]}}
+            ]
+            r_ok = check_inv07_parity_replay_and_smoke(
+                dom_db, excluded_sources=set(), opensearch_url=srv.url, gateway_url=srv.url, bearer="tok", cross_surface_samples=1,
+            )
+            assert r_ok["status"] == "PASS", r_ok["failures"]
+            assert r_ok["metrics"]["os_retracted_pp_active"] == 0
+            assert r_ok["metrics"]["os_stale_project_id_drift"] == 0
+
+            seeded["state"]["retracted_pp_active_count"] = 2
+            r_ret = check_inv07_parity_replay_and_smoke(
+                dom_db, excluded_sources=set(), opensearch_url=srv.url, gateway_url=srv.url, bearer="tok", cross_surface_samples=1,
+            )
+            assert r_ret["status"] == "FAIL"
+            assert r_ret["metrics"]["os_retracted_pp_active"] == 4
+            assert any("retracted pp_ active" in f for f in r_ret["failures"])
+
+            seeded["state"]["retracted_pp_active_count"] = 0
+            seeded["state"]["os_drift_hits"] = [
+                {"_source": {"ref": {"kind": "notice", "id": seeded["f_id"]}}, "fields": {"project_id": [ret_pp]}}
+            ]
+            r_drift = check_inv07_parity_replay_and_smoke(
+                dom_db, excluded_sources=set(), opensearch_url=srv.url, gateway_url=srv.url, bearer="tok", cross_surface_samples=1,
+            )
+            assert r_drift["status"] == "FAIL"
+            assert r_drift["metrics"]["os_stale_project_id_drift"] == 1
+            assert any("stale project_id drift" in f for f in r_drift["failures"])
+    finally:
+        dom_db.close()
+
+
+def test_inv10_published_desc_top100_null_project_id_fail_closed(gate_dbs):
+    """INV-10 (P0): fails if either PG dom_proc_notices_current or Gateway published_desc top-100 lacks pp_*."""
+    from miaoqia.kernel import db as kdb
+
+    seeded = _seed_clean_corpus(gate_dbs)
+    dom_db = kdb.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        with reqctx.use(reqctx.service("test-inv10-top100")), _MockServer(seeded["state"]) as srv:
+            seeded["state"]["sort_hits"] = [
+                {"ref": {"id": seeded["f_id"]}, "summary": {"published_at": "2026-12-08T10:00:00Z"}},
+            ]
+            r_gw_bad = check_inv10_metamorphic_cross_surface(
+                dom_db, excluded_sources=set(), gateway_url=srv.url, bearer="tok",
+            )
+            assert r_gw_bad["status"] == "FAIL"
+            assert r_gw_bad["metrics"]["pg_published_desc_top100_null_project_id"] == 0
+            assert r_gw_bad["metrics"]["gw_published_desc_top100_null_project_id"] == 1
+
+            seeded["state"]["sort_hits"] = [
+                {"ref": {"id": seeded["f_id"]}, "summary": {"project_id": seeded["pp_id"], "published_at": "2026-12-08T10:00:00Z"}},
+            ]
+            with psycopg.connect(gate_dbs["dom"]) as dc:
+                dc.execute("UPDATE dom_proc_notices_current SET project_id = NULL WHERE fact_id = %s", (seeded["f_id"],))
+                dc.commit()
+            r_pg_bad = check_inv10_metamorphic_cross_surface(
+                dom_db, excluded_sources=set(), gateway_url=srv.url, bearer="tok",
+            )
+            assert r_pg_bad["status"] == "FAIL"
+            assert r_pg_bad["metrics"]["pg_published_desc_top100_null_project_id"] == 1
+            assert r_pg_bad["metrics"]["gw_published_desc_top100_null_project_id"] == 0
+    finally:
         dom_db.close()

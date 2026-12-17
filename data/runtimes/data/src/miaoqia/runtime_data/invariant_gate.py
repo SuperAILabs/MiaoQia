@@ -10,6 +10,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -1782,6 +1783,13 @@ def check_inv06_rights_access_and_watches(
     }
 
 
+def _public_doc_key(kind: str, domain: str, obj_id: str) -> str:
+    """Compute canonical OpenSearch document key matching Go publicKey()."""
+    return hashlib.sha256(
+        json.dumps([kind, domain, obj_id], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+
 def check_inv07_parity_replay_and_smoke(
     dom_db,
     *,
@@ -2081,6 +2089,9 @@ def check_inv07_parity_replay_and_smoke(
 
     os_active_count: int | None = None
     os_stage_rep_count: int | None = None
+    os_retracted_pp_active: int | None = None
+    os_stale_project_id_drift: int | None = None
+    os_stale_project_id_samples: list[dict[str, Any]] = []
     gw_active_count: int | None = None
     gw_stage_deduped_count: int | None = None
     gw_auto_total_notices: int | None = None
@@ -2178,6 +2189,150 @@ def check_inv07_parity_replay_and_smoke(
             os_stage_rep_count = int(os_stage_body["count"])
             if abs(os_stage_rep_count - pg_stage_deduped_count) > max_parity_drift:
                 failures.append(f"PG stage_deduped ({pg_stage_deduped_count}) != OpenSearch stage_rep ({os_stage_rep_count})")
+
+        # Low-RAM checks (BATCH_SIZE=500): retracted pp_* references and active notice project_id drift in OS
+        os_retracted_pp_active = 0
+        pp_cursor = ""
+        retracted_pp_http_err = False
+        while True:
+            with dom_db.tx() as conn:
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                pp_chunk = [
+                    str(pid)
+                    for pid in conn.execute(
+                        text("""
+                            SELECT f.id
+                            FROM dom_facts f
+                            JOIN dom_fact_retractions fr
+                              ON fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                            WHERE f.info_domain = 'INF-PROC'
+                              AND f.object_type = 'tendering.procurement_project'
+                              AND f.id COLLATE "C" > :after
+                            ORDER BY f.id COLLATE "C"
+                            LIMIT 500
+                        """),
+                        {"after": pp_cursor},
+                    ).scalars().all()
+                ]
+            if not pp_chunk:
+                break
+            pp_cursor = pp_chunk[-1]
+            st_rn, rn_body = http_json(
+                "POST",
+                f"{opensearch_url.rstrip('/')}/{opensearch_index}/_count",
+                payload={
+                    "query": {
+                        "bool": {
+                            "filter": [
+                                {"term": {"ref.kind": "notice"}},
+                                {"term": {"withdrawn": False}},
+                                {"terms": {"project_id": pp_chunk}},
+                            ]
+                        }
+                    }
+                },
+                ssl_context=opensearch_ssl,
+            )
+            st_rf, rf_body = http_json(
+                "POST",
+                f"{opensearch_url.rstrip('/')}/{opensearch_index}/_count",
+                payload={
+                    "query": {
+                        "bool": {
+                            "filter": [
+                                {"term": {"ref.kind": "fact"}},
+                                {"term": {"withdrawn": False}},
+                                {"terms": {"key": [_public_doc_key("fact", "INF-PROC", pid) for pid in pp_chunk]}},
+                            ]
+                        }
+                    }
+                },
+                ssl_context=opensearch_ssl,
+            )
+            if st_rn != 200 or not isinstance(rn_body, dict) or "count" not in rn_body:
+                failures.append(f"OpenSearch retracted_pp notice _count HTTP {st_rn}")
+                retracted_pp_http_err = True
+                break
+            if st_rf != 200 or not isinstance(rf_body, dict) or "count" not in rf_body:
+                failures.append(f"OpenSearch retracted_pp fact _count HTTP {st_rf}")
+                retracted_pp_http_err = True
+                break
+            os_retracted_pp_active += int(rn_body["count"]) + int(rf_body["count"])
+        if not retracted_pp_http_err and os_retracted_pp_active > 0:
+            failures.append(f"OpenSearch retracted pp_ active references ({os_retracted_pp_active})")
+
+        os_stale_project_id_drift = 0
+        ntc_cursor = ""
+        drift_http_err = False
+        while True:
+            with dom_db.tx() as conn:
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                ntc_chunk = [
+                    (str(r[0]), str(r[1]) if isinstance(r[1], str) and r[1] else None)
+                    for r in conn.execute(
+                        text(f"""
+                            SELECT c.fact_id, c.project_id
+                            FROM dom_proc_notices_current c
+                            JOIN dom_facts f ON f.id = c.fact_id
+                            WHERE {filt_sql}
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM dom_fact_retractions fr
+                                  WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                              )
+                              AND c.fact_id COLLATE "C" > :after
+                            ORDER BY c.fact_id COLLATE "C"
+                            LIMIT 500
+                        """),
+                        {**filt_params, "after": ntc_cursor},
+                    ).all()
+                ]
+            if not ntc_chunk:
+                break
+            ntc_cursor = ntc_chunk[-1][0]
+            pg_pid_by_fid = dict(ntc_chunk)
+            batch_keys = [_public_doc_key("notice", "INF-PROC", fid) for fid, _ in ntc_chunk]
+            st_dr, dr_body = http_json(
+                "POST",
+                f"{opensearch_url.rstrip('/')}/{opensearch_index}/_search",
+                payload={
+                    "size": len(ntc_chunk),
+                    "_source": ["ref"],
+                    "docvalue_fields": ["project_id"],
+                    "query": {
+                        "bool": {
+                            "filter": [
+                                {"term": {"ref.kind": "notice"}},
+                                {"term": {"withdrawn": False}},
+                                {"terms": {"key": batch_keys}},
+                            ]
+                        }
+                    },
+                },
+                ssl_context=opensearch_ssl,
+            )
+            if st_dr != 200 or not isinstance(dr_body, dict):
+                failures.append(f"OpenSearch project_id drift _search HTTP {st_dr}")
+                drift_http_err = True
+                break
+            for hit in ((dr_body.get("hits") or {}).get("hits") or ()):
+                if not isinstance(hit, dict):
+                    continue
+                ref_id = str(((hit.get("_source") or {}).get("ref") or {}).get("id") or "")
+                if not ref_id or ref_id not in pg_pid_by_fid:
+                    continue
+                os_pids = (hit.get("fields") or {}).get("project_id") or ()
+                os_pid = str(os_pids[0]) if os_pids and isinstance(os_pids[0], str) and os_pids[0] else None
+                pg_pid = pg_pid_by_fid[ref_id]
+                if os_pid != pg_pid:
+                    os_stale_project_id_drift += 1
+                    if len(os_stale_project_id_samples) < 20:
+                        os_stale_project_id_samples.append({
+                            "fact_id": ref_id,
+                            "pg_project_id": pg_pid,
+                            "os_project_id": os_pid,
+                        })
+        if not drift_http_err and os_stale_project_id_drift > 0:
+            failures.append(f"OpenSearch stale project_id drift ({os_stale_project_id_drift})")
 
     cross_checked = 0
     null_total_hits = 0
@@ -2536,6 +2691,8 @@ def check_inv07_parity_replay_and_smoke(
             "candidate_dup_award_lines": candidate_dup_award_lines,
             "opensearch_active_notices": os_active_count,
             "opensearch_stage_rep_notices": os_stage_rep_count,
+            "os_retracted_pp_active": os_retracted_pp_active,
+            "os_stale_project_id_drift": os_stale_project_id_drift,
             "gateway_active_notices": gw_active_count,
             "gateway_stage_deduped_notices": gw_stage_deduped_count,
             "gateway_auto_total_notices": gw_auto_total_notices,
@@ -2549,6 +2706,9 @@ def check_inv07_parity_replay_and_smoke(
             "replay_gaps": replay_gaps,
             "cross_surface_checked": cross_checked,
             "null_total_hits": null_total_hits,
+        },
+        "samples": {
+            "os_stale_project_id_drift": os_stale_project_id_samples,
         },
         "failures": failures,
     }
@@ -3040,6 +3200,9 @@ def check_inv10_metamorphic_cross_surface(
     sme_true_leaks = 0
     stuck_projects_count = 0
     cand_dup_count = 0
+    pg_published_desc_top100_null_project_id = 0
+    gw_published_desc_top100_null_project_id: int | None = None
+    null_project_samples: list[dict[str, Any]] = []
 
     with dom_db.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
@@ -3052,6 +3215,30 @@ def check_inv10_metamorphic_cross_surface(
             cand_dup_count = len(find_candidate_dup_award_fact_ids(conn, excluded_sources=excluded_sources))
             if cand_dup_count > 0:
                 failures.append(f"candidate_dup_award_lines={cand_dup_count}")
+
+        top100_pg = conn.execute(
+            text(f"""
+                SELECT c.fact_id, c.project_id
+                FROM dom_proc_notices_current c
+                JOIN dom_facts f ON f.id = c.fact_id
+                WHERE {filt_sql}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                  )
+                ORDER BY c.published_at DESC NULLS LAST, c.fact_id DESC
+                LIMIT 100
+            """),
+            filt_params,
+        ).all()
+        for r in top100_pg:
+            pid_s = str(r[1]) if isinstance(r[1], str) else ""
+            if not pid_s.startswith("pp_"):
+                pg_published_desc_top100_null_project_id += 1
+                if len(null_project_samples) < 20:
+                    null_project_samples.append({"surface": "pg", "fact_id": str(r[0]), "project_id": r[1]})
+        if pg_published_desc_top100_null_project_id > 0:
+            failures.append(f"pg_published_desc_top100_null_project_id={pg_published_desc_top100_null_project_id}")
 
         if gateway_url and bearer:
             tender_rows = [
@@ -3329,6 +3516,48 @@ def check_inv10_metamorphic_cross_surface(
             if sme_true_latency_ms >= 1000.0:
                 failures.append(f"sme_reserved:true latency {sme_true_latency_ms}ms >= 1000ms")
 
+        # (f) published_desc top-100 Gateway zero-NULL project_id parity
+        gw_published_desc_top100_null_project_id = 0
+        gw_cursor: str | None = None
+        gw_checked_hits = 0
+        for _ in range(2):
+            payload_top: dict[str, Any] = {
+                "query": {"kind": "notice"},
+                "sort": "published_desc",
+                "page_size": 50,
+            }
+            if gw_cursor:
+                payload_top["cursor"] = gw_cursor
+            st_top, top_body = http_json(
+                "POST",
+                f"{base_url}/v1/search",
+                payload=payload_top,
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
+            if st_top != 200 or not isinstance(top_body, dict):
+                failures.append(f"published_desc top100 HTTP {st_top}")
+                break
+            page_hits = [h for h in (top_body.get("hits") or ()) if isinstance(h, dict)]
+            for h in page_hits:
+                if gw_checked_hits >= 100:
+                    break
+                gw_checked_hits += 1
+                sum_pid = str(((h.get("summary") or {}).get("project_id")) or "")
+                if not sum_pid.startswith("pp_"):
+                    gw_published_desc_top100_null_project_id += 1
+                    if len(null_project_samples) < 20:
+                        null_project_samples.append({
+                            "surface": "gateway",
+                            "fact_id": ((h.get("ref") or {}).get("id")),
+                            "project_id": ((h.get("summary") or {}).get("project_id")),
+                        })
+            gw_cursor = str(top_body.get("next_cursor") or "").strip() or None
+            if not gw_cursor or not page_hits or gw_checked_hits >= 100:
+                break
+        if gw_published_desc_top100_null_project_id > 0:
+            failures.append(f"gw_published_desc_top100_null_project_id={gw_published_desc_top100_null_project_id}")
+
     passed = not failures
     return {
         "id": "INV-10",
@@ -3343,12 +3572,15 @@ def check_inv10_metamorphic_cross_surface(
             "project_section_failures_count": len(project_section_failures),
             "sme_true_latency_ms": sme_true_latency_ms,
             "sme_true_leaks": sme_true_leaks,
+            "pg_published_desc_top100_null_project_id": pg_published_desc_top100_null_project_id,
+            "gw_published_desc_top100_null_project_id": gw_published_desc_top100_null_project_id,
             "analytics_modes": analytics_modes,
             "monthly_medical_counts": monthly_medical_counts,
         },
         "samples": {
             "eligibility_leaks": eligibility_leaks[:20],
             "project_section_failures": project_section_failures[:20],
+            "null_project_id_top100": null_project_samples[:20],
         },
         "failures": failures,
     }

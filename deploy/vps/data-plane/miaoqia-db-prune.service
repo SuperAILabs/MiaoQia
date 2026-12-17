@@ -1,0 +1,25 @@
+[Unit]
+Description=MiaoQia PostgreSQL bloat pruning and VACUUM ANALYZE (mq-db-prune)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/miaoqia-data-plane/current/src
+Environment=MIAOQIA_DEPLOY_DIR=/opt/miaoqia-data-plane/current/src/deploy
+Environment=MIAOQIA_PACKS_DIR=/opt/miaoqia-data-plane/current/src/packs
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 AWS_EC2_METADATA_DISABLED=true MALLOC_ARENA_MAX=2
+EnvironmentFile=-/etc/miaoqia/data-plane/runtime/db-prune.env
+ExecStart=/opt/miaoqia-data-plane/current/venv/bin/mq-db-prune --execute
+MemoryMax=400M
+Nice=15
+IOSchedulingClass=idle
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictSUIDSGID=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

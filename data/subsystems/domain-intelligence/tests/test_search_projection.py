@@ -1138,20 +1138,31 @@ def test_wave1_sanitizes_amounts_dates_and_fallback_stage_in_projection(plane, e
         assert piece["source_ids"] == [SOURCE]
         assert "published_at" not in piece
 
-    # Unlinked pending_buyer notice (distinct snapshot so no body_sha256 dup) still derives fallback project_stage and stays without project_id.
+    # Generic short-title unlinked pending_buyer notice still derives fallback project_stage and stays without project_id,
+    # while informative-title buyerless award mints an optional-buyer pp_* with project_id populated (M4.1).
     rev_nb = _ingest(plane, "award", [f"public:{SOURCE}"])
-    no_buyer = deepcopy(list(rev_nb.facts))
-    no_buyer[0].pop("project_code", None)
-    no_buyer[0].pop("buyer", None)
-    no_buyer[0]["title"]["value"] = "独立无采购人中标结果测试公告2026"
-    no_buyer[0]["lots"] = [{"lot_key": "1", "name": {"value": "测试独立标包", "prov": deepcopy(no_buyer[0]["title"]["prov"])}}]
-    _materialize(plane, replace(rev_nb, id="exr_" + "7" * 26, source_key="wave1-nobuyer-key", facts=tuple(no_buyer)))
-    ev_nb = _facts_events(plane)[-1]
-    assert ev_nb["data"]["object_type"] == "tendering.notice"
+    no_buyer_short = deepcopy(list(rev_nb.facts))
+    no_buyer_short[0].pop("project_code", None)
+    no_buyer_short[0].pop("buyer", None)
+    no_buyer_short[0]["title"]["value"] = "中标公告"
+    no_buyer_short[0]["lots"] = [{"lot_key": "1", "name": {"value": "测试独立标包", "prov": deepcopy(no_buyer_short[0]["title"]["prov"])}}]
+    _materialize(plane, replace(rev_nb, id="exr_" + "7" * 26, source_key="wave1-nobuyer-key", facts=tuple(no_buyer_short)))
+    ev_nb = next(e for e in reversed(_facts_events(plane)) if e["data"]["object_type"] == "tendering.notice")
     nb_mut = _mutations(handle, ev_nb)[0]
     assert "project_id" not in nb_mut
     assert nb_mut["project_stage"] == "awarded"
     assert nb_mut["project_group_key"].startswith("pcl_")
+
+    no_buyer_long = deepcopy(list(rev_nb.facts))
+    no_buyer_long[0].pop("project_code", None)
+    no_buyer_long[0].pop("buyer", None)
+    no_buyer_long[0]["title"]["value"] = "独立无采购人中标结果测试公告2026"
+    no_buyer_long[0]["lots"] = [{"lot_key": "1", "name": {"value": "测试独立标包2", "prov": deepcopy(no_buyer_long[0]["title"]["prov"])}}]
+    _materialize(plane, replace(rev_nb, id="exr_" + "8" * 26, source_key="wave1-nobuyer-long-key", facts=tuple(no_buyer_long)))
+    ev_nb_long = next(e for e in reversed(_facts_events(plane)) if e["data"]["object_type"] == "tendering.notice")
+    nb_long_mut = _mutations(handle, ev_nb_long)[0]
+    assert nb_long_mut.get("project_id", "").startswith("pp_")
+    assert nb_long_mut["project_stage"] == "awarded"
 
 
 def test_wave4a_project_deadline_inheritance_for_amendment(plane, export):
@@ -3549,12 +3560,23 @@ def test_wave20_cluster_sibling_pid_and_reopened_stage_non_clobber_real_pg(plane
             rt = plane[2].ingest(conn, art_t).revisions[0]
             ra = plane[2].ingest(conn, art_a).revisions[0]
         rev_t = plane[3].extractions.revision(rt)
+        rev_a_part = plane[3].extractions.revision(ra)
+        ra_title = ((rev_a_part.facts[0].get("title") or {}).get("value") or "").strip()
         f_t_pending = copy.deepcopy(list(rev_t.facts))
+        t_prov = copy.deepcopy(f_t_pending[0]["title"]["prov"])
+        f_t_pending[0]["notice_type"] = "amendment"
         f_t_pending[0].pop("buyer", None)
         f_t_pending[0].pop("project_code", None)
+        f_t_pending[0].pop("notice_code", None)
+        f_t_pending[0]["title"] = {"value": "更正公告", "prov": t_prov}
+        f_t_pending[0]["amendment"] = {
+            "amends_notice_ids": [],
+            "changes": [],
+            "original_reference": {"value": ra_title, "prov": t_prov},
+        }
         rev_t_pending = dataclasses.replace(rev_t, facts=tuple(f_t_pending))
         _materialize(plane, rev_t_pending)
-        _materialize(plane, plane[3].extractions.revision(ra))
+        _materialize(plane, rev_a_part)
 
         with reqctx.use(reqctx.service("domain-intelligence")):
             clusters.backfill_clusters(plane[1], batch_size=50)
@@ -3687,5 +3709,105 @@ def test_batch_f5_unit_rate_sum_rejection_and_emall_method_parity():
     }
     meta = extract_search_metadata_fields(fact)
     assert meta["method"] == "e_mall"
+
+
+def test_m41_live_current_priority_over_retracted_and_orphan_outbox(plane, export):
+    """M4.1 (5C): projection prefers live cur.project_id over retracted pp_* links, and retract_orphan_projects emits outbox refresh."""
+    from sqlalchemy import text
+    from miaoqia.domain_intelligence.application import backfill
+    from miaoqia.kernel import ids, reqctx
+
+    handle, _, _ = export
+    rev_t = _ingest(plane, "tender", [f"public:{SOURCE}"])
+    f_t = deepcopy(list(rev_t.facts))
+    prov = deepcopy(f_t[0]["title"]["prov"])
+    f_t[0]["project_code"] = {"value": "M41-PROJ-5C-001", "prov": prov}
+    rev_t2 = replace(rev_t, id=ids.new("exr"), source_key="m41-5c-live", facts=tuple(f_t))
+    _materialize(plane, rev_t2)
+
+    events = _facts_events(plane)
+    ev_ntc = next(e for e in reversed(events) if e["data"]["object_type"] == "tendering.notice")
+    live_pp = next(e for e in reversed(events) if e["data"]["object_type"] == "tendering.procurement_project")["subject"]
+    ntc_id = ev_ntc["subject"]
+
+    # Seed a stale retracted pp_* in dom_notice_link_resolutions while dom_proc_notices_current holds live_pp.
+    stale_pp = ids.new("pp")
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        conn.execute(
+            text("""
+                INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version)
+                VALUES (:pid, 'INF-PROC', 'tendering.procurement_project', :sid, 'm41-stale-pp', 0, 1)
+            """),
+            {"pid": stale_pp, "sid": SOURCE},
+        )
+        conn.execute(
+            text("""
+                INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at)
+                VALUES (:pid, 1, '{"id":"pp_dummy","stage":"announced","notice_ids":[],"buyer":{"name_raw":"X"},"title":{"value":"Y"}}'::jsonb, 'sha256:' || repeat('e', 64), '1.5.0', :snp, :rev, '["/id"]'::jsonb, CAST(:rtags AS jsonb), now(), now())
+            """),
+            {"pid": stale_pp, "snp": rev_t2.snapshot_ref, "rev": rev_t2.id, "rtags": f'["public:{SOURCE}"]'},
+        )
+        conn.execute(
+            text("""
+                INSERT INTO dom_fact_retractions(fact_id, fact_version, snapshot_ref, revision_ref, reason_code, retracted_at)
+                VALUES (:pid, 1, :snp, :rev, 'project_consolidated', now())
+            """),
+            {"pid": stale_pp, "snp": rev_t2.snapshot_ref, "rev": rev_t2.id},
+        )
+        conn.execute(
+            text("""
+                INSERT INTO dom_notice_link_resolutions(notice_id, notice_version, rule_version, project_id, status, reason)
+                VALUES (:nid, 1, 'procurement-project@9.9.9', :spid, 'confirmed', '{}'::jsonb)
+            """),
+            {"nid": ntc_id, "spid": stale_pp},
+        )
+
+    muts = _mutations(handle, ev_ntc)
+    assert muts and muts[0]["project_id"] == live_pp
+
+    # Seed an orphan non-retracted project still referenced by dom_project_dependencies -> retract_orphan_projects must emit outbox refresh for ntc_id
+    orphan_pp = ids.new("pp")
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        before_outbox = conn.execute(
+            text("SELECT count(*) FROM kernel_outbox WHERE envelope->>'type' = 'domain.fact.upserted.v1' AND envelope->'data'->>'fact_id' = :nid"),
+            {"nid": ntc_id},
+        ).scalar_one()
+        conn.execute(
+            text("""
+                INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version)
+                VALUES (:pid, 'INF-PROC', 'tendering.procurement_project', :sid, 'm41-orphan-pp', 0, 1)
+            """),
+            {"pid": orphan_pp, "sid": SOURCE},
+        )
+        conn.execute(
+            text("""
+                INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at)
+                VALUES (:pid, 1, CAST(:content AS jsonb), 'sha256:' || repeat('f', 64), '1.5.0', :snp, :rev, '["/id"]'::jsonb, CAST(:rtags AS jsonb), now(), now())
+            """),
+            {
+                "pid": orphan_pp,
+                "content": f'{{"id":"{orphan_pp}","version":1,"info_domain":"INF-PROC","object_type":"tendering.procurement_project","snapshot_ref":"{rev_t2.snapshot_ref}","revision_ref":"{rev_t2.id}","rights_tags":["public:{SOURCE}"],"classification":"public","observed_at":"2026-12-01T00:00:00Z","recorded_at":"2026-12-01T00:00:00Z","stage":"announced","notice_ids":[],"buyer":{{"name_raw":"X"}},"title":{{"value":"Y"}}}}',
+                "snp": rev_t2.snapshot_ref,
+                "rev": rev_t2.id,
+                "rtags": f'["public:{SOURCE}"]',
+            },
+        )
+        conn.execute(
+            text("""
+                INSERT INTO dom_project_dependencies(project_id, project_version, notice_id, notice_version)
+                VALUES (:pid, 1, :nid, 1)
+            """),
+            {"pid": orphan_pp, "nid": ntc_id},
+        )
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        ret_res = backfill.retract_orphan_projects(plane[1], batch_size=50)
+    assert ret_res["retracted"] >= 1
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        after_outbox = conn.execute(
+            text("SELECT count(*) FROM kernel_outbox WHERE envelope->>'type' = 'domain.fact.upserted.v1' AND envelope->'data'->>'fact_id' = :nid"),
+            {"nid": ntc_id},
+        ).scalar_one()
+    assert after_outbox > before_outbox
 
 

@@ -2351,4 +2351,95 @@ def test_batch_f4_retender_then_award_cluster_stage_and_procured_history(plane):
     assert items[0]["project_stage"] == "awarded"
 
 
+def test_m41_cross_portal_codeless_mirror_and_buyer_alias(plane):
+    """M4.1: cross_portal_codeless_mirror merges codeless cross-portal mirrors with amount/alias match while isolating different lots."""
+    from miaoqia.domain_intelligence.application import backfill
+
+    tender, _ = _revisions(plane)
+    n1 = _clone_rev(
+        tender,
+        source_id="shenzhen-ggzy",
+        source_key="m41-codeless-a",
+        title="深圳市盐田区人民医院智慧医疗信息系统升级建设项目采购公告",
+        project_code=None,
+        buyer_name="四川大学华西医院",
+        buyer_uscc=None,
+        region_code="440308",
+        budget_val="3250000",
+        published_at="2026-11-10T08:00:00Z",
+    )
+    n2 = _clone_rev(
+        tender,
+        source_id="national-public-resources",
+        source_key="m41-codeless-b",
+        title="深圳市盐田区人民医院智慧医疗信息系统升级建设招标公告",
+        project_code=None,
+        buyer_name="华西医院",
+        buyer_uscc=None,
+        region_code="100000",
+        budget_val="3250000",
+        published_at="2026-11-11T08:00:00Z",
+    )
+    # Explicit 1标段 vs 2标段 codeless notices on same budget & buyer -> MUST stay isolated!
+    n_lot1 = _clone_rev(
+        tender,
+        source_id="shenzhen-ggzy",
+        source_key="m41-codeless-lot1",
+        title="广州市海珠区智慧水务监测平台采购1标段招标公告",
+        project_code=None,
+        buyer_name="广州市水务局",
+        buyer_uscc=None,
+        region_code="440105",
+        budget_val="3250000",
+        published_at="2026-11-11T08:00:00Z",
+    )
+    n_diff_lot = _clone_rev(
+        tender,
+        source_id="guangzhou-ggzy",
+        source_key="m41-codeless-lot2",
+        title="广州市海珠区智慧水务监测平台采购2标段招标公告",
+        project_code=None,
+        buyer_name="广州市水务局",
+        buyer_uscc=None,
+        region_code="440105",
+        budget_val="3250000",
+        published_at="2026-11-11T08:00:00Z",
+    )
+    # National mirror with aliased buyer + buyerless provincial codeless mirror with matching amount -> BOTH link & join cluster!
+    n3_codeless = _clone_rev(
+        tender,
+        source_id="national-public-resources",
+        source_key="m41-codeless-c",
+        title="深圳市盐田区人民医院智慧医疗信息系统升级建设公开招标公告",
+        project_code=None,
+        buyer_name=None,
+        buyer_uscc=None,
+        region_code="440300",
+        budget_val="3250000",
+        published_at="2026-11-12T08:00:00Z",
+    )
+    f1 = _materialize(plane, n1)[0]
+    f2 = _materialize(plane, n2)[0]
+    f3 = _materialize(plane, n3_codeless)[0]
+    f_lot1 = _materialize(plane, n_lot1)[0]
+    f_lot = _materialize(plane, n_diff_lot)[0]
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        rows = conn.execute(
+            text("""
+                SELECT m.fact_id, m.cluster_id, m.match_rule, cur.project_id
+                FROM dom_project_cluster_members m
+                JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                WHERE m.fact_id = ANY(:fids)
+            """),
+            {"fids": [f1["id"], f2["id"], f3["id"], f_lot1["id"], f_lot["id"]]},
+        ).mappings().all()
+    by_fid = {r["fact_id"]: r for r in rows}
+    assert by_fid[f1["id"]]["cluster_id"] == by_fid[f2["id"]]["cluster_id"] == by_fid[f3["id"]]["cluster_id"]
+    assert by_fid[f1["id"]]["project_id"] == by_fid[f2["id"]]["project_id"] == by_fid[f3["id"]]["project_id"]
+    assert by_fid[f3["id"]]["match_rule"] == "cross_portal_codeless_mirror"
+    assert by_fid[f_lot["id"]]["cluster_id"] != by_fid[f_lot1["id"]]["cluster_id"]
+    assert by_fid[f_lot["id"]]["project_id"] != by_fid[f_lot1["id"]]["project_id"]
+
+
 

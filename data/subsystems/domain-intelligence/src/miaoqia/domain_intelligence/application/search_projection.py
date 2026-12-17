@@ -927,10 +927,40 @@ class Projection:
                     curr_by_fid[str(cr["fact_id"])] = dict(cr)
 
             # Batch-resolve linked procurement_project_ids and project metadata/deadlines.
+            # Prefer live non-retracted dom_proc_notices_current.project_id first so consolidated splits never fall back
+            # to a stale retracted pp_* in historical dom_notice_links/dom_notice_link_resolutions rows.
+            live_curr_pids: set[str] = set()
+            curr_pids = sorted({
+                str(cr["project_id"])
+                for cr in curr_by_fid.values()
+                if isinstance(cr.get("project_id"), str) and cr.get("project_id")
+            })
+            if curr_pids:
+                live_curr_pids = {
+                    str(pid)
+                    for pid in conn.execute(
+                        text("""
+                            SELECT f.id
+                            FROM dom_facts f
+                            WHERE f.id = ANY(:pids)
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM dom_fact_retractions fr
+                                  WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                              )
+                        """),
+                        {"pids": curr_pids},
+                    ).scalars().all()
+                    if isinstance(pid, str) and pid
+                }
             res_join = (
                 "LEFT JOIN LATERAL ("
                 "  SELECT r.project_id FROM dom_notice_link_resolutions r "
+                "  JOIN dom_facts pf ON pf.id = r.project_id "
                 "  WHERE r.notice_id = req.fid AND r.notice_version = req.ver AND r.status = 'confirmed' "
+                "    AND NOT EXISTS ("
+                "        SELECT 1 FROM dom_fact_retractions fr "
+                "        WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version"
+                "    ) "
                 "  ORDER BY r.recorded_at DESC LIMIT 1"
                 ") res ON true"
                 if reg["has_res"] else "LEFT JOIN (SELECT CAST(NULL AS text) AS project_id) res ON true"
@@ -946,14 +976,21 @@ class Projection:
                         {res_join}
                         LEFT JOIN LATERAL (
                             SELECT l.project_id FROM dom_notice_links l
+                            JOIN dom_facts pf ON pf.id = l.project_id
                             WHERE l.notice_id = req.fid AND l.notice_version = req.ver AND l.status = 'confirmed'
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM dom_fact_retractions fr
+                                  WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                              )
                             LIMIT 1
                         ) lnk ON true
                     """),
                     {"fids": [p[0] for p in ntc_pairs], "vers": [p[1] for p in ntc_pairs]},
                 ).all():
                     nid_k = str(lr[0])
-                    pid_val = lr[1] or (curr_by_fid.get(nid_k) or {}).get("project_id")
+                    cur_pid_raw = (curr_by_fid.get(nid_k) or {}).get("project_id")
+                    cur_pid = cur_pid_raw if isinstance(cur_pid_raw, str) and cur_pid_raw in live_curr_pids else None
+                    pid_val = cur_pid or lr[1]
                     if isinstance(pid_val, str) and pid_val:
                         pid_by_nid[nid_k] = pid_val
 
@@ -967,8 +1004,13 @@ class Projection:
                             JOIN dom_proc_notices_current c2 ON c2.fact_id = m2.fact_id
                             JOIN dom_facts df2 ON df2.id = m2.fact_id
                             JOIN dom_fact_versions dv2 ON dv2.fact_id = df2.id AND dv2.version = df2.current_version
+                            JOIN dom_facts pf2 ON pf2.id = c2.project_id
                             WHERE m1.fact_id = ANY(:fids)
                               AND c2.project_id IS NOT NULL
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM dom_fact_retractions fr2
+                                  WHERE fr2.fact_id = pf2.id AND fr2.fact_version >= pf2.current_version
+                              )
                               AND dv2.content->>'classification' = 'public'
                               AND dv2.rights_tags = jsonb_build_array('public:' || m2.source_id)
                             GROUP BY m1.fact_id

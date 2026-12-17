@@ -23,8 +23,12 @@ from miaoqia.sdk.fingerprint import (
 )
 
 from ..domain.clustering import (
+    _SHORT_LOT_RE,
+    _TITLE_CODE_RE,
     _buyers_compatible,
     _extract_sequence_batch_token,
+    _has_conflicting_he_codes,
+    _pub_days_diff,
     build_canonical_key_record,
     elect_cluster_representatives,
     evaluate_cluster_match,
@@ -183,7 +187,7 @@ def resolve_buyer_uscc(
     return rows[0] if len(rows) == 1 else None
 
 
-def _load_candidates(conn: Connection, rec: dict) -> list[dict]:
+def _load_candidates(conn: Connection, rec: dict, *, fact: dict | None = None) -> list[dict]:
     """Run bounded index-backed candidate probes (never full-table scan)."""
     cand_map: dict[str, dict] = {}
     select_cols = """
@@ -266,6 +270,53 @@ def _load_candidates(conn: Connection, rec: dict) -> list[dict]:
         )
     if rec["project_id"]:
         _collect(" WHERE k.project_id = :pid LIMIT 64", {"pid": rec["project_id"]})
+    if not rec.get("code_high_entropy") and rec.get("effective_pub_at"):
+        probe_amt: Decimal | None = None
+        if isinstance(fact, dict):
+            pm = extract_search_metadata_fields(fact)
+            raw_pa = (
+                pm.get("award_amount_cny")
+                if pm.get("award_amount_cny") is not None
+                else (pm.get("budget_cny") if pm.get("budget_cny") is not None else pm.get("effective_amount_cny"))
+            )
+            if isinstance(raw_pa, (int, float)) and raw_pa > 0:
+                probe_amt = Decimal(str(raw_pa))
+        else:
+            prow = conn.execute(
+                text("SELECT COALESCE(award_amount_cny, budget_cny) AS amt FROM dom_proc_notices_current WHERE fact_id = :fid"),
+                {"fid": rec["fact_id"]},
+            ).first()
+            if prow and prow.amt is not None and Decimal(str(prow.amt)) > 0:
+                probe_amt = Decimal(str(prow.amt))
+        pub_at = _instant_dt(rec.get("effective_pub_at"))
+        if probe_amt is not None and probe_amt > 0 and pub_at is not None:
+            r_real_prov = "" if (rec.get("province_prefix") or "") in ("", "00", "10") else rec["province_prefix"]
+            prov_clause = (
+                ""
+                if (rec.get("source_tier") == 4 or not r_real_prov)
+                else "AND (k.source_tier = 4 OR k.province_prefix IN ('', '00', '10') OR k.province_prefix = :prov)"
+            )
+            _collect(
+                f""" JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                     WHERE cur.published_at BETWEEN :low_dt AND :high_dt
+                       AND k.source_id <> :sid
+                       AND k.scope = :scope
+                       {prov_clause}
+                       AND (
+                           (cur.budget_cny BETWEEN :low_amt AND :high_amt)
+                           OR (cur.award_amount_cny BETWEEN :low_amt AND :high_amt)
+                       )
+                     LIMIT 32""",
+                {
+                    "low_dt": pub_at - timedelta(days=14),
+                    "high_dt": pub_at + timedelta(days=14),
+                    "sid": rec["source_id"],
+                    "scope": rec["scope"],
+                    "prov": r_real_prov,
+                    "low_amt": probe_amt * Decimal("0.99"),
+                    "high_amt": probe_amt * Decimal("1.01"),
+                },
+            )
 
     return list(cand_map.values())
 
@@ -486,11 +537,37 @@ def cluster_notice(
     if acquire_locks:
         _advisory_lock_keys(conn, "pcl-key:", match_lock_keys)
 
-    candidates = _load_candidates(conn, rec)
+    candidates = _load_candidates(conn, rec, fact=fact_in)
     matched: list[tuple[dict, tuple[int, str, float]]] = []
     self_multi_sig: frozenset[tuple[str, str]] | None = None
     self_multi_sig_loaded = False
     meta_cache: dict[str, tuple[set[str], Decimal | None, Decimal | None]] = {}
+    raw_title_cache: dict[str, str] = {}
+
+    def _raw_title_for(fid_key: str, *, fact_obj: dict | None = None) -> str:
+        cached = raw_title_cache.get(fid_key)
+        if cached is not None:
+            return cached
+        if isinstance(fact_obj, dict):
+            val = ((fact_obj.get("title") or {}).get("value") or "").strip()
+        else:
+            val = conn.execute(
+                text("""
+                    SELECT COALESCE(
+                        (SELECT title FROM dom_proc_notices_current WHERE fact_id = :fid),
+                        (
+                            SELECT v.content->'title'->>'value'
+                            FROM dom_facts f
+                            JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                            WHERE f.id = :fid
+                        )
+                    )
+                """),
+                {"fid": fid_key},
+            ).scalar_one_or_none()
+            val = (val or "").strip() if isinstance(val, str) else ""
+        raw_title_cache[fid_key] = val
+        return val
 
     def _notice_award_meta(fid_key: str, *, fact_obj: dict | None = None) -> tuple[set[str], Decimal | None, Decimal | None]:
         cached = meta_cache.get(fid_key)
@@ -588,6 +665,103 @@ def cluster_notice(
                     and abs(s_amt - c_amt) / max(s_amt, c_amt) <= Decimal("0.01")
                 ):
                     ev = (3, "award_contract_winner_amount", 0.90)
+        r_real_prov = "" if (rec.get("province_prefix") or "") in ("", "00", "10") else str(rec.get("province_prefix") or "")
+        c_real_prov = "" if (cand.get("province_prefix") or "") in ("", "00", "10") else str(cand.get("province_prefix") or "")
+        is_t4_pair = rec.get("source_tier") == 4 or cand.get("source_tier") == 4
+        if (
+            ev is None
+            and rec["source_id"] != cand.get("source_id")
+            and rec.get("scope") == cand.get("scope")
+            and not has_hard_cluster_conflict(rec, cand)
+            and not _has_conflicting_he_codes(rec, cand)
+            and region_compatible(
+                rec.get("region_code"),
+                cand.get("region_code"),
+                allow_central_cross_province=is_t4_pair,
+            )
+            and (
+                not r_real_prov
+                or not c_real_prov
+                or r_real_prov == c_real_prov
+            )
+            and (
+                not ((rec.get("buyer_equiv_key") or rec.get("buyer_name_norm")) and (cand.get("buyer_equiv_key") or cand.get("buyer_name_norm")))
+                or _buyers_compatible(
+                    rec.get("buyer_equiv_key"),
+                    cand.get("buyer_equiv_key"),
+                    rec.get("buyer_name_norm"),
+                    cand.get("buyer_name_norm"),
+                )
+            )
+        ):
+            t1 = (rec.get("core_title_norm") or "").strip()
+            t2 = (cand.get("core_title_norm") or "").strip()
+            pub_days = _pub_days_diff(rec.get("effective_pub_at"), cand.get("effective_pub_at"))
+            len_min = min(len(t1), len(t2))
+            len_max = max(len(t1), len(t2))
+            len_ratio = (len_min / len_max) if len_max > 0 else 0.0
+            case_a_title = bool(t1 and t2 and t1 == t2 and len(t1) >= 14 and (pub_days is None or pub_days <= 30.0))
+            contained = bool(len_min >= 16 and len_ratio >= 0.78 and (t1 in t2 or t2 in t1))
+            near_dice = bool(len_min >= 12 and dice_3gram(t1, t2) >= 0.88)
+            same_prov_pair = bool(r_real_prov and r_real_prov == c_real_prov)
+            both_have_buyer = bool(
+                (rec.get("buyer_equiv_key") or rec.get("buyer_name_norm"))
+                and (cand.get("buyer_equiv_key") or cand.get("buyer_name_norm"))
+            )
+            case_b_title = bool(
+                not case_a_title
+                and (same_prov_pair or (is_t4_pair and (not r_real_prov or not c_real_prov) and both_have_buyer))
+                and (contained or near_dice)
+                and (pub_days is None or pub_days <= 14.0)
+            )
+            if case_a_title or case_b_title:
+                s_wins, s_amt, s_bgt = _notice_award_meta(rec["fact_id"], fact_obj=fact)
+                c_wins, c_amt, c_bgt = _notice_award_meta(cand["fact_id"])
+                winners_disjoint = bool(s_wins and c_wins and not (s_wins & c_wins))
+                r_raw = _raw_title_for(rec["fact_id"], fact_obj=fact)
+                c_raw = _raw_title_for(cand["fact_id"])
+                title_guard_ok = True
+                if r_raw and c_raw:
+                    r_tc = {m.group(0).upper() for m in _TITLE_CODE_RE.finditer(r_raw)}
+                    c_tc = {m.group(0).upper() for m in _TITLE_CODE_RE.finditer(c_raw)}
+                    if r_tc and c_tc and r_tc.isdisjoint(c_tc):
+                        title_guard_ok = False
+                    r_lots = {m.group(1).upper() for m in _SHORT_LOT_RE.finditer(r_raw)}
+                    c_lots = {m.group(1).upper() for m in _SHORT_LOT_RE.finditer(c_raw)}
+                    if len(r_lots) == 1 and len(c_lots) == 1 and r_lots != c_lots:
+                        title_guard_ok = False
+                if not winners_disjoint and title_guard_ok:
+                    both_codeless = not rec.get("code_high_entropy") and not cand.get("code_high_entropy")
+                    both_have_buyer = bool(
+                        (rec.get("buyer_equiv_key") or rec.get("buyer_name_norm"))
+                        and (cand.get("buyer_equiv_key") or cand.get("buyer_name_norm"))
+                    )
+                    bgt_ok = bool(
+                        s_bgt is not None
+                        and c_bgt is not None
+                        and abs(s_bgt - c_bgt) / max(s_bgt, c_bgt) <= Decimal("0.01")
+                    )
+                    aw_ok = bool(
+                        s_amt is not None
+                        and c_amt is not None
+                        and abs(s_amt - c_amt) / max(s_amt, c_amt) <= Decimal("0.01")
+                    )
+                    amt_match_1pct = bgt_ok or aw_ok
+                    winners_overlap = bool(s_wins and c_wins and (s_wins & c_wins))
+                    if both_codeless or both_have_buyer:
+                        if case_a_title:
+                            same_stage_anchor = bool(
+                                both_codeless
+                                and rec.get("stage_bucket") == cand.get("stage_bucket")
+                                and pub_days is not None
+                                and pub_days <= 7.0
+                                and len(t1) >= 18
+                                and same_prov_pair
+                            )
+                            if amt_match_1pct or winners_overlap or same_stage_anchor:
+                                ev = (3, "cross_portal_codeless_mirror", 0.91)
+                        elif amt_match_1pct:
+                            ev = (3, "cross_portal_codeless_mirror", 0.91)
         if (
             ev is None
             and rec["notice_type"] == "award"

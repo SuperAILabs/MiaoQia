@@ -1814,7 +1814,7 @@ def test_wave15a_singleton_title_minting_and_cluster_first_amendment_continuity(
     assert set(proj1["notice_ids"]) == {f_t["id"], f_a["id"]}
     assert proj1["project_code"]["value"] == "YA-YCQ-2026-019"
 
-    # 3. Code-less notice missing buyer -> stays pending_buyer without minting an extra pp_*.
+    # 3a. Informative code-less notice missing buyer mints optional-buyer pp_* in real time (M4.1 zero-NULL project_id).
     nb_f = copy.deepcopy(list(tender.facts))
     nb_f[0].pop("project_code", None)
     nb_f[0].pop("notice_code", None)
@@ -1827,7 +1827,22 @@ def test_wave15a_singleton_title_minting_and_cluster_first_amendment_continuity(
             source_key="w15a-no-buyer", rights_tags=("public:sichuan-ggzy-construction",), facts=tuple(nb_f),
         ),
     )
-    assert len(_projects(plane)) == 1
+    projs_after_nb = _projects(plane)
+    assert len(projs_after_nb) == 2
+    p_nb = next(p for p in projs_after_nb if p["id"] != proj0["id"])
+    assert "buyer" not in p_nb
+
+    # 3b. Generic short-title notice missing buyer still stays pending_buyer without minting an extra pp_*.
+    nb_short_f = copy.deepcopy(nb_f)
+    nb_short_f[0]["title"]["value"] = "招标公告"
+    _materialize(
+        plane,
+        dataclasses.replace(
+            tender, id=ids.new("exr"), source_id="sichuan-ggzy-construction",
+            source_key="w15a-no-buyer-short", rights_tags=("public:sichuan-ggzy-construction",), facts=tuple(nb_short_f),
+        ),
+    )
+    assert len(_projects(plane)) == 2
 
 
 def test_wave15c_yi_er_bao_isolation_and_cst_midnight_amended_deadline(plane):
@@ -3169,9 +3184,9 @@ def test_batch_f5_optional_buyer_adoption_and_emall_method_normalization(plane):
     prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
     revs_map: dict[str, object] = {}
 
-    # 1. Standalone public buyerless award stays pending during initial ingestion (no premature cross-source split),
-    #    then second-pass relink_pending_notices(mint_singleton_optional_buyer=True) mints optional-buyer 1.5.0 pp_*
-    #    (while short-title buyerless remains pending), and later buyer-bearing tender adopts that same pp_* cleanly.
+    # 1. Standalone public buyerless award with informative title/code immediately mints optional-buyer 1.5.0 pp_*
+    #    during live ingestion (while short-title buyerless remains pending), and later buyer-bearing tender
+    #    adopts that same pp_* cleanly; relink_pending_notices also preserves singleton minting for legacy pending rows.
     aw_f = copy.deepcopy(list(tender.facts))
     aw_f[0]["notice_type"] = "award"
     aw_f[0]["method"] = "comparison"
@@ -3185,7 +3200,10 @@ def test_batch_f5_optional_buyer_adoption_and_emall_method_normalization(plane):
     )
     revs_map[rev_aw.id] = rev_aw
     n_aw = _materialize(plane, rev_aw)[0]
-    assert _projects(plane) == ()
+    (p1,) = _projects(plane)
+    assert p1["notice_ids"] == [n_aw["id"]]
+    assert "buyer" not in p1
+    assert p1["method"] == "e_mall"
 
     short_f = copy.deepcopy(list(aw_f))
     short_f[0].pop("project_code", None)
@@ -3197,18 +3215,15 @@ def test_batch_f5_optional_buyer_adoption_and_emall_method_normalization(plane):
     )
     revs_map[rev_short.id] = rev_short
     _materialize(plane, rev_short)
+    assert len(_projects(plane)) == 1
 
     ext_reader = types.SimpleNamespace(revision=lambda ref: revs_map.get(ref) or plane[3].extractions.revision(ref))
     with reqctx.use(reqctx.service("domain-intelligence")):
         summary = backfill.relink_pending_notices(
             plane[1], ext_reader, batch_size=50, force_recheck=True, mint_singleton_optional_buyer=True,
         )
-    assert summary["confirmed"] == 1 and summary["mint_singleton_optional_buyer"] is True
-
-    (p1,) = _projects(plane)
-    assert p1["notice_ids"] == [n_aw["id"]]
-    assert "buyer" not in p1
-    assert p1["method"] == "e_mall"
+    assert summary["confirmed"] == 0 and summary["mint_singleton_optional_buyer"] is True
+    assert len(_projects(plane)) == 1
 
     t_f = copy.deepcopy(list(tender.facts))
     t_f[0]["notice_type"] = "tender"
@@ -3233,6 +3248,89 @@ def test_batch_f5_optional_buyer_adoption_and_emall_method_normalization(plane):
             {"fids": [n_aw["id"], n_t["id"]]},
         ).scalars().all()
     assert pids == [p1["id"], p1["id"]]
+
+
+def test_m41_pending_conflicting_code_and_qilu_fallback_and_legacy_relink(plane):
+    """M4.1: pending_conflicting_code notices bootstrap pp_*, qilu-hospital is in fallback sources, and legacy pending relinks."""
+    from miaoqia.domain_intelligence.application import backfill, facts as dom_facts, projects as dom_projects
+    from miaoqia.kernel import ids, reqctx
+
+    assert "qilu-hospital" in dom_projects._FALLBACK_PROCUREMENT_SOURCE_IDS
+
+    tender, _ = _revisions(plane)
+    prov = copy.deepcopy(tender.facts[0]["title"]["prov"])
+
+    # 1. Notice with conflicting lot project_code (pending_conflicting_code) still mints pp_* in real time
+    cf_f = copy.deepcopy(list(tender.facts))
+    cf_f[0]["project_code"] = {"value": "MAIN-2026-001", "prov": prov}
+    cf_f[0]["buyer"] = {"name_raw": "山东大学齐鲁医院", "prov": prov}
+    cf_f[0]["title"]["value"] = "齐鲁医院MRI设备维保及配套采购项目招标公告"
+    cf_f[0]["lots"] = [
+        {"lot_key": "1", "project_code": {"value": "OTHER-999", "prov": prov}, "name": {"value": "标段1", "prov": prov}},
+    ]
+    cf_rev = dataclasses.replace(
+        tender,
+        id=ids.new("exr"),
+        source_id="anhui-ggzy-construction",
+        source_key="m41-conflict-code",
+        rights_tags=("public:anhui-ggzy-construction",),
+        facts=tuple(cf_f),
+    )
+    cf_ntc = _materialize(plane, cf_rev)[0]
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        cf_pid = conn.execute(
+            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
+            {"fid": cf_ntc["id"]},
+        ).scalar_one()
+    assert isinstance(cf_pid, str) and cf_pid.startswith("pp_")
+
+    # 2. Simulate legacy pending optional-buyer notice inserted with allow_singleton_optional_buyer=False,
+    #    then confirm relink_pending_notices(force_recheck=True, mint_singleton_optional_buyer=True) mints its pp_*.
+    orig_agg = dom_projects.aggregate_notice
+    leg_f = copy.deepcopy(list(tender.facts))
+    leg_f[0].pop("buyer", None)
+    leg_f[0]["project_code"] = {"value": "LEG-OPT-2026-009", "prov": prov}
+    leg_f[0]["title"]["value"] = "历史待归并无采购人医疗设备采购公告"
+    leg_rev = dataclasses.replace(
+        tender,
+        id=ids.new("exr"),
+        source_id="anhui-ggzy-construction",
+        source_key="m41-legacy-opt-buyer",
+        rights_tags=("public:anhui-ggzy-construction",),
+        facts=tuple(leg_f),
+    )
+
+    def _agg_no_singleton(conn, rev, notice, **kw):
+        kw["allow_singleton_optional_buyer"] = False
+        return orig_agg(conn, rev, notice, **kw)
+
+    dom_projects.aggregate_notice = _agg_no_singleton
+    try:
+        leg_ntc = _materialize(plane, leg_rev)[0]
+    finally:
+        dom_projects.aggregate_notice = orig_agg
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        assert conn.execute(
+            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
+            {"fid": leg_ntc["id"]},
+        ).scalar_one() is None
+
+    revs_map = {leg_rev.id: leg_rev}
+    import types
+    ext_reader = types.SimpleNamespace(revision=lambda ref: revs_map.get(ref) or plane[3].extractions.revision(ref))
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        rel_res = backfill.relink_pending_notices(
+            plane[1], ext_reader, batch_size=50, force_recheck=True, mint_singleton_optional_buyer=True,
+        )
+    assert rel_res["confirmed"] == 1
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        leg_pid = conn.execute(
+            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
+            {"fid": leg_ntc["id"]},
+        ).scalar_one()
+    assert isinstance(leg_pid, str) and leg_pid.startswith("pp_")
+    _ = dom_facts
 
 
 

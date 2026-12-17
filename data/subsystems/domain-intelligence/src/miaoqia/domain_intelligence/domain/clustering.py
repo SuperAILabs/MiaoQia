@@ -279,6 +279,10 @@ def _pub_days_diff(dt_a: object, dt_b: object) -> float | None:
     return abs((da - db).total_seconds()) / 86400.0
 
 
+_TITLE_CODE_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2,}[A-Za-z0-9\-_/]{4,}[0-9](?![A-Za-z0-9])")
+_SHORT_LOT_RE = re.compile(r"(?:施工|采购|监理|设计|第)?([0-9]+|[一二三四五六七八九十]+|[A-Za-z])(?:标段|标包|标|包)(?![准志明识的])")
+
+
 def _buyers_compatible(
     b1: str | None,
     b2: str | None,
@@ -296,6 +300,14 @@ def _buyers_compatible(
             return False
         return True
     if name1 == name2:
+        return True
+    pk1 = _canon.org_profile_key(name1)
+    pk2 = _canon.org_profile_key(name2)
+    if pk1 and pk2 and pk1 == pk2:
+        return True
+    a1 = {a for a in _canon.expand_org_aliases(name1) if a}
+    a2 = {a for a in _canon.expand_org_aliases(name2) if a}
+    if a1 and a2 and (a1 & a2):
         return True
     return dice_3gram(name1, name2) >= 0.85
 

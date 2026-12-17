@@ -176,6 +176,7 @@ def _repair_confirmed_current_links(
                         {"p": confirmed_pid, "v": prev["version"]},
                     ).scalars().all()
                     _sync_notices_current_project(conn, confirmed_pid, prev, members=members)
+                    _emit_fact_upserted_outbox(conn, [nid])
                     if cluster_ready:
                         conn.execute(
                             text("""
@@ -221,6 +222,7 @@ def _repair_confirmed_current_links(
                             {"p": other_pid, "v": other_prev["version"]},
                         ).scalars().all()
                         _sync_notices_current_project(conn, other_pid, other_prev, members=other_members)
+                        _emit_fact_upserted_outbox(conn, [nid])
                         if cluster_ready:
                             conn.execute(
                                 text("""
@@ -278,6 +280,7 @@ def _repair_confirmed_current_links(
                 written = _write_project(conn, rev, notice, confirmed_pid, members, prev, proj_row.source_id, proj_row.source_key)
                 active = written or prev
                 _sync_notices_current_project(conn, confirmed_pid, active, members=members)
+                _emit_fact_upserted_outbox(conn, [nid])
                 if cluster_ready:
                     conn.execute(
                         text("""
@@ -407,6 +410,7 @@ def relink_pending_notices(
 
             pending.sort(key=lambda pair: (0 if _effective_buyer_opt(pair[0]) is not None else 1, pair[0]["id"]))
             lock_identities(conn, *(rev for _, rev in pending))
+            newly_confirmed_fids: list[str] = []
             for notice, rev in pending:
                 already_in_tx = conn.execute(
                     text("""
@@ -449,6 +453,10 @@ def relink_pending_notices(
                     if st == "confirmed" and pid:
                         confirmed += 1
                         project_ids.add(pid)
+                        if not already_in_tx:
+                            newly_confirmed_fids.append(notice["id"])
+            if newly_confirmed_fids:
+                _emit_fact_upserted_outbox(conn, newly_confirmed_fids)
 
     return {
         "rule": RULE,
@@ -526,6 +534,8 @@ def refresh_current_notices(
             r.award_amount_cny,
             r.candidate_rank1_amount_cny,
             r.bid_submission_at,
+            r.project_id,
+            r.project_stage,
         )
 
     while limit == 0 or scanned < limit:
@@ -566,7 +576,8 @@ def refresh_current_notices(
                     for sr in conn.execute(
                         text("""
                             SELECT fact_id, method, procurement_category, categories, region_code,
-                                   budget_cny, award_amount_cny, candidate_rank1_amount_cny, bid_submission_at
+                                   budget_cny, award_amount_cny, candidate_rank1_amount_cny, bid_submission_at,
+                                   project_id, project_stage
                             FROM dom_proc_notices_current
                             WHERE fact_id = ANY(:fids)
                         """),
@@ -582,7 +593,8 @@ def refresh_current_notices(
                     for sr in conn.execute(
                         text("""
                             SELECT fact_id, method, procurement_category, categories, region_code,
-                                   budget_cny, award_amount_cny, candidate_rank1_amount_cny, bid_submission_at
+                                   budget_cny, award_amount_cny, candidate_rank1_amount_cny, bid_submission_at,
+                                   project_id, project_stage
                             FROM dom_proc_notices_current
                             WHERE fact_id = ANY(:fids)
                         """),
@@ -852,6 +864,7 @@ def _is_same_project_for_consolidation(
         "award_contract_dual_code",
         "buyer_title_exact_dual_code",
         "same_source_body_sha256",
+        "cross_portal_codeless_mirror",
     )
     if has_titles and d >= 0.85 and match_rule in (*_DUAL_CODE_RULES, "simhash_near_dup"):
         return True
@@ -1148,6 +1161,35 @@ def _consolidate_group(
             if written is not None:
                 active_project = written
         _sync_notices_current_project(conn, target_pid, active_project, members=target_members)
+        former_src_dep_fids: set[str] = set()
+        if moved_from_pids:
+            former_src_dep_fids = {
+                str(fid)
+                for fid in conn.execute(
+                    text("""
+                        SELECT DISTINCT d.notice_id
+                        FROM dom_project_dependencies d
+                        JOIN dom_facts pf ON pf.id = d.project_id AND pf.current_version = d.project_version
+                        JOIN dom_facts mf ON mf.id = d.notice_id
+                        WHERE d.project_id = ANY(:spids)
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                          )
+                        UNION
+                        SELECT DISTINCT cur.fact_id
+                        FROM dom_proc_notices_current cur
+                        JOIN dom_facts mf ON mf.id = cur.fact_id
+                        WHERE cur.project_id = ANY(:spids)
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                          )
+                    """),
+                    {"spids": sorted(moved_from_pids)},
+                ).scalars().all()
+                if isinstance(fid, str) and fid
+            }
         retracted_pids: list[str] = []
         for src_pid in sorted(moved_from_pids):
             outcome = retract_or_shrink_project(conn, src_pid, reason_code="project_consolidated")
@@ -1192,7 +1234,7 @@ def _consolidate_group(
             project_id=target_pid,
             project_stage=active_project.get("stage") if isinstance(active_project, dict) else None,
         )
-        _emit_fact_upserted_outbox(conn, moved_fact_ids)
+        _emit_fact_upserted_outbox(conn, sorted(set(all_target_fids) | former_src_dep_fids))
         return True, len(moved_from_pids), len(moved_fact_ids)
 
 
@@ -1747,9 +1789,39 @@ def retract_orphan_projects(
                 continue
             for pid in sorted(orphan_pids):
                 conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + pid})
+                affected_fids = [
+                    str(fid)
+                    for fid in conn.execute(
+                        text("""
+                            SELECT DISTINCT u.nid
+                            FROM (
+                                SELECT d.notice_id AS nid
+                                FROM dom_project_dependencies d
+                                WHERE d.project_id = :p
+                                UNION
+                                SELECT nl.notice_id AS nid
+                                FROM dom_notice_links nl
+                                WHERE nl.project_id = :p
+                                UNION
+                                SELECT nlr.notice_id AS nid
+                                FROM dom_notice_link_resolutions nlr
+                                WHERE nlr.project_id = :p
+                            ) u
+                            JOIN dom_facts mf ON mf.id = u.nid
+                            WHERE NOT EXISTS (
+                                SELECT 1 FROM dom_fact_retractions fr
+                                WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                            )
+                        """),
+                        {"p": pid},
+                    ).scalars().all()
+                    if isinstance(fid, str) and fid
+                ]
                 outcome = retract_or_shrink_project(conn, pid, reason_code="orphan_project_retracted")
                 if outcome == "retracted":
                     retracted += 1
+                    if affected_fids:
+                        _emit_fact_upserted_outbox(conn, affected_fids)
                 else:
                     skipped += 1
 
