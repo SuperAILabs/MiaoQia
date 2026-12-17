@@ -25,6 +25,222 @@
         ],
         "type": "object"
       },
+      "BatchEvidenceItem": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence": {
+            "$ref": "#/components/schemas/EvidenceView"
+          },
+          "evidence_id": {
+            "pattern": "^ev_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "limit": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "reason_code": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "resets_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BatchItemStatus"
+          },
+          "used": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "BatchEvidenceResolveRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_ids": {
+            "items": {
+              "pattern": "^ev_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "evidence_ids"
+        ],
+        "type": "object"
+      },
+      "BatchEvidenceResolveResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BatchEvidenceItem"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "quota": {
+            "$ref": "#/components/schemas/QuotaSnapshot"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "BatchItemStatus": {
+        "enum": [
+          "ok",
+          "not_found",
+          "forbidden",
+          "quota_exhausted",
+          "unavailable"
+        ],
+        "type": "string"
+      },
+      "BatchObjectItem": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "meter": {
+            "$ref": "#/components/schemas/MeterReceipt"
+          },
+          "object": {
+            "$ref": "#/components/schemas/ObjectRef"
+          },
+          "object_id": {
+            "pattern": "^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "object_name": {
+            "$ref": "#/components/schemas/ObjectName"
+          },
+          "reason_code": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "resets_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "section_results": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CompositeSectionResult"
+            },
+            "type": "object"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/SectionName"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BatchItemStatus"
+          },
+          "used": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "object_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "BatchObjectsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "mine": {
+            "default": false,
+            "type": "boolean"
+          },
+          "object_ids": {
+            "items": {
+              "pattern": "^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          },
+          "section_limit": {
+            "default": 5,
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/SectionName"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "signal_id": {
+            "pattern": "^sig_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "view": {
+            "$ref": "#/components/schemas/View"
+          }
+        },
+        "required": [
+          "object_ids"
+        ],
+        "type": "object"
+      },
+      "BatchObjectsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/Basis"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BatchObjectItem"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "signal_context": {
+            "$ref": "#/components/schemas/SignalContext"
+          },
+          "signal_context_unavailable": {
+            "type": "boolean"
+          },
+          "watermark": {
+            "$ref": "#/components/schemas/Watermark"
+          }
+        },
+        "required": [
+          "basis",
+          "watermark",
+          "items"
+        ],
+        "type": "object"
+      },
       "BrandLookupMatch": {
         "additionalProperties": false,
         "properties": {
@@ -71,6 +287,307 @@
           "notice_count"
         ],
         "type": "object"
+      },
+      "CapabilitiesCoverageSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "allocation_method_mix": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "by_province": {
+            "items": {
+              "$ref": "#/components/schemas/ProvinceCoverageItem"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "by_track": {
+            "items": {
+              "$ref": "#/components/schemas/TrackCoverageItem"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "dense_window_start": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "earliest_published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fill_rates": {
+            "additionalProperties": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "object"
+          },
+          "latest_published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "total_notices": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_projects": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_notices",
+          "total_projects",
+          "by_track",
+          "by_province",
+          "fill_rates"
+        ],
+        "type": "object"
+      },
+      "CapabilitiesLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_evidence_max": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "batch_objects_max": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "composite_max_section_limit": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "section_depth_cap": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "section_page_limit": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "section_page_limit",
+          "section_depth_cap",
+          "composite_max_section_limit",
+          "batch_objects_max",
+          "batch_evidence_max"
+        ],
+        "type": "object"
+      },
+      "CapabilitiesResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_ttl_seconds": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/CapabilitiesCoverageSummary"
+          },
+          "external_domains": {
+            "items": {
+              "$ref": "#/components/schemas/ExternalDomainStatus"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/CapabilitiesLimits"
+          },
+          "search_index": {
+            "$ref": "#/components/schemas/CapabilitiesSearchIndex"
+          },
+          "sources": {
+            "$ref": "#/components/schemas/CapabilitiesSourcesSummary"
+          }
+        },
+        "required": [
+          "generated_at",
+          "cache_ttl_seconds",
+          "sources",
+          "coverage",
+          "search_index",
+          "external_domains",
+          "limits"
+        ],
+        "type": "object"
+      },
+      "CapabilitiesSearchIndex": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "generation": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "type": "object"
+      },
+      "CapabilitiesSourcesSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "configured_active": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "currently_healthy": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "decommissioned": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deferred_access_review": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deferred_blocker_reasons": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "degraded": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fetch_succeeded_7d": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "health_status": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "notices_produced_7d": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revoked": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "staged": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unavailable": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "configured_active",
+          "staged",
+          "deferred_access_review",
+          "decommissioned",
+          "fetch_succeeded_7d",
+          "notices_produced_7d",
+          "currently_healthy",
+          "degraded",
+          "unavailable",
+          "revoked"
+        ],
+        "type": "object"
+      },
+      "CompositeSectionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "capped": {
+            "type": "boolean"
+          },
+          "coverage_start": {
+            "format": "date",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "later_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "next_cursor": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason_code": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "section": {
+            "$ref": "#/components/schemas/SectionName"
+          },
+          "stats_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CompositeSectionStatus"
+          },
+          "time_axis": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "section",
+          "status",
+          "items",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "CompositeSectionStatus": {
+        "enum": [
+          "ok",
+          "empty",
+          "unavailable",
+          "history_unavailable",
+          "not_connected",
+          "not_applicable"
+        ],
+        "type": "string"
       },
       "CreateSavedSearchWatchRequest": {
         "additionalProperties": false,
@@ -261,6 +778,38 @@
         ],
         "type": "object"
       },
+      "ExternalDomainStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "connected",
+              "not_connected"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain",
+          "name",
+          "status"
+        ],
+        "type": "object"
+      },
       "MergeEvent": {
         "additionalProperties": false,
         "properties": {
@@ -416,6 +965,13 @@
           },
           "object": {
             "$ref": "#/components/schemas/ObjectRef"
+          },
+          "section_results": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CompositeSectionResult"
+            },
+            "description": "复合读取（指定 sections 参数）时同口径加载的各分区结果",
+            "type": "object"
           },
           "sections": {
             "items": {
@@ -719,6 +1275,34 @@
           "type",
           "title",
           "status"
+        ],
+        "type": "object"
+      },
+      "ProvinceCoverageItem": {
+        "additionalProperties": false,
+        "properties": {
+          "earliest_published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "latest_published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "notice_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "province_code": {
+            "maxLength": 16,
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "province_code",
+          "notice_count"
         ],
         "type": "object"
       },
@@ -2225,6 +2809,31 @@
         ],
         "type": "object"
       },
+      "QuotaSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "resets_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "used": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "used",
+          "limit",
+          "resets_at"
+        ],
+        "type": "object"
+      },
       "SavedSearchWatch": {
         "additionalProperties": false,
         "properties": {
@@ -3308,6 +3917,38 @@
         ],
         "type": "object"
       },
+      "TrackCoverageItem": {
+        "additionalProperties": false,
+        "properties": {
+          "dense_window_start": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "earliest_published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "latest_published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "notice_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "track": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "notice_count"
+        ],
+        "type": "object"
+      },
       "UpdateSavedSearchWatchRequest": {
         "additionalProperties": false,
         "properties": {
@@ -3402,6 +4043,89 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/capabilities": {
+      "get": {
+        "description": "从运行态真实数据动态生成（短缓存 + singleflight），如实返回四维信源统计（configured_active / fetch_succeeded_7d / notices_produced_7d / currently_healthy 与 deferred_access_review）、赛道与省份事实时间跨度、字段填充率、 检索索引代际以及外部尚未接入域的显式 not_connected 状态。",
+        "operationId": "getCapabilities",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapabilitiesResponse"
+                }
+              }
+            },
+            "description": "运行态平台数据覆盖与接口能力清单"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "失败关闭，稳定错误码"
+          }
+        },
+        "summary": "动态运行态能力、四维信源漏斗、时间跨度与字段覆盖度摘要",
+        "x-idempotent": true,
+        "x-timeout-ms": 2000
+      }
+    },
+    "/v1/evidence/resolve": {
+      "post": {
+        "description": "批量解析最多 20 条证据，按与 GET /v1/evidence/{evidenceID} 相同的 read-time 权限、覆盖范围、4 级 strictest 展示降级 与 metadata_only 剥离规则执行；支持父请求体指纹幂等键校验与逐项子键计量；额度中途耗尽时已计过项与配额内项正常返回， 超出项逐项标记 quota_exhausted（HTTP 200），起始可用额度为 0 且无当日已计过项时返回 429 quota.exhausted。",
+        "operationId": "batchResolveEvidence",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,128}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchEvidenceResolveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchEvidenceResolveResponse"
+                }
+              }
+            },
+            "description": "批量受控证据解析结果"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "失败关闭，稳定错误码"
+          }
+        },
+        "summary": "有界批量受控证据解析（最多 20 个 ev_*，逐项 4 级 strictest 裁剪与配额语义）",
+        "x-idempotent": true,
+        "x-timeout-ms": 5000
+      }
+    },
     "/v1/evidence/{evidenceID}": {
       "get": {
         "description": "经 evidence 解析证据，按调用方当前的来源权利与用途逐维取最严格的展示级别（历史视角不放宽）：full_text 高亮并显示上下文； excerpt 只显示被引用的片段；citation_only 只显示来源名称、标题与链接；none 不显示内容，reason_code 为 rights.restricted。 派生证据的展示级别不高于任一输入。证据所属对象须在覆盖范围内；每次成功的请求计一次原文查看（计量操作标识去重）。",
@@ -3512,6 +4236,58 @@
         "x-timeout-ms": 3000
       }
     },
+    "/v1/objects/batch": {
+      "post": {
+        "description": "单次请求批量解析最多 20 个同口径对象及所选轻量分区（缺省 summary，每分区默认最多 5 条、上限 20 条）； 对每个对象独立执行覆盖范围与来源权利检查，按父请求体指纹检查 Idempotency-Key 冲突并派生逐项子幂等键计量。",
+        "operationId": "batchGetObjects",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,128}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchObjectsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchObjectsResponse"
+                }
+              }
+            },
+            "description": "批量对象摘要与所选分区结果"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "失败关闭，稳定错误码"
+          }
+        },
+        "summary": "有界批量对象对比摘要（最多 20 个对象，同口径、逐对象鉴权与衍生子幂等键计量）",
+        "x-idempotent": true,
+        "x-timeout-ms": 8000
+      }
+    },
     "/v1/objects/{objectID}": {
       "get": {
         "description": "旧组织标识经合并历史解析到存续组织（当前视角）或按记录截止时点解析（signal_time），merged_from 说明来源；current_merge 为 当前口径下另行提示的合并或撤销。每次成功的页头请求计一次对象查看（计量操作标识去重：同一成员同一对象同一计量日只计一次）。 Idempotency-Key 是本次页面请求的尝试键（缺省由网关生成），超时后用同一键重发不重复计。",
@@ -3550,6 +4326,39 @@
             "schema": {
               "pattern": "^[A-Za-z0-9_-]{16,128}$",
               "type": "string"
+            }
+          },
+          {
+            "description": "可选，逗号分隔的分区名列表（传入时在单次请求中同口径加载这些分区至 section_results）",
+            "in": "query",
+            "name": "sections",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "复合读取时每个分区的最大返回条数（1-20，缺省 20）",
+            "in": "query",
+            "name": "section_limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "复合读取时按本租户档案品类筛选各分区（不写入公共数据）",
+            "in": "query",
+            "name": "mine",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
             }
           }
         ],

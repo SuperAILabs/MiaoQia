@@ -101,11 +101,57 @@ func convert[T any](v any) (*T, error) {
 }
 
 func (s *Server) GetObjectPage(ctx context.Context, p gw.GetObjectPageParams) (*gw.ObjectPage, error) {
-	page, err := s.Service.Page(ctx, p.ObjectID, string(p.View.Or(gw.ViewCurrent)), p.SignalID.Or(""), p.IdempotencyKey.Or(""))
+	page, err := s.Service.PageComposite(
+		ctx,
+		p.ObjectID,
+		string(p.View.Or(gw.ViewCurrent)),
+		p.SignalID.Or(""),
+		p.IdempotencyKey.Or(""),
+		p.Sections.Or(""),
+		p.SectionLimit.Or(pageLimit),
+		p.Mine.Or(false),
+	)
 	if err != nil {
 		return nil, err
 	}
 	return convert[gw.ObjectPage](page)
+}
+
+func (s *Server) BatchGetObjects(ctx context.Context, req *gw.BatchObjectsRequest, p gw.BatchGetObjectsParams) (*gw.BatchObjectsResponse, error) {
+	if req == nil {
+		return nil, failure(400, "invalid_request")
+	}
+	secs := make([]string, 0, len(req.Sections))
+	for _, sec := range req.Sections {
+		secs = append(secs, string(sec))
+	}
+	out, err := s.Service.BatchObjects(ctx, BatchObjectsInput{
+		ObjectIDs:    req.ObjectIds,
+		View:         string(req.View.Or(gw.ViewCurrent)),
+		SignalID:     req.SignalID.Or(""),
+		Sections:     secs,
+		SectionLimit: req.SectionLimit.Or(5),
+		Mine:         req.Mine.Or(false),
+	}, p.IdempotencyKey.Or(""))
+	if err != nil {
+		return nil, err
+	}
+	return convert[gw.BatchObjectsResponse](out)
+}
+
+func (s *Server) BatchResolveEvidence(ctx context.Context, req *gw.BatchEvidenceResolveRequest, p gw.BatchResolveEvidenceParams) (*gw.BatchEvidenceResolveResponse, error) {
+	if req == nil {
+		return nil, failure(400, "invalid_request")
+	}
+	out, err := s.Service.ResolveEvidenceBatch(ctx, req.EvidenceIds, p.IdempotencyKey.Or(""))
+	if err != nil {
+		return nil, err
+	}
+	return convert[gw.BatchEvidenceResolveResponse](out)
+}
+
+func (s *Server) GetCapabilities(ctx context.Context) (*gw.CapabilitiesResponse, error) {
+	return nil, failure(503, "capabilities_unavailable")
 }
 
 func (s *Server) GetObjectSection(ctx context.Context, p gw.GetObjectSectionParams) (*gw.ObjectSection, error) {

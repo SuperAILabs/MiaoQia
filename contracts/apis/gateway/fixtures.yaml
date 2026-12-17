@@ -551,3 +551,254 @@ fixtures:
     - op: replace
       path: /items/0/org_id
       value: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1
+- schema: CompositeSectionStatus
+  base: not_applicable
+  cases:
+  - name: 复合分区非法状态被拒
+    valid: false
+    instance: bogus
+- schema: CompositeSectionResult
+  base:
+    section: lots
+    status: ok
+    items:
+    - lot_key: '1'
+    truncated: true
+    next_cursor: cur_abc
+  cases:
+  - name: 复合分区结果拒绝额外未知字段
+    valid: false
+    patch: [{op: add, path: /extra, value: 1}]
+- schema: BatchObjectsRequest
+  base:
+    object_ids:
+    - pp_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    sections: [summary, lots]
+    section_limit: 5
+    mine: false
+  cases:
+  - name: 批量对象请求允许省略可选字段
+    valid: true
+    patch:
+    - {op: remove, path: /sections}
+    - {op: remove, path: /section_limit}
+    - {op: remove, path: /mine}
+  - name: 批量对象请求空列表被拒
+    valid: false
+    patch: [{op: replace, path: /object_ids, value: []}]
+- schema: BatchItemStatus
+  base: quota_exhausted
+  cases:
+  - name: 未知批量条目状态被拒
+    valid: false
+    instance: timeout
+- schema: BatchObjectItem
+  base:
+    object_id: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    status: forbidden
+    reason_code: entitlement.coverage_insufficient
+    object_name:
+      id: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      type: procurement_project
+      name: 受限项目
+  cases:
+  - name: 批量对象额度耗尽带已用量
+    valid: true
+    instance:
+      object_id: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      status: quota_exhausted
+      reason_code: quota.exhausted
+      used: 2000
+      limit: 2000
+      resets_at: '2026-12-18T00:00:00Z'
+  - name: 批量对象拒绝非法状态
+    valid: false
+    patch: [{op: replace, path: /status, value: unknown}]
+- schema: BatchObjectsResponse
+  base:
+    basis:
+      view: current
+    watermark:
+      tenant_id: tnt_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      member: usr_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      issued_at: '2026-12-17T10:00:00Z'
+    items:
+    - object_id: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      status: not_found
+      reason_code: object_not_found
+  cases:
+  - name: 批量对象响应缺少items被拒
+    valid: false
+    patch: [{op: remove, path: /items}]
+- schema: BatchEvidenceResolveRequest
+  base:
+    evidence_ids:
+    - ev_01JA8ZXXXXXXXXXXXXXXXXXXX1
+  cases:
+  - name: 批量证据拒绝非ev前缀
+    valid: false
+    patch: [{op: replace, path: /evidence_ids/0, value: pp_01JA8ZXXXXXXXXXXXXXXXXXXX1}]
+- schema: BatchEvidenceItem
+  base:
+    evidence_id: ev_01JA8ZXXXXXXXXXXXXXXXXXXX1
+    status: quota_exhausted
+    reason_code: quota.exhausted
+    used: 100
+    limit: 100
+    resets_at: '2026-12-18T00:00:00Z'
+  cases:
+  - name: 批量证据条目拒绝非ev前缀
+    valid: false
+    patch: [{op: replace, path: /evidence_id, value: bad_id}]
+- schema: QuotaSnapshot
+  base:
+    used: 5
+    limit: 100
+    resets_at: '2026-12-18T00:00:00Z'
+  cases:
+  - name: 额度快照拒绝负数used
+    valid: false
+    patch: [{op: replace, path: /used, value: -1}]
+- schema: BatchEvidenceResolveResponse
+  base:
+    items:
+    - evidence_id: ev_01JA8ZXXXXXXXXXXXXXXXXXXX1
+      status: not_found
+      reason_code: evidence_not_found
+    quota:
+      used: 5
+      limit: 100
+      resets_at: '2026-12-18T00:00:00Z'
+  cases:
+  - name: 批量证据响应拒绝额外字段
+    valid: false
+    patch: [{op: add, path: /extra, value: 1}]
+- schema: CapabilitiesSourcesSummary
+  base:
+    configured_active: 147
+    staged: 19
+    deferred_access_review: 37
+    decommissioned: 12
+    fetch_succeeded_7d: 140
+    notices_produced_7d: 138
+    currently_healthy: 135
+    degraded: 5
+    unavailable: 7
+    revoked: 2
+  cases:
+  - name: 信源漏斗拒绝负计数
+    valid: false
+    patch: [{op: replace, path: /configured_active, value: -1}]
+- schema: TrackCoverageItem
+  base:
+    track: government_procurement
+    notice_count: 10000
+    earliest_published_at: '2026-09-01T00:00:00Z'
+    latest_published_at: '2026-12-17T08:00:00Z'
+    dense_window_start: '2026-10-01T00:00:00Z'
+  cases:
+  - name: 赛道覆盖拒绝负公告数
+    valid: false
+    patch: [{op: replace, path: /notice_count, value: -5}]
+- schema: ProvinceCoverageItem
+  base:
+    province_code: '330000'
+    notice_count: 12000
+    earliest_published_at: '2026-09-01T00:00:00Z'
+    latest_published_at: '2026-12-17T08:00:00Z'
+  cases:
+  - name: 省份覆盖拒绝负公告数
+    valid: false
+    patch: [{op: replace, path: /notice_count, value: -1}]
+- schema: CapabilitiesCoverageSummary
+  base:
+    total_notices: 143774
+    total_projects: 77770
+    earliest_published_at: '2026-08-01T00:00:00Z'
+    latest_published_at: '2026-12-17T08:00:00Z'
+    dense_window_start: '2026-10-01T00:00:00Z'
+    by_track:
+    - track: government_procurement
+      notice_count: 90000
+    by_province:
+    - province_code: '330000'
+      notice_count: 12000
+    fill_rates:
+      buyer_name: 0.897
+      award_amount_cny: 0.7097
+  cases:
+  - name: 覆盖摘要缺少fill_rates被拒
+    valid: false
+    patch: [{op: remove, path: /fill_rates}]
+- schema: CapabilitiesSearchIndex
+  base:
+    available: true
+    generation: abc88adc9fe905262499cb5d2867741f
+    as_of: '2026-12-17T08:00:00Z'
+  cases:
+  - name: 检索索引不可用允许不带代际
+    valid: true
+    instance:
+      available: false
+  - name: 检索索引缺少available被拒
+    valid: false
+    patch: [{op: remove, path: /available}]
+- schema: ExternalDomainStatus
+  base:
+    domain: INF-CRED
+    name: 企业信用记录
+    status: not_connected
+    reason: Stage 4 接入规划中
+  cases:
+  - name: 外部域拒绝未知状态
+    valid: false
+    patch: [{op: replace, path: /status, value: degraded}]
+- schema: CapabilitiesLimits
+  base:
+    section_page_limit: 20
+    section_depth_cap: 200
+    composite_max_section_limit: 20
+    batch_objects_max: 20
+    batch_evidence_max: 20
+  cases:
+  - name: 接口上限拒绝0值
+    valid: false
+    patch: [{op: replace, path: /batch_objects_max, value: 0}]
+- schema: CapabilitiesResponse
+  base:
+    generated_at: '2026-12-17T10:00:00Z'
+    cache_ttl_seconds: 45
+    sources:
+      configured_active: 147
+      staged: 19
+      deferred_access_review: 37
+      decommissioned: 12
+      fetch_succeeded_7d: 140
+      notices_produced_7d: 138
+      currently_healthy: 135
+      degraded: 5
+      unavailable: 7
+      revoked: 2
+    coverage:
+      total_notices: 143774
+      total_projects: 77770
+      by_track: []
+      by_province: []
+      fill_rates:
+        buyer_name: 0.897
+    search_index:
+      available: true
+    external_domains:
+    - domain: INF-CRED
+      name: 企业信用记录
+      status: not_connected
+    limits:
+      section_page_limit: 20
+      section_depth_cap: 200
+      composite_max_section_limit: 20
+      batch_objects_max: 20
+      batch_evidence_max: 20
+  cases:
+  - name: 能力清单缺少sources被拒
+    valid: false
+    patch: [{op: remove, path: /sources}]

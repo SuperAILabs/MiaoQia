@@ -53,6 +53,456 @@ func (s *Basis) SetPinned(val []PinnedItem) {
 	s.Pinned = val
 }
 
+// Ref: #/components/schemas/BatchEvidenceItem
+type BatchEvidenceItem struct {
+	EvidenceID string          `json:"evidence_id"`
+	Status     BatchItemStatus `json:"status"`
+	ReasonCode OptString       `json:"reason_code"`
+	Evidence   OptEvidenceView `json:"evidence"`
+	Used       OptInt64        `json:"used"`
+	Limit      OptInt64        `json:"limit"`
+	ResetsAt   OptDateTime     `json:"resets_at"`
+}
+
+// GetEvidenceID returns the value of EvidenceID.
+func (s *BatchEvidenceItem) GetEvidenceID() string {
+	return s.EvidenceID
+}
+
+// GetStatus returns the value of Status.
+func (s *BatchEvidenceItem) GetStatus() BatchItemStatus {
+	return s.Status
+}
+
+// GetReasonCode returns the value of ReasonCode.
+func (s *BatchEvidenceItem) GetReasonCode() OptString {
+	return s.ReasonCode
+}
+
+// GetEvidence returns the value of Evidence.
+func (s *BatchEvidenceItem) GetEvidence() OptEvidenceView {
+	return s.Evidence
+}
+
+// GetUsed returns the value of Used.
+func (s *BatchEvidenceItem) GetUsed() OptInt64 {
+	return s.Used
+}
+
+// GetLimit returns the value of Limit.
+func (s *BatchEvidenceItem) GetLimit() OptInt64 {
+	return s.Limit
+}
+
+// GetResetsAt returns the value of ResetsAt.
+func (s *BatchEvidenceItem) GetResetsAt() OptDateTime {
+	return s.ResetsAt
+}
+
+// SetEvidenceID sets the value of EvidenceID.
+func (s *BatchEvidenceItem) SetEvidenceID(val string) {
+	s.EvidenceID = val
+}
+
+// SetStatus sets the value of Status.
+func (s *BatchEvidenceItem) SetStatus(val BatchItemStatus) {
+	s.Status = val
+}
+
+// SetReasonCode sets the value of ReasonCode.
+func (s *BatchEvidenceItem) SetReasonCode(val OptString) {
+	s.ReasonCode = val
+}
+
+// SetEvidence sets the value of Evidence.
+func (s *BatchEvidenceItem) SetEvidence(val OptEvidenceView) {
+	s.Evidence = val
+}
+
+// SetUsed sets the value of Used.
+func (s *BatchEvidenceItem) SetUsed(val OptInt64) {
+	s.Used = val
+}
+
+// SetLimit sets the value of Limit.
+func (s *BatchEvidenceItem) SetLimit(val OptInt64) {
+	s.Limit = val
+}
+
+// SetResetsAt sets the value of ResetsAt.
+func (s *BatchEvidenceItem) SetResetsAt(val OptDateTime) {
+	s.ResetsAt = val
+}
+
+// Ref: #/components/schemas/BatchEvidenceResolveRequest
+type BatchEvidenceResolveRequest struct {
+	EvidenceIds []string `json:"evidence_ids"`
+}
+
+// GetEvidenceIds returns the value of EvidenceIds.
+func (s *BatchEvidenceResolveRequest) GetEvidenceIds() []string {
+	return s.EvidenceIds
+}
+
+// SetEvidenceIds sets the value of EvidenceIds.
+func (s *BatchEvidenceResolveRequest) SetEvidenceIds(val []string) {
+	s.EvidenceIds = val
+}
+
+// Ref: #/components/schemas/BatchEvidenceResolveResponse
+type BatchEvidenceResolveResponse struct {
+	Items []BatchEvidenceItem `json:"items"`
+	Quota OptQuotaSnapshot    `json:"quota"`
+}
+
+// GetItems returns the value of Items.
+func (s *BatchEvidenceResolveResponse) GetItems() []BatchEvidenceItem {
+	return s.Items
+}
+
+// GetQuota returns the value of Quota.
+func (s *BatchEvidenceResolveResponse) GetQuota() OptQuotaSnapshot {
+	return s.Quota
+}
+
+// SetItems sets the value of Items.
+func (s *BatchEvidenceResolveResponse) SetItems(val []BatchEvidenceItem) {
+	s.Items = val
+}
+
+// SetQuota sets the value of Quota.
+func (s *BatchEvidenceResolveResponse) SetQuota(val OptQuotaSnapshot) {
+	s.Quota = val
+}
+
+// Ref: #/components/schemas/BatchItemStatus
+type BatchItemStatus string
+
+const (
+	BatchItemStatusOk             BatchItemStatus = "ok"
+	BatchItemStatusNotFound       BatchItemStatus = "not_found"
+	BatchItemStatusForbidden      BatchItemStatus = "forbidden"
+	BatchItemStatusQuotaExhausted BatchItemStatus = "quota_exhausted"
+	BatchItemStatusUnavailable    BatchItemStatus = "unavailable"
+)
+
+// AllValues returns all BatchItemStatus values.
+func (BatchItemStatus) AllValues() []BatchItemStatus {
+	return []BatchItemStatus{
+		BatchItemStatusOk,
+		BatchItemStatusNotFound,
+		BatchItemStatusForbidden,
+		BatchItemStatusQuotaExhausted,
+		BatchItemStatusUnavailable,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s BatchItemStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case BatchItemStatusOk:
+		return []byte(s), nil
+	case BatchItemStatusNotFound:
+		return []byte(s), nil
+	case BatchItemStatusForbidden:
+		return []byte(s), nil
+	case BatchItemStatusQuotaExhausted:
+		return []byte(s), nil
+	case BatchItemStatusUnavailable:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *BatchItemStatus) UnmarshalText(data []byte) error {
+	switch BatchItemStatus(data) {
+	case BatchItemStatusOk:
+		*s = BatchItemStatusOk
+		return nil
+	case BatchItemStatusNotFound:
+		*s = BatchItemStatusNotFound
+		return nil
+	case BatchItemStatusForbidden:
+		*s = BatchItemStatusForbidden
+		return nil
+	case BatchItemStatusQuotaExhausted:
+		*s = BatchItemStatusQuotaExhausted
+		return nil
+	case BatchItemStatusUnavailable:
+		*s = BatchItemStatusUnavailable
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/BatchObjectItem
+type BatchObjectItem struct {
+	ObjectID       string                           `json:"object_id"`
+	Status         BatchItemStatus                  `json:"status"`
+	ReasonCode     OptString                        `json:"reason_code"`
+	Object         OptObjectRef                     `json:"object"`
+	ObjectName     OptObjectName                    `json:"object_name"`
+	Sections       []SectionName                    `json:"sections"`
+	SectionResults OptBatchObjectItemSectionResults `json:"section_results"`
+	Meter          OptMeterReceipt                  `json:"meter"`
+	Used           OptInt64                         `json:"used"`
+	Limit          OptInt64                         `json:"limit"`
+	ResetsAt       OptDateTime                      `json:"resets_at"`
+}
+
+// GetObjectID returns the value of ObjectID.
+func (s *BatchObjectItem) GetObjectID() string {
+	return s.ObjectID
+}
+
+// GetStatus returns the value of Status.
+func (s *BatchObjectItem) GetStatus() BatchItemStatus {
+	return s.Status
+}
+
+// GetReasonCode returns the value of ReasonCode.
+func (s *BatchObjectItem) GetReasonCode() OptString {
+	return s.ReasonCode
+}
+
+// GetObject returns the value of Object.
+func (s *BatchObjectItem) GetObject() OptObjectRef {
+	return s.Object
+}
+
+// GetObjectName returns the value of ObjectName.
+func (s *BatchObjectItem) GetObjectName() OptObjectName {
+	return s.ObjectName
+}
+
+// GetSections returns the value of Sections.
+func (s *BatchObjectItem) GetSections() []SectionName {
+	return s.Sections
+}
+
+// GetSectionResults returns the value of SectionResults.
+func (s *BatchObjectItem) GetSectionResults() OptBatchObjectItemSectionResults {
+	return s.SectionResults
+}
+
+// GetMeter returns the value of Meter.
+func (s *BatchObjectItem) GetMeter() OptMeterReceipt {
+	return s.Meter
+}
+
+// GetUsed returns the value of Used.
+func (s *BatchObjectItem) GetUsed() OptInt64 {
+	return s.Used
+}
+
+// GetLimit returns the value of Limit.
+func (s *BatchObjectItem) GetLimit() OptInt64 {
+	return s.Limit
+}
+
+// GetResetsAt returns the value of ResetsAt.
+func (s *BatchObjectItem) GetResetsAt() OptDateTime {
+	return s.ResetsAt
+}
+
+// SetObjectID sets the value of ObjectID.
+func (s *BatchObjectItem) SetObjectID(val string) {
+	s.ObjectID = val
+}
+
+// SetStatus sets the value of Status.
+func (s *BatchObjectItem) SetStatus(val BatchItemStatus) {
+	s.Status = val
+}
+
+// SetReasonCode sets the value of ReasonCode.
+func (s *BatchObjectItem) SetReasonCode(val OptString) {
+	s.ReasonCode = val
+}
+
+// SetObject sets the value of Object.
+func (s *BatchObjectItem) SetObject(val OptObjectRef) {
+	s.Object = val
+}
+
+// SetObjectName sets the value of ObjectName.
+func (s *BatchObjectItem) SetObjectName(val OptObjectName) {
+	s.ObjectName = val
+}
+
+// SetSections sets the value of Sections.
+func (s *BatchObjectItem) SetSections(val []SectionName) {
+	s.Sections = val
+}
+
+// SetSectionResults sets the value of SectionResults.
+func (s *BatchObjectItem) SetSectionResults(val OptBatchObjectItemSectionResults) {
+	s.SectionResults = val
+}
+
+// SetMeter sets the value of Meter.
+func (s *BatchObjectItem) SetMeter(val OptMeterReceipt) {
+	s.Meter = val
+}
+
+// SetUsed sets the value of Used.
+func (s *BatchObjectItem) SetUsed(val OptInt64) {
+	s.Used = val
+}
+
+// SetLimit sets the value of Limit.
+func (s *BatchObjectItem) SetLimit(val OptInt64) {
+	s.Limit = val
+}
+
+// SetResetsAt sets the value of ResetsAt.
+func (s *BatchObjectItem) SetResetsAt(val OptDateTime) {
+	s.ResetsAt = val
+}
+
+type BatchObjectItemSectionResults map[string]CompositeSectionResult
+
+func (s *BatchObjectItemSectionResults) init() BatchObjectItemSectionResults {
+	m := *s
+	if m == nil {
+		m = map[string]CompositeSectionResult{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/BatchObjectsRequest
+type BatchObjectsRequest struct {
+	ObjectIds    []string      `json:"object_ids"`
+	View         OptView       `json:"view"`
+	SignalID     OptString     `json:"signal_id"`
+	Sections     []SectionName `json:"sections"`
+	SectionLimit OptInt        `json:"section_limit"`
+	Mine         OptBool       `json:"mine"`
+}
+
+// GetObjectIds returns the value of ObjectIds.
+func (s *BatchObjectsRequest) GetObjectIds() []string {
+	return s.ObjectIds
+}
+
+// GetView returns the value of View.
+func (s *BatchObjectsRequest) GetView() OptView {
+	return s.View
+}
+
+// GetSignalID returns the value of SignalID.
+func (s *BatchObjectsRequest) GetSignalID() OptString {
+	return s.SignalID
+}
+
+// GetSections returns the value of Sections.
+func (s *BatchObjectsRequest) GetSections() []SectionName {
+	return s.Sections
+}
+
+// GetSectionLimit returns the value of SectionLimit.
+func (s *BatchObjectsRequest) GetSectionLimit() OptInt {
+	return s.SectionLimit
+}
+
+// GetMine returns the value of Mine.
+func (s *BatchObjectsRequest) GetMine() OptBool {
+	return s.Mine
+}
+
+// SetObjectIds sets the value of ObjectIds.
+func (s *BatchObjectsRequest) SetObjectIds(val []string) {
+	s.ObjectIds = val
+}
+
+// SetView sets the value of View.
+func (s *BatchObjectsRequest) SetView(val OptView) {
+	s.View = val
+}
+
+// SetSignalID sets the value of SignalID.
+func (s *BatchObjectsRequest) SetSignalID(val OptString) {
+	s.SignalID = val
+}
+
+// SetSections sets the value of Sections.
+func (s *BatchObjectsRequest) SetSections(val []SectionName) {
+	s.Sections = val
+}
+
+// SetSectionLimit sets the value of SectionLimit.
+func (s *BatchObjectsRequest) SetSectionLimit(val OptInt) {
+	s.SectionLimit = val
+}
+
+// SetMine sets the value of Mine.
+func (s *BatchObjectsRequest) SetMine(val OptBool) {
+	s.Mine = val
+}
+
+// Ref: #/components/schemas/BatchObjectsResponse
+type BatchObjectsResponse struct {
+	Basis                    Basis             `json:"basis"`
+	SignalContext            OptSignalContext  `json:"signal_context"`
+	SignalContextUnavailable OptBool           `json:"signal_context_unavailable"`
+	Watermark                Watermark         `json:"watermark"`
+	Items                    []BatchObjectItem `json:"items"`
+}
+
+// GetBasis returns the value of Basis.
+func (s *BatchObjectsResponse) GetBasis() Basis {
+	return s.Basis
+}
+
+// GetSignalContext returns the value of SignalContext.
+func (s *BatchObjectsResponse) GetSignalContext() OptSignalContext {
+	return s.SignalContext
+}
+
+// GetSignalContextUnavailable returns the value of SignalContextUnavailable.
+func (s *BatchObjectsResponse) GetSignalContextUnavailable() OptBool {
+	return s.SignalContextUnavailable
+}
+
+// GetWatermark returns the value of Watermark.
+func (s *BatchObjectsResponse) GetWatermark() Watermark {
+	return s.Watermark
+}
+
+// GetItems returns the value of Items.
+func (s *BatchObjectsResponse) GetItems() []BatchObjectItem {
+	return s.Items
+}
+
+// SetBasis sets the value of Basis.
+func (s *BatchObjectsResponse) SetBasis(val Basis) {
+	s.Basis = val
+}
+
+// SetSignalContext sets the value of SignalContext.
+func (s *BatchObjectsResponse) SetSignalContext(val OptSignalContext) {
+	s.SignalContext = val
+}
+
+// SetSignalContextUnavailable sets the value of SignalContextUnavailable.
+func (s *BatchObjectsResponse) SetSignalContextUnavailable(val OptBool) {
+	s.SignalContextUnavailable = val
+}
+
+// SetWatermark sets the value of Watermark.
+func (s *BatchObjectsResponse) SetWatermark(val Watermark) {
+	s.Watermark = val
+}
+
+// SetItems sets the value of Items.
+func (s *BatchObjectsResponse) SetItems(val []BatchObjectItem) {
+	s.Items = val
+}
+
 // Ref: #/components/schemas/BrandLookupMatch
 type BrandLookupMatch struct {
 	Brand            string      `json:"brand"`
@@ -132,6 +582,672 @@ func (s *BrandLookupMatch) SetSampleNoticeID(val OptString) {
 // SetCategories sets the value of Categories.
 func (s *BrandLookupMatch) SetCategories(val []string) {
 	s.Categories = val
+}
+
+// Ref: #/components/schemas/CapabilitiesCoverageSummary
+type CapabilitiesCoverageSummary struct {
+	TotalNotices        int64                                             `json:"total_notices"`
+	TotalProjects       int64                                             `json:"total_projects"`
+	EarliestPublishedAt OptDateTime                                       `json:"earliest_published_at"`
+	LatestPublishedAt   OptDateTime                                       `json:"latest_published_at"`
+	DenseWindowStart    OptDateTime                                       `json:"dense_window_start"`
+	ByTrack             []TrackCoverageItem                               `json:"by_track"`
+	ByProvince          []ProvinceCoverageItem                            `json:"by_province"`
+	FillRates           CapabilitiesCoverageSummaryFillRates              `json:"fill_rates"`
+	AllocationMethodMix OptCapabilitiesCoverageSummaryAllocationMethodMix `json:"allocation_method_mix"`
+}
+
+// GetTotalNotices returns the value of TotalNotices.
+func (s *CapabilitiesCoverageSummary) GetTotalNotices() int64 {
+	return s.TotalNotices
+}
+
+// GetTotalProjects returns the value of TotalProjects.
+func (s *CapabilitiesCoverageSummary) GetTotalProjects() int64 {
+	return s.TotalProjects
+}
+
+// GetEarliestPublishedAt returns the value of EarliestPublishedAt.
+func (s *CapabilitiesCoverageSummary) GetEarliestPublishedAt() OptDateTime {
+	return s.EarliestPublishedAt
+}
+
+// GetLatestPublishedAt returns the value of LatestPublishedAt.
+func (s *CapabilitiesCoverageSummary) GetLatestPublishedAt() OptDateTime {
+	return s.LatestPublishedAt
+}
+
+// GetDenseWindowStart returns the value of DenseWindowStart.
+func (s *CapabilitiesCoverageSummary) GetDenseWindowStart() OptDateTime {
+	return s.DenseWindowStart
+}
+
+// GetByTrack returns the value of ByTrack.
+func (s *CapabilitiesCoverageSummary) GetByTrack() []TrackCoverageItem {
+	return s.ByTrack
+}
+
+// GetByProvince returns the value of ByProvince.
+func (s *CapabilitiesCoverageSummary) GetByProvince() []ProvinceCoverageItem {
+	return s.ByProvince
+}
+
+// GetFillRates returns the value of FillRates.
+func (s *CapabilitiesCoverageSummary) GetFillRates() CapabilitiesCoverageSummaryFillRates {
+	return s.FillRates
+}
+
+// GetAllocationMethodMix returns the value of AllocationMethodMix.
+func (s *CapabilitiesCoverageSummary) GetAllocationMethodMix() OptCapabilitiesCoverageSummaryAllocationMethodMix {
+	return s.AllocationMethodMix
+}
+
+// SetTotalNotices sets the value of TotalNotices.
+func (s *CapabilitiesCoverageSummary) SetTotalNotices(val int64) {
+	s.TotalNotices = val
+}
+
+// SetTotalProjects sets the value of TotalProjects.
+func (s *CapabilitiesCoverageSummary) SetTotalProjects(val int64) {
+	s.TotalProjects = val
+}
+
+// SetEarliestPublishedAt sets the value of EarliestPublishedAt.
+func (s *CapabilitiesCoverageSummary) SetEarliestPublishedAt(val OptDateTime) {
+	s.EarliestPublishedAt = val
+}
+
+// SetLatestPublishedAt sets the value of LatestPublishedAt.
+func (s *CapabilitiesCoverageSummary) SetLatestPublishedAt(val OptDateTime) {
+	s.LatestPublishedAt = val
+}
+
+// SetDenseWindowStart sets the value of DenseWindowStart.
+func (s *CapabilitiesCoverageSummary) SetDenseWindowStart(val OptDateTime) {
+	s.DenseWindowStart = val
+}
+
+// SetByTrack sets the value of ByTrack.
+func (s *CapabilitiesCoverageSummary) SetByTrack(val []TrackCoverageItem) {
+	s.ByTrack = val
+}
+
+// SetByProvince sets the value of ByProvince.
+func (s *CapabilitiesCoverageSummary) SetByProvince(val []ProvinceCoverageItem) {
+	s.ByProvince = val
+}
+
+// SetFillRates sets the value of FillRates.
+func (s *CapabilitiesCoverageSummary) SetFillRates(val CapabilitiesCoverageSummaryFillRates) {
+	s.FillRates = val
+}
+
+// SetAllocationMethodMix sets the value of AllocationMethodMix.
+func (s *CapabilitiesCoverageSummary) SetAllocationMethodMix(val OptCapabilitiesCoverageSummaryAllocationMethodMix) {
+	s.AllocationMethodMix = val
+}
+
+type CapabilitiesCoverageSummaryAllocationMethodMix map[string]int64
+
+func (s *CapabilitiesCoverageSummaryAllocationMethodMix) init() CapabilitiesCoverageSummaryAllocationMethodMix {
+	m := *s
+	if m == nil {
+		m = map[string]int64{}
+		*s = m
+	}
+	return m
+}
+
+type CapabilitiesCoverageSummaryFillRates map[string]float64
+
+func (s *CapabilitiesCoverageSummaryFillRates) init() CapabilitiesCoverageSummaryFillRates {
+	m := *s
+	if m == nil {
+		m = map[string]float64{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/CapabilitiesLimits
+type CapabilitiesLimits struct {
+	SectionPageLimit         int `json:"section_page_limit"`
+	SectionDepthCap          int `json:"section_depth_cap"`
+	CompositeMaxSectionLimit int `json:"composite_max_section_limit"`
+	BatchObjectsMax          int `json:"batch_objects_max"`
+	BatchEvidenceMax         int `json:"batch_evidence_max"`
+}
+
+// GetSectionPageLimit returns the value of SectionPageLimit.
+func (s *CapabilitiesLimits) GetSectionPageLimit() int {
+	return s.SectionPageLimit
+}
+
+// GetSectionDepthCap returns the value of SectionDepthCap.
+func (s *CapabilitiesLimits) GetSectionDepthCap() int {
+	return s.SectionDepthCap
+}
+
+// GetCompositeMaxSectionLimit returns the value of CompositeMaxSectionLimit.
+func (s *CapabilitiesLimits) GetCompositeMaxSectionLimit() int {
+	return s.CompositeMaxSectionLimit
+}
+
+// GetBatchObjectsMax returns the value of BatchObjectsMax.
+func (s *CapabilitiesLimits) GetBatchObjectsMax() int {
+	return s.BatchObjectsMax
+}
+
+// GetBatchEvidenceMax returns the value of BatchEvidenceMax.
+func (s *CapabilitiesLimits) GetBatchEvidenceMax() int {
+	return s.BatchEvidenceMax
+}
+
+// SetSectionPageLimit sets the value of SectionPageLimit.
+func (s *CapabilitiesLimits) SetSectionPageLimit(val int) {
+	s.SectionPageLimit = val
+}
+
+// SetSectionDepthCap sets the value of SectionDepthCap.
+func (s *CapabilitiesLimits) SetSectionDepthCap(val int) {
+	s.SectionDepthCap = val
+}
+
+// SetCompositeMaxSectionLimit sets the value of CompositeMaxSectionLimit.
+func (s *CapabilitiesLimits) SetCompositeMaxSectionLimit(val int) {
+	s.CompositeMaxSectionLimit = val
+}
+
+// SetBatchObjectsMax sets the value of BatchObjectsMax.
+func (s *CapabilitiesLimits) SetBatchObjectsMax(val int) {
+	s.BatchObjectsMax = val
+}
+
+// SetBatchEvidenceMax sets the value of BatchEvidenceMax.
+func (s *CapabilitiesLimits) SetBatchEvidenceMax(val int) {
+	s.BatchEvidenceMax = val
+}
+
+// Ref: #/components/schemas/CapabilitiesResponse
+type CapabilitiesResponse struct {
+	GeneratedAt     time.Time                   `json:"generated_at"`
+	CacheTTLSeconds int                         `json:"cache_ttl_seconds"`
+	Sources         CapabilitiesSourcesSummary  `json:"sources"`
+	Coverage        CapabilitiesCoverageSummary `json:"coverage"`
+	SearchIndex     CapabilitiesSearchIndex     `json:"search_index"`
+	ExternalDomains []ExternalDomainStatus      `json:"external_domains"`
+	Limits          CapabilitiesLimits          `json:"limits"`
+}
+
+// GetGeneratedAt returns the value of GeneratedAt.
+func (s *CapabilitiesResponse) GetGeneratedAt() time.Time {
+	return s.GeneratedAt
+}
+
+// GetCacheTTLSeconds returns the value of CacheTTLSeconds.
+func (s *CapabilitiesResponse) GetCacheTTLSeconds() int {
+	return s.CacheTTLSeconds
+}
+
+// GetSources returns the value of Sources.
+func (s *CapabilitiesResponse) GetSources() CapabilitiesSourcesSummary {
+	return s.Sources
+}
+
+// GetCoverage returns the value of Coverage.
+func (s *CapabilitiesResponse) GetCoverage() CapabilitiesCoverageSummary {
+	return s.Coverage
+}
+
+// GetSearchIndex returns the value of SearchIndex.
+func (s *CapabilitiesResponse) GetSearchIndex() CapabilitiesSearchIndex {
+	return s.SearchIndex
+}
+
+// GetExternalDomains returns the value of ExternalDomains.
+func (s *CapabilitiesResponse) GetExternalDomains() []ExternalDomainStatus {
+	return s.ExternalDomains
+}
+
+// GetLimits returns the value of Limits.
+func (s *CapabilitiesResponse) GetLimits() CapabilitiesLimits {
+	return s.Limits
+}
+
+// SetGeneratedAt sets the value of GeneratedAt.
+func (s *CapabilitiesResponse) SetGeneratedAt(val time.Time) {
+	s.GeneratedAt = val
+}
+
+// SetCacheTTLSeconds sets the value of CacheTTLSeconds.
+func (s *CapabilitiesResponse) SetCacheTTLSeconds(val int) {
+	s.CacheTTLSeconds = val
+}
+
+// SetSources sets the value of Sources.
+func (s *CapabilitiesResponse) SetSources(val CapabilitiesSourcesSummary) {
+	s.Sources = val
+}
+
+// SetCoverage sets the value of Coverage.
+func (s *CapabilitiesResponse) SetCoverage(val CapabilitiesCoverageSummary) {
+	s.Coverage = val
+}
+
+// SetSearchIndex sets the value of SearchIndex.
+func (s *CapabilitiesResponse) SetSearchIndex(val CapabilitiesSearchIndex) {
+	s.SearchIndex = val
+}
+
+// SetExternalDomains sets the value of ExternalDomains.
+func (s *CapabilitiesResponse) SetExternalDomains(val []ExternalDomainStatus) {
+	s.ExternalDomains = val
+}
+
+// SetLimits sets the value of Limits.
+func (s *CapabilitiesResponse) SetLimits(val CapabilitiesLimits) {
+	s.Limits = val
+}
+
+// Ref: #/components/schemas/CapabilitiesSearchIndex
+type CapabilitiesSearchIndex struct {
+	Available  bool        `json:"available"`
+	Generation OptString   `json:"generation"`
+	AsOf       OptDateTime `json:"as_of"`
+}
+
+// GetAvailable returns the value of Available.
+func (s *CapabilitiesSearchIndex) GetAvailable() bool {
+	return s.Available
+}
+
+// GetGeneration returns the value of Generation.
+func (s *CapabilitiesSearchIndex) GetGeneration() OptString {
+	return s.Generation
+}
+
+// GetAsOf returns the value of AsOf.
+func (s *CapabilitiesSearchIndex) GetAsOf() OptDateTime {
+	return s.AsOf
+}
+
+// SetAvailable sets the value of Available.
+func (s *CapabilitiesSearchIndex) SetAvailable(val bool) {
+	s.Available = val
+}
+
+// SetGeneration sets the value of Generation.
+func (s *CapabilitiesSearchIndex) SetGeneration(val OptString) {
+	s.Generation = val
+}
+
+// SetAsOf sets the value of AsOf.
+func (s *CapabilitiesSearchIndex) SetAsOf(val OptDateTime) {
+	s.AsOf = val
+}
+
+// Ref: #/components/schemas/CapabilitiesSourcesSummary
+type CapabilitiesSourcesSummary struct {
+	ConfiguredActive       int                                                 `json:"configured_active"`
+	Staged                 int                                                 `json:"staged"`
+	DeferredAccessReview   int                                                 `json:"deferred_access_review"`
+	Decommissioned         int                                                 `json:"decommissioned"`
+	FetchSucceeded7d       int                                                 `json:"fetch_succeeded_7d"`
+	NoticesProduced7d      int                                                 `json:"notices_produced_7d"`
+	CurrentlyHealthy       int                                                 `json:"currently_healthy"`
+	Degraded               int                                                 `json:"degraded"`
+	Unavailable            int                                                 `json:"unavailable"`
+	Revoked                int                                                 `json:"revoked"`
+	HealthStatus           OptString                                           `json:"health_status"`
+	DeferredBlockerReasons OptCapabilitiesSourcesSummaryDeferredBlockerReasons `json:"deferred_blocker_reasons"`
+}
+
+// GetConfiguredActive returns the value of ConfiguredActive.
+func (s *CapabilitiesSourcesSummary) GetConfiguredActive() int {
+	return s.ConfiguredActive
+}
+
+// GetStaged returns the value of Staged.
+func (s *CapabilitiesSourcesSummary) GetStaged() int {
+	return s.Staged
+}
+
+// GetDeferredAccessReview returns the value of DeferredAccessReview.
+func (s *CapabilitiesSourcesSummary) GetDeferredAccessReview() int {
+	return s.DeferredAccessReview
+}
+
+// GetDecommissioned returns the value of Decommissioned.
+func (s *CapabilitiesSourcesSummary) GetDecommissioned() int {
+	return s.Decommissioned
+}
+
+// GetFetchSucceeded7d returns the value of FetchSucceeded7d.
+func (s *CapabilitiesSourcesSummary) GetFetchSucceeded7d() int {
+	return s.FetchSucceeded7d
+}
+
+// GetNoticesProduced7d returns the value of NoticesProduced7d.
+func (s *CapabilitiesSourcesSummary) GetNoticesProduced7d() int {
+	return s.NoticesProduced7d
+}
+
+// GetCurrentlyHealthy returns the value of CurrentlyHealthy.
+func (s *CapabilitiesSourcesSummary) GetCurrentlyHealthy() int {
+	return s.CurrentlyHealthy
+}
+
+// GetDegraded returns the value of Degraded.
+func (s *CapabilitiesSourcesSummary) GetDegraded() int {
+	return s.Degraded
+}
+
+// GetUnavailable returns the value of Unavailable.
+func (s *CapabilitiesSourcesSummary) GetUnavailable() int {
+	return s.Unavailable
+}
+
+// GetRevoked returns the value of Revoked.
+func (s *CapabilitiesSourcesSummary) GetRevoked() int {
+	return s.Revoked
+}
+
+// GetHealthStatus returns the value of HealthStatus.
+func (s *CapabilitiesSourcesSummary) GetHealthStatus() OptString {
+	return s.HealthStatus
+}
+
+// GetDeferredBlockerReasons returns the value of DeferredBlockerReasons.
+func (s *CapabilitiesSourcesSummary) GetDeferredBlockerReasons() OptCapabilitiesSourcesSummaryDeferredBlockerReasons {
+	return s.DeferredBlockerReasons
+}
+
+// SetConfiguredActive sets the value of ConfiguredActive.
+func (s *CapabilitiesSourcesSummary) SetConfiguredActive(val int) {
+	s.ConfiguredActive = val
+}
+
+// SetStaged sets the value of Staged.
+func (s *CapabilitiesSourcesSummary) SetStaged(val int) {
+	s.Staged = val
+}
+
+// SetDeferredAccessReview sets the value of DeferredAccessReview.
+func (s *CapabilitiesSourcesSummary) SetDeferredAccessReview(val int) {
+	s.DeferredAccessReview = val
+}
+
+// SetDecommissioned sets the value of Decommissioned.
+func (s *CapabilitiesSourcesSummary) SetDecommissioned(val int) {
+	s.Decommissioned = val
+}
+
+// SetFetchSucceeded7d sets the value of FetchSucceeded7d.
+func (s *CapabilitiesSourcesSummary) SetFetchSucceeded7d(val int) {
+	s.FetchSucceeded7d = val
+}
+
+// SetNoticesProduced7d sets the value of NoticesProduced7d.
+func (s *CapabilitiesSourcesSummary) SetNoticesProduced7d(val int) {
+	s.NoticesProduced7d = val
+}
+
+// SetCurrentlyHealthy sets the value of CurrentlyHealthy.
+func (s *CapabilitiesSourcesSummary) SetCurrentlyHealthy(val int) {
+	s.CurrentlyHealthy = val
+}
+
+// SetDegraded sets the value of Degraded.
+func (s *CapabilitiesSourcesSummary) SetDegraded(val int) {
+	s.Degraded = val
+}
+
+// SetUnavailable sets the value of Unavailable.
+func (s *CapabilitiesSourcesSummary) SetUnavailable(val int) {
+	s.Unavailable = val
+}
+
+// SetRevoked sets the value of Revoked.
+func (s *CapabilitiesSourcesSummary) SetRevoked(val int) {
+	s.Revoked = val
+}
+
+// SetHealthStatus sets the value of HealthStatus.
+func (s *CapabilitiesSourcesSummary) SetHealthStatus(val OptString) {
+	s.HealthStatus = val
+}
+
+// SetDeferredBlockerReasons sets the value of DeferredBlockerReasons.
+func (s *CapabilitiesSourcesSummary) SetDeferredBlockerReasons(val OptCapabilitiesSourcesSummaryDeferredBlockerReasons) {
+	s.DeferredBlockerReasons = val
+}
+
+type CapabilitiesSourcesSummaryDeferredBlockerReasons map[string]int
+
+func (s *CapabilitiesSourcesSummaryDeferredBlockerReasons) init() CapabilitiesSourcesSummaryDeferredBlockerReasons {
+	m := *s
+	if m == nil {
+		m = map[string]int{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/CompositeSectionResult
+type CompositeSectionResult struct {
+	Section       SectionName                       `json:"section"`
+	Status        CompositeSectionStatus            `json:"status"`
+	ReasonCode    OptString                         `json:"reason_code"`
+	AsOf          OptDateTime                       `json:"as_of"`
+	TimeAxis      OptString                         `json:"time_axis"`
+	CoverageStart OptDate                           `json:"coverage_start"`
+	StatsVersion  OptString                         `json:"stats_version"`
+	Items         []CompositeSectionResultItemsItem `json:"items"`
+	Truncated     bool                              `json:"truncated"`
+	NextCursor    OptString                         `json:"next_cursor"`
+	Capped        OptBool                           `json:"capped"`
+	LaterCount    OptInt                            `json:"later_count"`
+}
+
+// GetSection returns the value of Section.
+func (s *CompositeSectionResult) GetSection() SectionName {
+	return s.Section
+}
+
+// GetStatus returns the value of Status.
+func (s *CompositeSectionResult) GetStatus() CompositeSectionStatus {
+	return s.Status
+}
+
+// GetReasonCode returns the value of ReasonCode.
+func (s *CompositeSectionResult) GetReasonCode() OptString {
+	return s.ReasonCode
+}
+
+// GetAsOf returns the value of AsOf.
+func (s *CompositeSectionResult) GetAsOf() OptDateTime {
+	return s.AsOf
+}
+
+// GetTimeAxis returns the value of TimeAxis.
+func (s *CompositeSectionResult) GetTimeAxis() OptString {
+	return s.TimeAxis
+}
+
+// GetCoverageStart returns the value of CoverageStart.
+func (s *CompositeSectionResult) GetCoverageStart() OptDate {
+	return s.CoverageStart
+}
+
+// GetStatsVersion returns the value of StatsVersion.
+func (s *CompositeSectionResult) GetStatsVersion() OptString {
+	return s.StatsVersion
+}
+
+// GetItems returns the value of Items.
+func (s *CompositeSectionResult) GetItems() []CompositeSectionResultItemsItem {
+	return s.Items
+}
+
+// GetTruncated returns the value of Truncated.
+func (s *CompositeSectionResult) GetTruncated() bool {
+	return s.Truncated
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *CompositeSectionResult) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetCapped returns the value of Capped.
+func (s *CompositeSectionResult) GetCapped() OptBool {
+	return s.Capped
+}
+
+// GetLaterCount returns the value of LaterCount.
+func (s *CompositeSectionResult) GetLaterCount() OptInt {
+	return s.LaterCount
+}
+
+// SetSection sets the value of Section.
+func (s *CompositeSectionResult) SetSection(val SectionName) {
+	s.Section = val
+}
+
+// SetStatus sets the value of Status.
+func (s *CompositeSectionResult) SetStatus(val CompositeSectionStatus) {
+	s.Status = val
+}
+
+// SetReasonCode sets the value of ReasonCode.
+func (s *CompositeSectionResult) SetReasonCode(val OptString) {
+	s.ReasonCode = val
+}
+
+// SetAsOf sets the value of AsOf.
+func (s *CompositeSectionResult) SetAsOf(val OptDateTime) {
+	s.AsOf = val
+}
+
+// SetTimeAxis sets the value of TimeAxis.
+func (s *CompositeSectionResult) SetTimeAxis(val OptString) {
+	s.TimeAxis = val
+}
+
+// SetCoverageStart sets the value of CoverageStart.
+func (s *CompositeSectionResult) SetCoverageStart(val OptDate) {
+	s.CoverageStart = val
+}
+
+// SetStatsVersion sets the value of StatsVersion.
+func (s *CompositeSectionResult) SetStatsVersion(val OptString) {
+	s.StatsVersion = val
+}
+
+// SetItems sets the value of Items.
+func (s *CompositeSectionResult) SetItems(val []CompositeSectionResultItemsItem) {
+	s.Items = val
+}
+
+// SetTruncated sets the value of Truncated.
+func (s *CompositeSectionResult) SetTruncated(val bool) {
+	s.Truncated = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *CompositeSectionResult) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetCapped sets the value of Capped.
+func (s *CompositeSectionResult) SetCapped(val OptBool) {
+	s.Capped = val
+}
+
+// SetLaterCount sets the value of LaterCount.
+func (s *CompositeSectionResult) SetLaterCount(val OptInt) {
+	s.LaterCount = val
+}
+
+type CompositeSectionResultItemsItem map[string]jx.Raw
+
+func (s *CompositeSectionResultItemsItem) init() CompositeSectionResultItemsItem {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/CompositeSectionStatus
+type CompositeSectionStatus string
+
+const (
+	CompositeSectionStatusOk                 CompositeSectionStatus = "ok"
+	CompositeSectionStatusEmpty              CompositeSectionStatus = "empty"
+	CompositeSectionStatusUnavailable        CompositeSectionStatus = "unavailable"
+	CompositeSectionStatusHistoryUnavailable CompositeSectionStatus = "history_unavailable"
+	CompositeSectionStatusNotConnected       CompositeSectionStatus = "not_connected"
+	CompositeSectionStatusNotApplicable      CompositeSectionStatus = "not_applicable"
+)
+
+// AllValues returns all CompositeSectionStatus values.
+func (CompositeSectionStatus) AllValues() []CompositeSectionStatus {
+	return []CompositeSectionStatus{
+		CompositeSectionStatusOk,
+		CompositeSectionStatusEmpty,
+		CompositeSectionStatusUnavailable,
+		CompositeSectionStatusHistoryUnavailable,
+		CompositeSectionStatusNotConnected,
+		CompositeSectionStatusNotApplicable,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s CompositeSectionStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case CompositeSectionStatusOk:
+		return []byte(s), nil
+	case CompositeSectionStatusEmpty:
+		return []byte(s), nil
+	case CompositeSectionStatusUnavailable:
+		return []byte(s), nil
+	case CompositeSectionStatusHistoryUnavailable:
+		return []byte(s), nil
+	case CompositeSectionStatusNotConnected:
+		return []byte(s), nil
+	case CompositeSectionStatusNotApplicable:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *CompositeSectionStatus) UnmarshalText(data []byte) error {
+	switch CompositeSectionStatus(data) {
+	case CompositeSectionStatusOk:
+		*s = CompositeSectionStatusOk
+		return nil
+	case CompositeSectionStatusEmpty:
+		*s = CompositeSectionStatusEmpty
+		return nil
+	case CompositeSectionStatusUnavailable:
+		*s = CompositeSectionStatusUnavailable
+		return nil
+	case CompositeSectionStatusHistoryUnavailable:
+		*s = CompositeSectionStatusHistoryUnavailable
+		return nil
+	case CompositeSectionStatusNotConnected:
+		*s = CompositeSectionStatusNotConnected
+		return nil
+	case CompositeSectionStatusNotApplicable:
+		*s = CompositeSectionStatusNotApplicable
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/DisplayLevel
@@ -510,6 +1626,95 @@ func (s *EvidenceViewKind) UnmarshalText(data []byte) error {
 		return nil
 	case EvidenceViewKindDerivation:
 		*s = EvidenceViewKindDerivation
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/ExternalDomainStatus
+type ExternalDomainStatus struct {
+	Domain string                     `json:"domain"`
+	Name   string                     `json:"name"`
+	Status ExternalDomainStatusStatus `json:"status"`
+	Reason OptString                  `json:"reason"`
+}
+
+// GetDomain returns the value of Domain.
+func (s *ExternalDomainStatus) GetDomain() string {
+	return s.Domain
+}
+
+// GetName returns the value of Name.
+func (s *ExternalDomainStatus) GetName() string {
+	return s.Name
+}
+
+// GetStatus returns the value of Status.
+func (s *ExternalDomainStatus) GetStatus() ExternalDomainStatusStatus {
+	return s.Status
+}
+
+// GetReason returns the value of Reason.
+func (s *ExternalDomainStatus) GetReason() OptString {
+	return s.Reason
+}
+
+// SetDomain sets the value of Domain.
+func (s *ExternalDomainStatus) SetDomain(val string) {
+	s.Domain = val
+}
+
+// SetName sets the value of Name.
+func (s *ExternalDomainStatus) SetName(val string) {
+	s.Name = val
+}
+
+// SetStatus sets the value of Status.
+func (s *ExternalDomainStatus) SetStatus(val ExternalDomainStatusStatus) {
+	s.Status = val
+}
+
+// SetReason sets the value of Reason.
+func (s *ExternalDomainStatus) SetReason(val OptString) {
+	s.Reason = val
+}
+
+type ExternalDomainStatusStatus string
+
+const (
+	ExternalDomainStatusStatusConnected    ExternalDomainStatusStatus = "connected"
+	ExternalDomainStatusStatusNotConnected ExternalDomainStatusStatus = "not_connected"
+)
+
+// AllValues returns all ExternalDomainStatusStatus values.
+func (ExternalDomainStatusStatus) AllValues() []ExternalDomainStatusStatus {
+	return []ExternalDomainStatusStatus{
+		ExternalDomainStatusStatusConnected,
+		ExternalDomainStatusStatusNotConnected,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ExternalDomainStatusStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case ExternalDomainStatusStatusConnected:
+		return []byte(s), nil
+	case ExternalDomainStatusStatusNotConnected:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ExternalDomainStatusStatus) UnmarshalText(data []byte) error {
+	switch ExternalDomainStatusStatus(data) {
+	case ExternalDomainStatusStatusConnected:
+		*s = ExternalDomainStatusStatusConnected
+		return nil
+	case ExternalDomainStatusStatusNotConnected:
+		*s = ExternalDomainStatusStatusNotConnected
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -921,8 +2126,10 @@ type ObjectPage struct {
 	// 信号上下文暂时读不到（只影响上下文条；公共部分照常）.
 	SignalContextUnavailable OptBool       `json:"signal_context_unavailable"`
 	Sections                 []SectionName `json:"sections"`
-	Meter                    MeterReceipt  `json:"meter"`
-	Watermark                Watermark     `json:"watermark"`
+	// 复合读取（指定 sections 参数）时同口径加载的各分区结果.
+	SectionResults OptObjectPageSectionResults `json:"section_results"`
+	Meter          MeterReceipt                `json:"meter"`
+	Watermark      Watermark                   `json:"watermark"`
 }
 
 // GetObject returns the value of Object.
@@ -948,6 +2155,11 @@ func (s *ObjectPage) GetSignalContextUnavailable() OptBool {
 // GetSections returns the value of Sections.
 func (s *ObjectPage) GetSections() []SectionName {
 	return s.Sections
+}
+
+// GetSectionResults returns the value of SectionResults.
+func (s *ObjectPage) GetSectionResults() OptObjectPageSectionResults {
+	return s.SectionResults
 }
 
 // GetMeter returns the value of Meter.
@@ -985,6 +2197,11 @@ func (s *ObjectPage) SetSections(val []SectionName) {
 	s.Sections = val
 }
 
+// SetSectionResults sets the value of SectionResults.
+func (s *ObjectPage) SetSectionResults(val OptObjectPageSectionResults) {
+	s.SectionResults = val
+}
+
 // SetMeter sets the value of Meter.
 func (s *ObjectPage) SetMeter(val MeterReceipt) {
 	s.Meter = val
@@ -993,6 +2210,18 @@ func (s *ObjectPage) SetMeter(val MeterReceipt) {
 // SetWatermark sets the value of Watermark.
 func (s *ObjectPage) SetWatermark(val Watermark) {
 	s.Watermark = val
+}
+
+// 复合读取（指定 sections 参数）时同口径加载的各分区结果.
+type ObjectPageSectionResults map[string]CompositeSectionResult
+
+func (s *ObjectPageSectionResults) init() ObjectPageSectionResults {
+	m := *s
+	if m == nil {
+		m = map[string]CompositeSectionResult{}
+		*s = m
+	}
+	return m
 }
 
 // Ref: #/components/schemas/ObjectRef
@@ -1292,6 +2521,52 @@ func (s *ObjectType) UnmarshalText(data []byte) error {
 	}
 }
 
+// NewOptBatchObjectItemSectionResults returns new OptBatchObjectItemSectionResults with value set to v.
+func NewOptBatchObjectItemSectionResults(v BatchObjectItemSectionResults) OptBatchObjectItemSectionResults {
+	return OptBatchObjectItemSectionResults{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptBatchObjectItemSectionResults is optional BatchObjectItemSectionResults.
+type OptBatchObjectItemSectionResults struct {
+	Value BatchObjectItemSectionResults
+	Set   bool
+}
+
+// IsSet returns true if OptBatchObjectItemSectionResults was set.
+func (o OptBatchObjectItemSectionResults) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptBatchObjectItemSectionResults) Reset() {
+	var v BatchObjectItemSectionResults
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptBatchObjectItemSectionResults) SetTo(v BatchObjectItemSectionResults) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptBatchObjectItemSectionResults) Get() (v BatchObjectItemSectionResults, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptBatchObjectItemSectionResults) Or(d BatchObjectItemSectionResults) BatchObjectItemSectionResults {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptBool returns new OptBool with value set to v.
 func NewOptBool(v bool) OptBool {
 	return OptBool{
@@ -1332,6 +2607,98 @@ func (o OptBool) Get() (v bool, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptBool) Or(d bool) bool {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptCapabilitiesCoverageSummaryAllocationMethodMix returns new OptCapabilitiesCoverageSummaryAllocationMethodMix with value set to v.
+func NewOptCapabilitiesCoverageSummaryAllocationMethodMix(v CapabilitiesCoverageSummaryAllocationMethodMix) OptCapabilitiesCoverageSummaryAllocationMethodMix {
+	return OptCapabilitiesCoverageSummaryAllocationMethodMix{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCapabilitiesCoverageSummaryAllocationMethodMix is optional CapabilitiesCoverageSummaryAllocationMethodMix.
+type OptCapabilitiesCoverageSummaryAllocationMethodMix struct {
+	Value CapabilitiesCoverageSummaryAllocationMethodMix
+	Set   bool
+}
+
+// IsSet returns true if OptCapabilitiesCoverageSummaryAllocationMethodMix was set.
+func (o OptCapabilitiesCoverageSummaryAllocationMethodMix) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCapabilitiesCoverageSummaryAllocationMethodMix) Reset() {
+	var v CapabilitiesCoverageSummaryAllocationMethodMix
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCapabilitiesCoverageSummaryAllocationMethodMix) SetTo(v CapabilitiesCoverageSummaryAllocationMethodMix) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCapabilitiesCoverageSummaryAllocationMethodMix) Get() (v CapabilitiesCoverageSummaryAllocationMethodMix, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCapabilitiesCoverageSummaryAllocationMethodMix) Or(d CapabilitiesCoverageSummaryAllocationMethodMix) CapabilitiesCoverageSummaryAllocationMethodMix {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptCapabilitiesSourcesSummaryDeferredBlockerReasons returns new OptCapabilitiesSourcesSummaryDeferredBlockerReasons with value set to v.
+func NewOptCapabilitiesSourcesSummaryDeferredBlockerReasons(v CapabilitiesSourcesSummaryDeferredBlockerReasons) OptCapabilitiesSourcesSummaryDeferredBlockerReasons {
+	return OptCapabilitiesSourcesSummaryDeferredBlockerReasons{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCapabilitiesSourcesSummaryDeferredBlockerReasons is optional CapabilitiesSourcesSummaryDeferredBlockerReasons.
+type OptCapabilitiesSourcesSummaryDeferredBlockerReasons struct {
+	Value CapabilitiesSourcesSummaryDeferredBlockerReasons
+	Set   bool
+}
+
+// IsSet returns true if OptCapabilitiesSourcesSummaryDeferredBlockerReasons was set.
+func (o OptCapabilitiesSourcesSummaryDeferredBlockerReasons) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCapabilitiesSourcesSummaryDeferredBlockerReasons) Reset() {
+	var v CapabilitiesSourcesSummaryDeferredBlockerReasons
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCapabilitiesSourcesSummaryDeferredBlockerReasons) SetTo(v CapabilitiesSourcesSummaryDeferredBlockerReasons) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCapabilitiesSourcesSummaryDeferredBlockerReasons) Get() (v CapabilitiesSourcesSummaryDeferredBlockerReasons, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCapabilitiesSourcesSummaryDeferredBlockerReasons) Or(d CapabilitiesSourcesSummaryDeferredBlockerReasons) CapabilitiesSourcesSummaryDeferredBlockerReasons {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -1424,6 +2791,52 @@ func (o OptDateTime) Get() (v time.Time, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptDateTime) Or(d time.Time) time.Time {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptEvidenceView returns new OptEvidenceView with value set to v.
+func NewOptEvidenceView(v EvidenceView) OptEvidenceView {
+	return OptEvidenceView{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptEvidenceView is optional EvidenceView.
+type OptEvidenceView struct {
+	Value EvidenceView
+	Set   bool
+}
+
+// IsSet returns true if OptEvidenceView was set.
+func (o OptEvidenceView) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptEvidenceView) Reset() {
+	var v EvidenceView
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptEvidenceView) SetTo(v EvidenceView) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptEvidenceView) Get() (v EvidenceView, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptEvidenceView) Or(d EvidenceView) EvidenceView {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -1700,6 +3113,144 @@ func (o OptObjectName) Get() (v ObjectName, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptObjectName) Or(d ObjectName) ObjectName {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptObjectPageSectionResults returns new OptObjectPageSectionResults with value set to v.
+func NewOptObjectPageSectionResults(v ObjectPageSectionResults) OptObjectPageSectionResults {
+	return OptObjectPageSectionResults{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptObjectPageSectionResults is optional ObjectPageSectionResults.
+type OptObjectPageSectionResults struct {
+	Value ObjectPageSectionResults
+	Set   bool
+}
+
+// IsSet returns true if OptObjectPageSectionResults was set.
+func (o OptObjectPageSectionResults) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptObjectPageSectionResults) Reset() {
+	var v ObjectPageSectionResults
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptObjectPageSectionResults) SetTo(v ObjectPageSectionResults) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptObjectPageSectionResults) Get() (v ObjectPageSectionResults, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptObjectPageSectionResults) Or(d ObjectPageSectionResults) ObjectPageSectionResults {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptObjectRef returns new OptObjectRef with value set to v.
+func NewOptObjectRef(v ObjectRef) OptObjectRef {
+	return OptObjectRef{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptObjectRef is optional ObjectRef.
+type OptObjectRef struct {
+	Value ObjectRef
+	Set   bool
+}
+
+// IsSet returns true if OptObjectRef was set.
+func (o OptObjectRef) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptObjectRef) Reset() {
+	var v ObjectRef
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptObjectRef) SetTo(v ObjectRef) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptObjectRef) Get() (v ObjectRef, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptObjectRef) Or(d ObjectRef) ObjectRef {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptQuotaSnapshot returns new OptQuotaSnapshot with value set to v.
+func NewOptQuotaSnapshot(v QuotaSnapshot) OptQuotaSnapshot {
+	return OptQuotaSnapshot{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptQuotaSnapshot is optional QuotaSnapshot.
+type OptQuotaSnapshot struct {
+	Value QuotaSnapshot
+	Set   bool
+}
+
+// IsSet returns true if OptQuotaSnapshot was set.
+func (o OptQuotaSnapshot) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptQuotaSnapshot) Reset() {
+	var v QuotaSnapshot
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptQuotaSnapshot) SetTo(v QuotaSnapshot) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptQuotaSnapshot) Get() (v QuotaSnapshot, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptQuotaSnapshot) Or(d QuotaSnapshot) QuotaSnapshot {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -2364,6 +3915,91 @@ func (s *ProblemStatusCode) SetStatusCode(val int) {
 // SetResponse sets the value of Response.
 func (s *ProblemStatusCode) SetResponse(val Problem) {
 	s.Response = val
+}
+
+// Ref: #/components/schemas/ProvinceCoverageItem
+type ProvinceCoverageItem struct {
+	ProvinceCode        string      `json:"province_code"`
+	NoticeCount         int64       `json:"notice_count"`
+	EarliestPublishedAt OptDateTime `json:"earliest_published_at"`
+	LatestPublishedAt   OptDateTime `json:"latest_published_at"`
+}
+
+// GetProvinceCode returns the value of ProvinceCode.
+func (s *ProvinceCoverageItem) GetProvinceCode() string {
+	return s.ProvinceCode
+}
+
+// GetNoticeCount returns the value of NoticeCount.
+func (s *ProvinceCoverageItem) GetNoticeCount() int64 {
+	return s.NoticeCount
+}
+
+// GetEarliestPublishedAt returns the value of EarliestPublishedAt.
+func (s *ProvinceCoverageItem) GetEarliestPublishedAt() OptDateTime {
+	return s.EarliestPublishedAt
+}
+
+// GetLatestPublishedAt returns the value of LatestPublishedAt.
+func (s *ProvinceCoverageItem) GetLatestPublishedAt() OptDateTime {
+	return s.LatestPublishedAt
+}
+
+// SetProvinceCode sets the value of ProvinceCode.
+func (s *ProvinceCoverageItem) SetProvinceCode(val string) {
+	s.ProvinceCode = val
+}
+
+// SetNoticeCount sets the value of NoticeCount.
+func (s *ProvinceCoverageItem) SetNoticeCount(val int64) {
+	s.NoticeCount = val
+}
+
+// SetEarliestPublishedAt sets the value of EarliestPublishedAt.
+func (s *ProvinceCoverageItem) SetEarliestPublishedAt(val OptDateTime) {
+	s.EarliestPublishedAt = val
+}
+
+// SetLatestPublishedAt sets the value of LatestPublishedAt.
+func (s *ProvinceCoverageItem) SetLatestPublishedAt(val OptDateTime) {
+	s.LatestPublishedAt = val
+}
+
+// Ref: #/components/schemas/QuotaSnapshot
+type QuotaSnapshot struct {
+	Used     int64     `json:"used"`
+	Limit    int64     `json:"limit"`
+	ResetsAt time.Time `json:"resets_at"`
+}
+
+// GetUsed returns the value of Used.
+func (s *QuotaSnapshot) GetUsed() int64 {
+	return s.Used
+}
+
+// GetLimit returns the value of Limit.
+func (s *QuotaSnapshot) GetLimit() int64 {
+	return s.Limit
+}
+
+// GetResetsAt returns the value of ResetsAt.
+func (s *QuotaSnapshot) GetResetsAt() time.Time {
+	return s.ResetsAt
+}
+
+// SetUsed sets the value of Used.
+func (s *QuotaSnapshot) SetUsed(val int64) {
+	s.Used = val
+}
+
+// SetLimit sets the value of Limit.
+func (s *QuotaSnapshot) SetLimit(val int64) {
+	s.Limit = val
+}
+
+// SetResetsAt sets the value of ResetsAt.
+func (s *QuotaSnapshot) SetResetsAt(val time.Time) {
+	s.ResetsAt = val
 }
 
 // Ref: #/components/schemas/SearchPreset
@@ -3690,6 +5326,65 @@ func (s *SignalContextDisposition) UnmarshalText(data []byte) error {
 	default:
 		return errors.Errorf("invalid value: %q", data)
 	}
+}
+
+// Ref: #/components/schemas/TrackCoverageItem
+type TrackCoverageItem struct {
+	Track               string      `json:"track"`
+	NoticeCount         int64       `json:"notice_count"`
+	EarliestPublishedAt OptDateTime `json:"earliest_published_at"`
+	LatestPublishedAt   OptDateTime `json:"latest_published_at"`
+	DenseWindowStart    OptDateTime `json:"dense_window_start"`
+}
+
+// GetTrack returns the value of Track.
+func (s *TrackCoverageItem) GetTrack() string {
+	return s.Track
+}
+
+// GetNoticeCount returns the value of NoticeCount.
+func (s *TrackCoverageItem) GetNoticeCount() int64 {
+	return s.NoticeCount
+}
+
+// GetEarliestPublishedAt returns the value of EarliestPublishedAt.
+func (s *TrackCoverageItem) GetEarliestPublishedAt() OptDateTime {
+	return s.EarliestPublishedAt
+}
+
+// GetLatestPublishedAt returns the value of LatestPublishedAt.
+func (s *TrackCoverageItem) GetLatestPublishedAt() OptDateTime {
+	return s.LatestPublishedAt
+}
+
+// GetDenseWindowStart returns the value of DenseWindowStart.
+func (s *TrackCoverageItem) GetDenseWindowStart() OptDateTime {
+	return s.DenseWindowStart
+}
+
+// SetTrack sets the value of Track.
+func (s *TrackCoverageItem) SetTrack(val string) {
+	s.Track = val
+}
+
+// SetNoticeCount sets the value of NoticeCount.
+func (s *TrackCoverageItem) SetNoticeCount(val int64) {
+	s.NoticeCount = val
+}
+
+// SetEarliestPublishedAt sets the value of EarliestPublishedAt.
+func (s *TrackCoverageItem) SetEarliestPublishedAt(val OptDateTime) {
+	s.EarliestPublishedAt = val
+}
+
+// SetLatestPublishedAt sets the value of LatestPublishedAt.
+func (s *TrackCoverageItem) SetLatestPublishedAt(val OptDateTime) {
+	s.LatestPublishedAt = val
+}
+
+// SetDenseWindowStart sets the value of DenseWindowStart.
+func (s *TrackCoverageItem) SetDenseWindowStart(val OptDateTime) {
+	s.DenseWindowStart = val
 }
 
 // Current 当前（业务有效）；signal_time 信号判断时（当时已知，以信号的

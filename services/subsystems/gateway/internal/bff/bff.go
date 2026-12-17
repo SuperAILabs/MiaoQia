@@ -181,13 +181,14 @@ type Watermark struct {
 }
 
 type Page struct {
-	Object             ObjectRef      `json:"object"`
-	Basis              Basis          `json:"basis"`
-	SignalContext      *SignalContext `json:"signal_context,omitempty"`
-	ContextUnavailable bool           `json:"signal_context_unavailable,omitempty"`
-	Sections           []string       `json:"sections"`
-	Meter              Meter          `json:"meter"`
-	Watermark          Watermark      `json:"watermark"`
+	Object             ObjectRef                          `json:"object"`
+	Basis              Basis                              `json:"basis"`
+	SignalContext      *SignalContext                     `json:"signal_context,omitempty"`
+	ContextUnavailable bool                               `json:"signal_context_unavailable,omitempty"`
+	Sections           []string                           `json:"sections"`
+	SectionResults     map[string]*CompositeSectionResult `json:"section_results,omitempty"`
+	Meter              Meter                              `json:"meter"`
+	Watermark          Watermark                          `json:"watermark"`
 }
 
 type Section struct {
@@ -655,21 +656,8 @@ func bindingOf(parts ...any) string {
 	return hex.EncodeToString(sum[:12])
 }
 
-// GetSection 返回一个分区。
-func (s *Service) GetSection(ctx context.Context, objectID, section, viewName, signalID, key string, mine bool, limit int, after string) (*Section, error) {
-	v, err := s.begin(ctx, viewName, signalID)
-	if err != nil {
-		return nil, err
-	}
-	if preparer, ok := s.Public.(interface {
-		PrepareSectionCache(context.Context, string) context.Context
-	}); ok {
-		ctx = preparer.PrepareSectionCache(ctx, section)
-	}
-	obj, err := s.resolve(ctx, objectID, v.basis)
-	if err != nil {
-		return nil, err
-	}
+// loadSectionData 按已建立的视角与已解析对象加载单个分区（不计量），供 GetSection、PageComposite 与 BatchObjects 复用。
+func (s *Service) loadSectionData(ctx context.Context, v *view, obj *api.Object, section string, mine bool, limit int, after string) (*Section, error) {
 	if !slices.Contains(sections[obj.Type], section) {
 		return nil, failure(404, "section_not_found")
 	}
@@ -683,12 +671,10 @@ func (s *Service) GetSection(ctx context.Context, objectID, section, viewName, s
 	var categories []string
 	if mine {
 		if v.basis.View == api.ViewSignalTime && slices.Contains(noHistory, section) {
-			out := &Section{ObjectID: obj.ID, Section: section, Basis: basisOut(v.basis), Items: []map[string]any{}, Status: "history_unavailable", ReasonCode: "history_not_supported"}
-			return out, nil
+			return &Section{ObjectID: obj.ID, Section: section, Basis: basisOut(v.basis), Items: []map[string]any{}, Status: "history_unavailable", ReasonCode: "history_not_supported"}, nil
 		}
 		if v.basis.View == api.ViewSignalTime && slices.Contains(snapshotSections, section) && !v.snapshotAvailable {
-			out := &Section{ObjectID: obj.ID, Section: section, Basis: basisOut(v.basis), Items: []map[string]any{}, Status: "history_unavailable", ReasonCode: "view_snapshot_expired"}
-			return out, nil
+			return &Section{ObjectID: obj.ID, Section: section, Basis: basisOut(v.basis), Items: []map[string]any{}, Status: "history_unavailable", ReasonCode: "view_snapshot_expired"}, nil
 		}
 		if s.Context == nil {
 			return &Section{ObjectID: obj.ID, Section: section, Basis: basisOut(v.basis), Items: []map[string]any{}, Status: "unavailable", ReasonCode: "customer_context_unavailable"}, nil
@@ -708,6 +694,7 @@ func (s *Service) GetSection(ctx context.Context, objectID, section, viewName, s
 	bind := bindingOf(bindParts...)
 	pos := sectionCursor{Binding: bind}
 	if after != "" {
+		var err error
 		if pos, err = s.openCursor(after, bind); err != nil {
 			return nil, err
 		}
@@ -791,6 +778,31 @@ func (s *Service) GetSection(ctx context.Context, objectID, section, viewName, s
 			}
 		}
 	}
+	return out, nil
+}
+
+// GetSection 返回一个分区。
+func (s *Service) GetSection(ctx context.Context, objectID, section, viewName, signalID, key string, mine bool, limit int, after string) (*Section, error) {
+	v, err := s.begin(ctx, viewName, signalID)
+	if err != nil {
+		return nil, err
+	}
+	if preparer, ok := s.Public.(interface {
+		PrepareSectionCache(context.Context, string) context.Context
+	}); ok {
+		ctx = preparer.PrepareSectionCache(ctx, section)
+	}
+	obj, err := s.resolve(ctx, objectID, v.basis)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.loadSectionData(ctx, v, obj, section, mine, limit, after)
+	if err != nil {
+		return nil, err
+	}
+	if out.Status != "ok" && out.Status != "empty" {
+		return out, nil
+	}
 	m, err := s.meter(ctx, v.rc, commerce.ObjectView, obj.ID, requestKey(key))
 	if err != nil {
 		return nil, err
@@ -854,28 +866,23 @@ func project(e *api.Evidence, level string, out *Evidence) {
 	}
 }
 
-// GetEvidence 返回证据面板并计一次原文查看。展示级别按 evidence 返回的级别与派生证据全部输入的级别取最严格的一个，
-// 并按该级别再次裁剪内容（不依赖数据平面已经裁剪）。
-func (s *Service) GetEvidence(ctx context.Context, evidenceID, key string) (*Evidence, error) {
-	rc, err := s.member(ctx)
-	if err != nil {
-		return nil, err
-	}
+// resolveEvidenceUnmetered 解析并校验单条证据的权利、覆盖范围与 4 级 strictest 展示裁剪（不计量），供 GetEvidence 与批量解析共用。
+func (s *Service) resolveEvidenceUnmetered(ctx context.Context, evidenceID string) (*api.Evidence, *Evidence, error) {
 	if s.Evidence == nil {
-		return nil, failure(503, "evidence_unavailable")
+		return nil, nil, failure(503, "evidence_unavailable")
 	}
 	e, err := s.Evidence.Resolve(ctx, evidenceID, purpose)
 	switch {
 	case errors.Is(err, api.ErrNotFound):
-		return nil, failure(404, "evidence_not_found")
+		return nil, nil, failure(404, "evidence_not_found")
 	case err != nil:
 		if !errors.Is(err, api.ErrNotWired) {
 			s.logger().WarnContext(ctx, "证据解析失败", "error", err)
 		}
-		return nil, failure(503, "evidence_unavailable")
+		return nil, nil, failure(503, "evidence_unavailable")
 	}
 	if e.ID != evidenceID {
-		return nil, failure(503, "evidence_unavailable")
+		return nil, nil, failure(503, "evidence_unavailable")
 	}
 	level := e.DisplayLevel
 	if !slices.Contains(levels, level) {
@@ -887,14 +894,14 @@ func (s *Service) GetEvidence(ctx context.Context, evidenceID, key string) (*Evi
 		if err != nil {
 			var safe *Error
 			if errors.As(err, &safe) && safe.Status == 404 {
-				return nil, failure(404, "evidence_not_found")
+				return nil, nil, failure(404, "evidence_not_found")
 			}
-			return nil, err
+			return nil, nil, err
 		}
 		out.ObjectID = obj.ID
 	} else if e.InfoDomain != "" {
 		if s.Entitlements == nil {
-			return nil, failure(503, "entitlements_unavailable")
+			return nil, nil, failure(503, "entitlements_unavailable")
 		}
 		covered, err := s.Entitlements.Covered(ctx, api.Object{
 			ID:         e.ID,
@@ -906,13 +913,13 @@ func (s *Service) GetEvidence(ctx context.Context, evidenceID, key string) (*Evi
 			if !errors.Is(err, api.ErrNotWired) {
 				s.logger().WarnContext(ctx, "权益覆盖检查失败", "error", err)
 			}
-			return nil, failure(503, "entitlements_unavailable")
+			return nil, nil, failure(503, "entitlements_unavailable")
 		}
 		if !covered {
-			return nil, failure(403, "entitlement.coverage_insufficient")
+			return nil, nil, failure(403, "entitlement.coverage_insufficient")
 		}
 	} else {
-		return nil, failure(503, "evidence_unavailable")
+		return nil, nil, failure(503, "evidence_unavailable")
 	}
 	for _, in := range e.Inputs {
 		lvl := in.DisplayLevel
@@ -927,6 +934,20 @@ func (s *Service) GetEvidence(ctx context.Context, evidenceID, key string) (*Evi
 		out.ReasonCode = "rights.restricted"
 	}
 	project(e, level, out)
+	return e, out, nil
+}
+
+// GetEvidence 返回证据面板并计一次原文查看。展示级别按 evidence 返回的级别与派生证据全部输入的级别取最严格的一个，
+// 并按该级别再次裁剪内容（不依赖数据平面已经裁剪）。
+func (s *Service) GetEvidence(ctx context.Context, evidenceID, key string) (*Evidence, error) {
+	rc, err := s.member(ctx)
+	if err != nil {
+		return nil, err
+	}
+	e, out, err := s.resolveEvidenceUnmetered(ctx, evidenceID)
+	if err != nil {
+		return nil, err
+	}
 	m, err := s.meter(ctx, rc, commerce.EvidenceView, e.ID, requestKey(key))
 	if err != nil {
 		return nil, err

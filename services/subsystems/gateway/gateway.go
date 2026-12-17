@@ -112,10 +112,13 @@ func Public(ctx context.Context, issuer, audience string, h http.Handler, resolv
 var publicRoutes = []string{
 	"GET /v1/objects/{objectID}",
 	"GET /v1/objects/{objectID}/sections/{section}",
+	"POST /v1/objects/batch",
 	"GET /v1/notices/{noticeID}",
 	"GET /v1/evidence/{evidenceID}",
+	"POST /v1/evidence/resolve",
 	"GET /v1/organizations/lookup",
 	"GET /v1/search/presets",
+	"GET /v1/capabilities",
 }
 
 // Adapters 是对象页的出站端口与业务时钟。零值字段使用缺省：数据平面与证据为未接入（api.NotWired），覆盖判断为 commerce 的

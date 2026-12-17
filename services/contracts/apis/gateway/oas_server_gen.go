@@ -8,6 +8,35 @@ import (
 
 // Handler handles operations described by OpenAPI v3 specification.
 type Handler interface {
+	// BatchGetObjects implements batchGetObjects operation.
+	//
+	// 单次请求批量解析最多 20 个同口径对象及所选轻量分区（缺省
+	// summary，每分区默认最多 5 条、上限 20 条）；
+	// 对每个对象独立执行覆盖范围与来源权利检查，按父请求体指纹检查
+	// Idempotency-Key 冲突并派生逐项子幂等键计量。.
+	//
+	// POST /v1/objects/batch
+	BatchGetObjects(ctx context.Context, req *BatchObjectsRequest, params BatchGetObjectsParams) (*BatchObjectsResponse, error)
+	// BatchResolveEvidence implements batchResolveEvidence operation.
+	//
+	// 批量解析最多 20 条证据，按与 GET /v1/evidence/{evidenceID} 相同的 read-time
+	// 权限、覆盖范围、4 级 strictest 展示降级 与 metadata_only
+	// 剥离规则执行；支持父请求体指纹幂等键校验与逐项子键计量；额度中途耗尽时已计过项与配额内项正常返回，
+	// 超出项逐项标记 quota_exhausted（HTTP 200），起始可用额度为 0
+	// 且无当日已计过项时返回 429 quota.exhausted。.
+	//
+	// POST /v1/evidence/resolve
+	BatchResolveEvidence(ctx context.Context, req *BatchEvidenceResolveRequest, params BatchResolveEvidenceParams) (*BatchEvidenceResolveResponse, error)
+	// GetCapabilities implements getCapabilities operation.
+	//
+	// 从运行态真实数据动态生成（短缓存 +
+	// singleflight），如实返回四维信源统计（configured_active / fetch_succeeded_7d /
+	// notices_produced_7d / currently_healthy 与
+	// deferred_access_review）、赛道与省份事实时间跨度、字段填充率、
+	// 检索索引代际以及外部尚未接入域的显式 not_connected 状态。.
+	//
+	// GET /v1/capabilities
+	GetCapabilities(ctx context.Context) (*CapabilitiesResponse, error)
 	// GetNoticeDetail implements getNoticeDetail operation.
 	//
 	// 按公告标识（ntc_*）读取经来源权利与数据覆盖范围裁剪后的公共公告详情（不含内部权利标签与快照引用），并返回所属

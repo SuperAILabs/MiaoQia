@@ -9,3 +9,19 @@ func (s *Basis) setDefaults() {
 		s.View = val
 	}
 }
+
+// setDefaults set default value of fields.
+func (s *BatchObjectsRequest) setDefaults() {
+	{
+		val := View("current")
+		s.View.SetTo(val)
+	}
+	{
+		val := int(5)
+		s.SectionLimit.SetTo(val)
+	}
+	{
+		val := bool(false)
+		s.Mine.SetTo(val)
+	}
+}

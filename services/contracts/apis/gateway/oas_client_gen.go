@@ -28,6 +28,35 @@ func trimTrailingSlashes(u *url.URL) {
 
 // Invoker invokes operations described by OpenAPI v3 specification.
 type Invoker interface {
+	// BatchGetObjects invokes batchGetObjects operation.
+	//
+	// 单次请求批量解析最多 20 个同口径对象及所选轻量分区（缺省
+	// summary，每分区默认最多 5 条、上限 20 条）；
+	// 对每个对象独立执行覆盖范围与来源权利检查，按父请求体指纹检查
+	// Idempotency-Key 冲突并派生逐项子幂等键计量。.
+	//
+	// POST /v1/objects/batch
+	BatchGetObjects(ctx context.Context, request *BatchObjectsRequest, params BatchGetObjectsParams) (*BatchObjectsResponse, error)
+	// BatchResolveEvidence invokes batchResolveEvidence operation.
+	//
+	// 批量解析最多 20 条证据，按与 GET /v1/evidence/{evidenceID} 相同的 read-time
+	// 权限、覆盖范围、4 级 strictest 展示降级 与 metadata_only
+	// 剥离规则执行；支持父请求体指纹幂等键校验与逐项子键计量；额度中途耗尽时已计过项与配额内项正常返回，
+	// 超出项逐项标记 quota_exhausted（HTTP 200），起始可用额度为 0
+	// 且无当日已计过项时返回 429 quota.exhausted。.
+	//
+	// POST /v1/evidence/resolve
+	BatchResolveEvidence(ctx context.Context, request *BatchEvidenceResolveRequest, params BatchResolveEvidenceParams) (*BatchEvidenceResolveResponse, error)
+	// GetCapabilities invokes getCapabilities operation.
+	//
+	// 从运行态真实数据动态生成（短缓存 +
+	// singleflight），如实返回四维信源统计（configured_active / fetch_succeeded_7d /
+	// notices_produced_7d / currently_healthy 与
+	// deferred_access_review）、赛道与省份事实时间跨度、字段填充率、
+	// 检索索引代际以及外部尚未接入域的显式 not_connected 状态。.
+	//
+	// GET /v1/capabilities
+	GetCapabilities(ctx context.Context) (*CapabilitiesResponse, error)
 	// GetNoticeDetail invokes getNoticeDetail operation.
 	//
 	// 按公告标识（ntc_*）读取经来源权利与数据覆盖范围裁剪后的公共公告详情（不含内部权利标签与快照引用），并返回所属
@@ -124,6 +153,297 @@ func (c *Client) requestURL(ctx context.Context) *url.URL {
 		return c.serverURL
 	}
 	return u
+}
+
+// BatchGetObjects invokes batchGetObjects operation.
+//
+// 单次请求批量解析最多 20 个同口径对象及所选轻量分区（缺省
+// summary，每分区默认最多 5 条、上限 20 条）；
+// 对每个对象独立执行覆盖范围与来源权利检查，按父请求体指纹检查
+// Idempotency-Key 冲突并派生逐项子幂等键计量。.
+//
+// POST /v1/objects/batch
+func (c *Client) BatchGetObjects(ctx context.Context, request *BatchObjectsRequest, params BatchGetObjectsParams) (*BatchObjectsResponse, error) {
+	res, err := c.sendBatchGetObjects(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendBatchGetObjects(ctx context.Context, request *BatchObjectsRequest, params BatchGetObjectsParams) (res *BatchObjectsResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("batchGetObjects"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/v1/objects/batch"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, BatchGetObjectsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/v1/objects/batch"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeBatchGetObjectsRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "EncodeHeaderParams"
+	h := uri.NewHeaderEncoder(r.Header)
+	{
+		cfg := uri.HeaderParameterEncodingConfig{
+			Name:    "Idempotency-Key",
+			Explode: false,
+		}
+		if err := h.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IdempotencyKey.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode header")
+		}
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeBatchGetObjectsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// BatchResolveEvidence invokes batchResolveEvidence operation.
+//
+// 批量解析最多 20 条证据，按与 GET /v1/evidence/{evidenceID} 相同的 read-time
+// 权限、覆盖范围、4 级 strictest 展示降级 与 metadata_only
+// 剥离规则执行；支持父请求体指纹幂等键校验与逐项子键计量；额度中途耗尽时已计过项与配额内项正常返回，
+// 超出项逐项标记 quota_exhausted（HTTP 200），起始可用额度为 0
+// 且无当日已计过项时返回 429 quota.exhausted。.
+//
+// POST /v1/evidence/resolve
+func (c *Client) BatchResolveEvidence(ctx context.Context, request *BatchEvidenceResolveRequest, params BatchResolveEvidenceParams) (*BatchEvidenceResolveResponse, error) {
+	res, err := c.sendBatchResolveEvidence(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendBatchResolveEvidence(ctx context.Context, request *BatchEvidenceResolveRequest, params BatchResolveEvidenceParams) (res *BatchEvidenceResolveResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("batchResolveEvidence"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/v1/evidence/resolve"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, BatchResolveEvidenceOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/v1/evidence/resolve"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeBatchResolveEvidenceRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "EncodeHeaderParams"
+	h := uri.NewHeaderEncoder(r.Header)
+	{
+		cfg := uri.HeaderParameterEncodingConfig{
+			Name:    "Idempotency-Key",
+			Explode: false,
+		}
+		if err := h.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IdempotencyKey.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode header")
+		}
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeBatchResolveEvidenceResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetCapabilities invokes getCapabilities operation.
+//
+// 从运行态真实数据动态生成（短缓存 +
+// singleflight），如实返回四维信源统计（configured_active / fetch_succeeded_7d /
+// notices_produced_7d / currently_healthy 与
+// deferred_access_review）、赛道与省份事实时间跨度、字段填充率、
+// 检索索引代际以及外部尚未接入域的显式 not_connected 状态。.
+//
+// GET /v1/capabilities
+func (c *Client) GetCapabilities(ctx context.Context) (*CapabilitiesResponse, error) {
+	res, err := c.sendGetCapabilities(ctx)
+	return res, err
+}
+
+func (c *Client) sendGetCapabilities(ctx context.Context) (res *CapabilitiesResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getCapabilities"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/v1/capabilities"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetCapabilitiesOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/v1/capabilities"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetCapabilitiesResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
 }
 
 // GetNoticeDetail invokes getNoticeDetail operation.
@@ -366,6 +686,57 @@ func (c *Client) sendGetObjectPage(ctx context.Context, params GetObjectPagePara
 		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
 			if val, ok := params.SignalID.Get(); ok {
 				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sections" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sections",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Sections.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "section_limit" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "section_limit",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.SectionLimit.Get(); ok {
+				return e.EncodeValue(conv.IntToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "mine" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "mine",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Mine.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
 			}
 			return nil
 		}); err != nil {
