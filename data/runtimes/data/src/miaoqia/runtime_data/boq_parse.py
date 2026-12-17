@@ -38,7 +38,16 @@ def _load_env_file(path: str | Path) -> None:
             os.environ[k] = v
 
 
-def _load_notice_meta_batch(dom_db, *, notice_types: list[str], source_id: str | None, limit: int) -> list[dict[str, Any]]:
+def _load_notice_meta_batch(
+    dom_db,
+    *,
+    notice_types: list[str],
+    source_id: str | None,
+    snapshot_refs: list[str] | None = None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    if snapshot_refs is not None and not snapshot_refs:
+        return []
     rows_out: list[dict[str, Any]] = []
     with dom_db.tx() as dconn:
         dconn.execute(text("SET TRANSACTION READ ONLY"))
@@ -56,6 +65,9 @@ def _load_notice_meta_batch(dom_db, *, notice_types: list[str], source_id: str |
               AND dv.snapshot_ref IS NOT NULL
         """
         params: dict[str, Any] = {"nts": notice_types, "lim": max(1, int(limit))}
+        if snapshot_refs is not None:
+            sql += " AND dv.snapshot_ref = ANY(CAST(:snp_refs AS text[]))"
+            params["snp_refs"] = list(snapshot_refs)
         if source_id:
             sql += " AND c.source_id = :src"
             params["src"] = source_id
@@ -98,8 +110,13 @@ def run_boq_parse_batch(
                 att_by_snp[str(r[0])] = recs
                 rights_by_snp[str(r[0])] = [str(t) for t in (r[2] or ()) if isinstance(t, str)]
 
-    candidates = _load_notice_meta_batch(dom_db, notice_types=nts, source_id=source_id, limit=max(limit * 4, 2000))
-    matched_notices = [c for c in candidates if str(c["snapshot_ref"]) in att_by_snp][:limit]
+    matched_notices = _load_notice_meta_batch(
+        dom_db,
+        notice_types=nts,
+        source_id=source_id,
+        snapshot_refs=sorted(att_by_snp.keys()),
+        limit=limit,
+    )
 
     stats: dict[str, Any] = {
         "candidate_available_snapshots": len(att_by_snp),
