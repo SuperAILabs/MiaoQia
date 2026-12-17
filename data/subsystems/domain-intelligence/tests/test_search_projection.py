@@ -3578,6 +3578,12 @@ def test_wave20_cluster_sibling_pid_and_reopened_stage_non_clobber_real_pg(plane
         _materialize(plane, rev_t_pending)
         _materialize(plane, rev_a_part)
 
+        import types
+        from miaoqia.domain_intelligence.application import backfill
+
+        ext_reader = types.SimpleNamespace(
+            revision=lambda ref: rev_t_pending if ref == rev_t_pending.id else plane[3].extractions.revision(ref)
+        )
         with reqctx.use(reqctx.service("domain-intelligence")):
             clusters.backfill_clusters(plane[1], batch_size=50)
 
@@ -3588,6 +3594,16 @@ def test_wave20_cluster_sibling_pid_and_reopened_stage_non_clobber_real_pg(plane
         with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
             ah_pid = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :f"), {"f": ah_id}).scalar_one()
         handle = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["hefei-ggzy-engineer", "anhui-ggzy-construction"])))
+        # Without a confirmed PG link, search_projection must NOT fabricate a phantom cluster sibling project_id.
+        mut_before = next(m for m in _mutations(handle, hf_ev) if m["ref"]["id"] == hf_id)
+        assert mut_before.get("project_id") is None
+
+        # Once PG relinking confirms the cluster sibling into the project, both PG and OS emit ah_pid.
+        with reqctx.use(reqctx.service("domain-intelligence")):
+            backfill.relink_pending_notices(plane[1], ext_reader, batch_size=50, force_recheck=True)
+        with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+            hf_pid = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :f"), {"f": hf_id}).scalar_one()
+        assert hf_pid == ah_pid
         mut_h = next(m for m in _mutations(handle, hf_ev) if m["ref"]["id"] == hf_id)
         assert mut_h.get("project_id") == ah_pid
 

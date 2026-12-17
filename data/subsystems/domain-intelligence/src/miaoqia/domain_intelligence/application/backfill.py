@@ -19,7 +19,7 @@ from miaoqia.sdk.fingerprint import (
 )
 
 from .source import validate_source
-from ..domain.notice_projection import extract_search_metadata_fields, has_junk_project_code
+from ..domain.notice_projection import extract_search_metadata_fields
 from ..domain.versions import META
 from .award_line_sync import AwardLineProjectSyncService
 from .clusters import _cluster_tables_ready, _emit_fact_upserted_outbox
@@ -627,7 +627,7 @@ def _sorted_project_members(members: list[dict]) -> list[dict]:
 
 
 def _project_needs_refresh(prev: dict, members: list[dict], project_id: str) -> tuple[bool, dict | None]:
-    if not members or has_junk_project_code(prev):
+    if not members:
         return False, None
     ordered = _sorted_project_members(members)
     _, round_members = _active_round_members_for(ordered)

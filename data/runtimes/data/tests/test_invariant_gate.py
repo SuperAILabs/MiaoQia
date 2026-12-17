@@ -2931,7 +2931,7 @@ def test_inv07_os_retracted_pp_and_stale_project_id_drift(gate_dbs):
             assert any("stale project_id drift" in f for f in r_drift["failures"])
 
             # Rights-withheld pp_* (mixed with an excluded source) missing in OS is allowed and counted cleanly,
-            # while an approved live pp_* missing in OS still FAILS.
+            # while an approved live pp_* (even with junk project_code) missing in OS still FAILS.
             with psycopg.connect(gate_dbs["dom"]) as dc:
                 dc.execute(
                     "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
@@ -2957,7 +2957,7 @@ def test_inv07_os_retracted_pp_and_stale_project_id_drift(gate_dbs):
             with psycopg.connect(gate_dbs["dom"]) as dc:
                 dc.execute(
                     "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
-                    "VALUES (%s, 2, '{\"project_code\":{\"value\":\"SZ-2026-001\"}}'::jsonb, %s, '1.3.0', %s, %s, '[\"/project_code\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    "VALUES (%s, 2, '{\"project_code\":{\"value\":\"/\"}}'::jsonb, %s, '1.3.0', %s, %s, '[\"/project_code\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
                     (seeded["pp_id"], "sha256:" + "f" * 64, seeded["snp_id"], ids.new("exr"), now, now),
                 )
                 dc.execute("UPDATE dom_facts SET current_version = 2 WHERE id = %s", (seeded["pp_id"],))

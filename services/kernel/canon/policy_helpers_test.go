@@ -350,7 +350,18 @@ func TestTaxonomyM21Helpers(t *testing.T) {
 			t.Fatalf("expected IsJunkOrg(%q) == true", bad)
 		}
 	}
-	for _, good := range []string{"抚松县枫林电站有限责任公司", "3M中国有限公司", "360数科科技有限公司", "301医院", "701研究所", "3501工厂", "21世纪教育集团", "58同城"} {
+	for _, good := range []string{
+		"抚松县枫林电站有限责任公司",
+		"南京市公路事业发展中心宁马收费站",
+		"湖南安化抽水蓄能电站",
+		"3M中国有限公司",
+		"360数科科技有限公司",
+		"301医院",
+		"701研究所",
+		"3501工厂",
+		"21世纪教育集团",
+		"58同城",
+	} {
 		if IsJunkOrg(good) {
 			t.Fatalf("expected IsJunkOrg(%q) == false", good)
 		}

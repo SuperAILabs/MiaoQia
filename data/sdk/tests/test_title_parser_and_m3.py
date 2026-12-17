@@ -255,5 +255,16 @@ def test_taxonomy_m3_precision_guards_and_tags():
     from miaoqia.sdk.canon import is_junk_org
     for bad in ("3抚松县枫林电站", "抚松县枫林电站", "某220千伏变电站", "2某某工程标段"):
         assert is_junk_org(bad), bad
-    for good in ("抚松县枫林电站有限责任公司", "3M中国有限公司", "360数科科技有限公司", "301医院", "701研究所", "3501工厂", "21世纪教育集团", "58同城"):
+    for good in (
+        "抚松县枫林电站有限责任公司",
+        "南京市公路事业发展中心宁马收费站",
+        "湖南安化抽水蓄能电站",
+        "3M中国有限公司",
+        "360数科科技有限公司",
+        "301医院",
+        "701研究所",
+        "3501工厂",
+        "21世纪教育集团",
+        "58同城",
+    ):
         assert not is_junk_org(good), good

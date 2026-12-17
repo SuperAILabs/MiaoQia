@@ -131,6 +131,8 @@ class _CompiledOrgs:
     glued_unspaced_phone_tail_re: re.Pattern[str]
     glued_clause_re: re.Pattern[str]
     glued_phone_re: re.Pattern[str]
+    facility_station_junk_re: re.Pattern[str]
+    facility_station_allow_re: re.Pattern[str]
     entity_anchor_re: re.Pattern[str]
     invalid_re: re.Pattern[str]
     real_org_suffix_re: re.Pattern[str]
@@ -202,9 +204,6 @@ _VALID_SHORT_PUBLIC_ORG_END_RE = re.compile(
     r"(?:[一二三四五六七八九十\d]+中|附中|附小|实小|职高|技校|幼|党校|体校|卫校|农校|商校|军区|战区|武警|海关|边检|海事|消防|公安|法院|检察院|纪委|监委|人大|政协|党委|市委|区委|县委|省委|团委|妇联|残联|科协|文联|侨联|工商联|总工会|红十字|社保|医保|公积金)$"
 )
 _UNCLOSED_META_PAREN_RE = re.compile(r"[（(]\s*$")
-_FACILITY_STATION_END_RE = re.compile(
-    r"(?:水电站|变电站|光伏电站|充电站|风电站|核电站|热电站|抽水蓄能电站|电站|泵站|收费站)(?:[（(][^（()）]{1,24}[）)])?$"
-)
 _RANK_GLUED_CJK_RE = re.compile(r"^\d{1,2}[\u4e00-\u9fff]")
 _DIGIT_PREFIX_ORG_ALLOW_RE = re.compile(r"^(?:3M|360|21世纪|58同城|301医院|701研究所|3501工厂)")
 _LEGAL_ENTITY_SUFFIX_RE = re.compile(
@@ -309,6 +308,8 @@ def _compiled() -> _CompiledOrgs:
         glued_unspaced_phone_tail_re=_c("glued_unspaced_phone_tail_pattern"),
         glued_clause_re=_c("glued_clause_pattern"),
         glued_phone_re=_c("glued_phone_pattern"),
+        facility_station_junk_re=_c("facility_station_junk_pattern"),
+        facility_station_allow_re=_c("facility_station_allow_pattern"),
         entity_anchor_re=_c("entity_anchor_pattern"),
         invalid_re=_c("invalid_pattern"),
         real_org_suffix_re=_c("real_org_suffix_pattern"),
@@ -532,7 +533,7 @@ def is_junk_org(raw: str | None) -> bool:
         return True
     if len(cleaned) <= 16 and not c.real_org_suffix_re.search(cleaned) and c.field_label_suffix_re.search(cleaned):
         return True
-    if _FACILITY_STATION_END_RE.search(cleaned):
+    if c.facility_station_junk_re.search(cleaned) and not c.facility_station_allow_re.search(cleaned):
         return True
     if (
         _RANK_GLUED_CJK_RE.match(cleaned)

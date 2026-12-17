@@ -994,33 +994,6 @@ class Projection:
                     if isinstance(pid_val, str) and pid_val:
                         pid_by_nid[nid_k] = pid_val
 
-                missing_fids = [nid for nid, _ in ntc_pairs if nid not in pid_by_nid]
-                if missing_fids and reg["has_clusters"] and reg["has_curr"]:
-                    for sib_fid, sib_pid in conn.execute(
-                        text("""
-                            SELECT m1.fact_id, MIN(c2.project_id) AS project_id
-                            FROM dom_project_cluster_members m1
-                            JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
-                            JOIN dom_proc_notices_current c2 ON c2.fact_id = m2.fact_id
-                            JOIN dom_facts df2 ON df2.id = m2.fact_id
-                            JOIN dom_fact_versions dv2 ON dv2.fact_id = df2.id AND dv2.version = df2.current_version
-                            JOIN dom_facts pf2 ON pf2.id = c2.project_id
-                            WHERE m1.fact_id = ANY(:fids)
-                              AND c2.project_id IS NOT NULL
-                              AND NOT EXISTS (
-                                  SELECT 1 FROM dom_fact_retractions fr2
-                                  WHERE fr2.fact_id = pf2.id AND fr2.fact_version >= pf2.current_version
-                              )
-                              AND dv2.content->>'classification' = 'public'
-                              AND dv2.rights_tags = jsonb_build_array('public:' || m2.source_id)
-                            GROUP BY m1.fact_id
-                            HAVING count(DISTINCT c2.project_id) = 1
-                        """),
-                        {"fids": missing_fids},
-                    ).all():
-                        if isinstance(sib_pid, str) and sib_pid:
-                            pid_by_nid[str(sib_fid)] = sib_pid
-
             distinct_pids = sorted(set(pid_by_nid.values()))
             pp_by_pid: dict[str, tuple[dict, frozenset[str]]] = {}
             if distinct_pids:

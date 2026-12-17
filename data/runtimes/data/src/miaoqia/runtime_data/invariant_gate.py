@@ -2098,7 +2098,6 @@ def check_inv07_parity_replay_and_smoke(
     os_retracted_pp_active: int | None = None
     os_stale_project_id_drift: int | None = None
     os_rights_withheld_project_id_count: int | None = None
-    os_cluster_sibling_project_id_count: int | None = None
     os_stale_project_id_samples: list[dict[str, Any]] = []
     gw_active_count: int | None = None
     gw_stage_deduped_count: int | None = None
@@ -2271,7 +2270,6 @@ def check_inv07_parity_replay_and_smoke(
 
         os_stale_project_id_drift = 0
         os_rights_withheld_project_id_count = 0
-        os_cluster_sibling_project_id_count = 0
         ntc_cursor = ""
         drift_http_err = False
         while True:
@@ -2338,70 +2336,38 @@ def check_inv07_parity_replay_and_smoke(
                     mismatched.append((ref_id, pg_pid, os_pid))
 
             withheld_pg_pids: set[str] = set()
-            valid_sibling_pairs: set[tuple[str, str]] = set()
             if mismatched:
                 cand_pg_pids = sorted({pg_pid for _, pg_pid, os_pid in mismatched if pg_pid and not os_pid})
-                cand_sib_pairs = [(ref_id, os_pid) for ref_id, pg_pid, os_pid in mismatched if not pg_pid and os_pid]
-                if cand_pg_pids or cand_sib_pairs:
+                if cand_pg_pids:
                     with dom_db.tx() as conn:
                         conn.execute(text("SET TRANSACTION READ ONLY"))
-                        if cand_pg_pids:
-                            for p_fid, pc_val, r_tags, is_ret in conn.execute(
-                                text("""
-                                    SELECT f.id,
-                                           v.content->'project_code' AS pc,
-                                           v.rights_tags,
-                                           EXISTS(
-                                               SELECT 1 FROM dom_fact_retractions fr
-                                               WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
-                                           ) AS is_ret
-                                    FROM dom_facts f
-                                    JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
-                                    WHERE f.id = ANY(:pids)
-                                """),
-                                {"pids": cand_pg_pids},
-                            ).all():
-                                if is_ret:
-                                    continue
-                                p_srcs = {
-                                    t.split(":", 1)[1]
-                                    for t in (r_tags or ())
-                                    if isinstance(t, str) and t.startswith("public:")
-                                }
-                                has_excluded_src = bool(excluded_sources and (p_srcs & excluded_sources))
-                                is_junk_pc = pc_val is not None and has_junk_project_code({"project_code": pc_val})
-                                if has_excluded_src or is_junk_pc:
-                                    withheld_pg_pids.add(str(p_fid))
-                        if cand_sib_pairs and _safe_table_exists(conn, "public.dom_project_cluster_members"):
-                            for s_fid, s_pid, pf_tags in conn.execute(
-                                text("""
-                                    SELECT DISTINCT m1.fact_id, c2.project_id, pf2.rights_tags
-                                    FROM unnest(CAST(:fids AS text[]), CAST(:pids AS text[])) AS req(fid, pid)
-                                    JOIN dom_project_cluster_members m1 ON m1.fact_id = req.fid
-                                    JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
-                                    JOIN dom_proc_notices_current c2 ON c2.fact_id = m2.fact_id AND c2.project_id = req.pid
-                                    JOIN dom_facts pf ON pf.id = c2.project_id
-                                    JOIN dom_fact_versions pf2 ON pf2.fact_id = pf.id AND pf2.version = pf.current_version
-                                    WHERE NOT EXISTS (
-                                        SELECT 1 FROM dom_fact_retractions fr
-                                        WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
-                                    )
-                                """),
-                                {"fids": [p[0] for p in cand_sib_pairs], "pids": [p[1] for p in cand_sib_pairs]},
-                            ).all():
-                                pf_srcs = {
-                                    t.split(":", 1)[1]
-                                    for t in (pf_tags or ())
-                                    if isinstance(t, str) and t.startswith("public:")
-                                }
-                                if not (excluded_sources and (pf_srcs & excluded_sources)):
-                                    valid_sibling_pairs.add((str(s_fid), str(s_pid)))
+                        for p_fid, r_tags, is_ret in conn.execute(
+                            text("""
+                                SELECT f.id,
+                                       v.rights_tags,
+                                       EXISTS(
+                                           SELECT 1 FROM dom_fact_retractions fr
+                                           WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                                       ) AS is_ret
+                                FROM dom_facts f
+                                JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                                WHERE f.id = ANY(:pids)
+                            """),
+                            {"pids": cand_pg_pids},
+                        ).all():
+                            if is_ret:
+                                continue
+                            p_srcs = {
+                                t.split(":", 1)[1]
+                                for t in (r_tags or ())
+                                if isinstance(t, str) and t.startswith("public:")
+                            }
+                            if excluded_sources and (p_srcs & excluded_sources):
+                                withheld_pg_pids.add(str(p_fid))
 
             for ref_id, pg_pid, os_pid in mismatched:
                 if pg_pid and not os_pid and pg_pid in withheld_pg_pids:
                     os_rights_withheld_project_id_count += 1
-                elif not pg_pid and os_pid and (ref_id, os_pid) in valid_sibling_pairs:
-                    os_cluster_sibling_project_id_count += 1
                 else:
                     os_stale_project_id_drift += 1
                     if len(os_stale_project_id_samples) < 20:
@@ -2773,7 +2739,6 @@ def check_inv07_parity_replay_and_smoke(
             "os_retracted_pp_active": os_retracted_pp_active,
             "os_stale_project_id_drift": os_stale_project_id_drift,
             "os_rights_withheld_project_id_count": os_rights_withheld_project_id_count,
-            "os_cluster_sibling_project_id_count": os_cluster_sibling_project_id_count,
             "gateway_active_notices": gw_active_count,
             "gateway_stage_deduped_notices": gw_stage_deduped_count,
             "gateway_auto_total_notices": gw_auto_total_notices,

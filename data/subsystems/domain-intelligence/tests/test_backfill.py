@@ -1354,6 +1354,57 @@ def test_r27_write_project_historical_derivation_reversion_real_pg(plane):
         assert proj_noop is None
 
 
+def test_refresh_projects_drops_junk_project_code_real_pg(plane):
+    """refresh_projects cleans junk project_code (e.g. '/') on pp_* instead of skipping the project."""
+    import copy
+    import dataclasses
+    import json
+    import types
+    from miaoqia.domain_intelligence.application import backfill as backfill_app
+    from miaoqia.domain_intelligence.application.facts import fact_version
+    from test_projects import _materialize, _revisions
+
+    base_rev = _revisions(plane)[0]
+    facts_no_pc = copy.deepcopy(list(base_rev.facts))
+    facts_no_pc[0].pop("project_code", None)
+    rev_no_pc = dataclasses.replace(base_rev, facts=tuple(facts_no_pc))
+    ext_reader = types.SimpleNamespace(
+        revision=lambda ref: rev_no_pc if ref == rev_no_pc.id else plane[3].extractions.revision(ref)
+    )
+    n1 = _materialize(plane, rev_no_pc)[0]
+    (proj_v1,) = _projects(plane)
+    pid = proj_v1["id"]
+    assert "project_code" not in proj_v1
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        pc_obj = json.dumps({"value": "/", "prov": n1["title"]["prov"]}, ensure_ascii=False)
+        conn.execute(
+            text("""
+                INSERT INTO dom_fact_versions(
+                    fact_id, version, content, value_hash, schema_version, snapshot_ref,
+                    revision_ref, derivation_key, changed_fields, rights_tags, observed_at, recorded_at
+                )
+                SELECT fact_id, 2, jsonb_set(jsonb_set(content, '{project_code}', CAST(:pc AS jsonb)), '{version}', '2'::jsonb),
+                       :vh, schema_version, snapshot_ref, revision_ref, 'seed-junk-pc',
+                       changed_fields, rights_tags, observed_at, recorded_at
+                FROM dom_fact_versions
+                WHERE fact_id = :p AND version = 1
+            """),
+            {"p": pid, "pc": pc_obj, "vh": "sha256:" + "d" * 64},
+        )
+        conn.execute(text("UPDATE dom_facts SET current_version = 2 WHERE id = :p"), {"p": pid})
+        assert fact_version(conn, pid)["project_code"]["value"] == "/"
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        res = backfill_app.refresh_projects(plane[1], ext_reader, project_ids=[pid])
+    assert res["updated"] == 1
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        cleaned = fact_version(conn, pid)
+    assert "project_code" not in cleaned
+
+
+
 
 
 
