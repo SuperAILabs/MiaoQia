@@ -21,6 +21,7 @@ mq-search-build = "miaoqia.runtime_data.search_build:main"
 mq-version-compact = "miaoqia.runtime_data.version_compact:main"
 mq-db-prune = "miaoqia.runtime_data.db_prune:main"
 mq-category-precision-eval = "miaoqia.runtime_data.category_precision_eval:main"
+mq-field-benchmark = "miaoqia.runtime_data.field_benchmark:main"
 
 [tool.uv.sources]
 miaoqia-kernel = { workspace = true }
