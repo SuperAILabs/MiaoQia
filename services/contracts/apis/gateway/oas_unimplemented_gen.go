@@ -126,6 +126,20 @@ func (UnimplementedHandler) ResolveEvidence(ctx context.Context, params ResolveE
 	return r, ht.ErrNotImplemented
 }
 
+// SearchAwardItems implements searchAwardItems operation.
+//
+// 按品牌、型号、品目、地区、采购人、中标人、计量单位、含税口径及报价来源（正文明细
+// / 合同条款 / BoQ 附件）检索独立物化的 SKU 报价行，返回按 (品牌, 型号,
+// 规范单位) 分组的纯可比单价分位数（min / p25 / p50 / p75 /
+// max），严禁拿捆绑标包总价
+// 或预算均摊金额充当单价；结果经来源权利与租户区域覆盖双重过滤，仅返回
+// ev_* 引用供按需鉴权解析。.
+//
+// POST /v1/award-items/search
+func (UnimplementedHandler) SearchAwardItems(ctx context.Context, req *AwardItemSearchRequest) (r *AwardItemSearchResponse, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // NewError creates *ProblemStatusCode from error returned by handler.
 //
 // Used for common default response.

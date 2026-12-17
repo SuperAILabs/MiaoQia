@@ -15,4 +15,5 @@ const (
 	ListSearchPresetsOperation    OperationName = "ListSearchPresets"
 	LookupOrganizationsOperation  OperationName = "LookupOrganizations"
 	ResolveEvidenceOperation      OperationName = "ResolveEvidence"
+	SearchAwardItemsOperation     OperationName = "SearchAwardItems"
 )

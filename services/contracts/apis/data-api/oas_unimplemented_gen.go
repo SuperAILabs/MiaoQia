@@ -122,6 +122,15 @@ func (UnimplementedHandler) ResolveEvidence(ctx context.Context, req *EvidenceRe
 	return r, ht.ErrNotImplemented
 }
 
+// SearchAwardItems implements searchAwardItems operation.
+//
+// 检索公共可比中标/合同 SKU 报价记录与分位统计.
+//
+// POST /internal/v1/data/search-award-items
+func (UnimplementedHandler) SearchAwardItems(ctx context.Context, req *AwardItemSearchRequest) (r *AwardItemSearchRead, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // NewError creates *ProblemStatusCode from error returned by handler.
 //
 // Used for common default response.

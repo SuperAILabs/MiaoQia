@@ -74,6 +74,7 @@ type Service struct {
 	Entitlements api.Entitlements
 	Capabilities api.CapabilitiesReader
 	SearchIndex  api.SearchIndexReader
+	AwardItems   api.AwardItemSearcher
 	Now          func() time.Time
 	Log          *slog.Logger
 	// CursorKey 是分区游标的签名密钥（至少 MinCursorKey 字节；同一部署的全部 api 实例共用）。

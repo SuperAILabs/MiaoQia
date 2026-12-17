@@ -212,6 +212,30 @@ paths:
               schema:
                 $ref: '#/components/schemas/CapabilitiesResponse'
         default: *problem
+  /v1/award-items/search:
+    post:
+      operationId: searchAwardItems
+      summary: 可比 SKU 中标/合同单价检索与分位基准（基于 dom_award_item_quotes）
+      description: >-
+        按品牌、型号、品目、地区、采购人、中标人、计量单位、含税口径及报价来源（正文明细 / 合同条款 / BoQ 附件）检索独立物化的
+        SKU 报价行，返回按 (品牌, 型号, 规范单位) 分组的纯可比单价分位数（min / p25 / p50 / p75 / max），严禁拿捆绑标包总价
+        或预算均摊金额充当单价；结果经来源权利与租户区域覆盖双重过滤，仅返回 ev_* 引用供按需鉴权解析。
+      x-timeout-ms: 5000
+      x-idempotent: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AwardItemSearchRequest'
+      responses:
+        '200':
+          description: 可比 SKU 单价分位与明细响应（Cache-Control 为 no-store）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AwardItemSearchResponse'
+        default: *problem
   /v1/evidence/{evidenceID}:
     get:
       operationId: resolveEvidence
@@ -1612,3 +1636,424 @@ components:
             $ref: '#/components/schemas/ExternalDomainStatus'
         limits:
           $ref: '#/components/schemas/CapabilitiesLimits'
+    AwardItemSearchRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        query:
+          type: string
+          minLength: 1
+          maxLength: 200
+        brand:
+          type: string
+          minLength: 1
+          maxLength: 128
+        model:
+          type: string
+          minLength: 1
+          maxLength: 128
+        category:
+          type: string
+          minLength: 1
+          maxLength: 64
+        region:
+          type: string
+          minLength: 2
+          maxLength: 16
+        buyer:
+          type: string
+          minLength: 1
+          maxLength: 128
+        winner:
+          type: string
+          minLength: 1
+          maxLength: 128
+        unit:
+          type: string
+          minLength: 1
+          maxLength: 32
+        tax_regime:
+          type: string
+          enum: [tax_included, tax_excluded, vat_rate_stated, unknown]
+        quote_sources:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items:
+            type: string
+            enum: [body_item, contract_item, boq_attachment]
+        date_from:
+          type: string
+          format: date-time
+        date_to:
+          type: string
+          format: date-time
+        comparable_only:
+          type: boolean
+        sort:
+          type: string
+          enum: [published_desc, unit_price_asc, unit_price_desc]
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 50
+        cursor:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          pattern: ^[A-Za-z0-9_-]+$
+    AwardItemDateBounds:
+      type: object
+      additionalProperties: false
+      properties:
+        earliest_published_at:
+          type: string
+          format: date-time
+        latest_published_at:
+          type: string
+          format: date-time
+    AwardItemEvidenceRefs:
+      type: object
+      additionalProperties: false
+      properties:
+        item:
+          type: string
+          pattern: ^ev_[0-9A-HJKMNP-TV-Z]{26}$
+        brand:
+          type: string
+          pattern: ^ev_[0-9A-HJKMNP-TV-Z]{26}$
+        model:
+          type: string
+          pattern: ^ev_[0-9A-HJKMNP-TV-Z]{26}$
+        unit_price:
+          type: string
+          pattern: ^ev_[0-9A-HJKMNP-TV-Z]{26}$
+        total_price:
+          type: string
+          pattern: ^ev_[0-9A-HJKMNP-TV-Z]{26}$
+        winner:
+          type: string
+          pattern: ^ev_[0-9A-HJKMNP-TV-Z]{26}$
+    AwardItemPriceGroup:
+      type: object
+      additionalProperties: false
+      required:
+      - unit
+      - comparable_count
+      - distinct_project_count
+      - min_unit_price_cny
+      - p25_unit_price_cny
+      - p50_unit_price_cny
+      - p75_unit_price_cny
+      - max_unit_price_cny
+      properties:
+        brand_canonical:
+          type: string
+          minLength: 1
+          maxLength: 128
+        model_norm:
+          type: string
+          minLength: 1
+          maxLength: 128
+        unit:
+          type: string
+          minLength: 1
+          maxLength: 32
+        comparable_count:
+          type: integer
+          format: int64
+          minimum: 1
+        distinct_project_count:
+          type: integer
+          format: int64
+          minimum: 1
+        min_unit_price_cny:
+          type: number
+          format: double
+          minimum: 0
+        p25_unit_price_cny:
+          type: number
+          format: double
+          minimum: 0
+        p50_unit_price_cny:
+          type: number
+          format: double
+          minimum: 0
+        p75_unit_price_cny:
+          type: number
+          format: double
+          minimum: 0
+        max_unit_price_cny:
+          type: number
+          format: double
+          minimum: 0
+        tax_regime_mix:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+    AwardItemQuoteItem:
+      type: object
+      additionalProperties: false
+      required:
+      - quote_id
+      - notice_id
+      - notice_type
+      - lot_key_norm
+      - quote_source
+      - item_name
+      - quantity_unit_norm
+      - unit_price_unit_norm
+      - tax_regime
+      - price_basis
+      - is_comparable_unit_price
+      - comparability_reason
+      - arithmetic_checked
+      - observed_at
+      - categories
+      properties:
+        quote_id:
+          type: string
+          pattern: ^aiq_[0-9A-HJKMNP-TV-Z]{26}$
+        notice_id:
+          type: string
+          pattern: ^ntc_[0-9A-HJKMNP-TV-Z]{26}$
+        notice_type:
+          type: string
+          enum: [award, contract]
+        project_id:
+          type: string
+          pattern: ^pp_[0-9A-HJKMNP-TV-Z]{26}$
+        lot_key_norm:
+          type: string
+          minLength: 1
+          maxLength: 64
+        quote_source:
+          type: string
+          enum: [body_item, contract_item, boq_attachment]
+        attachment_name:
+          type: string
+          maxLength: 256
+        item_name:
+          type: string
+          minLength: 1
+          maxLength: 256
+        brand_raw:
+          type: string
+          maxLength: 128
+        brand_canonical:
+          type: string
+          maxLength: 128
+        model_raw:
+          type: string
+          maxLength: 128
+        model_norm:
+          type: string
+          maxLength: 128
+        spec_raw:
+          type: string
+          maxLength: 512
+        manufacturer_name:
+          type: string
+          maxLength: 256
+        manufacturer_org_id:
+          type: string
+          pattern: ^org_[0-9A-HJKMNP-TV-Z]{26}$
+        winner_name:
+          type: string
+          maxLength: 256
+        winner_org_id:
+          type: string
+          pattern: ^org_[0-9A-HJKMNP-TV-Z]{26}$
+        buyer_name:
+          type: string
+          maxLength: 256
+        buyer_org_id:
+          type: string
+          pattern: ^org_[0-9A-HJKMNP-TV-Z]{26}$
+        region_code:
+          type: string
+          minLength: 2
+          maxLength: 16
+        province_code:
+          type: string
+          minLength: 2
+          maxLength: 16
+        categories:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        published_at:
+          type: string
+          format: date-time
+        observed_at:
+          type: string
+          format: date-time
+        quantity_value:
+          type: number
+          format: double
+          minimum: 0
+        quantity_unit_raw:
+          type: string
+          maxLength: 32
+        quantity_unit_norm:
+          type: string
+          minLength: 1
+          maxLength: 32
+        unit_price_cny:
+          type: number
+          format: double
+          minimum: 0
+        unit_price_unit_raw:
+          type: string
+          maxLength: 32
+        unit_price_unit_norm:
+          type: string
+          minLength: 1
+          maxLength: 32
+        total_price_cny:
+          type: number
+          format: double
+          minimum: 0
+        tax_regime:
+          type: string
+          enum: [tax_included, tax_excluded, vat_rate_stated, unknown]
+        delivery_scope:
+          type: string
+          maxLength: 256
+        price_basis:
+          type: string
+          enum: [explicit_unit_price, explicit_qty1_item_total, line_total_only, unpriced]
+        is_comparable_unit_price:
+          type: boolean
+        comparability_reason:
+          type: string
+          minLength: 1
+          maxLength: 64
+        arithmetic_checked:
+          type: boolean
+        arithmetic_consistent:
+          type: boolean
+        evidence_refs:
+          $ref: '#/components/schemas/AwardItemEvidenceRefs'
+    AwardItemCoverageContext:
+      type: object
+      additionalProperties: false
+      required:
+      - generated_at
+      - matched_source_count
+      - total_quotes_in_scope
+      - comparable_quotes_in_scope
+      - distinct_project_count
+      - region_bounds
+      properties:
+        generated_at:
+          type: string
+          format: date-time
+        matched_source_count:
+          type: integer
+          format: int64
+          minimum: 0
+        total_quotes_in_scope:
+          type: integer
+          format: int64
+          minimum: 0
+        comparable_quotes_in_scope:
+          type: integer
+          format: int64
+          minimum: 0
+        distinct_project_count:
+          type: integer
+          format: int64
+          minimum: 0
+        region_bounds:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            minLength: 2
+            maxLength: 16
+        active_source_count:
+          type: integer
+          minimum: 0
+        earliest_published_at:
+          type: string
+          format: date-time
+        latest_published_at:
+          type: string
+          format: date-time
+        source_health_summary:
+          type: object
+          additionalProperties:
+            type: integer
+        region_filtered_count:
+          type: integer
+          minimum: 0
+    AwardItemSearchResponse:
+      type: object
+      additionalProperties: false
+      required:
+      - total_quotes
+      - comparable_quotes
+      - distinct_project_count
+      - quote_source_breakdown
+      - unit_distribution
+      - date_bounds
+      - region_bounds
+      - price_groups
+      - items
+      - coverage_context
+      properties:
+        total_quotes:
+          type: integer
+          format: int64
+          minimum: 0
+        comparable_quotes:
+          type: integer
+          format: int64
+          minimum: 0
+        distinct_project_count:
+          type: integer
+          format: int64
+          minimum: 0
+        quote_source_breakdown:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        unit_distribution:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        date_bounds:
+          $ref: '#/components/schemas/AwardItemDateBounds'
+        region_bounds:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            minLength: 2
+            maxLength: 16
+        price_groups:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/AwardItemPriceGroup'
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/AwardItemQuoteItem'
+        coverage_context:
+          $ref: '#/components/schemas/AwardItemCoverageContext'
+        next_cursor:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          pattern: ^[A-Za-z0-9_-]+$
+        capped:
+          type: boolean

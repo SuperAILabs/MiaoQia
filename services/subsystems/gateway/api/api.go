@@ -352,3 +352,118 @@ type SearchIndexReader interface {
 	SearchIndexStatus(ctx context.Context) (*SearchIndexStatus, error)
 }
 
+// AwardItemSearchQuery 是网关向下游 data-api 发起可比 SKU 单价检索的查询条件。
+type AwardItemSearchQuery struct {
+	Query          string
+	Brand          string
+	Model          string
+	Category       string
+	Region         string
+	Buyer          string
+	Winner         string
+	Unit           string
+	TaxRegime      string
+	QuoteSources   []string
+	DateFrom       *time.Time
+	DateTo         *time.Time
+	ComparableOnly bool
+	Sort           string
+	Limit          int
+	Offset         int
+}
+
+// AwardItemDateBounds 描述命中 SKU 报价的时间跨度。
+type AwardItemDateBounds struct {
+	EarliestPublishedAt *time.Time `json:"earliest_published_at,omitempty"`
+	LatestPublishedAt   *time.Time `json:"latest_published_at,omitempty"`
+}
+
+// AwardItemEvidenceRefs 仅暴露严格校验后的 ev_* 原文证据 ID，不携带内联原文。
+type AwardItemEvidenceRefs struct {
+	Item       string `json:"item,omitempty"`
+	Brand      string `json:"brand,omitempty"`
+	Model      string `json:"model,omitempty"`
+	UnitPrice  string `json:"unit_price,omitempty"`
+	TotalPrice string `json:"total_price,omitempty"`
+	Winner     string `json:"winner,omitempty"`
+}
+
+// AwardItemPriceGroup 描述 (brand_canonical, model_norm, unit) 维度的可比单价分位区间。
+type AwardItemPriceGroup struct {
+	BrandCanonical       string           `json:"brand_canonical,omitempty"`
+	ModelNorm            string           `json:"model_norm,omitempty"`
+	Unit                 string           `json:"unit"`
+	ComparableCount      int64            `json:"comparable_count"`
+	DistinctProjectCount int64            `json:"distinct_project_count"`
+	MinUnitPriceCNY      float64          `json:"min_unit_price_cny"`
+	P25UnitPriceCNY      float64          `json:"p25_unit_price_cny"`
+	P50UnitPriceCNY      float64          `json:"p50_unit_price_cny"`
+	P75UnitPriceCNY      float64          `json:"p75_unit_price_cny"`
+	MaxUnitPriceCNY      float64          `json:"max_unit_price_cny"`
+	TaxRegimeMix         map[string]int64 `json:"tax_regime_mix,omitempty"`
+}
+
+// AwardItemQuoteItem 描述单条 SKU 报价明细记录（不含内联原文与来源标签）。
+type AwardItemQuoteItem struct {
+	QuoteID               string                 `json:"quote_id"`
+	NoticeID              string                 `json:"notice_id"`
+	NoticeType            string                 `json:"notice_type"`
+	ProjectID             string                 `json:"project_id,omitempty"`
+	LotKeyNorm            string                 `json:"lot_key_norm"`
+	QuoteSource           string                 `json:"quote_source"`
+	AttachmentName        string                 `json:"attachment_name,omitempty"`
+	ItemName              string                 `json:"item_name"`
+	BrandRaw              string                 `json:"brand_raw,omitempty"`
+	BrandCanonical        string                 `json:"brand_canonical,omitempty"`
+	ModelRaw              string                 `json:"model_raw,omitempty"`
+	ModelNorm             string                 `json:"model_norm,omitempty"`
+	SpecRaw               string                 `json:"spec_raw,omitempty"`
+	ManufacturerName      string                 `json:"manufacturer_name,omitempty"`
+	ManufacturerOrgID     string                 `json:"manufacturer_org_id,omitempty"`
+	WinnerName            string                 `json:"winner_name,omitempty"`
+	WinnerOrgID           string                 `json:"winner_org_id,omitempty"`
+	BuyerName             string                 `json:"buyer_name,omitempty"`
+	BuyerOrgID            string                 `json:"buyer_org_id,omitempty"`
+	RegionCode            string                 `json:"region_code,omitempty"`
+	ProvinceCode          string                 `json:"province_code,omitempty"`
+	Categories            []string               `json:"categories"`
+	PublishedAt           *time.Time             `json:"published_at,omitempty"`
+	ObservedAt            time.Time              `json:"observed_at"`
+	QuantityValue         *float64               `json:"quantity_value,omitempty"`
+	QuantityUnitRaw       string                 `json:"quantity_unit_raw,omitempty"`
+	QuantityUnitNorm      string                 `json:"quantity_unit_norm"`
+	UnitPriceCNY          *float64               `json:"unit_price_cny,omitempty"`
+	UnitPriceUnitRaw      string                 `json:"unit_price_unit_raw,omitempty"`
+	UnitPriceUnitNorm     string                 `json:"unit_price_unit_norm"`
+	TotalPriceCNY         *float64               `json:"total_price_cny,omitempty"`
+	TaxRegime             string                 `json:"tax_regime"`
+	DeliveryScope         string                 `json:"delivery_scope,omitempty"`
+	PriceBasis            string                 `json:"price_basis"`
+	IsComparableUnitPrice bool                   `json:"is_comparable_unit_price"`
+	ComparabilityReason   string                 `json:"comparability_reason"`
+	ArithmeticChecked     bool                   `json:"arithmetic_checked"`
+	ArithmeticConsistent  *bool                  `json:"arithmetic_consistent,omitempty"`
+	EvidenceRefs          *AwardItemEvidenceRefs `json:"evidence_refs,omitempty"`
+}
+
+// AwardItemSearchPage 是 data-api 返回的单页 SKU 单价检索结果。
+type AwardItemSearchPage struct {
+	TotalQuotes          int64
+	ComparableQuotes     int64
+	DistinctProjectCount int64
+	MatchedSourceCount   int64
+	QuoteSourceBreakdown map[string]int64
+	UnitDistribution     map[string]int64
+	DateBounds           AwardItemDateBounds
+	RegionBounds         []string
+	PriceGroups          []AwardItemPriceGroup
+	Items                []AwardItemQuoteItem
+	HasMore              bool
+}
+
+// AwardItemSearcher 从受权数据平面检索可比 SKU 中标/合同单价。
+type AwardItemSearcher interface {
+	SearchAwardItems(ctx context.Context, req AwardItemSearchQuery) (*AwardItemSearchPage, error)
+}
+
+

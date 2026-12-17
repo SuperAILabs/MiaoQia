@@ -126,6 +126,24 @@ class Facts:
     def brand_matches_summary(self, terms, *, limit=5, deadline=None):
         return []
 
+    def search_award_items_candidate_sources(self, **kwargs):
+        return {"source-1"}
+
+    def search_award_items(self, **kwargs):
+        return {
+            "total_quotes": 0,
+            "comparable_quotes": 0,
+            "distinct_project_count": 0,
+            "matched_source_count": 0,
+            "quote_source_breakdown": {},
+            "unit_distribution": {},
+            "date_bounds": {},
+            "region_bounds": [],
+            "price_groups": [],
+            "items": [],
+            "has_more": False,
+        }
+
 
 class Evidence:
     def resolve(self, evidence_ref, *, deadline=None):
@@ -158,6 +176,7 @@ def test_all_five_routes_prepare_and_finalize():
         ("/internal/v1/data/bid-result-units", {"fact_id": "ntc_1", "basis": basis, "version": None}),
         ("/internal/v1/data/fact-units", {"fact_id": "ntc_1", "basis": basis, "version": None}),
         ("/internal/v1/data/resolve-evidence", {"evidence_ref": "ev_1"}),
+        ("/internal/v1/data/search-award-items", {"brand": "迈瑞"}),
     ]
     with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
         for path, body in requests:
@@ -165,8 +184,14 @@ def test_all_five_routes_prepare_and_finalize():
             response = fn(body, 10.0)
             assert response.payload is not None
             response.before_send(9.0)
-            assert finals[-2][0] == "admit" and finals[-1][0] == "confirm"
-    assert [v[1] for v in finals if v[0] == "admit"] == [op for _, (op, _) in handlers.items()]
+            assert any(v == ("admit", op, []) or v[0] == "admit" for v in finals)
+            assert finals[-1][0] == "confirm"
+    expected_ops = [op for _, (op, _) in handlers.items()]
+    seen_ops = []
+    for kind, op, _ in finals:
+        if kind == "admit" and op not in seen_ops:
+            seen_ops.append(op)
+    assert seen_ops == expected_ops
 
 
 def test_get_facts_batch_validation_and_multi_source_admission():

@@ -14,6 +14,1348 @@ func (s *ProblemStatusCode) Error() string {
 	return fmt.Sprintf("code %d: %+v", s.StatusCode, s.Response)
 }
 
+// Ref: #/components/schemas/AwardItemDateBounds
+type AwardItemDateBounds struct {
+	EarliestPublishedAt OptDateTime `json:"earliest_published_at"`
+	LatestPublishedAt   OptDateTime `json:"latest_published_at"`
+}
+
+// GetEarliestPublishedAt returns the value of EarliestPublishedAt.
+func (s *AwardItemDateBounds) GetEarliestPublishedAt() OptDateTime {
+	return s.EarliestPublishedAt
+}
+
+// GetLatestPublishedAt returns the value of LatestPublishedAt.
+func (s *AwardItemDateBounds) GetLatestPublishedAt() OptDateTime {
+	return s.LatestPublishedAt
+}
+
+// SetEarliestPublishedAt sets the value of EarliestPublishedAt.
+func (s *AwardItemDateBounds) SetEarliestPublishedAt(val OptDateTime) {
+	s.EarliestPublishedAt = val
+}
+
+// SetLatestPublishedAt sets the value of LatestPublishedAt.
+func (s *AwardItemDateBounds) SetLatestPublishedAt(val OptDateTime) {
+	s.LatestPublishedAt = val
+}
+
+// Ref: #/components/schemas/AwardItemEvidenceRefs
+type AwardItemEvidenceRefs struct {
+	Item       OptString `json:"item"`
+	Brand      OptString `json:"brand"`
+	Model      OptString `json:"model"`
+	UnitPrice  OptString `json:"unit_price"`
+	TotalPrice OptString `json:"total_price"`
+	Winner     OptString `json:"winner"`
+}
+
+// GetItem returns the value of Item.
+func (s *AwardItemEvidenceRefs) GetItem() OptString {
+	return s.Item
+}
+
+// GetBrand returns the value of Brand.
+func (s *AwardItemEvidenceRefs) GetBrand() OptString {
+	return s.Brand
+}
+
+// GetModel returns the value of Model.
+func (s *AwardItemEvidenceRefs) GetModel() OptString {
+	return s.Model
+}
+
+// GetUnitPrice returns the value of UnitPrice.
+func (s *AwardItemEvidenceRefs) GetUnitPrice() OptString {
+	return s.UnitPrice
+}
+
+// GetTotalPrice returns the value of TotalPrice.
+func (s *AwardItemEvidenceRefs) GetTotalPrice() OptString {
+	return s.TotalPrice
+}
+
+// GetWinner returns the value of Winner.
+func (s *AwardItemEvidenceRefs) GetWinner() OptString {
+	return s.Winner
+}
+
+// SetItem sets the value of Item.
+func (s *AwardItemEvidenceRefs) SetItem(val OptString) {
+	s.Item = val
+}
+
+// SetBrand sets the value of Brand.
+func (s *AwardItemEvidenceRefs) SetBrand(val OptString) {
+	s.Brand = val
+}
+
+// SetModel sets the value of Model.
+func (s *AwardItemEvidenceRefs) SetModel(val OptString) {
+	s.Model = val
+}
+
+// SetUnitPrice sets the value of UnitPrice.
+func (s *AwardItemEvidenceRefs) SetUnitPrice(val OptString) {
+	s.UnitPrice = val
+}
+
+// SetTotalPrice sets the value of TotalPrice.
+func (s *AwardItemEvidenceRefs) SetTotalPrice(val OptString) {
+	s.TotalPrice = val
+}
+
+// SetWinner sets the value of Winner.
+func (s *AwardItemEvidenceRefs) SetWinner(val OptString) {
+	s.Winner = val
+}
+
+// Ref: #/components/schemas/AwardItemPriceGroup
+type AwardItemPriceGroup struct {
+	BrandCanonical       OptString                          `json:"brand_canonical"`
+	ModelNorm            OptString                          `json:"model_norm"`
+	Unit                 string                             `json:"unit"`
+	ComparableCount      int64                              `json:"comparable_count"`
+	DistinctProjectCount int64                              `json:"distinct_project_count"`
+	MinUnitPriceCny      float64                            `json:"min_unit_price_cny"`
+	P25UnitPriceCny      float64                            `json:"p25_unit_price_cny"`
+	P50UnitPriceCny      float64                            `json:"p50_unit_price_cny"`
+	P75UnitPriceCny      float64                            `json:"p75_unit_price_cny"`
+	MaxUnitPriceCny      float64                            `json:"max_unit_price_cny"`
+	TaxRegimeMix         OptAwardItemPriceGroupTaxRegimeMix `json:"tax_regime_mix"`
+}
+
+// GetBrandCanonical returns the value of BrandCanonical.
+func (s *AwardItemPriceGroup) GetBrandCanonical() OptString {
+	return s.BrandCanonical
+}
+
+// GetModelNorm returns the value of ModelNorm.
+func (s *AwardItemPriceGroup) GetModelNorm() OptString {
+	return s.ModelNorm
+}
+
+// GetUnit returns the value of Unit.
+func (s *AwardItemPriceGroup) GetUnit() string {
+	return s.Unit
+}
+
+// GetComparableCount returns the value of ComparableCount.
+func (s *AwardItemPriceGroup) GetComparableCount() int64 {
+	return s.ComparableCount
+}
+
+// GetDistinctProjectCount returns the value of DistinctProjectCount.
+func (s *AwardItemPriceGroup) GetDistinctProjectCount() int64 {
+	return s.DistinctProjectCount
+}
+
+// GetMinUnitPriceCny returns the value of MinUnitPriceCny.
+func (s *AwardItemPriceGroup) GetMinUnitPriceCny() float64 {
+	return s.MinUnitPriceCny
+}
+
+// GetP25UnitPriceCny returns the value of P25UnitPriceCny.
+func (s *AwardItemPriceGroup) GetP25UnitPriceCny() float64 {
+	return s.P25UnitPriceCny
+}
+
+// GetP50UnitPriceCny returns the value of P50UnitPriceCny.
+func (s *AwardItemPriceGroup) GetP50UnitPriceCny() float64 {
+	return s.P50UnitPriceCny
+}
+
+// GetP75UnitPriceCny returns the value of P75UnitPriceCny.
+func (s *AwardItemPriceGroup) GetP75UnitPriceCny() float64 {
+	return s.P75UnitPriceCny
+}
+
+// GetMaxUnitPriceCny returns the value of MaxUnitPriceCny.
+func (s *AwardItemPriceGroup) GetMaxUnitPriceCny() float64 {
+	return s.MaxUnitPriceCny
+}
+
+// GetTaxRegimeMix returns the value of TaxRegimeMix.
+func (s *AwardItemPriceGroup) GetTaxRegimeMix() OptAwardItemPriceGroupTaxRegimeMix {
+	return s.TaxRegimeMix
+}
+
+// SetBrandCanonical sets the value of BrandCanonical.
+func (s *AwardItemPriceGroup) SetBrandCanonical(val OptString) {
+	s.BrandCanonical = val
+}
+
+// SetModelNorm sets the value of ModelNorm.
+func (s *AwardItemPriceGroup) SetModelNorm(val OptString) {
+	s.ModelNorm = val
+}
+
+// SetUnit sets the value of Unit.
+func (s *AwardItemPriceGroup) SetUnit(val string) {
+	s.Unit = val
+}
+
+// SetComparableCount sets the value of ComparableCount.
+func (s *AwardItemPriceGroup) SetComparableCount(val int64) {
+	s.ComparableCount = val
+}
+
+// SetDistinctProjectCount sets the value of DistinctProjectCount.
+func (s *AwardItemPriceGroup) SetDistinctProjectCount(val int64) {
+	s.DistinctProjectCount = val
+}
+
+// SetMinUnitPriceCny sets the value of MinUnitPriceCny.
+func (s *AwardItemPriceGroup) SetMinUnitPriceCny(val float64) {
+	s.MinUnitPriceCny = val
+}
+
+// SetP25UnitPriceCny sets the value of P25UnitPriceCny.
+func (s *AwardItemPriceGroup) SetP25UnitPriceCny(val float64) {
+	s.P25UnitPriceCny = val
+}
+
+// SetP50UnitPriceCny sets the value of P50UnitPriceCny.
+func (s *AwardItemPriceGroup) SetP50UnitPriceCny(val float64) {
+	s.P50UnitPriceCny = val
+}
+
+// SetP75UnitPriceCny sets the value of P75UnitPriceCny.
+func (s *AwardItemPriceGroup) SetP75UnitPriceCny(val float64) {
+	s.P75UnitPriceCny = val
+}
+
+// SetMaxUnitPriceCny sets the value of MaxUnitPriceCny.
+func (s *AwardItemPriceGroup) SetMaxUnitPriceCny(val float64) {
+	s.MaxUnitPriceCny = val
+}
+
+// SetTaxRegimeMix sets the value of TaxRegimeMix.
+func (s *AwardItemPriceGroup) SetTaxRegimeMix(val OptAwardItemPriceGroupTaxRegimeMix) {
+	s.TaxRegimeMix = val
+}
+
+type AwardItemPriceGroupTaxRegimeMix map[string]int64
+
+func (s *AwardItemPriceGroupTaxRegimeMix) init() AwardItemPriceGroupTaxRegimeMix {
+	m := *s
+	if m == nil {
+		m = map[string]int64{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/AwardItemQuoteRecord
+type AwardItemQuoteRecord struct {
+	QuoteID               string                          `json:"quote_id"`
+	NoticeID              string                          `json:"notice_id"`
+	NoticeType            AwardItemQuoteRecordNoticeType  `json:"notice_type"`
+	ProjectID             OptString                       `json:"project_id"`
+	LotKeyNorm            string                          `json:"lot_key_norm"`
+	QuoteSource           AwardItemQuoteRecordQuoteSource `json:"quote_source"`
+	AttachmentName        OptString                       `json:"attachment_name"`
+	ItemName              string                          `json:"item_name"`
+	BrandRaw              OptString                       `json:"brand_raw"`
+	BrandCanonical        OptString                       `json:"brand_canonical"`
+	ModelRaw              OptString                       `json:"model_raw"`
+	ModelNorm             OptString                       `json:"model_norm"`
+	SpecRaw               OptString                       `json:"spec_raw"`
+	ManufacturerName      OptString                       `json:"manufacturer_name"`
+	ManufacturerOrgID     OptString                       `json:"manufacturer_org_id"`
+	WinnerName            OptString                       `json:"winner_name"`
+	WinnerOrgID           OptString                       `json:"winner_org_id"`
+	BuyerName             OptString                       `json:"buyer_name"`
+	BuyerOrgID            OptString                       `json:"buyer_org_id"`
+	RegionCode            OptString                       `json:"region_code"`
+	ProvinceCode          OptString                       `json:"province_code"`
+	Categories            []string                        `json:"categories"`
+	PublishedAt           OptDateTime                     `json:"published_at"`
+	ObservedAt            time.Time                       `json:"observed_at"`
+	QuantityValue         OptFloat64                      `json:"quantity_value"`
+	QuantityUnitRaw       OptString                       `json:"quantity_unit_raw"`
+	QuantityUnitNorm      string                          `json:"quantity_unit_norm"`
+	UnitPriceCny          OptFloat64                      `json:"unit_price_cny"`
+	UnitPriceUnitRaw      OptString                       `json:"unit_price_unit_raw"`
+	UnitPriceUnitNorm     string                          `json:"unit_price_unit_norm"`
+	TotalPriceCny         OptFloat64                      `json:"total_price_cny"`
+	TaxRegime             AwardItemQuoteRecordTaxRegime   `json:"tax_regime"`
+	DeliveryScope         OptString                       `json:"delivery_scope"`
+	PriceBasis            AwardItemQuoteRecordPriceBasis  `json:"price_basis"`
+	IsComparableUnitPrice bool                            `json:"is_comparable_unit_price"`
+	ComparabilityReason   string                          `json:"comparability_reason"`
+	ArithmeticChecked     bool                            `json:"arithmetic_checked"`
+	ArithmeticConsistent  OptBool                         `json:"arithmetic_consistent"`
+	EvidenceRefs          OptAwardItemEvidenceRefs        `json:"evidence_refs"`
+}
+
+// GetQuoteID returns the value of QuoteID.
+func (s *AwardItemQuoteRecord) GetQuoteID() string {
+	return s.QuoteID
+}
+
+// GetNoticeID returns the value of NoticeID.
+func (s *AwardItemQuoteRecord) GetNoticeID() string {
+	return s.NoticeID
+}
+
+// GetNoticeType returns the value of NoticeType.
+func (s *AwardItemQuoteRecord) GetNoticeType() AwardItemQuoteRecordNoticeType {
+	return s.NoticeType
+}
+
+// GetProjectID returns the value of ProjectID.
+func (s *AwardItemQuoteRecord) GetProjectID() OptString {
+	return s.ProjectID
+}
+
+// GetLotKeyNorm returns the value of LotKeyNorm.
+func (s *AwardItemQuoteRecord) GetLotKeyNorm() string {
+	return s.LotKeyNorm
+}
+
+// GetQuoteSource returns the value of QuoteSource.
+func (s *AwardItemQuoteRecord) GetQuoteSource() AwardItemQuoteRecordQuoteSource {
+	return s.QuoteSource
+}
+
+// GetAttachmentName returns the value of AttachmentName.
+func (s *AwardItemQuoteRecord) GetAttachmentName() OptString {
+	return s.AttachmentName
+}
+
+// GetItemName returns the value of ItemName.
+func (s *AwardItemQuoteRecord) GetItemName() string {
+	return s.ItemName
+}
+
+// GetBrandRaw returns the value of BrandRaw.
+func (s *AwardItemQuoteRecord) GetBrandRaw() OptString {
+	return s.BrandRaw
+}
+
+// GetBrandCanonical returns the value of BrandCanonical.
+func (s *AwardItemQuoteRecord) GetBrandCanonical() OptString {
+	return s.BrandCanonical
+}
+
+// GetModelRaw returns the value of ModelRaw.
+func (s *AwardItemQuoteRecord) GetModelRaw() OptString {
+	return s.ModelRaw
+}
+
+// GetModelNorm returns the value of ModelNorm.
+func (s *AwardItemQuoteRecord) GetModelNorm() OptString {
+	return s.ModelNorm
+}
+
+// GetSpecRaw returns the value of SpecRaw.
+func (s *AwardItemQuoteRecord) GetSpecRaw() OptString {
+	return s.SpecRaw
+}
+
+// GetManufacturerName returns the value of ManufacturerName.
+func (s *AwardItemQuoteRecord) GetManufacturerName() OptString {
+	return s.ManufacturerName
+}
+
+// GetManufacturerOrgID returns the value of ManufacturerOrgID.
+func (s *AwardItemQuoteRecord) GetManufacturerOrgID() OptString {
+	return s.ManufacturerOrgID
+}
+
+// GetWinnerName returns the value of WinnerName.
+func (s *AwardItemQuoteRecord) GetWinnerName() OptString {
+	return s.WinnerName
+}
+
+// GetWinnerOrgID returns the value of WinnerOrgID.
+func (s *AwardItemQuoteRecord) GetWinnerOrgID() OptString {
+	return s.WinnerOrgID
+}
+
+// GetBuyerName returns the value of BuyerName.
+func (s *AwardItemQuoteRecord) GetBuyerName() OptString {
+	return s.BuyerName
+}
+
+// GetBuyerOrgID returns the value of BuyerOrgID.
+func (s *AwardItemQuoteRecord) GetBuyerOrgID() OptString {
+	return s.BuyerOrgID
+}
+
+// GetRegionCode returns the value of RegionCode.
+func (s *AwardItemQuoteRecord) GetRegionCode() OptString {
+	return s.RegionCode
+}
+
+// GetProvinceCode returns the value of ProvinceCode.
+func (s *AwardItemQuoteRecord) GetProvinceCode() OptString {
+	return s.ProvinceCode
+}
+
+// GetCategories returns the value of Categories.
+func (s *AwardItemQuoteRecord) GetCategories() []string {
+	return s.Categories
+}
+
+// GetPublishedAt returns the value of PublishedAt.
+func (s *AwardItemQuoteRecord) GetPublishedAt() OptDateTime {
+	return s.PublishedAt
+}
+
+// GetObservedAt returns the value of ObservedAt.
+func (s *AwardItemQuoteRecord) GetObservedAt() time.Time {
+	return s.ObservedAt
+}
+
+// GetQuantityValue returns the value of QuantityValue.
+func (s *AwardItemQuoteRecord) GetQuantityValue() OptFloat64 {
+	return s.QuantityValue
+}
+
+// GetQuantityUnitRaw returns the value of QuantityUnitRaw.
+func (s *AwardItemQuoteRecord) GetQuantityUnitRaw() OptString {
+	return s.QuantityUnitRaw
+}
+
+// GetQuantityUnitNorm returns the value of QuantityUnitNorm.
+func (s *AwardItemQuoteRecord) GetQuantityUnitNorm() string {
+	return s.QuantityUnitNorm
+}
+
+// GetUnitPriceCny returns the value of UnitPriceCny.
+func (s *AwardItemQuoteRecord) GetUnitPriceCny() OptFloat64 {
+	return s.UnitPriceCny
+}
+
+// GetUnitPriceUnitRaw returns the value of UnitPriceUnitRaw.
+func (s *AwardItemQuoteRecord) GetUnitPriceUnitRaw() OptString {
+	return s.UnitPriceUnitRaw
+}
+
+// GetUnitPriceUnitNorm returns the value of UnitPriceUnitNorm.
+func (s *AwardItemQuoteRecord) GetUnitPriceUnitNorm() string {
+	return s.UnitPriceUnitNorm
+}
+
+// GetTotalPriceCny returns the value of TotalPriceCny.
+func (s *AwardItemQuoteRecord) GetTotalPriceCny() OptFloat64 {
+	return s.TotalPriceCny
+}
+
+// GetTaxRegime returns the value of TaxRegime.
+func (s *AwardItemQuoteRecord) GetTaxRegime() AwardItemQuoteRecordTaxRegime {
+	return s.TaxRegime
+}
+
+// GetDeliveryScope returns the value of DeliveryScope.
+func (s *AwardItemQuoteRecord) GetDeliveryScope() OptString {
+	return s.DeliveryScope
+}
+
+// GetPriceBasis returns the value of PriceBasis.
+func (s *AwardItemQuoteRecord) GetPriceBasis() AwardItemQuoteRecordPriceBasis {
+	return s.PriceBasis
+}
+
+// GetIsComparableUnitPrice returns the value of IsComparableUnitPrice.
+func (s *AwardItemQuoteRecord) GetIsComparableUnitPrice() bool {
+	return s.IsComparableUnitPrice
+}
+
+// GetComparabilityReason returns the value of ComparabilityReason.
+func (s *AwardItemQuoteRecord) GetComparabilityReason() string {
+	return s.ComparabilityReason
+}
+
+// GetArithmeticChecked returns the value of ArithmeticChecked.
+func (s *AwardItemQuoteRecord) GetArithmeticChecked() bool {
+	return s.ArithmeticChecked
+}
+
+// GetArithmeticConsistent returns the value of ArithmeticConsistent.
+func (s *AwardItemQuoteRecord) GetArithmeticConsistent() OptBool {
+	return s.ArithmeticConsistent
+}
+
+// GetEvidenceRefs returns the value of EvidenceRefs.
+func (s *AwardItemQuoteRecord) GetEvidenceRefs() OptAwardItemEvidenceRefs {
+	return s.EvidenceRefs
+}
+
+// SetQuoteID sets the value of QuoteID.
+func (s *AwardItemQuoteRecord) SetQuoteID(val string) {
+	s.QuoteID = val
+}
+
+// SetNoticeID sets the value of NoticeID.
+func (s *AwardItemQuoteRecord) SetNoticeID(val string) {
+	s.NoticeID = val
+}
+
+// SetNoticeType sets the value of NoticeType.
+func (s *AwardItemQuoteRecord) SetNoticeType(val AwardItemQuoteRecordNoticeType) {
+	s.NoticeType = val
+}
+
+// SetProjectID sets the value of ProjectID.
+func (s *AwardItemQuoteRecord) SetProjectID(val OptString) {
+	s.ProjectID = val
+}
+
+// SetLotKeyNorm sets the value of LotKeyNorm.
+func (s *AwardItemQuoteRecord) SetLotKeyNorm(val string) {
+	s.LotKeyNorm = val
+}
+
+// SetQuoteSource sets the value of QuoteSource.
+func (s *AwardItemQuoteRecord) SetQuoteSource(val AwardItemQuoteRecordQuoteSource) {
+	s.QuoteSource = val
+}
+
+// SetAttachmentName sets the value of AttachmentName.
+func (s *AwardItemQuoteRecord) SetAttachmentName(val OptString) {
+	s.AttachmentName = val
+}
+
+// SetItemName sets the value of ItemName.
+func (s *AwardItemQuoteRecord) SetItemName(val string) {
+	s.ItemName = val
+}
+
+// SetBrandRaw sets the value of BrandRaw.
+func (s *AwardItemQuoteRecord) SetBrandRaw(val OptString) {
+	s.BrandRaw = val
+}
+
+// SetBrandCanonical sets the value of BrandCanonical.
+func (s *AwardItemQuoteRecord) SetBrandCanonical(val OptString) {
+	s.BrandCanonical = val
+}
+
+// SetModelRaw sets the value of ModelRaw.
+func (s *AwardItemQuoteRecord) SetModelRaw(val OptString) {
+	s.ModelRaw = val
+}
+
+// SetModelNorm sets the value of ModelNorm.
+func (s *AwardItemQuoteRecord) SetModelNorm(val OptString) {
+	s.ModelNorm = val
+}
+
+// SetSpecRaw sets the value of SpecRaw.
+func (s *AwardItemQuoteRecord) SetSpecRaw(val OptString) {
+	s.SpecRaw = val
+}
+
+// SetManufacturerName sets the value of ManufacturerName.
+func (s *AwardItemQuoteRecord) SetManufacturerName(val OptString) {
+	s.ManufacturerName = val
+}
+
+// SetManufacturerOrgID sets the value of ManufacturerOrgID.
+func (s *AwardItemQuoteRecord) SetManufacturerOrgID(val OptString) {
+	s.ManufacturerOrgID = val
+}
+
+// SetWinnerName sets the value of WinnerName.
+func (s *AwardItemQuoteRecord) SetWinnerName(val OptString) {
+	s.WinnerName = val
+}
+
+// SetWinnerOrgID sets the value of WinnerOrgID.
+func (s *AwardItemQuoteRecord) SetWinnerOrgID(val OptString) {
+	s.WinnerOrgID = val
+}
+
+// SetBuyerName sets the value of BuyerName.
+func (s *AwardItemQuoteRecord) SetBuyerName(val OptString) {
+	s.BuyerName = val
+}
+
+// SetBuyerOrgID sets the value of BuyerOrgID.
+func (s *AwardItemQuoteRecord) SetBuyerOrgID(val OptString) {
+	s.BuyerOrgID = val
+}
+
+// SetRegionCode sets the value of RegionCode.
+func (s *AwardItemQuoteRecord) SetRegionCode(val OptString) {
+	s.RegionCode = val
+}
+
+// SetProvinceCode sets the value of ProvinceCode.
+func (s *AwardItemQuoteRecord) SetProvinceCode(val OptString) {
+	s.ProvinceCode = val
+}
+
+// SetCategories sets the value of Categories.
+func (s *AwardItemQuoteRecord) SetCategories(val []string) {
+	s.Categories = val
+}
+
+// SetPublishedAt sets the value of PublishedAt.
+func (s *AwardItemQuoteRecord) SetPublishedAt(val OptDateTime) {
+	s.PublishedAt = val
+}
+
+// SetObservedAt sets the value of ObservedAt.
+func (s *AwardItemQuoteRecord) SetObservedAt(val time.Time) {
+	s.ObservedAt = val
+}
+
+// SetQuantityValue sets the value of QuantityValue.
+func (s *AwardItemQuoteRecord) SetQuantityValue(val OptFloat64) {
+	s.QuantityValue = val
+}
+
+// SetQuantityUnitRaw sets the value of QuantityUnitRaw.
+func (s *AwardItemQuoteRecord) SetQuantityUnitRaw(val OptString) {
+	s.QuantityUnitRaw = val
+}
+
+// SetQuantityUnitNorm sets the value of QuantityUnitNorm.
+func (s *AwardItemQuoteRecord) SetQuantityUnitNorm(val string) {
+	s.QuantityUnitNorm = val
+}
+
+// SetUnitPriceCny sets the value of UnitPriceCny.
+func (s *AwardItemQuoteRecord) SetUnitPriceCny(val OptFloat64) {
+	s.UnitPriceCny = val
+}
+
+// SetUnitPriceUnitRaw sets the value of UnitPriceUnitRaw.
+func (s *AwardItemQuoteRecord) SetUnitPriceUnitRaw(val OptString) {
+	s.UnitPriceUnitRaw = val
+}
+
+// SetUnitPriceUnitNorm sets the value of UnitPriceUnitNorm.
+func (s *AwardItemQuoteRecord) SetUnitPriceUnitNorm(val string) {
+	s.UnitPriceUnitNorm = val
+}
+
+// SetTotalPriceCny sets the value of TotalPriceCny.
+func (s *AwardItemQuoteRecord) SetTotalPriceCny(val OptFloat64) {
+	s.TotalPriceCny = val
+}
+
+// SetTaxRegime sets the value of TaxRegime.
+func (s *AwardItemQuoteRecord) SetTaxRegime(val AwardItemQuoteRecordTaxRegime) {
+	s.TaxRegime = val
+}
+
+// SetDeliveryScope sets the value of DeliveryScope.
+func (s *AwardItemQuoteRecord) SetDeliveryScope(val OptString) {
+	s.DeliveryScope = val
+}
+
+// SetPriceBasis sets the value of PriceBasis.
+func (s *AwardItemQuoteRecord) SetPriceBasis(val AwardItemQuoteRecordPriceBasis) {
+	s.PriceBasis = val
+}
+
+// SetIsComparableUnitPrice sets the value of IsComparableUnitPrice.
+func (s *AwardItemQuoteRecord) SetIsComparableUnitPrice(val bool) {
+	s.IsComparableUnitPrice = val
+}
+
+// SetComparabilityReason sets the value of ComparabilityReason.
+func (s *AwardItemQuoteRecord) SetComparabilityReason(val string) {
+	s.ComparabilityReason = val
+}
+
+// SetArithmeticChecked sets the value of ArithmeticChecked.
+func (s *AwardItemQuoteRecord) SetArithmeticChecked(val bool) {
+	s.ArithmeticChecked = val
+}
+
+// SetArithmeticConsistent sets the value of ArithmeticConsistent.
+func (s *AwardItemQuoteRecord) SetArithmeticConsistent(val OptBool) {
+	s.ArithmeticConsistent = val
+}
+
+// SetEvidenceRefs sets the value of EvidenceRefs.
+func (s *AwardItemQuoteRecord) SetEvidenceRefs(val OptAwardItemEvidenceRefs) {
+	s.EvidenceRefs = val
+}
+
+type AwardItemQuoteRecordNoticeType string
+
+const (
+	AwardItemQuoteRecordNoticeTypeAward    AwardItemQuoteRecordNoticeType = "award"
+	AwardItemQuoteRecordNoticeTypeContract AwardItemQuoteRecordNoticeType = "contract"
+)
+
+// AllValues returns all AwardItemQuoteRecordNoticeType values.
+func (AwardItemQuoteRecordNoticeType) AllValues() []AwardItemQuoteRecordNoticeType {
+	return []AwardItemQuoteRecordNoticeType{
+		AwardItemQuoteRecordNoticeTypeAward,
+		AwardItemQuoteRecordNoticeTypeContract,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AwardItemQuoteRecordNoticeType) MarshalText() ([]byte, error) {
+	switch s {
+	case AwardItemQuoteRecordNoticeTypeAward:
+		return []byte(s), nil
+	case AwardItemQuoteRecordNoticeTypeContract:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AwardItemQuoteRecordNoticeType) UnmarshalText(data []byte) error {
+	switch AwardItemQuoteRecordNoticeType(data) {
+	case AwardItemQuoteRecordNoticeTypeAward:
+		*s = AwardItemQuoteRecordNoticeTypeAward
+		return nil
+	case AwardItemQuoteRecordNoticeTypeContract:
+		*s = AwardItemQuoteRecordNoticeTypeContract
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type AwardItemQuoteRecordPriceBasis string
+
+const (
+	AwardItemQuoteRecordPriceBasisExplicitUnitPrice     AwardItemQuoteRecordPriceBasis = "explicit_unit_price"
+	AwardItemQuoteRecordPriceBasisExplicitQty1ItemTotal AwardItemQuoteRecordPriceBasis = "explicit_qty1_item_total"
+	AwardItemQuoteRecordPriceBasisLineTotalOnly         AwardItemQuoteRecordPriceBasis = "line_total_only"
+	AwardItemQuoteRecordPriceBasisUnpriced              AwardItemQuoteRecordPriceBasis = "unpriced"
+)
+
+// AllValues returns all AwardItemQuoteRecordPriceBasis values.
+func (AwardItemQuoteRecordPriceBasis) AllValues() []AwardItemQuoteRecordPriceBasis {
+	return []AwardItemQuoteRecordPriceBasis{
+		AwardItemQuoteRecordPriceBasisExplicitUnitPrice,
+		AwardItemQuoteRecordPriceBasisExplicitQty1ItemTotal,
+		AwardItemQuoteRecordPriceBasisLineTotalOnly,
+		AwardItemQuoteRecordPriceBasisUnpriced,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AwardItemQuoteRecordPriceBasis) MarshalText() ([]byte, error) {
+	switch s {
+	case AwardItemQuoteRecordPriceBasisExplicitUnitPrice:
+		return []byte(s), nil
+	case AwardItemQuoteRecordPriceBasisExplicitQty1ItemTotal:
+		return []byte(s), nil
+	case AwardItemQuoteRecordPriceBasisLineTotalOnly:
+		return []byte(s), nil
+	case AwardItemQuoteRecordPriceBasisUnpriced:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AwardItemQuoteRecordPriceBasis) UnmarshalText(data []byte) error {
+	switch AwardItemQuoteRecordPriceBasis(data) {
+	case AwardItemQuoteRecordPriceBasisExplicitUnitPrice:
+		*s = AwardItemQuoteRecordPriceBasisExplicitUnitPrice
+		return nil
+	case AwardItemQuoteRecordPriceBasisExplicitQty1ItemTotal:
+		*s = AwardItemQuoteRecordPriceBasisExplicitQty1ItemTotal
+		return nil
+	case AwardItemQuoteRecordPriceBasisLineTotalOnly:
+		*s = AwardItemQuoteRecordPriceBasisLineTotalOnly
+		return nil
+	case AwardItemQuoteRecordPriceBasisUnpriced:
+		*s = AwardItemQuoteRecordPriceBasisUnpriced
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type AwardItemQuoteRecordQuoteSource string
+
+const (
+	AwardItemQuoteRecordQuoteSourceBodyItem      AwardItemQuoteRecordQuoteSource = "body_item"
+	AwardItemQuoteRecordQuoteSourceContractItem  AwardItemQuoteRecordQuoteSource = "contract_item"
+	AwardItemQuoteRecordQuoteSourceBoqAttachment AwardItemQuoteRecordQuoteSource = "boq_attachment"
+)
+
+// AllValues returns all AwardItemQuoteRecordQuoteSource values.
+func (AwardItemQuoteRecordQuoteSource) AllValues() []AwardItemQuoteRecordQuoteSource {
+	return []AwardItemQuoteRecordQuoteSource{
+		AwardItemQuoteRecordQuoteSourceBodyItem,
+		AwardItemQuoteRecordQuoteSourceContractItem,
+		AwardItemQuoteRecordQuoteSourceBoqAttachment,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AwardItemQuoteRecordQuoteSource) MarshalText() ([]byte, error) {
+	switch s {
+	case AwardItemQuoteRecordQuoteSourceBodyItem:
+		return []byte(s), nil
+	case AwardItemQuoteRecordQuoteSourceContractItem:
+		return []byte(s), nil
+	case AwardItemQuoteRecordQuoteSourceBoqAttachment:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AwardItemQuoteRecordQuoteSource) UnmarshalText(data []byte) error {
+	switch AwardItemQuoteRecordQuoteSource(data) {
+	case AwardItemQuoteRecordQuoteSourceBodyItem:
+		*s = AwardItemQuoteRecordQuoteSourceBodyItem
+		return nil
+	case AwardItemQuoteRecordQuoteSourceContractItem:
+		*s = AwardItemQuoteRecordQuoteSourceContractItem
+		return nil
+	case AwardItemQuoteRecordQuoteSourceBoqAttachment:
+		*s = AwardItemQuoteRecordQuoteSourceBoqAttachment
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type AwardItemQuoteRecordTaxRegime string
+
+const (
+	AwardItemQuoteRecordTaxRegimeTaxIncluded   AwardItemQuoteRecordTaxRegime = "tax_included"
+	AwardItemQuoteRecordTaxRegimeTaxExcluded   AwardItemQuoteRecordTaxRegime = "tax_excluded"
+	AwardItemQuoteRecordTaxRegimeVatRateStated AwardItemQuoteRecordTaxRegime = "vat_rate_stated"
+	AwardItemQuoteRecordTaxRegimeUnknown       AwardItemQuoteRecordTaxRegime = "unknown"
+)
+
+// AllValues returns all AwardItemQuoteRecordTaxRegime values.
+func (AwardItemQuoteRecordTaxRegime) AllValues() []AwardItemQuoteRecordTaxRegime {
+	return []AwardItemQuoteRecordTaxRegime{
+		AwardItemQuoteRecordTaxRegimeTaxIncluded,
+		AwardItemQuoteRecordTaxRegimeTaxExcluded,
+		AwardItemQuoteRecordTaxRegimeVatRateStated,
+		AwardItemQuoteRecordTaxRegimeUnknown,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AwardItemQuoteRecordTaxRegime) MarshalText() ([]byte, error) {
+	switch s {
+	case AwardItemQuoteRecordTaxRegimeTaxIncluded:
+		return []byte(s), nil
+	case AwardItemQuoteRecordTaxRegimeTaxExcluded:
+		return []byte(s), nil
+	case AwardItemQuoteRecordTaxRegimeVatRateStated:
+		return []byte(s), nil
+	case AwardItemQuoteRecordTaxRegimeUnknown:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AwardItemQuoteRecordTaxRegime) UnmarshalText(data []byte) error {
+	switch AwardItemQuoteRecordTaxRegime(data) {
+	case AwardItemQuoteRecordTaxRegimeTaxIncluded:
+		*s = AwardItemQuoteRecordTaxRegimeTaxIncluded
+		return nil
+	case AwardItemQuoteRecordTaxRegimeTaxExcluded:
+		*s = AwardItemQuoteRecordTaxRegimeTaxExcluded
+		return nil
+	case AwardItemQuoteRecordTaxRegimeVatRateStated:
+		*s = AwardItemQuoteRecordTaxRegimeVatRateStated
+		return nil
+	case AwardItemQuoteRecordTaxRegimeUnknown:
+		*s = AwardItemQuoteRecordTaxRegimeUnknown
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/AwardItemSearchRead
+type AwardItemSearchRead struct {
+	TotalQuotes          int64                                   `json:"total_quotes"`
+	ComparableQuotes     int64                                   `json:"comparable_quotes"`
+	DistinctProjectCount int64                                   `json:"distinct_project_count"`
+	MatchedSourceCount   int64                                   `json:"matched_source_count"`
+	QuoteSourceBreakdown AwardItemSearchReadQuoteSourceBreakdown `json:"quote_source_breakdown"`
+	UnitDistribution     AwardItemSearchReadUnitDistribution     `json:"unit_distribution"`
+	DateBounds           AwardItemDateBounds                     `json:"date_bounds"`
+	RegionBounds         []string                                `json:"region_bounds"`
+	PriceGroups          []AwardItemPriceGroup                   `json:"price_groups"`
+	Items                []AwardItemQuoteRecord                  `json:"items"`
+	HasMore              bool                                    `json:"has_more"`
+}
+
+// GetTotalQuotes returns the value of TotalQuotes.
+func (s *AwardItemSearchRead) GetTotalQuotes() int64 {
+	return s.TotalQuotes
+}
+
+// GetComparableQuotes returns the value of ComparableQuotes.
+func (s *AwardItemSearchRead) GetComparableQuotes() int64 {
+	return s.ComparableQuotes
+}
+
+// GetDistinctProjectCount returns the value of DistinctProjectCount.
+func (s *AwardItemSearchRead) GetDistinctProjectCount() int64 {
+	return s.DistinctProjectCount
+}
+
+// GetMatchedSourceCount returns the value of MatchedSourceCount.
+func (s *AwardItemSearchRead) GetMatchedSourceCount() int64 {
+	return s.MatchedSourceCount
+}
+
+// GetQuoteSourceBreakdown returns the value of QuoteSourceBreakdown.
+func (s *AwardItemSearchRead) GetQuoteSourceBreakdown() AwardItemSearchReadQuoteSourceBreakdown {
+	return s.QuoteSourceBreakdown
+}
+
+// GetUnitDistribution returns the value of UnitDistribution.
+func (s *AwardItemSearchRead) GetUnitDistribution() AwardItemSearchReadUnitDistribution {
+	return s.UnitDistribution
+}
+
+// GetDateBounds returns the value of DateBounds.
+func (s *AwardItemSearchRead) GetDateBounds() AwardItemDateBounds {
+	return s.DateBounds
+}
+
+// GetRegionBounds returns the value of RegionBounds.
+func (s *AwardItemSearchRead) GetRegionBounds() []string {
+	return s.RegionBounds
+}
+
+// GetPriceGroups returns the value of PriceGroups.
+func (s *AwardItemSearchRead) GetPriceGroups() []AwardItemPriceGroup {
+	return s.PriceGroups
+}
+
+// GetItems returns the value of Items.
+func (s *AwardItemSearchRead) GetItems() []AwardItemQuoteRecord {
+	return s.Items
+}
+
+// GetHasMore returns the value of HasMore.
+func (s *AwardItemSearchRead) GetHasMore() bool {
+	return s.HasMore
+}
+
+// SetTotalQuotes sets the value of TotalQuotes.
+func (s *AwardItemSearchRead) SetTotalQuotes(val int64) {
+	s.TotalQuotes = val
+}
+
+// SetComparableQuotes sets the value of ComparableQuotes.
+func (s *AwardItemSearchRead) SetComparableQuotes(val int64) {
+	s.ComparableQuotes = val
+}
+
+// SetDistinctProjectCount sets the value of DistinctProjectCount.
+func (s *AwardItemSearchRead) SetDistinctProjectCount(val int64) {
+	s.DistinctProjectCount = val
+}
+
+// SetMatchedSourceCount sets the value of MatchedSourceCount.
+func (s *AwardItemSearchRead) SetMatchedSourceCount(val int64) {
+	s.MatchedSourceCount = val
+}
+
+// SetQuoteSourceBreakdown sets the value of QuoteSourceBreakdown.
+func (s *AwardItemSearchRead) SetQuoteSourceBreakdown(val AwardItemSearchReadQuoteSourceBreakdown) {
+	s.QuoteSourceBreakdown = val
+}
+
+// SetUnitDistribution sets the value of UnitDistribution.
+func (s *AwardItemSearchRead) SetUnitDistribution(val AwardItemSearchReadUnitDistribution) {
+	s.UnitDistribution = val
+}
+
+// SetDateBounds sets the value of DateBounds.
+func (s *AwardItemSearchRead) SetDateBounds(val AwardItemDateBounds) {
+	s.DateBounds = val
+}
+
+// SetRegionBounds sets the value of RegionBounds.
+func (s *AwardItemSearchRead) SetRegionBounds(val []string) {
+	s.RegionBounds = val
+}
+
+// SetPriceGroups sets the value of PriceGroups.
+func (s *AwardItemSearchRead) SetPriceGroups(val []AwardItemPriceGroup) {
+	s.PriceGroups = val
+}
+
+// SetItems sets the value of Items.
+func (s *AwardItemSearchRead) SetItems(val []AwardItemQuoteRecord) {
+	s.Items = val
+}
+
+// SetHasMore sets the value of HasMore.
+func (s *AwardItemSearchRead) SetHasMore(val bool) {
+	s.HasMore = val
+}
+
+type AwardItemSearchReadQuoteSourceBreakdown map[string]int64
+
+func (s *AwardItemSearchReadQuoteSourceBreakdown) init() AwardItemSearchReadQuoteSourceBreakdown {
+	m := *s
+	if m == nil {
+		m = map[string]int64{}
+		*s = m
+	}
+	return m
+}
+
+type AwardItemSearchReadUnitDistribution map[string]int64
+
+func (s *AwardItemSearchReadUnitDistribution) init() AwardItemSearchReadUnitDistribution {
+	m := *s
+	if m == nil {
+		m = map[string]int64{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/AwardItemSearchRequest
+type AwardItemSearchRequest struct {
+	Query          OptString                                `json:"query"`
+	Brand          OptString                                `json:"brand"`
+	Model          OptString                                `json:"model"`
+	Category       OptString                                `json:"category"`
+	Region         OptString                                `json:"region"`
+	Buyer          OptString                                `json:"buyer"`
+	Winner         OptString                                `json:"winner"`
+	Unit           OptString                                `json:"unit"`
+	TaxRegime      OptAwardItemSearchRequestTaxRegime       `json:"tax_regime"`
+	QuoteSources   []AwardItemSearchRequestQuoteSourcesItem `json:"quote_sources"`
+	DateFrom       OptDateTime                              `json:"date_from"`
+	DateTo         OptDateTime                              `json:"date_to"`
+	ComparableOnly OptBool                                  `json:"comparable_only"`
+	Sort           OptAwardItemSearchRequestSort            `json:"sort"`
+	Limit          OptInt                                   `json:"limit"`
+	Offset         OptInt                                   `json:"offset"`
+}
+
+// GetQuery returns the value of Query.
+func (s *AwardItemSearchRequest) GetQuery() OptString {
+	return s.Query
+}
+
+// GetBrand returns the value of Brand.
+func (s *AwardItemSearchRequest) GetBrand() OptString {
+	return s.Brand
+}
+
+// GetModel returns the value of Model.
+func (s *AwardItemSearchRequest) GetModel() OptString {
+	return s.Model
+}
+
+// GetCategory returns the value of Category.
+func (s *AwardItemSearchRequest) GetCategory() OptString {
+	return s.Category
+}
+
+// GetRegion returns the value of Region.
+func (s *AwardItemSearchRequest) GetRegion() OptString {
+	return s.Region
+}
+
+// GetBuyer returns the value of Buyer.
+func (s *AwardItemSearchRequest) GetBuyer() OptString {
+	return s.Buyer
+}
+
+// GetWinner returns the value of Winner.
+func (s *AwardItemSearchRequest) GetWinner() OptString {
+	return s.Winner
+}
+
+// GetUnit returns the value of Unit.
+func (s *AwardItemSearchRequest) GetUnit() OptString {
+	return s.Unit
+}
+
+// GetTaxRegime returns the value of TaxRegime.
+func (s *AwardItemSearchRequest) GetTaxRegime() OptAwardItemSearchRequestTaxRegime {
+	return s.TaxRegime
+}
+
+// GetQuoteSources returns the value of QuoteSources.
+func (s *AwardItemSearchRequest) GetQuoteSources() []AwardItemSearchRequestQuoteSourcesItem {
+	return s.QuoteSources
+}
+
+// GetDateFrom returns the value of DateFrom.
+func (s *AwardItemSearchRequest) GetDateFrom() OptDateTime {
+	return s.DateFrom
+}
+
+// GetDateTo returns the value of DateTo.
+func (s *AwardItemSearchRequest) GetDateTo() OptDateTime {
+	return s.DateTo
+}
+
+// GetComparableOnly returns the value of ComparableOnly.
+func (s *AwardItemSearchRequest) GetComparableOnly() OptBool {
+	return s.ComparableOnly
+}
+
+// GetSort returns the value of Sort.
+func (s *AwardItemSearchRequest) GetSort() OptAwardItemSearchRequestSort {
+	return s.Sort
+}
+
+// GetLimit returns the value of Limit.
+func (s *AwardItemSearchRequest) GetLimit() OptInt {
+	return s.Limit
+}
+
+// GetOffset returns the value of Offset.
+func (s *AwardItemSearchRequest) GetOffset() OptInt {
+	return s.Offset
+}
+
+// SetQuery sets the value of Query.
+func (s *AwardItemSearchRequest) SetQuery(val OptString) {
+	s.Query = val
+}
+
+// SetBrand sets the value of Brand.
+func (s *AwardItemSearchRequest) SetBrand(val OptString) {
+	s.Brand = val
+}
+
+// SetModel sets the value of Model.
+func (s *AwardItemSearchRequest) SetModel(val OptString) {
+	s.Model = val
+}
+
+// SetCategory sets the value of Category.
+func (s *AwardItemSearchRequest) SetCategory(val OptString) {
+	s.Category = val
+}
+
+// SetRegion sets the value of Region.
+func (s *AwardItemSearchRequest) SetRegion(val OptString) {
+	s.Region = val
+}
+
+// SetBuyer sets the value of Buyer.
+func (s *AwardItemSearchRequest) SetBuyer(val OptString) {
+	s.Buyer = val
+}
+
+// SetWinner sets the value of Winner.
+func (s *AwardItemSearchRequest) SetWinner(val OptString) {
+	s.Winner = val
+}
+
+// SetUnit sets the value of Unit.
+func (s *AwardItemSearchRequest) SetUnit(val OptString) {
+	s.Unit = val
+}
+
+// SetTaxRegime sets the value of TaxRegime.
+func (s *AwardItemSearchRequest) SetTaxRegime(val OptAwardItemSearchRequestTaxRegime) {
+	s.TaxRegime = val
+}
+
+// SetQuoteSources sets the value of QuoteSources.
+func (s *AwardItemSearchRequest) SetQuoteSources(val []AwardItemSearchRequestQuoteSourcesItem) {
+	s.QuoteSources = val
+}
+
+// SetDateFrom sets the value of DateFrom.
+func (s *AwardItemSearchRequest) SetDateFrom(val OptDateTime) {
+	s.DateFrom = val
+}
+
+// SetDateTo sets the value of DateTo.
+func (s *AwardItemSearchRequest) SetDateTo(val OptDateTime) {
+	s.DateTo = val
+}
+
+// SetComparableOnly sets the value of ComparableOnly.
+func (s *AwardItemSearchRequest) SetComparableOnly(val OptBool) {
+	s.ComparableOnly = val
+}
+
+// SetSort sets the value of Sort.
+func (s *AwardItemSearchRequest) SetSort(val OptAwardItemSearchRequestSort) {
+	s.Sort = val
+}
+
+// SetLimit sets the value of Limit.
+func (s *AwardItemSearchRequest) SetLimit(val OptInt) {
+	s.Limit = val
+}
+
+// SetOffset sets the value of Offset.
+func (s *AwardItemSearchRequest) SetOffset(val OptInt) {
+	s.Offset = val
+}
+
+type AwardItemSearchRequestQuoteSourcesItem string
+
+const (
+	AwardItemSearchRequestQuoteSourcesItemBodyItem      AwardItemSearchRequestQuoteSourcesItem = "body_item"
+	AwardItemSearchRequestQuoteSourcesItemContractItem  AwardItemSearchRequestQuoteSourcesItem = "contract_item"
+	AwardItemSearchRequestQuoteSourcesItemBoqAttachment AwardItemSearchRequestQuoteSourcesItem = "boq_attachment"
+)
+
+// AllValues returns all AwardItemSearchRequestQuoteSourcesItem values.
+func (AwardItemSearchRequestQuoteSourcesItem) AllValues() []AwardItemSearchRequestQuoteSourcesItem {
+	return []AwardItemSearchRequestQuoteSourcesItem{
+		AwardItemSearchRequestQuoteSourcesItemBodyItem,
+		AwardItemSearchRequestQuoteSourcesItemContractItem,
+		AwardItemSearchRequestQuoteSourcesItemBoqAttachment,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AwardItemSearchRequestQuoteSourcesItem) MarshalText() ([]byte, error) {
+	switch s {
+	case AwardItemSearchRequestQuoteSourcesItemBodyItem:
+		return []byte(s), nil
+	case AwardItemSearchRequestQuoteSourcesItemContractItem:
+		return []byte(s), nil
+	case AwardItemSearchRequestQuoteSourcesItemBoqAttachment:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AwardItemSearchRequestQuoteSourcesItem) UnmarshalText(data []byte) error {
+	switch AwardItemSearchRequestQuoteSourcesItem(data) {
+	case AwardItemSearchRequestQuoteSourcesItemBodyItem:
+		*s = AwardItemSearchRequestQuoteSourcesItemBodyItem
+		return nil
+	case AwardItemSearchRequestQuoteSourcesItemContractItem:
+		*s = AwardItemSearchRequestQuoteSourcesItemContractItem
+		return nil
+	case AwardItemSearchRequestQuoteSourcesItemBoqAttachment:
+		*s = AwardItemSearchRequestQuoteSourcesItemBoqAttachment
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type AwardItemSearchRequestSort string
+
+const (
+	AwardItemSearchRequestSortPublishedDesc AwardItemSearchRequestSort = "published_desc"
+	AwardItemSearchRequestSortUnitPriceAsc  AwardItemSearchRequestSort = "unit_price_asc"
+	AwardItemSearchRequestSortUnitPriceDesc AwardItemSearchRequestSort = "unit_price_desc"
+)
+
+// AllValues returns all AwardItemSearchRequestSort values.
+func (AwardItemSearchRequestSort) AllValues() []AwardItemSearchRequestSort {
+	return []AwardItemSearchRequestSort{
+		AwardItemSearchRequestSortPublishedDesc,
+		AwardItemSearchRequestSortUnitPriceAsc,
+		AwardItemSearchRequestSortUnitPriceDesc,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AwardItemSearchRequestSort) MarshalText() ([]byte, error) {
+	switch s {
+	case AwardItemSearchRequestSortPublishedDesc:
+		return []byte(s), nil
+	case AwardItemSearchRequestSortUnitPriceAsc:
+		return []byte(s), nil
+	case AwardItemSearchRequestSortUnitPriceDesc:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AwardItemSearchRequestSort) UnmarshalText(data []byte) error {
+	switch AwardItemSearchRequestSort(data) {
+	case AwardItemSearchRequestSortPublishedDesc:
+		*s = AwardItemSearchRequestSortPublishedDesc
+		return nil
+	case AwardItemSearchRequestSortUnitPriceAsc:
+		*s = AwardItemSearchRequestSortUnitPriceAsc
+		return nil
+	case AwardItemSearchRequestSortUnitPriceDesc:
+		*s = AwardItemSearchRequestSortUnitPriceDesc
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type AwardItemSearchRequestTaxRegime string
+
+const (
+	AwardItemSearchRequestTaxRegimeTaxIncluded   AwardItemSearchRequestTaxRegime = "tax_included"
+	AwardItemSearchRequestTaxRegimeTaxExcluded   AwardItemSearchRequestTaxRegime = "tax_excluded"
+	AwardItemSearchRequestTaxRegimeVatRateStated AwardItemSearchRequestTaxRegime = "vat_rate_stated"
+	AwardItemSearchRequestTaxRegimeUnknown       AwardItemSearchRequestTaxRegime = "unknown"
+)
+
+// AllValues returns all AwardItemSearchRequestTaxRegime values.
+func (AwardItemSearchRequestTaxRegime) AllValues() []AwardItemSearchRequestTaxRegime {
+	return []AwardItemSearchRequestTaxRegime{
+		AwardItemSearchRequestTaxRegimeTaxIncluded,
+		AwardItemSearchRequestTaxRegimeTaxExcluded,
+		AwardItemSearchRequestTaxRegimeVatRateStated,
+		AwardItemSearchRequestTaxRegimeUnknown,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AwardItemSearchRequestTaxRegime) MarshalText() ([]byte, error) {
+	switch s {
+	case AwardItemSearchRequestTaxRegimeTaxIncluded:
+		return []byte(s), nil
+	case AwardItemSearchRequestTaxRegimeTaxExcluded:
+		return []byte(s), nil
+	case AwardItemSearchRequestTaxRegimeVatRateStated:
+		return []byte(s), nil
+	case AwardItemSearchRequestTaxRegimeUnknown:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AwardItemSearchRequestTaxRegime) UnmarshalText(data []byte) error {
+	switch AwardItemSearchRequestTaxRegime(data) {
+	case AwardItemSearchRequestTaxRegimeTaxIncluded:
+		*s = AwardItemSearchRequestTaxRegimeTaxIncluded
+		return nil
+	case AwardItemSearchRequestTaxRegimeTaxExcluded:
+		*s = AwardItemSearchRequestTaxRegimeTaxExcluded
+		return nil
+	case AwardItemSearchRequestTaxRegimeVatRateStated:
+		*s = AwardItemSearchRequestTaxRegimeVatRateStated
+		return nil
+	case AwardItemSearchRequestTaxRegimeUnknown:
+		*s = AwardItemSearchRequestTaxRegimeUnknown
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Ref: #/components/schemas/Basis
 type Basis struct {
 	View           BasisView   `json:"view"`
@@ -4460,6 +5802,190 @@ func (s *NoticeChunkRequest) SetVersion(val int64) {
 // SetOrdinal sets the value of Ordinal.
 func (s *NoticeChunkRequest) SetOrdinal(val int64) {
 	s.Ordinal = val
+}
+
+// NewOptAwardItemEvidenceRefs returns new OptAwardItemEvidenceRefs with value set to v.
+func NewOptAwardItemEvidenceRefs(v AwardItemEvidenceRefs) OptAwardItemEvidenceRefs {
+	return OptAwardItemEvidenceRefs{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAwardItemEvidenceRefs is optional AwardItemEvidenceRefs.
+type OptAwardItemEvidenceRefs struct {
+	Value AwardItemEvidenceRefs
+	Set   bool
+}
+
+// IsSet returns true if OptAwardItemEvidenceRefs was set.
+func (o OptAwardItemEvidenceRefs) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAwardItemEvidenceRefs) Reset() {
+	var v AwardItemEvidenceRefs
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAwardItemEvidenceRefs) SetTo(v AwardItemEvidenceRefs) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAwardItemEvidenceRefs) Get() (v AwardItemEvidenceRefs, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAwardItemEvidenceRefs) Or(d AwardItemEvidenceRefs) AwardItemEvidenceRefs {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptAwardItemPriceGroupTaxRegimeMix returns new OptAwardItemPriceGroupTaxRegimeMix with value set to v.
+func NewOptAwardItemPriceGroupTaxRegimeMix(v AwardItemPriceGroupTaxRegimeMix) OptAwardItemPriceGroupTaxRegimeMix {
+	return OptAwardItemPriceGroupTaxRegimeMix{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAwardItemPriceGroupTaxRegimeMix is optional AwardItemPriceGroupTaxRegimeMix.
+type OptAwardItemPriceGroupTaxRegimeMix struct {
+	Value AwardItemPriceGroupTaxRegimeMix
+	Set   bool
+}
+
+// IsSet returns true if OptAwardItemPriceGroupTaxRegimeMix was set.
+func (o OptAwardItemPriceGroupTaxRegimeMix) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAwardItemPriceGroupTaxRegimeMix) Reset() {
+	var v AwardItemPriceGroupTaxRegimeMix
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAwardItemPriceGroupTaxRegimeMix) SetTo(v AwardItemPriceGroupTaxRegimeMix) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAwardItemPriceGroupTaxRegimeMix) Get() (v AwardItemPriceGroupTaxRegimeMix, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAwardItemPriceGroupTaxRegimeMix) Or(d AwardItemPriceGroupTaxRegimeMix) AwardItemPriceGroupTaxRegimeMix {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptAwardItemSearchRequestSort returns new OptAwardItemSearchRequestSort with value set to v.
+func NewOptAwardItemSearchRequestSort(v AwardItemSearchRequestSort) OptAwardItemSearchRequestSort {
+	return OptAwardItemSearchRequestSort{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAwardItemSearchRequestSort is optional AwardItemSearchRequestSort.
+type OptAwardItemSearchRequestSort struct {
+	Value AwardItemSearchRequestSort
+	Set   bool
+}
+
+// IsSet returns true if OptAwardItemSearchRequestSort was set.
+func (o OptAwardItemSearchRequestSort) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAwardItemSearchRequestSort) Reset() {
+	var v AwardItemSearchRequestSort
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAwardItemSearchRequestSort) SetTo(v AwardItemSearchRequestSort) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAwardItemSearchRequestSort) Get() (v AwardItemSearchRequestSort, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAwardItemSearchRequestSort) Or(d AwardItemSearchRequestSort) AwardItemSearchRequestSort {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptAwardItemSearchRequestTaxRegime returns new OptAwardItemSearchRequestTaxRegime with value set to v.
+func NewOptAwardItemSearchRequestTaxRegime(v AwardItemSearchRequestTaxRegime) OptAwardItemSearchRequestTaxRegime {
+	return OptAwardItemSearchRequestTaxRegime{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAwardItemSearchRequestTaxRegime is optional AwardItemSearchRequestTaxRegime.
+type OptAwardItemSearchRequestTaxRegime struct {
+	Value AwardItemSearchRequestTaxRegime
+	Set   bool
+}
+
+// IsSet returns true if OptAwardItemSearchRequestTaxRegime was set.
+func (o OptAwardItemSearchRequestTaxRegime) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAwardItemSearchRequestTaxRegime) Reset() {
+	var v AwardItemSearchRequestTaxRegime
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAwardItemSearchRequestTaxRegime) SetTo(v AwardItemSearchRequestTaxRegime) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAwardItemSearchRequestTaxRegime) Get() (v AwardItemSearchRequestTaxRegime, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAwardItemSearchRequestTaxRegime) Or(d AwardItemSearchRequestTaxRegime) AwardItemSearchRequestTaxRegime {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
 }
 
 // NewOptBidResultPageItemsItemDisplayProcurementCategory returns new OptBidResultPageItemsItemDisplayProcurementCategory with value set to v.

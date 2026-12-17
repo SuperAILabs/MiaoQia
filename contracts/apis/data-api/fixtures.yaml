@@ -748,3 +748,104 @@ fixtures:
   - name: 能力响应缺少sources被拒
     valid: false
     patch: [{op: remove, path: /sources}]
+- schema: AwardItemSearchRequest
+  base:
+    brand: 迈瑞
+    comparable_only: true
+    sort: published_desc
+    limit: 20
+    offset: 0
+  cases:
+  - name: SKU检索合法过滤有效
+    valid: true
+    patch: [{op: add, path: /quote_sources, value: [body_item, boq_attachment]}]
+  - name: SKU检索拒绝未知字段
+    valid: false
+    patch: [{op: add, path: /extra, value: 1}]
+- schema: AwardItemDateBounds
+  base:
+    earliest_published_at: '2026-08-01T00:00:00Z'
+    latest_published_at: '2026-12-17T00:00:00Z'
+  cases:
+  - name: SKU日期范围拒绝未知字段
+    valid: false
+    patch: [{op: add, path: /extra, value: 1}]
+- schema: AwardItemEvidenceRefs
+  base:
+    item: ev_01J00000000000000000000001
+    unit_price: ev_01J00000000000000000000002
+  cases:
+  - name: SKU证据引用拒绝非法前缀
+    valid: false
+    patch: [{op: replace, path: /item, value: ntc_01J00000000000000000000001}]
+- schema: AwardItemPriceGroup
+  base:
+    brand_canonical: 迈瑞
+    model_norm: BeneVision N15
+    unit: 台
+    comparable_count: 4
+    distinct_project_count: 3
+    min_unit_price_cny: 120000.0
+    p25_unit_price_cny: 125000.0
+    p50_unit_price_cny: 132000.0
+    p75_unit_price_cny: 138000.0
+    max_unit_price_cny: 145000.0
+    tax_regime_mix: {tax_included: 3, unknown: 1}
+  cases:
+  - name: SKU分位组缺少unit被拒
+    valid: false
+    patch: [{op: remove, path: /unit}]
+- schema: AwardItemQuoteRecord
+  base:
+    quote_id: aiq_01J00000000000000000000001
+    notice_id: ntc_01J00000000000000000000001
+    notice_type: award
+    project_id: pp_01J00000000000000000000001
+    lot_key_norm: '1'
+    quote_source: body_item
+    item_name: 多参数监护仪
+    brand_raw: 迈瑞
+    brand_canonical: 迈瑞
+    model_raw: BeneVision N15
+    model_norm: BeneVision N15
+    categories: [medical_equipment]
+    observed_at: '2026-12-17T08:00:00Z'
+    quantity_value: 2.0
+    quantity_unit_raw: 台
+    quantity_unit_norm: 台
+    unit_price_cny: 132000.0
+    unit_price_unit_raw: 台
+    unit_price_unit_norm: 台
+    total_price_cny: 264000.0
+    tax_regime: tax_included
+    price_basis: explicit_unit_price
+    is_comparable_unit_price: true
+    comparability_reason: explicit_discrete_unit_price
+    arithmetic_checked: true
+    arithmetic_consistent: true
+    evidence_refs:
+      item: ev_01J00000000000000000000001
+      unit_price: ev_01J00000000000000000000002
+  cases:
+  - name: SKU报价记录拒绝rights_tags泄漏
+    valid: false
+    patch: [{op: add, path: /rights_tags, value: ['public:zhejiang-zfcg']}]
+- schema: AwardItemSearchRead
+  base:
+    total_quotes: 1
+    comparable_quotes: 1
+    distinct_project_count: 1
+    matched_source_count: 1
+    quote_source_breakdown: {body_item: 1}
+    unit_distribution: {台: 1}
+    date_bounds:
+      earliest_published_at: '2026-12-17T00:00:00Z'
+      latest_published_at: '2026-12-17T00:00:00Z'
+    region_bounds: ['330000']
+    price_groups: []
+    items: []
+    has_more: false
+  cases:
+  - name: SKU检索结果缺少price_groups被拒
+    valid: false
+    patch: [{op: remove, path: /price_groups}]

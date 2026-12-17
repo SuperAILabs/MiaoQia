@@ -22,6 +22,7 @@ from miaoqia.sdk.fingerprint import (
 )
 
 from ..api import Basis, FactRead, Page
+from ..domain.award_item_quotes import normalize_model, normalize_unit
 from ..domain.notice_projection import (
     TERMINAL_PROJECT_STAGES,
     _cny_decimal,
@@ -3570,3 +3571,525 @@ class Queries:
                 "categories": cats,
             })
         return out
+
+    @staticmethod
+    def _escape_like_pattern(value: str) -> str:
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    @classmethod
+    def _build_award_item_where(
+        cls,
+        *,
+        query: str | None = None,
+        brand: str | None = None,
+        model: str | None = None,
+        category: str | None = None,
+        region: str | None = None,
+        buyer: str | None = None,
+        winner: str | None = None,
+        unit: str | None = None,
+        tax_regime: str | None = None,
+        quote_sources: Sequence[str] | None = None,
+        date_from: datetime | None = None,
+        date_to: datetime | None = None,
+        comparable_only: bool = False,
+    ) -> tuple[str, dict]:
+        clauses = ["q.is_project_active = true", "NOT q.is_content_dup"]
+        params: dict = {}
+
+        if isinstance(query, str) and query.strip():
+            q_pat = f"%{cls._escape_like_pattern(query.strip())}%"
+            params["q_pat"] = q_pat
+            clauses.append(
+                "(q.item_name_norm ILIKE :q_pat ESCAPE '\\' "
+                "OR q.item_name ILIKE :q_pat ESCAPE '\\' "
+                "OR q.brand_canonical ILIKE :q_pat ESCAPE '\\' "
+                "OR q.brand_raw ILIKE :q_pat ESCAPE '\\' "
+                "OR q.model_norm ILIKE :q_pat ESCAPE '\\' "
+                "OR q.model_raw ILIKE :q_pat ESCAPE '\\' "
+                "OR q.spec_raw ILIKE :q_pat ESCAPE '\\')"
+            )
+
+        if isinstance(brand, str) and brand.strip():
+            b_clean = brand.strip()
+            brand_terms_set: set[str] = set()
+            for is_med in (False, True):
+                canon_b = _canon.normalize_brand(b_clean, is_medical=is_med)
+                if canon_b:
+                    brand_terms_set.add(canon_b)
+                for alias in _canon.expand_brand_aliases(b_clean, is_medical=is_med):
+                    if alias:
+                        brand_terms_set.add(alias)
+            params["brand_terms"] = sorted(brand_terms_set) if brand_terms_set else [b_clean]
+            params["brand_pat"] = f"%{cls._escape_like_pattern(b_clean)}%"
+            clauses.append(
+                "(q.brand_canonical = ANY(CAST(:brand_terms AS text[])) "
+                "OR q.brand_raw ILIKE :brand_pat ESCAPE '\\')"
+            )
+
+        if isinstance(model, str) and model.strip():
+            m_clean = model.strip()
+            m_norm = normalize_model(m_clean)
+            params["model_raw_pat"] = f"%{cls._escape_like_pattern(m_clean)}%"
+            if m_norm:
+                params["model_norm"] = m_norm
+                params["model_norm_pat"] = f"%{cls._escape_like_pattern(m_norm)}%"
+                clauses.append(
+                    "(q.model_norm = :model_norm "
+                    "OR q.model_norm ILIKE :model_norm_pat ESCAPE '\\' "
+                    "OR q.model_raw ILIKE :model_raw_pat ESCAPE '\\')"
+                )
+            else:
+                clauses.append("q.model_raw ILIKE :model_raw_pat ESCAPE '\\'")
+
+        if isinstance(category, str) and category.strip():
+            cat_clean = category.strip()
+            params["cat_exact"] = cat_clean
+            params["cat_dot_pat"] = f"{cls._escape_like_pattern(cat_clean)}.%"
+            params["cat_us_pat"] = f"{cls._escape_like_pattern(cat_clean)}_%"
+            clauses.append(
+                "EXISTS (SELECT 1 FROM unnest(q.categories) AS c "
+                "WHERE c = :cat_exact OR c LIKE :cat_dot_pat ESCAPE '\\' OR c LIKE :cat_us_pat ESCAPE '\\')"
+            )
+
+        if isinstance(region, str) and region.strip():
+            reg_clean = region.strip()
+            if len(reg_clean) == 6 and reg_clean.isdigit() and reg_clean.endswith("0000"):
+                params["reg_prov"] = reg_clean
+                clauses.append("q.province_code = :reg_prov")
+            elif len(reg_clean) == 6 and reg_clean.isdigit() and reg_clean.endswith("00"):
+                params["reg_pref_pat"] = f"{reg_clean[:4]}%"
+                clauses.append("q.region_code LIKE :reg_pref_pat")
+            else:
+                params["reg_exact"] = reg_clean
+                clauses.append("(q.region_code = :reg_exact OR q.province_code = :reg_exact)")
+
+        if isinstance(buyer, str) and buyer.strip():
+            buyer_clean = buyer.strip()
+            if buyer_clean.startswith("org_"):
+                params["buyer_org_id"] = buyer_clean
+                clauses.append("q.buyer_org_id = :buyer_org_id")
+            else:
+                params["buyer_pat"] = f"%{cls._escape_like_pattern(buyer_clean)}%"
+                clauses.append("q.buyer_name ILIKE :buyer_pat ESCAPE '\\'")
+
+        if isinstance(winner, str) and winner.strip():
+            winner_clean = winner.strip()
+            if winner_clean.startswith("org_"):
+                params["winner_org_id"] = winner_clean
+                clauses.append("q.winner_org_id = :winner_org_id")
+            else:
+                params["winner_pat"] = f"%{cls._escape_like_pattern(winner_clean)}%"
+                clauses.append("q.winner_name ILIKE :winner_pat ESCAPE '\\'")
+
+        if isinstance(unit, str) and unit.strip():
+            unit_clean = unit.strip()
+            u_norm = normalize_unit(unit_clean)
+            if u_norm != "unknown":
+                params["unit_norm"] = u_norm
+                clauses.append("q.unit_price_unit_norm = :unit_norm")
+            else:
+                params["unit_raw"] = unit_clean
+                clauses.append("q.unit_price_unit_raw = :unit_raw")
+
+        if isinstance(tax_regime, str) and tax_regime.strip():
+            params["tax_regime"] = tax_regime.strip()
+            clauses.append("q.tax_regime = :tax_regime")
+
+        if quote_sources:
+            qs = sorted({s for s in quote_sources if isinstance(s, str) and s})
+            if qs:
+                params["quote_sources"] = qs
+                clauses.append("q.quote_source = ANY(CAST(:quote_sources AS text[]))")
+
+        if isinstance(date_from, datetime):
+            params["date_from"] = date_from.astimezone(timezone.utc) if date_from.tzinfo else date_from.replace(tzinfo=timezone.utc)
+            clauses.append("COALESCE(q.published_at, q.observed_at) >= :date_from")
+
+        if isinstance(date_to, datetime):
+            params["date_to"] = date_to.astimezone(timezone.utc) if date_to.tzinfo else date_to.replace(tzinfo=timezone.utc)
+            clauses.append("COALESCE(q.published_at, q.observed_at) <= :date_to")
+
+        if comparable_only:
+            clauses.append("q.is_comparable_unit_price = true")
+
+        return " AND ".join(clauses), params
+
+    def search_award_items_candidate_sources(
+        self,
+        *,
+        query: str | None = None,
+        brand: str | None = None,
+        model: str | None = None,
+        category: str | None = None,
+        region: str | None = None,
+        buyer: str | None = None,
+        winner: str | None = None,
+        unit: str | None = None,
+        tax_regime: str | None = None,
+        quote_sources: Sequence[str] | None = None,
+        date_from: datetime | None = None,
+        date_to: datetime | None = None,
+        comparable_only: bool = False,
+        deadline=None,
+    ) -> set[str]:
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("未装配来源权利判定或缺少用途")
+        where_sql, params = self._build_award_item_where(
+            query=query,
+            brand=brand,
+            model=model,
+            category=category,
+            region=region,
+            buyer=buyer,
+            winner=winner,
+            unit=unit,
+            tax_regime=tax_regime,
+            quote_sources=quote_sources,
+            date_from=date_from,
+            date_to=date_to,
+            comparable_only=comparable_only,
+        )
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            rows = conn.execute(
+                text(f"SELECT DISTINCT q.source_id FROM dom_award_item_quotes q WHERE {where_sql}"),
+                params,
+            ).scalars().all()
+        return {str(s) for s in rows if isinstance(s, str) and s}
+
+    def search_award_items(
+        self,
+        *,
+        allowed_sources: frozenset[str],
+        query: str | None = None,
+        brand: str | None = None,
+        model: str | None = None,
+        category: str | None = None,
+        region: str | None = None,
+        buyer: str | None = None,
+        winner: str | None = None,
+        unit: str | None = None,
+        tax_regime: str | None = None,
+        quote_sources: Sequence[str] | None = None,
+        date_from: datetime | None = None,
+        date_to: datetime | None = None,
+        comparable_only: bool = False,
+        sort: str = "published_desc",
+        limit: int = 20,
+        offset: int = 0,
+        deadline=None,
+    ) -> dict:
+        """Query dom_award_item_quotes and aggregate strict comparable unit-price percentiles."""
+        context = reqctx.current()
+        context.validate()
+        if not context.purpose:
+            raise PermissionError("未装配来源权利判定或缺少用途")
+        if type(limit) is not int or not (1 <= limit <= 50):
+            raise ValueError("limit must be in [1, 50]")
+        if type(offset) is not int or not (0 <= offset <= 200):
+            raise ValueError("offset must be in [0, 200]")
+        order_clauses = {
+            "published_desc": "COALESCE(q.published_at, q.observed_at) DESC, q.quote_id DESC",
+            "unit_price_asc": "(q.unit_price_cny IS NULL) ASC, q.unit_price_cny ASC NULLS LAST, COALESCE(q.published_at, q.observed_at) DESC, q.quote_id DESC",
+            "unit_price_desc": "(q.unit_price_cny IS NULL) ASC, q.unit_price_cny DESC NULLS LAST, COALESCE(q.published_at, q.observed_at) DESC, q.quote_id DESC",
+        }
+        order_sql = order_clauses.get(sort)
+        if order_sql is None:
+            raise ValueError(f"unsupported sort: {sort!r}")
+        if not allowed_sources:
+            return {
+                "total_quotes": 0,
+                "comparable_quotes": 0,
+                "distinct_project_count": 0,
+                "matched_source_count": 0,
+                "quote_source_breakdown": {},
+                "unit_distribution": {},
+                "date_bounds": {},
+                "region_bounds": [],
+                "price_groups": [],
+                "items": [],
+                "has_more": False,
+            }
+
+        where_sql, params = self._build_award_item_where(
+            query=query,
+            brand=brand,
+            model=model,
+            category=category,
+            region=region,
+            buyer=buyer,
+            winner=winner,
+            unit=unit,
+            tax_regime=tax_regime,
+            quote_sources=quote_sources,
+            date_from=date_from,
+            date_to=date_to,
+            comparable_only=comparable_only,
+        )
+        params["sources"] = sorted(allowed_sources)
+        params["limit_plus_one"] = limit + 1
+        params["offset"] = offset
+
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            ov = conn.execute(
+                text(f"""
+                    SELECT
+                        COUNT(*)::bigint AS total_quotes,
+                        COUNT(*) FILTER (WHERE q.is_comparable_unit_price)::bigint AS comparable_quotes,
+                        COUNT(DISTINCT COALESCE(q.project_id, q.cluster_id, q.fact_id))::bigint AS distinct_project_count,
+                        COUNT(DISTINCT q.source_id)::bigint AS matched_source_count,
+                        MIN(COALESCE(q.published_at, q.observed_at)) AS earliest_published_at,
+                        MAX(COALESCE(q.published_at, q.observed_at)) AS latest_published_at,
+                        COALESCE(
+                            ARRAY_AGG(DISTINCT q.province_code ORDER BY q.province_code)
+                            FILTER (WHERE q.province_code IS NOT NULL AND q.province_code <> ''),
+                            ARRAY[]::text[]
+                        ) AS region_bounds
+                    FROM dom_award_item_quotes q
+                    WHERE {where_sql}
+                      AND q.source_id = ANY(CAST(:sources AS text[]))
+                """),
+                params,
+            ).mappings().one()
+
+            qs_rows = conn.execute(
+                text(f"""
+                    SELECT q.quote_source AS k, COUNT(*)::bigint AS cnt
+                    FROM dom_award_item_quotes q
+                    WHERE {where_sql}
+                      AND q.source_id = ANY(CAST(:sources AS text[]))
+                    GROUP BY q.quote_source
+                """),
+                params,
+            ).mappings().all()
+
+            unit_rows = conn.execute(
+                text(f"""
+                    SELECT q.unit_price_unit_norm AS k, COUNT(*)::bigint AS cnt
+                    FROM dom_award_item_quotes q
+                    WHERE {where_sql}
+                      AND q.source_id = ANY(CAST(:sources AS text[]))
+                    GROUP BY q.unit_price_unit_norm
+                """),
+                params,
+            ).mappings().all()
+
+            pg_rows = conn.execute(
+                text(f"""
+                    SELECT
+                        q.brand_canonical,
+                        q.model_norm,
+                        q.unit_price_unit_norm AS unit,
+                        COUNT(*)::bigint AS comparable_count,
+                        COUNT(DISTINCT COALESCE(q.project_id, q.cluster_id, q.fact_id))::bigint AS distinct_project_count,
+                        MIN(q.unit_price_cny)::double precision AS min_unit_price_cny,
+                        percentile_cont(0.25) WITHIN GROUP (ORDER BY q.unit_price_cny)::double precision AS p25_unit_price_cny,
+                        percentile_cont(0.50) WITHIN GROUP (ORDER BY q.unit_price_cny)::double precision AS p50_unit_price_cny,
+                        percentile_cont(0.75) WITHIN GROUP (ORDER BY q.unit_price_cny)::double precision AS p75_unit_price_cny,
+                        MAX(q.unit_price_cny)::double precision AS max_unit_price_cny,
+                        COUNT(*) FILTER (WHERE q.tax_regime = 'tax_included')::bigint AS tax_included_cnt,
+                        COUNT(*) FILTER (WHERE q.tax_regime = 'tax_excluded')::bigint AS tax_excluded_cnt,
+                        COUNT(*) FILTER (WHERE q.tax_regime = 'vat_rate_stated')::bigint AS vat_rate_stated_cnt,
+                        COUNT(*) FILTER (WHERE q.tax_regime = 'unknown')::bigint AS tax_unknown_cnt
+                    FROM dom_award_item_quotes q
+                    WHERE {where_sql}
+                      AND q.source_id = ANY(CAST(:sources AS text[]))
+                      AND q.is_comparable_unit_price = true
+                    GROUP BY q.brand_canonical, q.model_norm, q.unit_price_unit_norm
+                    ORDER BY comparable_count DESC, distinct_project_count DESC,
+                             q.brand_canonical ASC NULLS LAST, q.model_norm ASC NULLS LAST, unit ASC
+                    LIMIT 50
+                """),
+                params,
+            ).mappings().all()
+
+            raw_items = conn.execute(
+                text(f"""
+                    SELECT
+                        q.quote_id,
+                        q.fact_id AS notice_id,
+                        q.notice_type,
+                        q.project_id,
+                        q.lot_key_norm,
+                        q.quote_source,
+                        q.attachment_name,
+                        q.item_name,
+                        q.brand_raw,
+                        q.brand_canonical,
+                        q.model_raw,
+                        q.model_norm,
+                        q.spec_raw,
+                        q.manufacturer_name,
+                        q.manufacturer_org_id,
+                        q.winner_name,
+                        q.winner_org_id,
+                        q.buyer_name,
+                        q.buyer_org_id,
+                        q.region_code,
+                        q.province_code,
+                        q.categories,
+                        q.published_at,
+                        q.observed_at,
+                        q.quantity_value,
+                        q.quantity_unit_raw,
+                        q.quantity_unit_norm,
+                        q.unit_price_cny,
+                        q.unit_price_unit_raw,
+                        q.unit_price_unit_norm,
+                        q.total_price_cny,
+                        q.tax_regime,
+                        q.delivery_scope,
+                        q.price_basis,
+                        q.is_comparable_unit_price,
+                        q.comparability_reason,
+                        q.arithmetic_checked,
+                        q.arithmetic_consistent,
+                        q.item_evidence_ref,
+                        q.brand_evidence_ref,
+                        q.model_evidence_ref,
+                        q.unit_price_evidence_ref,
+                        q.total_price_evidence_ref,
+                        q.winner_evidence_ref
+                    FROM dom_award_item_quotes q
+                    WHERE {where_sql}
+                      AND q.source_id = ANY(CAST(:sources AS text[]))
+                    ORDER BY {order_sql}
+                    LIMIT :limit_plus_one OFFSET :offset
+                """),
+                params,
+            ).mappings().all()
+
+        def _iso(dt: object) -> str | None:
+            if not isinstance(dt, datetime):
+                return None
+            if dt.tzinfo is None:
+                return dt.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+            return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+        date_bounds: dict[str, str] = {}
+        if e_iso := _iso(ov["earliest_published_at"]):
+            date_bounds["earliest_published_at"] = e_iso
+        if l_iso := _iso(ov["latest_published_at"]):
+            date_bounds["latest_published_at"] = l_iso
+
+        price_groups: list[dict] = []
+        for g in pg_rows:
+            entry: dict = {
+                "unit": str(g["unit"]),
+                "comparable_count": int(g["comparable_count"]),
+                "distinct_project_count": int(g["distinct_project_count"]),
+                "min_unit_price_cny": float(g["min_unit_price_cny"]),
+                "p25_unit_price_cny": float(g["p25_unit_price_cny"]),
+                "p50_unit_price_cny": float(g["p50_unit_price_cny"]),
+                "p75_unit_price_cny": float(g["p75_unit_price_cny"]),
+                "max_unit_price_cny": float(g["max_unit_price_cny"]),
+            }
+            if isinstance(g["brand_canonical"], str) and g["brand_canonical"]:
+                entry["brand_canonical"] = g["brand_canonical"][:128]
+            if isinstance(g["model_norm"], str) and g["model_norm"]:
+                entry["model_norm"] = g["model_norm"][:128]
+            mix = {
+                k: int(v)
+                for k, v in (
+                    ("tax_included", g["tax_included_cnt"]),
+                    ("tax_excluded", g["tax_excluded_cnt"]),
+                    ("vat_rate_stated", g["vat_rate_stated_cnt"]),
+                    ("unknown", g["tax_unknown_cnt"]),
+                )
+                if v and int(v) > 0
+            }
+            if mix:
+                entry["tax_regime_mix"] = mix
+            price_groups.append(entry)
+
+        has_more = len(raw_items) > limit
+        items_out: list[dict] = []
+        for r in raw_items[:limit]:
+            item: dict = {
+                "quote_id": r["quote_id"],
+                "notice_id": r["notice_id"],
+                "notice_type": r["notice_type"],
+                "lot_key_norm": r["lot_key_norm"],
+                "quote_source": r["quote_source"],
+                "item_name": r["item_name"][:256],
+                "categories": [str(c) for c in (r["categories"] or ()) if isinstance(c, str) and c][:32],
+                "observed_at": _iso(r["observed_at"]),
+                "quantity_unit_norm": r["quantity_unit_norm"],
+                "unit_price_unit_norm": r["unit_price_unit_norm"],
+                "tax_regime": r["tax_regime"],
+                "price_basis": r["price_basis"],
+                "is_comparable_unit_price": bool(r["is_comparable_unit_price"]),
+                "comparability_reason": r["comparability_reason"][:64],
+                "arithmetic_checked": bool(r["arithmetic_checked"]),
+            }
+            for str_k, max_len in (
+                ("project_id", 32),
+                ("attachment_name", 256),
+                ("brand_raw", 128),
+                ("brand_canonical", 128),
+                ("model_raw", 128),
+                ("model_norm", 128),
+                ("spec_raw", 512),
+                ("manufacturer_name", 256),
+                ("manufacturer_org_id", 32),
+                ("winner_name", 256),
+                ("winner_org_id", 32),
+                ("buyer_name", 256),
+                ("buyer_org_id", 32),
+                ("region_code", 16),
+                ("province_code", 16),
+                ("quantity_unit_raw", 32),
+                ("unit_price_unit_raw", 32),
+                ("delivery_scope", 256),
+            ):
+                val = r[str_k]
+                if isinstance(val, str) and val:
+                    item[str_k] = val[:max_len]
+            if pub_iso := _iso(r["published_at"]):
+                item["published_at"] = pub_iso
+            for num_k in ("quantity_value", "unit_price_cny", "total_price_cny"):
+                if r[num_k] is not None:
+                    item[num_k] = float(r[num_k])
+            if r["arithmetic_consistent"] is not None:
+                item["arithmetic_consistent"] = bool(r["arithmetic_consistent"])
+            ev_refs = {
+                out_k: r[col_k]
+                for out_k, col_k in (
+                    ("item", "item_evidence_ref"),
+                    ("brand", "brand_evidence_ref"),
+                    ("model", "model_evidence_ref"),
+                    ("unit_price", "unit_price_evidence_ref"),
+                    ("total_price", "total_price_evidence_ref"),
+                    ("winner", "winner_evidence_ref"),
+                )
+                if isinstance(r[col_k], str) and _STRICT_EV_ID_RE.fullmatch(r[col_k])
+            }
+            if ev_refs:
+                item["evidence_refs"] = ev_refs
+            items_out.append(item)
+
+        return {
+            "total_quotes": int(ov["total_quotes"] or 0),
+            "comparable_quotes": int(ov["comparable_quotes"] or 0),
+            "distinct_project_count": int(ov["distinct_project_count"] or 0),
+            "matched_source_count": int(ov["matched_source_count"] or 0),
+            "quote_source_breakdown": {
+                str(r["k"]): int(r["cnt"])
+                for r in qs_rows
+                if isinstance(r["k"], str) and r["k"]
+            },
+            "unit_distribution": {
+                str(r["k"]): int(r["cnt"])
+                for r in unit_rows
+                if isinstance(r["k"], str) and r["k"]
+            },
+            "date_bounds": date_bounds,
+            "region_bounds": [str(x) for x in (ov["region_bounds"] or ()) if isinstance(x, str) and x][:64],
+            "price_groups": price_groups,
+            "items": items_out,
+            "has_more": has_more,
+        }

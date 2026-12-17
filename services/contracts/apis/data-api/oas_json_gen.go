@@ -14,6 +14,2339 @@ import (
 )
 
 // Encode implements json.Marshaler.
+func (s *AwardItemDateBounds) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *AwardItemDateBounds) encodeFields(e *jx.Encoder) {
+	{
+		if s.EarliestPublishedAt.Set {
+			e.FieldStart("earliest_published_at")
+			s.EarliestPublishedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.LatestPublishedAt.Set {
+			e.FieldStart("latest_published_at")
+			s.LatestPublishedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+}
+
+var jsonFieldsNameOfAwardItemDateBounds = [2]string{
+	0: "earliest_published_at",
+	1: "latest_published_at",
+}
+
+// Decode decodes AwardItemDateBounds from json.
+func (s *AwardItemDateBounds) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemDateBounds to nil")
+	}
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "earliest_published_at":
+			if err := func() error {
+				s.EarliestPublishedAt.Reset()
+				if err := s.EarliestPublishedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"earliest_published_at\"")
+			}
+		case "latest_published_at":
+			if err := func() error {
+				s.LatestPublishedAt.Reset()
+				if err := s.LatestPublishedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"latest_published_at\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode AwardItemDateBounds")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *AwardItemDateBounds) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemDateBounds) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *AwardItemEvidenceRefs) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *AwardItemEvidenceRefs) encodeFields(e *jx.Encoder) {
+	{
+		if s.Item.Set {
+			e.FieldStart("item")
+			s.Item.Encode(e)
+		}
+	}
+	{
+		if s.Brand.Set {
+			e.FieldStart("brand")
+			s.Brand.Encode(e)
+		}
+	}
+	{
+		if s.Model.Set {
+			e.FieldStart("model")
+			s.Model.Encode(e)
+		}
+	}
+	{
+		if s.UnitPrice.Set {
+			e.FieldStart("unit_price")
+			s.UnitPrice.Encode(e)
+		}
+	}
+	{
+		if s.TotalPrice.Set {
+			e.FieldStart("total_price")
+			s.TotalPrice.Encode(e)
+		}
+	}
+	{
+		if s.Winner.Set {
+			e.FieldStart("winner")
+			s.Winner.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfAwardItemEvidenceRefs = [6]string{
+	0: "item",
+	1: "brand",
+	2: "model",
+	3: "unit_price",
+	4: "total_price",
+	5: "winner",
+}
+
+// Decode decodes AwardItemEvidenceRefs from json.
+func (s *AwardItemEvidenceRefs) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemEvidenceRefs to nil")
+	}
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "item":
+			if err := func() error {
+				s.Item.Reset()
+				if err := s.Item.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"item\"")
+			}
+		case "brand":
+			if err := func() error {
+				s.Brand.Reset()
+				if err := s.Brand.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brand\"")
+			}
+		case "model":
+			if err := func() error {
+				s.Model.Reset()
+				if err := s.Model.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"model\"")
+			}
+		case "unit_price":
+			if err := func() error {
+				s.UnitPrice.Reset()
+				if err := s.UnitPrice.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"unit_price\"")
+			}
+		case "total_price":
+			if err := func() error {
+				s.TotalPrice.Reset()
+				if err := s.TotalPrice.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"total_price\"")
+			}
+		case "winner":
+			if err := func() error {
+				s.Winner.Reset()
+				if err := s.Winner.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"winner\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode AwardItemEvidenceRefs")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *AwardItemEvidenceRefs) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemEvidenceRefs) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *AwardItemPriceGroup) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *AwardItemPriceGroup) encodeFields(e *jx.Encoder) {
+	{
+		if s.BrandCanonical.Set {
+			e.FieldStart("brand_canonical")
+			s.BrandCanonical.Encode(e)
+		}
+	}
+	{
+		if s.ModelNorm.Set {
+			e.FieldStart("model_norm")
+			s.ModelNorm.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("unit")
+		e.Str(s.Unit)
+	}
+	{
+		e.FieldStart("comparable_count")
+		e.Int64(s.ComparableCount)
+	}
+	{
+		e.FieldStart("distinct_project_count")
+		e.Int64(s.DistinctProjectCount)
+	}
+	{
+		e.FieldStart("min_unit_price_cny")
+		e.Float64(s.MinUnitPriceCny)
+	}
+	{
+		e.FieldStart("p25_unit_price_cny")
+		e.Float64(s.P25UnitPriceCny)
+	}
+	{
+		e.FieldStart("p50_unit_price_cny")
+		e.Float64(s.P50UnitPriceCny)
+	}
+	{
+		e.FieldStart("p75_unit_price_cny")
+		e.Float64(s.P75UnitPriceCny)
+	}
+	{
+		e.FieldStart("max_unit_price_cny")
+		e.Float64(s.MaxUnitPriceCny)
+	}
+	{
+		if s.TaxRegimeMix.Set {
+			e.FieldStart("tax_regime_mix")
+			s.TaxRegimeMix.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfAwardItemPriceGroup = [11]string{
+	0:  "brand_canonical",
+	1:  "model_norm",
+	2:  "unit",
+	3:  "comparable_count",
+	4:  "distinct_project_count",
+	5:  "min_unit_price_cny",
+	6:  "p25_unit_price_cny",
+	7:  "p50_unit_price_cny",
+	8:  "p75_unit_price_cny",
+	9:  "max_unit_price_cny",
+	10: "tax_regime_mix",
+}
+
+// Decode decodes AwardItemPriceGroup from json.
+func (s *AwardItemPriceGroup) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemPriceGroup to nil")
+	}
+	var requiredBitSet [2]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "brand_canonical":
+			if err := func() error {
+				s.BrandCanonical.Reset()
+				if err := s.BrandCanonical.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brand_canonical\"")
+			}
+		case "model_norm":
+			if err := func() error {
+				s.ModelNorm.Reset()
+				if err := s.ModelNorm.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"model_norm\"")
+			}
+		case "unit":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Str()
+				s.Unit = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"unit\"")
+			}
+		case "comparable_count":
+			requiredBitSet[0] |= 1 << 3
+			if err := func() error {
+				v, err := d.Int64()
+				s.ComparableCount = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"comparable_count\"")
+			}
+		case "distinct_project_count":
+			requiredBitSet[0] |= 1 << 4
+			if err := func() error {
+				v, err := d.Int64()
+				s.DistinctProjectCount = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"distinct_project_count\"")
+			}
+		case "min_unit_price_cny":
+			requiredBitSet[0] |= 1 << 5
+			if err := func() error {
+				v, err := d.Float64()
+				s.MinUnitPriceCny = float64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"min_unit_price_cny\"")
+			}
+		case "p25_unit_price_cny":
+			requiredBitSet[0] |= 1 << 6
+			if err := func() error {
+				v, err := d.Float64()
+				s.P25UnitPriceCny = float64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"p25_unit_price_cny\"")
+			}
+		case "p50_unit_price_cny":
+			requiredBitSet[0] |= 1 << 7
+			if err := func() error {
+				v, err := d.Float64()
+				s.P50UnitPriceCny = float64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"p50_unit_price_cny\"")
+			}
+		case "p75_unit_price_cny":
+			requiredBitSet[1] |= 1 << 0
+			if err := func() error {
+				v, err := d.Float64()
+				s.P75UnitPriceCny = float64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"p75_unit_price_cny\"")
+			}
+		case "max_unit_price_cny":
+			requiredBitSet[1] |= 1 << 1
+			if err := func() error {
+				v, err := d.Float64()
+				s.MaxUnitPriceCny = float64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"max_unit_price_cny\"")
+			}
+		case "tax_regime_mix":
+			if err := func() error {
+				s.TaxRegimeMix.Reset()
+				if err := s.TaxRegimeMix.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"tax_regime_mix\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode AwardItemPriceGroup")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [2]uint8{
+		0b11111100,
+		0b00000011,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfAwardItemPriceGroup) {
+					name = jsonFieldsNameOfAwardItemPriceGroup[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *AwardItemPriceGroup) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemPriceGroup) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s AwardItemPriceGroupTaxRegimeMix) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields implements json.Marshaler.
+func (s AwardItemPriceGroupTaxRegimeMix) encodeFields(e *jx.Encoder) {
+	for k, elem := range s {
+		e.FieldStart(k)
+
+		e.Int64(elem)
+	}
+}
+
+// Decode decodes AwardItemPriceGroupTaxRegimeMix from json.
+func (s *AwardItemPriceGroupTaxRegimeMix) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemPriceGroupTaxRegimeMix to nil")
+	}
+	m := s.init()
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		var elem int64
+		if err := func() error {
+			v, err := d.Int64()
+			elem = int64(v)
+			if err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			return errors.Wrapf(err, "decode field %q", k)
+		}
+		m[string(k)] = elem
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode AwardItemPriceGroupTaxRegimeMix")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s AwardItemPriceGroupTaxRegimeMix) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemPriceGroupTaxRegimeMix) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *AwardItemQuoteRecord) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *AwardItemQuoteRecord) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("quote_id")
+		e.Str(s.QuoteID)
+	}
+	{
+		e.FieldStart("notice_id")
+		e.Str(s.NoticeID)
+	}
+	{
+		e.FieldStart("notice_type")
+		s.NoticeType.Encode(e)
+	}
+	{
+		if s.ProjectID.Set {
+			e.FieldStart("project_id")
+			s.ProjectID.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("lot_key_norm")
+		e.Str(s.LotKeyNorm)
+	}
+	{
+		e.FieldStart("quote_source")
+		s.QuoteSource.Encode(e)
+	}
+	{
+		if s.AttachmentName.Set {
+			e.FieldStart("attachment_name")
+			s.AttachmentName.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("item_name")
+		e.Str(s.ItemName)
+	}
+	{
+		if s.BrandRaw.Set {
+			e.FieldStart("brand_raw")
+			s.BrandRaw.Encode(e)
+		}
+	}
+	{
+		if s.BrandCanonical.Set {
+			e.FieldStart("brand_canonical")
+			s.BrandCanonical.Encode(e)
+		}
+	}
+	{
+		if s.ModelRaw.Set {
+			e.FieldStart("model_raw")
+			s.ModelRaw.Encode(e)
+		}
+	}
+	{
+		if s.ModelNorm.Set {
+			e.FieldStart("model_norm")
+			s.ModelNorm.Encode(e)
+		}
+	}
+	{
+		if s.SpecRaw.Set {
+			e.FieldStart("spec_raw")
+			s.SpecRaw.Encode(e)
+		}
+	}
+	{
+		if s.ManufacturerName.Set {
+			e.FieldStart("manufacturer_name")
+			s.ManufacturerName.Encode(e)
+		}
+	}
+	{
+		if s.ManufacturerOrgID.Set {
+			e.FieldStart("manufacturer_org_id")
+			s.ManufacturerOrgID.Encode(e)
+		}
+	}
+	{
+		if s.WinnerName.Set {
+			e.FieldStart("winner_name")
+			s.WinnerName.Encode(e)
+		}
+	}
+	{
+		if s.WinnerOrgID.Set {
+			e.FieldStart("winner_org_id")
+			s.WinnerOrgID.Encode(e)
+		}
+	}
+	{
+		if s.BuyerName.Set {
+			e.FieldStart("buyer_name")
+			s.BuyerName.Encode(e)
+		}
+	}
+	{
+		if s.BuyerOrgID.Set {
+			e.FieldStart("buyer_org_id")
+			s.BuyerOrgID.Encode(e)
+		}
+	}
+	{
+		if s.RegionCode.Set {
+			e.FieldStart("region_code")
+			s.RegionCode.Encode(e)
+		}
+	}
+	{
+		if s.ProvinceCode.Set {
+			e.FieldStart("province_code")
+			s.ProvinceCode.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("categories")
+		e.ArrStart()
+		for _, elem := range s.Categories {
+			e.Str(elem)
+		}
+		e.ArrEnd()
+	}
+	{
+		if s.PublishedAt.Set {
+			e.FieldStart("published_at")
+			s.PublishedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		e.FieldStart("observed_at")
+		json.EncodeDateTime(e, s.ObservedAt)
+	}
+	{
+		if s.QuantityValue.Set {
+			e.FieldStart("quantity_value")
+			s.QuantityValue.Encode(e)
+		}
+	}
+	{
+		if s.QuantityUnitRaw.Set {
+			e.FieldStart("quantity_unit_raw")
+			s.QuantityUnitRaw.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("quantity_unit_norm")
+		e.Str(s.QuantityUnitNorm)
+	}
+	{
+		if s.UnitPriceCny.Set {
+			e.FieldStart("unit_price_cny")
+			s.UnitPriceCny.Encode(e)
+		}
+	}
+	{
+		if s.UnitPriceUnitRaw.Set {
+			e.FieldStart("unit_price_unit_raw")
+			s.UnitPriceUnitRaw.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("unit_price_unit_norm")
+		e.Str(s.UnitPriceUnitNorm)
+	}
+	{
+		if s.TotalPriceCny.Set {
+			e.FieldStart("total_price_cny")
+			s.TotalPriceCny.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("tax_regime")
+		s.TaxRegime.Encode(e)
+	}
+	{
+		if s.DeliveryScope.Set {
+			e.FieldStart("delivery_scope")
+			s.DeliveryScope.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("price_basis")
+		s.PriceBasis.Encode(e)
+	}
+	{
+		e.FieldStart("is_comparable_unit_price")
+		e.Bool(s.IsComparableUnitPrice)
+	}
+	{
+		e.FieldStart("comparability_reason")
+		e.Str(s.ComparabilityReason)
+	}
+	{
+		e.FieldStart("arithmetic_checked")
+		e.Bool(s.ArithmeticChecked)
+	}
+	{
+		if s.ArithmeticConsistent.Set {
+			e.FieldStart("arithmetic_consistent")
+			s.ArithmeticConsistent.Encode(e)
+		}
+	}
+	{
+		if s.EvidenceRefs.Set {
+			e.FieldStart("evidence_refs")
+			s.EvidenceRefs.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfAwardItemQuoteRecord = [39]string{
+	0:  "quote_id",
+	1:  "notice_id",
+	2:  "notice_type",
+	3:  "project_id",
+	4:  "lot_key_norm",
+	5:  "quote_source",
+	6:  "attachment_name",
+	7:  "item_name",
+	8:  "brand_raw",
+	9:  "brand_canonical",
+	10: "model_raw",
+	11: "model_norm",
+	12: "spec_raw",
+	13: "manufacturer_name",
+	14: "manufacturer_org_id",
+	15: "winner_name",
+	16: "winner_org_id",
+	17: "buyer_name",
+	18: "buyer_org_id",
+	19: "region_code",
+	20: "province_code",
+	21: "categories",
+	22: "published_at",
+	23: "observed_at",
+	24: "quantity_value",
+	25: "quantity_unit_raw",
+	26: "quantity_unit_norm",
+	27: "unit_price_cny",
+	28: "unit_price_unit_raw",
+	29: "unit_price_unit_norm",
+	30: "total_price_cny",
+	31: "tax_regime",
+	32: "delivery_scope",
+	33: "price_basis",
+	34: "is_comparable_unit_price",
+	35: "comparability_reason",
+	36: "arithmetic_checked",
+	37: "arithmetic_consistent",
+	38: "evidence_refs",
+}
+
+// Decode decodes AwardItemQuoteRecord from json.
+func (s *AwardItemQuoteRecord) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemQuoteRecord to nil")
+	}
+	var requiredBitSet [5]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "quote_id":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Str()
+				s.QuoteID = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"quote_id\"")
+			}
+		case "notice_id":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Str()
+				s.NoticeID = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_id\"")
+			}
+		case "notice_type":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				if err := s.NoticeType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_type\"")
+			}
+		case "project_id":
+			if err := func() error {
+				s.ProjectID.Reset()
+				if err := s.ProjectID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_id\"")
+			}
+		case "lot_key_norm":
+			requiredBitSet[0] |= 1 << 4
+			if err := func() error {
+				v, err := d.Str()
+				s.LotKeyNorm = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"lot_key_norm\"")
+			}
+		case "quote_source":
+			requiredBitSet[0] |= 1 << 5
+			if err := func() error {
+				if err := s.QuoteSource.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"quote_source\"")
+			}
+		case "attachment_name":
+			if err := func() error {
+				s.AttachmentName.Reset()
+				if err := s.AttachmentName.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"attachment_name\"")
+			}
+		case "item_name":
+			requiredBitSet[0] |= 1 << 7
+			if err := func() error {
+				v, err := d.Str()
+				s.ItemName = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"item_name\"")
+			}
+		case "brand_raw":
+			if err := func() error {
+				s.BrandRaw.Reset()
+				if err := s.BrandRaw.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brand_raw\"")
+			}
+		case "brand_canonical":
+			if err := func() error {
+				s.BrandCanonical.Reset()
+				if err := s.BrandCanonical.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brand_canonical\"")
+			}
+		case "model_raw":
+			if err := func() error {
+				s.ModelRaw.Reset()
+				if err := s.ModelRaw.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"model_raw\"")
+			}
+		case "model_norm":
+			if err := func() error {
+				s.ModelNorm.Reset()
+				if err := s.ModelNorm.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"model_norm\"")
+			}
+		case "spec_raw":
+			if err := func() error {
+				s.SpecRaw.Reset()
+				if err := s.SpecRaw.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"spec_raw\"")
+			}
+		case "manufacturer_name":
+			if err := func() error {
+				s.ManufacturerName.Reset()
+				if err := s.ManufacturerName.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"manufacturer_name\"")
+			}
+		case "manufacturer_org_id":
+			if err := func() error {
+				s.ManufacturerOrgID.Reset()
+				if err := s.ManufacturerOrgID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"manufacturer_org_id\"")
+			}
+		case "winner_name":
+			if err := func() error {
+				s.WinnerName.Reset()
+				if err := s.WinnerName.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"winner_name\"")
+			}
+		case "winner_org_id":
+			if err := func() error {
+				s.WinnerOrgID.Reset()
+				if err := s.WinnerOrgID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"winner_org_id\"")
+			}
+		case "buyer_name":
+			if err := func() error {
+				s.BuyerName.Reset()
+				if err := s.BuyerName.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"buyer_name\"")
+			}
+		case "buyer_org_id":
+			if err := func() error {
+				s.BuyerOrgID.Reset()
+				if err := s.BuyerOrgID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"buyer_org_id\"")
+			}
+		case "region_code":
+			if err := func() error {
+				s.RegionCode.Reset()
+				if err := s.RegionCode.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"region_code\"")
+			}
+		case "province_code":
+			if err := func() error {
+				s.ProvinceCode.Reset()
+				if err := s.ProvinceCode.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"province_code\"")
+			}
+		case "categories":
+			requiredBitSet[2] |= 1 << 5
+			if err := func() error {
+				s.Categories = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Categories = append(s.Categories, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"categories\"")
+			}
+		case "published_at":
+			if err := func() error {
+				s.PublishedAt.Reset()
+				if err := s.PublishedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"published_at\"")
+			}
+		case "observed_at":
+			requiredBitSet[2] |= 1 << 7
+			if err := func() error {
+				v, err := json.DecodeDateTime(d)
+				s.ObservedAt = v
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"observed_at\"")
+			}
+		case "quantity_value":
+			if err := func() error {
+				s.QuantityValue.Reset()
+				if err := s.QuantityValue.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"quantity_value\"")
+			}
+		case "quantity_unit_raw":
+			if err := func() error {
+				s.QuantityUnitRaw.Reset()
+				if err := s.QuantityUnitRaw.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"quantity_unit_raw\"")
+			}
+		case "quantity_unit_norm":
+			requiredBitSet[3] |= 1 << 2
+			if err := func() error {
+				v, err := d.Str()
+				s.QuantityUnitNorm = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"quantity_unit_norm\"")
+			}
+		case "unit_price_cny":
+			if err := func() error {
+				s.UnitPriceCny.Reset()
+				if err := s.UnitPriceCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"unit_price_cny\"")
+			}
+		case "unit_price_unit_raw":
+			if err := func() error {
+				s.UnitPriceUnitRaw.Reset()
+				if err := s.UnitPriceUnitRaw.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"unit_price_unit_raw\"")
+			}
+		case "unit_price_unit_norm":
+			requiredBitSet[3] |= 1 << 5
+			if err := func() error {
+				v, err := d.Str()
+				s.UnitPriceUnitNorm = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"unit_price_unit_norm\"")
+			}
+		case "total_price_cny":
+			if err := func() error {
+				s.TotalPriceCny.Reset()
+				if err := s.TotalPriceCny.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"total_price_cny\"")
+			}
+		case "tax_regime":
+			requiredBitSet[3] |= 1 << 7
+			if err := func() error {
+				if err := s.TaxRegime.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"tax_regime\"")
+			}
+		case "delivery_scope":
+			if err := func() error {
+				s.DeliveryScope.Reset()
+				if err := s.DeliveryScope.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"delivery_scope\"")
+			}
+		case "price_basis":
+			requiredBitSet[4] |= 1 << 1
+			if err := func() error {
+				if err := s.PriceBasis.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"price_basis\"")
+			}
+		case "is_comparable_unit_price":
+			requiredBitSet[4] |= 1 << 2
+			if err := func() error {
+				v, err := d.Bool()
+				s.IsComparableUnitPrice = bool(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"is_comparable_unit_price\"")
+			}
+		case "comparability_reason":
+			requiredBitSet[4] |= 1 << 3
+			if err := func() error {
+				v, err := d.Str()
+				s.ComparabilityReason = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"comparability_reason\"")
+			}
+		case "arithmetic_checked":
+			requiredBitSet[4] |= 1 << 4
+			if err := func() error {
+				v, err := d.Bool()
+				s.ArithmeticChecked = bool(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"arithmetic_checked\"")
+			}
+		case "arithmetic_consistent":
+			if err := func() error {
+				s.ArithmeticConsistent.Reset()
+				if err := s.ArithmeticConsistent.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"arithmetic_consistent\"")
+			}
+		case "evidence_refs":
+			if err := func() error {
+				s.EvidenceRefs.Reset()
+				if err := s.EvidenceRefs.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"evidence_refs\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode AwardItemQuoteRecord")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [5]uint8{
+		0b10110111,
+		0b00000000,
+		0b10100000,
+		0b10100100,
+		0b00011110,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfAwardItemQuoteRecord) {
+					name = jsonFieldsNameOfAwardItemQuoteRecord[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *AwardItemQuoteRecord) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemQuoteRecord) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes AwardItemQuoteRecordNoticeType as json.
+func (s AwardItemQuoteRecordNoticeType) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes AwardItemQuoteRecordNoticeType from json.
+func (s *AwardItemQuoteRecordNoticeType) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemQuoteRecordNoticeType to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch AwardItemQuoteRecordNoticeType(v) {
+	case AwardItemQuoteRecordNoticeTypeAward:
+		*s = AwardItemQuoteRecordNoticeTypeAward
+	case AwardItemQuoteRecordNoticeTypeContract:
+		*s = AwardItemQuoteRecordNoticeTypeContract
+	default:
+		*s = AwardItemQuoteRecordNoticeType(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s AwardItemQuoteRecordNoticeType) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemQuoteRecordNoticeType) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes AwardItemQuoteRecordPriceBasis as json.
+func (s AwardItemQuoteRecordPriceBasis) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes AwardItemQuoteRecordPriceBasis from json.
+func (s *AwardItemQuoteRecordPriceBasis) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemQuoteRecordPriceBasis to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch AwardItemQuoteRecordPriceBasis(v) {
+	case AwardItemQuoteRecordPriceBasisExplicitUnitPrice:
+		*s = AwardItemQuoteRecordPriceBasisExplicitUnitPrice
+	case AwardItemQuoteRecordPriceBasisExplicitQty1ItemTotal:
+		*s = AwardItemQuoteRecordPriceBasisExplicitQty1ItemTotal
+	case AwardItemQuoteRecordPriceBasisLineTotalOnly:
+		*s = AwardItemQuoteRecordPriceBasisLineTotalOnly
+	case AwardItemQuoteRecordPriceBasisUnpriced:
+		*s = AwardItemQuoteRecordPriceBasisUnpriced
+	default:
+		*s = AwardItemQuoteRecordPriceBasis(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s AwardItemQuoteRecordPriceBasis) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemQuoteRecordPriceBasis) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes AwardItemQuoteRecordQuoteSource as json.
+func (s AwardItemQuoteRecordQuoteSource) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes AwardItemQuoteRecordQuoteSource from json.
+func (s *AwardItemQuoteRecordQuoteSource) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemQuoteRecordQuoteSource to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch AwardItemQuoteRecordQuoteSource(v) {
+	case AwardItemQuoteRecordQuoteSourceBodyItem:
+		*s = AwardItemQuoteRecordQuoteSourceBodyItem
+	case AwardItemQuoteRecordQuoteSourceContractItem:
+		*s = AwardItemQuoteRecordQuoteSourceContractItem
+	case AwardItemQuoteRecordQuoteSourceBoqAttachment:
+		*s = AwardItemQuoteRecordQuoteSourceBoqAttachment
+	default:
+		*s = AwardItemQuoteRecordQuoteSource(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s AwardItemQuoteRecordQuoteSource) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemQuoteRecordQuoteSource) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes AwardItemQuoteRecordTaxRegime as json.
+func (s AwardItemQuoteRecordTaxRegime) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes AwardItemQuoteRecordTaxRegime from json.
+func (s *AwardItemQuoteRecordTaxRegime) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemQuoteRecordTaxRegime to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch AwardItemQuoteRecordTaxRegime(v) {
+	case AwardItemQuoteRecordTaxRegimeTaxIncluded:
+		*s = AwardItemQuoteRecordTaxRegimeTaxIncluded
+	case AwardItemQuoteRecordTaxRegimeTaxExcluded:
+		*s = AwardItemQuoteRecordTaxRegimeTaxExcluded
+	case AwardItemQuoteRecordTaxRegimeVatRateStated:
+		*s = AwardItemQuoteRecordTaxRegimeVatRateStated
+	case AwardItemQuoteRecordTaxRegimeUnknown:
+		*s = AwardItemQuoteRecordTaxRegimeUnknown
+	default:
+		*s = AwardItemQuoteRecordTaxRegime(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s AwardItemQuoteRecordTaxRegime) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemQuoteRecordTaxRegime) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *AwardItemSearchRead) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *AwardItemSearchRead) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("total_quotes")
+		e.Int64(s.TotalQuotes)
+	}
+	{
+		e.FieldStart("comparable_quotes")
+		e.Int64(s.ComparableQuotes)
+	}
+	{
+		e.FieldStart("distinct_project_count")
+		e.Int64(s.DistinctProjectCount)
+	}
+	{
+		e.FieldStart("matched_source_count")
+		e.Int64(s.MatchedSourceCount)
+	}
+	{
+		e.FieldStart("quote_source_breakdown")
+		s.QuoteSourceBreakdown.Encode(e)
+	}
+	{
+		e.FieldStart("unit_distribution")
+		s.UnitDistribution.Encode(e)
+	}
+	{
+		e.FieldStart("date_bounds")
+		s.DateBounds.Encode(e)
+	}
+	{
+		e.FieldStart("region_bounds")
+		e.ArrStart()
+		for _, elem := range s.RegionBounds {
+			e.Str(elem)
+		}
+		e.ArrEnd()
+	}
+	{
+		e.FieldStart("price_groups")
+		e.ArrStart()
+		for _, elem := range s.PriceGroups {
+			elem.Encode(e)
+		}
+		e.ArrEnd()
+	}
+	{
+		e.FieldStart("items")
+		e.ArrStart()
+		for _, elem := range s.Items {
+			elem.Encode(e)
+		}
+		e.ArrEnd()
+	}
+	{
+		e.FieldStart("has_more")
+		e.Bool(s.HasMore)
+	}
+}
+
+var jsonFieldsNameOfAwardItemSearchRead = [11]string{
+	0:  "total_quotes",
+	1:  "comparable_quotes",
+	2:  "distinct_project_count",
+	3:  "matched_source_count",
+	4:  "quote_source_breakdown",
+	5:  "unit_distribution",
+	6:  "date_bounds",
+	7:  "region_bounds",
+	8:  "price_groups",
+	9:  "items",
+	10: "has_more",
+}
+
+// Decode decodes AwardItemSearchRead from json.
+func (s *AwardItemSearchRead) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemSearchRead to nil")
+	}
+	var requiredBitSet [2]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "total_quotes":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Int64()
+				s.TotalQuotes = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"total_quotes\"")
+			}
+		case "comparable_quotes":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Int64()
+				s.ComparableQuotes = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"comparable_quotes\"")
+			}
+		case "distinct_project_count":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Int64()
+				s.DistinctProjectCount = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"distinct_project_count\"")
+			}
+		case "matched_source_count":
+			requiredBitSet[0] |= 1 << 3
+			if err := func() error {
+				v, err := d.Int64()
+				s.MatchedSourceCount = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"matched_source_count\"")
+			}
+		case "quote_source_breakdown":
+			requiredBitSet[0] |= 1 << 4
+			if err := func() error {
+				if err := s.QuoteSourceBreakdown.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"quote_source_breakdown\"")
+			}
+		case "unit_distribution":
+			requiredBitSet[0] |= 1 << 5
+			if err := func() error {
+				if err := s.UnitDistribution.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"unit_distribution\"")
+			}
+		case "date_bounds":
+			requiredBitSet[0] |= 1 << 6
+			if err := func() error {
+				if err := s.DateBounds.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"date_bounds\"")
+			}
+		case "region_bounds":
+			requiredBitSet[0] |= 1 << 7
+			if err := func() error {
+				s.RegionBounds = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.RegionBounds = append(s.RegionBounds, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"region_bounds\"")
+			}
+		case "price_groups":
+			requiredBitSet[1] |= 1 << 0
+			if err := func() error {
+				s.PriceGroups = make([]AwardItemPriceGroup, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem AwardItemPriceGroup
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.PriceGroups = append(s.PriceGroups, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"price_groups\"")
+			}
+		case "items":
+			requiredBitSet[1] |= 1 << 1
+			if err := func() error {
+				s.Items = make([]AwardItemQuoteRecord, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem AwardItemQuoteRecord
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.Items = append(s.Items, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"items\"")
+			}
+		case "has_more":
+			requiredBitSet[1] |= 1 << 2
+			if err := func() error {
+				v, err := d.Bool()
+				s.HasMore = bool(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"has_more\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode AwardItemSearchRead")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [2]uint8{
+		0b11111111,
+		0b00000111,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfAwardItemSearchRead) {
+					name = jsonFieldsNameOfAwardItemSearchRead[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *AwardItemSearchRead) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemSearchRead) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s AwardItemSearchReadQuoteSourceBreakdown) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields implements json.Marshaler.
+func (s AwardItemSearchReadQuoteSourceBreakdown) encodeFields(e *jx.Encoder) {
+	for k, elem := range s {
+		e.FieldStart(k)
+
+		e.Int64(elem)
+	}
+}
+
+// Decode decodes AwardItemSearchReadQuoteSourceBreakdown from json.
+func (s *AwardItemSearchReadQuoteSourceBreakdown) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemSearchReadQuoteSourceBreakdown to nil")
+	}
+	m := s.init()
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		var elem int64
+		if err := func() error {
+			v, err := d.Int64()
+			elem = int64(v)
+			if err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			return errors.Wrapf(err, "decode field %q", k)
+		}
+		m[string(k)] = elem
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode AwardItemSearchReadQuoteSourceBreakdown")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s AwardItemSearchReadQuoteSourceBreakdown) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemSearchReadQuoteSourceBreakdown) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s AwardItemSearchReadUnitDistribution) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields implements json.Marshaler.
+func (s AwardItemSearchReadUnitDistribution) encodeFields(e *jx.Encoder) {
+	for k, elem := range s {
+		e.FieldStart(k)
+
+		e.Int64(elem)
+	}
+}
+
+// Decode decodes AwardItemSearchReadUnitDistribution from json.
+func (s *AwardItemSearchReadUnitDistribution) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemSearchReadUnitDistribution to nil")
+	}
+	m := s.init()
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		var elem int64
+		if err := func() error {
+			v, err := d.Int64()
+			elem = int64(v)
+			if err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			return errors.Wrapf(err, "decode field %q", k)
+		}
+		m[string(k)] = elem
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode AwardItemSearchReadUnitDistribution")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s AwardItemSearchReadUnitDistribution) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemSearchReadUnitDistribution) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *AwardItemSearchRequest) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *AwardItemSearchRequest) encodeFields(e *jx.Encoder) {
+	{
+		if s.Query.Set {
+			e.FieldStart("query")
+			s.Query.Encode(e)
+		}
+	}
+	{
+		if s.Brand.Set {
+			e.FieldStart("brand")
+			s.Brand.Encode(e)
+		}
+	}
+	{
+		if s.Model.Set {
+			e.FieldStart("model")
+			s.Model.Encode(e)
+		}
+	}
+	{
+		if s.Category.Set {
+			e.FieldStart("category")
+			s.Category.Encode(e)
+		}
+	}
+	{
+		if s.Region.Set {
+			e.FieldStart("region")
+			s.Region.Encode(e)
+		}
+	}
+	{
+		if s.Buyer.Set {
+			e.FieldStart("buyer")
+			s.Buyer.Encode(e)
+		}
+	}
+	{
+		if s.Winner.Set {
+			e.FieldStart("winner")
+			s.Winner.Encode(e)
+		}
+	}
+	{
+		if s.Unit.Set {
+			e.FieldStart("unit")
+			s.Unit.Encode(e)
+		}
+	}
+	{
+		if s.TaxRegime.Set {
+			e.FieldStart("tax_regime")
+			s.TaxRegime.Encode(e)
+		}
+	}
+	{
+		if s.QuoteSources != nil {
+			e.FieldStart("quote_sources")
+			e.ArrStart()
+			for _, elem := range s.QuoteSources {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.DateFrom.Set {
+			e.FieldStart("date_from")
+			s.DateFrom.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DateTo.Set {
+			e.FieldStart("date_to")
+			s.DateTo.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.ComparableOnly.Set {
+			e.FieldStart("comparable_only")
+			s.ComparableOnly.Encode(e)
+		}
+	}
+	{
+		if s.Sort.Set {
+			e.FieldStart("sort")
+			s.Sort.Encode(e)
+		}
+	}
+	{
+		if s.Limit.Set {
+			e.FieldStart("limit")
+			s.Limit.Encode(e)
+		}
+	}
+	{
+		if s.Offset.Set {
+			e.FieldStart("offset")
+			s.Offset.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfAwardItemSearchRequest = [16]string{
+	0:  "query",
+	1:  "brand",
+	2:  "model",
+	3:  "category",
+	4:  "region",
+	5:  "buyer",
+	6:  "winner",
+	7:  "unit",
+	8:  "tax_regime",
+	9:  "quote_sources",
+	10: "date_from",
+	11: "date_to",
+	12: "comparable_only",
+	13: "sort",
+	14: "limit",
+	15: "offset",
+}
+
+// Decode decodes AwardItemSearchRequest from json.
+func (s *AwardItemSearchRequest) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemSearchRequest to nil")
+	}
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "query":
+			if err := func() error {
+				s.Query.Reset()
+				if err := s.Query.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"query\"")
+			}
+		case "brand":
+			if err := func() error {
+				s.Brand.Reset()
+				if err := s.Brand.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brand\"")
+			}
+		case "model":
+			if err := func() error {
+				s.Model.Reset()
+				if err := s.Model.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"model\"")
+			}
+		case "category":
+			if err := func() error {
+				s.Category.Reset()
+				if err := s.Category.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"category\"")
+			}
+		case "region":
+			if err := func() error {
+				s.Region.Reset()
+				if err := s.Region.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"region\"")
+			}
+		case "buyer":
+			if err := func() error {
+				s.Buyer.Reset()
+				if err := s.Buyer.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"buyer\"")
+			}
+		case "winner":
+			if err := func() error {
+				s.Winner.Reset()
+				if err := s.Winner.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"winner\"")
+			}
+		case "unit":
+			if err := func() error {
+				s.Unit.Reset()
+				if err := s.Unit.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"unit\"")
+			}
+		case "tax_regime":
+			if err := func() error {
+				s.TaxRegime.Reset()
+				if err := s.TaxRegime.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"tax_regime\"")
+			}
+		case "quote_sources":
+			if err := func() error {
+				s.QuoteSources = make([]AwardItemSearchRequestQuoteSourcesItem, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem AwardItemSearchRequestQuoteSourcesItem
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.QuoteSources = append(s.QuoteSources, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"quote_sources\"")
+			}
+		case "date_from":
+			if err := func() error {
+				s.DateFrom.Reset()
+				if err := s.DateFrom.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"date_from\"")
+			}
+		case "date_to":
+			if err := func() error {
+				s.DateTo.Reset()
+				if err := s.DateTo.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"date_to\"")
+			}
+		case "comparable_only":
+			if err := func() error {
+				s.ComparableOnly.Reset()
+				if err := s.ComparableOnly.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"comparable_only\"")
+			}
+		case "sort":
+			if err := func() error {
+				s.Sort.Reset()
+				if err := s.Sort.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"sort\"")
+			}
+		case "limit":
+			if err := func() error {
+				s.Limit.Reset()
+				if err := s.Limit.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"limit\"")
+			}
+		case "offset":
+			if err := func() error {
+				s.Offset.Reset()
+				if err := s.Offset.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"offset\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode AwardItemSearchRequest")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *AwardItemSearchRequest) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemSearchRequest) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes AwardItemSearchRequestQuoteSourcesItem as json.
+func (s AwardItemSearchRequestQuoteSourcesItem) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes AwardItemSearchRequestQuoteSourcesItem from json.
+func (s *AwardItemSearchRequestQuoteSourcesItem) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemSearchRequestQuoteSourcesItem to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch AwardItemSearchRequestQuoteSourcesItem(v) {
+	case AwardItemSearchRequestQuoteSourcesItemBodyItem:
+		*s = AwardItemSearchRequestQuoteSourcesItemBodyItem
+	case AwardItemSearchRequestQuoteSourcesItemContractItem:
+		*s = AwardItemSearchRequestQuoteSourcesItemContractItem
+	case AwardItemSearchRequestQuoteSourcesItemBoqAttachment:
+		*s = AwardItemSearchRequestQuoteSourcesItemBoqAttachment
+	default:
+		*s = AwardItemSearchRequestQuoteSourcesItem(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s AwardItemSearchRequestQuoteSourcesItem) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemSearchRequestQuoteSourcesItem) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes AwardItemSearchRequestSort as json.
+func (s AwardItemSearchRequestSort) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes AwardItemSearchRequestSort from json.
+func (s *AwardItemSearchRequestSort) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemSearchRequestSort to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch AwardItemSearchRequestSort(v) {
+	case AwardItemSearchRequestSortPublishedDesc:
+		*s = AwardItemSearchRequestSortPublishedDesc
+	case AwardItemSearchRequestSortUnitPriceAsc:
+		*s = AwardItemSearchRequestSortUnitPriceAsc
+	case AwardItemSearchRequestSortUnitPriceDesc:
+		*s = AwardItemSearchRequestSortUnitPriceDesc
+	default:
+		*s = AwardItemSearchRequestSort(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s AwardItemSearchRequestSort) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemSearchRequestSort) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes AwardItemSearchRequestTaxRegime as json.
+func (s AwardItemSearchRequestTaxRegime) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes AwardItemSearchRequestTaxRegime from json.
+func (s *AwardItemSearchRequestTaxRegime) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AwardItemSearchRequestTaxRegime to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch AwardItemSearchRequestTaxRegime(v) {
+	case AwardItemSearchRequestTaxRegimeTaxIncluded:
+		*s = AwardItemSearchRequestTaxRegimeTaxIncluded
+	case AwardItemSearchRequestTaxRegimeTaxExcluded:
+		*s = AwardItemSearchRequestTaxRegimeTaxExcluded
+	case AwardItemSearchRequestTaxRegimeVatRateStated:
+		*s = AwardItemSearchRequestTaxRegimeVatRateStated
+	case AwardItemSearchRequestTaxRegimeUnknown:
+		*s = AwardItemSearchRequestTaxRegimeUnknown
+	default:
+		*s = AwardItemSearchRequestTaxRegime(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s AwardItemSearchRequestTaxRegime) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AwardItemSearchRequestTaxRegime) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
 func (s *Basis) Encode(e *jx.Encoder) {
 	e.ObjStart()
 	s.encodeFields(e)
@@ -10704,6 +13037,139 @@ func (s *NoticeChunkRequest) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *NoticeChunkRequest) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes AwardItemEvidenceRefs as json.
+func (o OptAwardItemEvidenceRefs) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes AwardItemEvidenceRefs from json.
+func (o *OptAwardItemEvidenceRefs) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptAwardItemEvidenceRefs to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptAwardItemEvidenceRefs) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptAwardItemEvidenceRefs) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes AwardItemPriceGroupTaxRegimeMix as json.
+func (o OptAwardItemPriceGroupTaxRegimeMix) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes AwardItemPriceGroupTaxRegimeMix from json.
+func (o *OptAwardItemPriceGroupTaxRegimeMix) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptAwardItemPriceGroupTaxRegimeMix to nil")
+	}
+	o.Set = true
+	o.Value = make(AwardItemPriceGroupTaxRegimeMix)
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptAwardItemPriceGroupTaxRegimeMix) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptAwardItemPriceGroupTaxRegimeMix) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes AwardItemSearchRequestSort as json.
+func (o OptAwardItemSearchRequestSort) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes AwardItemSearchRequestSort from json.
+func (o *OptAwardItemSearchRequestSort) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptAwardItemSearchRequestSort to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptAwardItemSearchRequestSort) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptAwardItemSearchRequestSort) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes AwardItemSearchRequestTaxRegime as json.
+func (o OptAwardItemSearchRequestTaxRegime) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes AwardItemSearchRequestTaxRegime from json.
+func (o *OptAwardItemSearchRequestTaxRegime) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptAwardItemSearchRequestTaxRegime to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptAwardItemSearchRequestTaxRegime) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptAwardItemSearchRequestTaxRegime) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

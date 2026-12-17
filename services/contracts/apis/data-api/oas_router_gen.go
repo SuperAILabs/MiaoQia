@@ -47,6 +47,9 @@ var (
 	rn15AllowedHeaders = map[string]string{
 		"POST": "Content-Type",
 	}
+	rn16AllowedHeaders = map[string]string{
+		"POST": "Content-Type",
+	}
 )
 
 func (s *Server) cutPrefix(path string) (string, bool) {
@@ -420,6 +423,31 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						s.notAllowed(w, r, notAllowedParams{
 							allowedMethods: "POST",
 							allowedHeaders: rn15AllowedHeaders,
+							acceptPost:     "application/json",
+							acceptPatch:    "",
+						})
+					}
+
+					return
+				}
+
+			case 's': // Prefix: "search-award-items"
+
+				if l := len("search-award-items"); len(elem) >= l && elem[0:l] == "search-award-items" {
+					elem = elem[l:]
+				} else {
+					break
+				}
+
+				if len(elem) == 0 {
+					// Leaf node.
+					switch r.Method {
+					case "POST":
+						s.handleSearchAwardItemsRequest([0]string{}, elemIsEscaped, w, r)
+					default:
+						s.notAllowed(w, r, notAllowedParams{
+							allowedMethods: "POST",
+							allowedHeaders: rn16AllowedHeaders,
 							acceptPost:     "application/json",
 							acceptPatch:    "",
 						})
@@ -849,6 +877,31 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 						r.operationID = "resolveEvidence"
 						r.operationGroup = ""
 						r.pathPattern = "/internal/v1/data/resolve-evidence"
+						r.args = args
+						r.count = 0
+						return r, true
+					default:
+						return
+					}
+				}
+
+			case 's': // Prefix: "search-award-items"
+
+				if l := len("search-award-items"); len(elem) >= l && elem[0:l] == "search-award-items" {
+					elem = elem[l:]
+				} else {
+					break
+				}
+
+				if len(elem) == 0 {
+					// Leaf node.
+					switch method {
+					case "POST":
+						r.name = SearchAwardItemsOperation
+						r.summary = "检索公共可比中标/合同 SKU 报价记录与分位统计"
+						r.operationID = "searchAwardItems"
+						r.operationGroup = ""
+						r.pathPattern = "/internal/v1/data/search-award-items"
 						r.args = args
 						r.count = 0
 						return r, true

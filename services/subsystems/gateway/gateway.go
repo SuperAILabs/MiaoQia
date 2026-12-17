@@ -119,6 +119,7 @@ var publicRoutes = []string{
 	"GET /v1/organizations/lookup",
 	"GET /v1/search/presets",
 	"GET /v1/capabilities",
+	"POST /v1/award-items/search",
 }
 
 // Adapters 是对象页的出站端口与业务时钟。零值字段使用缺省：数据平面与证据为未接入（api.NotWired），覆盖判断为 commerce 的
@@ -129,6 +130,7 @@ type Adapters struct {
 	Entitlements api.Entitlements
 	Capabilities api.CapabilitiesReader
 	SearchIndex  api.SearchIndexReader
+	AwardItems   api.AwardItemSearcher
 	Now          func() time.Time
 }
 
@@ -145,11 +147,13 @@ func ModuleWith(adapters Adapters) runtime.Module {
 		Entitlements: adapters.Entitlements,
 		Capabilities: adapters.Capabilities,
 		SearchIndex:  adapters.SearchIndex,
+		AwardItems:   adapters.AwardItems,
 		Now:          adapters.Now,
 	}
 	publicFromDataAPI := svc.Public == nil
 	evidenceFromDataAPI := svc.Evidence == nil
 	capabilitiesFromDataAPI := svc.Capabilities == nil
+	awardItemsFromDataAPI := svc.AwardItems == nil
 	searchIndexFromRemote := svc.SearchIndex == nil
 	if svc.Public == nil {
 		svc.Public = api.NotWired{}
@@ -189,7 +193,7 @@ func ModuleWith(adapters Adapters) runtime.Module {
 				}
 				svc.Entitlements = bff.CommerceCoverage{Coverage: coverage}
 			}
-			if publicFromDataAPI || evidenceFromDataAPI || capabilitiesFromDataAPI {
+			if publicFromDataAPI || evidenceFromDataAPI || capabilitiesFromDataAPI || awardItemsFromDataAPI {
 				client, err := dataAPIClient(env)
 				if err != nil {
 					return err
@@ -210,6 +214,9 @@ func ModuleWith(adapters Adapters) runtime.Module {
 					}
 					if capabilitiesFromDataAPI {
 						svc.Capabilities = dataplane.CapabilitiesAdapter{Data: client}
+					}
+					if awardItemsFromDataAPI {
+						svc.AwardItems = dataplane.AwardItemSearcherAdapter{Data: client}
 					}
 				}
 			}
@@ -256,7 +263,7 @@ func mountPublicRoutes(public *http.ServeMux, pub http.Handler) {
 				w.Header().Set("Cache-Control", "no-store")
 				pub.ServeHTTP(w, r)
 			})
-		case "GET /v1/capabilities":
+		case "GET /v1/capabilities", "POST /v1/award-items/search":
 			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Cache-Control", "no-store")
 				authz := strings.TrimSpace(r.Header.Get("Authorization"))

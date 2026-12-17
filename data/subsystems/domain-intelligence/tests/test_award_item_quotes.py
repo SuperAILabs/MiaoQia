@@ -456,3 +456,199 @@ def test_award_item_quotes_pg_lifecycle_supersession_retraction_and_inv01(plane)
         bf = backfill_body_item_quotes(dom_db, batch_size=50, dry_run=False)
     assert bf["notices_scanned"] == 1
     assert bf["quotes_written"] == 1
+
+
+def test_search_award_items_pg_percentiles_filters_and_live_revocation(plane) -> None:
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.domain_intelligence.application.read_transport import routes
+
+    evd_db, dom_db, _, _, _ = plane
+    snp_a, exr_a = ids.new("snp"), ids.new("exr")
+    snp_b, exr_b = ids.new("snp"), ids.new("exr")
+    ev_a, ev_b = ids.new("ev"), ids.new("ev")
+
+    with reqctx.use(reqctx.service("test-aiq-search")), evd_db.tx() as econn:
+        for seq_i, (sid, src) in enumerate(((snp_a, "zhejiang-zfcg"), (snp_b, "src-revoked")), start=1):
+            econn.execute(
+                text("""
+                    INSERT INTO evd_snapshots (
+                        id, source_id, source_key, seq, normalized_hash, raw_sha256,
+                        artifact_ref, document_ref, media_type, pipeline_version, rights_tags, observed_at
+                    )
+                    VALUES (
+                        :id, :src, :sk, :seq, :nh, :rh,
+                        :aref, :dref, 'text/html', 'doc.html@1.0.0', jsonb_build_array('public:' || :src), now()
+                    )
+                """),
+                {
+                    "id": sid,
+                    "src": src,
+                    "sk": sid,
+                    "seq": seq_i,
+                    "nh": f"sha256:{'b' * 64}",
+                    "rh": f"sha256:{'b' * 64}",
+                    "aref": f"raw/{'b' * 64}",
+                    "dref": f"normalized/doc/1/{sid}.json",
+                },
+            )
+        for rid, sid in ((exr_a, snp_a), (exr_b, snp_b)):
+            econn.execute(
+                text("""
+                    INSERT INTO evd_extraction_revisions (
+                        id, snapshot_id, pack_id, pack_version, extractor, quality_status, facts, warnings
+                    )
+                    VALUES (:id, :sid, 'INF-PROC', '1.0.0', 'proc.result-notice@0.3.0', 'ok', '[]'::jsonb, '[]'::jsonb)
+                """),
+                {"id": rid, "sid": sid},
+            )
+        for eid, sid, qh in ((ev_a, snp_a, "a" * 64), (ev_b, snp_b, "b" * 64)):
+            econn.execute(
+                text("""
+                    INSERT INTO evd_evidence_refs (id, snapshot_id, pipeline_version, locator, quote_hash)
+                    VALUES (:id, :sid, 'doc.html@1.0.0', '{"block": 0}'::jsonb, :qh)
+                """),
+                {"id": eid, "sid": sid, "qh": f"sha256:{qh}"},
+            )
+
+    fids = [ids.new("ntc") for _ in range(4)]
+    pids = [ids.new("pp") for _ in range(4)]
+    with reqctx.use(reqctx.service("test-aiq-search")), dom_db.tx() as dconn:
+        rows_spec = [
+            (fids[0], pids[0], "zhejiang-zfcg", snp_a, exr_a, "330100", "330000", "body_item", Decimal("100000.0000"), Decimal("200000.0000"), "explicit_unit_price", True, "explicit_discrete_unit_price", ev_a),
+            (fids[1], pids[1], "zhejiang-zfcg", snp_a, exr_a, "330200", "330000", "boq_attachment", Decimal("140000.0000"), Decimal("140000.0000"), "explicit_unit_price", True, "explicit_discrete_unit_price", ev_a),
+            (fids[2], pids[2], "zhejiang-zfcg", snp_a, exr_a, "330100", "330000", "contract_item", None, Decimal("900000.0000"), "line_total_only", False, "missing_unit_price", ev_a),
+            (fids[3], pids[3], "src-revoked", snp_b, exr_b, "330100", "330000", "body_item", Decimal("50000.0000"), Decimal("50000.0000"), "explicit_unit_price", True, "explicit_discrete_unit_price", ev_b),
+        ]
+        for idx, (fid, pid, src, snp, exr, reg, prov, qsrc, up, tp, pbasis, comp, reason, ev) in enumerate(rows_spec):
+            dconn.execute(
+                text("""
+                    INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version)
+                    VALUES (:fid, 'INF-PROC', 'tendering.notice', :src, :fid, :ord, 1)
+                """),
+                {"fid": fid, "src": src, "ord": idx + 1},
+            )
+            dconn.execute(
+                text("""
+                    INSERT INTO dom_fact_versions (
+                        fact_id, version, content, value_hash, schema_version,
+                        snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at
+                    )
+                    VALUES (
+                        :fid, 1, '{"classification":"public"}'::jsonb, :vh, '1.0.0',
+                        :snp, :exr, '["/title"]'::jsonb, jsonb_build_array('public:' || :src), now()
+                    )
+                """),
+                {"fid": fid, "vh": f"sha256:{'0' * 64}", "snp": snp, "exr": exr, "src": src},
+            )
+            qid = ids.new("aiq")
+            dconn.execute(
+                text("""
+                    INSERT INTO dom_award_item_quotes (
+                        quote_id, fact_id, fact_version, snapshot_ref, revision_ref, source_id, notice_type,
+                        project_id, cluster_id, lot_key_norm, quote_source, row_ordinal,
+                        item_name, item_name_norm, brand_raw, brand_canonical, model_raw, model_norm,
+                        buyer_name, winner_name, region_code, province_code, categories,
+                        published_at, observed_at, quantity_value, quantity_unit_raw, quantity_unit_norm,
+                        unit_price_cny, unit_price_unit_raw, unit_price_unit_norm, total_price_cny,
+                        tax_regime, price_basis, is_comparable_unit_price, comparability_reason,
+                        arithmetic_checked, arithmetic_consistent, is_stage_active, is_project_active, is_content_dup,
+                        item_evidence_ref, unit_price_evidence_ref
+                    )
+                    VALUES (
+                        :qid, :fid, 1, :snp, :exr, :src, 'award',
+                        :pid, :fid, '1', :qsrc, :ord,
+                        '多参数监护仪', '多参数监护仪', '迈瑞', '迈瑞', 'BeneVision N15', 'BENEVISIONN15',
+                        '浙江某医院', '杭州供应商', :reg, :prov, ARRAY['medical_equipment']::text[],
+                        now() - make_interval(days => :ord), now(), 1, '台', '台',
+                        :up, :up_unit_raw, :up_unit_norm, :tp,
+                        'tax_included', :pbasis, :comp, :reason,
+                        true, true, true, true, false,
+                        :ev, :up_ev
+                    )
+                """),
+                {
+                    "qid": qid,
+                    "fid": fid,
+                    "snp": snp,
+                    "exr": exr,
+                    "src": src,
+                    "pid": pid,
+                    "qsrc": qsrc,
+                    "ord": idx,
+                    "reg": reg,
+                    "prov": prov,
+                    "up": up,
+                    "up_unit_raw": "台" if up is not None else None,
+                    "up_unit_norm": "台" if up is not None else "unknown",
+                    "tp": tp,
+                    "pbasis": pbasis,
+                    "comp": comp,
+                    "reason": reason,
+                    "ev": ev,
+                    "up_ev": ev if up is not None else None,
+                },
+            )
+
+    revoked_sources = {"src-revoked"}
+    rights_down = False
+
+    def _admit(op, dtos, _dl):
+        assert op == "data.search_award_items"
+        if rights_down:
+            raise PermissionError("rights unavailable")
+        for d in dtos:
+            sid = d.get("source_id")
+            if sid in revoked_sources:
+                raise PermissionError(f"revoked: {sid}")
+        return lambda _dl: None
+
+    queries = Queries(dom_db, allowed=lambda *_: True)
+
+    class _NoEvidence:
+        pass
+
+    route_map = routes(queries, _NoEvidence(), admit=_admit, evidence_groups=lambda *_: [])
+    op, handler = route_map["/internal/v1/data/search-award-items"]
+    assert op == "data.search_award_items"
+
+    user_ctx = reqctx.Context(reqctx.Principal("usr_1", "user"), "tnt_1", "cn", "interactive")
+    with reqctx.use(user_ctx):
+        # Brand alias "Mindray" + model normalization "benevision-n15": revoked source excluded cleanly.
+        prep = handler(
+            {"brand": "Mindray", "model": "benevision-n15", "sort": "published_desc", "limit": 2, "offset": 0},
+            deadline=None,
+        )
+        res = prep.payload
+        assert res["total_quotes"] == 3
+        assert res["comparable_quotes"] == 2
+        assert res["distinct_project_count"] == 3
+        assert res["has_more"] is True
+        assert len(res["items"]) == 2
+        assert len(res["price_groups"]) == 1
+        pg = res["price_groups"][0]
+        assert pg["brand_canonical"] == "迈瑞"
+        assert pg["model_norm"] == "BENEVISIONN15"
+        assert pg["unit"] == "台"
+        assert pg["comparable_count"] == 2
+        assert pg["min_unit_price_cny"] == 100000.0
+        assert pg["p50_unit_price_cny"] == 120000.0
+        assert pg["max_unit_price_cny"] == 140000.0
+
+        # Zero inline evidence / snapshot_ref / revision_ref / source_id / rights_tags leak
+        for item in res["items"]:
+            for forbidden in ("snapshot_ref", "revision_ref", "source_id", "rights_tags", "inline_evidence", "snippet"):
+                assert forbidden not in item
+            assert item["evidence_refs"]["item"] == ev_a
+
+        # Filter by quote_sources=['boq_attachment']
+        prep_boq = handler({"quote_sources": ["boq_attachment"], "comparable_only": True}, deadline=None)
+        assert prep_boq.payload["total_quotes"] == 1
+        assert prep_boq.payload["items"][0]["unit_price_cny"] == 140000.0
+
+        # Fail-closed when rights service rejects request-level admission
+        rights_down = True
+        try:
+            handler({"brand": "迈瑞"}, deadline=None)
+            raise AssertionError("expected PermissionError when rights denied")
+        except PermissionError:
+            pass

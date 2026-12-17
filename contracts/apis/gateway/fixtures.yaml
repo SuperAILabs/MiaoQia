@@ -821,3 +821,107 @@ fixtures:
   - name: 能力清单缺少sources被拒
     valid: false
     patch: [{op: remove, path: /sources}]
+- schema: AwardItemSearchRequest
+  base:
+    brand: 迈瑞
+    comparable_only: true
+    sort: published_desc
+    limit: 20
+  cases:
+  - name: 网关SKU检索支持游标与来源过滤
+    valid: true
+    patch: [{op: add, path: /quote_sources, value: [body_item, contract_item]}]
+  - name: 网关SKU检索拒绝越界limit
+    valid: false
+    patch: [{op: replace, path: /limit, value: 51}]
+- schema: AwardItemDateBounds
+  base:
+    earliest_published_at: '2026-08-01T00:00:00Z'
+    latest_published_at: '2026-12-17T00:00:00Z'
+  cases:
+  - name: 网关SKU日期范围拒绝未知字段
+    valid: false
+    patch: [{op: add, path: /extra, value: 1}]
+- schema: AwardItemEvidenceRefs
+  base:
+    item: ev_01J00000000000000000000001
+    unit_price: ev_01J00000000000000000000002
+  cases:
+  - name: 网关SKU证据引用拒绝非法前缀
+    valid: false
+    patch: [{op: replace, path: /item, value: req_01J00000000000000000000001}]
+- schema: AwardItemPriceGroup
+  base:
+    brand_canonical: 迈瑞
+    model_norm: BeneVision N15
+    unit: 台
+    comparable_count: 4
+    distinct_project_count: 3
+    min_unit_price_cny: 120000.0
+    p25_unit_price_cny: 125000.0
+    p50_unit_price_cny: 132000.0
+    p75_unit_price_cny: 138000.0
+    max_unit_price_cny: 145000.0
+  cases:
+  - name: 网关SKU分位组缺少p50被拒
+    valid: false
+    patch: [{op: remove, path: /p50_unit_price_cny}]
+- schema: AwardItemQuoteItem
+  base:
+    quote_id: aiq_01J00000000000000000000001
+    notice_id: ntc_01J00000000000000000000001
+    notice_type: award
+    lot_key_norm: '1'
+    quote_source: body_item
+    item_name: 多参数监护仪
+    categories: [medical_equipment]
+    observed_at: '2026-12-17T08:00:00Z'
+    quantity_unit_norm: 台
+    unit_price_unit_norm: 台
+    tax_regime: tax_included
+    price_basis: explicit_unit_price
+    is_comparable_unit_price: true
+    comparability_reason: explicit_discrete_unit_price
+    arithmetic_checked: true
+  cases:
+  - name: 网关SKU明细拒绝内联原文泄漏
+    valid: false
+    patch: [{op: add, path: /inline_evidence, value: {snippet: leak}}]
+- schema: AwardItemCoverageContext
+  base:
+    generated_at: '2026-12-17T10:00:00Z'
+    matched_source_count: 2
+    total_quotes_in_scope: 12
+    comparable_quotes_in_scope: 10
+    distinct_project_count: 8
+    region_bounds: ['330000']
+    active_source_count: 147
+    source_health_summary: {healthy: 135, degraded: 5, unavailable: 7, revoked: 0}
+  cases:
+  - name: 网关SKU覆盖上下文缺少region_bounds被拒
+    valid: false
+    patch: [{op: remove, path: /region_bounds}]
+- schema: AwardItemSearchResponse
+  base:
+    total_quotes: 12
+    comparable_quotes: 10
+    distinct_project_count: 8
+    quote_source_breakdown: {body_item: 10, boq_attachment: 2}
+    unit_distribution: {台: 12}
+    date_bounds:
+      earliest_published_at: '2026-08-01T00:00:00Z'
+      latest_published_at: '2026-12-17T00:00:00Z'
+    region_bounds: ['330000']
+    price_groups: []
+    items: []
+    coverage_context:
+      generated_at: '2026-12-17T10:00:00Z'
+      matched_source_count: 2
+      total_quotes_in_scope: 12
+      comparable_quotes_in_scope: 10
+      distinct_project_count: 8
+      region_bounds: ['330000']
+  cases:
+  - name: 网关SKU响应缺少coverage_context被拒
+    valid: false
+    patch: [{op: remove, path: /coverage_context}]

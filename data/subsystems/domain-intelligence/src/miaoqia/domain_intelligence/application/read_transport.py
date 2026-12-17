@@ -30,6 +30,7 @@ _GET_PUBLIC_ORGANIZATION = "data.get_public_organization"
 _GET_ORGANIZATION_DOSSIER = "data.get_organization_dossier"
 _LOOKUP_ORGANIZATIONS = "data.lookup_organizations"
 _GET_CAPABILITIES = "data.get_capabilities"
+_SEARCH_AWARD_ITEMS = "data.search_award_items"
 _ORG_DOSSIER_SECTIONS = frozenset({
     "summary", "registration", "won_history", "procured_history", "supplied_brands", "statistics",
 })
@@ -40,6 +41,7 @@ RIGHTS_OPERATIONS = {
     _GET_ORGANIZATION_DOSSIER: "fact_read",
     _LOOKUP_ORGANIZATIONS: "fact_read",
     _GET_CAPABILITIES: "fact_read",
+    _SEARCH_AWARD_ITEMS: "fact_read",
     "data.resolve_evidence": "evidence_resolve",
     "data.get_notice_chunk": "evidence_resolve",
     _GET_PUBLIC_ORGANIZATION: "evidence_resolve",
@@ -1883,6 +1885,124 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             payload_out["brand_matches"] = brand_matches
         return PreparedResponse(payload_out, confirm_all)
 
+    def search_award_items(body, deadline):
+        allowed_keys = {
+            "query", "brand", "model", "category", "region", "buyer", "winner",
+            "unit", "tax_regime", "quote_sources", "date_from", "date_to",
+            "comparable_only", "sort", "limit", "offset",
+        }
+        if not isinstance(body, dict) or not (set(body) <= allowed_keys):
+            raise ValueError("invalid object")
+
+        def _opt_str(key: str, min_len: int, max_len: int) -> str | None:
+            val = body.get(key)
+            if val is None:
+                return None
+            if not isinstance(val, str):
+                raise ValueError(f"invalid {key}")
+            s = val.strip()
+            if not (min_len <= len(s) <= max_len):
+                raise ValueError(f"{key} length out of bounds")
+            return s
+
+        def _opt_dt(key: str) -> datetime | None:
+            val = body.get(key)
+            if val is None:
+                return None
+            if not isinstance(val, str) or not _INSTANT.fullmatch(val):
+                raise ValueError(f"invalid {key}")
+            return datetime.fromisoformat(val.upper().replace("Z", "+00:00")).astimezone(timezone.utc)
+
+        query_v = _opt_str("query", 1, 200)
+        brand_v = _opt_str("brand", 1, 128)
+        model_v = _opt_str("model", 1, 128)
+        category_v = _opt_str("category", 1, 64)
+        region_v = _opt_str("region", 2, 16)
+        buyer_v = _opt_str("buyer", 1, 128)
+        winner_v = _opt_str("winner", 1, 128)
+        unit_v = _opt_str("unit", 1, 32)
+
+        tax_regime_v = body.get("tax_regime")
+        if tax_regime_v is not None and tax_regime_v not in (
+            "tax_included", "tax_excluded", "vat_rate_stated", "unknown",
+        ):
+            raise ValueError("invalid tax_regime")
+
+        quote_sources_v = body.get("quote_sources")
+        if quote_sources_v is not None:
+            if not isinstance(quote_sources_v, list) or not (1 <= len(quote_sources_v) <= 3):
+                raise ValueError("invalid quote_sources")
+            for qs in quote_sources_v:
+                if qs not in ("body_item", "contract_item", "boq_attachment"):
+                    raise ValueError("invalid quote_source entry")
+
+        date_from_v = _opt_dt("date_from")
+        date_to_v = _opt_dt("date_to")
+        if date_from_v is not None and date_to_v is not None and date_from_v > date_to_v:
+            raise ValueError("date_from after date_to")
+
+        comparable_only_v = body.get("comparable_only", False)
+        if type(comparable_only_v) is not bool:
+            raise ValueError("invalid comparable_only")
+
+        sort_v = body.get("sort", "published_desc")
+        if sort_v not in ("published_desc", "unit_price_asc", "unit_price_desc"):
+            raise ValueError("invalid sort")
+
+        limit_v = _bounded(body.get("limit", 20), 1, 50)
+        offset_v = _bounded(body.get("offset", 0), 0, 200)
+
+        req_confirm = admit(_SEARCH_AWARD_ITEMS, [], deadline)
+        filter_kwargs = {
+            "query": query_v,
+            "brand": brand_v,
+            "model": model_v,
+            "category": category_v,
+            "region": region_v,
+            "buyer": buyer_v,
+            "winner": winner_v,
+            "unit": unit_v,
+            "tax_regime": tax_regime_v,
+            "quote_sources": quote_sources_v,
+            "date_from": date_from_v,
+            "date_to": date_to_v,
+            "comparable_only": comparable_only_v,
+        }
+        try:
+            candidate_sources = facts.search_award_items_candidate_sources(
+                **filter_kwargs, deadline=deadline,
+            )
+        except (ValueError, TypeError):
+            raise Problem(503) from None
+
+        admit_cache, batch_confirms = _admit_sources_batched(
+            _SEARCH_AWARD_ITEMS, candidate_sources, deadline, current_verified=True,
+        )
+        confirmations = (
+            batch_confirms
+            if (_read_authz is not None and batch_confirms)
+            else [req_confirm, *batch_confirms]
+        )
+        allowed_sources = frozenset(sid for sid, ok in admit_cache.items() if ok)
+
+        try:
+            payload = facts.search_award_items(
+                allowed_sources=allowed_sources,
+                sort=sort_v,
+                limit=limit_v,
+                offset=offset_v,
+                deadline=deadline,
+                **filter_kwargs,
+            )
+        except (ValueError, TypeError):
+            raise Problem(503) from None
+
+        def confirm_all(remaining_deadline):
+            for fn in confirmations:
+                fn(remaining_deadline)
+
+        return PreparedResponse(payload, confirm_all)
+
     result = {
         "/internal/v1/data/get-fact": ("data.get_fact", get_fact),
         "/internal/v1/data/get-facts-batch": ("data.get_facts_batch", get_facts_batch),
@@ -1891,6 +2011,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         "/internal/v1/data/bid-result-units": ("data.bid_result_units", units),
         "/internal/v1/data/fact-units": ("data.fact_units", unified_units),
         "/internal/v1/data/resolve-evidence": ("data.resolve_evidence", resolve),
+        "/internal/v1/data/search-award-items": (_SEARCH_AWARD_ITEMS, search_award_items),
     }
     if notice_chunks is not None:
         result["/internal/v1/data/get-notice-chunk"] = ("data.get_notice_chunk", chunk)

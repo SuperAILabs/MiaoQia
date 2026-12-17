@@ -11,6 +11,9 @@ import (
 )
 
 var (
+	rn16AllowedHeaders = map[string]string{
+		"POST": "Content-Type",
+	}
 	rn3AllowedHeaders = map[string]string{
 		"POST": "Content-Type,Idempotency-Key",
 	}
@@ -82,6 +85,31 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			switch elem[0] {
+			case 'a': // Prefix: "award-items/search"
+
+				if l := len("award-items/search"); len(elem) >= l && elem[0:l] == "award-items/search" {
+					elem = elem[l:]
+				} else {
+					break
+				}
+
+				if len(elem) == 0 {
+					// Leaf node.
+					switch r.Method {
+					case "POST":
+						s.handleSearchAwardItemsRequest([0]string{}, elemIsEscaped, w, r)
+					default:
+						s.notAllowed(w, r, notAllowedParams{
+							allowedMethods: "POST",
+							allowedHeaders: rn16AllowedHeaders,
+							acceptPost:     "application/json",
+							acceptPatch:    "",
+						})
+					}
+
+					return
+				}
+
 			case 'c': // Prefix: "capabilities"
 
 				if l := len("capabilities"); len(elem) >= l && elem[0:l] == "capabilities" {
@@ -479,6 +507,31 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 				break
 			}
 			switch elem[0] {
+			case 'a': // Prefix: "award-items/search"
+
+				if l := len("award-items/search"); len(elem) >= l && elem[0:l] == "award-items/search" {
+					elem = elem[l:]
+				} else {
+					break
+				}
+
+				if len(elem) == 0 {
+					// Leaf node.
+					switch method {
+					case "POST":
+						r.name = SearchAwardItemsOperation
+						r.summary = "可比 SKU 中标/合同单价检索与分位基准（基于 dom_award_item_quotes）"
+						r.operationID = "searchAwardItems"
+						r.operationGroup = ""
+						r.pathPattern = "/v1/award-items/search"
+						r.args = args
+						r.count = 0
+						return r, true
+					default:
+						return
+					}
+				}
+
 			case 'c': // Prefix: "capabilities"
 
 				if l := len("capabilities"); len(elem) >= l && elem[0:l] == "capabilities" {

@@ -114,6 +114,17 @@ type Invoker interface {
 	//
 	// GET /v1/evidence/{evidenceID}
 	ResolveEvidence(ctx context.Context, params ResolveEvidenceParams) (*EvidenceView, error)
+	// SearchAwardItems invokes searchAwardItems operation.
+	//
+	// 按品牌、型号、品目、地区、采购人、中标人、计量单位、含税口径及报价来源（正文明细
+	// / 合同条款 / BoQ 附件）检索独立物化的 SKU 报价行，返回按 (品牌, 型号,
+	// 规范单位) 分组的纯可比单价分位数（min / p25 / p50 / p75 /
+	// max），严禁拿捆绑标包总价
+	// 或预算均摊金额充当单价；结果经来源权利与租户区域覆盖双重过滤，仅返回
+	// ev_* 引用供按需鉴权解析。.
+	//
+	// POST /v1/award-items/search
+	SearchAwardItems(ctx context.Context, request *AwardItemSearchRequest) (*AwardItemSearchResponse, error)
 }
 
 // Client implements OAS client.
@@ -1459,6 +1470,94 @@ func (c *Client) sendResolveEvidence(ctx context.Context, params ResolveEvidence
 
 	stage = "DecodeResponse"
 	result, err := decodeResolveEvidenceResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// SearchAwardItems invokes searchAwardItems operation.
+//
+// 按品牌、型号、品目、地区、采购人、中标人、计量单位、含税口径及报价来源（正文明细
+// / 合同条款 / BoQ 附件）检索独立物化的 SKU 报价行，返回按 (品牌, 型号,
+// 规范单位) 分组的纯可比单价分位数（min / p25 / p50 / p75 /
+// max），严禁拿捆绑标包总价
+// 或预算均摊金额充当单价；结果经来源权利与租户区域覆盖双重过滤，仅返回
+// ev_* 引用供按需鉴权解析。.
+//
+// POST /v1/award-items/search
+func (c *Client) SearchAwardItems(ctx context.Context, request *AwardItemSearchRequest) (*AwardItemSearchResponse, error) {
+	res, err := c.sendSearchAwardItems(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendSearchAwardItems(ctx context.Context, request *AwardItemSearchRequest) (res *AwardItemSearchResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("searchAwardItems"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/v1/award-items/search"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, SearchAwardItemsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/v1/award-items/search"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeSearchAwardItemsRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeSearchAwardItemsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

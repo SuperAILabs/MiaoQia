@@ -126,7 +126,7 @@
   - `top_n`（可选，默认 `10`，范围 `1..30`）：每个头部排行维度的返回条数上限。
 - **响应核心字段**：
   - **规模概览**：`indexed_as_of`、`dedup_mode`、`total_notices`（当前去重口径下的精确命中公告数）、`total_projects`（去重项目总数）、`coverage_context`（含 `index_generation`、`indexed_as_of`、`matched_earliest_at`、`matched_latest_at`、`active_source_count`、`matched_source_count`、`source_health_summary`、`allocation_method_mix` 与 `allocation_amount_cny_mix`，直接揭示本次聚合中独立中标、联合体均摊、预算兜底与未分配行占比）。
-  - **金额统计（`amount_stats`）**：`priced_count`（有报价记录数）、`sum_cny`、`avg_cny`、`min_cny`、`max_cny` 及 `p25_cny` / `p50_cny`（中位数）/ `p75_cny` / `p90_cny`（分位数；注意：当前公告/标包级聚合分位数反映项目或标包成交规模分布，不等同于单台设备 SKU 单价）。
+  - **金额统计（`amount_stats`）**：`priced_count`（有报价记录数）、`sum_cny`、`avg_cny`、`min_cny`、`max_cny` 及 `p25_cny` / `p50_cny`（中位数）/ `p75_cny` / `p90_cny`（分位数；注意：当前公告/标包级聚合分位数反映项目或标包成交规模分布，不等同于单台设备 SKU 单价；**查询单台设备/耗材的可比 SKU 中标或合同单价与 p25/p50/p75 分位区间，请直接调用 `POST /v1/award-items/search`**）。
   - **多维排行榜**：`top_buyers`（采购人）、`top_winners`（中标人）、`top_candidates`（候选人）、`top_agencies`（代理机构）、`top_brands`（品牌）、`top_methods`（采购方式分布）、`top_provinces`（省级区域，已自动规避省市区重复计数与虚拟直辖市汇总码并附中文 `label`）、`top_cities`（地市级区域）、`top_categories`（行业主题分类）、`top_semantic_tags`（语义标签）；以及完整分布 `stage_breakdown`（项目阶段）、`notice_type_breakdown`（公告类型）。每个分桶包含 `value`、`label`、`notice_count`、`project_count`、`amount_sum_cny`。其中 `top_winners` 的 `amount_sum_cny` 是归属到该中标人的中标额（独立中标计整标段额，联合体只计成员 `1/K` 份额，与组织档案 `statistics` 中"独立中标额 + `consortium_award_pro_rata_cny`"同口径），`amount_field` 为 `effective`/`award` 时绝不用预算顶替未披露的中标额；`top_buyers` 对联合采购人按参与方数 `1/K` 均分归因，`top_brands` 对单标包多品牌无行级价格时按 `equal_split` 均摊或标为未分配（杜绝整单总额被多品牌重复放大），而全局 `amount_stats.sum_cny` 及 `top_provinces` 严格保持激活口径精确总和。
   - **时间趋势（`trend`）**：按时间升序返回非空时间桶序列（`bucket_start`、`notice_count`、`project_count`、`amount_sum_cny`）。
 - **典型用法与跨阶段口径提示**：
@@ -139,7 +139,11 @@
 
 平台网关（`:8090`）现已统一托管公开检索、市场统计与对象钻取的对外接口（使用同一用户 Bearer Token 鉴权）：
 - **`POST /v1/search`**：公共招采与机构检索主入口（由网关验签并按配置的 HTTPS CA 转发至公共检索服务）。
-- **`POST /v1/search/analytics`**：全量条件实时市场统计与分位分析入口。
+- **`POST /v1/search/analytics`**：全量条件实时市场统计与分位分析入口（项目/标包级宏观盘子与排行）。
+- **`POST /v1/award-items/search`**：可比 SKU 中标/合同单价检索与分位基准入口（基于独立物化的 `dom_award_item_quotes` 行表，覆盖正文中标明细 `body_item`、合同标的 `contract_item` 与异步解析附件 `boq_attachment`）：
+  - **严格零捏造原则**：`price_groups`（按 `(brand_canonical, model_norm, unit)` 分组输出 `min`/`p25`/`p50`/`p75`/`max` 与 `tax_regime_mix`）仅统计经确认的纯可比单价行（`is_comparable_unit_price = true`），绝不拿捆绑多配置标包总价或预算均摊金额除以数量充当单价；
+  - **过滤与排序**：支持 `query`、`brand`（自动扩展品牌别名）、`model`（型号归一化匹配）、`category`、`region`、`buyer`、`winner`、`unit`、`tax_regime`、`quote_sources`、`date_from` / `date_to`、`comparable_only`、`sort`（`published_desc` / `unit_price_asc` / `unit_price_desc`）、`limit`（`1..50` 默认 `20`）与 HMAC 游标 `cursor`（翻页上限 `200` 条）；
+  - **证据与覆盖**：返回动态 `coverage_context`（含 `matched_source_count`、`distinct_project_count`、`region_bounds` 及运行态 `active_source_count` / `source_health_summary`）；明细行仅返回 `ev_*` 原文证据 ID（`evidence_refs`），不内联原文片段，需核对报价原文时通过 `POST /v1/evidence/resolve` 或 `GET /v1/evidence/{evidenceID}` 受控解析。
 - **`GET /v1/objects/{objectID}`（含复合直取 `?sections=...`）**：深度聚合对象页头入口，亦支持单次请求内联预取多个分区降低串行往返：
   - **支持对象范围**：现已全面支持 **`pp_*` 采购项目 ID**（取自检索命中 `summary.project_id`，线上 `>99.9%` 活跃公告均已关联 `pp_*`）与 **`org_*` 组织/采购人/中标商 ID**（取自 `GET /v1/organizations/lookup` 或详情引用）。
   - **查询参数**：`sections`（逗号分隔分区名如 `summary,lots,notice_timeline`）、`section_limit`（`1..20`，默认 `20`）、`mine`（布尔值，过滤我方品类）；整页共享同一次 `Basis` 与单次 `object_view` 配额计量。

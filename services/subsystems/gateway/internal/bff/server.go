@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/ogen-go/ogen/ogenerrors"
 
@@ -156,6 +157,47 @@ func (s *Server) GetCapabilities(ctx context.Context) (*gw.CapabilitiesResponse,
 		return nil, err
 	}
 	return convert[gw.CapabilitiesResponse](out)
+}
+
+func (s *Server) SearchAwardItems(ctx context.Context, req *gw.AwardItemSearchRequest) (*gw.AwardItemSearchResponse, error) {
+	if req == nil {
+		return nil, failure(400, "invalid_request")
+	}
+	qs := make([]string, 0, len(req.QuoteSources))
+	for _, src := range req.QuoteSources {
+		qs = append(qs, string(src))
+	}
+	var dateFrom, dateTo *time.Time
+	if v, ok := req.DateFrom.Get(); ok {
+		t := v.UTC()
+		dateFrom = &t
+	}
+	if v, ok := req.DateTo.Get(); ok {
+		t := v.UTC()
+		dateTo = &t
+	}
+	out, err := s.Service.SearchAwardItems(ctx, AwardItemSearchInput{
+		Query:          req.Query.Or(""),
+		Brand:          req.Brand.Or(""),
+		Model:          req.Model.Or(""),
+		Category:       req.Category.Or(""),
+		Region:         req.Region.Or(""),
+		Buyer:          req.Buyer.Or(""),
+		Winner:         req.Winner.Or(""),
+		Unit:           req.Unit.Or(""),
+		TaxRegime:      string(req.TaxRegime.Or("")),
+		QuoteSources:   qs,
+		DateFrom:       dateFrom,
+		DateTo:         dateTo,
+		ComparableOnly: req.ComparableOnly.Or(false),
+		Sort:           string(req.Sort.Or("")),
+		Limit:          req.Limit.Or(awardItemsDefaultLimit),
+		Cursor:         req.Cursor.Or(""),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return convert[gw.AwardItemSearchResponse](out)
 }
 
 func (s *Server) GetObjectSection(ctx context.Context, p gw.GetObjectSectionParams) (*gw.ObjectSection, error) {

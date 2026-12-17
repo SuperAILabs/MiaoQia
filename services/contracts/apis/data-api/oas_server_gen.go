@@ -81,6 +81,12 @@ type Handler interface {
 	//
 	// POST /internal/v1/data/resolve-evidence
 	ResolveEvidence(ctx context.Context, req *EvidenceRequest) (NilEvidenceRead, error)
+	// SearchAwardItems implements searchAwardItems operation.
+	//
+	// 检索公共可比中标/合同 SKU 报价记录与分位统计.
+	//
+	// POST /internal/v1/data/search-award-items
+	SearchAwardItems(ctx context.Context, req *AwardItemSearchRequest) (*AwardItemSearchRead, error)
 	// NewError creates *ProblemStatusCode from error returned by handler.
 	//
 	// Used for common default response.

@@ -73,7 +73,7 @@ Acquisition 数据库迁移支持窗口派发、分组观察、浏览器列表�
 
 客户授权文档（租户知识资产）的解析由 `tenant-document-worker` 的**单元级实例**完成：随租户单元部署，使用单元级凭证与存储，不与公共域实例混用。相同 database 代码按实例绑定不同数据库，迁移与备份也按实例执行。角色声明 `data_scopes: {evidence: tenant}` 与 `cell`；当前仅提供隔离组装骨架，租户文档业务处理随对应能力实现，不能启动公共探针消费者。
 
-`data-api` 的内部读取 listener 以 `MIAOQIA_DATA_API_LISTENER=1` 与 `--role data-api` 启用，监听 `MIAOQIA_DATA_LISTEN`；须配置 `MIAOQIA_INTERNAL_TLS_CERT`、`MIAOQIA_INTERNAL_TLS_KEY`、`MIAOQIA_INTERNAL_TLS_CA`、精确的委托矩阵 `MIAOQIA_DATA_DELEGATIONS`（peer、operation、purpose；如 `platform-api` 除 `data.get_fact` / `data.get_public_organization` 等接口外，批量成员读取还需委托 `data.get_facts_batch`；monitoring/simulation 另写服务主体 principal，见[服务主体按租户读取](subsystems/source-rights-runtime.md#服务主体按租户读取)），以及 identity 与 acquisition 权利服务的地址和 peer。没有明文或开发绕过；缺任一配置不启动。platform 的内部端口与内部客户端在配置了 `MIAOQIA_INTERNAL_TLS_*` 时使用 mTLS（development 也如此），因此开发环境可以连接 data-api。
+`data-api` 的内部读取 listener 以 `MIAOQIA_DATA_API_LISTENER=1` 与 `--role data-api` 启用，监听 `MIAOQIA_DATA_LISTEN`；须配置 `MIAOQIA_INTERNAL_TLS_CERT`、`MIAOQIA_INTERNAL_TLS_KEY`、`MIAOQIA_INTERNAL_TLS_CA`、精确的委托矩阵 `MIAOQIA_DATA_DELEGATIONS`（peer、operation、purpose；如 `platform-api` 除 `data.get_fact` / `data.get_public_organization` 等接口外，批量成员读取与可比 SKU 单价检索还需委托 `data.get_facts_batch`、`data.get_capabilities` 与 `data.search_award_items`；monitoring/simulation 另写服务主体 principal，见[服务主体按租户读取](subsystems/source-rights-runtime.md#服务主体按租户读取)），以及 identity 与 acquisition 权利服务的地址和 peer。没有明文或开发绕过；缺任一配置不启动。platform 的内部端口与内部客户端在配置了 `MIAOQIA_INTERNAL_TLS_*` 时使用 mTLS（development 也如此），因此开发环境可以连接 data-api。
 
 ### 2.3 `platform` 单元
 

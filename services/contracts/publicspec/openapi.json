@@ -1,6 +1,582 @@
 {
   "components": {
     "schemas": {
+      "AwardItemCoverageContext": {
+        "additionalProperties": false,
+        "properties": {
+          "active_source_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "comparable_quotes_in_scope": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "distinct_project_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "earliest_published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "latest_published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "matched_source_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "region_bounds": {
+            "items": {
+              "maxLength": 16,
+              "minLength": 2,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "region_filtered_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source_health_summary": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "total_quotes_in_scope": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generated_at",
+          "matched_source_count",
+          "total_quotes_in_scope",
+          "comparable_quotes_in_scope",
+          "distinct_project_count",
+          "region_bounds"
+        ],
+        "type": "object"
+      },
+      "AwardItemDateBounds": {
+        "additionalProperties": false,
+        "properties": {
+          "earliest_published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "latest_published_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AwardItemEvidenceRefs": {
+        "additionalProperties": false,
+        "properties": {
+          "brand": {
+            "pattern": "^ev_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "item": {
+            "pattern": "^ev_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "model": {
+            "pattern": "^ev_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "total_price": {
+            "pattern": "^ev_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "unit_price": {
+            "pattern": "^ev_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "winner": {
+            "pattern": "^ev_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AwardItemPriceGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "brand_canonical": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "comparable_count": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "distinct_project_count": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_unit_price_cny": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "min_unit_price_cny": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "model_norm": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "p25_unit_price_cny": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "p50_unit_price_cny": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "p75_unit_price_cny": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "tax_regime_mix": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "unit": {
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "unit",
+          "comparable_count",
+          "distinct_project_count",
+          "min_unit_price_cny",
+          "p25_unit_price_cny",
+          "p50_unit_price_cny",
+          "p75_unit_price_cny",
+          "max_unit_price_cny"
+        ],
+        "type": "object"
+      },
+      "AwardItemQuoteItem": {
+        "additionalProperties": false,
+        "properties": {
+          "arithmetic_checked": {
+            "type": "boolean"
+          },
+          "arithmetic_consistent": {
+            "type": "boolean"
+          },
+          "attachment_name": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "brand_canonical": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "brand_raw": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "buyer_name": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "buyer_org_id": {
+            "pattern": "^org_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "categories": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "comparability_reason": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "delivery_scope": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "evidence_refs": {
+            "$ref": "#/components/schemas/AwardItemEvidenceRefs"
+          },
+          "is_comparable_unit_price": {
+            "type": "boolean"
+          },
+          "item_name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "lot_key_norm": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "manufacturer_name": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "manufacturer_org_id": {
+            "pattern": "^org_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "model_norm": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "model_raw": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "notice_id": {
+            "pattern": "^ntc_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "notice_type": {
+            "enum": [
+              "award",
+              "contract"
+            ],
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "price_basis": {
+            "enum": [
+              "explicit_unit_price",
+              "explicit_qty1_item_total",
+              "line_total_only",
+              "unpriced"
+            ],
+            "type": "string"
+          },
+          "project_id": {
+            "pattern": "^pp_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "province_code": {
+            "maxLength": 16,
+            "minLength": 2,
+            "type": "string"
+          },
+          "published_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "quantity_unit_norm": {
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "quantity_unit_raw": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "quantity_value": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "quote_id": {
+            "pattern": "^aiq_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          },
+          "quote_source": {
+            "enum": [
+              "body_item",
+              "contract_item",
+              "boq_attachment"
+            ],
+            "type": "string"
+          },
+          "region_code": {
+            "maxLength": 16,
+            "minLength": 2,
+            "type": "string"
+          },
+          "spec_raw": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "tax_regime": {
+            "enum": [
+              "tax_included",
+              "tax_excluded",
+              "vat_rate_stated",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "total_price_cny": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "unit_price_cny": {
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "unit_price_unit_norm": {
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "unit_price_unit_raw": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "winner_name": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "winner_org_id": {
+            "pattern": "^org_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quote_id",
+          "notice_id",
+          "notice_type",
+          "lot_key_norm",
+          "quote_source",
+          "item_name",
+          "quantity_unit_norm",
+          "unit_price_unit_norm",
+          "tax_regime",
+          "price_basis",
+          "is_comparable_unit_price",
+          "comparability_reason",
+          "arithmetic_checked",
+          "observed_at",
+          "categories"
+        ],
+        "type": "object"
+      },
+      "AwardItemSearchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "brand": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "buyer": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "category": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "comparable_only": {
+            "type": "boolean"
+          },
+          "cursor": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "type": "string"
+          },
+          "date_from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "date_to": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "limit": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "query": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "quote_sources": {
+            "items": {
+              "enum": [
+                "body_item",
+                "contract_item",
+                "boq_attachment"
+              ],
+              "type": "string"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "type": "array"
+          },
+          "region": {
+            "maxLength": 16,
+            "minLength": 2,
+            "type": "string"
+          },
+          "sort": {
+            "enum": [
+              "published_desc",
+              "unit_price_asc",
+              "unit_price_desc"
+            ],
+            "type": "string"
+          },
+          "tax_regime": {
+            "enum": [
+              "tax_included",
+              "tax_excluded",
+              "vat_rate_stated",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "unit": {
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "winner": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AwardItemSearchResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "capped": {
+            "type": "boolean"
+          },
+          "comparable_quotes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "coverage_context": {
+            "$ref": "#/components/schemas/AwardItemCoverageContext"
+          },
+          "date_bounds": {
+            "$ref": "#/components/schemas/AwardItemDateBounds"
+          },
+          "distinct_project_count": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AwardItemQuoteItem"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "next_cursor": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "type": "string"
+          },
+          "price_groups": {
+            "items": {
+              "$ref": "#/components/schemas/AwardItemPriceGroup"
+            },
+            "maxItems": 50,
+            "type": "array"
+          },
+          "quote_source_breakdown": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "region_bounds": {
+            "items": {
+              "maxLength": 16,
+              "minLength": 2,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "total_quotes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unit_distribution": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "total_quotes",
+          "comparable_quotes",
+          "distinct_project_count",
+          "quote_source_breakdown",
+          "unit_distribution",
+          "date_bounds",
+          "region_bounds",
+          "price_groups",
+          "items",
+          "coverage_context"
+        ],
+        "type": "object"
+      },
       "Basis": {
         "additionalProperties": false,
         "description": "所用口径；signal_time 时带记录截止时点（信号的 evaluated_at）与固定版本",
@@ -4182,6 +4758,47 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/award-items/search": {
+      "post": {
+        "description": "按品牌、型号、品目、地区、采购人、中标人、计量单位、含税口径及报价来源（正文明细 / 合同条款 / BoQ 附件）检索独立物化的 SKU 报价行，返回按 (品牌, 型号, 规范单位) 分组的纯可比单价分位数（min / p25 / p50 / p75 / max），严禁拿捆绑标包总价 或预算均摊金额充当单价；结果经来源权利与租户区域覆盖双重过滤，仅返回 ev_* 引用供按需鉴权解析。",
+        "operationId": "searchAwardItems",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AwardItemSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AwardItemSearchResponse"
+                }
+              }
+            },
+            "description": "可比 SKU 单价分位与明细响应（Cache-Control 为 no-store）"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "失败关闭，稳定错误码"
+          }
+        },
+        "summary": "可比 SKU 中标/合同单价检索与分位基准（基于 dom_award_item_quotes）",
+        "x-idempotent": true,
+        "x-timeout-ms": 5000
+      }
+    },
     "/v1/capabilities": {
       "get": {
         "description": "从运行态真实数据动态生成（短缓存 + singleflight），如实返回四维信源统计（configured_active / fetch_succeeded_7d / notices_produced_7d / currently_healthy 与 deferred_access_review）、赛道与省份事实时间跨度、字段填充率、 检索索引代际以及外部尚未接入域的显式 not_connected 状态。",

@@ -18,4 +18,5 @@ const (
 	LookupOrganizationsOperation    OperationName = "LookupOrganizations"
 	QueryFactsOperation             OperationName = "QueryFacts"
 	ResolveEvidenceOperation        OperationName = "ResolveEvidence"
+	SearchAwardItemsOperation       OperationName = "SearchAwardItems"
 )
