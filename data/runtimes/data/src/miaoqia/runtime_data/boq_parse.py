@@ -162,7 +162,7 @@ def run_boq_parse_batch(
                 if not isinstance(lot, dict):
                     continue
                 lk_norm = canonical_lot_key(lot.get("lot_key"))
-                for br in (lot.get("bid_results") or ()) + (lot.get("winners") or ()):
+                for br in list(lot.get("bid_results") or ()) + list(lot.get("winners") or ()):
                     if isinstance(br, dict) and br.get("is_winner") is True:
                         bo = br.get("bidder") if isinstance(br.get("bidder"), dict) else {}
                         wn = _safe_org_names(bo)
