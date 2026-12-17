@@ -485,7 +485,7 @@ def resolve_effective_published_at(
 
 def _safe_project_code(obj: object) -> str | None:
     cleaned = _text_value(obj)
-    if cleaned is None:
+    if cleaned is None or "\n" in cleaned or "\r" in cleaned:
         return None
     cleaned = clean_project_code_surface(cleaned)
     if not cleaned or "\n" in cleaned or "\r" in cleaned or STRICT_HTML_TAG_RE.search(cleaned):

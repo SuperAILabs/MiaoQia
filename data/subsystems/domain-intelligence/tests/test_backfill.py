@@ -690,7 +690,14 @@ def test_relink_pending_notices_reverse_link_earlier_ulid_and_multibatch_real_pg
     # Scenario B: prior pending_buyer already recorded under RULE before anchor runs under RULE -> must confirm via #reverse
     rev_s2 = _mk_rev(award, "p1-mb-s", code="W17B2-P1B-1002-01", title="某园区地下管廊二期结果公示", drop_buyer=True)
     rev_t2 = _mk_rev(tender, "p1-mb-t", code="W17B2-P1B-1002", title="某园区地下管廊二期招标公告", drop_buyer=False)
-    n_s2 = _materialize(plane, rev_s2)[0]
+    orig_agg = projects.aggregate_notice
+    with monkeypatch.context() as m_ctx:
+        m_ctx.setattr(
+            projects,
+            "aggregate_notice",
+            lambda conn, rev, notice, **kw: orig_agg(conn, rev, notice, **{**kw, "allow_singleton_optional_buyer": False}),
+        )
+        n_s2 = _materialize(plane, rev_s2)[0]
     s2_id = n_s2["id"]
     with reqctx.use(reqctx.service("domain-intelligence")):
         batch1 = relink_pending_notices(plane[1], ext_reader, batch_size=10)
@@ -1003,7 +1010,7 @@ def test_wave20_relink_pending_force_recheck_and_drift_repair_real_pg(plane, mon
 
 def test_validate_source_and_relink_tolerate_m13b_stripped_search_enrichments(plane, monkeypatch):
     """M1.3b strips search_keywords/flexible_attributes/decision_brief/semantic_tags from dom_fact_versions; validate_source must allow that while catching core tampering."""
-    from miaoqia.domain_intelligence.application import backfill
+    from miaoqia.domain_intelligence.application import backfill, projects
     from miaoqia.domain_intelligence.application.facts import fact_version
     from miaoqia.domain_intelligence.application.source import validate_source
     from miaoqia.kernel import ids, reqctx
@@ -1026,7 +1033,10 @@ def test_validate_source_and_relink_tolerate_m13b_stripped_search_enrichments(pl
         rights_tags=("public:anhui-ggzy-construction",),
         facts=tuple(f),
     )
+    orig_ns = projects.NAMESPACES.get("anhui-ggzy-construction", "anhui-ggzy-construction:buyer-project-code")
+    monkeypatch.delitem(projects.NAMESPACES, "anhui-ggzy-construction", raising=False)
     mat = _materialize(plane, rev)[0]
+    monkeypatch.setitem(projects.NAMESPACES, "anhui-ggzy-construction", orig_ns)
     ext_reader = types.SimpleNamespace(revision=lambda ref: rev if ref == rev.id else plane[3].extractions.revision(ref))
 
     with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
