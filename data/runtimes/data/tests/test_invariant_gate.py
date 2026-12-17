@@ -1098,6 +1098,59 @@ def test_inv03_v2_observed_at_valid_and_non_aggregator_null_region_fails(gate_db
             r3_fail = check_inv03_temporal_and_regions(dom_db, excluded_sources=set(), max_null_region_ratio=0.90)
             assert r3_fail["status"] == "FAIL"
             assert r3_fail["metrics"]["non_aggregator_null_region_count"] == 1
+
+            # 3) M4.3 same-province province-to-district inheritance (110000 -> 110105) PASSES,
+            #    while cross-province Chaoyang misattribution (211300 -> 110105) FAILS.
+            same_prov_id = ids.new("ntc")
+            cross_prov_id = ids.new("ntc")
+            with psycopg.connect(gate_dbs["dom"]) as c:
+                c.execute("UPDATE dom_proc_notices_current SET region_code = '110000' WHERE fact_id = %s", (non_agg_id,))
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'ksameprov', 0, 1)",
+                    (same_prov_id,),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (same_prov_id, json.dumps({"title": {"value": "北京市某采购项目"}, "region_code": {"value": "110000"}}), "sha256:" + "c" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 1, 'shenzhen-ggzy', 'tender', 'goods', '北京市同省继承测试', '北京某单位', '110105', %s, %s, %s, %s, 'notice_body', false)",
+                    (same_prov_id, now, now, now, now),
+                )
+                c.commit()
+
+            r3_inherit = check_inv03_temporal_and_regions(dom_db, excluded_sources=set())
+            assert r3_inherit["status"] == "PASS", r3_inherit
+            assert r3_inherit["metrics"]["beijing_chaoyang_misattr_count"] == 0
+
+            with psycopg.connect(gate_dbs["dom"]) as c:
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', 'kcrossprov', 0, 1)",
+                    (cross_prov_id,),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (cross_prov_id, json.dumps({"title": {"value": "朝阳市某采购项目"}, "region_code": {"value": "211300"}}), "sha256:" + "d" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_proc_notices_current("
+                    "fact_id, current_version, source_id, notice_type, procurement_category, title, "
+                    "buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated"
+                    ") VALUES (%s, 1, 'shenzhen-ggzy', 'tender', 'goods', '朝阳市跨省误判测试', '朝阳某单位', '110105', %s, %s, %s, %s, 'notice_body', false)",
+                    (cross_prov_id, now, now, now, now),
+                )
+                c.commit()
+
+            r3_cross = check_inv03_temporal_and_regions(dom_db, excluded_sources=set())
+            assert r3_cross["status"] == "FAIL"
+            assert r3_cross["metrics"]["beijing_chaoyang_misattr_count"] == 1
     finally:
         dom_db.close()
 
@@ -2876,6 +2929,44 @@ def test_inv07_os_retracted_pp_and_stale_project_id_drift(gate_dbs):
             assert r_drift["status"] == "FAIL"
             assert r_drift["metrics"]["os_stale_project_id_drift"] == 1
             assert any("stale project_id drift" in f for f in r_drift["failures"])
+
+            # Rights-withheld pp_* (mixed with an excluded source) missing in OS is allowed and counted cleanly,
+            # while an approved live pp_* missing in OS still FAILS.
+            with psycopg.connect(gate_dbs["dom"]) as dc:
+                dc.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.procurement_project', 'shenzhen-ggzy', 'pp-k1', 0, 1) "
+                    "ON CONFLICT (id) DO NOTHING",
+                    (seeded["pp_id"],),
+                )
+                dc.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, '{\"project_code\":{\"value\":\"SZ-2026-001\"}}'::jsonb, %s, '1.3.0', %s, %s, '[\"/project_code\"]'::jsonb, '[\"public:shenzhen-ggzy\", \"public:excluded-src\"]'::jsonb, %s, %s)",
+                    (seeded["pp_id"], "sha256:" + "e" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+                )
+                dc.commit()
+            seeded["state"]["os_drift_hits"] = [
+                {"_source": {"ref": {"kind": "notice", "id": seeded["f_id"]}}, "fields": {}}
+            ]
+            r_withheld = check_inv07_parity_replay_and_smoke(
+                dom_db, excluded_sources={"excluded-src"}, opensearch_url=srv.url, gateway_url=srv.url, bearer="tok", cross_surface_samples=1,
+            )
+            assert r_withheld["metrics"]["os_stale_project_id_drift"] == 0
+            assert r_withheld["metrics"]["os_rights_withheld_project_id_count"] == 1
+
+            with psycopg.connect(gate_dbs["dom"]) as dc:
+                dc.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 2, '{\"project_code\":{\"value\":\"SZ-2026-001\"}}'::jsonb, %s, '1.3.0', %s, %s, '[\"/project_code\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (seeded["pp_id"], "sha256:" + "f" * 64, seeded["snp_id"], ids.new("exr"), now, now),
+                )
+                dc.execute("UPDATE dom_facts SET current_version = 2 WHERE id = %s", (seeded["pp_id"],))
+                dc.commit()
+            r_missing = check_inv07_parity_replay_and_smoke(
+                dom_db, excluded_sources={"excluded-src"}, opensearch_url=srv.url, gateway_url=srv.url, bearer="tok", cross_surface_samples=1,
+            )
+            assert r_missing["status"] == "FAIL"
+            assert r_missing["metrics"]["os_stale_project_id_drift"] == 1
     finally:
         dom_db.close()
 

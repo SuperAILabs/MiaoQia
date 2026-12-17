@@ -721,24 +721,39 @@ def _derive_max_price_cny(fact: dict) -> Decimal | None:
 
 
 def _derive_lot_sum_cny(fact: dict, field: str) -> Decimal | None:
-    """Return top-level CNY amount or, if top-level is absent, sum across all lots when every lot has a CNY amount."""
+    """Return top-level CNY amount or, if absent (or multi-lot budget exceeds partial top-level budget), sum across lots."""
     allow_multi = field in ("budget", "max_price")
+    top_val: Decimal | None = None
     if fact.get(field) is not None:
-        return _cny_decimal(fact.get(field), allow_multi_lot=allow_multi)
+        top_val = _cny_decimal(fact.get(field), allow_multi_lot=allow_multi)
+        if top_val is None:
+            # Explicit non-CNY or out-of-bounds top-level amount must never fall through to lot sums.
+            return None
     lots = fact.get("lots")
-    if not isinstance(lots, list) or not lots:
-        return None
-    total = Decimal(0)
-    count = 0
-    for lot in lots:
-        if not isinstance(lot, dict):
-            return None
-        val = _cny_decimal(lot.get(field), allow_multi_lot=allow_multi)
-        if val is None:
-            return None
-        total += val
-        count += 1
-    return total if count > 0 else None
+    real_lots = (
+        [l for l in lots if isinstance(l, dict) and l.get("lot_key") != "all"]
+        if isinstance(lots, list)
+        else []
+    )
+    lot_total: Decimal | None = None
+    if real_lots and all(isinstance(l, dict) for l in lots):
+        total = Decimal(0)
+        count = 0
+        valid = True
+        for lot in real_lots:
+            val = _cny_decimal(lot.get(field), allow_multi_lot=allow_multi)
+            if val is None:
+                valid = False
+                break
+            total += val
+            count += 1
+        if valid and count > 0:
+            lot_total = total
+    if top_val is not None:
+        if field == "budget" and lot_total is not None and len(real_lots) >= 2 and lot_total > top_val:
+            return lot_total
+        return top_val
+    return lot_total
 
 
 def _quantize_cny(dec: Decimal | None) -> float | None:

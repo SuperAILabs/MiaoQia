@@ -932,3 +932,42 @@ def test_wave16b_candidate_floor_budget_mismatch_deadline_and_works_medical_filt
     assert "bid_submission_at" not in meta and cur["bid_submission_at"] is None
     assert meta["categories"] == ["construction_engineering"]
     assert cur["categories"] == ["construction_engineering"]
+
+
+def test_multilot_budget_sums_when_all_lots_exceed_partial_top_level_budget():
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        extract_notice_current,
+        extract_search_metadata_fields,
+    )
+
+    multi_lot_partial_top = {
+        "id": "ntc_" + "M" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "多标段预算合计测试招标公告"},
+        "budget": {"value": "3610840", "currency": "CNY"},
+        "lots": [
+            {"lot_key": "1", "budget": {"value": "3610840", "currency": "CNY"}},
+            {"lot_key": "2", "budget": {"value": "1247133.33", "currency": "CNY"}},
+            {"lot_key": "3", "budget": {"value": "5689330", "currency": "CNY"}},
+            {"lot_key": "4", "budget": {"value": "3480000", "currency": "CNY"}},
+            {"lot_key": "5", "budget": {"value": "2383600", "currency": "CNY"}},
+            {"lot_key": "6", "budget": {"value": "1860650", "currency": "CNY"}},
+        ],
+        "observed_at": "2026-12-10T01:00:00Z",
+        "recorded_at": "2026-12-10T01:00:00Z",
+    }
+    assert extract_search_metadata_fields(multi_lot_partial_top)["budget_cny"] == 18271553.33
+    assert float(extract_notice_current(multi_lot_partial_top, source_id="shenzhen-ggzy")["budget_cny"]) == 18271553.33
+
+    single_lot_fact = {
+        "id": "ntc_" + "S" * 26,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "单标段顶层预算保持测试"},
+        "budget": {"value": "5000000", "currency": "CNY"},
+        "lots": [{"lot_key": "1", "budget": {"value": "3000000", "currency": "CNY"}}],
+        "observed_at": "2026-12-10T01:00:00Z",
+        "recorded_at": "2026-12-10T01:00:00Z",
+    }
+    assert extract_search_metadata_fields(single_lot_fact)["budget_cny"] == 5000000.0
