@@ -7,8 +7,9 @@ import os
 import sys
 
 from miaoqia.domain_intelligence.application.award_item_quotes import backfill_body_item_quotes
-from miaoqia.kernel.pg import open_pg_database
 from miaoqia.kernel import reqctx
+
+from .quality_common import open_pg_database
 
 
 def _env_dsn() -> str:

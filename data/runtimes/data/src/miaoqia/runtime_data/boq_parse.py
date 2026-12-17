@@ -19,7 +19,8 @@ from miaoqia.evidence.application.boq_parser import BOQ_PARSER_VERSION, parse_at
 from miaoqia.evidence.infrastructure.llm_proposer import build_cleaner_proposer_from_env
 from miaoqia.kernel import reqctx
 from miaoqia.kernel.objectstore import open_object_store
-from miaoqia.kernel.pg import open_pg_database
+
+from .quality_common import open_pg_database
 
 
 def _load_env_file(path: str | Path) -> None:
@@ -239,6 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="mq-boq-parse", description=__doc__)
     ap.add_argument("--dom-dsn", default=os.environ.get("MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN") or os.environ.get("MIAOQIA_DOM_OWNER_DB_DSN") or "")
     ap.add_argument("--evd-dsn", default=os.environ.get("MIAOQIA_EVIDENCE_DB_DSN") or os.environ.get("MIAOQIA_EVD_OWNER_DB_DSN") or "")
+    ap.add_argument("--object-store-dir", default=os.environ.get("MIAOQIA_EVIDENCE_OBJECT_STORE_DIR") or "")
     ap.add_argument("--notice-type", default="award,contract")
     ap.add_argument("--source-id", default=None)
     ap.add_argument("--limit", type=int, default=600)
@@ -252,13 +254,14 @@ def main(argv: list[str] | None = None) -> int:
         _load_env_file(args.llm_env_file)
     dom_dsn = args.dom_dsn or os.environ.get("MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN") or ""
     evd_dsn = args.evd_dsn or os.environ.get("MIAOQIA_EVIDENCE_DB_DSN") or ""
-    if not dom_dsn or not evd_dsn:
-        print("missing --dom-dsn or --evd-dsn", file=sys.stderr)
+    obj_dir = args.object_store_dir or os.environ.get("MIAOQIA_EVIDENCE_OBJECT_STORE_DIR") or ""
+    if not dom_dsn or not evd_dsn or not obj_dir:
+        print("missing --dom-dsn, --evd-dsn, or --object-store-dir", file=sys.stderr)
         return 2
 
     dom_db = open_pg_database(dom_dsn)
     evd_db = open_pg_database(evd_dsn)
-    store = open_object_store()
+    store = open_object_store(obj_dir)
     proposer = build_cleaner_proposer_from_env() if args.allow_llm else None
     nts = tuple(x.strip() for x in args.notice_type.split(",") if x.strip())
     try:
