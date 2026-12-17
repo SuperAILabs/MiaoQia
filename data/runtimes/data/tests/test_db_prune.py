@@ -249,3 +249,55 @@ def test_db_prune_fail_closed_invariants_real_pg(prune_dbs, tmp_path):
         assert rem_offs == [120, 250]
         rem_seqs = [r[0] for r in c.execute("SELECT seq FROM sea_public_event ORDER BY seq").fetchall()]
         assert rem_seqs == [2, 3, 4]
+
+
+def test_db_prune_retains_delivery_for_fresh_event(prune_dbs):
+    now = datetime.now(timezone.utc)
+    old_iso = (now - timedelta(hours=120)).isoformat().replace("+00:00", "Z")
+    fresh_iso = (now - timedelta(hours=12)).isoformat().replace("+00:00", "Z")
+
+    with psycopg.connect(prune_dbs["sea_public"]) as c:
+        # seq=1 is expired (>72h), seq=2 is fresh (<72h); both below replay_start=100 & applied_seq=10.
+        c.execute(
+            "INSERT INTO sea_public_event(event_id, envelope) VALUES (%s, %s::jsonb), (%s, %s::jsonb)",
+            (
+                "ev_expired",
+                json.dumps({"id": "ev_expired", "time": old_iso}),
+                "ev_fresh",
+                json.dumps({"id": "ev_fresh", "time": fresh_iso}),
+            ),
+        )
+        c.execute(
+            """
+            INSERT INTO sea_public_delivery(topic, kafka_partition, kafka_offset, value_sha256, outcome, journal_seq)
+            VALUES
+              ('domain.facts', 0, 50, decode(repeat('aa', 32), 'hex'), 'journaled', 1),
+              ('domain.facts', 0, 60, decode(repeat('bb', 32), 'hex'), 'journaled', 2)
+            """
+        )
+        c.execute(
+            """
+            INSERT INTO sea_public_generation(name, basis, final_batch_digest, applied_seq)
+            VALUES
+              ('gen_1', '{"as_of":"2026-12-01T00:00:00Z","replay_start":{"domain.facts":{"0":100}}}'::jsonb, 'dig1', 10),
+              ('gen_2', '{"as_of":"2026-12-10T00:00:00Z","replay_start":{"domain.facts":{"0":200}}}'::jsonb, 'dig2', 12)
+            """
+        )
+        c.commit()
+
+    rep = run_db_prune(db_dsns={"sea_public": prune_dbs["sea_public"]}, execute=True)
+    sp = rep["databases"]["sea_public"]["tables"]
+    assert sp["sea_public_delivery"]["eligible"] == 1
+    assert sp["sea_public_delivery"]["deleted"] == 1
+    assert sp["sea_public_event"]["eligible"] == 1
+    assert sp["sea_public_event"]["deleted"] == 1
+
+    with psycopg.connect(prune_dbs["sea_public"]) as c:
+        offs = [r[0] for r in c.execute("SELECT kafka_offset FROM sea_public_delivery ORDER BY kafka_offset").fetchall()]
+        assert offs == [60]
+        seqs = [r[0] for r in c.execute("SELECT seq FROM sea_public_event ORDER BY seq").fetchall()]
+        assert seqs == [2]
+        orphan_events = c.execute(
+            "SELECT count(*) FROM sea_public_event e WHERE NOT EXISTS (SELECT 1 FROM sea_public_delivery d WHERE d.journal_seq = e.seq)"
+        ).fetchone()[0]
+        assert orphan_events == 0

@@ -290,15 +290,39 @@ def _prune_sea_public(
         range_params.extend([topic, part_i, min_off])
     range_sql = "(" + " OR ".join(range_clauses) + ")"
 
+    def _delivery_prune_where(alias: str) -> str:
+        scoped_range = (
+            range_sql.replace("topic", f"{alias}.topic")
+            .replace("kafka_partition", f"{alias}.kafka_partition")
+            .replace("kafka_offset", f"{alias}.kafka_offset")
+        )
+        # Never strip delivery proof rows from sea_public_event rows retained inside retention_hours;
+        # otherwise fast-skip (canSkipPublicEvent) cannot skip those events on future OS rebuilds.
+        return (
+            f"{scoped_range}\n"
+            f"  AND (\n"
+            f"      {alias}.journal_seq IS NULL\n"
+            f"      OR (\n"
+            f"          {alias}.journal_seq < %s\n"
+            f"          AND NOT EXISTS (\n"
+            f"              SELECT 1 FROM public.sea_public_event e\n"
+            f"              WHERE e.seq = {alias}.journal_seq\n"
+            f"                AND (e.envelope->>'time')::timestamptz >= now() - make_interval(hours => %s)\n"
+            f"          )\n"
+            f"      )\n"
+            f"  )"
+        )
+
+    del_params = [*range_params, wm.safe_applied_seq, retention_hours]
+
     with conn.cursor() as cur:
         cur.execute(
             f"""
             SELECT count(*)::bigint
-            FROM public.sea_public_delivery
-            WHERE {range_sql}
-              AND (journal_seq IS NULL OR journal_seq < %s)
+            FROM public.sea_public_delivery d
+            WHERE {_delivery_prune_where("d")}
             """,
-            [*range_params, wm.safe_applied_seq],
+            del_params,
         )
         del_eligible = int(cur.fetchone()[0] or 0)
     conn.rollback()
@@ -313,13 +337,12 @@ def _prune_sea_public(
                     WHERE (d.topic, d.kafka_partition, d.kafka_offset) IN (
                         SELECT d2.topic, d2.kafka_partition, d2.kafka_offset
                         FROM public.sea_public_delivery d2
-                        WHERE {range_sql.replace("topic", "d2.topic").replace("kafka_partition", "d2.kafka_partition").replace("kafka_offset", "d2.kafka_offset")}
-                          AND (d2.journal_seq IS NULL OR d2.journal_seq < %s)
+                        WHERE {_delivery_prune_where("d2")}
                         ORDER BY d2.topic, d2.kafka_partition, d2.kafka_offset
                         LIMIT %s
                     )
                     """,
-                    [*range_params, wm.safe_applied_seq, batch_size],
+                    [*del_params, batch_size],
                 )
                 n = int(cur.rowcount or 0)
             conn.commit()
