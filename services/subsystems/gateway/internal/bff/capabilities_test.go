@@ -1,0 +1,185 @@
+package bff
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/superailabs/miaoqia/services/kernel/authz"
+	"github.com/superailabs/miaoqia/services/kernel/reqctx"
+	"github.com/superailabs/miaoqia/services/subsystems/gateway/api"
+)
+
+type stubCapReader struct {
+	calls atomic.Int32
+	gate  chan struct{}
+	fn    func(context.Context) (*api.CapabilitiesSnapshot, error)
+}
+
+func (s *stubCapReader) ReadCapabilities(ctx context.Context) (*api.CapabilitiesSnapshot, error) {
+	s.calls.Add(1)
+	if s.gate != nil {
+		<-s.gate
+	}
+	return s.fn(ctx)
+}
+
+type stubIdxReader struct {
+	calls atomic.Int32
+	fn    func(context.Context) (*api.SearchIndexStatus, error)
+}
+
+func (s *stubIdxReader) SearchIndexStatus(ctx context.Context) (*api.SearchIndexStatus, error) {
+	s.calls.Add(1)
+	return s.fn(ctx)
+}
+
+func TestGetCapabilitiesAuthBeforeCacheSingleflightTTLExternalDomainsAndGracefulSearchFallback(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	curNow := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	var memberAllowed atomic.Bool
+	memberAllowed.Store(true)
+
+	gate := make(chan struct{})
+	caps := &stubCapReader{
+		gate: gate,
+		fn: func(_ context.Context) (*api.CapabilitiesSnapshot, error) {
+			return &api.CapabilitiesSnapshot{
+				GeneratedAt: curNow(),
+				Sources: api.CapabilitiesSources{
+					ConfiguredActive:       10,
+					Staged:                 2,
+					DeferredAccessReview:   5,
+					Decommissioned:         1,
+					FetchSucceeded7d:       9,
+					NoticesProduced7d:      8,
+					CurrentlyHealthy:       9,
+					Degraded:               1,
+					Unavailable:            0,
+					Revoked:                0,
+					HealthStatus:           "ok",
+					DeferredBlockerReasons: map[string]int{"login_required": 5},
+				},
+				Coverage: api.CapabilitiesCoverage{
+					TotalNotices:        140000,
+					TotalProjects:       80000,
+					FillRates:           map[string]float64{"buyer_name": 0.99},
+					AllocationMethodMix: map[string]int64{"solo_award": 50},
+				},
+			}, nil
+		},
+	}
+	var searchFail atomic.Bool
+	idx := &stubIdxReader{
+		fn: func(ctx context.Context) (*api.SearchIndexStatus, error) {
+			if api.ForwardedAuth(ctx) == "" {
+				t.Error("expected forwarded Bearer auth passed to SearchIndexStatus")
+			}
+			if searchFail.Load() {
+				return nil, errors.New("search down")
+			}
+			ts := curNow()
+			return &api.SearchIndexStatus{Available: true, Generation: "gen123", AsOf: &ts}, nil
+		},
+	}
+
+	svc := &Service{
+		Authz:        decider(func(authz.Request) (bool, error) { return memberAllowed.Load(), nil }),
+		Capabilities: caps,
+		SearchIndex:  idx,
+		Now:          curNow,
+	}
+
+	userCtx := reqctx.With(api.WithForwardedAuth(context.Background(), "Bearer tok-1"), reqctx.Context{
+		Tenant:    "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA",
+		Cell:      "cell-01",
+		Principal: reqctx.Principal{ID: "usr_01JAAAAAAAAAAAAAAAAAAAAAAA", Kind: "user"},
+	})
+
+	// 1. Concurrent cold requests coalesce via singleflight into a single upstream ReadCapabilities call.
+	var wg sync.WaitGroup
+	results := make([]*CapabilitiesView, 4)
+	errs := make([]error, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(slot int) {
+			defer wg.Done()
+			results[slot], errs[slot] = svc.GetCapabilities(userCtx)
+		}(i)
+	}
+	time.Sleep(25 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+
+	for i := 0; i < 4; i++ {
+		if errs[i] != nil {
+			t.Fatalf("concurrent call %d failed: %v", i, errs[i])
+		}
+		if results[i].CacheTTLSeconds != 45 || !results[i].SearchIndex.Available || results[i].SearchIndex.Generation != "gen123" {
+			t.Fatalf("unexpected capabilities result[%d]: %+v", i, results[i])
+		}
+	}
+	if got := caps.calls.Load(); got != 1 {
+		t.Fatalf("expected 1 ReadCapabilities call under singleflight, got %d", got)
+	}
+	if results[0].Limits.BatchObjectsMax != maxBatchObjects || results[0].Limits.BatchEvidenceMax != maxBatchEvidence {
+		t.Fatalf("unexpected limits: %+v", results[0].Limits)
+	}
+	extByID := map[string]string{}
+	for _, ed := range results[0].ExternalDomains {
+		extByID[ed.Domain] = ed.Status
+	}
+	if extByID["INF-PROC"] != "connected" || extByID["INF-ENTREG"] != "not_connected" || extByID["INF-CRED"] != "not_connected" {
+		t.Fatalf("unexpected external domains: %+v", extByID)
+	}
+
+	// 2. Auth-before-cache: denied user must receive 403 even while warm cache is valid!
+	memberAllowed.Store(false)
+	if _, err := svc.GetCapabilities(userCtx); err == nil {
+		t.Fatal("expected auth failure even with warm capabilities cache")
+	}
+	memberAllowed.Store(true)
+
+	// 3. Unauthenticated request without reqctx fails closed with 401 before touching cache.
+	if _, err := svc.GetCapabilities(context.Background()); err == nil {
+		t.Fatal("expected missing context failure before cache")
+	}
+
+	// 4. Warm hit within 45s does NOT re-call ReadCapabilities.
+	advance(30 * time.Second)
+	if _, err := svc.GetCapabilities(userCtx); err != nil {
+		t.Fatalf("warm call failed: %v", err)
+	}
+	if got := caps.calls.Load(); got != 1 {
+		t.Fatalf("expected warm hit to avoid upstream call, got %d", got)
+	}
+
+	// 5. After 45s expiry, refreshes; search index error degrades gracefully to Available=false.
+	advance(20 * time.Second)
+	searchFail.Store(true)
+	caps.gate = nil
+	refreshed, err := svc.GetCapabilities(userCtx)
+	if err != nil {
+		t.Fatalf("expected graceful degradation when search index unavailable, got %v", err)
+	}
+	if got := caps.calls.Load(); got != 2 {
+		t.Fatalf("expected refresh after 45s TTL, got %d calls", got)
+	}
+	if refreshed.SearchIndex.Available {
+		t.Fatalf("expected search_index.available=false on search error, got %+v", refreshed.SearchIndex)
+	}
+}

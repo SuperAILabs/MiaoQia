@@ -331,6 +331,7 @@ components:
         total_hits: {type: integer, format: int64, minimum: 0}
         total_relation: {type: string, enum: [eq, gte]}
         facets: {$ref: '#/components/schemas/PublicSearchFacets'}
+        coverage_context: {$ref: '#/components/schemas/PublicCoverageContext'}
         hits:
           type: array
           maxItems: 50
@@ -451,6 +452,34 @@ components:
         categories: *facetBuckets
         semantic_tags: *facetBuckets
         project_stages: *facetBuckets
+    PublicCoverageSourceHealth:
+      type: object
+      additionalProperties: false
+      required: [configured_active, currently_healthy, degraded, unavailable]
+      properties:
+        configured_active: {type: integer, minimum: 0}
+        currently_healthy: {type: integer, minimum: 0}
+        degraded: {type: integer, minimum: 0}
+        unavailable: {type: integer, minimum: 0}
+        health_status: {type: string, minLength: 1, maxLength: 64}
+    PublicCoverageContext:
+      type: object
+      additionalProperties: false
+      required: [index_generation, indexed_as_of, active_source_count, matched_source_count]
+      properties:
+        index_generation: {type: string, minLength: 1, maxLength: 64}
+        indexed_as_of: *instant
+        matched_earliest_at: *instant
+        matched_latest_at: *instant
+        active_source_count: {type: integer, minimum: 0}
+        matched_source_count: {type: integer, minimum: 0}
+        source_health_summary: {$ref: '#/components/schemas/PublicCoverageSourceHealth'}
+        allocation_method_mix:
+          type: object
+          additionalProperties: {type: integer, format: int64}
+        allocation_amount_cny_mix:
+          type: object
+          additionalProperties: {type: number, format: double}
     PublicAnalyticsRequest:
       type: object
       additionalProperties: false
@@ -511,6 +540,7 @@ components:
         rank_by: *analyticsRankBy
         dedup_mode: *analyticsDedupMode
         amount_stats: {$ref: '#/components/schemas/PublicAmountStats'}
+        coverage_context: {$ref: '#/components/schemas/PublicCoverageContext'}
         top_buyers: &analyticsBuckets
           type: array
           maxItems: 100

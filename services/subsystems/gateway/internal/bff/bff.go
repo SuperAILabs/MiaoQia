@@ -72,6 +72,8 @@ type Service struct {
 	Public       api.PublicData
 	Evidence     api.EvidenceResolver
 	Entitlements api.Entitlements
+	Capabilities api.CapabilitiesReader
+	SearchIndex  api.SearchIndexReader
 	Now          func() time.Time
 	Log          *slog.Logger
 	// CursorKey 是分区游标的签名密钥（至少 MinCursorKey 字节；同一部署的全部 api 实例共用）。
@@ -83,6 +85,11 @@ type Service struct {
 	profileCache       *presetProfileCache
 	profileFlight      singleflight.Group
 	profileSyncTimeout time.Duration
+
+	capsCacheMu sync.Mutex
+	capsCache   *CapabilitiesView
+	capsExpires time.Time
+	capsFlight  singleflight.Group
 
 	batchAttemptMu  sync.Mutex
 	batchAttemptMem map[batchAttemptMemKey]string

@@ -201,12 +201,35 @@ type PublicSearchFacets struct {
 	SemanticTags          []PublicFacetBucket `json:"semantic_tags,omitempty"`
 }
 
+// PublicCoverageSourceHealth summarizes acquisition source health for search coverage transparency.
+type PublicCoverageSourceHealth struct {
+	ConfiguredActive int    `json:"configured_active"`
+	CurrentlyHealthy int    `json:"currently_healthy"`
+	Degraded         int    `json:"degraded"`
+	Unavailable      int    `json:"unavailable"`
+	HealthStatus     string `json:"health_status,omitempty"`
+}
+
+// PublicCoverageContext describes the runtime index and source scope behind search/analytics results.
+type PublicCoverageContext struct {
+	IndexGeneration        string                      `json:"index_generation"`
+	IndexedAsOf            time.Time                   `json:"indexed_as_of"`
+	MatchedEarliestAt      *time.Time                  `json:"matched_earliest_at,omitempty"`
+	MatchedLatestAt        *time.Time                  `json:"matched_latest_at,omitempty"`
+	ActiveSourceCount      int                         `json:"active_source_count"`
+	MatchedSourceCount     int                         `json:"matched_source_count"`
+	SourceHealthSummary    *PublicCoverageSourceHealth `json:"source_health_summary,omitempty"`
+	AllocationMethodMix    map[string]int64            `json:"allocation_method_mix,omitempty"`
+	AllocationAmountCNYMix map[string]float64          `json:"allocation_amount_cny_mix,omitempty"`
+}
+
 type PublicSearchPage struct {
-	Hits          []PublicHit         `json:"hits"`
-	IndexedAt     time.Time           `json:"indexed_as_of"`
-	TotalHits     *int64              `json:"total_hits,omitempty"`
-	TotalRelation string              `json:"total_relation,omitempty"`
-	Facets        *PublicSearchFacets `json:"facets,omitempty"`
+	Hits            []PublicHit            `json:"hits"`
+	IndexedAt       time.Time              `json:"indexed_as_of"`
+	TotalHits       *int64                 `json:"total_hits,omitempty"`
+	TotalRelation   string                 `json:"total_relation,omitempty"`
+	Facets          *PublicSearchFacets    `json:"facets,omitempty"`
+	CoverageContext *PublicCoverageContext `json:"coverage_context,omitempty"`
 	// A cursor requires an authorized lookahead within the candidate window.
 	// An absent cursor does not establish exhaustive coverage of the index.
 	NextCursor string `json:"next_cursor,omitempty"`
@@ -353,6 +376,7 @@ type PublicAnalyticsResponse struct {
 	RankBy              PublicAnalyticsRankBy       `json:"rank_by"`
 	DedupMode           PublicDedupMode             `json:"dedup_mode,omitempty"`
 	AmountStats         PublicAmountStats           `json:"amount_stats"`
+	CoverageContext     *PublicCoverageContext      `json:"coverage_context,omitempty"`
 	TopBuyers           []PublicAnalyticsBucket     `json:"top_buyers,omitempty"`
 	TopWinners          []PublicAnalyticsBucket     `json:"top_winners,omitempty"`
 	TopCandidates       []PublicAnalyticsBucket     `json:"top_candidates,omitempty"`
@@ -373,6 +397,12 @@ type PublicAnalyzer interface {
 }
 
 const PublicAnalyticsBinding = "search.PublicAnalyzer"
+
+// PublicSourceHealthProvider is an optional extension on PublicAuthority that supplies
+// short-cached source health summary metrics for search and analytics coverage_context.
+type PublicSourceHealthProvider interface {
+	SourceHealth(ctx context.Context) (*PublicCoverageSourceHealth, int)
+}
 
 // PublicAuthority checks the authenticated reqctx scope on every call, even
 // when refs is empty. It verifies current discovery and display rights for the

@@ -209,6 +209,24 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/EvidenceRead'}
         default: *problem
+  /internal/v1/data/capabilities:
+    post:
+      operationId: getCapabilities
+      summary: 读取运行态数据覆盖与四维信源健康摘要
+      x-timeout-ms: 5000
+      x-idempotent: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CapabilitiesRequest'}
+      responses:
+        '200':
+          description: 运行态信源漏斗、赛道/省份时间跨度及字段填充率汇总
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapabilitiesRead'}
+        default: *problem
 components:
   schemas:
     # Ogen generates the wire shape. The conditions also express the cutoff rules
@@ -945,6 +963,85 @@ components:
           type: array
           maxItems: 20
           items: {$ref: '#/components/schemas/BrandLookupMatch'}
+    CapabilitiesRequest:
+      type: object
+      additionalProperties: false
+    CapabilitiesRead:
+      type: object
+      additionalProperties: false
+      required: [generated_at, sources, coverage]
+      properties:
+        generated_at: {type: string, format: date-time}
+        sources:
+          type: object
+          additionalProperties: false
+          required:
+          - configured_active
+          - staged
+          - deferred_access_review
+          - decommissioned
+          - fetch_succeeded_7d
+          - notices_produced_7d
+          - currently_healthy
+          - degraded
+          - unavailable
+          - revoked
+          properties:
+            configured_active: {type: integer, minimum: 0}
+            staged: {type: integer, minimum: 0}
+            deferred_access_review: {type: integer, minimum: 0}
+            decommissioned: {type: integer, minimum: 0}
+            fetch_succeeded_7d: {type: integer, minimum: 0}
+            notices_produced_7d: {type: integer, minimum: 0}
+            currently_healthy: {type: integer, minimum: 0}
+            degraded: {type: integer, minimum: 0}
+            unavailable: {type: integer, minimum: 0}
+            revoked: {type: integer, minimum: 0}
+            health_status: {type: string, minLength: 1, maxLength: 64}
+            deferred_blocker_reasons:
+              type: object
+              additionalProperties: {type: integer}
+        coverage:
+          type: object
+          additionalProperties: false
+          required: [total_notices, total_projects, by_track, by_province, fill_rates]
+          properties:
+            total_notices: {type: integer, format: int64, minimum: 0}
+            total_projects: {type: integer, format: int64, minimum: 0}
+            earliest_published_at: {type: string, format: date-time}
+            latest_published_at: {type: string, format: date-time}
+            dense_window_start: {type: string, format: date-time}
+            by_track:
+              type: array
+              maxItems: 32
+              items:
+                type: object
+                additionalProperties: false
+                required: [track, notice_count]
+                properties:
+                  track: {type: string, minLength: 1, maxLength: 64}
+                  notice_count: {type: integer, format: int64, minimum: 0}
+                  earliest_published_at: {type: string, format: date-time}
+                  latest_published_at: {type: string, format: date-time}
+                  dense_window_start: {type: string, format: date-time}
+            by_province:
+              type: array
+              maxItems: 64
+              items:
+                type: object
+                additionalProperties: false
+                required: [province_code, notice_count]
+                properties:
+                  province_code: {type: string, minLength: 2, maxLength: 16}
+                  notice_count: {type: integer, format: int64, minimum: 0}
+                  earliest_published_at: {type: string, format: date-time}
+                  latest_published_at: {type: string, format: date-time}
+            fill_rates:
+              type: object
+              additionalProperties: {type: number, format: double}
+            allocation_method_mix:
+              type: object
+              additionalProperties: {type: integer, format: int64}
     Problem:
       type: object
       additionalProperties: false

@@ -614,3 +614,44 @@ fixtures:
   - name: 错误返回须带状态
     valid: false
     patch: [{op: remove, path: /status}]
+- schema: PublicCoverageSourceHealth
+  base:
+    configured_active: 147
+    currently_healthy: 135
+    degraded: 5
+    unavailable: 7
+    health_status: ok
+  cases:
+  - name: 信源健康摘要拒绝负值
+    valid: false
+    patch: [{op: replace, path: /currently_healthy, value: -1}]
+- schema: PublicCoverageContext
+  base:
+    index_generation: abc88adc9fe905262499cb5d2867741f
+    indexed_as_of: '2026-12-17T08:00:00Z'
+    matched_earliest_at: '2026-10-01T00:00:00Z'
+    matched_latest_at: '2026-12-17T07:50:00Z'
+    active_source_count: 140
+    matched_source_count: 42
+    source_health_summary:
+      configured_active: 147
+      currently_healthy: 135
+      degraded: 5
+      unavailable: 7
+      health_status: ok
+    allocation_method_mix:
+      lot_total_or_explicit: 120
+      consortium_pro_rata: 15
+    allocation_amount_cny_mix:
+      lot_total_or_explicit: 50000000.0
+      consortium_pro_rata: 12000000.0
+  cases:
+  - name: 覆盖上下文允许省略可选字段
+    valid: true
+    patch:
+    - {op: remove, path: /allocation_method_mix}
+    - {op: remove, path: /allocation_amount_cny_mix}
+    - {op: remove, path: /source_health_summary}
+  - name: 覆盖上下文拒绝未知字段
+    valid: false
+    patch: [{op: add, path: /extra, value: 1}]

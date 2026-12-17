@@ -29,6 +29,7 @@ _MAX_RIGHTS_INPUTS = 64
 _GET_PUBLIC_ORGANIZATION = "data.get_public_organization"
 _GET_ORGANIZATION_DOSSIER = "data.get_organization_dossier"
 _LOOKUP_ORGANIZATIONS = "data.lookup_organizations"
+_GET_CAPABILITIES = "data.get_capabilities"
 _ORG_DOSSIER_SECTIONS = frozenset({
     "summary", "registration", "won_history", "procured_history", "supplied_brands", "statistics",
 })
@@ -38,6 +39,7 @@ RIGHTS_OPERATIONS = {
     "data.bid_result_units": "fact_read", "data.fact_units": "fact_read",
     _GET_ORGANIZATION_DOSSIER: "fact_read",
     _LOOKUP_ORGANIZATIONS: "fact_read",
+    _GET_CAPABILITIES: "fact_read",
     "data.resolve_evidence": "evidence_resolve",
     "data.get_notice_chunk": "evidence_resolve",
     _GET_PUBLIC_ORGANIZATION: "evidence_resolve",
@@ -503,7 +505,7 @@ def _public_organization(bind, admit):
     return read
 
 
-def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_public_organizations=None, org_profiles=None):
+def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_public_organizations=None, org_profiles=None, capabilities=None):
     """Authorize a frozen fact DTO or a fixed evidence handle, then confirm before sending."""
 
     def prepare_fact(operation, select, dto, deadline):
@@ -1903,4 +1905,14 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         result["/internal/v1/data/lookup-organizations"] = (
             _LOOKUP_ORGANIZATIONS, lookup_organizations,
         )
+    if capabilities is not None:
+        def get_capabilities(body, deadline):
+            if body is None:
+                body = {}
+            if not isinstance(body, dict) or body:
+                raise ValueError("invalid object")
+            confirm = admit(_GET_CAPABILITIES, [], deadline)
+            return PreparedResponse(capabilities.read(deadline=deadline), confirm)
+
+        result["/internal/v1/data/capabilities"] = (_GET_CAPABILITIES, get_capabilities)
     return result

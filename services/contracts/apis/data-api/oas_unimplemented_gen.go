@@ -41,6 +41,15 @@ func (UnimplementedHandler) FactUnits(ctx context.Context, req *FactRequest) (r 
 	return r, ht.ErrNotImplemented
 }
 
+// GetCapabilities implements getCapabilities operation.
+//
+// 读取运行态数据覆盖与四维信源健康摘要.
+//
+// POST /internal/v1/data/capabilities
+func (UnimplementedHandler) GetCapabilities(ctx context.Context, req *CapabilitiesRequest) (r *CapabilitiesRead, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // GetFact implements getFact operation.
 //
 // 读取事实的当前、截至时点或固定版本.

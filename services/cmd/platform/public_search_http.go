@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	publicSearchRoute    = "POST /v1/search"
-	publicAnalyticsRoute = "POST /v1/search/analytics"
+	publicSearchRoute      = "POST /v1/search"
+	publicAnalyticsRoute   = "POST /v1/search/analytics"
+	publicIndexStatusRoute = "GET /v1/search/index-status"
 )
 
 func registerPublicSearchRoutes(env *runtime.Env, public, _ *http.ServeMux) {
@@ -32,6 +33,42 @@ func registerPublicSearchRoutes(env *runtime.Env, public, _ *http.ServeMux) {
 	public.Handle(publicSearchRoute, publicSearchHandler(searcher))
 	analyzer, _ := runtime.Lookup[searchapi.PublicAnalyzer](env.Bindings, searchapi.PublicAnalyticsBinding)
 	public.Handle(publicAnalyticsRoute, publicAnalyticsHandler(analyzer))
+	currentIndex, _ := runtime.Lookup[func(context.Context) (search.PublicPublication, error)](env.Bindings, publicIndexStatusBinding)
+	public.Handle(publicIndexStatusRoute, publicIndexStatusHandler(currentIndex))
+}
+
+func publicIndexStatusHandler(currentIndex func(context.Context) (search.PublicPublication, error)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !publicSearchScope(r.Context()) {
+			writePlatformProblem(w, http.StatusForbidden, "search_denied")
+			return
+		}
+		if currentIndex == nil {
+			writePlatformProblem(w, http.StatusServiceUnavailable, "search_unavailable")
+			return
+		}
+		pub, err := currentIndex(r.Context())
+		if errors.Is(err, search.ErrPublicIndexUnpublished) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"available": false})
+			return
+		}
+		if err != nil {
+			writePlatformProblem(w, http.StatusServiceUnavailable, "search_unavailable")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			Available  bool      `json:"available"`
+			Generation string    `json:"generation"`
+			AsOf       time.Time `json:"as_of"`
+		}{
+			Available:  true,
+			Generation: pub.Generation,
+			AsOf:       pub.IndexedAt,
+		})
+	})
 }
 
 func publicAnalyticsHandler(analyzer searchapi.PublicAnalyzer) http.Handler {

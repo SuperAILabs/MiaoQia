@@ -46,6 +46,12 @@ type Invoker interface {
 	//
 	// POST /internal/v1/data/fact-units
 	FactUnits(ctx context.Context, request *FactRequest) (*FactUnitsPage, error)
+	// GetCapabilities invokes getCapabilities operation.
+	//
+	// 读取运行态数据覆盖与四维信源健康摘要.
+	//
+	// POST /internal/v1/data/capabilities
+	GetCapabilities(ctx context.Context, request *CapabilitiesRequest) (*CapabilitiesRead, error)
 	// GetFact invokes getFact operation.
 	//
 	// 读取事实的当前、截至时点或固定版本.
@@ -378,6 +384,89 @@ func (c *Client) sendFactUnits(ctx context.Context, request *FactRequest) (res *
 
 	stage = "DecodeResponse"
 	result, err := decodeFactUnitsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetCapabilities invokes getCapabilities operation.
+//
+// 读取运行态数据覆盖与四维信源健康摘要.
+//
+// POST /internal/v1/data/capabilities
+func (c *Client) GetCapabilities(ctx context.Context, request *CapabilitiesRequest) (*CapabilitiesRead, error) {
+	res, err := c.sendGetCapabilities(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendGetCapabilities(ctx context.Context, request *CapabilitiesRequest) (res *CapabilitiesRead, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getCapabilities"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/internal/v1/data/capabilities"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetCapabilitiesOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/internal/v1/data/capabilities"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeGetCapabilitiesRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetCapabilitiesResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

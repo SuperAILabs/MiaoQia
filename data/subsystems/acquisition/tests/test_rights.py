@@ -603,3 +603,37 @@ def test_public_and_frozen_inputs_intersect(registry):
     assert (a["allowed"], a["display"], a["redistribution"]) == (True, "excerpt", False)
     other = reqctx.Context(CTX.principal, "tnt_01JA8ZXXXXXXXXXXXXXXXXXXX2", CTX.cell, CTX.purpose)
     assert not evaluate(Decisions(read), r, context=other)["allowed"]
+
+
+def test_source_health_summary_aggregates_7d_healthy_degraded_unavailable_and_revoked(registry):
+    read, write, dsns = registry
+    with psycopg.connect(dsns["owner"]) as c:
+        c.execute("INSERT INTO acq_sources (source_id, handler, access) VALUES ('s-ok', 'pack:H', '{}'), ('s-deg', 'pack:H', '{}'), ('s-down', 'pack:H', '{}'), ('s-rev', 'pack:H', '{}')")
+        c.execute("INSERT INTO acq_sources (source_id, state, state_reason, handler, access) VALUES ('s-blk', 'blocked', 'gate', 'pack:H', '{}')")
+        c.execute(
+            """
+            INSERT INTO acq_source_health (source_id, state, reason_code, checked_at, last_success_at, last_run) VALUES
+            ('s-ok', 'healthy', 'ok', now(), now() - interval '1 hour', '{}'::jsonb),
+            ('s-deg', 'degraded', 'slow_origin', now(), now() - interval '2 days', '{}'::jsonb),
+            ('s-down', 'unavailable', 'timeout', now(), now() - interval '10 days', '{}'::jsonb),
+            ('s-blk', 'healthy', 'ok', now(), now() - interval '1 hour', '{}'::jsonb)
+            """
+        )
+    with reqctx.use(CTX):
+        write.command({"action": "revoke_public", "source_id": "s-rev", "expected_epoch": 0}, "op", "revoke test")
+        summary = Decisions(read).health({"source_ids": ["s-ok", "s-deg", "s-down", "s-rev", "s-blk"]})
+        empty_summary = Decisions(read).health({"source_ids": []})
+    assert summary["health_status"] == "ok"
+    assert summary["fetch_succeeded_7d"] == 2
+    assert summary["currently_healthy"] == 1
+    assert summary["degraded"] == 1
+    assert summary["unavailable"] == 2
+    assert summary["revoked"] == 1
+    assert empty_summary == {
+        "revoked": 0,
+        "fetch_succeeded_7d": 0,
+        "currently_healthy": 0,
+        "degraded": 0,
+        "unavailable": 0,
+        "health_status": "ok",
+    }

@@ -705,3 +705,39 @@ fixtures:
   - name: 问题详情必须带状态
     valid: false
     patch: [{op: remove, path: /status}]
+- schema: CapabilitiesRequest
+  base: {}
+  cases:
+  - name: 能力请求拒绝未知字段
+    valid: false
+    patch: [{op: add, path: /extra, value: 1}]
+- schema: CapabilitiesRead
+  base:
+    generated_at: '2026-12-17T10:00:00Z'
+    sources:
+      configured_active: 147
+      staged: 19
+      deferred_access_review: 37
+      decommissioned: 12
+      fetch_succeeded_7d: 140
+      notices_produced_7d: 138
+      currently_healthy: 135
+      degraded: 5
+      unavailable: 7
+      revoked: 2
+      health_status: ok
+    coverage:
+      total_notices: 143774
+      total_projects: 77770
+      by_track:
+      - track: government_procurement
+        notice_count: 90000
+      by_province:
+      - province_code: '330000'
+        notice_count: 12000
+      fill_rates:
+        buyer_name: 0.897
+  cases:
+  - name: 能力响应缺少sources被拒
+    valid: false
+    patch: [{op: remove, path: /sources}]

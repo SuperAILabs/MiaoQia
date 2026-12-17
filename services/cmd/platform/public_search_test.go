@@ -219,6 +219,34 @@ func TestPublicSearchAuthenticatedRoute(t *testing.T) {
 	read := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		checkSearchFixtureContext(t, r.Context())
 		switch r.URL.Path {
+		case "/internal/v1/data/capabilities":
+			if ownerMode.Load() == "unexpected-peer" {
+				t.Error("untrusted data-api received an authenticated request")
+			}
+			replySearchJSON(w, map[string]any{
+				"generated_at": "2026-12-01T00:00:00Z",
+				"sources": map[string]any{
+					"configured_active":      1,
+					"staged":                 0,
+					"deferred_access_review": 0,
+					"decommissioned":         0,
+					"fetch_succeeded_7d":     1,
+					"notices_produced_7d":    1,
+					"currently_healthy":      1,
+					"degraded":               0,
+					"unavailable":            0,
+					"revoked":                0,
+					"health_status":          "ok",
+				},
+				"coverage": map[string]any{
+					"total_notices":  1,
+					"total_projects": 1,
+					"by_track":       []any{},
+					"by_province":    []any{},
+					"fill_rates":     map[string]float64{},
+				},
+			})
+			return
 		case "/internal/v1/data/get-notice-chunk":
 			readSearchChunk(t, w, r, ownerMode.Load().(string))
 			return
@@ -1749,6 +1777,32 @@ func TestPublicAnalyticsAuthenticatedRoute(t *testing.T) {
 	var ownerMode atomic.Value
 	ownerMode.Store("allowed")
 	dataSrv := certs.server("data-api", "platform-public-search-api", binding.InternalServer("data-api", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/v1/data/capabilities" {
+			replySearchJSON(w, map[string]any{
+				"generated_at": "2026-12-01T00:00:00Z",
+				"sources": map[string]any{
+					"configured_active":      1,
+					"staged":                 0,
+					"deferred_access_review": 0,
+					"decommissioned":         0,
+					"fetch_succeeded_7d":     1,
+					"notices_produced_7d":    1,
+					"currently_healthy":      1,
+					"degraded":               0,
+					"unavailable":            0,
+					"revoked":                0,
+					"health_status":          "ok",
+				},
+				"coverage": map[string]any{
+					"total_notices":  1,
+					"total_projects": 1,
+					"by_track":       []any{},
+					"by_province":    []any{},
+					"fill_rates":     map[string]float64{},
+				},
+			})
+			return
+		}
 		if r.URL.Path != "/internal/v1/data/get-facts-batch" {
 			t.Fatalf("unexpected data-api path: %s", r.URL.Path)
 		}

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import json
 import os
 import re
+import threading
 
 from sqlalchemy import text
 
@@ -31,6 +32,8 @@ class Registry:
         self.database = db.Database(dsn, pool_size=pool_size, max_overflow=max_overflow, pool_timeout=0.5)
         # A reader that waited for a writer must see the newly committed epoch and rights.
         self.database.engine.update_execution_options(isolation_level="READ COMMITTED")
+        self._health_lock = threading.Lock()
+        self._health_cache: dict[tuple[str, ...], tuple[float, dict]] = {}
 
     def ensure_reader(self):
         with self.database.tx() as c:
@@ -109,6 +112,87 @@ class Snapshot:
               WHERE s.source_id = ANY(:sources)"""),
             {"sources": sorted(set(source_ids))},
         ).all())
+
+    def source_health_summary(self, source_ids=None):
+        """Aggregate 7-day fetch success and live source health counts without returning raw rows."""
+        if source_ids is not None:
+            targets = sorted(set(str(s) for s in source_ids if s))
+            if not targets:
+                return {
+                    "revoked": 0,
+                    "fetch_succeeded_7d": 0,
+                    "currently_healthy": 0,
+                    "degraded": 0,
+                    "unavailable": 0,
+                    "health_status": "ok",
+                }
+            row = self.conn.execute(
+                text("""
+                    WITH targets AS (
+                        SELECT unnest(CAST(:sources AS text[])) AS source_id
+                    )
+                    SELECT
+                        COUNT(*) FILTER (WHERE COALESCE(r.revoked, false))::bigint AS revoked,
+                        COUNT(*) FILTER (
+                            WHERE COALESCE(s.state, 'active') = 'active'
+                              AND NOT COALESCE(r.revoked, false)
+                              AND h.last_success_at >= now() - interval '7 days'
+                        )::bigint AS fetch_succeeded_7d,
+                        COUNT(*) FILTER (
+                            WHERE COALESCE(s.state, 'active') = 'active'
+                              AND NOT COALESCE(r.revoked, false)
+                              AND h.state = 'healthy'
+                        )::bigint AS currently_healthy,
+                        COUNT(*) FILTER (
+                            WHERE COALESCE(s.state, 'active') = 'active'
+                              AND NOT COALESCE(r.revoked, false)
+                              AND h.state = 'degraded'
+                        )::bigint AS degraded,
+                        COUNT(*) FILTER (
+                            WHERE NOT COALESCE(r.revoked, false)
+                              AND (h.state = 'unavailable' OR h.state IS NULL OR s.state = 'blocked')
+                        )::bigint AS unavailable
+                    FROM targets t
+                    LEFT JOIN public.acq_sources s USING (source_id)
+                    LEFT JOIN acq_rights.public_source_state r USING (source_id)
+                    LEFT JOIN public.acq_source_health h USING (source_id)
+                """),
+                {"sources": targets},
+            ).mappings().one()
+        else:
+            row = self.conn.execute(
+                text("""
+                    SELECT
+                        COUNT(*) FILTER (WHERE COALESCE(r.revoked, false))::bigint AS revoked,
+                        COUNT(*) FILTER (
+                            WHERE s.state = 'active' AND NOT COALESCE(r.revoked, false)
+                              AND h.last_success_at >= now() - interval '7 days'
+                        )::bigint AS fetch_succeeded_7d,
+                        COUNT(*) FILTER (
+                            WHERE s.state = 'active' AND NOT COALESCE(r.revoked, false)
+                              AND h.state = 'healthy'
+                        )::bigint AS currently_healthy,
+                        COUNT(*) FILTER (
+                            WHERE s.state = 'active' AND NOT COALESCE(r.revoked, false)
+                              AND h.state = 'degraded'
+                        )::bigint AS degraded,
+                        COUNT(*) FILTER (
+                            WHERE s.state = 'active' AND NOT COALESCE(r.revoked, false)
+                              AND (h.state = 'unavailable' OR h.state IS NULL)
+                        )::bigint AS unavailable
+                    FROM public.acq_sources s
+                    LEFT JOIN acq_rights.public_source_state r USING (source_id)
+                    LEFT JOIN public.acq_source_health h USING (source_id)
+                """),
+            ).mappings().one()
+        return {
+            "revoked": int(row["revoked"] or 0),
+            "fetch_succeeded_7d": int(row["fetch_succeeded_7d"] or 0),
+            "currently_healthy": int(row["currently_healthy"] or 0),
+            "degraded": int(row["degraded"] or 0),
+            "unavailable": int(row["unavailable"] or 0),
+            "health_status": "ok",
+        }
 
     def versions(self, source):
         row = self.conn.execute(

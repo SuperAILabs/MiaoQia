@@ -773,6 +773,140 @@ func (s *OptPublicAnalyticsResponseDedupMode) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes PublicCoverageContext as json.
+func (o OptPublicCoverageContext) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes PublicCoverageContext from json.
+func (o *OptPublicCoverageContext) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptPublicCoverageContext to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptPublicCoverageContext) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptPublicCoverageContext) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes PublicCoverageContextAllocationAmountCnyMix as json.
+func (o OptPublicCoverageContextAllocationAmountCnyMix) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes PublicCoverageContextAllocationAmountCnyMix from json.
+func (o *OptPublicCoverageContextAllocationAmountCnyMix) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptPublicCoverageContextAllocationAmountCnyMix to nil")
+	}
+	o.Set = true
+	o.Value = make(PublicCoverageContextAllocationAmountCnyMix)
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptPublicCoverageContextAllocationAmountCnyMix) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptPublicCoverageContextAllocationAmountCnyMix) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes PublicCoverageContextAllocationMethodMix as json.
+func (o OptPublicCoverageContextAllocationMethodMix) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes PublicCoverageContextAllocationMethodMix from json.
+func (o *OptPublicCoverageContextAllocationMethodMix) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptPublicCoverageContextAllocationMethodMix to nil")
+	}
+	o.Set = true
+	o.Value = make(PublicCoverageContextAllocationMethodMix)
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptPublicCoverageContextAllocationMethodMix) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptPublicCoverageContextAllocationMethodMix) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes PublicCoverageSourceHealth as json.
+func (o OptPublicCoverageSourceHealth) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes PublicCoverageSourceHealth from json.
+func (o *OptPublicCoverageSourceHealth) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptPublicCoverageSourceHealth to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptPublicCoverageSourceHealth) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptPublicCoverageSourceHealth) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes PublicHitSummary as json.
 func (o OptPublicHitSummary) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -3579,6 +3713,12 @@ func (s *PublicAnalyticsResponse) encodeFields(e *jx.Encoder) {
 		s.AmountStats.Encode(e)
 	}
 	{
+		if s.CoverageContext.Set {
+			e.FieldStart("coverage_context")
+			s.CoverageContext.Encode(e)
+		}
+	}
+	{
 		if s.TopBuyers != nil {
 			e.FieldStart("top_buyers")
 			e.ArrStart()
@@ -3710,7 +3850,7 @@ func (s *PublicAnalyticsResponse) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicAnalyticsResponse = [21]string{
+var jsonFieldsNameOfPublicAnalyticsResponse = [22]string{
 	0:  "indexed_as_of",
 	1:  "total_notices",
 	2:  "total_projects",
@@ -3719,19 +3859,20 @@ var jsonFieldsNameOfPublicAnalyticsResponse = [21]string{
 	5:  "rank_by",
 	6:  "dedup_mode",
 	7:  "amount_stats",
-	8:  "top_buyers",
-	9:  "top_winners",
-	10: "top_candidates",
-	11: "top_agencies",
-	12: "top_brands",
-	13: "top_provinces",
-	14: "top_cities",
-	15: "top_categories",
-	16: "top_semantic_tags",
-	17: "stage_breakdown",
-	18: "notice_type_breakdown",
-	19: "top_methods",
-	20: "trend",
+	8:  "coverage_context",
+	9:  "top_buyers",
+	10: "top_winners",
+	11: "top_candidates",
+	12: "top_agencies",
+	13: "top_brands",
+	14: "top_provinces",
+	15: "top_cities",
+	16: "top_categories",
+	17: "top_semantic_tags",
+	18: "stage_breakdown",
+	19: "notice_type_breakdown",
+	20: "top_methods",
+	21: "trend",
 }
 
 // Decode decodes PublicAnalyticsResponse from json.
@@ -3828,6 +3969,16 @@ func (s *PublicAnalyticsResponse) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"amount_stats\"")
+			}
+		case "coverage_context":
+			if err := func() error {
+				s.CoverageContext.Reset()
+				if err := s.CoverageContext.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"coverage_context\"")
 			}
 		case "top_buyers":
 			if err := func() error {
@@ -4425,6 +4576,515 @@ func (s *PublicAnalyticsTrendPoint) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *PublicAnalyticsTrendPoint) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *PublicCoverageContext) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *PublicCoverageContext) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("index_generation")
+		e.Str(s.IndexGeneration)
+	}
+	{
+		e.FieldStart("indexed_as_of")
+		json.EncodeDateTime(e, s.IndexedAsOf)
+	}
+	{
+		if s.MatchedEarliestAt.Set {
+			e.FieldStart("matched_earliest_at")
+			s.MatchedEarliestAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.MatchedLatestAt.Set {
+			e.FieldStart("matched_latest_at")
+			s.MatchedLatestAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		e.FieldStart("active_source_count")
+		e.Int(s.ActiveSourceCount)
+	}
+	{
+		e.FieldStart("matched_source_count")
+		e.Int(s.MatchedSourceCount)
+	}
+	{
+		if s.SourceHealthSummary.Set {
+			e.FieldStart("source_health_summary")
+			s.SourceHealthSummary.Encode(e)
+		}
+	}
+	{
+		if s.AllocationMethodMix.Set {
+			e.FieldStart("allocation_method_mix")
+			s.AllocationMethodMix.Encode(e)
+		}
+	}
+	{
+		if s.AllocationAmountCnyMix.Set {
+			e.FieldStart("allocation_amount_cny_mix")
+			s.AllocationAmountCnyMix.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfPublicCoverageContext = [9]string{
+	0: "index_generation",
+	1: "indexed_as_of",
+	2: "matched_earliest_at",
+	3: "matched_latest_at",
+	4: "active_source_count",
+	5: "matched_source_count",
+	6: "source_health_summary",
+	7: "allocation_method_mix",
+	8: "allocation_amount_cny_mix",
+}
+
+// Decode decodes PublicCoverageContext from json.
+func (s *PublicCoverageContext) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicCoverageContext to nil")
+	}
+	var requiredBitSet [2]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "index_generation":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Str()
+				s.IndexGeneration = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"index_generation\"")
+			}
+		case "indexed_as_of":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := json.DecodeDateTime(d)
+				s.IndexedAsOf = v
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"indexed_as_of\"")
+			}
+		case "matched_earliest_at":
+			if err := func() error {
+				s.MatchedEarliestAt.Reset()
+				if err := s.MatchedEarliestAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"matched_earliest_at\"")
+			}
+		case "matched_latest_at":
+			if err := func() error {
+				s.MatchedLatestAt.Reset()
+				if err := s.MatchedLatestAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"matched_latest_at\"")
+			}
+		case "active_source_count":
+			requiredBitSet[0] |= 1 << 4
+			if err := func() error {
+				v, err := d.Int()
+				s.ActiveSourceCount = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"active_source_count\"")
+			}
+		case "matched_source_count":
+			requiredBitSet[0] |= 1 << 5
+			if err := func() error {
+				v, err := d.Int()
+				s.MatchedSourceCount = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"matched_source_count\"")
+			}
+		case "source_health_summary":
+			if err := func() error {
+				s.SourceHealthSummary.Reset()
+				if err := s.SourceHealthSummary.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"source_health_summary\"")
+			}
+		case "allocation_method_mix":
+			if err := func() error {
+				s.AllocationMethodMix.Reset()
+				if err := s.AllocationMethodMix.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"allocation_method_mix\"")
+			}
+		case "allocation_amount_cny_mix":
+			if err := func() error {
+				s.AllocationAmountCnyMix.Reset()
+				if err := s.AllocationAmountCnyMix.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"allocation_amount_cny_mix\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode PublicCoverageContext")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [2]uint8{
+		0b00110011,
+		0b00000000,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfPublicCoverageContext) {
+					name = jsonFieldsNameOfPublicCoverageContext[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *PublicCoverageContext) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicCoverageContext) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s PublicCoverageContextAllocationAmountCnyMix) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields implements json.Marshaler.
+func (s PublicCoverageContextAllocationAmountCnyMix) encodeFields(e *jx.Encoder) {
+	for k, elem := range s {
+		e.FieldStart(k)
+
+		e.Float64(elem)
+	}
+}
+
+// Decode decodes PublicCoverageContextAllocationAmountCnyMix from json.
+func (s *PublicCoverageContextAllocationAmountCnyMix) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicCoverageContextAllocationAmountCnyMix to nil")
+	}
+	m := s.init()
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		var elem float64
+		if err := func() error {
+			v, err := d.Float64()
+			elem = float64(v)
+			if err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			return errors.Wrapf(err, "decode field %q", k)
+		}
+		m[string(k)] = elem
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode PublicCoverageContextAllocationAmountCnyMix")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s PublicCoverageContextAllocationAmountCnyMix) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicCoverageContextAllocationAmountCnyMix) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s PublicCoverageContextAllocationMethodMix) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields implements json.Marshaler.
+func (s PublicCoverageContextAllocationMethodMix) encodeFields(e *jx.Encoder) {
+	for k, elem := range s {
+		e.FieldStart(k)
+
+		e.Int64(elem)
+	}
+}
+
+// Decode decodes PublicCoverageContextAllocationMethodMix from json.
+func (s *PublicCoverageContextAllocationMethodMix) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicCoverageContextAllocationMethodMix to nil")
+	}
+	m := s.init()
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		var elem int64
+		if err := func() error {
+			v, err := d.Int64()
+			elem = int64(v)
+			if err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			return errors.Wrapf(err, "decode field %q", k)
+		}
+		m[string(k)] = elem
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode PublicCoverageContextAllocationMethodMix")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s PublicCoverageContextAllocationMethodMix) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicCoverageContextAllocationMethodMix) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *PublicCoverageSourceHealth) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *PublicCoverageSourceHealth) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("configured_active")
+		e.Int(s.ConfiguredActive)
+	}
+	{
+		e.FieldStart("currently_healthy")
+		e.Int(s.CurrentlyHealthy)
+	}
+	{
+		e.FieldStart("degraded")
+		e.Int(s.Degraded)
+	}
+	{
+		e.FieldStart("unavailable")
+		e.Int(s.Unavailable)
+	}
+	{
+		if s.HealthStatus.Set {
+			e.FieldStart("health_status")
+			s.HealthStatus.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfPublicCoverageSourceHealth = [5]string{
+	0: "configured_active",
+	1: "currently_healthy",
+	2: "degraded",
+	3: "unavailable",
+	4: "health_status",
+}
+
+// Decode decodes PublicCoverageSourceHealth from json.
+func (s *PublicCoverageSourceHealth) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicCoverageSourceHealth to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "configured_active":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Int()
+				s.ConfiguredActive = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"configured_active\"")
+			}
+		case "currently_healthy":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Int()
+				s.CurrentlyHealthy = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"currently_healthy\"")
+			}
+		case "degraded":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Int()
+				s.Degraded = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"degraded\"")
+			}
+		case "unavailable":
+			requiredBitSet[0] |= 1 << 3
+			if err := func() error {
+				v, err := d.Int()
+				s.Unavailable = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"unavailable\"")
+			}
+		case "health_status":
+			if err := func() error {
+				s.HealthStatus.Reset()
+				if err := s.HealthStatus.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"health_status\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode PublicCoverageSourceHealth")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00001111,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfPublicCoverageSourceHealth) {
+					name = jsonFieldsNameOfPublicCoverageSourceHealth[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *PublicCoverageSourceHealth) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicCoverageSourceHealth) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -5696,6 +6356,12 @@ func (s *PublicSearchPage) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.CoverageContext.Set {
+			e.FieldStart("coverage_context")
+			s.CoverageContext.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("hits")
 		e.ArrStart()
 		for _, elem := range s.Hits {
@@ -5705,13 +6371,14 @@ func (s *PublicSearchPage) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicSearchPage = [6]string{
+var jsonFieldsNameOfPublicSearchPage = [7]string{
 	0: "indexed_as_of",
 	1: "next_cursor",
 	2: "total_hits",
 	3: "total_relation",
 	4: "facets",
-	5: "hits",
+	5: "coverage_context",
+	6: "hits",
 }
 
 // Decode decodes PublicSearchPage from json.
@@ -5775,8 +6442,18 @@ func (s *PublicSearchPage) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"facets\"")
 			}
+		case "coverage_context":
+			if err := func() error {
+				s.CoverageContext.Reset()
+				if err := s.CoverageContext.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"coverage_context\"")
+			}
 		case "hits":
-			requiredBitSet[0] |= 1 << 5
+			requiredBitSet[0] |= 1 << 6
 			if err := func() error {
 				s.Hits = make([]PublicSearchPageHitsItem, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -5803,7 +6480,7 @@ func (s *PublicSearchPage) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00100001,
+		0b01000001,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

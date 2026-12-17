@@ -61,14 +61,20 @@ def _tls():
     return TLS(*(os.environ.get("MIAOQIA_INTERNAL_TLS_" + k, "") for k in ("CERT", "KEY", "CA")))
 
 
-def read_routes(dom, evd, store, rights, identity, *, bind_public_organizations=None, org_profiles=None):
+def read_routes(dom, evd, store, rights, identity, *, bind_public_organizations=None, org_profiles=None, packs_dir=None):
     from miaoqia import evidence
     from miaoqia.domain_intelligence import queries
+    from miaoqia.domain_intelligence.application.capabilities import DomainCapabilitiesReader
     from miaoqia.domain_intelligence.application.read_transport import ReadAuthorization, admitted_display, routes
 
     provenance = evidence.source_requirements(evd)
     facts = queries(dom, provenance=provenance)
     resolver = evidence.resolver(evd, store, authorize=admitted_display)
+    capabilities = DomainCapabilitiesReader(
+        dom,
+        rights=rights,
+        packs_dir=packs_dir or os.environ.get("MIAOQIA_PACKS_DIR") or "packs",
+    )
 
     def evidence_groups(ref, deadline):
         closure = provenance.evidence(ref, deadline=deadline)
@@ -76,7 +82,8 @@ def read_routes(dom, evd, store, rights, identity, *, bind_public_organizations=
 
     return routes(facts, resolver, admit=ReadAuthorization(rights, identity).prepare,
                   evidence_groups=evidence_groups, notice_chunks=evidence.notice_chunks(evd, store),
-                  bind_public_organizations=bind_public_organizations, org_profiles=org_profiles)
+                  bind_public_organizations=bind_public_organizations, org_profiles=org_profiles,
+                  capabilities=capabilities)
 
 
 def serve():

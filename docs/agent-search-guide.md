@@ -17,6 +17,7 @@
   - `cursor`（可选）：续页不透明游标，与原 `query`、`sort`、`group_by`、`page_size` 及当前索引世代强绑定。
 - **响应核心字段**：
   - `indexed_as_of`：当前公开索引的最新生效时间。
+  - `coverage_context`：本次检索匹配的运行时覆盖上下文，含 `index_generation`、`indexed_as_of`、`matched_earliest_at`、`matched_latest_at`、`active_source_count`、`matched_source_count` 与短缓存信源健康摘要 `source_health_summary`（当全量命中被权责过滤全部拦截时自动裁剪匹配时间跨度并清零 `matched_source_count`）。
   - `total_hits` & `total_relation`：`eq` 表示精确总数，`gte` 表示匹配数超过追踪上限；开启 `group_by: "project"` 时返回去重后的项目分组数。
   - `next_cursor`：若存在下一页则返回加密 PIT 游标；末页不返回。
   - `facets`（首页返回）：当前查询条件下各维度命中分布（`regions`、`notice_types`、`procurement_categories`、`categories`、`project_stages`、`semantic_tags`，每项包含 `value`、`label`、`count`）。
@@ -124,7 +125,7 @@
   - `rank_by`（可选，默认 `count`）：各排行维度分桶排序依据：`count`（按公告数降序）、`projects`（按去重项目数降序）、`amount`（按指定 `amount_field` 总金额降序）。
   - `top_n`（可选，默认 `10`，范围 `1..30`）：每个头部排行维度的返回条数上限。
 - **响应核心字段**：
-  - **规模概览**：`indexed_as_of`、`dedup_mode`、`total_notices`（当前去重口径下的精确命中公告数）、`total_projects`（去重项目总数）。
+  - **规模概览**：`indexed_as_of`、`dedup_mode`、`total_notices`（当前去重口径下的精确命中公告数）、`total_projects`（去重项目总数）、`coverage_context`（含 `index_generation`、`indexed_as_of`、`matched_earliest_at`、`matched_latest_at`、`active_source_count`、`matched_source_count`、`source_health_summary`、`allocation_method_mix` 与 `allocation_amount_cny_mix`，直接揭示本次聚合中独立中标、联合体均摊、预算兜底与未分配行占比）。
   - **金额统计（`amount_stats`）**：`priced_count`（有报价记录数）、`sum_cny`、`avg_cny`、`min_cny`、`max_cny` 及 `p25_cny` / `p50_cny`（中位数）/ `p75_cny` / `p90_cny`（分位数；注意：当前公告/标包级聚合分位数反映项目或标包成交规模分布，不等同于单台设备 SKU 单价）。
   - **多维排行榜**：`top_buyers`（采购人）、`top_winners`（中标人）、`top_candidates`（候选人）、`top_agencies`（代理机构）、`top_brands`（品牌）、`top_methods`（采购方式分布）、`top_provinces`（省级区域，已自动规避省市区重复计数与虚拟直辖市汇总码并附中文 `label`）、`top_cities`（地市级区域）、`top_categories`（行业主题分类）、`top_semantic_tags`（语义标签）；以及完整分布 `stage_breakdown`（项目阶段）、`notice_type_breakdown`（公告类型）。每个分桶包含 `value`、`label`、`notice_count`、`project_count`、`amount_sum_cny`。其中 `top_winners` 的 `amount_sum_cny` 是归属到该中标人的中标额（独立中标计整标段额，联合体只计成员 `1/K` 份额，与组织档案 `statistics` 中"独立中标额 + `consortium_award_pro_rata_cny`"同口径），`amount_field` 为 `effective`/`award` 时绝不用预算顶替未披露的中标额；`top_buyers` 对联合采购人按参与方数 `1/K` 均分归因，`top_brands` 对单标包多品牌无行级价格时按 `equal_split` 均摊或标为未分配（杜绝整单总额被多品牌重复放大），而全局 `amount_stats.sum_cny` 及 `top_provinces` 严格保持激活口径精确总和。
   - **时间趋势（`trend`）**：按时间升序返回非空时间桶序列（`bucket_start`、`notice_count`、`project_count`、`amount_sum_cny`）。
@@ -139,9 +140,16 @@
 平台网关（`:8090`）现已统一托管公开检索、市场统计与对象钻取的对外接口（使用同一用户 Bearer Token 鉴权）：
 - **`POST /v1/search`**：公共招采与机构检索主入口（由网关验签并按配置的 HTTPS CA 转发至公共检索服务）。
 - **`POST /v1/search/analytics`**：全量条件实时市场统计与分位分析入口。
-- **`GET /v1/objects/{objectID}`**：深度聚合对象页头入口。
+- **`GET /v1/objects/{objectID}`（含复合直取 `?sections=...`）**：深度聚合对象页头入口，亦支持单次请求内联预取多个分区降低串行往返：
   - **支持对象范围**：现已全面支持 **`pp_*` 采购项目 ID**（取自检索命中 `summary.project_id`，线上 `>99.9%` 活跃公告均已关联 `pp_*`）与 **`org_*` 组织/采购人/中标商 ID**（取自 `GET /v1/organizations/lookup` 或详情引用）。
-  - **返回内容**：对象页头（`object.id`、`object.name`、`object.type`）、可用分区列表 `sections`（`pp_*` 包含全部 **6 个分区** `["summary", "lots", "bid_schedule", "eligibility", "parent_projects", "notice_timeline"]`；`org_*` 包含 **8 个分区** `["summary", "registration", "people", "won_history", "supplied_brands", "procured_history", "statistics", "credit"]`）、视角口径 `basis` 与查看计量 `meter`。
+  - **查询参数**：`sections`（逗号分隔分区名如 `summary,lots,notice_timeline`）、`section_limit`（`1..20`，默认 `20`）、`mine`（布尔值，过滤我方品类）；整页共享同一次 `Basis` 与单次 `object_view` 配额计量。
+  - **返回内容**：对象页头（`object.id`、`object.name`、`object.type`）、可用分区列表 `sections`（`pp_*` 包含全部 **6 个分区** `["summary", "lots", "bid_schedule", "eligibility", "parent_projects", "notice_timeline"]`；`org_*` 包含 **8 个分区** `["summary", "registration", "people", "won_history", "supplied_brands", "procured_history", "statistics", "credit"]`）、视角口径 `basis`、查看计量 `meter`，以及当传入 `?sections=...` 时同步返回 `section_results`（含每分区 `items`、`truncated`、`next_cursor` 与 `v2:` 锚点续页游标）。
+- **`POST /v1/objects/batch`**：单次最多批量读取 **20 个**受控对象摘要及指定 `sections`（每分区 `section_limit` `1..20` 默认 `5`）。支持父请求体指纹 + `Idempotency-Key` 幂等重放（载荷不一致返回 `HTTP 409`），内部逐对象生成确定性子键（`s1-<sha256_prefix>`）校验覆盖并计量；中途配额耗尽时已授权项照常返回、超限项逐项标记 `quota.exhausted`（起始已满返回 `HTTP 429`）。
+- **`POST /v1/evidence/resolve`**：单次最多批量解析 **20 条** `ev_*` 原文证据，完整复用 4 级 `strictest` 展示降级（`full_text -> excerpt -> citation_only -> none`）与 `metadata_only` 片段剥离，支持父请求体幂等重放与逐项 `evidence_view` 配额计量及 `quota` 快照返回。
+- **`GET /v1/capabilities`**：无需逐探即可掌握平台实时数据覆盖清单（短缓存 `45s` TTL，鉴权严格在读缓存之前）：
+  - **四口径数据源漏斗（`sources`）**：`configured_active` / `staged` / `deferred_access_review`（含 `deferred_blocker_reasons`） / `decommissioned` / `fetch_succeeded_7d` / `notices_produced_7d` / `currently_healthy` / `degraded` / `unavailable` / `revoked`；
+  - **覆蓋与填充率（`coverage`）**：全库有效 `total_notices` / `total_projects`、最早/最晚发布时间与 `dense_window_start`、按采购赛道 `by_track` 与省级行政区 `by_province` 分布、关键结构化字段 `fill_rates` 以及 `allocation_method_mix`；
+  - **检索索引与外部边界**：`search_index` 当前生效代际与时间、各外部域状态 `external_domains`（`INF-PROC` `connected`；`INF-ENTREG`/`INF-CRED`/`INF-INVP`/`INF-DRUG` 显式标为 `not_connected`）及接口硬上限 `limits`。
 - **`GET /v1/objects/{objectID}/sections/{section}`**：按分区按需读取采购项目（`pp_*`）详情：
   - `summary`：采购项目摘要与核心结构化字段（含 `project_stage`、`notice_count`、`budget`、`max_price`、`location`、`procurement_category`、`first_published_at`、`trading_system`、`method`、`agency`、`project_owner`，以及由项目标包与关联公告自动归并、联合体拆分去重后的 `winners` / `candidates` 与精确求和的 `award_amount`）；
   - `lots`：标包与中标明细（完整物化单包、多包与合同阶段标包、`winners` / `candidates` 独立报价与 `awarded_items`；支持 `?mine=true` 按当前租户档案品类前缀匹配过滤）；

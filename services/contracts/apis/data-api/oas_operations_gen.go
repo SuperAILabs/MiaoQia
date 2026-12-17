@@ -9,6 +9,7 @@ const (
 	BidResultUnitsOperation         OperationName = "BidResultUnits"
 	FactHistoryOperation            OperationName = "FactHistory"
 	FactUnitsOperation              OperationName = "FactUnits"
+	GetCapabilitiesOperation        OperationName = "GetCapabilities"
 	GetFactOperation                OperationName = "GetFact"
 	GetFactsBatchOperation          OperationName = "GetFactsBatch"
 	GetNoticeChunkOperation         OperationName = "GetNoticeChunk"

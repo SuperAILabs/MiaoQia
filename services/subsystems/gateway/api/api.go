@@ -254,3 +254,90 @@ type NotWiredEvidence struct{}
 func (NotWiredEvidence) Resolve(context.Context, string, string) (*Evidence, error) {
 	return nil, ErrNotWired
 }
+
+type forwardedAuthContextKey struct{}
+
+// WithForwardedAuth 把当前请求的原始 Bearer Authorization 头注入 ctx，仅用于网关内部状态只读代理。
+func WithForwardedAuth(ctx context.Context, authz string) context.Context {
+	if authz == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, forwardedAuthContextKey{}, authz)
+}
+
+// ForwardedAuth 从 ctx 取出上游透传的 Authorization 头（若存在）。
+func ForwardedAuth(ctx context.Context) string {
+	v, _ := ctx.Value(forwardedAuthContextKey{}).(string)
+	return v
+}
+
+// CapabilitiesSources 描述四口径数据源漏斗指标。
+type CapabilitiesSources struct {
+	ConfiguredActive       int            `json:"configured_active"`
+	Staged                 int            `json:"staged"`
+	DeferredAccessReview   int            `json:"deferred_access_review"`
+	Decommissioned         int            `json:"decommissioned"`
+	FetchSucceeded7d       int            `json:"fetch_succeeded_7d"`
+	NoticesProduced7d      int            `json:"notices_produced_7d"`
+	CurrentlyHealthy       int            `json:"currently_healthy"`
+	Degraded               int            `json:"degraded"`
+	Unavailable            int            `json:"unavailable"`
+	Revoked                int            `json:"revoked"`
+	HealthStatus           string         `json:"health_status,omitempty"`
+	DeferredBlockerReasons map[string]int `json:"deferred_blocker_reasons,omitempty"`
+}
+
+// TrackCoverage 描述单条采购赛道的公告覆盖范围。
+type TrackCoverage struct {
+	Track               string     `json:"track"`
+	NoticeCount         int64      `json:"notice_count"`
+	EarliestPublishedAt *time.Time `json:"earliest_published_at,omitempty"`
+	LatestPublishedAt   *time.Time `json:"latest_published_at,omitempty"`
+	DenseWindowStart    *time.Time `json:"dense_window_start,omitempty"`
+}
+
+// ProvinceCoverage 描述省级行政区的公告覆盖范围。
+type ProvinceCoverage struct {
+	ProvinceCode        string     `json:"province_code"`
+	NoticeCount         int64      `json:"notice_count"`
+	EarliestPublishedAt *time.Time `json:"earliest_published_at,omitempty"`
+	LatestPublishedAt   *time.Time `json:"latest_published_at,omitempty"`
+}
+
+// CapabilitiesCoverage 描述全库覆盖量、时间跨度、字段填充率与口径分配结构。
+type CapabilitiesCoverage struct {
+	TotalNotices        int64              `json:"total_notices"`
+	TotalProjects       int64              `json:"total_projects"`
+	EarliestPublishedAt *time.Time         `json:"earliest_published_at,omitempty"`
+	LatestPublishedAt   *time.Time         `json:"latest_published_at,omitempty"`
+	DenseWindowStart    *time.Time         `json:"dense_window_start,omitempty"`
+	ByTrack             []TrackCoverage    `json:"by_track"`
+	ByProvince          []ProvinceCoverage `json:"by_province"`
+	FillRates           map[string]float64 `json:"fill_rates"`
+	AllocationMethodMix map[string]int64   `json:"allocation_method_mix,omitempty"`
+}
+
+// CapabilitiesSnapshot 是从 data-api 读取的运行态覆盖快照。
+type CapabilitiesSnapshot struct {
+	GeneratedAt time.Time            `json:"generated_at"`
+	Sources     CapabilitiesSources  `json:"sources"`
+	Coverage    CapabilitiesCoverage `json:"coverage"`
+}
+
+// SearchIndexStatus 描述公共检索当前索引发布代数与截至时间。
+type SearchIndexStatus struct {
+	Available  bool       `json:"available"`
+	Generation string     `json:"generation,omitempty"`
+	AsOf       *time.Time `json:"as_of,omitempty"`
+}
+
+// CapabilitiesReader 读取 data-api 运行态覆盖与信源健康汇总。
+type CapabilitiesReader interface {
+	ReadCapabilities(ctx context.Context) (*CapabilitiesSnapshot, error)
+}
+
+// SearchIndexReader 读取 public-search-api 当前发布索引代数与截至时间。
+type SearchIndexReader interface {
+	SearchIndexStatus(ctx context.Context) (*SearchIndexStatus, error)
+}
+

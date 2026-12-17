@@ -45,6 +45,12 @@ def provision(owner_dsn, reader, operator):
         c.execute(
             sql.SQL("GRANT SELECT ON public.acq_sources TO {}").format(sql.Identifier(reader))
         )
+        c.execute(
+            sql.SQL(
+                "GRANT SELECT (source_id, state, reason_code, checked_at, last_success_at) "
+                "ON public.acq_source_health TO {}"
+            ).format(sql.Identifier(reader))
+        )
 
 
 def provision_frozen_reader(owner_dsn, reader):

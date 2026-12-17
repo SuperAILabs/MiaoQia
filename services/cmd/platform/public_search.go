@@ -39,6 +39,7 @@ const (
 
 	publicProjectorBinding    = "search.PublicProjector"
 	publicSearchWarmupBinding = "search.PublicWarmup"
+	publicIndexStatusBinding  = "search.PublicIndexStatus"
 )
 
 var publicGeneration = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -168,7 +169,12 @@ func bindPublicSearchQuery(env *runtime.Env, index *search.PublicOpenSearch) err
 	if err != nil {
 		return err
 	}
-	auth := publicSearchAuthority{reader: reader, discovery: discovery, canonCache: newFactCanonCache(2048)}
+	auth := publicSearchAuthority{
+		reader:      reader,
+		discovery:   discovery,
+		canonCache:  newFactCanonCache(2048),
+		healthCache: newSourceHealthCache(45 * time.Second),
+	}
 	searcher, err := search.NewPublicSearcher(index, auth, key)
 	if err != nil {
 		return err
@@ -181,6 +187,7 @@ func bindPublicSearchQuery(env *runtime.Env, index *search.PublicOpenSearch) err
 	env.Bindings.Provide(searchapi.PublicSearchBinding, searcher)
 	env.Bindings.Provide(searchapi.PublicAnalyticsBinding, analyzer)
 	env.Bindings.Provide(publicSearchWarmupBinding, index.Warmup)
+	env.Bindings.Provide(publicIndexStatusBinding, index.Current)
 	return nil
 }
 

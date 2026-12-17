@@ -3508,6 +3508,1190 @@ func (s *BrandLookupMatch) UnmarshalJSON(data []byte) error {
 }
 
 // Encode implements json.Marshaler.
+func (s *CapabilitiesRead) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *CapabilitiesRead) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("generated_at")
+		json.EncodeDateTime(e, s.GeneratedAt)
+	}
+	{
+		e.FieldStart("sources")
+		s.Sources.Encode(e)
+	}
+	{
+		e.FieldStart("coverage")
+		s.Coverage.Encode(e)
+	}
+}
+
+var jsonFieldsNameOfCapabilitiesRead = [3]string{
+	0: "generated_at",
+	1: "sources",
+	2: "coverage",
+}
+
+// Decode decodes CapabilitiesRead from json.
+func (s *CapabilitiesRead) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode CapabilitiesRead to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "generated_at":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := json.DecodeDateTime(d)
+				s.GeneratedAt = v
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"generated_at\"")
+			}
+		case "sources":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				if err := s.Sources.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"sources\"")
+			}
+		case "coverage":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				if err := s.Coverage.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"coverage\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode CapabilitiesRead")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000111,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfCapabilitiesRead) {
+					name = jsonFieldsNameOfCapabilitiesRead[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *CapabilitiesRead) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *CapabilitiesRead) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *CapabilitiesReadCoverage) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *CapabilitiesReadCoverage) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("total_notices")
+		e.Int64(s.TotalNotices)
+	}
+	{
+		e.FieldStart("total_projects")
+		e.Int64(s.TotalProjects)
+	}
+	{
+		if s.EarliestPublishedAt.Set {
+			e.FieldStart("earliest_published_at")
+			s.EarliestPublishedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.LatestPublishedAt.Set {
+			e.FieldStart("latest_published_at")
+			s.LatestPublishedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DenseWindowStart.Set {
+			e.FieldStart("dense_window_start")
+			s.DenseWindowStart.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		e.FieldStart("by_track")
+		e.ArrStart()
+		for _, elem := range s.ByTrack {
+			elem.Encode(e)
+		}
+		e.ArrEnd()
+	}
+	{
+		e.FieldStart("by_province")
+		e.ArrStart()
+		for _, elem := range s.ByProvince {
+			elem.Encode(e)
+		}
+		e.ArrEnd()
+	}
+	{
+		e.FieldStart("fill_rates")
+		s.FillRates.Encode(e)
+	}
+	{
+		if s.AllocationMethodMix.Set {
+			e.FieldStart("allocation_method_mix")
+			s.AllocationMethodMix.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfCapabilitiesReadCoverage = [9]string{
+	0: "total_notices",
+	1: "total_projects",
+	2: "earliest_published_at",
+	3: "latest_published_at",
+	4: "dense_window_start",
+	5: "by_track",
+	6: "by_province",
+	7: "fill_rates",
+	8: "allocation_method_mix",
+}
+
+// Decode decodes CapabilitiesReadCoverage from json.
+func (s *CapabilitiesReadCoverage) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode CapabilitiesReadCoverage to nil")
+	}
+	var requiredBitSet [2]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "total_notices":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Int64()
+				s.TotalNotices = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"total_notices\"")
+			}
+		case "total_projects":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Int64()
+				s.TotalProjects = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"total_projects\"")
+			}
+		case "earliest_published_at":
+			if err := func() error {
+				s.EarliestPublishedAt.Reset()
+				if err := s.EarliestPublishedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"earliest_published_at\"")
+			}
+		case "latest_published_at":
+			if err := func() error {
+				s.LatestPublishedAt.Reset()
+				if err := s.LatestPublishedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"latest_published_at\"")
+			}
+		case "dense_window_start":
+			if err := func() error {
+				s.DenseWindowStart.Reset()
+				if err := s.DenseWindowStart.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"dense_window_start\"")
+			}
+		case "by_track":
+			requiredBitSet[0] |= 1 << 5
+			if err := func() error {
+				s.ByTrack = make([]CapabilitiesReadCoverageByTrackItem, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem CapabilitiesReadCoverageByTrackItem
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.ByTrack = append(s.ByTrack, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"by_track\"")
+			}
+		case "by_province":
+			requiredBitSet[0] |= 1 << 6
+			if err := func() error {
+				s.ByProvince = make([]CapabilitiesReadCoverageByProvinceItem, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem CapabilitiesReadCoverageByProvinceItem
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.ByProvince = append(s.ByProvince, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"by_province\"")
+			}
+		case "fill_rates":
+			requiredBitSet[0] |= 1 << 7
+			if err := func() error {
+				if err := s.FillRates.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"fill_rates\"")
+			}
+		case "allocation_method_mix":
+			if err := func() error {
+				s.AllocationMethodMix.Reset()
+				if err := s.AllocationMethodMix.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"allocation_method_mix\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode CapabilitiesReadCoverage")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [2]uint8{
+		0b11100011,
+		0b00000000,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfCapabilitiesReadCoverage) {
+					name = jsonFieldsNameOfCapabilitiesReadCoverage[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *CapabilitiesReadCoverage) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *CapabilitiesReadCoverage) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s CapabilitiesReadCoverageAllocationMethodMix) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields implements json.Marshaler.
+func (s CapabilitiesReadCoverageAllocationMethodMix) encodeFields(e *jx.Encoder) {
+	for k, elem := range s {
+		e.FieldStart(k)
+
+		e.Int64(elem)
+	}
+}
+
+// Decode decodes CapabilitiesReadCoverageAllocationMethodMix from json.
+func (s *CapabilitiesReadCoverageAllocationMethodMix) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode CapabilitiesReadCoverageAllocationMethodMix to nil")
+	}
+	m := s.init()
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		var elem int64
+		if err := func() error {
+			v, err := d.Int64()
+			elem = int64(v)
+			if err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			return errors.Wrapf(err, "decode field %q", k)
+		}
+		m[string(k)] = elem
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode CapabilitiesReadCoverageAllocationMethodMix")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s CapabilitiesReadCoverageAllocationMethodMix) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *CapabilitiesReadCoverageAllocationMethodMix) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *CapabilitiesReadCoverageByProvinceItem) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *CapabilitiesReadCoverageByProvinceItem) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("province_code")
+		e.Str(s.ProvinceCode)
+	}
+	{
+		e.FieldStart("notice_count")
+		e.Int64(s.NoticeCount)
+	}
+	{
+		if s.EarliestPublishedAt.Set {
+			e.FieldStart("earliest_published_at")
+			s.EarliestPublishedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.LatestPublishedAt.Set {
+			e.FieldStart("latest_published_at")
+			s.LatestPublishedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+}
+
+var jsonFieldsNameOfCapabilitiesReadCoverageByProvinceItem = [4]string{
+	0: "province_code",
+	1: "notice_count",
+	2: "earliest_published_at",
+	3: "latest_published_at",
+}
+
+// Decode decodes CapabilitiesReadCoverageByProvinceItem from json.
+func (s *CapabilitiesReadCoverageByProvinceItem) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode CapabilitiesReadCoverageByProvinceItem to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "province_code":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Str()
+				s.ProvinceCode = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"province_code\"")
+			}
+		case "notice_count":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Int64()
+				s.NoticeCount = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_count\"")
+			}
+		case "earliest_published_at":
+			if err := func() error {
+				s.EarliestPublishedAt.Reset()
+				if err := s.EarliestPublishedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"earliest_published_at\"")
+			}
+		case "latest_published_at":
+			if err := func() error {
+				s.LatestPublishedAt.Reset()
+				if err := s.LatestPublishedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"latest_published_at\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode CapabilitiesReadCoverageByProvinceItem")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000011,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfCapabilitiesReadCoverageByProvinceItem) {
+					name = jsonFieldsNameOfCapabilitiesReadCoverageByProvinceItem[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *CapabilitiesReadCoverageByProvinceItem) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *CapabilitiesReadCoverageByProvinceItem) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *CapabilitiesReadCoverageByTrackItem) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *CapabilitiesReadCoverageByTrackItem) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("track")
+		e.Str(s.Track)
+	}
+	{
+		e.FieldStart("notice_count")
+		e.Int64(s.NoticeCount)
+	}
+	{
+		if s.EarliestPublishedAt.Set {
+			e.FieldStart("earliest_published_at")
+			s.EarliestPublishedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.LatestPublishedAt.Set {
+			e.FieldStart("latest_published_at")
+			s.LatestPublishedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.DenseWindowStart.Set {
+			e.FieldStart("dense_window_start")
+			s.DenseWindowStart.Encode(e, json.EncodeDateTime)
+		}
+	}
+}
+
+var jsonFieldsNameOfCapabilitiesReadCoverageByTrackItem = [5]string{
+	0: "track",
+	1: "notice_count",
+	2: "earliest_published_at",
+	3: "latest_published_at",
+	4: "dense_window_start",
+}
+
+// Decode decodes CapabilitiesReadCoverageByTrackItem from json.
+func (s *CapabilitiesReadCoverageByTrackItem) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode CapabilitiesReadCoverageByTrackItem to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "track":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Str()
+				s.Track = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"track\"")
+			}
+		case "notice_count":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Int64()
+				s.NoticeCount = int64(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notice_count\"")
+			}
+		case "earliest_published_at":
+			if err := func() error {
+				s.EarliestPublishedAt.Reset()
+				if err := s.EarliestPublishedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"earliest_published_at\"")
+			}
+		case "latest_published_at":
+			if err := func() error {
+				s.LatestPublishedAt.Reset()
+				if err := s.LatestPublishedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"latest_published_at\"")
+			}
+		case "dense_window_start":
+			if err := func() error {
+				s.DenseWindowStart.Reset()
+				if err := s.DenseWindowStart.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"dense_window_start\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode CapabilitiesReadCoverageByTrackItem")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000011,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfCapabilitiesReadCoverageByTrackItem) {
+					name = jsonFieldsNameOfCapabilitiesReadCoverageByTrackItem[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *CapabilitiesReadCoverageByTrackItem) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *CapabilitiesReadCoverageByTrackItem) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s CapabilitiesReadCoverageFillRates) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields implements json.Marshaler.
+func (s CapabilitiesReadCoverageFillRates) encodeFields(e *jx.Encoder) {
+	for k, elem := range s {
+		e.FieldStart(k)
+
+		e.Float64(elem)
+	}
+}
+
+// Decode decodes CapabilitiesReadCoverageFillRates from json.
+func (s *CapabilitiesReadCoverageFillRates) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode CapabilitiesReadCoverageFillRates to nil")
+	}
+	m := s.init()
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		var elem float64
+		if err := func() error {
+			v, err := d.Float64()
+			elem = float64(v)
+			if err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			return errors.Wrapf(err, "decode field %q", k)
+		}
+		m[string(k)] = elem
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode CapabilitiesReadCoverageFillRates")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s CapabilitiesReadCoverageFillRates) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *CapabilitiesReadCoverageFillRates) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *CapabilitiesReadSources) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *CapabilitiesReadSources) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("configured_active")
+		e.Int(s.ConfiguredActive)
+	}
+	{
+		e.FieldStart("staged")
+		e.Int(s.Staged)
+	}
+	{
+		e.FieldStart("deferred_access_review")
+		e.Int(s.DeferredAccessReview)
+	}
+	{
+		e.FieldStart("decommissioned")
+		e.Int(s.Decommissioned)
+	}
+	{
+		e.FieldStart("fetch_succeeded_7d")
+		e.Int(s.FetchSucceeded7d)
+	}
+	{
+		e.FieldStart("notices_produced_7d")
+		e.Int(s.NoticesProduced7d)
+	}
+	{
+		e.FieldStart("currently_healthy")
+		e.Int(s.CurrentlyHealthy)
+	}
+	{
+		e.FieldStart("degraded")
+		e.Int(s.Degraded)
+	}
+	{
+		e.FieldStart("unavailable")
+		e.Int(s.Unavailable)
+	}
+	{
+		e.FieldStart("revoked")
+		e.Int(s.Revoked)
+	}
+	{
+		if s.HealthStatus.Set {
+			e.FieldStart("health_status")
+			s.HealthStatus.Encode(e)
+		}
+	}
+	{
+		if s.DeferredBlockerReasons.Set {
+			e.FieldStart("deferred_blocker_reasons")
+			s.DeferredBlockerReasons.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfCapabilitiesReadSources = [12]string{
+	0:  "configured_active",
+	1:  "staged",
+	2:  "deferred_access_review",
+	3:  "decommissioned",
+	4:  "fetch_succeeded_7d",
+	5:  "notices_produced_7d",
+	6:  "currently_healthy",
+	7:  "degraded",
+	8:  "unavailable",
+	9:  "revoked",
+	10: "health_status",
+	11: "deferred_blocker_reasons",
+}
+
+// Decode decodes CapabilitiesReadSources from json.
+func (s *CapabilitiesReadSources) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode CapabilitiesReadSources to nil")
+	}
+	var requiredBitSet [2]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "configured_active":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				v, err := d.Int()
+				s.ConfiguredActive = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"configured_active\"")
+			}
+		case "staged":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Int()
+				s.Staged = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"staged\"")
+			}
+		case "deferred_access_review":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Int()
+				s.DeferredAccessReview = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"deferred_access_review\"")
+			}
+		case "decommissioned":
+			requiredBitSet[0] |= 1 << 3
+			if err := func() error {
+				v, err := d.Int()
+				s.Decommissioned = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"decommissioned\"")
+			}
+		case "fetch_succeeded_7d":
+			requiredBitSet[0] |= 1 << 4
+			if err := func() error {
+				v, err := d.Int()
+				s.FetchSucceeded7d = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"fetch_succeeded_7d\"")
+			}
+		case "notices_produced_7d":
+			requiredBitSet[0] |= 1 << 5
+			if err := func() error {
+				v, err := d.Int()
+				s.NoticesProduced7d = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"notices_produced_7d\"")
+			}
+		case "currently_healthy":
+			requiredBitSet[0] |= 1 << 6
+			if err := func() error {
+				v, err := d.Int()
+				s.CurrentlyHealthy = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"currently_healthy\"")
+			}
+		case "degraded":
+			requiredBitSet[0] |= 1 << 7
+			if err := func() error {
+				v, err := d.Int()
+				s.Degraded = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"degraded\"")
+			}
+		case "unavailable":
+			requiredBitSet[1] |= 1 << 0
+			if err := func() error {
+				v, err := d.Int()
+				s.Unavailable = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"unavailable\"")
+			}
+		case "revoked":
+			requiredBitSet[1] |= 1 << 1
+			if err := func() error {
+				v, err := d.Int()
+				s.Revoked = int(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"revoked\"")
+			}
+		case "health_status":
+			if err := func() error {
+				s.HealthStatus.Reset()
+				if err := s.HealthStatus.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"health_status\"")
+			}
+		case "deferred_blocker_reasons":
+			if err := func() error {
+				s.DeferredBlockerReasons.Reset()
+				if err := s.DeferredBlockerReasons.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"deferred_blocker_reasons\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode CapabilitiesReadSources")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [2]uint8{
+		0b11111111,
+		0b00000011,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfCapabilitiesReadSources) {
+					name = jsonFieldsNameOfCapabilitiesReadSources[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *CapabilitiesReadSources) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *CapabilitiesReadSources) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s CapabilitiesReadSourcesDeferredBlockerReasons) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields implements json.Marshaler.
+func (s CapabilitiesReadSourcesDeferredBlockerReasons) encodeFields(e *jx.Encoder) {
+	for k, elem := range s {
+		e.FieldStart(k)
+
+		e.Int(elem)
+	}
+}
+
+// Decode decodes CapabilitiesReadSourcesDeferredBlockerReasons from json.
+func (s *CapabilitiesReadSourcesDeferredBlockerReasons) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode CapabilitiesReadSourcesDeferredBlockerReasons to nil")
+	}
+	m := s.init()
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		var elem int
+		if err := func() error {
+			v, err := d.Int()
+			elem = int(v)
+			if err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			return errors.Wrapf(err, "decode field %q", k)
+		}
+		m[string(k)] = elem
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode CapabilitiesReadSourcesDeferredBlockerReasons")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s CapabilitiesReadSourcesDeferredBlockerReasons) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *CapabilitiesReadSourcesDeferredBlockerReasons) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *CapabilitiesRequest) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *CapabilitiesRequest) encodeFields(e *jx.Encoder) {
+}
+
+var jsonFieldsNameOfCapabilitiesRequest = [0]string{}
+
+// Decode decodes CapabilitiesRequest from json.
+func (s *CapabilitiesRequest) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode CapabilitiesRequest to nil")
+	}
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+	}); err != nil {
+		return errors.Wrap(err, "decode CapabilitiesRequest")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *CapabilitiesRequest) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *CapabilitiesRequest) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
 func (s *EvidenceRead) Encode(e *jx.Encoder) {
 	e.ObjStart()
 	s.encodeFields(e)
@@ -9577,6 +10761,74 @@ func (s OptBool) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptBool) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes CapabilitiesReadCoverageAllocationMethodMix as json.
+func (o OptCapabilitiesReadCoverageAllocationMethodMix) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes CapabilitiesReadCoverageAllocationMethodMix from json.
+func (o *OptCapabilitiesReadCoverageAllocationMethodMix) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptCapabilitiesReadCoverageAllocationMethodMix to nil")
+	}
+	o.Set = true
+	o.Value = make(CapabilitiesReadCoverageAllocationMethodMix)
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptCapabilitiesReadCoverageAllocationMethodMix) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptCapabilitiesReadCoverageAllocationMethodMix) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes CapabilitiesReadSourcesDeferredBlockerReasons as json.
+func (o OptCapabilitiesReadSourcesDeferredBlockerReasons) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes CapabilitiesReadSourcesDeferredBlockerReasons from json.
+func (o *OptCapabilitiesReadSourcesDeferredBlockerReasons) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptCapabilitiesReadSourcesDeferredBlockerReasons to nil")
+	}
+	o.Set = true
+	o.Value = make(CapabilitiesReadSourcesDeferredBlockerReasons)
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptCapabilitiesReadSourcesDeferredBlockerReasons) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptCapabilitiesReadSourcesDeferredBlockerReasons) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

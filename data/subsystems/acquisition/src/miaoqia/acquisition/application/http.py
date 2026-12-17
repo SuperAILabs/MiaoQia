@@ -14,8 +14,12 @@ def routes(decisions):
         closed(body, set())
         return decisions.status(deadline=deadline)
 
+    def health(body, deadline):
+        return decisions.health(body, deadline=deadline)
+
     return {
         "/internal/v1/source-rights/resolve": ("rights.resolve", resolve),
         "/internal/v1/source-rights/confirm": ("rights.confirm", confirm),
         "/internal/v1/source-rights/status": ("rights.status", status),
+        "/internal/v1/source-rights/health": ("rights.health", health),
     }

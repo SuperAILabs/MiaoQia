@@ -69,6 +69,9 @@ type publicFindResult struct {
 	TotalHits     *int64
 	TotalRelation string
 	Facets        *api.PublicSearchFacets
+	CovEarliest   *time.Time
+	CovLatest     *time.Time
+	CovSources    int
 }
 
 func validPublicSortMode(sort api.PublicSort) bool {
@@ -488,6 +491,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		if groupBy == api.PublicGroupByProject {
 			aggs["project_groups"] = map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 40000}}
 		}
+		addCoverageAggs(aggs, false, nil)
 		request["aggs"] = aggs
 	}
 	type rawAggBuckets struct {
@@ -523,6 +527,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			ProjectGroups         *struct {
 				Value int64 `json:"value"`
 			} `json:"project_groups"`
+			rawCoverageAggs
 		} `json:"aggregations"`
 	}
 	status, err := s.call(ctx, http.MethodPost, "/_search", url.Values{"allow_partial_search_results": {"false"}}, request, &result)
@@ -610,6 +615,9 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			len(facets.Categories) > 0 || len(facets.ProjectStages) > 0 || len(facets.SemanticTags) > 0 {
 			out.Facets = facets
 		}
+		out.CovEarliest = parseCovDate(aggs.CovMinPub)
+		out.CovLatest = parseCovDate(aggs.CovMaxPub)
+		out.CovSources = parseCovSourceCount(&aggs.rawCoverageAggs)
 	}
 	return out, nil
 }
@@ -933,9 +941,12 @@ type publicPageToken struct {
 	AnchoredAt    *time.Time `json:"anchored_at,omitempty"`
 	PIT           string
 	After         []json.RawMessage
-	Offset        int    `json:"offset,omitempty"`
-	TotalHits     *int64 `json:"total_hits,omitempty"`
-	TotalRelation string `json:"total_relation,omitempty"`
+	Offset        int        `json:"offset,omitempty"`
+	TotalHits     *int64     `json:"total_hits,omitempty"`
+	TotalRelation string     `json:"total_relation,omitempty"`
+	CovEarliest   *time.Time `json:"cov_earliest,omitempty"`
+	CovLatest     *time.Time `json:"cov_latest,omitempty"`
+	CovSources    int        `json:"cov_sources,omitempty"`
 }
 
 func NewPublicSearcher(index *PublicOpenSearch, authority api.PublicAuthority, cursorKey []byte) (api.PublicSearcher, error) {
@@ -1093,7 +1104,12 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 		}
 		return api.PublicSearchPage{}, api.ErrPublicUnavailable
 	}
-	return s.authorizedPage(ctx, request, token, current, found)
+	if request.Cursor == "" {
+		token.CovEarliest = found.CovEarliest
+		token.CovLatest = found.CovLatest
+		token.CovSources = found.CovSources
+	}
+	return s.authorizedPage(ctx, request, token, current, found, allowedSources)
 }
 
 func validPublicAmount(v *float64) bool {
@@ -1165,14 +1181,16 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 	return validPublicQueryFilters(q)
 }
 
-func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicSearchRequest, token publicPageToken, current PublicPublication, found publicFindResult) (api.PublicSearchPage, error) {
+func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicSearchRequest, token publicPageToken, current PublicPublication, found publicFindResult, allowedSources []string) (api.PublicSearchPage, error) {
 	candidates := found.Candidates
+	cov := buildBaseCoverageContext(current, allowedSources, token.CovEarliest, token.CovLatest, token.CovSources, nil)
 	page := api.PublicSearchPage{
-		Hits:          make([]api.PublicHit, 0, request.PageSize),
-		IndexedAt:     current.IndexedAt,
-		TotalHits:     found.TotalHits,
-		TotalRelation: found.TotalRelation,
-		Facets:        found.Facets,
+		Hits:            make([]api.PublicHit, 0, request.PageSize),
+		IndexedAt:       current.IndexedAt,
+		TotalHits:       found.TotalHits,
+		TotalRelation:   found.TotalRelation,
+		Facets:          found.Facets,
+		CoverageContext: cov,
 	}
 	if request.Cursor != "" && request.GroupBy == api.PublicGroupByProject && page.TotalHits == nil && token.TotalHits != nil {
 		th := *token.TotalHits
@@ -1195,6 +1213,7 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 		page.TotalHits = &zero
 		page.TotalRelation = "eq"
 		page.Facets = nil
+		enrichCoverageContext(ctx, s.authority, page.CoverageContext, true)
 		return page, nil
 	}
 	baseOffset := token.Offset
@@ -1205,6 +1224,7 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 			page.TotalHits = nil
 			page.TotalRelation = ""
 		}
+		enrichCoverageContext(ctx, s.authority, page.CoverageContext, withheldAny || len(page.Hits) == 0)
 	}
 	for offset := 0; offset < len(candidates); {
 		// Authorize progressively in bounded chunks so small page_size requests
@@ -1269,6 +1289,9 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 				if withheldAny {
 					token.TotalHits = nil
 					token.TotalRelation = ""
+					token.CovEarliest = nil
+					token.CovLatest = nil
+					token.CovSources = 0
 				} else if page.TotalHits != nil {
 					th := *page.TotalHits
 					token.TotalHits = &th
@@ -1299,6 +1322,7 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 		page.TotalHits = &zero
 		page.TotalRelation = "eq"
 		page.Facets = nil
+		enrichCoverageContext(ctx, s.authority, page.CoverageContext, true)
 	} else {
 		stripUnverifiedAggs()
 	}

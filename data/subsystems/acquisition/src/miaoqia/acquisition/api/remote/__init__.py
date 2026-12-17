@@ -32,3 +32,12 @@ class RightsClient:
         }:
             raise Problem(503)
         return value
+
+    def health(self, source_ids=None, *, deadline=None):
+        payload = {"source_ids": list(source_ids)} if source_ids is not None else {}
+        value = self.client.request(
+            "POST", "/source-rights/health", payload, deadline=deadline
+        )
+        if not isinstance(value, dict) or "currently_healthy" not in value:
+            raise Problem(503)
+        return value

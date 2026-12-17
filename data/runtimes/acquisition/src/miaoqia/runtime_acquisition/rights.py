@@ -43,7 +43,7 @@ def serve():
         )
         delegations = parse_delegations(
             loads(os.environ["MIAOQIA_ACQUISITION_RIGHTS_DELEGATIONS"]),
-            {"rights.resolve", "rights.confirm", "rights.status"},
+            {"rights.resolve", "rights.confirm", "rights.status", "rights.health"},
         )
         host, port = os.environ["MIAOQIA_ACQUISITION_RIGHTS_LISTEN"].rsplit(":", 1)
         if not host or not 1 <= int(port) <= 65535:

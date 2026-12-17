@@ -1425,6 +1425,421 @@ func (s *BrandLookupMatch) SetRightsTags(val []string) {
 	s.RightsTags = val
 }
 
+// Ref: #/components/schemas/CapabilitiesRead
+type CapabilitiesRead struct {
+	GeneratedAt time.Time                `json:"generated_at"`
+	Sources     CapabilitiesReadSources  `json:"sources"`
+	Coverage    CapabilitiesReadCoverage `json:"coverage"`
+}
+
+// GetGeneratedAt returns the value of GeneratedAt.
+func (s *CapabilitiesRead) GetGeneratedAt() time.Time {
+	return s.GeneratedAt
+}
+
+// GetSources returns the value of Sources.
+func (s *CapabilitiesRead) GetSources() CapabilitiesReadSources {
+	return s.Sources
+}
+
+// GetCoverage returns the value of Coverage.
+func (s *CapabilitiesRead) GetCoverage() CapabilitiesReadCoverage {
+	return s.Coverage
+}
+
+// SetGeneratedAt sets the value of GeneratedAt.
+func (s *CapabilitiesRead) SetGeneratedAt(val time.Time) {
+	s.GeneratedAt = val
+}
+
+// SetSources sets the value of Sources.
+func (s *CapabilitiesRead) SetSources(val CapabilitiesReadSources) {
+	s.Sources = val
+}
+
+// SetCoverage sets the value of Coverage.
+func (s *CapabilitiesRead) SetCoverage(val CapabilitiesReadCoverage) {
+	s.Coverage = val
+}
+
+type CapabilitiesReadCoverage struct {
+	TotalNotices        int64                                          `json:"total_notices"`
+	TotalProjects       int64                                          `json:"total_projects"`
+	EarliestPublishedAt OptDateTime                                    `json:"earliest_published_at"`
+	LatestPublishedAt   OptDateTime                                    `json:"latest_published_at"`
+	DenseWindowStart    OptDateTime                                    `json:"dense_window_start"`
+	ByTrack             []CapabilitiesReadCoverageByTrackItem          `json:"by_track"`
+	ByProvince          []CapabilitiesReadCoverageByProvinceItem       `json:"by_province"`
+	FillRates           CapabilitiesReadCoverageFillRates              `json:"fill_rates"`
+	AllocationMethodMix OptCapabilitiesReadCoverageAllocationMethodMix `json:"allocation_method_mix"`
+}
+
+// GetTotalNotices returns the value of TotalNotices.
+func (s *CapabilitiesReadCoverage) GetTotalNotices() int64 {
+	return s.TotalNotices
+}
+
+// GetTotalProjects returns the value of TotalProjects.
+func (s *CapabilitiesReadCoverage) GetTotalProjects() int64 {
+	return s.TotalProjects
+}
+
+// GetEarliestPublishedAt returns the value of EarliestPublishedAt.
+func (s *CapabilitiesReadCoverage) GetEarliestPublishedAt() OptDateTime {
+	return s.EarliestPublishedAt
+}
+
+// GetLatestPublishedAt returns the value of LatestPublishedAt.
+func (s *CapabilitiesReadCoverage) GetLatestPublishedAt() OptDateTime {
+	return s.LatestPublishedAt
+}
+
+// GetDenseWindowStart returns the value of DenseWindowStart.
+func (s *CapabilitiesReadCoverage) GetDenseWindowStart() OptDateTime {
+	return s.DenseWindowStart
+}
+
+// GetByTrack returns the value of ByTrack.
+func (s *CapabilitiesReadCoverage) GetByTrack() []CapabilitiesReadCoverageByTrackItem {
+	return s.ByTrack
+}
+
+// GetByProvince returns the value of ByProvince.
+func (s *CapabilitiesReadCoverage) GetByProvince() []CapabilitiesReadCoverageByProvinceItem {
+	return s.ByProvince
+}
+
+// GetFillRates returns the value of FillRates.
+func (s *CapabilitiesReadCoverage) GetFillRates() CapabilitiesReadCoverageFillRates {
+	return s.FillRates
+}
+
+// GetAllocationMethodMix returns the value of AllocationMethodMix.
+func (s *CapabilitiesReadCoverage) GetAllocationMethodMix() OptCapabilitiesReadCoverageAllocationMethodMix {
+	return s.AllocationMethodMix
+}
+
+// SetTotalNotices sets the value of TotalNotices.
+func (s *CapabilitiesReadCoverage) SetTotalNotices(val int64) {
+	s.TotalNotices = val
+}
+
+// SetTotalProjects sets the value of TotalProjects.
+func (s *CapabilitiesReadCoverage) SetTotalProjects(val int64) {
+	s.TotalProjects = val
+}
+
+// SetEarliestPublishedAt sets the value of EarliestPublishedAt.
+func (s *CapabilitiesReadCoverage) SetEarliestPublishedAt(val OptDateTime) {
+	s.EarliestPublishedAt = val
+}
+
+// SetLatestPublishedAt sets the value of LatestPublishedAt.
+func (s *CapabilitiesReadCoverage) SetLatestPublishedAt(val OptDateTime) {
+	s.LatestPublishedAt = val
+}
+
+// SetDenseWindowStart sets the value of DenseWindowStart.
+func (s *CapabilitiesReadCoverage) SetDenseWindowStart(val OptDateTime) {
+	s.DenseWindowStart = val
+}
+
+// SetByTrack sets the value of ByTrack.
+func (s *CapabilitiesReadCoverage) SetByTrack(val []CapabilitiesReadCoverageByTrackItem) {
+	s.ByTrack = val
+}
+
+// SetByProvince sets the value of ByProvince.
+func (s *CapabilitiesReadCoverage) SetByProvince(val []CapabilitiesReadCoverageByProvinceItem) {
+	s.ByProvince = val
+}
+
+// SetFillRates sets the value of FillRates.
+func (s *CapabilitiesReadCoverage) SetFillRates(val CapabilitiesReadCoverageFillRates) {
+	s.FillRates = val
+}
+
+// SetAllocationMethodMix sets the value of AllocationMethodMix.
+func (s *CapabilitiesReadCoverage) SetAllocationMethodMix(val OptCapabilitiesReadCoverageAllocationMethodMix) {
+	s.AllocationMethodMix = val
+}
+
+type CapabilitiesReadCoverageAllocationMethodMix map[string]int64
+
+func (s *CapabilitiesReadCoverageAllocationMethodMix) init() CapabilitiesReadCoverageAllocationMethodMix {
+	m := *s
+	if m == nil {
+		m = map[string]int64{}
+		*s = m
+	}
+	return m
+}
+
+type CapabilitiesReadCoverageByProvinceItem struct {
+	ProvinceCode        string      `json:"province_code"`
+	NoticeCount         int64       `json:"notice_count"`
+	EarliestPublishedAt OptDateTime `json:"earliest_published_at"`
+	LatestPublishedAt   OptDateTime `json:"latest_published_at"`
+}
+
+// GetProvinceCode returns the value of ProvinceCode.
+func (s *CapabilitiesReadCoverageByProvinceItem) GetProvinceCode() string {
+	return s.ProvinceCode
+}
+
+// GetNoticeCount returns the value of NoticeCount.
+func (s *CapabilitiesReadCoverageByProvinceItem) GetNoticeCount() int64 {
+	return s.NoticeCount
+}
+
+// GetEarliestPublishedAt returns the value of EarliestPublishedAt.
+func (s *CapabilitiesReadCoverageByProvinceItem) GetEarliestPublishedAt() OptDateTime {
+	return s.EarliestPublishedAt
+}
+
+// GetLatestPublishedAt returns the value of LatestPublishedAt.
+func (s *CapabilitiesReadCoverageByProvinceItem) GetLatestPublishedAt() OptDateTime {
+	return s.LatestPublishedAt
+}
+
+// SetProvinceCode sets the value of ProvinceCode.
+func (s *CapabilitiesReadCoverageByProvinceItem) SetProvinceCode(val string) {
+	s.ProvinceCode = val
+}
+
+// SetNoticeCount sets the value of NoticeCount.
+func (s *CapabilitiesReadCoverageByProvinceItem) SetNoticeCount(val int64) {
+	s.NoticeCount = val
+}
+
+// SetEarliestPublishedAt sets the value of EarliestPublishedAt.
+func (s *CapabilitiesReadCoverageByProvinceItem) SetEarliestPublishedAt(val OptDateTime) {
+	s.EarliestPublishedAt = val
+}
+
+// SetLatestPublishedAt sets the value of LatestPublishedAt.
+func (s *CapabilitiesReadCoverageByProvinceItem) SetLatestPublishedAt(val OptDateTime) {
+	s.LatestPublishedAt = val
+}
+
+type CapabilitiesReadCoverageByTrackItem struct {
+	Track               string      `json:"track"`
+	NoticeCount         int64       `json:"notice_count"`
+	EarliestPublishedAt OptDateTime `json:"earliest_published_at"`
+	LatestPublishedAt   OptDateTime `json:"latest_published_at"`
+	DenseWindowStart    OptDateTime `json:"dense_window_start"`
+}
+
+// GetTrack returns the value of Track.
+func (s *CapabilitiesReadCoverageByTrackItem) GetTrack() string {
+	return s.Track
+}
+
+// GetNoticeCount returns the value of NoticeCount.
+func (s *CapabilitiesReadCoverageByTrackItem) GetNoticeCount() int64 {
+	return s.NoticeCount
+}
+
+// GetEarliestPublishedAt returns the value of EarliestPublishedAt.
+func (s *CapabilitiesReadCoverageByTrackItem) GetEarliestPublishedAt() OptDateTime {
+	return s.EarliestPublishedAt
+}
+
+// GetLatestPublishedAt returns the value of LatestPublishedAt.
+func (s *CapabilitiesReadCoverageByTrackItem) GetLatestPublishedAt() OptDateTime {
+	return s.LatestPublishedAt
+}
+
+// GetDenseWindowStart returns the value of DenseWindowStart.
+func (s *CapabilitiesReadCoverageByTrackItem) GetDenseWindowStart() OptDateTime {
+	return s.DenseWindowStart
+}
+
+// SetTrack sets the value of Track.
+func (s *CapabilitiesReadCoverageByTrackItem) SetTrack(val string) {
+	s.Track = val
+}
+
+// SetNoticeCount sets the value of NoticeCount.
+func (s *CapabilitiesReadCoverageByTrackItem) SetNoticeCount(val int64) {
+	s.NoticeCount = val
+}
+
+// SetEarliestPublishedAt sets the value of EarliestPublishedAt.
+func (s *CapabilitiesReadCoverageByTrackItem) SetEarliestPublishedAt(val OptDateTime) {
+	s.EarliestPublishedAt = val
+}
+
+// SetLatestPublishedAt sets the value of LatestPublishedAt.
+func (s *CapabilitiesReadCoverageByTrackItem) SetLatestPublishedAt(val OptDateTime) {
+	s.LatestPublishedAt = val
+}
+
+// SetDenseWindowStart sets the value of DenseWindowStart.
+func (s *CapabilitiesReadCoverageByTrackItem) SetDenseWindowStart(val OptDateTime) {
+	s.DenseWindowStart = val
+}
+
+type CapabilitiesReadCoverageFillRates map[string]float64
+
+func (s *CapabilitiesReadCoverageFillRates) init() CapabilitiesReadCoverageFillRates {
+	m := *s
+	if m == nil {
+		m = map[string]float64{}
+		*s = m
+	}
+	return m
+}
+
+type CapabilitiesReadSources struct {
+	ConfiguredActive       int                                              `json:"configured_active"`
+	Staged                 int                                              `json:"staged"`
+	DeferredAccessReview   int                                              `json:"deferred_access_review"`
+	Decommissioned         int                                              `json:"decommissioned"`
+	FetchSucceeded7d       int                                              `json:"fetch_succeeded_7d"`
+	NoticesProduced7d      int                                              `json:"notices_produced_7d"`
+	CurrentlyHealthy       int                                              `json:"currently_healthy"`
+	Degraded               int                                              `json:"degraded"`
+	Unavailable            int                                              `json:"unavailable"`
+	Revoked                int                                              `json:"revoked"`
+	HealthStatus           OptString                                        `json:"health_status"`
+	DeferredBlockerReasons OptCapabilitiesReadSourcesDeferredBlockerReasons `json:"deferred_blocker_reasons"`
+}
+
+// GetConfiguredActive returns the value of ConfiguredActive.
+func (s *CapabilitiesReadSources) GetConfiguredActive() int {
+	return s.ConfiguredActive
+}
+
+// GetStaged returns the value of Staged.
+func (s *CapabilitiesReadSources) GetStaged() int {
+	return s.Staged
+}
+
+// GetDeferredAccessReview returns the value of DeferredAccessReview.
+func (s *CapabilitiesReadSources) GetDeferredAccessReview() int {
+	return s.DeferredAccessReview
+}
+
+// GetDecommissioned returns the value of Decommissioned.
+func (s *CapabilitiesReadSources) GetDecommissioned() int {
+	return s.Decommissioned
+}
+
+// GetFetchSucceeded7d returns the value of FetchSucceeded7d.
+func (s *CapabilitiesReadSources) GetFetchSucceeded7d() int {
+	return s.FetchSucceeded7d
+}
+
+// GetNoticesProduced7d returns the value of NoticesProduced7d.
+func (s *CapabilitiesReadSources) GetNoticesProduced7d() int {
+	return s.NoticesProduced7d
+}
+
+// GetCurrentlyHealthy returns the value of CurrentlyHealthy.
+func (s *CapabilitiesReadSources) GetCurrentlyHealthy() int {
+	return s.CurrentlyHealthy
+}
+
+// GetDegraded returns the value of Degraded.
+func (s *CapabilitiesReadSources) GetDegraded() int {
+	return s.Degraded
+}
+
+// GetUnavailable returns the value of Unavailable.
+func (s *CapabilitiesReadSources) GetUnavailable() int {
+	return s.Unavailable
+}
+
+// GetRevoked returns the value of Revoked.
+func (s *CapabilitiesReadSources) GetRevoked() int {
+	return s.Revoked
+}
+
+// GetHealthStatus returns the value of HealthStatus.
+func (s *CapabilitiesReadSources) GetHealthStatus() OptString {
+	return s.HealthStatus
+}
+
+// GetDeferredBlockerReasons returns the value of DeferredBlockerReasons.
+func (s *CapabilitiesReadSources) GetDeferredBlockerReasons() OptCapabilitiesReadSourcesDeferredBlockerReasons {
+	return s.DeferredBlockerReasons
+}
+
+// SetConfiguredActive sets the value of ConfiguredActive.
+func (s *CapabilitiesReadSources) SetConfiguredActive(val int) {
+	s.ConfiguredActive = val
+}
+
+// SetStaged sets the value of Staged.
+func (s *CapabilitiesReadSources) SetStaged(val int) {
+	s.Staged = val
+}
+
+// SetDeferredAccessReview sets the value of DeferredAccessReview.
+func (s *CapabilitiesReadSources) SetDeferredAccessReview(val int) {
+	s.DeferredAccessReview = val
+}
+
+// SetDecommissioned sets the value of Decommissioned.
+func (s *CapabilitiesReadSources) SetDecommissioned(val int) {
+	s.Decommissioned = val
+}
+
+// SetFetchSucceeded7d sets the value of FetchSucceeded7d.
+func (s *CapabilitiesReadSources) SetFetchSucceeded7d(val int) {
+	s.FetchSucceeded7d = val
+}
+
+// SetNoticesProduced7d sets the value of NoticesProduced7d.
+func (s *CapabilitiesReadSources) SetNoticesProduced7d(val int) {
+	s.NoticesProduced7d = val
+}
+
+// SetCurrentlyHealthy sets the value of CurrentlyHealthy.
+func (s *CapabilitiesReadSources) SetCurrentlyHealthy(val int) {
+	s.CurrentlyHealthy = val
+}
+
+// SetDegraded sets the value of Degraded.
+func (s *CapabilitiesReadSources) SetDegraded(val int) {
+	s.Degraded = val
+}
+
+// SetUnavailable sets the value of Unavailable.
+func (s *CapabilitiesReadSources) SetUnavailable(val int) {
+	s.Unavailable = val
+}
+
+// SetRevoked sets the value of Revoked.
+func (s *CapabilitiesReadSources) SetRevoked(val int) {
+	s.Revoked = val
+}
+
+// SetHealthStatus sets the value of HealthStatus.
+func (s *CapabilitiesReadSources) SetHealthStatus(val OptString) {
+	s.HealthStatus = val
+}
+
+// SetDeferredBlockerReasons sets the value of DeferredBlockerReasons.
+func (s *CapabilitiesReadSources) SetDeferredBlockerReasons(val OptCapabilitiesReadSourcesDeferredBlockerReasons) {
+	s.DeferredBlockerReasons = val
+}
+
+type CapabilitiesReadSourcesDeferredBlockerReasons map[string]int
+
+func (s *CapabilitiesReadSourcesDeferredBlockerReasons) init() CapabilitiesReadSourcesDeferredBlockerReasons {
+	m := *s
+	if m == nil {
+		m = map[string]int{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/CapabilitiesRequest
+type CapabilitiesRequest struct{}
+
 // Ref: #/components/schemas/EvidenceRead
 type EvidenceRead struct {
 	Kind     EvidenceReadKind     `json:"kind"`
@@ -4329,6 +4744,98 @@ func (o OptBool) Get() (v bool, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptBool) Or(d bool) bool {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptCapabilitiesReadCoverageAllocationMethodMix returns new OptCapabilitiesReadCoverageAllocationMethodMix with value set to v.
+func NewOptCapabilitiesReadCoverageAllocationMethodMix(v CapabilitiesReadCoverageAllocationMethodMix) OptCapabilitiesReadCoverageAllocationMethodMix {
+	return OptCapabilitiesReadCoverageAllocationMethodMix{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCapabilitiesReadCoverageAllocationMethodMix is optional CapabilitiesReadCoverageAllocationMethodMix.
+type OptCapabilitiesReadCoverageAllocationMethodMix struct {
+	Value CapabilitiesReadCoverageAllocationMethodMix
+	Set   bool
+}
+
+// IsSet returns true if OptCapabilitiesReadCoverageAllocationMethodMix was set.
+func (o OptCapabilitiesReadCoverageAllocationMethodMix) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCapabilitiesReadCoverageAllocationMethodMix) Reset() {
+	var v CapabilitiesReadCoverageAllocationMethodMix
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCapabilitiesReadCoverageAllocationMethodMix) SetTo(v CapabilitiesReadCoverageAllocationMethodMix) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCapabilitiesReadCoverageAllocationMethodMix) Get() (v CapabilitiesReadCoverageAllocationMethodMix, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCapabilitiesReadCoverageAllocationMethodMix) Or(d CapabilitiesReadCoverageAllocationMethodMix) CapabilitiesReadCoverageAllocationMethodMix {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptCapabilitiesReadSourcesDeferredBlockerReasons returns new OptCapabilitiesReadSourcesDeferredBlockerReasons with value set to v.
+func NewOptCapabilitiesReadSourcesDeferredBlockerReasons(v CapabilitiesReadSourcesDeferredBlockerReasons) OptCapabilitiesReadSourcesDeferredBlockerReasons {
+	return OptCapabilitiesReadSourcesDeferredBlockerReasons{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCapabilitiesReadSourcesDeferredBlockerReasons is optional CapabilitiesReadSourcesDeferredBlockerReasons.
+type OptCapabilitiesReadSourcesDeferredBlockerReasons struct {
+	Value CapabilitiesReadSourcesDeferredBlockerReasons
+	Set   bool
+}
+
+// IsSet returns true if OptCapabilitiesReadSourcesDeferredBlockerReasons was set.
+func (o OptCapabilitiesReadSourcesDeferredBlockerReasons) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCapabilitiesReadSourcesDeferredBlockerReasons) Reset() {
+	var v CapabilitiesReadSourcesDeferredBlockerReasons
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCapabilitiesReadSourcesDeferredBlockerReasons) SetTo(v CapabilitiesReadSourcesDeferredBlockerReasons) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCapabilitiesReadSourcesDeferredBlockerReasons) Get() (v CapabilitiesReadSourcesDeferredBlockerReasons, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCapabilitiesReadSourcesDeferredBlockerReasons) Or(d CapabilitiesReadSourcesDeferredBlockerReasons) CapabilitiesReadSourcesDeferredBlockerReasons {
 	if v, ok := o.Get(); ok {
 		return v
 	}

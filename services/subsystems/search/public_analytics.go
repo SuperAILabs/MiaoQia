@@ -525,19 +525,7 @@ func convertNestedAnalyticsBuckets(raw *rawNestedTermsAgg, rankBy api.PublicAnal
 	return out
 }
 
-func nestedWinnerAgg(size int, amountField api.PublicAmountField, mode api.PublicDedupMode, query api.PublicQuery, rankBy api.PublicAnalyticsRankBy) map[string]any {
-	// Winners are ranked by the award value attributed to them: dom_award_lines.pro_rata_amount_cny,
-	// i.e. the full lot for solo wins and the member share for consortium wins (organization
-	// statistics expose the same split as solo + consortium_award_pro_rata_cny). Removing the
-	// redundant winner_entries.effective_amount_cny field reduces nested index overhead and ensures
-	// winner rankings can never mix in budget fallbacks.
-	sumField := "winner_entries.pro_rata_amount_cny"
-	switch amountField {
-	case api.PublicAmountBudget:
-		sumField = "winner_entries.budget_cny"
-	case api.PublicAmountMaxPrice:
-		sumField = "winner_entries.max_price_cny"
-	}
+func winnerActiveFilters(mode api.PublicDedupMode, query api.PublicQuery) []any {
 	var filters []any
 	switch mode {
 	case api.PublicDedupModeRaw:
@@ -555,7 +543,23 @@ func nestedWinnerAgg(size int, amountField api.PublicAmountField, mode api.Publi
 	if query.ConsortiumRole != "" {
 		filters = append(filters, term("winner_entries.consortium_role", query.ConsortiumRole))
 	}
-	return buildNestedEntityAgg("winner_entries", "winner_entries.winner_name.raw", sumField, filters, size, rankBy)
+	return filters
+}
+
+func nestedWinnerAgg(size int, amountField api.PublicAmountField, mode api.PublicDedupMode, query api.PublicQuery, rankBy api.PublicAnalyticsRankBy) map[string]any {
+	// Winners are ranked by the award value attributed to them: dom_award_lines.pro_rata_amount_cny,
+	// i.e. the full lot for solo wins and the member share for consortium wins (organization
+	// statistics expose the same split as solo + consortium_award_pro_rata_cny). Removing the
+	// redundant winner_entries.effective_amount_cny field reduces nested index overhead and ensures
+	// winner rankings can never mix in budget fallbacks.
+	sumField := "winner_entries.pro_rata_amount_cny"
+	switch amountField {
+	case api.PublicAmountBudget:
+		sumField = "winner_entries.budget_cny"
+	case api.PublicAmountMaxPrice:
+		sumField = "winner_entries.max_price_cny"
+	}
+	return buildNestedEntityAgg("winner_entries", "winner_entries.winner_name.raw", sumField, winnerActiveFilters(mode, query), size, rankBy)
 }
 
 func nestedBuyerOrBrandAgg(size int, path, termField, amountOSField string, amountField api.PublicAmountField, mode api.PublicDedupMode, query api.PublicQuery, rankBy api.PublicAnalyticsRankBy) map[string]any {
@@ -732,6 +736,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		"top_buyers":     topBuyersAgg,
 		"top_brands":     topBrandsAgg,
 	}
+	addCoverageAggs(aggs, true, winnerActiveFilters(dedupMode, req.Query))
 	if dedupMode == api.PublicDedupModeRaw {
 		for k, v := range dedupAggs {
 			aggs[k] = v
@@ -782,6 +787,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			} `json:"total_projects"`
 			DedupScope *rawAnalyticsScope `json:"dedup_scope"`
 			rawAnalyticsScope
+			rawCoverageAggs
 		} `json:"aggregations"`
 	}
 
@@ -954,6 +960,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		RankBy:              req.RankBy,
 		DedupMode:           dedupMode,
 		AmountStats:         stats,
+		CoverageContext:     buildBaseCoverageContext(PublicPublication{Generation: generation}, srcFilter, parseCovDate(ag.CovMinPub), parseCovDate(ag.CovMaxPub), parseCovSourceCount(&ag.rawCoverageAggs), ag.CovAlloc),
 		TopBuyers:           convertNestedAnalyticsBuckets(ag.TopBuyers, req.RankBy, int64(req.TopN), totalProjects),
 		TopWinners:          convertNestedAnalyticsBuckets(ag.TopWinners, req.RankBy, int64(req.TopN), totalProjects),
 		TopCandidates:       convertCandidateAnalyticsBuckets(pickCandidates(), req.RankBy, int64(req.TopN), totalProjects),
@@ -1024,7 +1031,18 @@ func (a *publicAnalyzer) Analyze(ctx context.Context, request api.PublicAnalytic
 		return api.PublicAnalyticsResponse{}, api.ErrPublicUnavailable
 	}
 
-	verified, err := a.authority.AuthorizePublicSearch(ctx, request.Query, probeRefs)
+	var verified []api.PublicHit
+	detailedAuth := false
+	rightsDeniedOrStale := false
+	if detailed, ok := a.authority.(api.PublicDetailedAuthority); ok {
+		detailedAuth = true
+		var batch api.PublicSearchAuthBatch
+		batch, err = detailed.AuthorizePublicSearchDetailed(ctx, request.Query, probeRefs)
+		verified = batch.Hits
+		rightsDeniedOrStale = batch.RightsDeniedOrStale
+	} else {
+		verified, err = a.authority.AuthorizePublicSearch(ctx, request.Query, probeRefs)
+	}
 	if errors.Is(err, api.ErrPublicDenied) {
 		return api.PublicAnalyticsResponse{}, api.ErrPublicDenied
 	}
@@ -1036,15 +1054,26 @@ func (a *publicAnalyzer) Analyze(ctx context.Context, request api.PublicAnalytic
 	}
 	if res.TotalNotices == 0 || (len(probeRefs) > 0 && len(verified) == 0) {
 		// Fail closed when OpenSearch hits exist but none pass current discovery/owner rights.
+		cov := buildBaseCoverageContext(current, allowedSources, nil, nil, 0, nil)
+		enrichCoverageContext(ctx, a.authority, cov, true)
 		return api.PublicAnalyticsResponse{
-			IndexedAt:   current.IndexedAt,
-			AmountField: request.AmountField,
-			Interval:    request.Interval,
-			RankBy:      request.RankBy,
-			DedupMode:   request.DedupMode,
+			IndexedAt:       current.IndexedAt,
+			AmountField:     request.AmountField,
+			Interval:        request.Interval,
+			RankBy:          request.RankBy,
+			DedupMode:       request.DedupMode,
+			CoverageContext: cov,
 		}, nil
 	}
 
 	res.IndexedAt = current.IndexedAt
+	withheldAny := (detailedAuth && rightsDeniedOrStale) || len(verified) < len(probeRefs)
+	if res.CoverageContext == nil {
+		res.CoverageContext = buildBaseCoverageContext(current, allowedSources, nil, nil, 0, nil)
+	} else {
+		res.CoverageContext.IndexGeneration = current.Generation
+		res.CoverageContext.IndexedAsOf = current.IndexedAt
+	}
+	enrichCoverageContext(ctx, a.authority, res.CoverageContext, withheldAny)
 	return res, nil
 }

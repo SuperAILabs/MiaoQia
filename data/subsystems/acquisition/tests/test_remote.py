@@ -499,3 +499,47 @@ def test_network_service_relay_skips_identity_and_matches_named_principal(
         with pytest.raises(Problem) as e:
             call(client, context=ctx)
         assert e.value.status == 403
+
+
+def test_network_source_health_endpoint_enforces_acl_and_returns_counts(registry, tls_factory, running_server):
+    import psycopg
+    from test_rights import MONITOR
+
+    read, _, dsns = registry
+    with psycopg.connect(dsns["owner"]) as c:
+        c.execute("INSERT INTO acq_sources (source_id, handler, access) VALUES ('h1', 'pack:H', '{}')")
+        c.execute("INSERT INTO acq_source_health (source_id, state, reason_code, checked_at, last_success_at, last_run) VALUES ('h1', 'healthy', 'ok', now(), now(), '{}'::jsonb)")
+
+    data_tls = tls_factory("health-data", DATA)
+    acq_tls = tls_factory("health-acq", ACQ)
+
+    class _NoopIdentity:
+        def resolve(self, **kw):
+            raise AssertionError("service health read should not call identity")
+
+    srv = Server(
+        ("localhost", 0),
+        acq_tls,
+        {(DATA, "rights.health", "monitoring", "svc:detection")},
+        _NoopIdentity(),
+        routes(Decisions(read)),
+    )
+    client = RightsClient(Client(running_server(srv) + "/internal/v1", data_tls, ACQ))
+    with reqctx.use(MONITOR):
+        out = client.health(["h1"])
+    assert out["health_status"] == "ok"
+    assert out["currently_healthy"] == 1
+    assert out["fetch_succeeded_7d"] == 1
+
+    denied_srv = Server(
+        ("localhost", 0),
+        acq_tls,
+        {(DATA, "rights.status", "monitoring", "svc:detection")},
+        _NoopIdentity(),
+        routes(Decisions(read)),
+    )
+    denied_client = RightsClient(Client(running_server(denied_srv) + "/internal/v1", data_tls, ACQ))
+    with reqctx.use(MONITOR):
+        with pytest.raises(Problem) as exc:
+            denied_client.health(["h1"])
+    assert exc.value.status == 403

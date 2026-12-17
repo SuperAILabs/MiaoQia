@@ -27,6 +27,12 @@ type Handler interface {
 	//
 	// POST /internal/v1/data/fact-units
 	FactUnits(ctx context.Context, req *FactRequest) (*FactUnitsPage, error)
+	// GetCapabilities implements getCapabilities operation.
+	//
+	// 读取运行态数据覆盖与四维信源健康摘要.
+	//
+	// POST /internal/v1/data/capabilities
+	GetCapabilities(ctx context.Context, req *CapabilitiesRequest) (*CapabilitiesRead, error)
 	// GetFact implements getFact operation.
 	//
 	// 读取事实的当前、截至时点或固定版本.

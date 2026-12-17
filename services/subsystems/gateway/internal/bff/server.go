@@ -151,7 +151,11 @@ func (s *Server) BatchResolveEvidence(ctx context.Context, req *gw.BatchEvidence
 }
 
 func (s *Server) GetCapabilities(ctx context.Context) (*gw.CapabilitiesResponse, error) {
-	return nil, failure(503, "capabilities_unavailable")
+	out, err := s.Service.GetCapabilities(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return convert[gw.CapabilitiesResponse](out)
 }
 
 func (s *Server) GetObjectSection(ctx context.Context, p gw.GetObjectSectionParams) (*gw.ObjectSection, error) {

@@ -1815,6 +1815,9 @@
           "amount_stats": {
             "$ref": "#/components/schemas/PublicAmountStats"
           },
+          "coverage_context": {
+            "$ref": "#/components/schemas/PublicCoverageContext"
+          },
           "dedup_mode": {
             "description": "auto selects cluster_rep (or stage_rep/budget_active by filter/amount_field); project forces cluster_rep; stage forces stage_rep; raw disables deduplication",
             "enum": [
@@ -1987,6 +1990,93 @@
           "notice_count",
           "project_count",
           "amount_sum_cny"
+        ],
+        "type": "object"
+      },
+      "PublicCoverageContext": {
+        "additionalProperties": false,
+        "properties": {
+          "active_source_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "allocation_amount_cny_mix": {
+            "additionalProperties": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "object"
+          },
+          "allocation_method_mix": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "index_generation": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "indexed_as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "matched_earliest_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "matched_latest_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "matched_source_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source_health_summary": {
+            "$ref": "#/components/schemas/PublicCoverageSourceHealth"
+          }
+        },
+        "required": [
+          "index_generation",
+          "indexed_as_of",
+          "active_source_count",
+          "matched_source_count"
+        ],
+        "type": "object"
+      },
+      "PublicCoverageSourceHealth": {
+        "additionalProperties": false,
+        "properties": {
+          "configured_active": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "currently_healthy": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "degraded": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "health_status": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "unavailable": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "configured_active",
+          "currently_healthy",
+          "degraded",
+          "unavailable"
         ],
         "type": "object"
       },
@@ -2278,6 +2368,9 @@
       "PublicSearchPage": {
         "additionalProperties": false,
         "properties": {
+          "coverage_context": {
+            "$ref": "#/components/schemas/PublicCoverageContext"
+          },
           "facets": {
             "$ref": "#/components/schemas/PublicSearchFacets"
           },

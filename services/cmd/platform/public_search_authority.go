@@ -23,13 +23,126 @@ import (
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/subsystems/search"
 	searchapi "github.com/superailabs/miaoqia/services/subsystems/search/api"
+	"golang.org/x/sync/singleflight"
 	"sort"
 )
 
 type publicSearchAuthority struct {
-	reader     dataread.Reader
-	discovery  map[string]bool
-	canonCache *factCanonCache
+	reader      dataread.Reader
+	discovery   map[string]bool
+	canonCache  *factCanonCache
+	healthCache *sourceHealthCache
+}
+
+type sourceHealthCache struct {
+	mu        sync.Mutex
+	flight    singleflight.Group
+	ttl       time.Duration
+	expires   time.Time
+	summary   *searchapi.PublicCoverageSourceHealth
+	cfgActive int
+	now       func() time.Time
+}
+
+func newSourceHealthCache(ttl time.Duration) *sourceHealthCache {
+	if ttl <= 0 {
+		ttl = 45 * time.Second
+	}
+	return &sourceHealthCache{ttl: ttl}
+}
+
+func (c *sourceHealthCache) clockNow() time.Time {
+	if c != nil && c.now != nil {
+		return c.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (c *sourceHealthCache) get(now time.Time) (*searchapi.PublicCoverageSourceHealth, int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.summary == nil || !now.Before(c.expires) {
+		return nil, 0, false
+	}
+	cp := *c.summary
+	return &cp, c.cfgActive, true
+}
+
+func (c *sourceHealthCache) set(summary *searchapi.PublicCoverageSourceHealth, cfgActive int, now time.Time, ttl time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if summary != nil {
+		cp := *summary
+		c.summary = &cp
+	} else {
+		c.summary = nil
+	}
+	c.cfgActive = cfgActive
+	if ttl <= 0 {
+		ttl = c.ttl
+	}
+	c.expires = now.Add(ttl)
+}
+
+func (a publicSearchAuthority) SourceHealth(ctx context.Context) (*searchapi.PublicCoverageSourceHealth, int) {
+	if !publicSearchScope(ctx) {
+		return nil, 0
+	}
+	capReader, ok := a.reader.(dataread.CapabilitiesReader)
+	if !ok || capReader == nil {
+		return nil, 0
+	}
+	fetch := func() (*searchapi.PublicCoverageSourceHealth, int, error) {
+		rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		snap, err := capReader.ReadCapabilities(rpcCtx)
+		if err != nil || snap == nil {
+			return nil, 0, err
+		}
+		return &searchapi.PublicCoverageSourceHealth{
+			ConfiguredActive: snap.Sources.ConfiguredActive,
+			CurrentlyHealthy: snap.Sources.CurrentlyHealthy,
+			Degraded:         snap.Sources.Degraded,
+			Unavailable:      snap.Sources.Unavailable,
+			HealthStatus:     snap.Sources.HealthStatus.Or(""),
+		}, snap.Sources.ConfiguredActive, nil
+	}
+	if a.healthCache == nil {
+		summary, cfgActive, err := fetch()
+		if err != nil {
+			return &searchapi.PublicCoverageSourceHealth{HealthStatus: "unavailable"}, 0
+		}
+		return summary, cfgActive
+	}
+	if cached, cfgActive, hit := a.healthCache.get(a.healthCache.clockNow()); hit {
+		return cached, cfgActive
+	}
+	type healthRes struct {
+		summary   *searchapi.PublicCoverageSourceHealth
+		cfgActive int
+	}
+	v, _, _ := a.healthCache.flight.Do("source_health", func() (any, error) {
+		now := a.healthCache.clockNow()
+		if cached, cfgActive, hit := a.healthCache.get(now); hit {
+			return healthRes{summary: cached, cfgActive: cfgActive}, nil
+		}
+		summary, cfgActive, err := fetch()
+		if err != nil {
+			// Negative-cache transient capabilities failures briefly so search traffic never amplifies outages.
+			neg := &searchapi.PublicCoverageSourceHealth{HealthStatus: "unavailable"}
+			negTTL := min(a.healthCache.ttl, 15*time.Second)
+			a.healthCache.set(neg, 0, a.healthCache.clockNow(), negTTL)
+			return healthRes{summary: neg, cfgActive: 0}, nil
+		}
+		a.healthCache.set(summary, cfgActive, a.healthCache.clockNow(), a.healthCache.ttl)
+		return healthRes{summary: summary, cfgActive: cfgActive}, nil
+	})
+	out, ok := v.(healthRes)
+	if !ok || out.summary == nil {
+		return &searchapi.PublicCoverageSourceHealth{HealthStatus: "unavailable"}, 0
+	}
+	cp := *out.summary
+	return &cp, out.cfgActive
 }
 
 type factCanonKey struct {

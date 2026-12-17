@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import time
 
 from miaoqia.acquisition.api import DISPLAYS, OPERATIONS, PURPOSES, SERVICE_PURPOSES, inputs, instant
 from miaoqia.kernel import reqctx
@@ -126,3 +127,32 @@ class Decisions:
                 "domain_service": "not_live",
                 "capability": "frozen_and_public_source_rights",
             }
+
+    def health(self, request=None, *, deadline=None):
+        if request is None:
+            payload = {}
+        else:
+            if not isinstance(request, dict) or not set(request) <= {"source_ids"}:
+                raise ValueError("invalid object")
+            payload = request
+        raw_sources = payload.get("source_ids")
+        source_ids = None
+        if raw_sources is not None:
+            if not isinstance(raw_sources, list) or len(raw_sources) > 512:
+                raise ValueError("invalid source_ids")
+            source_ids = []
+            for item in raw_sources:
+                if not isinstance(item, str) or not 1 <= len(item) <= 128:
+                    raise ValueError("invalid source_id")
+                source_ids.append(item)
+        cache_key = tuple(sorted(set(source_ids or ())))
+        now = time.monotonic()
+        with self.registry._health_lock:
+            cached = self.registry._health_cache.get(cache_key)
+            if cached is not None and cached[0] > now:
+                return dict(cached[1])
+        with self.registry.snapshot(deadline=deadline) as snap:
+            summary = snap.source_health_summary(source_ids)
+        with self.registry._health_lock:
+            self.registry._health_cache[cache_key] = (now + 45.0, dict(summary))
+        return summary

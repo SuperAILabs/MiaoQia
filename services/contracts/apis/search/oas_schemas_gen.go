@@ -900,6 +900,190 @@ func (o OptPublicAnalyticsResponseDedupMode) Or(d PublicAnalyticsResponseDedupMo
 	return d
 }
 
+// NewOptPublicCoverageContext returns new OptPublicCoverageContext with value set to v.
+func NewOptPublicCoverageContext(v PublicCoverageContext) OptPublicCoverageContext {
+	return OptPublicCoverageContext{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicCoverageContext is optional PublicCoverageContext.
+type OptPublicCoverageContext struct {
+	Value PublicCoverageContext
+	Set   bool
+}
+
+// IsSet returns true if OptPublicCoverageContext was set.
+func (o OptPublicCoverageContext) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicCoverageContext) Reset() {
+	var v PublicCoverageContext
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicCoverageContext) SetTo(v PublicCoverageContext) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicCoverageContext) Get() (v PublicCoverageContext, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicCoverageContext) Or(d PublicCoverageContext) PublicCoverageContext {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPublicCoverageContextAllocationAmountCnyMix returns new OptPublicCoverageContextAllocationAmountCnyMix with value set to v.
+func NewOptPublicCoverageContextAllocationAmountCnyMix(v PublicCoverageContextAllocationAmountCnyMix) OptPublicCoverageContextAllocationAmountCnyMix {
+	return OptPublicCoverageContextAllocationAmountCnyMix{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicCoverageContextAllocationAmountCnyMix is optional PublicCoverageContextAllocationAmountCnyMix.
+type OptPublicCoverageContextAllocationAmountCnyMix struct {
+	Value PublicCoverageContextAllocationAmountCnyMix
+	Set   bool
+}
+
+// IsSet returns true if OptPublicCoverageContextAllocationAmountCnyMix was set.
+func (o OptPublicCoverageContextAllocationAmountCnyMix) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicCoverageContextAllocationAmountCnyMix) Reset() {
+	var v PublicCoverageContextAllocationAmountCnyMix
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicCoverageContextAllocationAmountCnyMix) SetTo(v PublicCoverageContextAllocationAmountCnyMix) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicCoverageContextAllocationAmountCnyMix) Get() (v PublicCoverageContextAllocationAmountCnyMix, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicCoverageContextAllocationAmountCnyMix) Or(d PublicCoverageContextAllocationAmountCnyMix) PublicCoverageContextAllocationAmountCnyMix {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPublicCoverageContextAllocationMethodMix returns new OptPublicCoverageContextAllocationMethodMix with value set to v.
+func NewOptPublicCoverageContextAllocationMethodMix(v PublicCoverageContextAllocationMethodMix) OptPublicCoverageContextAllocationMethodMix {
+	return OptPublicCoverageContextAllocationMethodMix{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicCoverageContextAllocationMethodMix is optional PublicCoverageContextAllocationMethodMix.
+type OptPublicCoverageContextAllocationMethodMix struct {
+	Value PublicCoverageContextAllocationMethodMix
+	Set   bool
+}
+
+// IsSet returns true if OptPublicCoverageContextAllocationMethodMix was set.
+func (o OptPublicCoverageContextAllocationMethodMix) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicCoverageContextAllocationMethodMix) Reset() {
+	var v PublicCoverageContextAllocationMethodMix
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicCoverageContextAllocationMethodMix) SetTo(v PublicCoverageContextAllocationMethodMix) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicCoverageContextAllocationMethodMix) Get() (v PublicCoverageContextAllocationMethodMix, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicCoverageContextAllocationMethodMix) Or(d PublicCoverageContextAllocationMethodMix) PublicCoverageContextAllocationMethodMix {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptPublicCoverageSourceHealth returns new OptPublicCoverageSourceHealth with value set to v.
+func NewOptPublicCoverageSourceHealth(v PublicCoverageSourceHealth) OptPublicCoverageSourceHealth {
+	return OptPublicCoverageSourceHealth{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicCoverageSourceHealth is optional PublicCoverageSourceHealth.
+type OptPublicCoverageSourceHealth struct {
+	Value PublicCoverageSourceHealth
+	Set   bool
+}
+
+// IsSet returns true if OptPublicCoverageSourceHealth was set.
+func (o OptPublicCoverageSourceHealth) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicCoverageSourceHealth) Reset() {
+	var v PublicCoverageSourceHealth
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicCoverageSourceHealth) SetTo(v PublicCoverageSourceHealth) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicCoverageSourceHealth) Get() (v PublicCoverageSourceHealth, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicCoverageSourceHealth) Or(d PublicCoverageSourceHealth) PublicCoverageSourceHealth {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptPublicHitSummary returns new OptPublicHitSummary with value set to v.
 func NewOptPublicHitSummary(v PublicHitSummary) OptPublicHitSummary {
 	return OptPublicHitSummary{
@@ -2992,6 +3176,7 @@ type PublicAnalyticsResponse struct {
 	// cluster_rep; stage forces stage_rep; raw disables deduplication.
 	DedupMode           OptPublicAnalyticsResponseDedupMode `json:"dedup_mode"`
 	AmountStats         PublicAmountStats                   `json:"amount_stats"`
+	CoverageContext     OptPublicCoverageContext            `json:"coverage_context"`
 	TopBuyers           []PublicAnalyticsBucket             `json:"top_buyers"`
 	TopWinners          []PublicAnalyticsBucket             `json:"top_winners"`
 	TopCandidates       []PublicAnalyticsBucket             `json:"top_candidates"`
@@ -3045,6 +3230,11 @@ func (s *PublicAnalyticsResponse) GetDedupMode() OptPublicAnalyticsResponseDedup
 // GetAmountStats returns the value of AmountStats.
 func (s *PublicAnalyticsResponse) GetAmountStats() PublicAmountStats {
 	return s.AmountStats
+}
+
+// GetCoverageContext returns the value of CoverageContext.
+func (s *PublicAnalyticsResponse) GetCoverageContext() OptPublicCoverageContext {
+	return s.CoverageContext
 }
 
 // GetTopBuyers returns the value of TopBuyers.
@@ -3150,6 +3340,11 @@ func (s *PublicAnalyticsResponse) SetDedupMode(val OptPublicAnalyticsResponseDed
 // SetAmountStats sets the value of AmountStats.
 func (s *PublicAnalyticsResponse) SetAmountStats(val PublicAmountStats) {
 	s.AmountStats = val
+}
+
+// SetCoverageContext sets the value of CoverageContext.
+func (s *PublicAnalyticsResponse) SetCoverageContext(val OptPublicCoverageContext) {
+	s.CoverageContext = val
 }
 
 // SetTopBuyers sets the value of TopBuyers.
@@ -3480,6 +3675,190 @@ func (s *PublicAnalyticsTrendPoint) SetProjectCount(val int64) {
 // SetAmountSumCny sets the value of AmountSumCny.
 func (s *PublicAnalyticsTrendPoint) SetAmountSumCny(val float64) {
 	s.AmountSumCny = val
+}
+
+// Ref: #/components/schemas/PublicCoverageContext
+type PublicCoverageContext struct {
+	IndexGeneration        string                                         `json:"index_generation"`
+	IndexedAsOf            time.Time                                      `json:"indexed_as_of"`
+	MatchedEarliestAt      OptDateTime                                    `json:"matched_earliest_at"`
+	MatchedLatestAt        OptDateTime                                    `json:"matched_latest_at"`
+	ActiveSourceCount      int                                            `json:"active_source_count"`
+	MatchedSourceCount     int                                            `json:"matched_source_count"`
+	SourceHealthSummary    OptPublicCoverageSourceHealth                  `json:"source_health_summary"`
+	AllocationMethodMix    OptPublicCoverageContextAllocationMethodMix    `json:"allocation_method_mix"`
+	AllocationAmountCnyMix OptPublicCoverageContextAllocationAmountCnyMix `json:"allocation_amount_cny_mix"`
+}
+
+// GetIndexGeneration returns the value of IndexGeneration.
+func (s *PublicCoverageContext) GetIndexGeneration() string {
+	return s.IndexGeneration
+}
+
+// GetIndexedAsOf returns the value of IndexedAsOf.
+func (s *PublicCoverageContext) GetIndexedAsOf() time.Time {
+	return s.IndexedAsOf
+}
+
+// GetMatchedEarliestAt returns the value of MatchedEarliestAt.
+func (s *PublicCoverageContext) GetMatchedEarliestAt() OptDateTime {
+	return s.MatchedEarliestAt
+}
+
+// GetMatchedLatestAt returns the value of MatchedLatestAt.
+func (s *PublicCoverageContext) GetMatchedLatestAt() OptDateTime {
+	return s.MatchedLatestAt
+}
+
+// GetActiveSourceCount returns the value of ActiveSourceCount.
+func (s *PublicCoverageContext) GetActiveSourceCount() int {
+	return s.ActiveSourceCount
+}
+
+// GetMatchedSourceCount returns the value of MatchedSourceCount.
+func (s *PublicCoverageContext) GetMatchedSourceCount() int {
+	return s.MatchedSourceCount
+}
+
+// GetSourceHealthSummary returns the value of SourceHealthSummary.
+func (s *PublicCoverageContext) GetSourceHealthSummary() OptPublicCoverageSourceHealth {
+	return s.SourceHealthSummary
+}
+
+// GetAllocationMethodMix returns the value of AllocationMethodMix.
+func (s *PublicCoverageContext) GetAllocationMethodMix() OptPublicCoverageContextAllocationMethodMix {
+	return s.AllocationMethodMix
+}
+
+// GetAllocationAmountCnyMix returns the value of AllocationAmountCnyMix.
+func (s *PublicCoverageContext) GetAllocationAmountCnyMix() OptPublicCoverageContextAllocationAmountCnyMix {
+	return s.AllocationAmountCnyMix
+}
+
+// SetIndexGeneration sets the value of IndexGeneration.
+func (s *PublicCoverageContext) SetIndexGeneration(val string) {
+	s.IndexGeneration = val
+}
+
+// SetIndexedAsOf sets the value of IndexedAsOf.
+func (s *PublicCoverageContext) SetIndexedAsOf(val time.Time) {
+	s.IndexedAsOf = val
+}
+
+// SetMatchedEarliestAt sets the value of MatchedEarliestAt.
+func (s *PublicCoverageContext) SetMatchedEarliestAt(val OptDateTime) {
+	s.MatchedEarliestAt = val
+}
+
+// SetMatchedLatestAt sets the value of MatchedLatestAt.
+func (s *PublicCoverageContext) SetMatchedLatestAt(val OptDateTime) {
+	s.MatchedLatestAt = val
+}
+
+// SetActiveSourceCount sets the value of ActiveSourceCount.
+func (s *PublicCoverageContext) SetActiveSourceCount(val int) {
+	s.ActiveSourceCount = val
+}
+
+// SetMatchedSourceCount sets the value of MatchedSourceCount.
+func (s *PublicCoverageContext) SetMatchedSourceCount(val int) {
+	s.MatchedSourceCount = val
+}
+
+// SetSourceHealthSummary sets the value of SourceHealthSummary.
+func (s *PublicCoverageContext) SetSourceHealthSummary(val OptPublicCoverageSourceHealth) {
+	s.SourceHealthSummary = val
+}
+
+// SetAllocationMethodMix sets the value of AllocationMethodMix.
+func (s *PublicCoverageContext) SetAllocationMethodMix(val OptPublicCoverageContextAllocationMethodMix) {
+	s.AllocationMethodMix = val
+}
+
+// SetAllocationAmountCnyMix sets the value of AllocationAmountCnyMix.
+func (s *PublicCoverageContext) SetAllocationAmountCnyMix(val OptPublicCoverageContextAllocationAmountCnyMix) {
+	s.AllocationAmountCnyMix = val
+}
+
+type PublicCoverageContextAllocationAmountCnyMix map[string]float64
+
+func (s *PublicCoverageContextAllocationAmountCnyMix) init() PublicCoverageContextAllocationAmountCnyMix {
+	m := *s
+	if m == nil {
+		m = map[string]float64{}
+		*s = m
+	}
+	return m
+}
+
+type PublicCoverageContextAllocationMethodMix map[string]int64
+
+func (s *PublicCoverageContextAllocationMethodMix) init() PublicCoverageContextAllocationMethodMix {
+	m := *s
+	if m == nil {
+		m = map[string]int64{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PublicCoverageSourceHealth
+type PublicCoverageSourceHealth struct {
+	ConfiguredActive int       `json:"configured_active"`
+	CurrentlyHealthy int       `json:"currently_healthy"`
+	Degraded         int       `json:"degraded"`
+	Unavailable      int       `json:"unavailable"`
+	HealthStatus     OptString `json:"health_status"`
+}
+
+// GetConfiguredActive returns the value of ConfiguredActive.
+func (s *PublicCoverageSourceHealth) GetConfiguredActive() int {
+	return s.ConfiguredActive
+}
+
+// GetCurrentlyHealthy returns the value of CurrentlyHealthy.
+func (s *PublicCoverageSourceHealth) GetCurrentlyHealthy() int {
+	return s.CurrentlyHealthy
+}
+
+// GetDegraded returns the value of Degraded.
+func (s *PublicCoverageSourceHealth) GetDegraded() int {
+	return s.Degraded
+}
+
+// GetUnavailable returns the value of Unavailable.
+func (s *PublicCoverageSourceHealth) GetUnavailable() int {
+	return s.Unavailable
+}
+
+// GetHealthStatus returns the value of HealthStatus.
+func (s *PublicCoverageSourceHealth) GetHealthStatus() OptString {
+	return s.HealthStatus
+}
+
+// SetConfiguredActive sets the value of ConfiguredActive.
+func (s *PublicCoverageSourceHealth) SetConfiguredActive(val int) {
+	s.ConfiguredActive = val
+}
+
+// SetCurrentlyHealthy sets the value of CurrentlyHealthy.
+func (s *PublicCoverageSourceHealth) SetCurrentlyHealthy(val int) {
+	s.CurrentlyHealthy = val
+}
+
+// SetDegraded sets the value of Degraded.
+func (s *PublicCoverageSourceHealth) SetDegraded(val int) {
+	s.Degraded = val
+}
+
+// SetUnavailable sets the value of Unavailable.
+func (s *PublicCoverageSourceHealth) SetUnavailable(val int) {
+	s.Unavailable = val
+}
+
+// SetHealthStatus sets the value of HealthStatus.
+func (s *PublicCoverageSourceHealth) SetHealthStatus(val OptString) {
+	s.HealthStatus = val
 }
 
 // Ref: #/components/schemas/PublicFacetBucket
@@ -4053,12 +4432,13 @@ func (s *PublicSearchFacets) SetProjectStages(val []PublicFacetBucket) {
 
 // Ref: #/components/schemas/PublicSearchPage
 type PublicSearchPage struct {
-	IndexedAsOf   time.Time                        `json:"indexed_as_of"`
-	NextCursor    OptString                        `json:"next_cursor"`
-	TotalHits     OptInt64                         `json:"total_hits"`
-	TotalRelation OptPublicSearchPageTotalRelation `json:"total_relation"`
-	Facets        OptPublicSearchFacets            `json:"facets"`
-	Hits          []PublicSearchPageHitsItem       `json:"hits"`
+	IndexedAsOf     time.Time                        `json:"indexed_as_of"`
+	NextCursor      OptString                        `json:"next_cursor"`
+	TotalHits       OptInt64                         `json:"total_hits"`
+	TotalRelation   OptPublicSearchPageTotalRelation `json:"total_relation"`
+	Facets          OptPublicSearchFacets            `json:"facets"`
+	CoverageContext OptPublicCoverageContext         `json:"coverage_context"`
+	Hits            []PublicSearchPageHitsItem       `json:"hits"`
 }
 
 // GetIndexedAsOf returns the value of IndexedAsOf.
@@ -4084,6 +4464,11 @@ func (s *PublicSearchPage) GetTotalRelation() OptPublicSearchPageTotalRelation {
 // GetFacets returns the value of Facets.
 func (s *PublicSearchPage) GetFacets() OptPublicSearchFacets {
 	return s.Facets
+}
+
+// GetCoverageContext returns the value of CoverageContext.
+func (s *PublicSearchPage) GetCoverageContext() OptPublicCoverageContext {
+	return s.CoverageContext
 }
 
 // GetHits returns the value of Hits.
@@ -4114,6 +4499,11 @@ func (s *PublicSearchPage) SetTotalRelation(val OptPublicSearchPageTotalRelation
 // SetFacets sets the value of Facets.
 func (s *PublicSearchPage) SetFacets(val OptPublicSearchFacets) {
 	s.Facets = val
+}
+
+// SetCoverageContext sets the value of CoverageContext.
+func (s *PublicSearchPage) SetCoverageContext(val OptPublicCoverageContext) {
+	s.CoverageContext = val
 }
 
 // SetHits sets the value of Hits.

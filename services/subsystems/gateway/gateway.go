@@ -127,6 +127,8 @@ type Adapters struct {
 	Public       api.PublicData
 	Evidence     api.EvidenceResolver
 	Entitlements api.Entitlements
+	Capabilities api.CapabilitiesReader
+	SearchIndex  api.SearchIndexReader
 	Now          func() time.Time
 }
 
@@ -137,9 +139,18 @@ func Module() runtime.Module { return ModuleWith(Adapters{}) }
 // 查看计量与覆盖判断（未显式给出 Entitlements 时）、detection 的信号固定求值输入与 customer-context 的上下文读取（本地或远程绑定），
 // 缺一不启动。
 func ModuleWith(adapters Adapters) runtime.Module {
-	svc := &bff.Service{Public: adapters.Public, Evidence: adapters.Evidence, Entitlements: adapters.Entitlements, Now: adapters.Now}
+	svc := &bff.Service{
+		Public:       adapters.Public,
+		Evidence:     adapters.Evidence,
+		Entitlements: adapters.Entitlements,
+		Capabilities: adapters.Capabilities,
+		SearchIndex:  adapters.SearchIndex,
+		Now:          adapters.Now,
+	}
 	publicFromDataAPI := svc.Public == nil
 	evidenceFromDataAPI := svc.Evidence == nil
+	capabilitiesFromDataAPI := svc.Capabilities == nil
+	searchIndexFromRemote := svc.SearchIndex == nil
 	if svc.Public == nil {
 		svc.Public = api.NotWired{}
 	}
@@ -178,7 +189,7 @@ func ModuleWith(adapters Adapters) runtime.Module {
 				}
 				svc.Entitlements = bff.CommerceCoverage{Coverage: coverage}
 			}
-			if publicFromDataAPI || evidenceFromDataAPI {
+			if publicFromDataAPI || evidenceFromDataAPI || capabilitiesFromDataAPI {
 				client, err := dataAPIClient(env)
 				if err != nil {
 					return err
@@ -197,6 +208,9 @@ func ModuleWith(adapters Adapters) runtime.Module {
 					if evidenceFromDataAPI {
 						svc.Evidence = dataplane.EvidenceAdapter{Data: client}
 					}
+					if capabilitiesFromDataAPI {
+						svc.Capabilities = dataplane.CapabilitiesAdapter{Data: client}
+					}
 				}
 			}
 			key, err := cursorKey(env)
@@ -210,6 +224,13 @@ func ModuleWith(adapters Adapters) runtime.Module {
 			searchProxy, err = newPublicSearchProxy(env)
 			if err != nil {
 				return err
+			}
+			if searchIndexFromRemote {
+				idxReader, err := newSearchIndexReader(env)
+				if err != nil {
+					return err
+				}
+				svc.SearchIndex = idxReader
 			}
 			svc.DB, svc.Authz, svc.Meter, svc.Signals, svc.Context, svc.Log, svc.CursorKey, svc.Presets = env.DB, a, meter, signals, reader, env.Log, key, presets
 			return nil
@@ -229,9 +250,19 @@ func ModuleWith(adapters Adapters) runtime.Module {
 func mountPublicRoutes(public *http.ServeMux, pub http.Handler) {
 	for _, pattern := range publicRoutes {
 		handler := pub
-		if pattern == "GET /v1/search/presets" {
+		switch pattern {
+		case "GET /v1/search/presets":
 			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Cache-Control", "no-store")
+				pub.ServeHTTP(w, r)
+			})
+		case "GET /v1/capabilities":
+			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				authz := strings.TrimSpace(r.Header.Get("Authorization"))
+				if len(authz) > len("Bearer ") && strings.EqualFold(authz[:len("Bearer ")], "Bearer ") && strings.TrimSpace(authz[len("Bearer "):]) != "" {
+					r = r.Clone(api.WithForwardedAuth(r.Context(), authz))
+				}
 				pub.ServeHTTP(w, r)
 			})
 		}
