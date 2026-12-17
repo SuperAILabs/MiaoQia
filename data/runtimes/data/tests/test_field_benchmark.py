@@ -12,8 +12,10 @@ from miaoqia.runtime_data.field_benchmark import (
     BENCHMARK_FIELDS,
     NoticeAnnotationPayload,
     _FieldLabelItem,
+    _adjudicate_single_slot,
     _document_plain_text,
     _load_source_family_map,
+    _verify_benchmark_quote_on_document,
     classify_cms_family,
     extract_system_fields,
     main as cli_main,
@@ -529,5 +531,204 @@ def test_run_sample_real_pg_attachments_receipts_and_golden_exclusion(tmp_path: 
             with psycopg.connect(admin, autocommit=True) as c:
                 c.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
                 c.execute(f"DROP ROLE IF EXISTS {name}_owner")
+
+
+def test_cross_block_and_cross_cell_quote_verification_with_locality():
+    blocks = [
+        {"index": 0, "kind": "paragraph", "text": "某采购项目招标公告"},
+        {"index": 1, "kind": "paragraph", "text": "预算金额："},
+        {"index": 2, "kind": "paragraph", "text": "1539456.48"},
+        {
+            "index": 3,
+            "kind": "table",
+            "rows": [
+                [{"text": "序号"}, {"text": "供应商名称"}, {"text": "中标价（万元）"}],
+                [{"text": "1"}, {"text": "深圳某某科技有限公司"}, {"text": "31.614562"}],
+            ],
+        },
+        *({"index": idx, "kind": "paragraph", "text": f"填充段落 {idx}"} for idx in range(4, 28)),
+        {"index": 28, "kind": "paragraph", "text": "远端段落目标"},
+    ]
+    doc = Document({"snapshot_ref": "snp_CROSS01", "pipeline_version": "doc.html@1.0.0", "blocks": blocks})
+
+    assert len(_verify_benchmark_quote_on_document(doc, "预算金额：\n1539456.48")) == 2
+    assert len(_verify_benchmark_quote_on_document(doc, "深圳某某科技有限公司 | 31.614562")) == 2
+    assert _verify_benchmark_quote_on_document(doc, "某采购项目招标公告\n远端段落目标") == []
+
+    chk_budget = verify_annotation_item(
+        doc,
+        "budget_cny",
+        _FieldLabelItem(state="present", number_value=1539456.48, quote_spans=["预算金额：\n1539456.48"]),
+        notice_type="tender",
+    )
+    assert chk_budget["grounding_ok"] and chk_budget["numeric_sanity_ok"] and not chk_budget["needs_review"]
+
+    chk_award = verify_annotation_item(
+        doc,
+        "award_amount_cny",
+        _FieldLabelItem(state="present", number_value=316145.62, quote_spans=["31.614562"]),
+        notice_type="award",
+    )
+    assert chk_award["grounding_ok"] and chk_award["numeric_sanity_ok"] and not chk_award["needs_review"]
+
+
+def test_money_parsing_prefix_fullwidth_commas_and_subset_sum():
+    doc = Document({
+        "snapshot_ref": "snp_MONEY01",
+        "pipeline_version": "doc.html@1.0.0",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "5. 预算金额（万元）：290"},
+            {"index": 1, "kind": "paragraph", "text": "单价更正为：¥2，200.00。"},
+            {"index": 2, "kind": "paragraph", "text": "最高限价（元）：216086,285673,71266"},
+            {
+                "index": 3,
+                "kind": "table",
+                "rows": [
+                    [{"text": "序号"}, {"text": "分包"}, {"text": "标的预算"}, {"text": "采购项目最高限价"}],
+                    [{"text": "1"}, {"text": "包1"}, {"text": "280000.00元"}, {"text": "280000.00元"}],
+                    [{"text": "2"}, {"text": "包2"}, {"text": "560000.00元"}, {"text": "560000.00元"}],
+                    [{"text": "3"}, {"text": "包3"}, {"text": "300000.00元"}, {"text": "300000.00元"}],
+                ],
+            },
+        ],
+    })
+
+    chk1 = verify_annotation_item(
+        doc,
+        "budget_cny",
+        _FieldLabelItem(state="present", number_value=2_900_000.0, quote_spans=["5. 预算金额（万元）：290"]),
+        notice_type="tender",
+    )
+    assert chk1["numeric_sanity_ok"] and not chk1["needs_review"]
+
+    chk2 = verify_annotation_item(
+        doc,
+        "unit_price_cny",
+        _FieldLabelItem(state="present", number_list=[2200.0], quote_spans=["单价更正为：¥2，200.00。"]),
+        notice_type="amendment",
+    )
+    assert chk2["numeric_sanity_ok"] and not chk2["needs_review"]
+
+    chk3 = verify_annotation_item(
+        doc,
+        "max_price_cny",
+        _FieldLabelItem(state="present", number_value=573025.0, quote_spans=["最高限价（元）：216086,285673,71266"]),
+        notice_type="tender",
+    )
+    assert chk3["numeric_sanity_ok"] and not chk3["needs_review"]
+
+    chk4 = verify_annotation_item(
+        doc,
+        "max_price_cny",
+        _FieldLabelItem(
+            state="present",
+            number_value=1_140_000.0,
+            quote_spans=[
+                "1 | 包1 | 280000.00元 | 280000.00元",
+                "2 | 包2 | 560000.00元 | 560000.00元",
+                "3 | 包3 | 300000.00元 | 300000.00元",
+            ],
+        ),
+        notice_type="tender",
+    )
+    assert chk4["numeric_sanity_ok"] and not chk4["needs_review"]
+
+
+def test_unit_price_table_block_grounding_and_hallucination_rejection():
+    rows = [[{"text": c} for c in ("序号", "品名", "品牌", "数量", "单价(元)")]]
+    for i in range(1, 25):
+        rows.append([{"text": str(i)}, {"text": f"耗材{i}"}, {"text": "XX"}, {"text": "10"}, {"text": str(100 + i)}])
+    doc = Document({
+        "snapshot_ref": "snp_UNIT01",
+        "pipeline_version": "doc.html@1.0.0",
+        "blocks": [{"index": 0, "kind": "table", "rows": rows}],
+    })
+
+    ok_item = _FieldLabelItem(
+        state="present",
+        number_list=[101.0, 102.0, 120.0, 124.0],
+        quote_spans=["单价(元)", "1 | 耗材1 | XX | 10 | 101"],
+    )
+    chk_ok = verify_annotation_item(doc, "unit_price_cny", ok_item, notice_type="award")
+    assert chk_ok["grounding_ok"] and chk_ok["numeric_sanity_ok"] and not chk_ok["needs_review"]
+
+    bad_item = _FieldLabelItem(
+        state="present",
+        number_list=[101.0, 999999.0],
+        quote_spans=["单价(元)", "1 | 耗材1 | XX | 10 | 101"],
+    )
+    chk_bad = verify_annotation_item(doc, "unit_price_cny", bad_item, notice_type="award")
+    assert not chk_bad["numeric_sanity_ok"] and chk_bad["needs_review"]
+    assert "numeric_quote_mismatch(val=999999.0)" in chk_bad["reasons"]
+
+
+def test_adjudicate_recovers_missing_date_quote_reconciles_list_and_never_demotes():
+    doc = _doc_from_paragraphs([
+        "采购人：某某中心",
+        "6.1响应文件递交截止时间为：【2026年12月24日09时00分】。",
+        "最高限价（元）：216086,285673,71266",
+        "本项目未写品牌型号。",
+    ])
+
+    slot_date = {
+        "state": "present",
+        "text_value": "2026-12-24T09:00:00+08:00",
+        "number_value": None,
+        "list_values": [],
+        "number_list": [],
+        "quote_spans": [],
+        "notes": "",
+        "verification": {"grounding_ok": False, "numeric_sanity_ok": True, "rubric_ok": True, "needs_review": True, "reasons": ["missing_quote_span"]},
+    }
+    res_date = _adjudicate_single_slot(doc, "bid_submission_at", slot_date, notice_type="tender")
+    assert res_date["state"] == "present"
+    assert not res_date["verification"]["needs_review"]
+    assert res_date["quote_spans"] == ["6.1响应文件递交截止时间为：【2026年12月24日09时00分】。"]
+
+    slot_max = {
+        "state": "present",
+        "text_value": None,
+        "number_value": None,
+        "list_values": [],
+        "number_list": [216086.0, 285673.0, 71266.0],
+        "quote_spans": ["最高限价（元）：216086,285673,71266"],
+        "notes": "",
+        "verification": {"grounding_ok": True, "numeric_sanity_ok": False, "rubric_ok": True, "needs_review": True, "reasons": ["missing_or_nonpos_number"]},
+    }
+    res_max = _adjudicate_single_slot(doc, "max_price_cny", slot_max, notice_type="tender")
+    assert res_max["state"] == "present"
+    assert res_max["number_value"] == 573025.0
+    assert not res_max["verification"]["needs_review"]
+
+    # Must NEVER blindly demote unverified `present` to `undisclosed`
+    slot_ungrounded = {
+        "state": "present",
+        "text_value": "完全不存在的虚构厂商",
+        "number_value": None,
+        "list_values": [],
+        "number_list": [],
+        "quote_spans": ["完全不存在的引用片段"],
+        "notes": "",
+        "verification": {"grounding_ok": False, "numeric_sanity_ok": True, "rubric_ok": True, "needs_review": True, "reasons": ["unverified_quote_span"]},
+    }
+    res_ungrounded = _adjudicate_single_slot(doc, "buyer_name", slot_ungrounded, notice_type="tender")
+    assert res_ungrounded["state"] == "present"
+    assert res_ungrounded["text_value"] == "完全不存在的虚构厂商"
+    assert res_ungrounded["verification"]["needs_review"] is True
+
+    slot_num_mismatch = {
+        "state": "present",
+        "text_value": None,
+        "number_value": 999999.0,
+        "list_values": [],
+        "number_list": [],
+        "quote_spans": ["最高限价（元）：216086,285673,71266"],
+        "notes": "",
+        "verification": {"grounding_ok": True, "numeric_sanity_ok": False, "rubric_ok": True, "needs_review": True, "reasons": ["numeric_quote_mismatch(val=999999.0)"]},
+    }
+    res_num = _adjudicate_single_slot(doc, "budget_cny", slot_num_mismatch, notice_type="tender")
+    assert res_num["state"] == "present"
+    assert res_num["number_value"] == 999999.0
+    assert res_num["verification"]["needs_review"] is True
 
 

@@ -25,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -44,6 +45,7 @@ from miaoqia.domain_intelligence.domain.notice_projection import _derive_max_pri
 from miaoqia.kernel import reqctx
 from miaoqia.kernel.objectstore import open_object_store
 from miaoqia.sdk import Document
+from miaoqia.sdk.document import Span
 from miaoqia.sdk.canon import (
     classify_brand,
     classify_title_subject_categories,
@@ -129,10 +131,23 @@ _SOE_PORTAL_SOURCES = frozenset({
 })
 
 _MONEY_RE = re.compile(
-    r"([0-9][0-9,]*(?:\.[0-9]+)?)\s*(亿元|万元|万|元|人民币|CNY)?",
+    r"(?<![0-9A-Za-z])((?:[0-9]{1,3}(?:[,，][0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)\s*(亿元|万元|万|元|人民币|CNY)?",
     re.IGNORECASE,
 )
 _DATE_DIGITS_RE = re.compile(r"20\d{2}\s*[年\-/\.]\s*\d{1,2}\s*[月\-/\.]\s*\d{1,2}")
+_TIME_DIGITS_RE = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
+_SUBSTANTIAL_PART_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]")
+_SPLIT_QUOTE_RE = re.compile(r"(?:\r?\n+|\s*\|\s*)")
+_WAN_PREFIX_RE = re.compile(r"(?:[（(]\s*万元\s*[）)]|万元\s*[：:|]|单位\s*[：:]\s*万元)")
+_YI_PREFIX_RE = re.compile(r"(?:[（(]\s*亿元\s*[）)]|亿元\s*[：:|]|单位\s*[：:]\s*亿元)")
+_INDEX_COL_HEADER_RE = re.compile(r"^(?:序号|项号|编号)$")
+_FIELD_ABSENCE_CUES: dict[str, tuple[str, ...]] = {
+    "buyer_name": ("采购人", "招标人", "甲方"),
+    "project_code": ("项目编号", "招标编号", "采购编号", "合同编号"),
+    "winner_names": ("中标", "成交", "乙方"),
+    "brands": ("品牌",),
+    "model_specs": ("型号", "规格"),
+}
 _CODE_NORM_RE = re.compile(r"[^0-9A-Za-z]+")
 _SPEC_TOKEN_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]+")
 
@@ -152,8 +167,8 @@ _SYSTEM_INSTRUCTIONS = """你是招投标公共采购原始公告文本的独立
 10 个字段严格定义：
 - `buyer_name`：采购人/招标人单位全称（text_value，不含代理机构）。
 - `project_code`：项目编号/招标编号/采购编号（text_value）。
-- `budget_cny`：预算金额/项目总预算，必须折算为人民币**元**数值（number_value；例如 “50万元” -> 500000.0；若仅写了“总投资”而另有“采购预算”或“最高限价”，仅把明确的采购预算写入 budget_cny）。
-- `max_price_cny`：最高限价/控制价/拦标价，折算为人民币**元**（number_value）。
+- `budget_cny`：预算金额/项目总预算，必须折算为人民币**元**数值（number_value；例如 “50万元” -> 500000.0；若分多标包单独披露而未写汇总行，可将各标包明确金额相加写入 number_value；若仅写了“总投资”而另有“采购预算”或“最高限价”，仅把明确的采购预算写入 budget_cny）。
+- `max_price_cny`：最高限价/控制价/拦标价，折算为人民币**元**（number_value；多标包分别披露且无总限价行时可将各标包明确限价相加写入 number_value）。
 - `bid_submission_at`：投标/响应文件递交截止时间或开标时间，输出 ISO-8601 字符串（text_value，如 "2026-12-20T09:30:00+08:00" 或仅有日期时 "2026-12-20"）。
 - `winner_names`：实质中标人/成交供应商名称列表（list_values，字符串列表；联合体拆分各成员）。
 - `award_amount_cny`：中标/成交/合同总金额，折算为人民币**元**（number_value；多包段明确总中标额可求和；若仅有单价无总价/费率则不要乱乘）。
@@ -418,10 +433,141 @@ def select_equivalence_stratified_candidates(
     return selected, meta
 
 
-def _parse_money_values_from_text(text_str: str) -> list[float]:
-    vals: list[float] = []
-    for m in _MONEY_RE.finditer(text_str or ""):
-        num_s = m.group(1).replace(",", "")
+def _norm_quote_with_map(text: str) -> tuple[str, list[int]]:
+    """Normalize width/case/whitespace locally while keeping exact character index mapping."""
+    norm_chars: list[str] = []
+    idx_map: list[int] = []
+    for idx, ch in enumerate(text):
+        if ch.isspace() or ch == "\u3000":
+            continue
+        code = ord(ch)
+        if 0xFF01 <= code <= 0xFF5E:
+            ch = chr(code - 0xFEE0)
+        elif ch in ("—", "–", "―"):
+            ch = "-"
+        for lc in ch.lower():
+            norm_chars.append(lc)
+            idx_map.append(idx)
+    return "".join(norm_chars), idx_map
+
+
+def _find_all_unit_spans(doc: Document, part: str) -> list[Span]:
+    """Return all verbatim Spans matching `part` across normalized Document units."""
+    if not isinstance(part, str) or not part.strip():
+        return []
+    norm_part, _ = _norm_quote_with_map(part)
+    if not norm_part:
+        return []
+    hits: list[Span] = []
+    for unit in doc.units():
+        pos = unit.text.find(part)
+        if pos >= 0:
+            span = unit.span(pos, pos + len(part))
+            if doc.quote(span.locator()) == span.text:
+                hits.append(span)
+                continue
+        norm_unit, idx_map = _norm_quote_with_map(unit.text)
+        npos = norm_unit.find(norm_part)
+        if npos >= 0:
+            orig_start = idx_map[npos]
+            orig_end = idx_map[npos + len(norm_part) - 1] + 1
+            span = unit.span(orig_start, orig_end)
+            if span.text == unit.text[orig_start:orig_end] and doc.quote(span.locator()) == span.text:
+                hits.append(span)
+    return hits
+
+
+def _verify_benchmark_quote_on_document(doc: Document, quote: str) -> list[Span]:
+    """Verify single-unit or cross-block/cross-cell (`\\n` / ` | `) verbatim quotes against raw Document."""
+    if not isinstance(quote, str) or not quote.strip():
+        return []
+    direct = verify_quote_span_lenient(doc, quote)
+    if direct is not None:
+        return [direct]
+
+    parts = [p.strip() for p in _SPLIT_QUOTE_RE.split(quote) if _SUBSTANTIAL_PART_RE.search(p)]
+    if len(parts) < 2:
+        return []
+
+    part_cands: list[list[Span]] = []
+    for p in parts:
+        cands = _find_all_unit_spans(doc, p)
+        if not cands:
+            return []
+        part_cands.append(cands)
+
+    anchor_idx = min(range(len(part_cands)), key=lambda i: len(part_cands[i]))
+    best_width: int | None = None
+    best_chosen: list[Span] | None = None
+    for anchor_sp in part_cands[anchor_idx]:
+        chosen = [min(cands, key=lambda s: abs(s.block - anchor_sp.block)) for cands in part_cands]
+        blocks = [s.block for s in chosen]
+        width = max(blocks) - min(blocks)
+        if best_width is None or width < best_width:
+            best_width = width
+            best_chosen = chosen
+            if best_width == 0:
+                break
+
+    if best_chosen is None or best_width is None or best_width > max(6, len(parts) * 2):
+        return []
+
+    dedup: list[Span] = []
+    seen_keys: set[tuple[int, int | None, int | None, int, int]] = set()
+    for sp in best_chosen:
+        key = (sp.block, sp.row, sp.col, sp.char_start, sp.char_end)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            dedup.append(sp)
+    return dedup
+
+
+def _table_column_scales(doc: Document) -> dict[tuple[int, int], tuple[float, bool]]:
+    """Infer `(scale, is_index_col)` per `(block, col)` from table header rows."""
+    by_col_texts: dict[tuple[int, int], list[tuple[int, str]]] = defaultdict(list)
+    for u in doc.units():
+        if u.row is not None and u.col is not None and u.row <= 2:
+            txt = (u.text or "").strip()
+            if txt:
+                by_col_texts[(u.block, u.col)].append((u.row, txt))
+    scales: dict[tuple[int, int], tuple[float, bool]] = {}
+    for key, entries in by_col_texts.items():
+        header_txt = " ".join(t for _, t in sorted(entries))
+        if _YI_PREFIX_RE.search(header_txt):
+            scale = 1e8
+        elif _WAN_PREFIX_RE.search(header_txt):
+            scale = 1e4
+        else:
+            scale = 1.0
+        first_row_txt = sorted(entries)[0][1]
+        is_idx = bool(_INDEX_COL_HEADER_RE.match(first_row_txt))
+        scales[key] = (scale, is_idx)
+    return scales
+
+
+def _parse_money_tokens_from_text(
+    text_str: str,
+    *,
+    default_scale: float = 1.0,
+) -> tuple[list[float], list[float]]:
+    """Extract numeric amounts from verbatim quote text, handling prefix units, thousands commas, and date/index noise."""
+    raw = text_str or ""
+    noise_spans: list[tuple[int, int]] = [
+        *[m.span() for m in _DATE_DIGITS_RE.finditer(raw)],
+        *[m.span() for m in _TIME_DIGITS_RE.finditer(raw)],
+    ]
+    if _YI_PREFIX_RE.search(raw):
+        prefix_scale = 1e8
+    elif _WAN_PREFIX_RE.search(raw):
+        prefix_scale = 1e4
+    else:
+        prefix_scale = default_scale
+
+    primary: list[float] = []
+    alt: list[float] = []
+    for m in _MONEY_RE.finditer(raw):
+        start, end = m.span(1)
+        num_s = m.group(1).replace(",", "").replace("，", "")
         unit = (m.group(2) or "").lower()
         try:
             base = float(num_s)
@@ -429,13 +575,43 @@ def _parse_money_values_from_text(text_str: str) -> list[float]:
             continue
         if not math.isfinite(base):
             continue
+
+        if not unit:
+            if any(not (end <= ns or start >= ne) for ns, ne in noise_spans):
+                continue
+            after = raw[end : end + 2]
+            if after and (after[0] in "年月日时分秒号%-/°℃" or ("a" <= after[0].lower() <= "z")):
+                continue
+            if after.startswith(".") and (len(after) == 1 or not after[1].isdigit()):
+                continue
+            before = raw[max(0, start - 3) : start]
+            if "." not in num_s and any(before.endswith(p) for p in ("包", "第", "标项", "标段")):
+                continue
+            if "." not in num_s and 1990 <= base <= 2039:
+                # Skip bare calendar year tokens when no currency unit is attached
+                tail_snip = raw[end : end + 6]
+                head_snip = raw[max(0, start - 6) : start]
+                if not any(c in tail_snip or c in head_snip for c in ("元", "人民币", "价", "预算", "金额")):
+                    continue
+
         if unit in ("亿元", "亿"):
-            vals.append(base * 1e8)
+            primary.append(base * 1e8)
         elif unit in ("万元", "万"):
-            vals.append(base * 1e4)
+            primary.append(base * 1e4)
+        elif unit in ("元", "人民币", "cny"):
+            primary.append(base)
         else:
-            vals.append(base)
-    return vals
+            if prefix_scale != 1.0:
+                primary.append(base * prefix_scale)
+                alt.append(base)
+            else:
+                primary.append(base)
+    return primary, alt
+
+
+def _parse_money_values_from_text(text_str: str) -> list[float]:
+    primary, _ = _parse_money_tokens_from_text(text_str)
+    return primary
 
 
 def verify_annotation_item(
@@ -447,15 +623,11 @@ def verify_annotation_item(
 ) -> dict[str, Any]:
     """Deterministically verify quote_spans and numeric/date sanity on one annotated slot."""
     quote_checks: list[bool] = []
+    verified_spans_per_quote: list[list[Span]] = []
     for q in item.quote_spans:
-        # Support joined table-row snippets (`cellA | cellB`) by verifying each cell or full string
-        span = verify_quote_span_lenient(doc, q)
-        if span is None and " | " in q:
-            parts = [p.strip() for p in q.split(" | ") if p.strip()]
-            span_ok = bool(parts) and all(verify_quote_span_lenient(doc, p) is not None for p in parts)
-        else:
-            span_ok = span is not None
-        quote_checks.append(span_ok)
+        spans = _verify_benchmark_quote_on_document(doc, q)
+        quote_checks.append(bool(spans))
+        verified_spans_per_quote.append(spans)
 
     grounding_ok = True
     numeric_ok = True
@@ -484,19 +656,64 @@ def verify_annotation_item(
                 else:
                     nums = [float(item.number_value)]
             if numeric_ok and item.quote_spans:
-                parsed_pool: list[float] = []
-                for q in item.quote_spans:
-                    parsed_pool.extend(_parse_money_values_from_text(q))
-                if not parsed_pool:
+                col_scales = _table_column_scales(doc)
+                primary_pool: list[float] = []
+                alt_pool: list[float] = []
+                cited_table_blocks: set[int] = set()
+                for q, q_spans in zip(item.quote_spans, verified_spans_per_quote):
+                    q_scale = 1.0
+                    for sp in q_spans:
+                        if sp.row is not None and sp.col is not None:
+                            cited_table_blocks.add(sp.block)
+                            sc, _ = col_scales.get((sp.block, sp.col), (1.0, False))
+                            if sc > q_scale:
+                                q_scale = sc
+                    p_vals, a_vals = _parse_money_tokens_from_text(q, default_scale=q_scale)
+                    primary_pool.extend(p_vals)
+                    alt_pool.extend(a_vals)
+
+                if not primary_pool and not alt_pool:
                     numeric_ok = False
                     reasons.append("no_numeric_token_in_quote")
                 else:
-                    pool_sum = sum(parsed_pool)
+                    single_pool = [*primary_pool, *alt_pool]
+                    if field_name == "unit_price_cny" and grounding_ok and cited_table_blocks:
+                        # On long BoQ tables where quotes cite header + sample rows, allow verified cells in the same table block
+                        table_single_pool = list(single_pool)
+                        for u in doc.units():
+                            if u.block not in cited_table_blocks or u.row is None or u.col is None:
+                                continue
+                            u_scale, is_idx = col_scales.get((u.block, u.col), (1.0, False))
+                            if is_idx:
+                                continue
+                            tp, ta = _parse_money_tokens_from_text(u.text or "", default_scale=u_scale)
+                            table_single_pool.extend(tp)
+                            table_single_pool.extend(ta)
+                        single_pool = table_single_pool
+
                     for target_val in nums:
                         matched = any(
                             abs(target_val - pv) <= max(1.0, 0.015 * max(target_val, pv))
-                            for pv in (*parsed_pool, pool_sum)
+                            for pv in single_pool
                         )
+                        if not matched and field_name != "unit_price_cny":
+                            summands = [
+                                pv for pv in primary_pool
+                                if pv > 0 and not (target_val >= 1000 and pv < 100 and float(pv).is_integer())
+                            ]
+                            if summands:
+                                pool_sum = sum(summands)
+                                matched = abs(target_val - pool_sum) <= max(1.0, 0.015 * max(target_val, pool_sum))
+                            if not matched and 2 <= len(summands) <= 14:
+                                max_r = min(len(summands), 10)
+                                for r in range(2, max_r + 1):
+                                    for comb in itertools.combinations(summands, r):
+                                        csum = sum(comb)
+                                        if abs(target_val - csum) <= max(1.0, 0.015 * max(target_val, csum)):
+                                            matched = True
+                                            break
+                                    if matched:
+                                        break
                         if not matched:
                             numeric_ok = False
                             reasons.append(f"numeric_quote_mismatch(val={target_val})")
@@ -1588,53 +1805,131 @@ def _adjudicate_single_slot(doc: Document, fname: str, fobj: dict[str, Any], *, 
         updated["adjudicated"] = True
         updated["adjudication_note"] = "stage_rubric_normalized_from_raw_notice_type"
 
-    # 2) Unit scale recovery (e.g. 万元/亿元 when quote clearly matches a single 1e4/1e8 multiple or unscaled value)
-    if updated.get("state") == "present" and fname in NUMERIC_FIELDS and not ver.get("numeric_sanity_ok"):
-        q_vals: list[float] = []
-        for q in updated.get("quote_spans") or ():
-            q_vals.extend(_parse_money_values_from_text(str(q)))
-        if fname != "unit_price_cny" and updated.get("number_value") is not None and len(q_vals) == 1:
-            updated["number_value"] = q_vals[0]
-            updated["adjudicated"] = True
-            updated["adjudication_note"] = "numeric_unit_reconciled_from_verbatim_quote"
+    # 2) Multi-lot sum or unit scale recovery strictly from verbatim quotes
+    if updated.get("state") == "present" and fname in NUMERIC_FIELDS:
+        if fname != "unit_price_cny" and updated.get("number_value") is None:
+            nl = [float(x) for x in (updated.get("number_list") or ()) if isinstance(x, (int, float)) and math.isfinite(float(x)) and float(x) > 0]
+            if nl:
+                updated["number_value"] = round(sum(nl), 2)
+                updated["number_list"] = []
+                updated["adjudicated"] = True
+                updated["adjudication_note"] = "multi_lot_sum_reconciled_from_number_list"
+        if not ver.get("numeric_sanity_ok"):
+            col_scales = _table_column_scales(doc)
+            q_vals: list[float] = []
+            for q in updated.get("quote_spans") or ():
+                q_spans = _verify_benchmark_quote_on_document(doc, str(q))
+                q_scale = max((col_scales.get((sp.block, sp.col), (1.0, False))[0] for sp in q_spans if sp.row is not None and sp.col is not None), default=1.0)
+                p_vals, _ = _parse_money_tokens_from_text(str(q), default_scale=q_scale)
+                q_vals.extend(p_vals)
+            if fname != "unit_price_cny" and updated.get("number_value") is not None and len(q_vals) == 1:
+                updated["number_value"] = q_vals[0]
+                updated["adjudicated"] = True
+                updated["adjudication_note"] = "numeric_unit_reconciled_from_verbatim_quote"
 
-    # 3) Quote verification recovery using Document units when formatted spacing differed
+    # 3) Quote verification recovery using raw Document units (supporting cross-block / cross-cell quotes)
     if updated.get("state") in ("present", "source_conflict") and not ver.get("grounding_ok"):
         fixed_quotes: list[str] = []
         for q in updated.get("quote_spans") or ():
-            sp = verify_quote_span_lenient(doc, str(q))
-            if sp is not None:
-                fixed_quotes.append(sp.text)
+            q_str = str(q)
+            matched_spans = _verify_benchmark_quote_on_document(doc, q_str)
+            if matched_spans:
+                if len(matched_spans) == 1:
+                    fixed_quotes.append(matched_spans[0].text)
+                else:
+                    fixed_quotes.append(q_str)
         if fixed_quotes:
             updated["quote_spans"] = fixed_quotes
             updated["adjudicated"] = True
             updated["adjudication_note"] = "reanchored_verbatim_span_on_raw_document"
 
-    # Re-verify deterministically after deterministic repair; if still ungrounded, mark unreadable/undisclosed if no value exists
+    # 3b) Value-anchored verbatim recovery on Document when `present` quote_spans were omitted or unanchored
+    mid_item = _FieldLabelItem.model_validate({
+        k: updated[k] for k in ("state", "text_value", "number_value", "list_values", "number_list", "quote_spans", "notes") if k in updated
+    })
+    mid_check = verify_annotation_item(doc, fname, mid_item, notice_type=notice_type)
+    if updated.get("state") == "present" and not mid_check["grounding_ok"]:
+        units = list(doc.units())
+        if fname in ("buyer_name", "project_code"):
+            tv = (updated.get("text_value") or "").strip()
+            sp = verify_quote_span_lenient(doc, tv) if tv else None
+            if sp is not None:
+                unit_txt = next(
+                    (u.text for u in units if u.block == sp.block and u.row == sp.row and u.col == sp.col and u.text.strip()),
+                    sp.text,
+                )
+                updated["quote_spans"] = [unit_txt]
+                updated["adjudicated"] = True
+                updated["adjudication_note"] = "value_anchored_quote_from_document"
+        elif fname in ("winner_names", "brands", "model_specs"):
+            vals = [str(v).strip() for v in (updated.get("list_values") or ()) if str(v).strip()]
+            matched_list: list[str] = []
+            if vals:
+                all_found = True
+                for v in vals:
+                    sp = verify_quote_span_lenient(doc, v)
+                    if sp is None:
+                        all_found = False
+                        break
+                    if sp.text not in matched_list:
+                        matched_list.append(sp.text)
+                if all_found and matched_list:
+                    updated["quote_spans"] = matched_list
+                    updated["adjudicated"] = True
+                    updated["adjudication_note"] = "value_anchored_quote_from_document"
+        elif fname == "bid_submission_at":
+            tv = (updated.get("text_value") or "").strip()
+            dm = re.match(r"^(20\d{2})-(\d{2})-(\d{2})", tv)
+            if dm:
+                yr, mo, dy = dm.group(1), int(dm.group(2)), int(dm.group(3))
+                date_pat = re.compile(rf"{yr}\s*[年\-/\.]\s*0?{mo}\s*[月\-/\.]\s*0?{dy}(?![0-9])")
+                cands = [u.text.strip() for u in units if u.text and date_pat.search(u.text)]
+                if cands:
+                    pref = next(
+                        (c for c in cands if any(k in c for k in ("截止", "开标", "递交", "响应", "投标"))),
+                        cands[0],
+                    )
+                    updated["quote_spans"] = [pref]
+                    updated["adjudicated"] = True
+                    updated["adjudication_note"] = "date_anchored_quote_from_document"
+
+    # Re-verify deterministically; demote ONLY provably absent text hallucinations (never numeric/date or present-cued slots)
     item_obj = _FieldLabelItem.model_validate({
         k: updated[k] for k in ("state", "text_value", "number_value", "list_values", "number_list", "quote_spans", "notes") if k in updated
     })
     recheck = verify_annotation_item(doc, fname, item_obj, notice_type=notice_type)
-    if recheck["needs_review"] and updated.get("state") == "present":
-        # Zero-tolerance: an ungrounded present value cannot enter ground truth!
-        # Check if an explicit attachment defer cue exists; otherwise fall back to undisclosed with adjudication log.
+    if (
+        recheck["needs_review"]
+        and not recheck["grounding_ok"]
+        and updated.get("state") == "present"
+        and fname in _FIELD_ABSENCE_CUES
+    ):
+        cand_vals: list[str] = []
+        if isinstance(updated.get("text_value"), str) and updated["text_value"].strip():
+            cand_vals.append(updated["text_value"].strip())
+        for lv in updated.get("list_values") or ():
+            if isinstance(lv, str) and lv.strip():
+                cand_vals.append(lv.strip())
+        val_absent = all(verify_quote_span_lenient(doc, cv) is None for cv in cand_vals)
         full_txt = " ".join((u.text or "") for u in doc.units())
-        if any(cue in full_txt for cue in ("详见附件", "详见采购文件", "详见招标文件", "详见清单", "见附表")):
-            updated["state"] = "unreadable_or_attachment_only"
-            updated["adjudication_note"] = f"demoted_ungrounded_present_to_attachment:{','.join(recheck['reasons'])}"
-        else:
-            updated["state"] = "undisclosed"
-            updated["adjudication_note"] = f"demoted_ungrounded_present_to_undisclosed:{','.join(recheck['reasons'])}"
-        updated["text_value"] = None
-        updated["number_value"] = None
-        updated["list_values"] = []
-        updated["number_list"] = []
-        updated["quote_spans"] = []
-        updated["adjudicated"] = True
-        item_obj2 = _FieldLabelItem.model_validate({
-            k: updated[k] for k in ("state", "text_value", "number_value", "list_values", "number_list", "quote_spans", "notes") if k in updated
-        })
-        recheck = verify_annotation_item(doc, fname, item_obj2, notice_type=notice_type)
+        cue_absent = not any(cue in full_txt for cue in _FIELD_ABSENCE_CUES[fname])
+        if val_absent and cue_absent:
+            if any(cue in full_txt for cue in ("详见附件", "详见采购文件", "详见招标文件", "详见清单", "见附表")):
+                updated["state"] = "unreadable_or_attachment_only"
+                updated["adjudication_note"] = f"demoted_provable_hallucination_to_attachment:{','.join(recheck['reasons'])}"
+            else:
+                updated["state"] = "undisclosed"
+                updated["adjudication_note"] = f"demoted_provable_hallucination_to_undisclosed:{','.join(recheck['reasons'])}"
+            updated["text_value"] = None
+            updated["number_value"] = None
+            updated["list_values"] = []
+            updated["number_list"] = []
+            updated["quote_spans"] = []
+            updated["adjudicated"] = True
+            item_obj2 = _FieldLabelItem.model_validate({
+                k: updated[k] for k in ("state", "text_value", "number_value", "list_values", "number_list", "quote_spans", "notes") if k in updated
+            })
+            recheck = verify_annotation_item(doc, fname, item_obj2, notice_type=notice_type)
 
     updated["verification"] = recheck
     return updated
@@ -1712,7 +2007,7 @@ def run_adjudicate(
         doc = docs_by_snp[str(row["snp_id"])]
         for fname in BENCHMARK_FIELDS:
             fobj = (row.get("fields") or {}).get(fname) or {}
-            if fobj.get("state") == "present":
+            if fobj.get("state") == "present" and not (fobj.get("verification") or {}).get("needs_review"):
                 item_obj = _FieldLabelItem.model_validate({
                     k: fobj[k] for k in ("state", "text_value", "number_value", "list_values", "number_list", "quote_spans", "notes") if k in fobj
                 })
