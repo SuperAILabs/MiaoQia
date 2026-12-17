@@ -4842,3 +4842,42 @@ func TestFactCanonCacheParityAndRightsIsolation(t *testing.T) {
 	}
 }
 
+func TestDeriveBudgetCNYMultiLotSumParity(t *testing.T) {
+	multiLotFact := publicFactFields{
+		Title:    contracts.Text{Value: "某智能变电站等6个标的公开招标公告"},
+		Budget:   &publicMoneyField{Value: "3610840", Currency: "CNY"},
+		MaxPrice: &publicMoneyField{Value: "3610840", Currency: "CNY"},
+		Lots: []publicLotFields{
+			{LotKey: "1", Budget: &publicMoneyField{Value: "3610840", Currency: "CNY"}, MaxPrice: &publicMoneyField{Value: "3610840", Currency: "CNY"}},
+			{LotKey: "2", Budget: &publicMoneyField{Value: "1247133.33", Currency: "CNY"}, MaxPrice: &publicMoneyField{Value: "1247133.33", Currency: "CNY"}},
+			{LotKey: "3", Budget: &publicMoneyField{Value: "5689330", Currency: "CNY"}, MaxPrice: &publicMoneyField{Value: "5689330", Currency: "CNY"}},
+			{LotKey: "4", Budget: &publicMoneyField{Value: "3480000", Currency: "CNY"}, MaxPrice: &publicMoneyField{Value: "3480000", Currency: "CNY"}},
+			{LotKey: "5", Budget: &publicMoneyField{Value: "2383600", Currency: "CNY"}, MaxPrice: &publicMoneyField{Value: "2383600", Currency: "CNY"}},
+			{LotKey: "6", Budget: &publicMoneyField{Value: "1860650", Currency: "CNY"}, MaxPrice: &publicMoneyField{Value: "1860650", Currency: "CNY"}},
+			{LotKey: "all", Budget: &publicMoneyField{Value: "99999999", Currency: "CNY"}, MaxPrice: &publicMoneyField{Value: "99999999", Currency: "CNY"}},
+		},
+	}
+	bgt, ok := multiLotFact.deriveBudgetCNY()
+	if !ok || bgt != 18271553.33 {
+		t.Fatalf("expected multi-lot budget sum 18271553.33 (excluding lot_key=all), got (%v, %v)", bgt, ok)
+	}
+	// MaxPrice keeps explicit top-level value when present (preferHigherMultiLotSum = false)
+	mp, mpOK := multiLotFact.deriveMaxPriceCNY()
+	if !mpOK || mp != 3610840 {
+		t.Fatalf("expected top-level max_price 3610840 preserved, got (%v, %v)", mp, mpOK)
+	}
+	// Explicit non-CNY top-level budget must not fall through to lot sums
+	usdFact := publicFactFields{
+		Title:  contracts.Text{Value: "外汇测试"},
+		Budget: &publicMoneyField{Value: "500000", Currency: "USD"},
+		Lots: []publicLotFields{
+			{LotKey: "1", Budget: &publicMoneyField{Value: "1000000", Currency: "CNY"}},
+			{LotKey: "2", Budget: &publicMoneyField{Value: "2000000", Currency: "CNY"}},
+		},
+	}
+	if got, ok := usdFact.deriveBudgetCNY(); ok {
+		t.Fatalf("expected USD top-level budget rejected, got (%v, %v)", got, ok)
+	}
+}
+
+

@@ -889,6 +889,7 @@ type publicBidResultFields struct {
 }
 
 type publicLotFields struct {
+	LotKey                string                    `json:"lot_key"`
 	Name                  contracts.Text            `json:"name"`
 	ProcurementCategory   string                    `json:"procurement_category"`
 	Budget                *publicMoneyField         `json:"budget"`
@@ -1428,10 +1429,10 @@ func (f publicFactFields) isBudgetMismatchTinyAmountRat(r *big.Rat) bool {
 	if r == nil || r.Cmp(tenThousandCNYRat) >= 0 {
 		return false
 	}
-	if b, ok := f.deriveLotSumRat(f.Budget, true, func(l publicLotFields) *publicMoneyField { return l.Budget }); ok && b.Cmp(millionCNYRat) >= 0 {
+	if b, ok := f.deriveLotSumRat(f.Budget, true, true, func(l publicLotFields) *publicMoneyField { return l.Budget }); ok && b.Cmp(millionCNYRat) >= 0 {
 		return true
 	}
-	if mp, ok := f.deriveLotSumRat(f.MaxPrice, true, func(l publicLotFields) *publicMoneyField { return l.MaxPrice }); ok && mp.Cmp(millionCNYRat) >= 0 {
+	if mp, ok := f.deriveLotSumRat(f.MaxPrice, true, false, func(l publicLotFields) *publicMoneyField { return l.MaxPrice }); ok && mp.Cmp(millionCNYRat) >= 0 {
 		return true
 	}
 	return false
@@ -2127,22 +2128,47 @@ func keywordFiltersMatchWithBrands(fields, titleFields, brandFields []string, q 
 	return true
 }
 
-func (f publicFactFields) deriveLotSumRat(top *publicMoneyField, allowMultiLot bool, lotGetter func(publicLotFields) *publicMoneyField) (*big.Rat, bool) {
+func (f publicFactFields) deriveLotSumRat(top *publicMoneyField, allowMultiLot bool, preferHigherMultiLotSum bool, lotGetter func(publicLotFields) *publicMoneyField) (*big.Rat, bool) {
+	var topVal *big.Rat
 	if top != nil {
-		return parseCNYRatForField(top, allowMultiLot)
-	}
-	if len(f.Lots) == 0 {
-		return nil, false
-	}
-	total := new(big.Rat)
-	for _, lot := range f.Lots {
-		r, ok := parseCNYRatForField(lotGetter(lot), allowMultiLot)
+		v, ok := parseCNYRatForField(top, allowMultiLot)
 		if !ok {
+			// Explicit non-CNY or out-of-bounds top-level amount must never fall through to lot sums.
 			return nil, false
 		}
-		total.Add(total, r)
+		topVal = v
 	}
-	return total, true
+	var lotTotal *big.Rat
+	realCount := 0
+	if len(f.Lots) > 0 {
+		total := new(big.Rat)
+		valid := true
+		for _, lot := range f.Lots {
+			if lot.LotKey == "all" {
+				continue
+			}
+			realCount++
+			r, ok := parseCNYRatForField(lotGetter(lot), allowMultiLot)
+			if !ok {
+				valid = false
+				break
+			}
+			total.Add(total, r)
+		}
+		if valid && realCount > 0 {
+			lotTotal = total
+		}
+	}
+	if topVal != nil {
+		if preferHigherMultiLotSum && lotTotal != nil && realCount >= 2 && lotTotal.Cmp(topVal) > 0 {
+			return lotTotal, true
+		}
+		return topVal, true
+	}
+	if lotTotal != nil {
+		return lotTotal, true
+	}
+	return nil, false
 }
 
 var lotTokenMap = map[string]string{
@@ -2286,7 +2312,7 @@ func (f *publicFactFields) deriveBudgetCNY() (float64, bool) {
 }
 
 func (f *publicFactFields) computeBudgetCNY() (float64, bool) {
-	b, ok := f.deriveLotSumRat(f.Budget, true, func(l publicLotFields) *publicMoneyField { return l.Budget })
+	b, ok := f.deriveLotSumRat(f.Budget, true, true, func(l publicLotFields) *publicMoneyField { return l.Budget })
 	if !ok || b.Cmp(thousandCNYRat) < 0 {
 		return 0, false
 	}
@@ -2304,7 +2330,7 @@ func (f *publicFactFields) computeBudgetCNY() (float64, bool) {
 	} else if len(f.Lots) == 1 && f.Lots[0].Budget != nil {
 		rawBudgetText = f.Lots[0].Budget.Raw
 	}
-	mp, hasMP := f.deriveLotSumRat(f.MaxPrice, true, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
+	mp, hasMP := f.deriveLotSumRat(f.MaxPrice, true, false, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
 	var mpPtr *big.Rat
 	if hasMP {
 		mpPtr = mp
@@ -2376,7 +2402,7 @@ func (f *publicFactFields) deriveMaxPriceCNY() (float64, bool) {
 }
 
 func (f *publicFactFields) computeMaxPriceCNY() (float64, bool) {
-	mpRat, ok := f.deriveLotSumRat(f.MaxPrice, true, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
+	mpRat, ok := f.deriveLotSumRat(f.MaxPrice, true, false, func(l publicLotFields) *publicMoneyField { return l.MaxPrice })
 	if !ok || isImplausibleSmallFacilityAmountRat(mpRat, f.Title.Value) || isImplausibleTinyUnitRateRat(mpRat, f.Title.Value) {
 		return 0, false
 	}
