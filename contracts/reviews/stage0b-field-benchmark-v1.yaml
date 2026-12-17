@@ -1,0 +1,211 @@
+kind: independent_field_benchmark
+benchmark_id: stage0b-field-benchmark/v1
+frozen_at: '2026-12-17T09:48:39.083731Z'
+release_commit: fe21606a
+sampling:
+  seed: 2026121701
+  sample_size: 160
+  skipped_unreadable_objects: 0
+  golden_bench_fixed_seed: 20261209
+  golden_bench_exclusion_count: 200
+  golden_bench_overlap_count: 0
+  candidates_total: 138078
+  equivalence_groups_total: 101021
+  excluded_equivalence_groups: 102
+  eligible_equivalence_groups: 100919
+  final_strata:
+    by_cms_family:
+      ccgp_provincial: 28
+      epoint_table: 28
+      national_ggzy: 24
+      other: 30
+      soe_portal: 23
+      zcy_json: 27
+    by_notice_type:
+      amendment: 36
+      award: 34
+      candidate: 32
+      contract: 23
+      tender: 35
+    by_track:
+      general: 42
+      it_software: 34
+      medical_consumables: 22
+      medical_equipment: 26
+      works_epc: 36
+annotation_and_adjudication:
+  annotator_model: gpt-6.1-terra
+  reasoning_effort: medium
+  annotated_ok: 160
+  annotated_error: 0
+  doc_truncated_count: 0
+  usage:
+    input_tokens: 808043
+    output_tokens: 312229
+    reasoning_tokens: 35646
+  second_pass_audit:
+    audit_snapshots: 20
+    compared_slots: 200
+    state_agreement: 0.985
+    state_and_value_agreement: 0.975
+  adjudication:
+    needs_review_before: 31
+    resolved_needs_review: 31
+    quarantined_remaining: 0
+    present_total: 538
+    present_verbatim_verified_pct: 100.0
+    cross_audit_snapshots_count: 30
+    cross_audit_present_slots_verified: 90
+  state_counts:
+    not_applicable: 295
+    present: 538
+    source_conflict: 6
+    undisclosed: 697
+    unreadable_or_attachment_only: 64
+evaluation_summary:
+  min_stratum_n: 5
+  snapshots_evaluated: 160
+  quarantined_unverified_slots: 0
+  truncated_doc_system_grounded_slots: 0
+  overall_by_field:
+    buyer_name:
+      total_slots: 160
+      n_present: 145
+      correct: 129
+      wrong_value: 3
+      missed: 13
+      present_recall: 0.8897
+      present_value_precision: 0.9773
+      overall_precision: 0.9214
+      n_undisclosed: 14
+      unknown_recognition_rate: 0.4286
+      ungrounded_fill: 8
+      na_false_fill: 0
+    project_code:
+      total_slots: 160
+      n_present: 136
+      correct: 118
+      wrong_value: 5
+      missed: 13
+      present_recall: 0.8676
+      present_value_precision: 0.9593
+      overall_precision: 0.9516
+      n_undisclosed: 21
+      unknown_recognition_rate: 0.9524
+      ungrounded_fill: 1
+      na_false_fill: 0
+    budget_cny:
+      total_slots: 160
+      n_present: 31
+      correct: 21
+      wrong_value: 0
+      missed: 10
+      present_recall: 0.6774
+      present_value_precision: 1.0
+      overall_precision: 0.875
+      n_undisclosed: 126
+      unknown_recognition_rate: 0.9762
+      ungrounded_fill: 3
+      na_false_fill: 0
+    max_price_cny:
+      total_slots: 160
+      n_present: 25
+      correct: 16
+      wrong_value: 1
+      missed: 8
+      present_recall: 0.64
+      present_value_precision: 0.9412
+      overall_precision: 0.8889
+      n_undisclosed: 130
+      unknown_recognition_rate: 0.9923
+      ungrounded_fill: 1
+      na_false_fill: 0
+    bid_submission_at:
+      total_slots: 160
+      n_present: 47
+      correct: 35
+      wrong_value: 0
+      missed: 12
+      present_recall: 0.7447
+      present_value_precision: 1.0
+      overall_precision: 0.9722
+      n_undisclosed: 19
+      unknown_recognition_rate: 0.9474
+      ungrounded_fill: 1
+      na_false_fill: 0
+    winner_names:
+      total_slots: 160
+      n_present: 50
+      correct: 46
+      wrong_value: 1
+      missed: 3
+      present_recall: 0.92
+      present_value_precision: 0.9787
+      overall_precision: 0.8846
+      n_undisclosed: 8
+      unknown_recognition_rate: 0.375
+      ungrounded_fill: 5
+      na_false_fill: 0
+    award_amount_cny:
+      total_slots: 160
+      n_present: 38
+      correct: 34
+      wrong_value: 0
+      missed: 4
+      present_recall: 0.8947
+      present_value_precision: 1.0
+      overall_precision: 0.8095
+      n_undisclosed: 20
+      unknown_recognition_rate: 0.6
+      ungrounded_fill: 8
+      na_false_fill: 0
+    brands:
+      total_slots: 160
+      n_present: 17
+      correct: 1
+      wrong_value: 1
+      missed: 15
+      present_recall: 0.0588
+      present_value_precision: 0.5
+      overall_precision: 0.5
+      n_undisclosed: 125
+      unknown_recognition_rate: 1.0
+      ungrounded_fill: 0
+      na_false_fill: 0
+    model_specs:
+      total_slots: 160
+      n_present: 23
+      correct: 2
+      wrong_value: 4
+      missed: 17
+      present_recall: 0.087
+      present_value_precision: 0.3333
+      overall_precision: 0.1111
+      n_undisclosed: 114
+      unknown_recognition_rate: 0.8947
+      ungrounded_fill: 12
+      na_false_fill: 0
+    unit_price_cny:
+      total_slots: 160
+      n_present: 26
+      correct: 1
+      wrong_value: 1
+      missed: 24
+      present_recall: 0.0385
+      present_value_precision: 0.5
+      overall_precision: 0.5
+      n_undisclosed: 27
+      unknown_recognition_rate: 1.0
+      ungrounded_fill: 0
+      na_false_fill: 0
+artifacts:
+  vps_dir: /opt/miaoqia-data-plane/benchmarks/stage0b-field-benchmark-v1
+  local_backup_dir: /Users/sean/Backups/miaoqia-benchmarks/stage0b-field-benchmark-v1
+  files:
+    corpus.jsonl.zst: sha256:2897f499afd53879b2514c0b1f62f36701a1143dcf08280934d1933bbebf409b
+    annotations.jsonl: sha256:4e720e12fea635b3b9eec17020181263147ffd52a44ce5bb0eaff30c14899421
+    manifest.json: sha256:299bdcd097756d22a86e29a31d17c68fed75f329fda0e2b04c8d9986fbf131a99
+    sample_summary.json: sha256:fd62c37d02ec8b9c568004dd04c37eacfe859b6670436fd916dd20bd2c56887d
+    annotate_summary.json: sha256:fb92208a05ce269ff3883e4865a1b2f9ba3cf9f272cf3dcdb1f5a4b951fa1f56
+    adjudicate_summary.json: sha256:7424fc598222dcbc9741fdbcb031b415854214ed43a6ffa44581d8d4a2d065bf
+    baseline_report.json: sha256:186406a106ee24195964686770b5bb512d22d79fc4634df7fac9e7df8939a4f5
