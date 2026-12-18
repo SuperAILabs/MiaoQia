@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import text
 
 from miaoqia.domain_intelligence.application.award_item_quotes import upsert_boq_item_quotes
+from miaoqia.domain_intelligence.application.source_catalog import load_default_excluded_sources
 from miaoqia.domain_intelligence.domain.award_item_quotes import build_item_quote_row
 from miaoqia.domain_intelligence.domain.award_lines import _valid_ev_ref, canonical_lot_key
 from miaoqia.domain_intelligence.domain.notice_projection import _safe_org_names, extract_notice_current
@@ -20,7 +21,7 @@ from miaoqia.evidence.infrastructure.llm_proposer import build_cleaner_proposer_
 from miaoqia.kernel import reqctx
 from miaoqia.kernel.objectstore import open_object_store
 
-from .quality_common import open_pg_database
+from .quality_common import load_source_catalog_sets, open_pg_database
 
 
 def _load_env_file(path: str | Path) -> None:
@@ -43,6 +44,7 @@ def _load_notice_meta_batch(
     *,
     notice_types: list[str],
     source_id: str | None,
+    excluded_sources: frozenset[str] = frozenset(),
     snapshot_refs: list[str] | None = None,
     limit: int,
 ) -> list[dict[str, Any]]:
@@ -65,6 +67,9 @@ def _load_notice_meta_batch(
               AND dv.snapshot_ref IS NOT NULL
         """
         params: dict[str, Any] = {"nts": notice_types, "lim": max(1, int(limit))}
+        if excluded_sources:
+            sql += " AND c.source_id <> ALL(CAST(:excl AS text[]))"
+            params["excl"] = sorted(excluded_sources)
         if snapshot_refs is not None:
             sql += " AND dv.snapshot_ref = ANY(CAST(:snp_refs AS text[]))"
             params["snp_refs"] = list(snapshot_refs)
@@ -85,12 +90,17 @@ def run_boq_parse_batch(
     proposer=None,
     notice_types: tuple[str, ...] = ("award", "contract"),
     source_id: str | None = None,
+    packs_dir: str | Path | None = None,
     limit: int = 600,
     allow_llm: bool = False,
     max_llm_calls: int = 50,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Scan award/contract notices with available attachments, parse BoQ tables, and persist dom_award_item_quotes."""
+    excluded_sources = set(load_default_excluded_sources(packs_dir))
+    if packs_dir and str(packs_dir).strip():
+        _act, staged = load_source_catalog_sets(str(packs_dir).strip())
+        excluded_sources.update(staged)
     nts = [str(nt).strip().lower() for nt in notice_types if str(nt).strip()]
     # Preload attachment receipts in evd first so we only load full notice facts that actually have available files.
     att_by_snp: dict[str, list[dict[str, Any]]] = {}
@@ -114,6 +124,7 @@ def run_boq_parse_batch(
         dom_db,
         notice_types=nts,
         source_id=source_id,
+        excluded_sources=frozenset(excluded_sources),
         snapshot_refs=sorted(att_by_snp.keys()),
         limit=limit,
     )
@@ -260,6 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--object-store-dir", default=os.environ.get("MIAOQIA_EVIDENCE_OBJECT_STORE_DIR") or "")
     ap.add_argument("--notice-type", default="award,contract")
     ap.add_argument("--source-id", default=None)
+    ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", ""), help="Path to packs directory")
     ap.add_argument("--limit", type=int, default=600)
     ap.add_argument("--allow-llm", action="store_true")
     ap.add_argument("--max-llm-calls", type=int, default=50)
@@ -290,6 +302,7 @@ def main(argv: list[str] | None = None) -> int:
                 proposer=proposer,
                 notice_types=nts,
                 source_id=args.source_id,
+                packs_dir=args.packs or None,
                 limit=args.limit,
                 allow_llm=bool(args.allow_llm),
                 max_llm_calls=args.max_llm_calls,

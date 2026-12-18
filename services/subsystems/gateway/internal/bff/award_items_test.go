@@ -269,7 +269,7 @@ func TestSearchAwardItemsAuthEntitlementsCursorsRegionFilterAndSerialization(t *
 		t.Fatalf("expected 422 limit.safety_cap at offset=200, got %d %s", code, c)
 	}
 
-	// 2b. Uncovered province in region_bounds also clears cross-region price_groups even when page 1 items are covered.
+	// 2b. Uncovered province in region_bounds also clears cross-region price_groups & converges aggregates even when page 1 items are covered.
 	viewBoundsClipped, err := svc.SearchAwardItems(user, AwardItemSearchInput{Brand: "迈瑞"})
 	if err != nil {
 		t.Fatalf("SearchAwardItems with uncovered region_bounds failed: %v", err)
@@ -277,8 +277,11 @@ func TestSearchAwardItemsAuthEntitlementsCursorsRegionFilterAndSerialization(t *
 	if len(viewBoundsClipped.Items) != 1 || len(viewBoundsClipped.RegionBounds) != 1 || viewBoundsClipped.RegionBounds[0] != "330000" || len(viewBoundsClipped.PriceGroups) != 0 {
 		t.Fatalf("expected uncovered region_bounds to clear price_groups, got items=%d bounds=%v groups=%d", len(viewBoundsClipped.Items), viewBoundsClipped.RegionBounds, len(viewBoundsClipped.PriceGroups))
 	}
+	if viewBoundsClipped.TotalQuotes != 1 || viewBoundsClipped.ComparableQuotes != 1 || viewBoundsClipped.DistinctProjectCount != 1 || viewBoundsClipped.CoverageContext.MatchedSourceCount != 0 || viewBoundsClipped.QuoteSourceBreakdown["body_item"] != 1 || len(viewBoundsClipped.QuoteSourceBreakdown) != 1 || viewBoundsClipped.UnitDistribution["台"] != 1 {
+		t.Fatalf("expected converged region-clipped aggregates without cross-region leakage, got view=%+v", viewBoundsClipped)
+	}
 
-	// 3. Defense-in-depth region filter strips uncovered items & clears price_groups, even with Capabilities nil.
+	// 3. Defense-in-depth region filter strips uncovered items, clears price_groups & zeroes cross-region aggregates, even with Capabilities nil.
 	svc2 := &Service{
 		Authz: allowMemberAuthz(true),
 		Entitlements: stubAwardEntitlements{
@@ -304,6 +307,9 @@ func TestSearchAwardItemsAuthEntitlementsCursorsRegionFilterAndSerialization(t *
 	}
 	if len(view2.Items) != 0 || len(view2.PriceGroups) != 0 || view2.CoverageContext.RegionFilteredCount == nil || *view2.CoverageContext.RegionFilteredCount != 1 {
 		t.Fatalf("expected defense-in-depth region strip + cleared price_groups + region_filtered_count=1, got items=%d groups=%d cov=%+v", len(view2.Items), len(view2.PriceGroups), view2.CoverageContext)
+	}
+	if view2.TotalQuotes != 0 || view2.ComparableQuotes != 0 || view2.DistinctProjectCount != 0 || view2.CoverageContext.MatchedSourceCount != 0 || len(view2.QuoteSourceBreakdown) != 0 || len(view2.UnitDistribution) != 0 || view2.DateBounds.EarliestPublishedAt != nil || view2.DateBounds.LatestPublishedAt != nil {
+		t.Fatalf("expected zeroed global aggregates when all returned items filtered by region, got view=%+v", view2)
 	}
 
 	// Fail-closed when AwardItems returns ErrNotWired -> 503.

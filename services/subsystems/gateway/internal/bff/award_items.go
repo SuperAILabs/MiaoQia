@@ -295,11 +295,6 @@ func (s *Service) SearchAwardItems(ctx context.Context, req AwardItemSearchInput
 	if priceGroups == nil {
 		priceGroups = []api.AwardItemPriceGroup{}
 	}
-	if regionFiltered > 0 || regionBoundsFiltered > 0 {
-		// Prevent uncovered regions' prices from leaking via aggregate quantiles.
-		priceGroups = []api.AwardItemPriceGroup{}
-	}
-
 	qsBreakdown := page.QuoteSourceBreakdown
 	if qsBreakdown == nil {
 		qsBreakdown = map[string]int64{}
@@ -307,6 +302,62 @@ func (s *Service) SearchAwardItems(ctx context.Context, req AwardItemSearchInput
 	unitDist := page.UnitDistribution
 	if unitDist == nil {
 		unitDist = map[string]int64{}
+	}
+	totalQuotes := page.TotalQuotes
+	comparableQuotes := page.ComparableQuotes
+	distinctProjects := page.DistinctProjectCount
+	matchedSources := page.MatchedSourceCount
+	dateBounds := page.DateBounds
+
+	if regionFiltered > 0 || regionBoundsFiltered > 0 {
+		// Prevent uncovered regions' prices, counts, distributions, or bounds from leaking via global aggregates.
+		priceGroups = []api.AwardItemPriceGroup{}
+		matchedSources = 0
+		totalQuotes = int64(len(filteredItems))
+		comparableQuotes = 0
+		projSeen := make(map[string]struct{}, len(filteredItems))
+		qsBreakdown = make(map[string]int64)
+		unitDist = make(map[string]int64)
+		var minPub, maxPub *time.Time
+		for _, it := range filteredItems {
+			if it.IsComparableUnitPrice {
+				comparableQuotes++
+			}
+			pk := strings.TrimSpace(it.ProjectID)
+			if pk == "" {
+				pk = strings.TrimSpace(it.NoticeID)
+			}
+			if pk != "" {
+				projSeen[pk] = struct{}{}
+			}
+			if qs := strings.TrimSpace(it.QuoteSource); qs != "" {
+				qsBreakdown[qs]++
+			}
+			if un := strings.TrimSpace(it.UnitPriceUnitNorm); un != "" {
+				unitDist[un]++
+			}
+			ts := it.PublishedAt
+			if ts == nil {
+				obs := it.ObservedAt
+				ts = &obs
+			}
+			if !ts.IsZero() {
+				v := ts.UTC()
+				if minPub == nil || v.Before(*minPub) {
+					c := v
+					minPub = &c
+				}
+				if maxPub == nil || v.After(*maxPub) {
+					c := v
+					maxPub = &c
+				}
+			}
+		}
+		distinctProjects = int64(len(projSeen))
+		dateBounds = api.AwardItemDateBounds{
+			EarliestPublishedAt: minPub,
+			LatestPublishedAt:   maxPub,
+		}
 	}
 
 	var nextCursor string
@@ -330,13 +381,13 @@ func (s *Service) SearchAwardItems(ctx context.Context, req AwardItemSearchInput
 
 	covCtx := AwardItemCoverageContext{
 		GeneratedAt:             s.now(),
-		MatchedSourceCount:      page.MatchedSourceCount,
-		TotalQuotesInScope:      page.TotalQuotes,
-		ComparableQuotesInScope: page.ComparableQuotes,
-		DistinctProjectCount:    page.DistinctProjectCount,
+		MatchedSourceCount:      matchedSources,
+		TotalQuotesInScope:      totalQuotes,
+		ComparableQuotesInScope: comparableQuotes,
+		DistinctProjectCount:    distinctProjects,
 		RegionBounds:            filteredRegions,
-		EarliestPublishedAt:     page.DateBounds.EarliestPublishedAt,
-		LatestPublishedAt:       page.DateBounds.LatestPublishedAt,
+		EarliestPublishedAt:     dateBounds.EarliestPublishedAt,
+		LatestPublishedAt:       dateBounds.LatestPublishedAt,
 	}
 	if regionFiltered > 0 {
 		rf := regionFiltered
@@ -356,12 +407,12 @@ func (s *Service) SearchAwardItems(ctx context.Context, req AwardItemSearchInput
 	}
 
 	return &AwardItemSearchView{
-		TotalQuotes:          page.TotalQuotes,
-		ComparableQuotes:     page.ComparableQuotes,
-		DistinctProjectCount: page.DistinctProjectCount,
+		TotalQuotes:          totalQuotes,
+		ComparableQuotes:     comparableQuotes,
+		DistinctProjectCount: distinctProjects,
 		QuoteSourceBreakdown: qsBreakdown,
 		UnitDistribution:     unitDist,
-		DateBounds:           page.DateBounds,
+		DateBounds:           dateBounds,
 		RegionBounds:         filteredRegions,
 		PriceGroups:          priceGroups,
 		Items:                filteredItems,

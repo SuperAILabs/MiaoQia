@@ -41,6 +41,7 @@ from ..domain.program_grouping import ProgramStemPolicy
 from ..domain.views import _LIFECYCLE_WATCH_NOTICE_TYPES, _OPPORTUNITY_NOTICE_MAP, bid_result_units, fact_units, lot_opportunity_units
 from .facts import fact_version
 from .search_enrichments import fetch_notice_search_enrichments, overlay_notice_enrichments
+from .source_catalog import load_default_excluded_sources
 
 _STRICT_EV_ID_RE = re.compile(r"^ev_[0-9A-HJKMNP-TV-Z]{26}$")
 
@@ -3596,6 +3597,10 @@ class Queries:
     ) -> tuple[str, dict]:
         clauses = ["q.is_project_active = true", "NOT q.is_content_dup"]
         params: dict = {}
+        excluded = sorted(load_default_excluded_sources())
+        if excluded:
+            params["excluded_sources"] = excluded
+            clauses.append("q.source_id <> ALL(CAST(:excluded_sources AS text[]))")
 
         if isinstance(query, str) and query.strip():
             q_pat = f"%{cls._escape_like_pattern(query.strip())}%"
@@ -3923,6 +3928,15 @@ class Queries:
                     WHERE {where_sql}
                       AND q.source_id = ANY(CAST(:sources AS text[]))
                       AND q.is_comparable_unit_price = true
+                      AND q.model_norm IS NOT NULL
+                      AND q.model_norm <> ''
+                      AND (
+                          q.brand_canonical IS NOT NULL
+                          OR (
+                              q.item_name_norm IS NOT NULL
+                              AND q.item_name_norm NOT IN ('', 'unknown')
+                          )
+                      )
                     GROUP BY q.brand_canonical, q.model_norm, q.unit_price_unit_norm
                     ORDER BY comparable_count DESC, distinct_project_count DESC,
                              q.brand_canonical ASC NULLS LAST, q.model_norm ASC NULLS LAST, unit ASC

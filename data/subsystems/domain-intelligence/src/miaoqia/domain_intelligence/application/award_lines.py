@@ -14,62 +14,13 @@ from .award_item_quotes import (
     recompute_cluster_quote_state,
     sync_body_item_quotes_for_notice,
 )
+from .source_catalog import load_default_excluded_sources as _load_default_excluded_sources
 from ..domain.award_lines import (
     extract_award_brand_lines,
     extract_award_lines,
     resolve_cluster_line_activity,
 )
 
-
-def _find_procurement_pack_dir() -> Path | None:
-    packs_env = os.environ.get("MIAOQIA_PACKS_DIR", "").strip()
-    if packs_env:
-        cand = Path(packs_env) / "information_domains/procurement"
-        if (cand / "sources.yaml").is_file():
-            return cand
-    for parent in Path(__file__).resolve().parents:
-        cand = parent / "packs/information_domains/procurement"
-        if (cand / "sources.yaml").is_file():
-            return cand
-    return None
-
-
-@lru_cache(maxsize=8)
-def _load_default_excluded_sources_cached(packs_env: str) -> frozenset[str]:
-    del packs_env  # Cache key distinguishes MIAOQIA_PACKS_DIR overrides cleanly.
-    pack_dir = _find_procurement_pack_dir()
-    if pack_dir is None:
-        return frozenset()
-    excluded: set[str] = set()
-    declared_ids: set[str] = set()
-    sources_path = pack_dir / "sources.yaml"
-    if sources_path.is_file():
-        data = yaml.safe_load(sources_path.read_text(encoding="utf-8")) or {}
-        for entry in data.get("sources") or ():
-            if not isinstance(entry, dict):
-                continue
-            sid = str(entry.get("source_id") or "").strip()
-            if not sid:
-                continue
-            declared_ids.add(sid)
-            if entry.get("admission", "active") != "active" or entry.get("reference_access_mode", "public") != "public":
-                excluded.add(sid)
-    inv_path = pack_dir / "source-inventory.yaml"
-    if inv_path.is_file():
-        inv = yaml.safe_load(inv_path.read_text(encoding="utf-8")) or {}
-        for entry in inv.get("sources") or ():
-            if not isinstance(entry, dict):
-                continue
-            sid = str(entry.get("source_id") or "").strip()
-            if not sid:
-                continue
-            if (declared_ids and sid not in declared_ids) or entry.get("reference_access_mode", "public") != "public":
-                excluded.add(sid)
-    return frozenset(excluded)
-
-
-def _load_default_excluded_sources() -> frozenset[str]:
-    return _load_default_excluded_sources_cached(os.environ.get("MIAOQIA_PACKS_DIR", "").strip())
 
 _INSERT_AWARD_LINE_SQL = text("""
     INSERT INTO dom_award_lines (

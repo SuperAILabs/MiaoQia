@@ -748,8 +748,45 @@ def test_invariant_gate_catches_each_failure_mode(gate_dbs, tmp_path):
                     assert any(w["name"] == "[R15-stale-probe]" for w in r6_watch["samples"]["stale_watches"])
                     with psycopg.connect(gate_dbs["search_owner"], autocommit=True) as sc:
                         sc.execute("DELETE FROM sea_saved_watches WHERE id = %s", (stale_wid,))
-                    r6_clean = check_inv06_rights_access_and_watches(packs_dir=PACKS_DIR, search_db=search_app_db)
+                    r6_clean = check_inv06_rights_access_and_watches(packs_dir=PACKS_DIR, search_db=search_app_db, dom_db=dom_db)
                     assert r6_clean["status"] == "PASS"
+                    assert r6_clean["metrics"]["award_item_quotes_leaked_sources"] == 0
+
+                    # INV-06: staged source row in dom_award_item_quotes fails
+                    aiq_id = ids.new("aiq")
+                    staged_fid = ids.new("ntc")
+                    staged_snp = ids.new("snp")
+                    staged_exr = ids.new("exr")
+                    with psycopg.connect(gate_dbs["dom"], autocommit=True) as dc:
+                        dc.execute(
+                            "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                            "VALUES (%s, 'INF-PROC', 'tendering.proc_notice', 'guangxi-government-procurement', %s, 99, 1)",
+                            (staged_fid, f"sk-{staged_fid}"),
+                        )
+                        dc.execute(
+                            "INSERT INTO dom_fact_versions("
+                            "fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at"
+                            ") VALUES (%s, 1, '{\"classification\":\"public\"}'::jsonb, %s, '1.0.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:guangxi-government-procurement\"]'::jsonb, now())",
+                            (staged_fid, f"sha256:{'0' * 64}", staged_snp, staged_exr),
+                        )
+                        dc.execute(
+                            "INSERT INTO dom_award_item_quotes("
+                            "quote_id, fact_id, fact_version, snapshot_ref, revision_ref, source_id, notice_type, "
+                            "lot_key_norm, quote_source, row_ordinal, item_name, item_name_norm, observed_at, "
+                            "quantity_unit_norm, unit_price_unit_norm, tax_regime, price_basis, "
+                            "is_comparable_unit_price, comparability_reason, arithmetic_checked, is_stage_active, is_project_active, is_content_dup"
+                            ") VALUES (%s, %s, 1, %s, %s, 'guangxi-government-procurement', 'award', '1', 'body_item', 0, '设备', '设备', now(), '台', '台', 'unknown', 'unpriced', false, 'unpriced_item', false, true, true, false)",
+                            (aiq_id, staged_fid, staged_snp, staged_exr),
+                        )
+                    r6_aiq = check_inv06_rights_access_and_watches(packs_dir=PACKS_DIR, dom_db=dom_db)
+                    assert r6_aiq["status"] == "FAIL"
+                    assert r6_aiq["metrics"]["award_item_quotes_leaked_sources"] == 1
+                    assert r6_aiq["samples"]["leaked_award_item_quotes_sources"] == {"guangxi-government-procurement": 1}
+                    with psycopg.connect(gate_dbs["dom"], autocommit=True) as dc:
+                        dc.execute("DELETE FROM dom_award_item_quotes WHERE quote_id = %s", (aiq_id,))
+                    r6_reclean = check_inv06_rights_access_and_watches(packs_dir=PACKS_DIR, dom_db=dom_db)
+                    assert r6_reclean["status"] == "PASS"
+                    assert r6_reclean["metrics"]["award_item_quotes_leaked_sources"] == 0
                 finally:
                     search_app_db.close()
 

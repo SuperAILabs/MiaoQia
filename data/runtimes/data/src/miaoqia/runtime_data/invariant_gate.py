@@ -1769,6 +1769,7 @@ def check_inv05_yield_and_classification(
 def check_inv06_rights_access_and_watches(
     *,
     packs_dir: str | Path,
+    dom_db=None,
     acq_db=None,
     search_db=None,
     opensearch_url: str | None = None,
@@ -1816,6 +1817,23 @@ def check_inv06_rights_access_and_watches(
                 if int(b.get("doc_count") or 0) > 0 and b.get("key") in forbidden_sources:
                     leaked_os_sources[str(b["key"])] = int(b["doc_count"])
 
+    leaked_aiq_sources: dict[str, int] = {}
+    if dom_db is not None and forbidden_sources:
+        with reqctx.use(reqctx.service("detection")), dom_db.tx() as dconn:
+            dconn.execute(text("SET TRANSACTION READ ONLY"))
+            if _safe_table_exists(dconn, "public.dom_award_item_quotes"):
+                for sid, cnt in dconn.execute(
+                    text("""
+                        SELECT source_id, COUNT(*)::bigint
+                        FROM dom_award_item_quotes
+                        WHERE source_id = ANY(:forbidden)
+                        GROUP BY source_id
+                    """),
+                    {"forbidden": forbidden_sources},
+                ).all():
+                    if int(cnt or 0) > 0 and isinstance(sid, str):
+                        leaked_aiq_sources[sid] = int(cnt)
+
     stale_watches: list[dict[str, str]] = []
     if search_db is not None:
         with reqctx.use(reqctx.service("detection")), search_db.tx() as sconn:
@@ -1851,7 +1869,7 @@ def check_inv06_rights_access_and_watches(
                 if not probes.get("recheck_after"):
                     discovery_violations.append({"portal_id": pid, "issue": "missing recheck_after"})
 
-    passed = not leaked_os_sources and not stale_watches and not discovery_violations
+    passed = not leaked_os_sources and not leaked_aiq_sources and not stale_watches and not discovery_violations
     return {
         "id": "INV-06",
         "severity": "P0",
@@ -1860,12 +1878,14 @@ def check_inv06_rights_access_and_watches(
             "revoked_sources": len(revoked_sources),
             "staged_sources": len(staged_sources),
             "opensearch_leaked_sources": len(leaked_os_sources),
+            "award_item_quotes_leaked_sources": len(leaked_aiq_sources),
             "stale_test_watches": len(stale_watches),
             "deferred_access_review_portals": deferred_count,
             "discovery_violations": len(discovery_violations),
         },
         "samples": {
             "leaked_os_sources": leaked_os_sources,
+            "leaked_award_item_quotes_sources": leaked_aiq_sources,
             "stale_watches": stale_watches,
             "discovery_violations": discovery_violations[:20],
         },
@@ -4237,6 +4257,7 @@ def run_invariant_gate(
                 check_inv05_yield_and_classification(dom_db, excluded_sources=excluded),
                 check_inv06_rights_access_and_watches(
                     packs_dir=packs_dir,
+                    dom_db=dom_db,
                     acq_db=acq_db,
                     search_db=search_db,
                     opensearch_url=opensearch_url,

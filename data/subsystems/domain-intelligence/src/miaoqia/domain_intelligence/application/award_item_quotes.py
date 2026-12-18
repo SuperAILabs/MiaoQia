@@ -1,7 +1,7 @@
 """Application service synchronizing & backfilling independent SKU quotes (dom_award_item_quotes)."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Sequence, Set as AbstractSet
 from datetime import datetime
 import re
 from typing import Any
@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import Connection, text
 
 from ..domain.award_item_quotes import extract_body_item_quotes
+from .source_catalog import load_default_excluded_sources
 
 _SNP_RE = re.compile(r"^snp_[0-9A-HJKMNP-TV-Z]{26}$")
 _EXR_RE = re.compile(r"^exr_[0-9A-HJKMNP-TV-Z]{26}$")
@@ -103,9 +104,17 @@ def sync_body_item_quotes_for_notice(
     published_at_override: datetime | None = None,
     portal_published_on: object = None,
     first_observed_at: datetime | None = None,
+    excluded_sources: AbstractSet[str] | None = None,
 ) -> int:
     """Replace body/contract SKU quotes for one notice without clobbering current boq_attachment rows."""
     fact_id = str(fact["id"])
+    eff_excluded = load_default_excluded_sources() if excluded_sources is None else frozenset(excluded_sources)
+    if source_id in eff_excluded:
+        conn.execute(
+            text("DELETE FROM dom_award_item_quotes WHERE fact_id = :fid"),
+            {"fid": fact_id},
+        )
+        return 0
     resolved = _resolve_fact_version_refs(
         conn,
         fact_id,
@@ -269,19 +278,40 @@ def backfill_body_item_quotes(
     batch_size: int = 200,
     dry_run: bool = False,
     notice_types: tuple[str, ...] = ("award", "contract"),
+    excluded_sources: AbstractSet[str] | None = None,
 ) -> dict[str, Any]:
     """Keyset-paginated idempotent backfill of body/contract SKU quotes into dom_award_item_quotes."""
     take = max(1, min(int(batch_size), 500))
     cursor = ""
     notices_scanned = 0
     quotes_written = 0
+    excluded_quotes_deleted = 0
     clusters_recomputed: set[str] = set()
     nts = [str(nt).strip().lower() for nt in notice_types if str(nt).strip()]
+    eff_excluded = load_default_excluded_sources() if excluded_sources is None else frozenset(
+        str(s).strip() for s in excluded_sources if str(s).strip()
+    )
+    excl_list = sorted(eff_excluded)
+
+    if excl_list:
+        with database.tx() as conn:
+            del_res = conn.execute(
+                text("DELETE FROM dom_award_item_quotes WHERE source_id = ANY(CAST(:excl AS text[]))"),
+                {"excl": excl_list},
+            )
+            excluded_quotes_deleted = int(del_res.rowcount or 0)
+            if dry_run:
+                conn.rollback()
+
+    excl_sql = "AND c.source_id <> ALL(CAST(:excl AS text[]))" if excl_list else ""
 
     while True:
         with database.tx() as conn:
+            q_params: dict[str, Any] = {"after": cursor, "nts": nts, "take": take}
+            if excl_list:
+                q_params["excl"] = excl_list
             rows = conn.execute(
-                text("""
+                text(f"""
                     SELECT
                         c.fact_id,
                         c.source_id,
@@ -302,10 +332,11 @@ def backfill_body_item_quotes(
                     LEFT JOIN dom_project_cluster_members pcm ON pcm.fact_id = c.fact_id
                     WHERE c.fact_id > :after
                       AND c.notice_type = ANY(:nts)
+                      {excl_sql}
                     ORDER BY c.fact_id ASC
                     LIMIT :take
                 """),
-                {"after": cursor, "nts": nts, "take": take},
+                q_params,
             ).mappings().all()
             if not rows:
                 break
@@ -331,6 +362,7 @@ def backfill_body_item_quotes(
                     is_content_dup=bool(row["is_content_dup"]),
                     published_at_override=row["published_at"],
                     first_observed_at=row["first_observed_at"],
+                    excluded_sources=eff_excluded,
                 )
                 quotes_written += written
                 if written > 0 and cid:
@@ -351,6 +383,7 @@ def backfill_body_item_quotes(
     return {
         "notices_scanned": notices_scanned,
         "quotes_written": quotes_written,
+        "excluded_quotes_deleted": excluded_quotes_deleted,
         "clusters_recomputed": len(clusters_recomputed),
         "recompute_changes": recompute_changes,
         "dry_run": dry_run,

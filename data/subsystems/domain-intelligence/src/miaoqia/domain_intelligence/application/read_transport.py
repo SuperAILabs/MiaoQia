@@ -16,6 +16,7 @@ from miaoqia.kernel.internal_http import INTERACTIVE, SERVICE_PURPOSES, Prepared
 from miaoqia.sdk.canon import brand_owner_orgs, classify_brand, expand_org_aliases, expand_org_query, extract_brands_from_text, owner_brands_exact_or_branch, strip_cjk_inner_spaces
 
 from ..api import Basis
+from .source_catalog import load_default_excluded_sources
 
 _FACT_ID = re.compile(r"(?:ntc|pp)_[A-Za-z0-9_-]{1,128}")
 _NOTICE_ID = re.compile(r"ntc_[0-9A-HJKMNP-TV-Z]{26}")
@@ -1975,6 +1976,15 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         except (ValueError, TypeError):
             raise Problem(503) from None
 
+        non_active = load_default_excluded_sources(
+            capabilities.packs_dir if capabilities is not None else None,
+        )
+        candidate_sources = {sid for sid in candidate_sources if sid not in non_active}
+        if capabilities is not None:
+            active_ids = set(capabilities._catalog().get("active_source_ids") or ())
+            if active_ids:
+                candidate_sources &= active_ids
+
         admit_cache, batch_confirms = _admit_sources_batched(
             _SEARCH_AWARD_ITEMS, candidate_sources, deadline, current_verified=True,
         )
@@ -1983,7 +1993,10 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             if (_read_authz is not None and batch_confirms)
             else [req_confirm, *batch_confirms]
         )
-        allowed_sources = frozenset(sid for sid, ok in admit_cache.items() if ok)
+        allowed_sources = frozenset(
+            sid for sid, ok in admit_cache.items()
+            if ok and sid in candidate_sources
+        )
 
         try:
             payload = facts.search_award_items(

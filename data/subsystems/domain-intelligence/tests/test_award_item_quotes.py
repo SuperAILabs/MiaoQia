@@ -660,3 +660,236 @@ def test_search_award_items_pg_percentiles_filters_and_live_revocation(plane) ->
             raise AssertionError("expected PermissionError when rights denied")
         except PermissionError:
             pass
+
+
+def test_stage21_model_brand_normalization_ordinal_filter_and_outliers() -> None:
+    ev_a = ids.new("ev")
+    snp = ids.new("snp")
+    exr = ids.new("exr")
+    fid = ids.new("ntc")
+    now = datetime(2026, 12, 17, 10, 0, tzinfo=timezone.utc)
+
+    # 1. Generic placeholders & attachment boilerplate normalization
+    for generic in ("定制", "按需定制", "国标", "标准", "常规", "详见附件", "按招标文件要求提供"):
+        assert normalize_model(generic) is None, f"expected None for placeholder {generic!r}"
+    assert normalize_model("HOH-KF-900MAX（具体详见附件）") == "HOHKF900MAX"
+    assert normalize_model("部分投标产品规格型号（Vivid 系列）") == "VIVID系列"
+
+    def _row(name: str, *, brand: str | None, model: str | None, qty: str | None = "1", qty_u: str | None = "台", up: str | None = "10000", up_u: str | None = "台", tp: str | None = None):
+        item = {"name": {"value": name, "prov": {"evidence_ref": ev_a}}}
+        if brand is not None:
+            item["brand"] = {"value": brand, "prov": {"evidence_ref": ev_a}}
+        if model is not None:
+            item["model"] = {"value": model, "prov": {"evidence_ref": ev_a}}
+        if qty is not None:
+            item["quantity"] = {"value": qty, **({"unit_raw": qty_u} if qty_u else {})}
+        if up is not None:
+            item["unit_price"] = {"value": up, "currency": "CNY", "prov": {"evidence_ref": ev_a}}
+        if up_u is not None:
+            item["unit_price_unit"] = {"value": up_u}
+        if tp is not None:
+            item["total_price"] = {"value": tp, "currency": "CNY", "prov": {"evidence_ref": ev_a}}
+        return build_item_quote_row(
+            fact_id=fid,
+            fact_version=1,
+            snapshot_ref=snp,
+            revision_ref=exr,
+            source_id="src-a",
+            notice_type="award",
+            project_id=None,
+            cluster_id=None,
+            lot_key_norm="1",
+            quote_source="body_item",
+            row_ordinal=0,
+            item_dict=item,
+            winner_name="某供应商",
+            winner_org_id=None,
+            winner_evidence_ref=ev_a,
+            buyer_name="某医院",
+            buyer_org_id=None,
+            region_code="330100",
+            province_code="330000",
+            categories=["medical_equipment"],
+            published_at=now,
+            observed_at=now,
+            is_medical=True,
+        )
+
+    # 2. Pure ordinal item_name skipped completely
+    assert _row("1", brand=None, model=None, up=None, up_u=None) is None
+    assert _row("（二）", brand=None, model=None, up=None, up_u=None) is None
+
+    # 3. Combined brand+model split & brand prefix stripping
+    r_dji = _row("无人机", brand="大疆", model="大疆、DJI Avata 360", up="5886", up_u="套", qty_u="套")
+    assert r_dji is not None and r_dji["brand_canonical"] == "大疆" and r_dji["model_norm"] == "DJIAVATA360"
+
+    r_xt = _row("测量仪", brand="兴泰、XT5582A", model="兴泰、XT5582A", up="420", up_u="件", qty_u="件")
+    assert r_xt is not None and r_xt["brand_canonical"] == "兴泰" and r_xt["model_norm"] == "XT5582A"
+
+    r_gt = _row("风速仪", brand="戈泰 FBT-G01", model="戈泰 FBT-G01", up="5550", up_u="套", qty_u="套")
+    assert r_gt is not None and r_gt["brand_canonical"] == "戈泰" and r_gt["model_norm"] == "FBTG01"
+
+    r_midea = _row("空调", brand="美的", model="美的1.5匹变频冷暖挂机KFR35GWG31A", up="2990", up_u="台")
+    assert r_midea is not None and r_midea["brand_canonical"] == "美的" and r_midea["model_norm"] == "1.5匹变频冷暖挂机KFR35GWG31A"
+
+    r_eq = _row("支架", brand="Renova", model="Renova", up="5000", up_u="个", qty_u="个")
+    assert r_eq is not None and r_eq["brand_canonical"] == "Renova" and r_eq["model_norm"] is None
+
+    # 4. Multi-brand, bundled rental text, and unverified small consumable ceiling -> non-comparable
+    r_14m = _row(
+        "生化免疫类试剂集中采购配送及相关设备租赁项目",
+        brand="强盛生物、贝克曼",
+        model="",
+        qty="3",
+        qty_u=None,
+        up="14000000",
+        up_u="盒",
+    )
+    assert r_14m is not None
+    assert r_14m["brand_canonical"] is None
+    assert r_14m["is_comparable_unit_price"] is False
+    assert r_14m["comparability_reason"] == "bundled_or_pro_rata_scope"
+
+    r_multi3 = _row(
+        "药房设备及器具",
+        brand="海尔生物医疗、天罗Suma、深圳诺博",
+        model="HOH-KF-900MAX（具体详见附件）",
+        qty="1",
+        qty_u="套",
+        up="4390000",
+        up_u="套",
+    )
+    assert r_multi3 is not None
+    assert r_multi3["brand_canonical"] is None
+    assert r_multi3["model_norm"] == "HOHKF900MAX"
+    assert r_multi3["is_comparable_unit_price"] is False
+    assert r_multi3["comparability_reason"] == "bundled_or_pro_rata_scope"
+
+    r_vial_600k = _row(
+        "柑橘木虱防治药剂",
+        brand="江苏克胜",
+        model="",
+        qty="1",
+        qty_u=None,
+        up="600000",
+        up_u="瓶",
+    )
+    assert r_vial_600k is not None
+    assert r_vial_600k["is_comparable_unit_price"] is False
+    assert r_vial_600k["comparability_reason"] == "bundled_or_pro_rata_scope"
+
+    # Genuine <= 100k consumable box & arithmetic-verified high-value pack remain comparable
+    r_box_30k = _row("STR 扩增试剂盒", brand="AB", model="VFP", qty="3", qty_u="盒", up="30380", up_u="盒")
+    assert r_box_30k is not None and r_box_30k["is_comparable_unit_price"] is True
+
+    r_box_arith = _row(
+        "高精度核素校准源",
+        brand="标准源",
+        model="SRC-100",
+        qty="2",
+        qty_u="盒",
+        up="150000",
+        up_u="盒",
+        tp="300000",
+    )
+    assert r_box_arith is not None and r_box_arith["is_comparable_unit_price"] is True
+
+
+def test_stage21_staged_source_exclusion_and_price_groups_sql_guard(plane) -> None:
+    """Real PG: staged sources & (NULL,NULL)/(brand,NULL) buckets cannot leak via /search-award-items or backfill."""
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.domain_intelligence.application.read_transport import routes
+
+    _, dom_db, _, _, _ = plane
+    ev_a = ids.new("ev")
+
+    with reqctx.use(reqctx.service("test-stage21-aiq")), dom_db.tx() as conn:
+        for idx, (src, item_name, brand, model, unit_p) in enumerate((
+            ("guangxi-government-procurement", "staged彩超", "迈瑞", "N15", 115000),
+            ("src-a", "某无型号设备", None, None, 999999),
+            ("src-a", "试剂卡A", "维德维康", None, 40),
+            ("src-a", "试剂卡B", "维德维康", None, 2380),
+            ("src-a", "真实监护仪", "迈瑞", "N15", 120000),
+        )):
+            fid = ids.new("ntc")
+            snp = ids.new("snp")
+            exr = ids.new("exr")
+            qid = ids.new("aiq")
+            conn.execute(
+                text("""
+                    INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version)
+                    VALUES (:fid, 'INF-PROC', 'tendering.proc_notice', :src, :sk, :ord, 1)
+                """),
+                {"fid": fid, "src": src, "sk": f"sk-{fid}", "ord": idx + 100},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO dom_fact_versions (
+                        fact_id, version, content, value_hash, schema_version,
+                        snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at
+                    )
+                    VALUES (
+                        :fid, 1, '{"classification":"public"}'::jsonb, :vh, '1.0.0',
+                        :snp, :exr, '["/title"]'::jsonb, jsonb_build_array('public:' || :src), now()
+                    )
+                """),
+                {"fid": fid, "vh": f"sha256:{'0' * 64}", "snp": snp, "exr": exr, "src": src},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO dom_award_item_quotes (
+                        quote_id, fact_id, fact_version, snapshot_ref, revision_ref, source_id, notice_type,
+                        lot_key_norm, quote_source, row_ordinal, item_name, item_name_norm,
+                        brand_canonical, model_norm, region_code, province_code, categories,
+                        observed_at, quantity_value, quantity_unit_norm, unit_price_cny,
+                        unit_price_unit_raw, unit_price_unit_norm, tax_regime, price_basis,
+                        is_comparable_unit_price, comparability_reason, arithmetic_checked,
+                        is_stage_active, is_project_active, is_content_dup, item_evidence_ref
+                    )
+                    VALUES (
+                        :qid, :fid, 1, :snp, :exr, :src, 'award',
+                        '1', 'body_item', 0, :iname, :inorm,
+                        :brand, :model, '330100', '330000', ARRAY['medical_equipment']::text[],
+                        now(), 1, '台', :up, '台', '台', 'unknown', 'explicit_unit_price',
+                        true, 'explicit_discrete_unit_price', false,
+                        true, true, false, :ev
+                    )
+                """),
+                {
+                    "qid": qid, "fid": fid, "snp": snp, "exr": exr, "src": src,
+                    "iname": item_name, "inorm": item_name.strip().lower(),
+                    "brand": brand, "model": model, "up": unit_p, "ev": ev_a,
+                },
+            )
+
+    admitted_checked: list[str] = []
+
+    def _admit(_op, dtos, _dl):
+        for d in dtos:
+            if d.get("source_id"):
+                admitted_checked.append(d["source_id"])
+        return lambda _dl: None
+
+    class _NoEv:
+        pass
+
+    route_map = routes(Queries(dom_db, allowed=lambda *_: True), _NoEv(), admit=_admit, evidence_groups=lambda *_: [])
+    _, handler = route_map["/internal/v1/data/search-award-items"]
+    with reqctx.use(reqctx.Context(reqctx.Principal("usr_1", "user"), "tnt_1", "cn", "interactive")):
+        res = handler({"comparable_only": True, "limit": 20}, deadline=None).payload
+        assert "guangxi-government-procurement" not in admitted_checked
+        # Only ("迈瑞", "N15", "台") forms a price group; (None, None) and ("维德维康", None) are excluded!
+        assert len(res["price_groups"]) == 1
+        assert res["price_groups"][0]["brand_canonical"] == "迈瑞"
+        assert res["price_groups"][0]["model_norm"] == "N15"
+        assert res["total_quotes"] == 4
+
+    # Backfill deletes any pre-existing staged rows cleanly
+    with reqctx.use(reqctx.service("test-stage21-backfill")):
+        summary = backfill_body_item_quotes(dom_db, excluded_sources=frozenset({"guangxi-government-procurement"}))
+        assert summary["excluded_quotes_deleted"] == 1
+        with dom_db.tx() as conn:
+            rem = conn.execute(
+                text("SELECT COUNT(*) FROM dom_award_item_quotes WHERE source_id = 'guangxi-government-procurement'")
+            ).scalar_one()
+            assert rem == 0
