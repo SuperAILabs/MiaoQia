@@ -3656,7 +3656,11 @@ class Queries:
             reg_clean = region.strip()
             if len(reg_clean) == 6 and reg_clean.isdigit() and reg_clean.endswith("0000"):
                 params["reg_prov"] = reg_clean
-                clauses.append("q.province_code = :reg_prov")
+                clauses.append(
+                    "(q.province_code = :reg_prov "
+                    "OR ((q.province_code IS NULL OR q.province_code = '') "
+                    "AND q.region_code ~ '^[0-9]{6}$' AND LEFT(q.region_code, 2) || '0000' = :reg_prov))"
+                )
             elif len(reg_clean) == 6 and reg_clean.isdigit() and reg_clean.endswith("00"):
                 params["reg_pref_pat"] = f"{reg_clean[:4]}%"
                 clauses.append("q.region_code LIKE :reg_pref_pat")
@@ -3845,8 +3849,28 @@ class Queries:
                         MIN(COALESCE(q.published_at, q.observed_at)) AS earliest_published_at,
                         MAX(COALESCE(q.published_at, q.observed_at)) AS latest_published_at,
                         COALESCE(
-                            ARRAY_AGG(DISTINCT q.province_code ORDER BY q.province_code)
-                            FILTER (WHERE q.province_code IS NOT NULL AND q.province_code <> ''),
+                            ARRAY_AGG(
+                                DISTINCT COALESCE(
+                                    NULLIF(q.province_code, ''),
+                                    CASE
+                                        WHEN q.region_code ~ '^[0-9]{6}$' THEN LEFT(q.region_code, 2) || '0000'
+                                    END
+                                )
+                                ORDER BY COALESCE(
+                                    NULLIF(q.province_code, ''),
+                                    CASE
+                                        WHEN q.region_code ~ '^[0-9]{6}$' THEN LEFT(q.region_code, 2) || '0000'
+                                    END
+                                )
+                            )
+                            FILTER (
+                                WHERE COALESCE(
+                                    NULLIF(q.province_code, ''),
+                                    CASE
+                                        WHEN q.region_code ~ '^[0-9]{6}$' THEN LEFT(q.region_code, 2) || '0000'
+                                    END
+                                ) IS NOT NULL
+                            ),
                             ARRAY[]::text[]
                         ) AS region_bounds
                     FROM dom_award_item_quotes q

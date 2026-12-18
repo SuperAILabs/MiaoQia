@@ -303,6 +303,15 @@ def _resolve_single_brand_canonical(
     return None
 
 
+def derive_province_code(region_code: str | None) -> str | None:
+    """Derive 6-digit XX0000 province code from a 6-digit administrative region code."""
+    if isinstance(region_code, str):
+        rc = region_code.strip()
+        if len(rc) == 6 and rc.isdigit():
+            return f"{rc[:2]}0000"
+    return None
+
+
 def build_item_quote_row(
     *,
     fact_id: str,
@@ -420,7 +429,8 @@ def build_item_quote_row(
         "buyer_name": buyer_name,
         "buyer_org_id": buyer_org_id,
         "region_code": region_code,
-        "province_code": province_code,
+        "province_code": (province_code.strip() if isinstance(province_code, str) and province_code.strip() else None)
+        or derive_province_code(region_code),
         "categories": list(categories),
         "published_at": published_at,
         "observed_at": observed_at,
@@ -484,7 +494,7 @@ def extract_body_item_quotes(
     cats = list(proj.get("categories") or ())
     is_medical = "medical_equipment" in cats or "medical_consumables" in cats
     region_code = proj.get("region_code")
-    province_code = proj.get("province_code")
+    province_code = proj.get("province_code") or derive_province_code(region_code)
 
     rows: list[dict[str, Any]] = []
     ordinal = 0

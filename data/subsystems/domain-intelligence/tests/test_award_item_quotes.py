@@ -144,6 +144,7 @@ def test_extract_body_item_quotes_handles_award_and_contract_items() -> None:
         "notice_type": "award",
         "title": {"value": "某医院彩超中标公告", "prov": {"evidence_ref": ev1}},
         "buyer": {"name_raw": "某市人民医院", "org_id": ids.new("org"), "prov": {"evidence_ref": ev1}},
+        "location": {"code": "330100", "prov": {"evidence_ref": ev1}},
         "subject_categories": [{"category": {"code": "medical_equipment", "scheme": "proc.cat", "version": "1"}}],
         "published_at": {"value": "2026-12-10T01:00:00Z", "prov": {"evidence_ref": ev1}},
         "observed_at": "2026-12-10T02:00:00Z",
@@ -173,6 +174,8 @@ def test_extract_body_item_quotes_handles_award_and_contract_items() -> None:
     assert aw_rows[0]["quote_source"] == "body_item"
     assert aw_rows[0]["brand_canonical"] == "迈瑞"
     assert aw_rows[0]["model_norm"] == "M9PRO"
+    assert aw_rows[0]["region_code"] == "330100"
+    assert aw_rows[0]["province_code"] == "330000"
     assert aw_rows[0]["is_comparable_unit_price"] is True
     assert aw_rows[0]["unit_price_cny"] == Decimal("700000.0000")
     assert aw_rows[0]["unit_price_evidence_ref"] == ev4
@@ -639,6 +642,11 @@ def test_search_award_items_pg_percentiles_filters_and_live_revocation(plane) ->
             for forbidden in ("snapshot_ref", "revision_ref", "source_id", "rights_tags", "inline_evidence", "snippet"):
                 assert forbidden not in item
             assert item["evidence_refs"]["item"] == ev_a
+
+        # Filter by region='330000' and verify region_bounds populated
+        prep_reg = handler({"brand": "Mindray", "region": "330000", "comparable_only": True}, deadline=None)
+        assert prep_reg.payload["total_quotes"] == 2
+        assert prep_reg.payload["region_bounds"] == ["330000"]
 
         # Filter by quote_sources=['boq_attachment']
         prep_boq = handler({"quote_sources": ["boq_attachment"], "comparable_only": True}, deadline=None)
