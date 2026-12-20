@@ -3596,5 +3596,55 @@ func TestProjectSummaryEnrichesBudgetAndMaxPriceFromMembersWithoutStaleWinners(t
 	}
 }
 
+func TestSynthesizeUnpartitionedLotStripsStaleWinnersOnReopenedStages(t *testing.T) {
+	awdMember := &fact{
+		meta: factMeta{ID: ntc1, Version: 1},
+		raw: map[string]any{
+			"id":           ntc1,
+			"notice_type":  "award",
+			"published_at": map[string]any{"value": "2026-12-16T08:00:00Z"},
+			"award_amount": map[string]any{"value": "527655", "currency": "CNY"},
+			"lots": []any{
+				map[string]any{
+					"lot_key": "1",
+					"bid_results": []any{
+						map[string]any{
+							"stage":     "award",
+							"is_winner": true,
+							"bidder":    map[string]any{"name_raw": "舟山市蓝森保洁服务有限公司"},
+							"price":     map[string]any{"value": "527655", "currency": "CNY"},
+						},
+					},
+				},
+			},
+		},
+	}
+	for _, stage := range []string{"announced", "amended", "intent", "terminated", "failed"} {
+		got := synthesizeUnpartitionedLotFromMembers(map[string]any{"stage": stage}, []*fact{awdMember})
+		if got == nil {
+			continue
+		}
+		if _, hasW := got["winners"]; hasW {
+			t.Fatalf("stage=%s must not leak winners in synthesizeUnpartitionedLotFromMembers: %+v", stage, got["winners"])
+		}
+		if _, hasA := got["award_amount"]; hasA {
+			t.Fatalf("stage=%s must not leak award_amount in synthesizeUnpartitionedLotFromMembers: %+v", stage, got["award_amount"])
+		}
+	}
+	for _, stage := range []string{"awarded", "contracted"} {
+		got := synthesizeUnpartitionedLotFromMembers(map[string]any{"stage": stage}, []*fact{awdMember})
+		if got == nil {
+			t.Fatalf("stage=%s expected synthesized lot", stage)
+		}
+		if ws, _ := got["winners"].([]any); len(ws) != 1 {
+			t.Fatalf("stage=%s expected winner preserved, got %+v", stage, got["winners"])
+		}
+		if aw, _ := got["award_amount"].(map[string]any); aw["value"] != "527655" {
+			t.Fatalf("stage=%s expected award_amount preserved, got %+v", stage, got["award_amount"])
+		}
+	}
+}
+
+
 
 

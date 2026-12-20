@@ -493,11 +493,11 @@ _GLUED_SERIES_PREFIXES: tuple[tuple[str, str], ...] = (
 def _match_glued_series_brand_model(raw: str | None) -> tuple[str, str] | None:
     if not isinstance(raw, str):
         return None
-    txt = unicodedata.normalize("NFKC", raw).strip()
-    low = txt.lower()
+    compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", raw).strip())
+    low = compact.lower()
     for pref, canon_brand in _GLUED_SERIES_PREFIXES:
-        if low.startswith(pref) and len(txt) > len(pref):
-            rem = txt[len(pref):].lstrip(" -_/")
+        if low.startswith(pref) and len(compact) > len(pref):
+            rem = compact[len(pref):].lstrip(" -_/")
             if rem and re.search(r"[0-9]", rem):
                 return canon_brand, rem
     return None

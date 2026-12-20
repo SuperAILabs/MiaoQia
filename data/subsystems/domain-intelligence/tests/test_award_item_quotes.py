@@ -1233,4 +1233,22 @@ def test_ws5_glued_brands_custom_placeholder_oxygen_fertilizer_and_project_suffi
     )
     assert r_fert is not None and r_fert["is_comparable_unit_price"] is True
 
+    # Embedded OCR space inside glued brand series (e.g. "CloudEn gine S8700-4") still maps to 华为.
+    r_ce_space = build_item_quote_row(
+        fact_id=fid, fact_version=1, snapshot_ref=snp, revision_ref=exr,
+        source_id="src-a", notice_type="award", project_id=None, cluster_id=None,
+        lot_key_norm="1", quote_source="body_item", row_ordinal=3,
+        item_dict={
+            "name": {"value": "支持IPv6/IPv4双栈的三层核心交换机", "prov": {"evidence_ref": ev_a}},
+            "model": {"value": "CloudEn gine S8700-4", "prov": {"evidence_ref": ev_a}},
+            "unit_price": {"value": "30000", "currency": "CNY", "prov": {"evidence_ref": ev_a}},
+            "unit_price_unit": {"value": "台"},
+        },
+        winner_name="甲网络公司", winner_org_id=None, winner_evidence_ref=ev_a,
+        buyer_name="乙单位", buyer_org_id=None, region_code="330100", province_code="330000",
+        categories=["it_software"], published_at=now, observed_at=now, is_medical=False,
+    )
+    assert r_ce_space is not None and r_ce_space["brand_canonical"] == "华为"
+
+
 

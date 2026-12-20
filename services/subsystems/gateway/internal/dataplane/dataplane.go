@@ -2870,6 +2870,10 @@ func synthesizeUnpartitionedLotFromMembers(ppRaw map[string]any, members []*fact
 			}
 		}
 	}
+	if st, _ := ppRaw["stage"].(string); st == "announced" || st == "amended" || st == "intent" || st == "terminated" || st == "failed" {
+		delete(synth, "winners")
+		delete(synth, "award_amount")
+	}
 	return synth
 }
 
