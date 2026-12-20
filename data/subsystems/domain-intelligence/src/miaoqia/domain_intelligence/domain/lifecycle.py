@@ -117,6 +117,42 @@ def member_order_dt(m: dict) -> datetime | None:
     return obs_dt
 
 
+_CST_TZ = timezone(timedelta(hours=8))
+_NOTICE_STAGE_ORDER: dict[str, int] = {
+    "intent": 0,
+    "plan": 0,
+    "supplier_enrollment": 0,
+    "prequalification": 1,
+    "tender": 1,
+    "inquiry": 1,
+    "consultation": 1,
+    "negotiation": 1,
+    "single_source": 1,
+    "framework": 1,
+    "price_limit": 1,
+    "amendment": 2,
+    "clarification": 2,
+    "candidate": 3,
+    "award": 4,
+    "contract": 5,
+    "acceptance": 6,
+    "failure": 7,
+    "termination": 7,
+}
+
+
+def notice_timeline_sort_key(m: dict) -> tuple:
+    """Deterministic chronological timeline sort key with CST day bucket + lifecycle stage tie-break."""
+    dt = member_order_dt(m)
+    if dt is None:
+        dt = datetime.max.replace(tzinfo=timezone.utc)
+        cst_day = dt.date()
+    else:
+        cst_day = dt.astimezone(_CST_TZ).date()
+    stage = _NOTICE_STAGE_ORDER.get(str(m.get("notice_type") or ""), 4)
+    return (cst_day, stage, dt, str(m.get("id") or ""))
+
+
 def effective_member_type(m: dict) -> str | None:
     nt = m.get("notice_type")
     if nt == "amendment" and RESULT_AMEND_TITLE_RE.search(((m.get("title") or {}).get("value") or "")):

@@ -1139,6 +1139,13 @@ class ResultNoticeExtractor:
                 ):
                     continue
                 lot_cell = span_row[lot_col] if (lot_col is not None and lot_col < len(span_row)) else None
+                row_role = None
+                if role_col is not None and role_col < len(span_row) and (rc := span_row[role_col]) is not None:
+                    rt = rc.text.strip()
+                    if any(k in rt for k in ("牵头", "主办", "主标")):
+                        row_role = "lead"
+                    elif "成员" in rt:
+                        row_role = "member"
                 if raw_name_cell.row != r:
                     allow_rowspan_winner = (
                         lot_col is not None
@@ -1155,16 +1162,13 @@ class ResultNoticeExtractor:
                 keys = LotKeyCellSpec.extract_lot_keys(lot_cell, fallback=(current_heading_lot or "1"))
                 if not keys:
                     continue
-                row_role = None
-                if role_col is not None and role_col < len(span_row) and (rc := span_row[role_col]) is not None:
-                    rt = rc.text.strip()
-                    if any(k in rt for k in ("牵头", "主办", "主标")):
-                        row_role = "lead"
-                    elif "成员" in rt:
-                        row_role = "member"
                 is_combined_lot_price = len(keys) > 1
-                for key in keys:
-                    valid_rows.append((span_row, raw_name_cell, org_spans, key, row_role, is_combined_lot_price))
+                if is_combined_lot_price:
+                    # Compound lot cells (e.g. "采购包1、2") cannot be bound unambiguously to each atomic lot;
+                    # emit once under "all" rather than cloning every winner row onto every lot.
+                    valid_rows.append((span_row, raw_name_cell, org_spans, "all", row_role, True))
+                else:
+                    valid_rows.append((span_row, raw_name_cell, org_spans, keys[0], row_role, False))
                 if price_col is not None and price_col < len(span_row) and (p := span_row[price_col]) is not None and p.text.strip():
                     price_cell_refs[(p.row, p.col)] = price_cell_refs.get((p.row, p.col), 0) + 1
 

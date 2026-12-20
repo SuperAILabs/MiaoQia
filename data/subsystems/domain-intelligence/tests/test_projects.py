@@ -3461,6 +3461,106 @@ def test_stage1_batch_pinned_v1_detail_amount_fill_and_short_title_bootstrap_rea
     assert any(l.get("lot_key") == "A" for l in (wf_pp.get("lots") or ()))
 
 
+def test_r30_multilot_lot1_preserved_and_broadcast_winners_collapsed() -> None:
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+    from miaoqia.sdk.canon import clean_org_name
+
+    # 1. Org suffix stripping for (无) and lot tags while preserving geographic/branch qualifiers.
+    assert clean_org_name("中国建筑第八工程局有限公司(无)") == "中国建筑第八工程局有限公司"
+    assert clean_org_name("东华软件股份公司(A包)") == "东华软件股份公司"
+    assert clean_org_name("某某科技有限公司(标包1)") == "某某科技有限公司"
+    assert clean_org_name("某某科技有限公司(第2标段)") == "某某科技有限公司"
+    assert clean_org_name("某某科技有限公司(北京)") == "某某科技有限公司(北京)"
+
+    ev = "ev_" + "A" * 26
+    prov = {"method": "rule", "extractor": "test@0.1.0", "confidence": 0.95, "evidence_ref": ev}
+
+    def _aw(idx: int, lk: str, bidder: str, price: str) -> dict:
+        return {
+            "id": f"ntc_{idx:026d}",
+            "version": 1,
+            "notice_type": "award",
+            "title": {"value": f"甘肃农村商业银行股份有限公司网络安全类服务项目中标公告 标包{lk}", "prov": prov},
+            "buyer": {"name_raw": "甘肃农村商业银行股份有限公司", "prov": prov},
+            "project_code": {"value": "GS-NSYH-2026-01", "prov": prov},
+            "published_at": {"value": "2026-12-10T02:00:00Z", "prov": prov},
+            "observed_at": "2026-12-10T03:00:00Z",
+            "award_amount": {"value": price, "currency": "CNY", "prov": prov},
+            "lots": [
+                {
+                    "lot_key": lk,
+                    "name": {"value": f"标包{lk}", "prov": prov},
+                    "bid_results": [
+                        {
+                            "stage": "award",
+                            "is_winner": True,
+                            "price_kind": "total",
+                            "result_kind": "contract_award",
+                            "bidder": {"name_raw": bidder, "prov": prov},
+                            "price": {"value": price, "currency": "CNY", "prov": prov},
+                        }
+                    ],
+                }
+            ],
+        }
+
+    gansu_members = [
+        _aw(1, "1", "北京神州绿盟科技有限公司", "776000"),
+        _aw(2, "2", "中电鸿信信息科技有限公司", "667000"),
+        _aw(3, "3", "南京信同诚信息技术有限公司", "647600"),
+        _aw(4, "4", "北京启明星辰信息安全技术有限公司", "823000"),
+    ]
+    gansu_pp = _build_project_body(gansu_members, "pp_" + "G" * 26)
+    gansu_keys = {str(l["lot_key"]) for l in gansu_pp["lots"]}
+    assert gansu_keys == {"seg:1", "seg:2", "seg:3", "seg:4"}
+    lot_sum = sum(int(float(l["winners"][0]["price"]["value"])) for l in gansu_pp["lots"])
+    assert lot_sum == 2913600
+    assert int(float(gansu_pp["award_amount"]["value"])) == 2913600
+
+    # 2. Single award notice broadcasting identical 2 winners into both lots collapses once to 'all'.
+    bcast_member = {
+        "id": f"ntc_{9:026d}",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "钟山实验室高性能计算服务器中标公告", "prov": prov},
+        "buyer": {"name_raw": "生物育种钟山实验室", "prov": prov},
+        "project_code": {"value": "ZSL-2026-01", "prov": prov},
+        "published_at": {"value": "2026-12-10T02:00:00Z", "prov": prov},
+        "observed_at": "2026-12-10T03:00:00Z",
+        "lots": [
+            {
+                "lot_key": lk,
+                "name": {"value": f"采购包{lk}", "prov": prov},
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "中电鸿信信息科技有限公司", "prov": prov},
+                        "price": {"value": "5980000", "currency": "CNY", "prov": prov},
+                    },
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "南京信同诚信息技术有限公司", "prov": prov},
+                        "price": {"value": "3439600", "currency": "CNY", "prov": prov},
+                    },
+                ],
+            }
+            for lk in ("1", "2")
+        ],
+    }
+    zsl_pp = _build_project_body([bcast_member], "pp_" + "Z" * 26)
+    non_all_with_winners = [
+        l for l in zsl_pp["lots"]
+        if str(l.get("lot_key")) != "all" and l.get("winners")
+    ]
+    assert non_all_with_winners == []
+    all_lot = [l for l in zsl_pp["lots"] if str(l.get("lot_key")) == "all"]
+    assert len(all_lot) == 1
+    assert len(all_lot[0]["winners"]) == 2
+
+
+
 
 
 

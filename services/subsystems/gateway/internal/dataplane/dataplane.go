@@ -3411,7 +3411,7 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 	collapsed := make([]map[string]any, 0, min(len(refs), limit))
 	collapser := newTimelineCollapseIndex()
 	loadedFacts := make([]*fact, 0, len(refs))
-	lazyFirstPage := v2 == nil && offset == 0 && !projectHasAggregator(f)
+	lazyFirstPage := v2 == nil && offset == 0 && !projectHasAggregator(f) && len(refs) > 100
 	stoppedEarly := false
 
 	prefetched := map[string]*fact{}
@@ -3456,6 +3456,82 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 			}
 			break
 		}
+	}
+
+	// Sort collapsed timeline items chronologically after overlaying temporal published_at,
+	// with CST day bucket + lifecycle stage rank tie-break so same-day notices never invert.
+	timelineStageRank := func(nt string) int {
+		switch nt {
+		case "intent", "plan", "supplier_enrollment":
+			return 0
+		case "prequalification", "tender", "inquiry", "consultation", "negotiation", "single_source", "framework", "price_limit":
+			return 1
+		case "amendment", "clarification":
+			return 2
+		case "candidate":
+			return 3
+		case "award":
+			return 4
+		case "contract":
+			return 5
+		case "acceptance":
+			return 6
+		case "failure", "termination":
+			return 7
+		default:
+			return 4
+		}
+	}
+	timelineItemTime := func(it map[string]any) (time.Time, bool) {
+		for _, k := range []string{"effective_published_at", "published_at", "observed_at"} {
+			raw, ok := it[k]
+			if !ok || raw == nil {
+				continue
+			}
+			switch v := raw.(type) {
+			case time.Time:
+				if !v.IsZero() {
+					return v.UTC(), true
+				}
+			case string:
+				if ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(v)); err == nil {
+					return ts.UTC(), true
+				}
+			case map[string]any:
+				if s, ok := v["value"].(string); ok {
+					if ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(s)); err == nil {
+						return ts.UTC(), true
+					}
+				}
+			}
+		}
+		return time.Time{}, false
+	}
+	if !lazyFirstPage && len(collapsed) > 1 {
+		cst := time.FixedZone("CST", 8*3600)
+		sort.SliceStable(collapsed, func(i, j int) bool {
+			ti, oki := timelineItemTime(collapsed[i])
+			tj, okj := timelineItemTime(collapsed[j])
+			if oki != okj {
+				return oki
+			}
+			if oki && okj {
+				di := ti.In(cst).Format("2006-01-02")
+				dj := tj.In(cst).Format("2006-01-02")
+				if di != dj {
+					return di < dj
+				}
+				ri := timelineStageRank(stringField(collapsed[i], "notice_type"))
+				rj := timelineStageRank(stringField(collapsed[j], "notice_type"))
+				if ri != rj {
+					return ri < rj
+				}
+				if !ti.Equal(tj) {
+					return ti.Before(tj)
+				}
+			}
+			return stringField(collapsed[i], "notice_id") < stringField(collapsed[j], "notice_id")
+		})
 	}
 
 	var items []map[string]any

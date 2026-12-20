@@ -49,6 +49,7 @@ from ..domain.lifecycle import (
     effective_member_type as _effective_member_type,
     member_has_future_bid_deadline as _member_has_future_bid_deadline,
     member_order_dt as _member_order_dt,
+    notice_timeline_sort_key as _notice_timeline_sort_key,
     selected_title_member as _selected_title_member,
 )
 from ..domain.project_lots import PLACEHOLDER_LOT_NAME_RE as _PLACEHOLDER_LOT_NAME_RE, LotKeyCanonicalizer
@@ -395,7 +396,7 @@ def _extract_explicit_lot_discriminator(m: dict) -> str | None:
     m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
     if len(m_lots) == 1:
         lname = ((m_lots[0].get("name") or {}).get("value") or "").strip() if isinstance(m_lots[0].get("name"), dict) else ""
-        if lname and not _PLACEHOLDER_LOT_NAME_RE.fullmatch(lname):
+        if lname and (not _PLACEHOLDER_LOT_NAME_RE.fullmatch(lname) or re.search(r"[0-9一二三四五六七八九十Ⅰ-Ⅹ]", lname)):
             texts.append(lname)
     title = ((m.get("title") or {}).get("value") or "").strip() if isinstance(m.get("title"), dict) else ""
     if title:
@@ -615,10 +616,15 @@ def _active_round_members(ordered: list[dict]) -> tuple[int, list[dict]]:
         if nt in ("award", "contract", "acceptance") and mdt is not None:
             if last_award_dt is None or mdt > last_award_dt:
                 last_award_dt = mdt
+            if a_disc := _extract_explicit_lot_discriminator(m):
+                seen_tender_discs.add(a_disc)
         elif nt in ("termination", "failure") and mdt is not None:
-            last_term_idx = idx
-            last_term_dt = mdt
-            last_term_obs = _instant_dt(m.get("observed_at"))
+            t_disc = _extract_explicit_lot_discriminator(m)
+            # Only reset round tracking on project-wide termination or same-lot termination.
+            if t_disc is None or not seen_tender_discs or t_disc in seen_tender_discs:
+                last_term_idx = idx
+                last_term_dt = mdt
+                last_term_obs = _instant_dt(m.get("observed_at"))
         elif last_term_idx >= 0 and last_term_dt is not None and nt in _ACTIVE_REOPEN_TYPES and mdt is not None:
             m_obs = _instant_dt(m.get("observed_at"))
             same_day_rebid = bool(
@@ -657,6 +663,7 @@ def _active_round_members(ordered: list[dict]) -> tuple[int, list[dict]]:
                 last_award_dt is not None
                 and mdt > last_award_dt
                 and (is_rebid or _member_has_future_bid_deadline(m, last_award_dt))
+                and (disc is None or not seen_tender_discs or disc in seen_tender_discs)
             )
             if reopened_after_tender or reopened_after_award:
                 round_start = idx
@@ -677,7 +684,7 @@ def _active_round_members_for(ordered: list[dict]) -> tuple[int, list[dict]]:
     """Chronologically sort ordered members via _member_order_dt and return (round_idx, round_members)."""
     chron = sorted(
         ordered,
-        key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
+        key=_notice_timeline_sort_key,
     )
     return _active_round_members(chron)
 
@@ -1176,6 +1183,32 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     shared_member_budgets=shared_member_budgets, member_disc=disc,
                 )
                 continue
+            m_type = m.get("notice_type")
+            has_award_winner = m_type in ("award", "contract") and (
+                any(
+                    isinstance(br, dict)
+                    and br.get("result_kind") != "framework_shortlist"
+                    and br.get("is_winner") is not False
+                    and (br.get("stage") == "award" or br.get("is_winner") is True)
+                    for br in (l.get("bid_results") or ())
+                )
+                or (m_type == "contract" and isinstance(m.get("contract"), dict))
+            )
+            if has_award_winner and not has_explicit_id:
+                cand_ckey = _canonical_lot_key(norm_key)
+                if cand_ckey in ("1",) and f"k:{cand_ckey}" not in grouped and any(
+                    _canonical_lot_key(str(ge.get("lot_key") or "")) in ("2", "3", "4")
+                    for ge in grouped.values()
+                ):
+                    gkey = f"k:{cand_ckey}"
+                    canon_to_gkey[cand_ckey] = gkey
+                    entry = _get_or_create_group(gkey, cand_ckey, raw_id)
+                    _merge_lot_member_fields(
+                        entry, touching[gkey], m, l,
+                        shared_member_budgets=shared_member_budgets,
+                        member_disc=disc,
+                    )
+                    continue
             if not _is_confirmed_notice_lot(l, 1):
                 unconfirmed_single_lots.append((m, l))
                 continue
@@ -1336,6 +1369,16 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 continue
             has_unwon_lot = any(not ge.get("_winners") and not ge.get("ending") for ge in grouped.values())
             need_cand_fb = m_nt == "candidate" and has_unwon_lot and not any(ge.get("_candidates") for ge in grouped.values())
+            has_real_award_val = m_nt in ("award", "contract") and bool(
+                any(
+                    isinstance(br, dict)
+                    and br.get("result_kind") != "framework_shortlist"
+                    and br.get("is_winner") is not False
+                    and (br.get("stage") == "award" or br.get("is_winner") is True)
+                    for br in (l.get("bid_results") or ())
+                )
+                or (m_nt == "contract" and isinstance(m.get("contract"), dict))
+            )
             need_win_fb = m_nt in ("award", "contract") and has_unwon_lot and not any(ge.get("_winners") for ge in grouped.values())
             if need_cand_fb or need_win_fb:
                 unscoped = _get_or_create_group("k:all", "all", None)
@@ -1348,6 +1391,49 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     member_disc=None,
                 )
                 matched_unconfirmed_ids.add(m["id"])
+            elif has_real_award_val:
+                # Guard against double-counting mirror/summary awards: only materialize a fallback lot
+                # if at least one normalized winner name in this notice is not already represented in grouped.
+                existing_win_names = {
+                    _normalize_buyer_key_name((w.get("bidder") or {}).get("name_raw") or "")
+                    for ge in grouped.values()
+                    for w in (ge.get("_winners") or ())
+                    if isinstance(w, dict)
+                }
+                existing_win_names.discard("")
+                notice_win_names: set[str] = set()
+                for br in (l.get("bid_results") or ()):
+                    if (
+                        isinstance(br, dict)
+                        and br.get("result_kind") != "framework_shortlist"
+                        and br.get("is_winner") is not False
+                        and (br.get("stage") == "award" or br.get("is_winner") is True)
+                    ):
+                        nm = _normalize_buyer_key_name((br.get("bidder") or {}).get("name_raw") or "")
+                        if nm:
+                            notice_win_names.add(nm)
+                if m_nt == "contract" and isinstance(m.get("contract"), dict):
+                    supp = m["contract"].get("supplier") if isinstance(m["contract"].get("supplier"), dict) else {}
+                    nm = _normalize_buyer_key_name(supp.get("name_raw") or "")
+                    if nm:
+                        notice_win_names.add(nm)
+                if notice_win_names and not (notice_win_names <= existing_win_names):
+                    # Never silently drop an unmatched award/contract notice carrying a real winner.
+                    fallback_lk = _canonical_lot_key(
+                        (m_disc.split(":", 1)[1] if (isinstance(m_disc, str) and ":" in m_disc) else (l.get("lot_key") or "all"))
+                    )
+                    target_gkey = f"k:{fallback_lk}" if fallback_lk and f"k:{fallback_lk}" not in grouped else "k:all"
+                    target_lk = fallback_lk if target_gkey != "k:all" else "all"
+                    fb_entry = _get_or_create_group(target_gkey, target_lk, None)
+                    _merge_lot_member_fields(
+                        fb_entry,
+                        touching[target_gkey],
+                        m,
+                        l,
+                        shared_member_budgets=shared_member_budgets,
+                        member_disc=m_disc,
+                    )
+                    matched_unconfirmed_ids.add(m["id"])
 
     # Pass 3: if all confirmed lot structures live on default-1 single-lot amendments while the
     # underlying tender omitted lot_name, synthesize one canonical lot "1" instead of returning lots=[].
@@ -1444,7 +1530,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
             if gk == "k:all" or len(ge["_winners"]) < 2:
                 continue
             aw_members = [tm for tm in touching[gk] if tm.get("notice_type") == "award"]
-            if not aw_members or not all(len(tm.get("lots") or ()) <= 1 for tm in aw_members):
+            if not aw_members:
                 continue
             pairs = {p for w in ge["_winners"] if (p := _win_dedupe_pair(w)) is not None}
             if len(pairs) >= 2:
@@ -1512,8 +1598,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 for ok in other_real_gkeys
             )
             and not any(
-                str(grouped[ok].get("lot_key") or "").strip().isdigit()
-                and int(str(grouped[ok].get("lot_key")).strip()) == 2
+                _canonical_lot_key(str(grouped[ok].get("lot_key") or "").strip()) == "2"
                 for ok in other_real_gkeys
             )
         )
@@ -1873,7 +1958,7 @@ def _valid_project_code_obj(obj: object) -> dict | None:
 def _build_project_body(members: list[dict], project_id: str, prev: dict | None = None) -> dict:
     ordered = sorted(
         {m["id"]: m for m in members}.values(),
-        key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
+        key=_notice_timeline_sort_key,
     )
     round_idx, round_members = _active_round_members_for(ordered)
     round_main = [
@@ -1893,7 +1978,7 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
 
     chron = sorted(
         ordered,
-        key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
+        key=_notice_timeline_sort_key,
     )
     round_ids = {m["id"] for m in round_members}
     prio = _prioritized_members(round_members, selected) + [

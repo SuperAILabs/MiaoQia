@@ -348,3 +348,112 @@ def find_candidate_dup_award_fact_ids(
         params,
     ).scalars().all()
     return [str(r) for r in rows if r]
+
+
+def find_multilot_award_conservation_violations(
+    conn: Connection,
+    *,
+    excluded_sources: AbstractSet[str] = frozenset(),
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """Keyset-scan active pp_* facts for multi-lot broadcast winners and award_amount conservation drift."""
+    from decimal import Decimal, InvalidOperation
+
+    excl = sorted(str(s) for s in excluded_sources if str(s).strip())
+    excl_tags = [f"public:{s}" for s in excl]
+    violations: list[dict[str, Any]] = []
+    last_id = ""
+    chunk_size = 500
+    while len(violations) < limit:
+        rows = conn.execute(
+            text("""
+                SELECT f.id, v.content
+                FROM dom_facts f
+                JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                WHERE f.object_type = 'tendering.procurement_project'
+                  AND f.id COLLATE "C" > :last_id
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                  )
+                  AND (:has_excl = false OR NOT (
+                      EXISTS (
+                          SELECT 1 FROM jsonb_array_elements_text(
+                              CASE WHEN jsonb_typeof(v.content->'rights_tags') = 'array'
+                                   THEN v.content->'rights_tags' ELSE '[]'::jsonb END
+                          ) AS rt(tag)
+                          WHERE rt.tag = ANY(CAST(:excl_tags AS text[]))
+                      )
+                  ))
+                ORDER BY f.id COLLATE "C" ASC
+                LIMIT :chunk
+            """),
+            {"last_id": last_id, "has_excl": bool(excl_tags), "excl_tags": excl_tags, "chunk": chunk_size},
+        ).all()
+        if not rows:
+            break
+        last_id = str(rows[-1][0])
+        for pid, content in rows:
+            if not isinstance(content, dict):
+                continue
+            lots = [l for l in (content.get("lots") or ()) if isinstance(l, dict)]
+            non_all_lots = [l for l in lots if str(l.get("lot_key") or "").strip().lower() != "all"]
+            if len(non_all_lots) < 2:
+                continue
+            # 1. Check identical multi-winner broadcast signature across >=2 distinct lots.
+            sig_to_lots: dict[frozenset[tuple[str, str]], list[str]] = defaultdict(list)
+            for l in non_all_lots:
+                lk = str(l.get("lot_key") or "1").strip()
+                pairs: set[tuple[str, str]] = set()
+                for w in l.get("winners") or ():
+                    if not isinstance(w, dict) or w.get("is_winner") is False:
+                        continue
+                    b = w.get("bidder") if isinstance(w.get("bidder"), dict) else {}
+                    nm = str(b.get("name_raw") or "").strip()
+                    p_obj = w.get("price") if isinstance(w.get("price"), dict) else {}
+                    pv = str(p_obj.get("value") or "").strip()
+                    if nm:
+                        pairs.add((nm, pv))
+                if len(pairs) >= 2:
+                    sig_to_lots[frozenset(pairs)].append(lk)
+            bcast = [lks for lks in sig_to_lots.values() if len(lks) >= 2]
+            if bcast:
+                violations.append({"project_id": str(pid), "kind": "broadcast_multi_lot_winners", "lots": bcast[0]})
+                if len(violations) >= limit:
+                    break
+                continue
+            # 2. Check award_amount conservation when >=2 priced non-all lots exist with uniform CNY currency.
+            pp_aw = content.get("award_amount") if isinstance(content.get("award_amount"), dict) else None
+            if pp_aw and pp_aw.get("currency", "CNY") == "CNY" and pp_aw.get("value") is not None:
+                lot_sum = Decimal(0)
+                priced_cnt = 0
+                all_cny = True
+                for l in non_all_lots:
+                    la = l.get("award_amount")
+                    if not isinstance(la, dict) or la.get("value") is None:
+                        continue
+                    if la.get("currency", "CNY") != "CNY":
+                        all_cny = False
+                        break
+                    try:
+                        dv = Decimal(str(la["value"]))
+                    except (InvalidOperation, ValueError):
+                        continue
+                    if dv > 0:
+                        lot_sum += dv
+                        priced_cnt += 1
+                if all_cny and priced_cnt >= 2:
+                    try:
+                        pp_val = Decimal(str(pp_aw["value"]))
+                    except (InvalidOperation, ValueError):
+                        pp_val = Decimal(0)
+                    if pp_val > 0 and abs(pp_val - lot_sum) > Decimal("1.0"):
+                        violations.append({
+                            "project_id": str(pid),
+                            "kind": "award_amount_conservation",
+                            "pp_award_amount": str(pp_val),
+                            "lot_sum": str(lot_sum),
+                        })
+                        if len(violations) >= limit:
+                            break
+    return violations

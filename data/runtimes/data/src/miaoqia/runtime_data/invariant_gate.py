@@ -52,6 +52,7 @@ from .quality_common import (
     check_org_list_hygiene,
     collect_ev_refs,
     find_candidate_dup_award_fact_ids,
+    find_multilot_award_conservation_violations,
     find_stuck_award_announced_projects,
     http_json,
     is_junk_procurement_org,
@@ -3459,6 +3460,7 @@ def check_inv10_metamorphic_cross_surface(
     sme_true_leaks = 0
     stuck_projects_count = 0
     cand_dup_count = 0
+    multilot_conservation_count = 0
     pg_published_desc_top100_null_project_id = 0
     gw_published_desc_top100_null_project_id: int | None = None
     null_project_samples: list[dict[str, Any]] = []
@@ -3474,6 +3476,13 @@ def check_inv10_metamorphic_cross_surface(
             cand_dup_count = len(find_candidate_dup_award_fact_ids(conn, excluded_sources=excluded_sources))
             if cand_dup_count > 0:
                 failures.append(f"candidate_dup_award_lines={cand_dup_count}")
+
+        multilot_violations = find_multilot_award_conservation_violations(
+            conn, excluded_sources=excluded_sources, limit=25,
+        )
+        multilot_conservation_count = len(multilot_violations)
+        if multilot_conservation_count > 0:
+            failures.append(f"multilot_award_conservation_violations={multilot_conservation_count}")
 
         top100_pg = conn.execute(
             text(f"""
@@ -3834,6 +3843,7 @@ def check_inv10_metamorphic_cross_surface(
         "metrics": {
             "stuck_award_announced_projects": stuck_projects_count,
             "candidate_dup_award_lines": cand_dup_count,
+            "multilot_award_conservation_violations": multilot_conservation_count,
             "tenders_eligibility_checked": len(tender_rows),
             "eligibility_leaks_count": len(eligibility_leaks),
             "projects_checked": len(proj_rows),
