@@ -1042,6 +1042,11 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 	switch req.Section {
 	case "summary":
 		item := pick(f.raw, summaryFields)
+		for _, k := range []string{"budget", "max_price", "award_amount"} {
+			if m, ok := item[k].(map[string]any); ok && !isPositiveMoneyMap(m) {
+				delete(item, k)
+			}
+		}
 		item["id"], item["version"] = f.meta.ID, f.meta.Version
 		if st, ok := item["stage"].(string); ok && st != "" {
 			item["project_stage"] = st
@@ -1227,6 +1232,9 @@ func sumSameCurrencyMoney(items []map[string]any) (map[string]any, bool) {
 	var currency string
 	maxScale := 0
 	for _, m := range items {
+		if !isPositiveMoneyMap(m) {
+			return nil, false
+		}
 		cur, _ := m["currency"].(string)
 		cur = strings.TrimSpace(cur)
 		if cur == "" {
@@ -1252,6 +1260,9 @@ func sumSameCurrencyMoney(items []map[string]any) (map[string]any, bool) {
 			}
 		}
 		sum.Add(sum, r)
+	}
+	if strings.EqualFold(currency, "CNY") && sum.Cmp(maxPlausibleCNY) > 0 {
+		return nil, false
 	}
 	formatted := sum.FloatString(maxScale)
 	if maxScale > 0 && strings.ContainsRune(formatted, '.') {
@@ -2274,6 +2285,8 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	}
 }
 
+var maxPlausibleCNY = big.NewRat(50_000_000_000, 1)
+
 func isPositiveMoneyMap(m map[string]any) bool {
 	if m == nil {
 		return false
@@ -2287,7 +2300,17 @@ func isPositiveMoneyMap(m map[string]any) bool {
 		return false
 	}
 	r, okRat := new(big.Rat).SetString(trimmed)
-	return okRat && r.Sign() > 0
+	if !okRat || r.Sign() <= 0 {
+		return false
+	}
+	cur, _ := m["currency"].(string)
+	cur = strings.TrimSpace(cur)
+	if cur == "" || strings.EqualFold(cur, "CNY") {
+		if r.Cmp(maxPlausibleCNY) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func extractNoticeMoney(raw map[string]any, key string) (map[string]any, bool) {

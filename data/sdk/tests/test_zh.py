@@ -93,3 +93,12 @@ def test_parse_multi_lot_no_delimiter_before_amount():
 
     raw = "标段一1362.192789万元，标段二1077.723772万元"
     assert parse_multi_lot_money_cny(raw) == Decimal("24399165.61")
+
+
+def test_parse_money_rejects_comma_lists_and_implausible_cny():
+    assert parse_money("700000,800000,320000,300000,500000元") is None
+    assert parse_money("640000，180000元") is None
+    assert parse_money("60000,60000,60000", default_unit="元") is None
+    assert parse_money("822500000000元") is None
+    assert parse_money("3,200,000.00元") == ("3200000", "CNY")
+

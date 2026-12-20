@@ -33,6 +33,7 @@ from miaoqia.evidence.extensions import packs as evd_packs
 from miaoqia.kernel import ids, reqctx
 from miaoqia.sdk import Document
 from miaoqia.sdk.canon import is_junk_org, normalize_procurement_category
+from miaoqia.sdk.fingerprint import ProjectCodeEntropyAndCoherencePolicy
 from miaoqia.sdk.corpus import _load_document
 
 from .quality_common import (
@@ -732,28 +733,70 @@ def run_cross_object_invariants(
                     "bad_samples": bad_winners[:10],
                 }
 
-            # 4. cross_source_he_code_unification
-            he_splits = conn.execute(
+            # 4. cross_source_he_code_unification (coherent cross-cluster splits only; strict == 0)
+            he_split_rows = conn.execute(
                 text(f"""
-                    SELECT count(*) FROM (
-                        SELECT k.code_norm, k.buyer_equiv_key, k.scope
-                        FROM dom_notice_canonical_keys k
-                        JOIN dom_project_cluster_members m ON m.fact_id = k.fact_id
-                        JOIN dom_proc_notices_current c ON c.fact_id = k.fact_id
-                        WHERE {filt}
-                          AND k.code_high_entropy = true
-                          AND k.code_norm IS NOT NULL
-                          AND k.buyer_equiv_key IS NOT NULL
-                          AND k.is_content_dup = false
-                        GROUP BY k.code_norm, k.buyer_equiv_key, k.scope, COALESCE(k.subproject_token, '')
-                        HAVING count(DISTINCT m.cluster_id) > 1
-                    ) s
+                    SELECT k.code_norm, k.buyer_equiv_key, k.scope, COALESCE(k.subproject_token, '') AS sub_tok,
+                           m.cluster_id, COALESCE(c.title, '') AS title,
+                           COALESCE(k.buyer_name_norm, '') AS buyer_name_norm,
+                           COALESCE(c.procurement_category, '') AS procurement_category
+                    FROM dom_notice_canonical_keys k
+                    JOIN dom_project_cluster_members m ON m.fact_id = k.fact_id
+                    JOIN dom_proc_notices_current c ON c.fact_id = k.fact_id
+                    JOIN (
+                        SELECT k2.code_norm, k2.buyer_equiv_key, k2.scope, COALESCE(k2.subproject_token, '') AS sub_tok
+                        FROM dom_notice_canonical_keys k2
+                        JOIN dom_project_cluster_members m2 ON m2.fact_id = k2.fact_id
+                        JOIN dom_proc_notices_current c2 ON c2.fact_id = k2.fact_id
+                        WHERE {filt.replace('c.', 'c2.')}
+                          AND k2.code_high_entropy = true
+                          AND k2.code_norm IS NOT NULL
+                          AND k2.buyer_equiv_key IS NOT NULL
+                          AND k2.is_content_dup = false
+                        GROUP BY k2.code_norm, k2.buyer_equiv_key, k2.scope, COALESCE(k2.subproject_token, '')
+                        HAVING count(DISTINCT m2.cluster_id) > 1
+                    ) g
+                      ON g.code_norm = k.code_norm
+                     AND g.buyer_equiv_key = k.buyer_equiv_key
+                     AND g.scope = k.scope
+                     AND g.sub_tok = COALESCE(k.subproject_token, '')
+                    WHERE {filt}
+                      AND k.code_high_entropy = true
+                      AND k.is_content_dup = false
                 """),
                 params,
-            ).scalar_one()
+            ).all()
+            he_groups: dict[tuple[str, str, str, str], list[tuple[str, str, str, str]]] = {}
+            for r in he_split_rows:
+                he_groups.setdefault((str(r[0]), str(r[1]), str(r[2]), str(r[3])), []).append(
+                    (str(r[4]), str(r[5]), str(r[6]), str(r[7]))
+                )
+            he_splits = 0
+            incoherent_batch_splits = 0
+            for (code_n, _bk, _sc, _st), g_members in he_groups.items():
+                has_coherent = False
+                for i in range(len(g_members)):
+                    cid_a, ta, ba, ca = g_members[i]
+                    for j in range(i + 1, len(g_members)):
+                        cid_b, tb, bb, cb = g_members[j]
+                        if cid_a == cid_b:
+                            continue
+                        if ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+                            ta, tb, buyer_a=ba, buyer_b=bb,
+                            code_a=code_n, code_b=code_n, cat_a=ca, cat_b=cb,
+                        ):
+                            has_coherent = True
+                            break
+                    if has_coherent:
+                        break
+                if has_coherent:
+                    he_splits += 1
+                else:
+                    incoherent_batch_splits += 1
             checks["cross_source_he_code_unification"] = {
-                "status": "PASS" if int(he_splits) == 0 else "FAIL",
-                "split_count": int(he_splits),
+                "status": "PASS" if he_splits == 0 else "FAIL",
+                "split_count": he_splits,
+                "incoherent_batch_code_splits": incoherent_batch_splits,
             }
 
         # 5. gateway_org_and_analytics_parity

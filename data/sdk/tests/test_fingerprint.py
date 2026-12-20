@@ -268,5 +268,32 @@ def test_ws3b_inline_batch_code_subject_coherence():
         code_b="2416-PS202611180967",
     ) is True
 
+    # 4 real same-project multi-stage splits caught in Wave B audit MUST remain coherent.
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "【直接采购】湖北基地---杭州碱泵配件/7030-PS202611201180直接采购事前公告",
+        "（直接采购）【湖北基地---杭州碱泵配件/7030-PS202611201180】采购变更公告（第1号）",
+        buyer_a="安道麦股份有限公司", buyer_b="安道麦股份有限公司",
+        code_a="7030-PS202611201180", code_b="7030-PS202611201180",
+    ) is True
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "（谈判采购）【JC2026-162(JZ)制造二部高效节能电机推广应用/7043-PS202611231249】采购变更公告（第1号）",
+        "【谈判采购】JC2026-162(JZ)制造二部高效节能电机推广应用/7043-PS202611231249终止公告",
+        buyer_a="风神轮胎股份有限公司", buyer_b="风神轮胎股份有限公司",
+        code_a="7043-PS202611231249", code_b="7043-PS202611231249",
+    ) is True
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "【直接采购】ZHY-CGSQ00001418/5501-PS202611200413直接采购事前公告",
+        "（直接采购）【ZHY-CGSQ00001418/5501-PS202611200413】采购变更公告（第1号）",
+        buyer_a="浙江省化工研究院有限公司", buyer_b="浙江省化工研究院有限公司",
+        code_a="ZHY-CGSQ00001418", code_b="ZHY-CGSQ00001418",
+    ) is True
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "如东县栟茶镇江安村26组水产养殖池塘尾水治理改造提升项目招标公告",
+        "江苏省工程建设项目中标候选人公示(二次公告)",
+        buyer_a="如东县栟茶镇人民政府", buyer_b="如东县栟茶镇人民政府",
+        code_a="BCZ2026(招)-095", code_b="BCZ2026(招)-095",
+    ) is True
+
+
 
 

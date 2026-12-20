@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 UNITS = {"元": Decimal(1), "万元": Decimal(10_000), "亿元": Decimal(100_000_000)}
+MAX_PLAUSIBLE_CNY = Decimal("50000000000")
+_VALID_GROUPED_NUM_RE = re.compile(r"^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
 DIGIT = {"零": 0, "〇": 0, "壹": 1, "一": 1, "贰": 2, "二": 2, "两": 2, "叁": 3, "三": 3, "肆": 4, "四": 4,
          "伍": 5, "五": 5, "陆": 6, "六": 6, "柒": 7, "七": 7, "捌": 8, "八": 8, "玖": 9, "九": 9}
 SMALL = {"拾": 10, "十": 10, "佰": 100, "百": 100, "仟": 1000, "千": 1000}
@@ -54,8 +56,13 @@ def parse_money(text: str, default_unit: str | None = None) -> tuple[str, str] |
     norm_text = re.sub(r"(?<=\d)\.00\.00(?=\s*(?:亿元|万元|元|\(|（|$))", ".00", norm_text)
     if default_unit is not None and re.fullmatch(r"\s*(?:[￥¥]\s*)?[0-9][0-9,]*(?:\.[0-9]+)?\s*", norm_text):
         try:
-            num_str = norm_text.strip().lstrip("￥¥").strip().replace(",", "")
-            return _fmt(Decimal(num_str) * UNITS[default_unit]), "CNY"
+            raw_num = norm_text.strip().lstrip("￥¥").strip()
+            if "," in raw_num and not _VALID_GROUPED_NUM_RE.fullmatch(raw_num):
+                return None
+            val = Decimal(raw_num.replace(",", "")) * UNITS[default_unit]
+            if val > MAX_PLAUSIBLE_CNY:
+                return None
+            return _fmt(val), "CNY"
         except InvalidOperation:
             return None
     t = norm_text.strip().replace("，", ",").replace("（", "(").replace("）", ")")
@@ -71,11 +78,16 @@ def parse_money(text: str, default_unit: str | None = None) -> tuple[str, str] |
             unit = Decimal(1)
         else:
             up = _upper_to_decimal(re.sub(r"[\s(（].*$", "", t))
-            return (_fmt(up), "CNY") if up is not None else None
+            if up is None or up > MAX_PLAUSIBLE_CNY:
+                return None
+            return _fmt(up), "CNY"
     else:
         unit = UNITS[m.group(2) or m.group(3)]
+    raw_num = m.group(1)
+    if "," in raw_num and not _VALID_GROUPED_NUM_RE.fullmatch(raw_num):
+        return None
     try:
-        value = Decimal(m.group(1).replace(",", "")) * unit
+        value = Decimal(raw_num.replace(",", "")) * unit
     except InvalidOperation:
         return None
     if unit == UNITS["万元"]:
@@ -86,7 +98,9 @@ def parse_money(text: str, default_unit: str | None = None) -> tuple[str, str] |
         if upper_m:
             up = _upper_to_decimal(upper_m.group(0))
             if up is not None and up >= Decimal("1000") and Decimal("9000") <= (value / up) <= Decimal("11000"):
-                return _fmt(up), "CNY"
+                return (_fmt(up), "CNY") if up <= MAX_PLAUSIBLE_CNY else None
+    if value > MAX_PLAUSIBLE_CNY:
+        return None
     return _fmt(value), "CNY"
 
 
@@ -147,8 +161,11 @@ def parse_multi_lot_money_cny(text: str) -> Decimal | None:
             if _MULTI_LOT_UNIT_RATE_AFTER_RE.match(seg_norm[m.end():]):
                 return None
             unit_key = m.group(2) or m.group(3)
+            raw_num = re.sub(r"\s+", "", m.group(1))
+            if "," in raw_num and not _VALID_GROUPED_NUM_RE.fullmatch(raw_num):
+                return None
             try:
-                val = Decimal(re.sub(r"[,\s]+", "", m.group(1))) * UNITS[unit_key]
+                val = Decimal(raw_num.replace(",", "")) * UNITS[unit_key]
             except (InvalidOperation, KeyError):
                 return None
             prefix = seg_norm[max(0, m.start() - 12):m.start()]
@@ -161,7 +178,7 @@ def parse_multi_lot_money_cny(text: str) -> Decimal | None:
         if chosen is None or chosen <= 0:
             return None
         total += chosen
-    return total if total > 0 else None
+    return total if 0 < total <= MAX_PLAUSIBLE_CNY else None
 
 
 def parse_multi_lot_money(text: str) -> tuple[str, str] | None:

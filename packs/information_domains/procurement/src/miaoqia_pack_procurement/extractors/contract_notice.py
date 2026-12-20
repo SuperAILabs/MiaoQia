@@ -80,7 +80,7 @@ ESTIMATED_RE = re.compile(r"暂估价|暂估金额|预估金额|估算金额|暂
 
 class ContractNoticeExtractor:
     id = "proc.contract-notice"
-    version = "0.2.2"
+    version = "0.2.3"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:

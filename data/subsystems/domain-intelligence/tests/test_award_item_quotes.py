@@ -1251,4 +1251,86 @@ def test_ws5_glued_brands_custom_placeholder_oxygen_fertilizer_and_project_suffi
     assert r_ce_space is not None and r_ce_space["brand_canonical"] == "华为"
 
 
+def test_price_groups_equal_weight_per_project_and_deduped_comparable_quotes(plane) -> None:
+    """5-lot VBP project at 793,700 + 1 standalone project at 180,000 yields p50=486,850 (1 project = 1 weight)."""
+    from miaoqia.domain_intelligence.api import routes
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.kernel import ids, reqctx
+
+    _, dom_db, _, _, _ = plane
+    now = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    ev = ids.new("ev")
+    snp = ids.new("snp")
+    exr = ids.new("exr")
+    fid_vbp = ids.new("ntc")
+    pid_vbp = ids.new("pp")
+    fid_std = ids.new("ntc")
+    pid_std = ids.new("pp")
+    fid_dup = ids.new("ntc")
+
+    insert_sql = text("""
+        INSERT INTO dom_award_item_quotes (
+            quote_id, fact_id, fact_version, snapshot_ref, revision_ref, source_id, notice_type,
+            project_id, cluster_id, lot_key_norm, quote_source, row_ordinal,
+            item_name, item_name_norm, brand_raw, brand_canonical, model_raw, model_norm,
+            winner_name, winner_org_id, buyer_name, region_code, province_code,
+            categories, published_at, observed_at,
+            unit_price_cny, unit_price_unit_raw, unit_price_unit_norm,
+            tax_regime, delivery_scope, price_basis, is_comparable_unit_price, comparability_reason,
+            item_evidence_ref, unit_price_evidence_ref, winner_evidence_ref
+        ) VALUES (
+            :qid, :fid, 1, :snp, :exr, 'src-eq', 'award',
+            :pid, NULL, :lot, :qsrc, :ord,
+            '全自动生化分析仪', '全自动生化分析仪', '贝克曼', '贝克曼', 'DXC700AU', 'DXC700AU',
+            '甲公司', 'org_W1', '乙医院', '330100', '330000',
+            ARRAY['medical_equipment']::text[], :now, :now,
+            :up, '台', '台',
+            'unknown', 'unknown', 'award_item_unit', true, 'comparable',
+            :ev, :ev, :ev
+        )
+    """)
+    with reqctx.use(reqctx.service("test-eq-weight")):
+        with dom_db.tx() as conn:
+            for lot_idx in range(1, 6):
+                conn.execute(insert_sql, {
+                    "qid": ids.new("aiq"), "fid": fid_vbp, "snp": snp, "exr": exr,
+                    "pid": pid_vbp, "lot": str(lot_idx), "qsrc": "body_item", "ord": lot_idx,
+                    "now": now, "up": Decimal("793700"), "ev": ev,
+                })
+            # Duplicate quote for same (project, lot='1', winner, item, model, unit) must NOT inflate comparable_quotes.
+            conn.execute(insert_sql, {
+                "qid": ids.new("aiq"), "fid": fid_dup, "snp": snp, "exr": exr,
+                "pid": pid_vbp, "lot": "1", "qsrc": "contract_item", "ord": 1,
+                "now": now, "up": Decimal("793700"), "ev": ev,
+            })
+            conn.execute(insert_sql, {
+                "qid": ids.new("aiq"), "fid": fid_std, "snp": snp, "exr": exr,
+                "pid": pid_std, "lot": "1", "qsrc": "body_item", "ord": 1,
+                "now": now, "up": Decimal("180000"), "ev": ev,
+            })
+
+    queries = Queries(dom_db, allowed=lambda *_: True)
+
+    class _NoEv:
+        pass
+
+    _, handler = routes(
+        queries, _NoEv(),
+        admit=lambda *_: (lambda _dl: None),
+        evidence_groups=lambda *_: [],
+    )["/internal/v1/data/search-award-items"]
+    with reqctx.use(reqctx.Context(reqctx.Principal("usr_eq", "user"), "tnt_eq", "cn", "interactive")):
+        res = handler({"brand": "贝克曼", "model": "DXC700AU"}, deadline=None).payload
+        assert res["comparable_quotes"] == 6
+        assert res["distinct_project_count"] == 2
+        assert len(res["price_groups"]) == 1
+        pg = res["price_groups"][0]
+        assert pg["distinct_project_count"] == 2
+        assert pg["comparable_count"] == 6
+        assert pg["min_unit_price_cny"] == 180000.0
+        assert pg["max_unit_price_cny"] == 793700.0
+        assert pg["p50_unit_price_cny"] == 486850.0
+
+
+
 

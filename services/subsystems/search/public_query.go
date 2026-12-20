@@ -927,6 +927,15 @@ func (s *PublicOpenSearch) openPIT(ctx context.Context, generation string) (stri
 	return result.PIT, err
 }
 
+func (s *PublicOpenSearch) closePIT(ctx context.Context, pitID string) {
+	if strings.TrimSpace(pitID) == "" {
+		return
+	}
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_, _ = s.call(closeCtx, http.MethodDelete, "/_search/point_in_time", nil, map[string]any{"pit_id": []string{pitID}}, nil)
+}
+
 type publicSearcher struct {
 	index     *PublicOpenSearch
 	authority api.PublicAuthority
@@ -1051,6 +1060,13 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 		return api.PublicSearchPage{}, api.ErrPublicCursor
 	}
 
+	var openedPIT string
+	keepPIT := false
+	defer func() {
+		if openedPIT != "" && !keepPIT {
+			s.index.closePIT(ctx, openedPIT)
+		}
+	}()
 	if request.Cursor == "" {
 		anchored := time.Now().UTC().Truncate(time.Second)
 		token.AnchoredAt = &anchored
@@ -1059,6 +1075,7 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 		if err != nil {
 			return api.PublicSearchPage{}, api.ErrPublicUnavailable
 		}
+		openedPIT = token.PIT
 	} else if token.AnchoredAt == nil {
 		anchored := time.Now().UTC().Truncate(time.Second)
 		token.AnchoredAt = &anchored
@@ -1082,6 +1099,7 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 		if pitErr != nil {
 			return api.PublicSearchPage{}, api.ErrPublicCursor
 		}
+		openedPIT = freshPIT
 		found, err = s.index.find(ctx, freshPIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, request.PageSize, allowedSources)
 		if errors.Is(err, errPublicPIT) {
 			return api.PublicSearchPage{}, api.ErrPublicCursor
@@ -1109,7 +1127,11 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 		token.CovLatest = found.CovLatest
 		token.CovSources = found.CovSources
 	}
-	return s.authorizedPage(ctx, request, token, current, found, allowedSources)
+	page, err := s.authorizedPage(ctx, request, token, current, found, allowedSources)
+	if err == nil && page.NextCursor != "" {
+		keepPIT = true
+	}
+	return page, err
 }
 
 func validPublicAmount(v *float64) bool {

@@ -2152,3 +2152,92 @@ func TestBatchF3MunicipalityFacetDedup(t *testing.T) {
 		t.Fatalf("expected synthetic municipality codes filtered out, got %v", gotKeys)
 	}
 }
+
+func TestPublicSearcherClosesPITOnSinglePageAndError(t *testing.T) {
+	generation := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	physical, alias := "mq-public-pit-"+generation, "mq-public-pit-current"
+	activation := generation + ":1795068000000"
+	ref1 := api.PublicRef{Kind: api.PublicNotice, Domain: "procurement", ID: "ntc_01TEST00000000000000000001", Version: "1"}
+	ref2 := api.PublicRef{Kind: api.PublicNotice, Domain: "procurement", ID: "ntc_01TEST00000000000000000002", Version: "1"}
+	var closeCalls atomic.Int64
+	var failSearch atomic.Bool
+	var returnTwo atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/"+alias+"/_alias/"+alias:
+			publicAliasFixture(t, w, physical, alias, activation)
+		case r.Method == http.MethodPost && r.URL.Path == "/"+physical+"/_search/point_in_time":
+			putPublicJSON(t, w, map[string]string{"pit_id": "pit-close-test"})
+		case r.Method == http.MethodDelete && r.URL.Path == "/_search/point_in_time":
+			closeCalls.Add(1)
+			putPublicJSON(t, w, map[string]any{"succeeded": true, "num_freed": 1})
+		case r.URL.Path == "/_search":
+			if failSearch.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			hits := []map[string]any{
+				{"_source": map[string]any{"ref": ref1}, "sort": []any{20261201, 2, 1795068000000, publicKey(ref1)}},
+			}
+			if returnTwo.Load() {
+				hits = append(hits, map[string]any{
+					"_source": map[string]any{"ref": ref2}, "sort": []any{20261201, 2, 1795067000000, publicKey(ref2)},
+				})
+			}
+			putPublicJSON(t, w, map[string]any{
+				"hits": map[string]any{"hits": hits, "total": map[string]any{"value": len(hits), "relation": "eq"}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	idx, err := NewPublicOpenSearch(srv.URL, "pit", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		out := make([]api.PublicHit, 0, len(refs))
+		for _, r := range refs {
+			out = append(out, api.PublicHit{Ref: r})
+		}
+		return out, nil
+	})
+	searcher, err := NewPublicSearcher(idx, auth, bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := reqctx.With(t.Context(), publicUser())
+	// (a) Single-page result closes PIT.
+	page1, err := searcher.Search(ctx, api.PublicSearchRequest{Sort: api.PublicSortPublishedDesc, Query: api.PublicQuery{Kind: api.PublicNotice}, PageSize: 10})
+	if err != nil || page1.NextCursor != "" {
+		t.Fatalf("expected single page with empty NextCursor, got err=%v cursor=%q", err, page1.NextCursor)
+	}
+	if closeCalls.Load() != 1 {
+		t.Fatalf("expected 1 closePIT call on single page, got %d", closeCalls.Load())
+	}
+
+	// (b) Error after openPIT closes PIT.
+	failSearch.Store(true)
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{Sort: api.PublicSortPublishedDesc, Query: api.PublicQuery{Kind: api.PublicNotice}, PageSize: 10}); err == nil {
+		t.Fatal("expected error when _search fails")
+	}
+	if closeCalls.Load() != 2 {
+		t.Fatalf("expected 2 closePIT calls after search error, got %d", closeCalls.Load())
+	}
+
+	// (c) Multi-page result (NextCursor != "") keeps PIT open.
+	failSearch.Store(false)
+	returnTwo.Store(true)
+	pageMulti, err := searcher.Search(ctx, api.PublicSearchRequest{Sort: api.PublicSortPublishedDesc, Query: api.PublicQuery{Kind: api.PublicNotice}, PageSize: 1})
+	if err != nil || pageMulti.NextCursor == "" {
+		t.Fatalf("expected NextCursor on multi-page result, got err=%v cursor=%q", err, pageMulti.NextCursor)
+	}
+	if closeCalls.Load() != 2 {
+		t.Fatalf("expected PIT kept open when NextCursor != '', got closeCalls=%d", closeCalls.Load())
+	}
+}
+

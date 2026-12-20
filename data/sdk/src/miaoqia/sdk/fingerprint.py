@@ -61,6 +61,15 @@ _PROCUREMENT_METHOD_STUB_SET = frozenset({
     "公开招标", "邀请招标", "竞争性谈判", "竞争性磋商", "询价采购", "询价",
     "比选采购", "公开比选", "网上竞价", "框架协议采购",
 })
+_GENERIC_REGION_BOILERPLATE_SUBJECT_RE = re.compile(
+    r"^(?:[\u4e00-\u9fff]{2,8}(?:省|市|自治区))?(?:工程建设项目|政府采购项目|建设工程项目|公共资源交易项目|工程建设|政府采购|建设工程|公共资源交易)$"
+)
+_LEADING_METHOD_STUB_RE = re.compile(
+    r"^(?:询比采购|谈判采购|直接采购|单一来源采购|单一来源|公开招标|邀请招标|竞争性谈判|竞争性磋商|询价采购|比选采购|公开比选|网上竞价|框架协议采购)"
+)
+_TRAILING_NOTICE_STUB_RE = re.compile(
+    r"(?:直接采购事前公告|事前公告|采购变更公告|变更公告|更正公告|终止公告|废标公告|流标公告|结果公告|中标公告|成交公告)(?:第?[0-9一二三四五六七八九十]+(?:号|次|批))?$"
+)
 
 
 def _strip_subject_with_inline_flag(
@@ -70,9 +79,18 @@ def _strip_subject_with_inline_flag(
     code: str | None = "",
 ) -> tuple[str, bool]:
     """Strip normalized buyer, project code, and inline batch serial prefix; return (subject, inline_stripped)."""
-    s = _canon.to_halfwidth_ascii(normalize_core_title(title or "").strip()).lower()
+    raw_t = (title or "").strip()
+    s = _canon.to_halfwidth_ascii(normalize_core_title(raw_t).strip()).lower()
+    s_stripped_stub = _TRAILING_NOTICE_STUB_RE.sub("", _LEADING_METHOD_STUB_RE.sub("", s)).strip()
+    if (not s or s in _PROCUREMENT_METHOD_STUB_SET or not s_stripped_stub) and ("【" in raw_t or "[" in raw_t):
+        unwrapped = raw_t.replace("【", "").replace("】", "").replace("[", "").replace("]", "")
+        s_unw = _canon.to_halfwidth_ascii(normalize_core_title(unwrapped).strip()).lower()
+        s_unw = _LEADING_METHOD_STUB_RE.sub("", s_unw)
+        if s_unw:
+            s = s_unw
     if not s or s in _PROCUREMENT_METHOD_STUB_SET:
         return ("", False)
+    s = _TRAILING_NOTICE_STUB_RE.sub("", s)
     if isinstance(buyer, str) and buyer.strip():
         b_comp = _SUBJECT_STRIP_RE.sub("", _canon.to_halfwidth_ascii(buyer)).lower()
         if len(b_comp) >= 4:
@@ -81,6 +99,7 @@ def _strip_subject_with_inline_flag(
         c_comp = _SUBJECT_STRIP_RE.sub("", _canon.to_halfwidth_ascii(code)).lower()
         if len(c_comp) >= 4:
             s = s.replace(c_comp, "")
+    s = _TRAILING_NOTICE_STUB_RE.sub("", s)
     inline_stripped = False
     m = _INLINE_BATCH_CODE_PREFIX_RE.match(s)
     if m and len(s) - m.end() >= 2:
@@ -94,7 +113,7 @@ def _strip_subject_with_inline_flag(
     trimmed = _GENERIC_SUBJECT_TAIL_RE.sub("", s)
     if len(trimmed) >= 2:
         s = trimmed
-    if s in _PROCUREMENT_METHOD_STUB_SET:
+    if not s or s in _PROCUREMENT_METHOD_STUB_SET or _GENERIC_REGION_BOILERPLATE_SUBJECT_RE.fullmatch(s):
         return ("", False)
     return (s, inline_stripped)
 

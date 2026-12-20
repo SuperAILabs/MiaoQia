@@ -4011,9 +4011,40 @@ class Queries:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             ov = conn.execute(
                 text(f"""
+                    WITH deduped_comp AS (
+                        SELECT DISTINCT ON (
+                            COALESCE(q.project_id, q.cluster_id, q.fact_id),
+                            q.lot_key_norm,
+                            COALESCE(q.winner_org_id, lower(COALESCE(q.winner_name, '')), ''),
+                            q.item_name_norm,
+                            COALESCE(q.model_norm, ''),
+                            q.unit_price_unit_norm
+                        )
+                            q.quote_id
+                        FROM dom_award_item_quotes q
+                        WHERE {where_sql}
+                          AND q.source_id = ANY(CAST(:sources AS text[]))
+                          AND q.is_comparable_unit_price = true
+                        ORDER BY
+                            COALESCE(q.project_id, q.cluster_id, q.fact_id),
+                            q.lot_key_norm,
+                            COALESCE(q.winner_org_id, lower(COALESCE(q.winner_name, '')), ''),
+                            q.item_name_norm,
+                            COALESCE(q.model_norm, ''),
+                            q.unit_price_unit_norm,
+                            CASE q.quote_source
+                                WHEN 'boq_attachment' THEN 0
+                                WHEN 'contract_item' THEN 1
+                                ELSE 2
+                            END,
+                            (q.arithmetic_consistent IS TRUE) DESC,
+                            (q.tax_regime <> 'unknown') DESC,
+                            COALESCE(q.published_at, q.observed_at) DESC,
+                            q.quote_id DESC
+                    )
                     SELECT
                         COUNT(*)::bigint AS total_quotes,
-                        COUNT(*) FILTER (WHERE q.is_comparable_unit_price)::bigint AS comparable_quotes,
+                        (SELECT COUNT(*)::bigint FROM deduped_comp) AS comparable_quotes,
                         COUNT(DISTINCT COALESCE(q.project_id, q.cluster_id, q.fact_id))::bigint AS distinct_project_count,
                         COUNT(DISTINCT q.source_id)::bigint AS matched_source_count,
                         MIN(COALESCE(q.published_at, q.observed_at)) AS earliest_published_at,
@@ -4120,27 +4151,48 @@ class Queries:
                             (q.tax_regime <> 'unknown') DESC,
                             COALESCE(q.published_at, q.observed_at) DESC,
                             q.quote_id DESC
+                    ),
+                    per_project_sku AS (
+                        SELECT
+                            q.brand_canonical,
+                            q.model_norm,
+                            q.unit_price_unit_norm,
+                            COALESCE(q.project_id, q.cluster_id, q.fact_id) AS proj_key,
+                            COUNT(*)::bigint AS proj_quote_count,
+                            MIN(q.unit_price_cny) AS proj_min_price,
+                            percentile_cont(0.50) WITHIN GROUP (ORDER BY q.unit_price_cny) AS proj_median_price,
+                            MAX(q.unit_price_cny) AS proj_max_price,
+                            COUNT(*) FILTER (WHERE q.tax_regime = 'tax_included')::bigint AS tax_included_cnt,
+                            COUNT(*) FILTER (WHERE q.tax_regime = 'tax_excluded')::bigint AS tax_excluded_cnt,
+                            COUNT(*) FILTER (WHERE q.tax_regime = 'vat_rate_stated')::bigint AS vat_rate_stated_cnt,
+                            COUNT(*) FILTER (WHERE q.tax_regime = 'unknown')::bigint AS tax_unknown_cnt
+                        FROM deduped q
+                        GROUP BY
+                            q.brand_canonical,
+                            q.model_norm,
+                            q.unit_price_unit_norm,
+                            COALESCE(q.project_id, q.cluster_id, q.fact_id)
                     )
                     SELECT
-                        q.brand_canonical,
-                        q.model_norm,
-                        q.unit_price_unit_norm AS unit,
-                        COUNT(*)::bigint AS comparable_count,
-                        COUNT(DISTINCT COALESCE(q.project_id, q.cluster_id, q.fact_id))::bigint AS distinct_project_count,
-                        MIN(q.unit_price_cny)::double precision AS min_unit_price_cny,
-                        percentile_cont(0.25) WITHIN GROUP (ORDER BY q.unit_price_cny)::double precision AS p25_unit_price_cny,
-                        percentile_cont(0.50) WITHIN GROUP (ORDER BY q.unit_price_cny)::double precision AS p50_unit_price_cny,
-                        percentile_cont(0.75) WITHIN GROUP (ORDER BY q.unit_price_cny)::double precision AS p75_unit_price_cny,
-                        MAX(q.unit_price_cny)::double precision AS max_unit_price_cny,
-                        COUNT(*) FILTER (WHERE q.tax_regime = 'tax_included')::bigint AS tax_included_cnt,
-                        COUNT(*) FILTER (WHERE q.tax_regime = 'tax_excluded')::bigint AS tax_excluded_cnt,
-                        COUNT(*) FILTER (WHERE q.tax_regime = 'vat_rate_stated')::bigint AS vat_rate_stated_cnt,
-                        COUNT(*) FILTER (WHERE q.tax_regime = 'unknown')::bigint AS tax_unknown_cnt
-                    FROM deduped q
-                    GROUP BY q.brand_canonical, q.model_norm, q.unit_price_unit_norm
-                    ORDER BY (q.brand_canonical IS NOT NULL) DESC,
+                        p.brand_canonical,
+                        p.model_norm,
+                        p.unit_price_unit_norm AS unit,
+                        SUM(p.proj_quote_count)::bigint AS comparable_count,
+                        COUNT(*)::bigint AS distinct_project_count,
+                        MIN(p.proj_min_price)::double precision AS min_unit_price_cny,
+                        percentile_cont(0.25) WITHIN GROUP (ORDER BY p.proj_median_price)::double precision AS p25_unit_price_cny,
+                        percentile_cont(0.50) WITHIN GROUP (ORDER BY p.proj_median_price)::double precision AS p50_unit_price_cny,
+                        percentile_cont(0.75) WITHIN GROUP (ORDER BY p.proj_median_price)::double precision AS p75_unit_price_cny,
+                        MAX(p.proj_max_price)::double precision AS max_unit_price_cny,
+                        SUM(p.tax_included_cnt)::bigint AS tax_included_cnt,
+                        SUM(p.tax_excluded_cnt)::bigint AS tax_excluded_cnt,
+                        SUM(p.vat_rate_stated_cnt)::bigint AS vat_rate_stated_cnt,
+                        SUM(p.tax_unknown_cnt)::bigint AS tax_unknown_cnt
+                    FROM per_project_sku p
+                    GROUP BY p.brand_canonical, p.model_norm, p.unit_price_unit_norm
+                    ORDER BY (p.brand_canonical IS NOT NULL) DESC,
                              distinct_project_count DESC, comparable_count DESC,
-                             q.brand_canonical ASC NULLS LAST, q.model_norm ASC NULLS LAST, unit ASC
+                             p.brand_canonical ASC NULLS LAST, p.model_norm ASC NULLS LAST, unit ASC
                     LIMIT 50
                 """),
                 params,

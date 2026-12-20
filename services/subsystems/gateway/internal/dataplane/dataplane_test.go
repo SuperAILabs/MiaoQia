@@ -3645,6 +3645,34 @@ func TestSynthesizeUnpartitionedLotStripsStaleWinnersOnReopenedStages(t *testing
 	}
 }
 
+func TestIsPositiveMoneyMapRejectsImplausibleCNY(t *testing.T) {
+	bad := map[string]any{"value": "700000800000320000300000500000", "currency": "CNY"}
+	if isPositiveMoneyMap(bad) {
+		t.Fatalf("expected implausible 7e29 CNY rejected")
+	}
+	if _, ok := extractNoticeMoney(map[string]any{"max_price": bad}, "max_price"); ok {
+		t.Fatalf("expected extractNoticeMoney to reject 7e29 CNY")
+	}
+	item := map[string]any{}
+	enrichSummaryBudgetAndMaxPriceFromMembers(item, []*fact{{raw: map[string]any{"max_price": bad, "budget": map[string]any{"value": "2068000", "currency": "CNY"}}}})
+	if _, exists := item["max_price"]; exists {
+		t.Fatalf("expected implausible max_price dropped, got %+v", item["max_price"])
+	}
+	if b, ok := item["budget"].(map[string]any); !ok || b["value"] != "2068000" {
+		t.Fatalf("expected valid budget kept, got %+v", item["budget"])
+	}
+	if _, ok := sumSameCurrencyMoney([]map[string]any{
+		{"value": "30000000000", "currency": "CNY"},
+		{"value": "30000000000", "currency": "CNY"},
+	}); ok {
+		t.Fatalf("expected CNY sum > 50B rejected")
+	}
+	if !isPositiveMoneyMap(map[string]any{"value": "50000000000", "currency": "CNY"}) {
+		t.Fatalf("expected boundary 50B CNY allowed")
+	}
+}
+
+
 
 
 

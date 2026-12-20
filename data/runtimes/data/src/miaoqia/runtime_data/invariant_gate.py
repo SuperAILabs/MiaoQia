@@ -46,6 +46,7 @@ from miaoqia.sdk.canon import (
     strip_cjk_inner_spaces,
 )
 from miaoqia.sdk.canon.taxonomy import strip_agency_about_prefix
+from miaoqia.sdk.fingerprint import ProjectCodeEntropyAndCoherencePolicy
 
 from miaoqia.sdk.normalize import STRICT_HTML_TAG_RE
 from .quality_common import (
@@ -632,23 +633,70 @@ def check_inv02_clustering_hygiene(
                 """)
             ).all()
         ]
-        high_entropy_splits = [
-            {"code_norm": r[0], "scope": r[1], "cluster_ids": list(r[2])}
-            for r in conn.execute(
-                text("""
-                    SELECT ck.code_norm, ck.scope, array_agg(DISTINCT m.cluster_id ORDER BY m.cluster_id)
-                    FROM dom_notice_canonical_keys ck
-                    JOIN dom_project_cluster_members m ON m.fact_id = ck.fact_id
-                    WHERE ck.code_high_entropy = true
-                      AND ck.code_norm IS NOT NULL
-                      AND ck.buyer_equiv_key IS NOT NULL
-                      AND ck.is_content_dup = false
-                    GROUP BY ck.code_norm, ck.scope, ck.buyer_equiv_key, COALESCE(ck.subproject_token, '')
-                    HAVING count(DISTINCT m.cluster_id) > 1
-                    LIMIT 20
-                """)
-            ).all()
-        ]
+        he_split_rows = conn.execute(
+            text("""
+                SELECT ck.code_norm, ck.scope, ck.buyer_equiv_key, COALESCE(ck.subproject_token, '') AS sub_tok,
+                       m.cluster_id, COALESCE(cur.title, '') AS title,
+                       COALESCE(ck.buyer_name_norm, '') AS buyer_name_norm,
+                       COALESCE(cur.procurement_category, '') AS procurement_category
+                FROM dom_notice_canonical_keys ck
+                JOIN dom_project_cluster_members m ON m.fact_id = ck.fact_id
+                JOIN dom_proc_notices_current cur ON cur.fact_id = ck.fact_id
+                JOIN (
+                    SELECT ck2.code_norm, ck2.scope, ck2.buyer_equiv_key, COALESCE(ck2.subproject_token, '') AS sub_tok
+                    FROM dom_notice_canonical_keys ck2
+                    JOIN dom_project_cluster_members m2 ON m2.fact_id = ck2.fact_id
+                    JOIN dom_proc_notices_current cur2 ON cur2.fact_id = ck2.fact_id
+                    WHERE ck2.code_high_entropy = true
+                      AND ck2.code_norm IS NOT NULL
+                      AND ck2.buyer_equiv_key IS NOT NULL
+                      AND ck2.is_content_dup = false
+                      AND cur2.source_id <> ALL(CAST(:excl AS text[]))
+                    GROUP BY ck2.code_norm, ck2.scope, ck2.buyer_equiv_key, COALESCE(ck2.subproject_token, '')
+                    HAVING count(DISTINCT m2.cluster_id) > 1
+                ) g
+                  ON g.code_norm = ck.code_norm
+                 AND g.scope = ck.scope
+                 AND g.buyer_equiv_key = ck.buyer_equiv_key
+                 AND g.sub_tok = COALESCE(ck.subproject_token, '')
+                WHERE ck.code_high_entropy = true
+                  AND ck.is_content_dup = false
+                  AND cur.source_id <> ALL(CAST(:excl AS text[]))
+            """),
+            {"excl": sorted(excluded_sources)},
+        ).all()
+        he_groups: dict[tuple[str, str, str, str], list[tuple[str, str, str, str]]] = {}
+        for r in he_split_rows:
+            he_groups.setdefault((str(r[0]), str(r[1]), str(r[2]), str(r[3])), []).append(
+                (str(r[4]), str(r[5]), str(r[6]), str(r[7]))
+            )
+        high_entropy_splits: list[dict[str, Any]] = []
+        incoherent_batch_code_splits = 0
+        for (code_n, scope_n, _buyer_k, _sub_t), g_members in sorted(he_groups.items()):
+            has_coherent = False
+            for i in range(len(g_members)):
+                cid_a, ta, ba, ca = g_members[i]
+                for j in range(i + 1, len(g_members)):
+                    cid_b, tb, bb, cb = g_members[j]
+                    if cid_a == cid_b:
+                        continue
+                    if ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+                        ta, tb, buyer_a=ba, buyer_b=bb,
+                        code_a=code_n, code_b=code_n, cat_a=ca, cat_b=cb,
+                    ):
+                        has_coherent = True
+                        break
+                if has_coherent:
+                    break
+            if has_coherent:
+                if len(high_entropy_splits) < 20:
+                    high_entropy_splits.append({
+                        "code_norm": code_n,
+                        "scope": scope_n,
+                        "cluster_ids": sorted({m[0] for m in g_members}),
+                    })
+            else:
+                incoherent_batch_code_splits += 1
         content_dups = int(
             conn.execute(text("SELECT count(*) FROM dom_project_cluster_members WHERE is_content_dup = true")).scalar_one()
         )
@@ -699,6 +747,7 @@ def check_inv02_clustering_hygiene(
             "unclustered_active_notices": unclustered,
             "cross_scope_merges": len(cross_scope_merges),
             "high_entropy_code_splits": len(high_entropy_splits),
+            "incoherent_batch_code_splits": incoherent_batch_code_splits,
             "reopened_or_terminated_winner_leaks": len(winner_leaks),
             "content_dup_count": content_dups,
             "multi_member_clusters": multi_stage_clusters,
@@ -1630,7 +1679,7 @@ def check_inv05_yield_and_classification(
                     ) AS priced_awards,
                     count(*) FILTER (
                         WHERE c.budget_cny < 0 OR c.award_amount_cny < 0
-                           OR c.budget_cny > 1000000000000 OR c.award_amount_cny > 1000000000000
+                           OR c.budget_cny > 50000000000 OR c.award_amount_cny > 50000000000
                     ) AS amount_outliers
                 FROM dom_proc_notices_current c
                 WHERE {filt_sql}
@@ -1638,6 +1687,47 @@ def check_inv05_yield_and_classification(
             filt_params,
         ).one()
         total, with_buyer, with_pcat, awards, priced_awards, amount_outliers = [int(x) for x in agg]
+        fv_filt_sql, fv_filt_params = _active_source_filter(excluded_sources, alias="f")
+        fv_outlier_rows = conn.execute(
+            text(rf"""
+                SELECT f.id, f.object_type
+                FROM dom_facts f
+                JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                WHERE f.info_domain = 'INF-PROC'
+                  AND f.object_type IN ('tendering.notice', 'tendering.procurement_project')
+                  AND {fv_filt_sql}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                  )
+                  AND (
+                      (COALESCE(v.content->'budget'->>'currency', 'CNY') = 'CNY'
+                       AND (v.content->'budget'->>'value') ~ '^[0-9]+(\.[0-9]+)?$'
+                       AND (v.content->'budget'->>'value')::numeric > 50000000000)
+                      OR (COALESCE(v.content->'max_price'->>'currency', 'CNY') = 'CNY'
+                       AND (v.content->'max_price'->>'value') ~ '^[0-9]+(\.[0-9]+)?$'
+                       AND (v.content->'max_price'->>'value')::numeric > 50000000000)
+                      OR (COALESCE(v.content->'award_amount'->>'currency', 'CNY') = 'CNY'
+                       AND (v.content->'award_amount'->>'value') ~ '^[0-9]+(\.[0-9]+)?$'
+                       AND (v.content->'award_amount'->>'value')::numeric > 50000000000)
+                      OR EXISTS (
+                          SELECT 1 FROM jsonb_array_elements(COALESCE(v.content->'lots', '[]'::jsonb)) l
+                          WHERE (COALESCE(l->'budget'->>'currency', 'CNY') = 'CNY'
+                                 AND (l->'budget'->>'value') ~ '^[0-9]+(\.[0-9]+)?$'
+                                 AND (l->'budget'->>'value')::numeric > 50000000000)
+                             OR (COALESCE(l->'max_price'->>'currency', 'CNY') = 'CNY'
+                                 AND (l->'max_price'->>'value') ~ '^[0-9]+(\.[0-9]+)?$'
+                                 AND (l->'max_price'->>'value')::numeric > 50000000000)
+                             OR (COALESCE(l->'award_amount'->>'currency', 'CNY') = 'CNY'
+                                 AND (l->'award_amount'->>'value') ~ '^[0-9]+(\.[0-9]+)?$'
+                                 AND (l->'award_amount'->>'value')::numeric > 50000000000)
+                      )
+                  )
+            """),
+            fv_filt_params,
+        ).all()
+        fact_version_amount_outliers = len(fv_outlier_rows)
+        fact_version_amount_outlier_samples = [{"id": str(r[0]), "object_type": str(r[1])} for r in fv_outlier_rows[:10]]
 
     works_leak_samples: list[dict[str, str]] = []
     sw_services_leak_samples: list[dict[str, str]] = []
@@ -1718,6 +1808,7 @@ def check_inv05_yield_and_classification(
 
     passed = (
         amount_outliers == 0
+        and fact_version_amount_outliers == 0
         and not works_leak_samples
         and not sw_services_leak_samples
         and header_project_code_count == 0
@@ -1738,6 +1829,7 @@ def check_inv05_yield_and_classification(
             "award_count": awards,
             "award_priced_yield": award_priced_yield,
             "amount_outliers": amount_outliers,
+            "fact_version_amount_outliers": fact_version_amount_outliers,
             "works_leakage_count": len(works_leak_samples),
             "packaged_software_services_leak_count": len(sw_services_leak_samples),
             "header_project_code_count": header_project_code_count,
@@ -1748,6 +1840,7 @@ def check_inv05_yield_and_classification(
             "works_leakage": works_leak_samples,
             "packaged_software_services_leak": sw_services_leak_samples,
             "junk_requirement_samples": junk_requirement_samples,
+            "fact_version_amount_outlier_samples": fact_version_amount_outlier_samples,
         },
     }
 
