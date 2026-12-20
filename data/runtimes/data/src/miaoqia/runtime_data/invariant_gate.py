@@ -25,6 +25,7 @@ from urllib.parse import quote as url_quote
 import yaml
 from sqlalchemy import text
 
+from miaoqia.domain_intelligence.domain.award_item_quotes import _MASS_VOLUME_CONSUMABLE_ITEM_RE
 from miaoqia.domain_intelligence.domain.award_lines import extract_award_lines
 from miaoqia.domain_intelligence.domain.clustering import elect_cluster_representatives, stage_bucket_for
 from miaoqia.domain_intelligence.domain.notice_projection import (
@@ -54,7 +55,9 @@ from .quality_common import (
     collect_ev_refs,
     find_candidate_dup_award_fact_ids,
     find_multilot_award_conservation_violations,
+    find_reopened_or_terminated_winner_leaks,
     find_stuck_award_announced_projects,
+    find_winner_price_over_award_violations,
     http_json,
     is_junk_procurement_org,
     load_source_catalog_sets,
@@ -673,6 +676,9 @@ def check_inv02_clustering_hygiene(
         stuck_award_announced = find_stuck_award_announced_projects(
             conn, excluded_sources=excluded_sources, limit=25,
         )
+        winner_leaks = find_reopened_or_terminated_winner_leaks(
+            conn, excluded_sources=excluded_sources, limit=25,
+        )
 
     passed = (
         unclustered == 0
@@ -680,6 +686,7 @@ def check_inv02_clustering_hygiene(
         and not high_entropy_splits
         and orphan_active_projects == 0
         and not stuck_award_announced
+        and not winner_leaks
     )
     return {
         "id": "INV-02",
@@ -692,6 +699,7 @@ def check_inv02_clustering_hygiene(
             "unclustered_active_notices": unclustered,
             "cross_scope_merges": len(cross_scope_merges),
             "high_entropy_code_splits": len(high_entropy_splits),
+            "reopened_or_terminated_winner_leaks": len(winner_leaks),
             "content_dup_count": content_dups,
             "multi_member_clusters": multi_stage_clusters,
             "orphan_active_projects": orphan_active_projects,
@@ -2150,10 +2158,24 @@ def check_inv07_parity_replay_and_smoke(
                         WHERE is_comparable_unit_price
                           AND unit_price_unit_norm IN ('克', '千克', '吨', '升', '毫升')
                           AND categories && ARRAY['medical_equipment', 'it_software', 'security_weak_current', 'office_equipment', 'industrial_equipment']::text[]
-                          AND item_name !~ '(试剂|气体|液体|药|油|粉|沙|石|钢|铁|铜|铝|管|线|缆|纸|胶|漆|煤|料|水|耗材|溶剂|溶液)'
-                    )::bigint AS aiq_implausible_equipment_unit
+                          AND item_name !~ :consumable_pat
+                    )::bigint AS aiq_implausible_equipment_unit,
+                    (
+                        SELECT count(*)
+                        FROM dom_award_lines
+                        WHERE notice_type IN ('termination', 'failure')
+                          AND superseded_reason = 'higher_stage'
+                    )::bigint AS terminated_suppressed_higher_stage,
+                    (
+                        SELECT count(*)
+                        FROM dom_award_item_quotes q
+                        JOIN dom_facts pf ON pf.id = q.project_id
+                        JOIN dom_fact_versions pv ON pv.fact_id = pf.id AND pv.version = pf.current_version
+                        WHERE q.is_project_active
+                          AND pv.content->>'stage' IN ('terminated', 'failed')
+                    )::bigint AS aiq_active_on_terminated_project
             """),
-            filt_params,
+            {**filt_params, "consumable_pat": f"({_MASS_VOLUME_CONSUMABLE_ITEM_RE.pattern})"},
         ).one()
         if int(aiq_chk[0] or 0) > 0:
             failures.append(f"dom_award_item_quotes project_id_drift={int(aiq_chk[0])}")
@@ -2161,6 +2183,10 @@ def check_inv07_parity_replay_and_smoke(
             failures.append(f"dom_award_item_quotes invalid_comparable={int(aiq_chk[1])}")
         if int(aiq_chk[2] or 0) > 0:
             failures.append(f"dom_award_item_quotes implausible_equipment_unit={int(aiq_chk[2])}")
+        if int(aiq_chk[3] or 0) > 0:
+            failures.append(f"dom_award_lines terminated_suppressed_higher_stage={int(aiq_chk[3])}")
+        if int(aiq_chk[4] or 0) > 0:
+            failures.append(f"dom_award_item_quotes active_on_terminated_project={int(aiq_chk[4])}")
     pg_deduped_count = pg_active_count - pg_effective_content_dups
 
     os_active_count: int | None = None
@@ -3434,6 +3460,12 @@ def check_inv10_metamorphic_cross_surface(
         multilot_conservation_count = len(multilot_violations)
         if multilot_conservation_count > 0:
             failures.append(f"multilot_award_conservation_violations={multilot_conservation_count}")
+
+        winner_over_award = find_winner_price_over_award_violations(
+            conn, excluded_sources=excluded_sources, limit=25,
+        )
+        if winner_over_award:
+            failures.append(f"winner_price_over_award_violations={len(winner_over_award)}")
 
         top100_pg = conn.execute(
             text(f"""

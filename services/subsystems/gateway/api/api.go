@@ -30,6 +30,9 @@ var ErrNotWired = errors.New("gateway：对象页适配器未接入")
 // ErrNotFound 表示对象或证据不存在（按所用口径）。
 var ErrNotFound = errors.New("gateway：对象或证据不存在")
 
+// ErrSourceRightsDenied 表示目标公告或对象的来源权利已被撤销或拒绝访问。
+var ErrSourceRightsDenied = errors.New("gateway：来源权利被拒绝")
+
 // 视角（契约 View）。
 const (
 	ViewCurrent    = "current"

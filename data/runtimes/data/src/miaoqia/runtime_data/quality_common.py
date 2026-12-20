@@ -478,3 +478,130 @@ def find_multilot_award_conservation_violations(
                         if len(violations) >= limit:
                             break
     return violations
+
+
+def find_reopened_or_terminated_winner_leaks(
+    conn,
+    *,
+    excluded_sources: frozenset[str] = frozenset(),
+    limit: int = 25,
+) -> list[dict[str, Any]]:
+    """Detect reopened announced/amended/intent projects or terminated/failed lots leaking winners or award_amount."""
+    excl = sorted(excluded_sources) if excluded_sources else []
+    excl_sql = "AND NOT (f.source_id = ANY(CAST(:excl AS text[])))" if excl else ""
+    params: dict[str, Any] = {"lim": max(1, limit)}
+    if excl:
+        params["excl"] = excl
+    rows = conn.execute(
+        text(f"""
+            SELECT f.id, v.content->>'stage' AS stage, v.content->'lots' AS lots
+            FROM dom_facts f
+            JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+            WHERE f.info_domain = 'INF-PROC'
+              AND f.object_type = 'tendering.procurement_project'
+              AND v.content->>'classification' = 'public'
+              {excl_sql}
+              AND NOT EXISTS (
+                  SELECT 1 FROM dom_fact_retractions fr
+                  WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+              )
+              AND (
+                  (
+                      v.content->>'stage' IN ('announced', 'amended', 'intent')
+                      AND EXISTS (
+                          SELECT 1 FROM jsonb_array_elements(COALESCE(v.content->'lots', '[]'::jsonb)) l
+                          WHERE jsonb_array_length(COALESCE(l->'winners', '[]'::jsonb)) > 0
+                      )
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM jsonb_array_elements(COALESCE(v.content->'lots', '[]'::jsonb)) l
+                      WHERE l->>'status' IN ('terminated', 'failed')
+                        AND (
+                            jsonb_array_length(COALESCE(l->'winners', '[]'::jsonb)) > 0
+                            OR (l ? 'award_amount' AND l->'award_amount' IS NOT NULL)
+                        )
+                  )
+              )
+            ORDER BY f.id ASC
+            LIMIT :lim
+        """),
+        params,
+    ).all()
+    return [
+        {"project_id": str(r[0]), "stage": str(r[1] or ""), "kind": "reopened_or_terminated_winner_leak"}
+        for r in rows
+    ]
+
+
+def find_winner_price_over_award_violations(
+    conn,
+    *,
+    excluded_sources: frozenset[str] = frozenset(),
+    limit: int = 25,
+) -> list[dict[str, Any]]:
+    """Detect single-lot or multi-lot projects where sum(lot.winners[].price) > lot.award_amount * 1.01."""
+    excl = sorted(excluded_sources) if excluded_sources else []
+    excl_sql = "AND NOT (f.source_id = ANY(CAST(:excl AS text[])))" if excl else ""
+    params: dict[str, Any] = {}
+    if excl:
+        params["excl"] = excl
+    rows = conn.execute(
+        text(f"""
+            SELECT f.id, v.content->'lots' AS lots
+            FROM dom_facts f
+            JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+            WHERE f.info_domain = 'INF-PROC'
+              AND f.object_type = 'tendering.procurement_project'
+              AND v.content->>'classification' = 'public'
+              AND v.content->>'stage' IN ('awarded', 'contracted')
+              {excl_sql}
+              AND NOT EXISTS (
+                  SELECT 1 FROM dom_fact_retractions fr
+                  WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+              )
+              AND jsonb_array_length(COALESCE(v.content->'lots', '[]'::jsonb)) > 0
+        """),
+        params,
+    ).all()
+    violations: list[dict[str, Any]] = []
+    for pid, lots in rows:
+        for lot in (lots if isinstance(lots, list) else ()):
+            if not isinstance(lot, dict):
+                continue
+            aw = lot.get("award_amount")
+            wins = lot.get("winners")
+            if not isinstance(aw, dict) or aw.get("currency") != "CNY" or not isinstance(wins, list) or not wins:
+                continue
+            try:
+                aw_val = Decimal(str(aw["value"]))
+            except (InvalidOperation, KeyError, TypeError):
+                continue
+            if aw_val <= 0:
+                continue
+            w_sum = Decimal(0)
+            w_priced = 0
+            for w in wins:
+                if not isinstance(w, dict):
+                    continue
+                pr = w.get("price")
+                if not isinstance(pr, dict) or pr.get("currency") != "CNY":
+                    continue
+                if w.get("price_kind") not in (None, "", "total"):
+                    continue
+                try:
+                    wv = Decimal(str(pr["value"]))
+                except (InvalidOperation, KeyError, TypeError):
+                    continue
+                if wv > 0:
+                    w_sum += wv
+                    w_priced += 1
+            if w_priced >= 1 and w_sum > aw_val * Decimal("1.01") + Decimal("1.0"):
+                violations.append({
+                    "project_id": str(pid),
+                    "lot_key": str(lot.get("lot_key") or ""),
+                    "lot_award_amount": str(aw_val),
+                    "winner_price_sum": str(w_sum),
+                })
+                if len(violations) >= limit:
+                    return violations
+    return violations

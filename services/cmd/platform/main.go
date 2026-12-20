@@ -472,6 +472,13 @@ func apiHandlers(ctx context.Context, loaded []runtime.Module, envs []*runtime.E
 			break
 		}
 	}
+	public.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		detail := "route not found"
+		if strings.HasPrefix(r.URL.Path, "/v1/watches") {
+			detail = "route not found; use /v1/search/watches (GET/POST), /v1/search/watches/{watchID}, or /v1/search/watches/{watchID}/hits"
+		}
+		writePlatformProblemDetail(w, http.StatusNotFound, "not_found", detail)
+	})
 	issuer := os.Getenv("MIAOQIA_GATEWAY_ISSUER")
 	pub, err := gateway.Public(ctx, issuer, os.Getenv("MIAOQIA_GATEWAY_AUDIENCE"), public, resolver)
 	if err != nil {
@@ -489,7 +496,7 @@ func apiHandlers(ctx context.Context, loaded []runtime.Module, envs []*runtime.E
 	}
 	basePub := pub
 	pub = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/openapi.json" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		if (r.URL.Path == "/openapi.json" || r.URL.Path == "/v1/openapi.json") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.Header().Set("Cache-Control", "public, max-age=300")
 			w.WriteHeader(http.StatusOK)

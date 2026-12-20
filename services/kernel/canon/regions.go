@@ -660,6 +660,13 @@ func SourceDefaultRegion(sourceID string) string {
 	return regSourceDefault[strings.TrimSpace(sourceID)]
 }
 
+// IsValidRegionCode6 reports whether code6 is a valid 6-digit GB/T 2260 region code
+// (exact code, valid prefecture prefix, or valid province prefix).
+func IsValidRegionCode6(code6 string) bool {
+	ensureInit()
+	return normalizeCode6Hierarchy(strings.TrimSpace(code6)) != ""
+}
+
 func normalizeCode6Hierarchy(code6 string) string {
 	if !IsSixDigits(code6) {
 		return ""

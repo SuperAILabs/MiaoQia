@@ -444,6 +444,10 @@ func (p PublicData) readFact(ctx context.Context, id string, basis dataread.Basi
 		err = p.Data.GetFact(ctx, id, basis, version, &res)
 	}
 	if err != nil {
+		var de *dataread.Error
+		if errors.As(err, &de) && de.Status == 403 {
+			return nil, fmt.Errorf("%w: %w", api.ErrSourceRightsDenied, err)
+		}
 		return nil, err
 	}
 	if res == nil || len(res.Fact) == 0 || string(res.Fact) == "null" {

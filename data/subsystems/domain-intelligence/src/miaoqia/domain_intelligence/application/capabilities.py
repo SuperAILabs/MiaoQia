@@ -299,8 +299,10 @@ class DomainCapabilitiesReader:
                         percentile_disc(0.05) WITHIN GROUP (ORDER BY c.published_at)
                             FILTER (WHERE c.notice_type IN ('award', 'contract')) AS dense_window_start
                     FROM dom_proc_notices_current c
+                    LEFT JOIN dom_project_cluster_members cm ON cm.fact_id = c.fact_id
                     CROSS JOIN LATERAL unnest(c.categories) AS cat
                     WHERE c.source_id = ANY(CAST(:approved_ids AS text[]))
+                      AND NOT COALESCE(cm.is_content_dup, false)
                       AND NOT EXISTS (
                           SELECT 1 FROM dom_fact_retractions fr
                           WHERE fr.fact_id = c.fact_id

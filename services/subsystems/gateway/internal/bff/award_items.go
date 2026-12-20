@@ -139,13 +139,8 @@ func normalizeAwardItemRegion(raw string) (string, error) {
 	if code == "" || code == "000000" || code == "100000" {
 		return "", nil
 	}
-	if len(code) != 6 {
-		return "", &Error{Status: 400, Code: "invalid_request", Detail: "region 参数无效，请传入 6 位行政区划代码或省市名称（如 330000、浙江、浙江省）"}
-	}
-	for i := 0; i < 6; i++ {
-		if code[i] < '0' || code[i] > '9' {
-			return "", &Error{Status: 400, Code: "invalid_request", Detail: "region 参数无效，请传入 6 位行政区划代码或省市名称（如 330000、浙江、浙江省）"}
-		}
+	if !canon.IsValidRegionCode6(code) {
+		return "", &Error{Status: 400, Code: "invalid_request", Detail: "region 参数无效，请传入有效的 6 位 GB/T 2260 行政区划代码或省市名称（如 330000、浙江、浙江省）"}
 	}
 	return code, nil
 }

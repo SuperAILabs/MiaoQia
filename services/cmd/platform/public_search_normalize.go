@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/superailabs/miaoqia/services/kernel/canon"
 	"github.com/superailabs/miaoqia/services/subsystems/search"
 	searchapi "github.com/superailabs/miaoqia/services/subsystems/search/api"
 )
@@ -400,12 +401,12 @@ func validatePublicQueryDetail(q searchapi.PublicQuery) string {
 			}
 		}
 	}
-	if q.Region != "" && !search.IsSixDigits(q.Region) {
-		return fmt.Sprintf("query.region=%q 无效，请传入6位行政区划代码或有效的省/市/区县/大区名称（如 安徽省、合肥、长三角）", q.Region)
+	if q.Region != "" && !canon.IsValidRegionCode6(q.Region) {
+		return fmt.Sprintf("query.region=%q 无效，请传入有效的6位GB/T 2260行政区划代码或省/市/区县/大区名称（如 安徽省、合肥、长三角）", q.Region)
 	}
 	for idx, reg := range q.Regions {
-		if !search.IsSixDigits(reg) {
-			return fmt.Sprintf("query.regions[%d]=%q 无效，请传入6位行政区划代码或有效的省/市/区县/大区名称（如 安徽省、合肥、长三角）", idx, reg)
+		if !canon.IsValidRegionCode6(reg) {
+			return fmt.Sprintf("query.regions[%d]=%q 无效，请传入有效的6位GB/T 2260行政区划代码或省/市/区县/大区名称（如 安徽省、合肥、长三角）", idx, reg)
 		}
 	}
 	for _, spec := range []struct {

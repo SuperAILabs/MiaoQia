@@ -366,6 +366,8 @@ func (s *Service) resolve(ctx context.Context, id string, basis api.Basis) (*api
 	switch {
 	case errors.Is(err, api.ErrNotFound):
 		return nil, failure(404, "object_not_found")
+	case errors.Is(err, api.ErrSourceRightsDenied):
+		return nil, failure(403, "source_rights_denied")
 	case err != nil:
 		if !errors.Is(err, api.ErrNotWired) {
 			s.logger().WarnContext(ctx, "对象解析失败", "error", err)
@@ -503,6 +505,8 @@ func (s *Service) GetNotice(ctx context.Context, noticeID, viewName, key string)
 	switch {
 	case errors.Is(err, api.ErrNotFound):
 		return nil, failure(404, "object_not_found")
+	case errors.Is(err, api.ErrSourceRightsDenied):
+		return nil, failure(403, "source_rights_denied")
 	case err != nil:
 		if !errors.Is(err, api.ErrNotWired) {
 			s.logger().WarnContext(ctx, "公告读取失败", "notice_id", noticeID, "error", err)

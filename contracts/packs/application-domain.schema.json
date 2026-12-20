@@ -2062,6 +2062,9 @@
             "authorization_required": {
               "type": "boolean"
             },
+            "sme_reserved": {
+              "type": "boolean"
+            },
             "sme_policy": {
               "type": "string",
               "minLength": 1,

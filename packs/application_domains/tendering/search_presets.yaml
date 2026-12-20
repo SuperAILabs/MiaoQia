@@ -177,7 +177,7 @@ search_presets:
         kind: notice
         domain: INF-PROC
         trading_systems: [government_procurement]
-        sme_policy: 中小企业
+        sme_reserved: true
         exclude_project_stages: [awarded, contracted, terminated, failed, candidate_published]
       time_windows:
         deadline_from_offset_days: 0

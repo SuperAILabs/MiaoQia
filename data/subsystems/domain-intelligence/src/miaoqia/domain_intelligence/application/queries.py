@@ -2168,7 +2168,27 @@ class Queries:
             rows = conn.execute(
                 text(f"""
                     WITH buyer_lines AS MATERIALIZED (
-                        SELECT al.*
+                        SELECT
+                            al.cluster_id,
+                            al.fact_id,
+                            al.fact_version,
+                            al.source_id,
+                            al.notice_type,
+                            al.buyer_name,
+                            al.project_id,
+                            al.project_stage,
+                            al.region_code,
+                            al.categories,
+                            al.amount_evidence_ref,
+                            al.published_at,
+                            al.observed_at,
+                            al.is_project_active,
+                            al.stage_rank,
+                            al.lot_key_norm,
+                            al.lot_name,
+                            al.budget_cny,
+                            al.max_price_cny,
+                            al.is_budget_active
                         FROM dom_award_lines al
                         {cut_join}
                         WHERE al.buyer_org_id = ANY(CAST(:oids AS text[]))
@@ -2176,7 +2196,27 @@ class Queries:
                           AND al.source_id = ANY(:sources)
                           {cut_where}
                         UNION ALL
-                        SELECT al.*
+                        SELECT
+                            al.cluster_id,
+                            al.fact_id,
+                            al.fact_version,
+                            al.source_id,
+                            al.notice_type,
+                            al.buyer_name,
+                            al.project_id,
+                            al.project_stage,
+                            al.region_code,
+                            al.categories,
+                            al.amount_evidence_ref,
+                            al.published_at,
+                            al.observed_at,
+                            al.is_project_active,
+                            al.stage_rank,
+                            al.lot_key_norm,
+                            al.lot_name,
+                            al.budget_cny,
+                            al.max_price_cny,
+                            al.is_budget_active
                         FROM dom_award_lines al
                         {cut_join}
                         WHERE al.buyer_org_ids && CAST(:oids AS text[])
@@ -2233,7 +2273,10 @@ class Queries:
                         c.brands AS cur_brands,
                         c.budget_cny AS cur_budget_cny,
                         c.award_amount_cny AS cur_award_amount_cny,
-                        dv.content AS content
+                        dv.content->'buyer'->'prov'->>'evidence_ref' AS buyer_ev_ref,
+                        dv.content->'project_owner'->'prov'->>'evidence_ref' AS owner_ev_ref,
+                        dv.content->'title'->'prov'->>'evidence_ref' AS title_ev_ref,
+                        dv.content->'title'->>'value' AS dv_title_val
                     FROM top_rows tr
                     JOIN dom_facts df
                       ON df.id = tr.fact_id AND df.info_domain = 'INF-PROC' AND df.object_type = 'tendering.notice'
@@ -2248,15 +2291,43 @@ class Queries:
                 q_params,
             ).mappings().all()
 
+            missing_ev_fids = [
+                str(r["fact_id"])
+                for r in rows
+                if not (
+                    r["buyer_ev_ref"]
+                    or r["owner_ev_ref"]
+                    or r["title_ev_ref"]
+                    or r["amount_evidence_ref"]
+                )
+            ]
+            fallback_contents: dict[str, dict] = {}
+            if missing_ev_fids:
+                fb_rows = conn.execute(
+                    text("""
+                        SELECT df.id AS fact_id, dv.content AS content
+                        FROM dom_facts df
+                        JOIN dom_fact_versions dv
+                          ON dv.fact_id = df.id AND dv.version = df.current_version
+                        WHERE df.id = ANY(CAST(:fids AS text[]))
+                    """),
+                    {"fids": missing_ev_fids},
+                ).mappings().all()
+                fallback_contents = {
+                    str(fr["fact_id"]): fr["content"]
+                    for fr in fb_rows
+                    if isinstance(fr["content"], dict)
+                }
+
         items: list[dict] = []
         for r in rows:
-            content = r["content"] if isinstance(r["content"], dict) else {}
+            fid_str = str(r["fact_id"])
             ev_ref = (
-                _prov_ev_ref(content.get("buyer"))
-                or _prov_ev_ref(content.get("project_owner"))
-                or _prov_ev_ref(content.get("title"))
+                r["buyer_ev_ref"]
+                or r["owner_ev_ref"]
+                or r["title_ev_ref"]
                 or r["amount_evidence_ref"]
-                or _first_valid_ev_ref(content)
+                or _first_valid_ev_ref(fallback_contents.get(fid_str) or {})
             )
             if not (isinstance(ev_ref, str) and _STRICT_EV_ID_RE.fullmatch(ev_ref)):
                 continue
@@ -2264,9 +2335,8 @@ class Queries:
             if not obs_iso:
                 continue
             title = (r["cur_title"] or "").strip() if isinstance(r["cur_title"], str) else ""
-            if not title and isinstance(content.get("title"), dict):
-                t_val = content["title"].get("value")
-                title = t_val.strip() if isinstance(t_val, str) else ""
+            if not title and isinstance(r["dv_title_val"], str):
+                title = r["dv_title_val"].strip()
             item: dict = {
                 "notice_id": str(r["fact_id"]),
                 "notice_version": int(r["fact_version"]),

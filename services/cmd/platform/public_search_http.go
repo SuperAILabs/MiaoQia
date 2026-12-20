@@ -112,7 +112,7 @@ func publicAnalyticsHandler(analyzer searchapi.PublicAnalyzer, authzChecker iden
 			return
 		}
 		if input.Query == nil {
-			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", "缺少必填字段 query")
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", "缺少必填字段 query（请使用 {\"query\": {\"kind\": \"notice\", \"domain\": \"INF-PROC\", ...}} 嵌套结构）")
 			return
 		}
 		if analyzer == nil {
@@ -184,7 +184,7 @@ func publicSearchHandler(searcher searchapi.PublicSearcher, authzChecker identit
 			return
 		}
 		if input.Query == nil {
-			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", "缺少必填字段 query")
+			writePlatformProblemDetail(w, http.StatusBadRequest, "invalid_search_request", "缺少必填字段 query（请使用 {\"query\": {\"kind\": \"notice\", \"domain\": \"INF-PROC\", ...}} 嵌套结构）")
 			return
 		}
 		if searcher == nil {
