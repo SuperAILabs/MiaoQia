@@ -43,6 +43,13 @@ def _norm_pos_rank(raw: object) -> int | None:
     return None
 
 
+_WINNER_STAGE_PRIORITY: dict[str, int] = {
+    "candidate": 1,
+    "award": 2,
+    "contract": 3,
+}
+
+
 class BidderMergePolicy:
     """Cohesive domain rules for merging duplicate candidate and winner bid_result rows within a lot."""
 
@@ -123,6 +130,7 @@ class BidderMergePolicy:
         incoming: dict,
         *,
         allow_rank_upgrade: bool = False,
+        incoming_supersedes_price: bool = False,
     ) -> tuple[dict, bool]:
         updated = dict(prev)
         changed = False
@@ -134,14 +142,20 @@ class BidderMergePolicy:
                 updated["rank"] = inc_rank
                 changed = True
 
-        if cls.has_usable_total_price(incoming) and not cls.has_usable_total_price(updated):
-            updated["price"] = incoming["price"]
+        if cls.has_usable_total_price(incoming) and (
+            incoming_supersedes_price or not cls.has_usable_total_price(updated)
+        ):
+            if updated.get("price") != incoming["price"]:
+                updated["price"] = incoming["price"]
+                changed = True
             for pk in ("price_kind", "price_kind_prov"):
                 if pk in incoming:
-                    updated[pk] = incoming[pk]
-                else:
+                    if updated.get(pk) != incoming[pk]:
+                        updated[pk] = incoming[pk]
+                        changed = True
+                elif pk in updated:
                     updated.pop(pk, None)
-            changed = True
+                    changed = True
         elif not cls.has_usable_total_price(updated) and updated.get("price") is None and isinstance(incoming.get("price"), dict):
             updated["price"] = incoming["price"]
             for pk in ("price_kind", "price_kind_prov"):
@@ -246,6 +260,7 @@ class BidderMergePolicy:
         incoming: dict,
         *,
         is_flattened_default_award: bool = False,
+        source_stage: str = "award",
     ) -> None:
         bidder_name = ((incoming.get("bidder") or {}).get("name_raw") or "").strip()
         norm_w_key = cls.canonical_lead_org_key(
@@ -258,8 +273,19 @@ class BidderMergePolicy:
                 candidate["price"] = derived
                 candidate["price_kind"] = "total"
         existing_idx = index_by_key.get(norm_w_key) if norm_w_key else None
+        inc_prio = _WINNER_STAGE_PRIORITY.get(source_stage, 2)
         if existing_idx is not None:
-            updated, changed = cls._merge_entry_fields(winners[existing_idx], candidate, allow_rank_upgrade=False)
+            prev_prio = _WINNER_STAGE_PRIORITY.get(str(winners[existing_idx].get("_source_stage") or "award"), 2)
+            supersedes_price = inc_prio > prev_prio
+            updated, changed = cls._merge_entry_fields(
+                winners[existing_idx],
+                candidate,
+                allow_rank_upgrade=False,
+                incoming_supersedes_price=supersedes_price,
+            )
+            if supersedes_price:
+                updated["_source_stage"] = source_stage
+                changed = True
             if changed:
                 winners[existing_idx] = updated
             return
@@ -267,11 +293,96 @@ class BidderMergePolicy:
         if br_key in win_seen:
             return
         win_seen.add(br_key)
+        candidate["_source_stage"] = source_stage
         if norm_w_key:
             index_by_key[norm_w_key] = len(winners)
         if is_flattened_default_award:
             flat_indices.add(len(winners))
         winners.append(candidate)
+
+    @classmethod
+    def merge_contract_supplier_row(
+        cls,
+        winners: list[dict],
+        index_by_key: dict[str, int],
+        win_seen: set[tuple],
+        *,
+        entry_id: str,
+        supplier: dict,
+        ctr_price: dict | None,
+        ctr_pk: str | None,
+        ctr_pk_prov: dict | None,
+        ctr_items: list | None,
+        row_id_fn,
+    ) -> None:
+        """SSOT merge for a contract notice supplier into lot winners (contract supersedes award, never sums)."""
+        sup_name = (supplier.get("name_raw") or "").strip()
+        if not sup_name:
+            return
+        norm_sup_key = cls.canonical_lead_org_key(sup_name)
+        existing_idx = index_by_key.get(norm_sup_key) if norm_sup_key else None
+        if existing_idx is None:
+            for idx_w, w in enumerate(winners):
+                wn = ((w.get("bidder") or {}).get("name_raw") or "").strip()
+                if wn == sup_name or wn.startswith((sup_name + "（", sup_name + "(")):
+                    existing_idx = idx_w
+                    break
+        if existing_idx is not None:
+            prev_w = winners[existing_idx]
+            updated = dict(prev_w)
+            changed = False
+            prev_prio = _WINNER_STAGE_PRIORITY.get(str(prev_w.get("_source_stage") or "award"), 2)
+            # Contract supersedes award when it carries a positive usable total price (never adds).
+            if ctr_price is not None and (
+                not cls.has_usable_total_price(updated)
+                or (_WINNER_STAGE_PRIORITY["contract"] > prev_prio and _positive_cny_decimal(ctr_price) is not None)
+            ):
+                if updated.get("price") != ctr_price:
+                    updated["price"] = ctr_price
+                    changed = True
+                if ctr_pk and isinstance(ctr_pk_prov, dict):
+                    updated["price_kind"] = ctr_pk
+                    updated["price_kind_prov"] = ctr_pk_prov
+                    changed = True
+                updated["_source_stage"] = "contract"
+            if not updated.get("awarded_items") and ctr_items:
+                updated["awarded_items"] = ctr_items
+                changed = True
+            if changed:
+                winners[existing_idx] = updated
+            return
+        br_key = ("contract_supplier", sup_name, None)
+        if br_key in win_seen:
+            return
+        win_seen.add(br_key)
+        if norm_sup_key:
+            index_by_key[norm_sup_key] = len(winners)
+        win_entry: dict = {
+            "id": row_id_fn(f"{entry_id}|{sup_name}"),
+            "stage": "award",
+            "is_winner": True,
+            "bidder": supplier,
+            "_source_stage": "contract",
+        }
+        if ctr_price is not None:
+            win_entry["price"] = ctr_price
+            if ctr_pk and isinstance(ctr_pk_prov, dict):
+                win_entry["price_kind"] = ctr_pk
+                win_entry["price_kind_prov"] = ctr_pk_prov
+        if ctr_items:
+            win_entry["awarded_items"] = ctr_items
+        winners.append(win_entry)
+
+    @staticmethod
+    def strip_internal_winner_keys(winners: list[dict]) -> list[dict]:
+        """Remove private merge metadata (_source_stage) before emitting contract JSON."""
+        out: list[dict] = []
+        for w in winners:
+            if "_source_stage" in w:
+                out.append({k: v for k, v in w.items() if k != "_source_stage"})
+            else:
+                out.append(w)
+        return out
 
     @staticmethod
     def _strip_cand_internal_keys(c: dict) -> dict:

@@ -794,50 +794,19 @@ def _merge_lot_member_fields(
             if isinstance(contract.get("items"), list) and contract.get("items")
             else _map_lot_items_to_awarded_items(l.get("items"))
         )
-        if sup_name:
-            norm_sup_key = _canonical_lead_org_key(sup_name)
-            existing_idx = entry["_win_by_name"].get(norm_sup_key) if norm_sup_key else None
-            if existing_idx is None:
-                for idx_w, w in enumerate(entry["_winners"]):
-                    wn = ((w.get("bidder") or {}).get("name_raw") or "").strip()
-                    if wn == sup_name or wn.startswith((sup_name + "（", sup_name + "(")):
-                        existing_idx = idx_w
-                        break
-            if existing_idx is not None:
-                prev_w = entry["_winners"][existing_idx]
-                updated = dict(prev_w)
-                changed = False
-                if not BidderMergePolicy.has_usable_total_price(updated) and ctr_price is not None:
-                    updated["price"] = ctr_price
-                    if ctr_pk:
-                        updated["price_kind"] = ctr_pk
-                        updated["price_kind_prov"] = contract["amount_kind_prov"]
-                    changed = True
-                if not updated.get("awarded_items") and ctr_items:
-                    updated["awarded_items"] = ctr_items
-                    changed = True
-                if changed:
-                    entry["_winners"][existing_idx] = updated
-            else:
-                br_key = ("contract_supplier", sup_name, None)
-                if br_key not in entry["_win_seen"]:
-                    entry["_win_seen"].add(br_key)
-                    if norm_sup_key:
-                        entry["_win_by_name"][norm_sup_key] = len(entry["_winners"])
-                    win_entry: dict = {
-                        "id": _deterministic_bdr_id(f"{entry['id']}|{sup_name}"),
-                        "stage": "award",
-                        "is_winner": True,
-                        "bidder": sup,
-                    }
-                    if ctr_price is not None:
-                        win_entry["price"] = ctr_price
-                        if ctr_pk:
-                            win_entry["price_kind"] = ctr_pk
-                            win_entry["price_kind_prov"] = contract["amount_kind_prov"]
-                    if ctr_items:
-                        win_entry["awarded_items"] = ctr_items
-                    entry["_winners"].append(win_entry)
+        if isinstance(sup, dict):
+            BidderMergePolicy.merge_contract_supplier_row(
+                entry["_winners"],
+                entry["_win_by_name"],
+                entry["_win_seen"],
+                entry_id=entry["id"],
+                supplier=sup,
+                ctr_price=ctr_price,
+                ctr_pk=ctr_pk,
+                ctr_pk_prov=contract.get("amount_kind_prov") if isinstance(contract.get("amount_kind_prov"), dict) else None,
+                ctr_items=ctr_items,
+                row_id_fn=_deterministic_bdr_id,
+            )
         if contract.get("amount_kind") not in ("ceiling", "estimated"):
             c_amt = contract.get("amount")
             c_dec = _cny_decimal(c_amt)
@@ -1633,6 +1602,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
             entry["deadlines"] = ddls
         if cands and not is_ended_lot:
             entry["candidates"] = cands
+        wins = BidderMergePolicy.strip_internal_winner_keys(wins)
         if wins and not is_ended_lot:
             entry["winners"] = wins
         if shorts and not is_ended_lot:

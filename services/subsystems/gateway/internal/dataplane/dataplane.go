@@ -2239,14 +2239,12 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 			candidates = appendExpandedBidders(candidates, seenCandidates, stampedCands, true)
 		}
 		if !dupMultiWinnerLot {
-			if aw, ok := lot["award_amount"].(map[string]any); ok {
-				if val, ok := aw["value"].(string); ok && strings.TrimSpace(val) != "" {
-					lotAwards = append(lotAwards, aw)
-				}
+			if aw, ok := lot["award_amount"].(map[string]any); ok && isPositiveMoneyMap(aw) {
+				lotAwards = append(lotAwards, aw)
 			}
 		}
 		if mp, ok := lot["max_price"].(map[string]any); ok {
-			if val, ok := mp["value"].(string); ok && strings.TrimSpace(val) != "" {
+			if isPositiveMoneyMap(mp) {
 				lotMaxPrices = append(lotMaxPrices, mp)
 			} else {
 				allLotsHaveMaxPrice = false
@@ -2272,22 +2270,34 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	}
 }
 
+func isPositiveMoneyMap(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	val, ok := m["value"].(string)
+	if !ok {
+		return false
+	}
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return false
+	}
+	r, okRat := new(big.Rat).SetString(trimmed)
+	return okRat && r.Sign() > 0
+}
+
 func extractNoticeMoney(raw map[string]any, key string) (map[string]any, bool) {
 	if raw == nil {
 		return nil, false
 	}
-	if m, ok := raw[key].(map[string]any); ok {
-		if val, ok := m["value"].(string); ok && strings.TrimSpace(val) != "" {
-			return m, true
-		}
+	if m, ok := raw[key].(map[string]any); ok && isPositiveMoneyMap(m) {
+		return m, true
 	}
 	rawLots, _ := raw["lots"].([]any)
 	if len(rawLots) == 1 {
 		if lot0, ok := rawLots[0].(map[string]any); ok {
-			if m, ok := lot0[key].(map[string]any); ok {
-				if val, ok := m["value"].(string); ok && strings.TrimSpace(val) != "" {
-					return m, true
-				}
+			if m, ok := lot0[key].(map[string]any); ok && isPositiveMoneyMap(m) {
+				return m, true
 			}
 		}
 		return nil, false
@@ -2300,11 +2310,7 @@ func extractNoticeMoney(raw map[string]any, key string) (map[string]any, bool) {
 				return nil, false
 			}
 			m, ok := lot[key].(map[string]any)
-			if !ok {
-				return nil, false
-			}
-			val, ok := m["value"].(string)
-			if !ok || strings.TrimSpace(val) == "" {
+			if !ok || !isPositiveMoneyMap(m) {
 				return nil, false
 			}
 			vals = append(vals, m)
@@ -2398,6 +2404,7 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 	ppLotsSlice, _ := rawPPLots.([]any)
 	var winners []any
 	winnerIdxByName := map[string]int{}
+	winnerStages := map[string]string{}
 	seenWinIDs := map[string]bool{}
 	var candidates []any
 	candIdxsByName := map[string][]int{}
@@ -2491,18 +2498,16 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 				lotLK, lotLN := resolveNoticeLotMeta(nTitle, len(rawLots), lot)
 				lotWins, lotCands := collectNoticeLotWinnersForSummary(n.raw, lot, len(rawLots), &awardPrices, seenWinnerPriceKeys)
 				if len(lotWins) > 0 {
-					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, stampLotMetadataOnBidRows(lotWins, lotLK, lotLN))
+					winners = appendAggregatedWinnersWithStage(winners, winnerIdxByName, seenWinIDs, winnerStages, stampLotMetadataOnBidRows(lotWins, lotLK, lotLN), "award", true)
 				}
 				appendFoldedLotCands(stampLotMetadataOnBidRows(lotCands, lotLK, lotLN))
 			}
 			if len(awardPrices) == noticePriceCountBefore {
-				if aw, ok := n.raw["award_amount"].(map[string]any); ok {
-					if val, ok := aw["value"].(string); ok && strings.TrimSpace(val) != "" {
-						aKey := normMoneyKey(aw)
-						if !seenAwardTopAmts[aKey] {
-							seenAwardTopAmts[aKey] = true
-							awardTopAmounts = append(awardTopAmounts, aw)
-						}
+				if aw, ok := n.raw["award_amount"].(map[string]any); ok && isPositiveMoneyMap(aw) {
+					aKey := normMoneyKey(aw)
+					if !seenAwardTopAmts[aKey] {
+						seenAwardTopAmts[aKey] = true
+						awardTopAmounts = append(awardTopAmounts, aw)
 					}
 				}
 			}
@@ -2554,23 +2559,22 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 							}
 						}
 					}
-					winners = appendAggregatedWinners(winners, winnerIdxByName, seenWinIDs, []any{synWin})
+					winners = appendAggregatedWinnersWithStage(winners, winnerIdxByName, seenWinIDs, winnerStages, []any{synWin}, "contract", false)
 				}
 			}
 			if ak != "ceiling" && ak != "estimated" {
-				if amt, ok := ctr["amount"].(map[string]any); ok {
+				if amt, ok := ctr["amount"].(map[string]any); ok && isPositiveMoneyMap(amt) {
 					cur, _ := amt["currency"].(string)
-					if val, ok := amt["value"].(string); ok && strings.TrimSpace(val) != "" {
-						key := strings.TrimSpace(cur) + "|" + strings.TrimSpace(val)
-						if r, okRat := new(big.Rat).SetString(strings.TrimSpace(val)); okRat {
-							s := r.FloatString(6)
-							s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
-							key = strings.TrimSpace(cur) + "|" + s
-						}
-						if !seenContractAmts[key] {
-							seenContractAmts[key] = true
-							contractAmounts = append(contractAmounts, amt)
-						}
+					val, _ := amt["value"].(string)
+					key := strings.TrimSpace(cur) + "|" + strings.TrimSpace(val)
+					if r, okRat := new(big.Rat).SetString(strings.TrimSpace(val)); okRat {
+						s := r.FloatString(6)
+						s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+						key = strings.TrimSpace(cur) + "|" + s
+					}
+					if !seenContractAmts[key] {
+						seenContractAmts[key] = true
+						contractAmounts = append(contractAmounts, amt)
 					}
 				}
 			}

@@ -604,60 +604,14 @@ class ResultNoticeExtractor:
     )
 
     def _fold_same_rank_candidate_consortiums(self, results: list[dict]) -> list[dict]:
-        """Fold same-rank multi-row candidate entries sharing blank prices or consortium cues into lead + consortium_members."""
-        if len(results) < 2:
-            return results
-        by_rank: dict[int, list[int]] = {}
-        for idx, res in enumerate(results):
-            r = res.get("rank")
-            if isinstance(r, int) and r >= 1 and res.get("stage") == "candidate":
-                by_rank.setdefault(r, []).append(idx)
-        skip_idxs: set[int] = set()
-        for idxs in by_rank.values():
-            if len(idxs) < 2:
-                continue
-            group = [results[i] for i in idxs]
-            all_no_price = all("price" not in g for g in group)
-            has_consortium_cue = any(bool(g.get("consortium_members")) for g in group)
-            prices = {
-                dn
-                for g in group
-                if isinstance(g.get("price"), dict)
-                and (dn := _dec_norm((g.get("price") or {}).get("value")) or (str((g.get("price") or {}).get("value")).strip() if (g.get("price") or {}).get("value") is not None else None))
-            }
-            shared_same_price = len(prices) == 1 and all("price" in g for g in group)
-            if not (all_no_price or has_consortium_cue or shared_same_price):
-                continue
-            if len(prices) > 1:
-                continue
-            lead = results[idxs[0]]
-            lead_name = ((lead.get("bidder") or {}).get("name_raw") or "").strip()
-            seen = {(clean_org_name(lead_name) or lead_name).lower()} if lead_name else set()
-            members = list(lead.get("consortium_members") or ())
-            for m in members:
-                if isinstance(m, dict):
-                    mn = (m.get("name_raw") or "").strip()
-                    if mn:
-                        seen.add((clean_org_name(mn) or mn).lower())
-            for extra_idx in idxs[1:]:
-                skip_idxs.add(extra_idx)
-                eb = results[extra_idx].get("bidder")
-                if isinstance(eb, dict):
-                    en = (eb.get("name_raw") or "").strip()
-                    ek = (clean_org_name(en) or en).lower()
-                    if en and ek not in seen:
-                        seen.add(ek)
-                        members.append(eb)
-                for em in results[extra_idx].get("consortium_members") or ():
-                    if isinstance(em, dict):
-                        mn = (em.get("name_raw") or "").strip()
-                        mk = (clean_org_name(mn) or mn).lower()
-                        if mn and mk not in seen:
-                            seen.add(mk)
-                            members.append(em)
-            if members:
-                lead["consortium_members"] = members
-        return [r for idx, r in enumerate(results) if idx not in skip_idxs]
+        """Delegate same-rank consortium folding to the shared SDK helper."""
+        from miaoqia.sdk.canon.bidder_merge import fold_same_rank_candidate_consortiums
+
+        return fold_same_rank_candidate_consortiums(
+            results,
+            fold_shared_same_price=True,
+            price_norm_fn=_dec_norm,
+        )
 
     def _append_cell_org_results(
         self,

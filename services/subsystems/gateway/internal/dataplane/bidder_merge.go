@@ -500,7 +500,45 @@ func dedupeSingleLotWinners(rawEntries []any) []any {
 	return out
 }
 
-func appendAggregatedWinners(dst []any, idxByName map[string]int, seenIDs map[string]bool, rawEntries []any) []any {
+func hasDistinctExplicitLotKeys(prev, incoming map[string]any) bool {
+	incLK, _ := incoming["lot_key"].(string)
+	incLK = strings.TrimSpace(incLK)
+	if incLK == "" || incLK == "all" {
+		return false
+	}
+	prevHasExplicit := false
+	if rawLKs, ok := prev["lot_keys"].([]string); ok {
+		for _, k := range rawLKs {
+			kk := strings.TrimSpace(k)
+			if kk != "" && kk != "all" {
+				if kk == incLK {
+					return false
+				}
+				prevHasExplicit = true
+			}
+		}
+	}
+	if prevLK, ok := prev["lot_key"].(string); ok {
+		pk := strings.TrimSpace(prevLK)
+		if pk != "" && pk != "all" {
+			if pk == incLK {
+				return false
+			}
+			prevHasExplicit = true
+		}
+	}
+	return prevHasExplicit
+}
+
+func appendAggregatedWinnersWithStage(
+	dst []any,
+	idxByName map[string]int,
+	seenIDs map[string]bool,
+	winnerStages map[string]string,
+	rawEntries []any,
+	sourceStage string,
+	allowDistinctLotSum bool,
+) []any {
 	for _, entryRaw := range rawEntries {
 		entry, ok := entryRaw.(map[string]any)
 		if !ok {
@@ -522,15 +560,29 @@ func appendAggregatedWinners(dst []any, idxByName map[string]int, seenIDs map[st
 			if prev == nil {
 				continue
 			}
-			if merged, changed := mergeBidRowMissingFields(prev, normalized, leadName, true); changed {
+			prevStage := ""
+			if winnerStages != nil {
+				prevStage = winnerStages[leadName]
+			}
+			// Never sum across different lifecycle stages (contract vs award) even when lot_key strings differ.
+			sameStage := sourceStage == "" || prevStage == "" || prevStage == sourceStage
+			sumPrices := allowDistinctLotSum && sameStage && hasDistinctExplicitLotKeys(prev, normalized)
+			if merged, changed := mergeBidRowMissingFields(prev, normalized, leadName, sumPrices); changed {
 				dst[prevIdx] = merged
 			}
 			continue
 		}
 		idxByName[leadName] = len(dst)
+		if winnerStages != nil && sourceStage != "" {
+			winnerStages[leadName] = sourceStage
+		}
 		dst = append(dst, normalized)
 	}
 	return dst
+}
+
+func appendAggregatedWinners(dst []any, idxByName map[string]int, seenIDs map[string]bool, rawEntries []any) []any {
+	return appendAggregatedWinnersWithStage(dst, idxByName, seenIDs, nil, rawEntries, "", true)
 }
 
 func foldSameRankCandidateConsortiums(cands []any) []any {
