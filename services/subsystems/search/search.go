@@ -33,7 +33,10 @@ func Module() runtime.Module {
 			if env.DataScope != "tenant" || env.DB == nil {
 				return
 			}
-			watchAuthz, _ := runtime.Lookup[identityapi.Authorizer](env.Bindings, identityapi.AuthorizerBinding)
+			watchAuthz, ok := runtime.Lookup[identityapi.Authorizer](env.Bindings, identityapi.AuthorizerBinding)
+			if !ok || watchAuthz == nil {
+				panic("search：缺少 " + identityapi.AuthorizerBinding + " 绑定")
+			}
 			srv, err := searchcontract.NewServer(
 				&watchServer{svc: newSavedWatchService(
 					env.DB,

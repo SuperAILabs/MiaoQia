@@ -21,10 +21,16 @@ import (
 	"github.com/superailabs/miaoqia/services/kernel/authz"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/kernel/runtime"
+	identityapi "github.com/superailabs/miaoqia/services/subsystems/identity/api"
 	"github.com/superailabs/miaoqia/services/subsystems/search/api"
 )
 
 func mountSearchRoutesForScope(handle *runtime.Env) *http.ServeMux {
+	if handle.DataScope == "tenant" && handle.Bindings == nil {
+		b := runtime.NewBindings()
+		b.Provide(identityapi.AuthorizerBinding, waveAWatchAuthz{allow: true})
+		handle.Bindings = b
+	}
 	mux := http.NewServeMux()
 	m := Module()
 	m.Routes(handle, mux, nil)

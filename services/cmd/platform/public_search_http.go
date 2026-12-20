@@ -30,7 +30,10 @@ const (
 )
 
 func registerPublicSearchRoutes(env *runtime.Env, public, _ *http.ServeMux) {
-	authzChecker, _ := runtime.Lookup[identityapi.Authorizer](env.Bindings, identityapi.AuthorizerBinding)
+	authzChecker, ok := runtime.Lookup[identityapi.Authorizer](env.Bindings, identityapi.AuthorizerBinding)
+	if !ok || authzChecker == nil {
+		panic("public-search-api：缺少 " + identityapi.AuthorizerBinding + " 绑定")
+	}
 	searcher, _ := runtime.Lookup[searchapi.PublicSearcher](env.Bindings, searchapi.PublicSearchBinding)
 	public.Handle(publicSearchRoute, publicSearchHandlerWithAuthz(searcher, authzChecker))
 	analyzer, _ := runtime.Lookup[searchapi.PublicAnalyzer](env.Bindings, searchapi.PublicAnalyticsBinding)

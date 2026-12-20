@@ -729,13 +729,21 @@ func effectiveFactRegionCode(f *fact) string {
 		}
 	}
 	var sourceID string
-	if rawTags, ok := f.raw["rights_tags"].([]any); ok {
+	switch rawTags := f.raw["rights_tags"].(type) {
+	case []any:
 		for _, rt := range rawTags {
 			if s, ok := rt.(string); ok {
 				if sid, ok := strings.CutPrefix(strings.TrimSpace(s), "public:"); ok && strings.TrimSpace(sid) != "" {
 					sourceID = strings.TrimSpace(sid)
 					break
 				}
+			}
+		}
+	case []string:
+		for _, s := range rawTags {
+			if sid, ok := strings.CutPrefix(strings.TrimSpace(s), "public:"); ok && strings.TrimSpace(sid) != "" {
+				sourceID = strings.TrimSpace(sid)
+				break
 			}
 		}
 	}

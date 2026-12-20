@@ -2813,14 +2813,20 @@ def check_inv07_parity_replay_and_smoke(
                     break
                 hit_eff = summary.get("project_effective_amount_cny")
                 dos_eff_raw = sum_item.get("effective_amount_cny")
-                if dos_eff_raw is None and isinstance(sum_item.get("award_amount"), dict):
-                    if str(sum_item["award_amount"].get("currency") or "CNY").upper() == "CNY":
-                        dos_eff_raw = sum_item["award_amount"].get("value")
+                if dos_eff_raw is None:
+                    for money_key in ("award_amount", "budget", "max_price"):
+                        mval = sum_item.get(money_key)
+                        if isinstance(mval, dict) and str(mval.get("currency") or "CNY").upper() == "CNY" and mval.get("value") is not None:
+                            dos_eff_raw = mval.get("value")
+                            break
                 try:
                     hit_eff_f = float(hit_eff) if hit_eff is not None else 0.0
                     dos_eff_f = float(dos_eff_raw) if dos_eff_raw is not None else 0.0
                 except (TypeError, ValueError):
                     hit_eff_f, dos_eff_f = 0.0, 0.0
+                if (hit_eff_f > 0) != (dos_eff_f > 0):
+                    failures.append(f"cross-surface one-sided amount mismatch for {pp_id}: search={hit_eff_f} summary={dos_eff_f}")
+                    break
                 if hit_eff_f > 0 and dos_eff_f > 0:
                     tol = max(1.0, 0.01 * max(hit_eff_f, dos_eff_f))
                     if abs(hit_eff_f - dos_eff_f) > tol:

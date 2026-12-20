@@ -435,7 +435,7 @@ def _seed_clean_corpus(dbs: dict[str, str]):
             {"ref": {"id": f_id}, "summary": {"project_id": pp_id, "published_at": "2026-12-08T09:00:00Z", "published_at_estimated": True}},
         ],
         "sme_false_hits": [{"ref": {"id": f_id}, "summary": {"sme_reserved": False}}],
-        "search_hits": [{"ref": {"id": f_id}, "summary": {"project_id": pp_id, "primary_evidence_id": ev_title}}],
+        "search_hits": [{"ref": {"id": f_id}, "summary": {"project_id": pp_id, "project_effective_amount_cny": 2400000.0, "primary_evidence_id": ev_title}}],
     }
     return {"f_id": f_id, "pp_id": pp_id, "pcl_id": pcl_id, "snp_id": snp_id, "ev_win": ev_win, "state": state}
 

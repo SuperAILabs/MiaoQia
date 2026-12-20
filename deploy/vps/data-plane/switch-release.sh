@@ -22,11 +22,23 @@ for sub in bin venv src; do
   fi
 done
 
-# Normalize copied-venv Python shebangs to the stable `current` symlink and clear stale bytecode.
-sed -i -E "1s|^#!${BASE_DIR}/releases/[^/]+/venv/bin/python$|#!${BASE_DIR}/current/venv/bin/python|" "${TARGET}"/venv/bin/*
+# Normalize copied-venv Python shebangs to the stable `current` symlink (skip symlinks/binaries) and clear stale bytecode.
+for f in "${TARGET}"/venv/bin/*; do
+  [[ -f "$f" && ! -L "$f" ]] || continue
+  head -c 2 "$f" 2>/dev/null | grep -q '^#!' || continue
+  sed -i -E "1s|^#!${BASE_DIR}/releases/[^/]+/venv/bin/(python[0-9.]*)$|#!${BASE_DIR}/current/venv/bin/\1|" "$f"
+done
 find "${TARGET}/venv/lib" -path "*/site-packages/miaoqia/*" -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
-if grep -l "/releases/" "${TARGET}/venv/bin/"* 2>/dev/null; then
-  echo "FAIL: leftover release-pinned shebangs in ${TARGET}/venv/bin/" >&2
+LEFTOVER_SHEBANG=0
+for f in "${TARGET}"/venv/bin/*; do
+  [[ -f "$f" && ! -L "$f" ]] || continue
+  head -c 2 "$f" 2>/dev/null | grep -q '^#!' || continue
+  if head -n 1 "$f" | grep -q '/releases/'; then
+    echo "FAIL: leftover release-pinned shebang in $f" >&2
+    LEFTOVER_SHEBANG=1
+  fi
+done
+if [[ "$LEFTOVER_SHEBANG" -ne 0 ]]; then
   exit 1
 fi
 echo "ZERO_LEFTOVER_SHEBANGS target=${TARGET}"
