@@ -1084,6 +1084,17 @@ def test_stage1_notice_project_fields_and_pp_fanout_pagination(plane, export, mo
     assert mut_unlinked["project_group_key"].startswith("pcl_")
     assert mut_unlinked["project_group_key"] != mut_n1["project_group_key"]
 
+    # Explicit M4.1 audit hygiene: codeless notice WITH a clean named buyer (>=4 core chars) mints a pp_* singleton.
+    buyer_singleton_facts = deepcopy(list(rev_n1.facts))
+    buyer_singleton_facts[0].pop("project_code", None)
+    buyer_singleton_facts[0]["notice_code"] = {**buyer_singleton_facts[0]["title"], "value": "BUYER-SINGLETON-001"}
+    buyer_singleton_facts[0]["title"] = {**buyer_singleton_facts[0]["title"], "value": "独立有采购人项目招标公告"}
+    _materialize(plane, replace(rev_n1, id="exr_" + "9" * 26, source_key="buyer-singleton-src-key", facts=tuple(buyer_singleton_facts)))
+    ev_buyer_singleton = _facts_events(plane)[-1]
+    assert str(ev_buyer_singleton["data"]["fact_id"]).startswith("pp_")
+    mut_buyer_singleton = _mutations(handle, ev_buyer_singleton)[0]
+    assert str(mut_buyer_singleton["ref"]["id"]).startswith("pp_")
+
     # Mixed-provenance notice must NOT leak stage or cluster membership onto pure-public notice.
     mix_pub_facts = deepcopy(list(rev_n1.facts))
     mix_pub_facts[0]["project_code"]["value"] = "MIXED-PROV-001"
@@ -3826,5 +3837,30 @@ def test_m41_live_current_priority_over_retracted_and_orphan_outbox(plane, expor
             {"nid": ntc_id},
         ).scalar_one()
     assert after_outbox > before_outbox
+
+
+def test_r30_derive_trading_system_fallbacks():
+    """R30 E8: deterministic trading_system fallback eliminates NULL track inflation across portals."""
+    from miaoqia.domain_intelligence.domain.notice_projection import derive_trading_system
+
+    assert derive_trading_system({"trading_system": "soe_procurement"}, source_id="zhejiang-government-procurement") == "soe_procurement"
+    assert derive_trading_system({}, source_id="zhejiang-government-procurement") == "government_procurement"
+    assert derive_trading_system({}, source_id="sichuan-ggzy-construction") == "construction_bidding"
+    assert derive_trading_system({}, source_id="china-tower-cg") == "soe_procurement"
+    assert derive_trading_system({"procurement_category": "works"}, source_id="national-public-resources") == "construction_bidding"
+    assert derive_trading_system({"procurement_category": "goods"}, source_id="national-public-resources") == "government_procurement"
+    assert derive_trading_system(
+        {"project_code": {"value": "GXZC2026-G1-010001-JYZX"}},
+        source_id="guangxi-ggzy",
+    ) == "government_procurement"
+    assert derive_trading_system(
+        {"title": {"value": "某医院信息化服务竞争性磋商公告"}},
+        source_id="guangxi-ggzy",
+    ) == "government_procurement"
+    assert derive_trading_system(
+        {"title": {"value": "某高速路段施工总承包招标公告"}},
+        source_id="national-public-resources",
+    ) == "construction_bidding"
+
 
 

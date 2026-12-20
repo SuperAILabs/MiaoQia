@@ -1562,6 +1562,9 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 "top_regions": list(al_st.get("top_regions") or ()),
                 "top_categories": list(al_st.get("top_categories") or ()),
             }
+            proc_aw_val = float(al_st.get("total_procured_award_cny") or 0.0)
+            if proc_aw_val > 0.0:
+                stats_obj["total_procured_award_cny"] = proc_aw_val
             oem_ch_cnt = 0
             owner_brands = owner_brands_exact_or_branch(display_name, allow_branch_strip=True)
             if owner_brands and admitted_sources:
@@ -1577,32 +1580,55 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 except (ValueError, TypeError):
                     raise Problem(503) from None
                 ch_rows = sb_st.get("channel_rows") or []
-                if ch_rows:
-                    ch_sources = {
-                        r["source_id"]
-                        for r in ch_rows
-                        if isinstance(r.get("source_id"), str) and r["source_id"]
-                    }
-                    if requested_approved is not None:
-                        ch_sources &= requested_approved
-                    new_ch_sources = {s for s in ch_sources if s not in admit_cache}
-                    if new_ch_sources:
-                        ch_admit, ch_confirms = _admit_sources_batched(
-                            _GET_ORGANIZATION_DOSSIER,
-                            new_ch_sources,
-                            deadline,
-                            current_verified=True,
-                        )
-                        admit_cache.update(ch_admit)
-                        extra_confirms.extend(ch_confirms)
-                        confirmations[:] = extra_confirms if (_read_authz is not None and extra_confirms) else [req_confirm, *extra_confirms]
+                ch_distinct = sb_st.get("channel_source_distinct_counts")
+                ch_sources: set[str] = set()
+                if isinstance(ch_distinct, dict) and ch_distinct:
+                    ch_sources.update(s for s in ch_distinct if isinstance(s, str) and s)
+                for r in ch_rows:
+                    sid = r.get("source_id")
+                    if isinstance(sid, str) and sid:
+                        ch_sources.add(sid)
+                if requested_approved is not None:
+                    ch_sources &= requested_approved
+                new_ch_sources = {s for s in ch_sources if s not in admit_cache}
+                if new_ch_sources:
+                    ch_admit, ch_confirms = _admit_sources_batched(
+                        _GET_ORGANIZATION_DOSSIER,
+                        new_ch_sources,
+                        deadline,
+                        current_verified=True,
+                    )
+                    admit_cache.update(ch_admit)
+                    extra_confirms.extend(ch_confirms)
+                    confirmations[:] = extra_confirms if (_read_authz is not None and extra_confirms) else [req_confirm, *extra_confirms]
+                admitted_channel_sources: set[str] = set()
+                if isinstance(ch_distinct, dict) and ch_distinct:
+                    for sid, cnt_raw in ch_distinct.items():
+                        if not isinstance(sid, str) or admit_cache.get(sid) is not True:
+                            continue
+                        if requested_approved is not None and sid not in requested_approved:
+                            continue
+                        cnt_i = max(0, int(cnt_raw or 0))
+                        if cnt_i > 0:
+                            oem_ch_cnt += cnt_i
+                            admitted_channel_sources.add(sid)
+                else:
+                    per_src_max: dict[str, int] = {}
                     for r in ch_rows:
                         sid = r.get("source_id")
                         if not isinstance(sid, str) or admit_cache.get(sid) is not True:
                             continue
                         if requested_approved is not None and sid not in requested_approved:
                             continue
-                        oem_ch_cnt += max(0, int(r.get("notice_count") or 0))
+                        cnt_i = max(0, int(r.get("notice_count") or 0))
+                        if cnt_i > 0:
+                            per_src_max[sid] = max(per_src_max.get(sid, 0), cnt_i)
+                            admitted_channel_sources.add(sid)
+                    oem_ch_cnt = sum(per_src_max.values())
+                if admitted_channel_sources:
+                    payload["rights_tags"] = sorted(
+                        {*payload["rights_tags"], *(f"public:{s}" for s in admitted_channel_sources)}
+                    )
             if oem_ch_cnt > 0:
                 stats_obj["oem_channel_notice_count"] = int(oem_ch_cnt)
             if f_iso := _isoformat_utc(min_obs):

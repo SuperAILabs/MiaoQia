@@ -929,8 +929,64 @@ def _is_org_brand_keyword(kw: str, org_names: tuple[str, ...]) -> bool:
 
 derive_it_subcategory_tags = _canon.derive_it_subcategory_tags
 
+_VALID_TRADING_SYSTEMS = frozenset({"government_procurement", "construction_bidding", "soe_procurement"})
+_SOE_PORTAL_SOURCE_IDS = frozenset({
+    "china-tower-cg", "china-post-cg", "csg-bidding", "chnenergy-bidding",
+    "china-tender-soe", "crecgec-home", "crccep-bidding-mat", "cncecyc-ywgg1gc",
+    "bfjsjt-tender", "ymzec-trade-info", "scbid-zbxx", "cnooc", "sinopec",
+    "sgcc", "csg", "cmcc", "chinatelecom", "chinaunicom", "crrc", "crec",
+    "cscec", "powerchina", "spic", "chd", "ceec",
+})
+_GP_PROJECT_CODE_PREFIX_RE = re.compile(
+    r"^(?:GXZC|ZJZC|SHZC|JSZC|AHZC|SCZC|GDZC|HNZC|HBZC|SDZC|BJZC|FJZC|YNZC|CQZC|SXZC|HEZC|LNZC|JLZC|HLZC|NXZC|QHZC|XZZC|XJZC|GZZC|HIZC|ZFCG)\d*",
+    re.IGNORECASE,
+)
+_CONSTRUCTION_TRACK_TITLE_RE = re.compile(
+    r"施工总承包|施工招标|监理|勘察设计|工程施工|EPC|房屋建筑|市政道路|水利工程"
+)
+_GP_TRACK_TITLE_RE = re.compile(
+    r"政府采购|政采|竞争性磋商|竞争性谈判|单一来源|询价|集中采购"
+)
+_GP_METHODS = frozenset({"consultation", "negotiation", "inquiry", "single_source", "framework", "e_mall"})
 
-def extract_search_metadata_fields(fact: dict) -> dict:
+
+def derive_trading_system(
+    fact: dict,
+    *,
+    source_id: str | None = None,
+    procurement_category: str | None = None,
+) -> str | None:
+    """Deterministically derive trading_system when not explicitly extracted."""
+    raw = fact.get("trading_system")
+    if isinstance(raw, str) and raw.strip() in _VALID_TRADING_SYSTEMS:
+        return raw.strip()
+    sid = (source_id or "").strip().lower()
+    if not sid:
+        for rt in (fact.get("rights_tags") or ()):
+            if isinstance(rt, str) and rt.startswith("public:") and len(rt) > 7:
+                sid = rt[7:].strip().lower()
+                break
+    if sid:
+        if "government-procurement" in sid or "ccgp" in sid or "zfcg" in sid:
+            return "government_procurement"
+        if "ggzy-construction" in sid or sid.endswith("-works") or "-works-" in sid:
+            return "construction_bidding"
+        if sid in _SOE_PORTAL_SOURCE_IDS:
+            return "soe_procurement"
+    pcode = _safe_project_code(fact.get("project_code")) or ""
+    if pcode and _GP_PROJECT_CODE_PREFIX_RE.match(pcode):
+        return "government_procurement"
+    title_str = _text_value(fact.get("title")) or ""
+    pcat = (procurement_category or fact.get("procurement_category") or "").strip().lower()
+    if pcat == "works" or _CONSTRUCTION_TRACK_TITLE_RE.search(title_str):
+        return "construction_bidding"
+    method = (fact.get("method") or "").strip().lower()
+    if method in _GP_METHODS or pcat in ("goods", "services") or _GP_TRACK_TITLE_RE.search(title_str):
+        return "government_procurement"
+    return None
+
+
+def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) -> dict:
     """Extract cleaned structured search metadata from a notice or procurement_project fact.
 
     Reuses the exact same CNY, winner, category, and deadline derivations as
@@ -1200,10 +1256,13 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if norm_proc_cat is not None:
         out["procurement_category"] = norm_proc_cat
 
-    for key in ("method", "trading_system"):
+    for key in ("method",):
         val = fact.get(key)
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()
+    ts_val = derive_trading_system(fact, source_id=source_id, procurement_category=norm_proc_cat)
+    if ts_val:
+        out["trading_system"] = ts_val
     if (
         ("method" not in out or out["method"] in ("comparison", "inquiry", "other", "direct"))
         and _EMALL_SMALL_ORDER_RE.search(title_str)
@@ -2325,7 +2384,7 @@ def extract_notice_current(
         raw_proc_cat = next(iter(lot_proc_categories))
     norm_proc_cat = _normalize_procurement_category(raw_proc_cat, title, categories)
     categories = _filter_blocked_categories(categories, title, procurement_category=norm_proc_cat)
-    search_meta = extract_search_metadata_fields(fact)
+    search_meta = extract_search_metadata_fields(fact, source_id=source_id)
     raw_brands = search_meta.get("brands") or []
     brands_clean = list(dict.fromkeys(b.strip()[:128] for b in raw_brands if isinstance(b, str) and b.strip()))[:16]
 
@@ -2334,7 +2393,7 @@ def extract_notice_current(
         "current_version": int(fact["version"]),
         "source_id": source_id,
         "notice_type": fact["notice_type"],
-        "trading_system": fact.get("trading_system"),
+        "trading_system": derive_trading_system(fact, source_id=source_id, procurement_category=norm_proc_cat),
         "method": fact.get("method"),
         "procurement_category": norm_proc_cat,
         "title": title,

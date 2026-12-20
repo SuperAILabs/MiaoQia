@@ -1708,6 +1708,38 @@ def test_harvester_retract_prunes_recomputes_handles_non_notice_and_out_of_order
         assert ooo_prof is not None and ooo_prof.buyer_count == 1
 
 
+def test_r30_single_owner_brand_manufacturer_fallback_grounded():
+    """R30 E9: Tier-A single-owner brands (奥林巴斯, 大疆) emit grounded manufacturer mentions."""
+    from miaoqia.entity_graph.domain.procurement_mentions import extract_procurement_org_mentions
+
+    ev_oly = ids.new("ev")
+    ev_dji = ids.new("ev")
+    ev_ge = ids.new("ev")
+    fact = _notice_base(notice_type="award", observed_at="2026-12-10T02:00:00Z")
+    fact["categories"] = ["medical_equipment"]
+    fact["title"] = {"value": "医院内窥镜及无人机采购中标公告", "prov": {"evidence_ref": ev_oly}}
+    fact["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [{
+            "stage": "award",
+            "is_winner": True,
+            "bidder": _org("某医疗器械经销有限公司"),
+            "awarded_items": [
+                {"brand": {"value": "奥林巴斯", "prov": {"evidence_ref": ev_oly}}},
+                {"brand": {"value": "大疆", "prov": {"evidence_ref": ev_dji}}},
+                {"brand": {"value": "GE", "prov": {"evidence_ref": ev_ge}}},
+            ],
+        }],
+    }]
+    mentions = extract_procurement_org_mentions(fact, source_id="zhejiang-government-procurement")
+    mfrs = {(m.name_norm, m.evidence_ref) for m in mentions if m.role == "manufacturer"}
+    assert ("奥林巴斯(北京)销售服务有限公司", ev_oly) in mfrs
+    assert ("深圳市大疆创新科技有限公司", ev_dji) in mfrs
+    # Multi-owner conglomerate brand (GE) must NOT auto-attribute without explicit legal manufacturer name.
+    assert not any(ev == ev_ge for _, ev in mfrs)
+
+
+
 
 
 

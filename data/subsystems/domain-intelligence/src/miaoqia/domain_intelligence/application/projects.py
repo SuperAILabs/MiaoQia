@@ -1197,7 +1197,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
             if has_award_winner and not has_explicit_id:
                 cand_ckey = _canonical_lot_key(norm_key)
                 if cand_ckey in ("1",) and f"k:{cand_ckey}" not in grouped and any(
-                    _canonical_lot_key(str(ge.get("lot_key") or "")) in ("2", "3", "4")
+                    (other_k := _canonical_lot_key(str(ge.get("lot_key") or ""))) and other_k != "1"
                     for ge in grouped.values()
                 ):
                     gkey = f"k:{cand_ckey}"

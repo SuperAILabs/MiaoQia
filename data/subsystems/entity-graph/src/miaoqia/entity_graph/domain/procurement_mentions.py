@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from miaoqia.sdk.canon import (
+    brand_owner_orgs,
     classify_brand,
     clean_org_name,
     extract_brands_from_text,
@@ -417,6 +418,26 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
                 )
             )
 
+    title_str = ""
+    raw_title = fact.get("title")
+    if isinstance(raw_title, dict) and isinstance(raw_title.get("value"), str):
+        title_str = raw_title["value"]
+    elif isinstance(raw_title, str):
+        title_str = raw_title
+    raw_cats = [
+        str(c).strip()
+        for c in (fact.get("categories") or ())
+        if isinstance(c, str) and str(c).strip()
+    ]
+    if not raw_cats:
+        for sc in (fact.get("subject_categories") or ()):
+            if isinstance(sc, dict):
+                cat_obj = sc.get("category")
+                if isinstance(cat_obj, dict) and isinstance(cat_obj.get("code"), str):
+                    raw_cats.append(cat_obj["code"].strip())
+    filtered_cats = filter_blocked_categories(raw_cats, title_str)
+    is_medical_notice = "medical_equipment" in filtered_cats or "medical_consumables" in filtered_cats
+
     def _collect_brand_manufacturer(brand_obj: object, field_path: str) -> None:
         if not isinstance(brand_obj, dict):
             return
@@ -429,11 +450,14 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
             return
         stripped = _BRAND_ORIGIN_SUFFIX_RE.sub("", val.strip()).strip()
         cleaned = clean_org_name(stripped)
-        if not cleaned or not _LEGAL_CORP_SUFFIX_RE.search(cleaned):
+        if cleaned and _LEGAL_CORP_SUFFIX_RE.search(cleaned) and owner_brands_for_org(cleaned):
+            _collect({"name_raw": cleaned, "prov": prov}, "manufacturer", field_path)
             return
-        if not owner_brands_for_org(cleaned):
-            return
-        _collect({"name_raw": cleaned, "prov": prov}, "manufacturer", field_path)
+        cls = classify_brand(stripped, is_medical=is_medical_notice)
+        if cls.tier == "A" and cls.canonical:
+            owners = brand_owner_orgs(cls.canonical)
+            if len(owners) == 1:
+                _collect({"name_raw": owners[0], "prov": prov}, "manufacturer", field_path)
 
     _collect(fact.get("buyer"), "buyer", "/buyer")
     _collect(fact.get("agency"), "agency", "/agency")

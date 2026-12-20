@@ -879,6 +879,7 @@ components:
         consortium_attribution_mode: {type: string, enum: [full_contract_value]}
         oem_channel_notice_count: {type: integer, format: int64, minimum: 0}
         total_budget_cny: {type: number, minimum: 0}
+        total_procured_award_cny: {type: number, minimum: 0}
         first_seen_at: {type: string, format: date-time}
         last_seen_at: {type: string, format: date-time}
         roles_breakdown:

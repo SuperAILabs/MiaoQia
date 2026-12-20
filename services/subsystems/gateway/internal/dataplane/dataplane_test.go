@@ -3381,4 +3381,72 @@ func TestM43MultiLotBidScheduleAndDecisionBriefGuards(t *testing.T) {
 	}
 }
 
+func TestR30NoticeTimelineOver100RefsConsistentPaginationSort(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_r30_tl")
+	ppID := "pp_01R30T00000000000000000001"
+	const total = 105
+	refs := make([]any, 0, total)
+	base := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+	// Insert notices in reverse chronological order so lazy page 0 skipping sort would visibly invert page 0 vs page 1.
+	for i := total - 1; i >= 0; i-- {
+		nid := fmt.Sprintf("ntc_01R30T%020d", i)
+		nt := "tender"
+		ts := base.Add(time.Duration(i/2) * 24 * time.Hour)
+		if i%2 == 1 {
+			nt = "award"
+			// Earlier clock time on the same CST day than tender -> stage_rank must still put tender before award!
+			ts = ts.Add(-30 * time.Minute)
+		}
+		f.versions[nid] = []map[string]any{{
+			"id": nid, "version": 1, "info_domain": "INF-PROC",
+			"recorded_at":    ts.Format(time.RFC3339),
+			"rights_tags":    []any{"public:anhui-ggzy-construction"},
+			"classification": "public",
+			"notice_type":    nt,
+			"title":          text(fmt.Sprintf("项目公告-%03d", i)),
+			"published_at":   map[string]any{"value": ts.Format(time.RFC3339)},
+		}}
+		refs = append(refs, map[string]any{"id": nid, "version": 1})
+	}
+	f.versions[ppID] = []map[string]any{{
+		"id": ppID, "version": 1, "info_domain": "INF-PROC",
+		"recorded_at":    base.Format(time.RFC3339),
+		"rights_tags":    []any{"public:anhui-ggzy-construction"},
+		"classification": "public",
+		"stage":          "awarded",
+		"title":          text("百条公告时间线测试项目"),
+		"notice_refs":    refs,
+	}}
+	obj := api.Object{ID: ppID, Type: "procurement_project", InfoDomain: "INF-PROC"}
+	seen := map[string]bool{}
+	var allIDs []string
+	cursor := ""
+	for page := 0; page < 10; page++ {
+		res, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "notice_timeline", Basis: current, Cursor: cursor, Limit: 20})
+		if err != nil {
+			t.Fatalf("page %d failed: %v", page, err)
+		}
+		for _, it := range res.Items {
+			id := fmt.Sprint(it["notice_id"])
+			if seen[id] {
+				t.Fatalf("duplicate notice_id %s across timeline pagination (page %d)", id, page)
+			}
+			seen[id] = true
+			allIDs = append(allIDs, id)
+		}
+		if res.NextCursor == "" {
+			break
+		}
+		cursor = res.NextCursor
+	}
+	if len(allIDs) != total {
+		t.Fatalf("expected %d unique items across pages, got %d", total, len(allIDs))
+	}
+	if allIDs[0] != fmt.Sprintf("ntc_01R30T%020d", 0) || allIDs[1] != fmt.Sprintf("ntc_01R30T%020d", 1) {
+		t.Fatalf("expected page 0 sorted chronologically (tender before same-day award), got first=%s second=%s", allIDs[0], allIDs[1])
+	}
+}
+
+
 

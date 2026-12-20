@@ -435,7 +435,7 @@ def _resolve_single_brand_canonical(
     return None
 
 
-_BRAND_SPLIT_RE = re.compile(r"[、，,;；/／+]+|(?:\s+(?:and|&)\s+)|[和及与]")
+_BRAND_SPLIT_RE = re.compile(r"[、，,;；/／+]+|(?:\s+(?:and|&|和|及|与)\s+)")
 _HAS_MODEL_INDICATOR_RE = re.compile(r"[0-9]|(?:^|[\s\-_/])[A-Za-z0-9\-_]{2,}(?:[\s\-_/]|$)")
 
 

@@ -2377,6 +2377,7 @@ class Queries:
                     ),
                     buyer_lines AS MATERIALIZED (
                         SELECT al.fact_id, al.cluster_id, al.is_budget_active, al.budget_cny, al.max_price_cny,
+                               al.is_project_active, al.stage, al.lot_key_norm, al.full_lot_award_cny,
                                al.region_code, al.categories, al.stage_rank, al.published_at
                         FROM dom_award_lines al
                         {cut_join}
@@ -2386,6 +2387,7 @@ class Queries:
                           {cut_where}
                         UNION ALL
                         SELECT al.fact_id, al.cluster_id, al.is_budget_active, al.budget_cny, al.max_price_cny,
+                               al.is_project_active, al.stage, al.lot_key_norm, al.full_lot_award_cny,
                                al.region_code, al.categories, al.stage_rank, al.published_at
                         FROM dom_award_lines al
                         {cut_join}
@@ -2394,6 +2396,21 @@ class Queries:
                           AND al.is_stage_active = true
                           AND al.source_id = ANY(:sources)
                           {cut_where}
+                    ),
+                    buyer_awarded_lots AS (
+                        SELECT DISTINCT ON (COALESCE(cluster_id, fact_id), lot_key_norm)
+                            full_lot_award_cny
+                        FROM buyer_lines
+                        WHERE is_project_active = true
+                          AND stage IN ('award', 'contract')
+                          AND full_lot_award_cny IS NOT NULL
+                        ORDER BY
+                            COALESCE(cluster_id, fact_id),
+                            lot_key_norm,
+                            stage_rank DESC,
+                            full_lot_award_cny DESC NULLS LAST,
+                            published_at DESC,
+                            fact_id DESC
                     ),
                     cand_lines AS MATERIALIZED (
                         SELECT al.fact_id, COALESCE(al.cluster_id, al.fact_id) AS ckey,
@@ -2420,7 +2437,8 @@ class Queries:
                     buyer_agg AS (
                         SELECT
                             count(DISTINCT COALESCE(cluster_id, fact_id))::bigint AS buyer_count,
-                            COALESCE(sum(COALESCE(budget_cny, max_price_cny)) FILTER (WHERE is_budget_active), 0) AS total_budget_cny
+                            COALESCE(sum(COALESCE(budget_cny, max_price_cny)) FILTER (WHERE is_budget_active), 0) AS total_budget_cny,
+                            COALESCE((SELECT sum(full_lot_award_cny) FROM buyer_awarded_lots), 0) AS total_procured_award_cny
                         FROM buyer_lines
                     ),
                     cand_agg AS (
@@ -2433,17 +2451,22 @@ class Queries:
                         UNION ALL
                         SELECT fact_id, ckey, region_code, categories, stage_rank, published_at FROM cand_lines
                     ),
-                    cluster_meta AS (
-                        SELECT DISTINCT ON (ckey) ckey, region_code, categories
+                    cluster_reg AS (
+                        SELECT DISTINCT ON (ckey) ckey, region_code
                         FROM all_facts
+                        WHERE region_code IS NOT NULL AND region_code <> '' AND region_code NOT IN ('000000', '100000')
                         ORDER BY ckey, stage_rank DESC, published_at DESC, fact_id DESC
+                    ),
+                    cluster_cats AS (
+                        SELECT DISTINCT ckey, cat
+                        FROM all_facts, unnest(categories) AS cat
+                        WHERE cat IS NOT NULL AND cat <> ''
                     ),
                     top_reg AS (
                         SELECT array_agg(region_code ORDER BY cnt DESC, region_code ASC) AS regions
                         FROM (
                             SELECT region_code, count(*) AS cnt
-                            FROM cluster_meta
-                            WHERE region_code IS NOT NULL AND region_code <> '' AND region_code NOT IN ('000000', '100000')
+                            FROM cluster_reg
                             GROUP BY region_code
                             ORDER BY cnt DESC, region_code ASC
                             LIMIT 10
@@ -2453,8 +2476,7 @@ class Queries:
                         SELECT array_agg(cat ORDER BY cnt DESC, cat ASC) AS cats
                         FROM (
                             SELECT cat, count(*) AS cnt
-                            FROM cluster_meta, unnest(categories) AS cat
-                            WHERE cat IS NOT NULL AND cat <> ''
+                            FROM cluster_cats
                             GROUP BY cat
                             ORDER BY cnt DESC, cat ASC
                             LIMIT 10
@@ -2471,6 +2493,7 @@ class Queries:
                         w.consortium_award_pro_rata_cny,
                         b.buyer_count,
                         b.total_budget_cny,
+                        b.total_procured_award_cny,
                         ca.candidate_count,
                         COALESCE(tr.regions, '{{}}'::text[]) AS top_regions,
                         COALESCE(tc.cats, '{{}}'::text[]) AS top_categories,
@@ -2511,6 +2534,7 @@ class Queries:
             "consortium_award_pro_rata_cny": cons_pr,
             "consortium_attribution_mode": "full_contract_value",
             "total_budget_cny": round(float(row["total_budget_cny"] or 0.0), 2),
+            "total_procured_award_cny": round(float(row["total_procured_award_cny"] or 0.0), 2),
             "roles_breakdown": roles_breakdown,
             "top_regions": [str(x) for x in (row["top_regions"] or ()) if x][:10],
             "top_categories": [str(x) for x in (row["top_categories"] or ()) if x][:10],
@@ -2880,7 +2904,37 @@ class Queries:
                         "category_counts": cat_counts,
                     })
 
-        return {"direct_rows": direct_rows, "channel_rows": channel_rows}
+                if channel_rows:
+                    raw_ch_src = conn.execute(
+                        text(f"""
+                            SELECT
+                                abl.source_id,
+                                count(DISTINCT abl.fact_id)::bigint AS distinct_notice_count
+                            FROM dom_award_brand_lines abl
+                            WHERE abl.brand = ANY(CAST(:brands AS text[]))
+                              AND abl.is_project_active = true
+                              AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
+                              {excl_sql}
+                              {conglom_sql}
+                            GROUP BY abl.source_id
+                        """),
+                        ch_params,
+                    ).mappings().all()
+                    channel_source_distinct_counts = {
+                        str(r["source_id"]): int(r["distinct_notice_count"] or 0)
+                        for r in raw_ch_src
+                        if r["source_id"]
+                    }
+                else:
+                    channel_source_distinct_counts = {}
+            else:
+                channel_source_distinct_counts = {}
+
+        return {
+            "direct_rows": direct_rows,
+            "channel_rows": channel_rows,
+            "channel_source_distinct_counts": channel_source_distinct_counts,
+        }
 
     def org_summary_meta_from_award_lines(
         self,

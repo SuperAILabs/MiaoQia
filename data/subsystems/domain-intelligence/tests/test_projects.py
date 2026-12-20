@@ -3577,6 +3577,16 @@ def test_r30_multilot_lot1_preserved_and_broadcast_winners_collapsed() -> None:
     assert len(all_lot) == 1
     assert len(all_lot[0]["winners"]) == 2
 
+    # 3. Sparse sibling lots (Lot 1 + Lot 5 without 2/3/4) still preserve Lot 1.
+    sparse_members = [
+        _aw(11, "1", "企业甲", "100000"),
+        _aw(12, "5", "企业乙", "500000"),
+    ]
+    sparse_pp = _build_project_body(sparse_members, "pp_" + "S" * 26)
+    sparse_keys = {str(l["lot_key"]) for l in sparse_pp["lots"]}
+    assert sparse_keys == {"seg:1", "seg:5"}
+    assert int(float(sparse_pp["award_amount"]["value"])) == 600000
+
 
 
 

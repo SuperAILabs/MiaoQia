@@ -4293,6 +4293,106 @@ def test_r30_oem_channel_notice_count_in_statistics():
         )
         res.before_send(dl)
     assert res.payload["statistics"]["oem_channel_notice_count"] == 7
+    assert f"public:{src_ok}" in res.payload["rights_tags"]
+    assert f"public:{src_rev}" not in res.payload["rights_tags"]
+
+    # Multi-brand OEM: distinct count per source overrides sum of per-brand counts (no double-counting).
+    class _MultiBrandOemFacts(_OemFacts):
+        def org_supplied_brands_from_award_lines(self, org_ids, *, owner_brands, org_name=None, allowed_sources, recorded_cutoff=None, deadline=None):
+            return {
+                "direct_rows": [],
+                "channel_rows": [
+                    {"source_id": src_ok, "brand": "大疆", "notice_count": 5},
+                    {"source_id": src_ok, "brand": "哈苏", "notice_count": 4},
+                    {"source_id": "new-ch-src", "brand": "大疆", "notice_count": 3},
+                ],
+                "channel_source_distinct_counts": {src_ok: 6, "new-ch-src": 3},
+            }
+
+    handlers_mb = routes(
+        _MultiBrandOemFacts(),
+        Evidence(),
+        admit=authz.prepare,
+        evidence_groups=lambda ref, deadline: [],
+        org_profiles=_OemProfiles(),
+    )
+    with reqctx.use(user_ctx):
+        res_mb = handlers_mb["/internal/v1/data/get-organization-dossier"][1](
+            {"org_id": p_oem.public_org_id, "basis": {"view": "current", "recorded_cutoff": None}, "section": "statistics"}, dl
+        )
+        res_mb.before_send(dl)
+    assert res_mb.payload["statistics"]["oem_channel_notice_count"] == 9
+    assert "public:new-ch-src" in res_mb.payload["rights_tags"]
+
+
+def test_r30_buyer_total_procured_award_and_cluster_categories_coalesced(plane):
+    """R30 E7: buyer statistics exposes total_procured_award_cny and preserves cluster tender categories when award has empty categories."""
+    from datetime import datetime, timezone
+    from sqlalchemy import text
+    from miaoqia import domain_intelligence, evidence
+    from miaoqia.kernel import ids
+
+    _, dom_db, _, _, _ = plane
+    buyer_oid = ids.new("org")
+    t_tender = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+    t_award = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    fid_t = ids.new("ntc")
+    fid_a = ids.new("ntc")
+    cid = ids.new("pcl")
+    src = "guangzhou-ggzy"
+
+    with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+        for fid, t0 in ((fid_t, t_tender), (fid_a, t_award)):
+            conn.execute(
+                text("""
+                    INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version, created_at)
+                    VALUES (:fid, 'INF-PROC', 'tendering.notice', :src, :sk, 0, 1, :t0)
+                """),
+                {"fid": fid, "src": src, "sk": f"e7-{fid}", "t0": t0},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO dom_fact_versions (
+                        fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref,
+                        changed_fields, rights_tags, observed_at, recorded_at, derivation_key
+                    ) VALUES (
+                        :fid, 1, '{}'::jsonb, 'sha256:' || repeat('0', 64), '0.1.0', :snp, :rev,
+                        '["title"]'::jsonb, CAST(:rt AS jsonb), :t0, :t0, 'base'
+                    )
+                """),
+                {"fid": fid, "snp": ids.new("snp"), "rev": ids.new("exr"), "rt": f'["public:{src}"]', "t0": t0},
+            )
+        conn.execute(
+            text("""
+                INSERT INTO dom_award_lines (
+                    line_id, fact_id, fact_version, source_id, notice_type, cluster_id,
+                    stage, stage_rank, is_stage_active, is_project_active, is_budget_active,
+                    lot_key_norm, buyer_org_id, budget_cny, full_lot_award_cny,
+                    region_code, categories, allocation_method, published_at, observed_at
+                ) VALUES
+                (:l1, :ft, 1, :src, 'tender', :cid,
+                 'tender', 0, true, false, true,
+                 '1', :boid, 100000000.0, NULL,
+                 '440100', ARRAY['environmental_protection', 'municipal_infrastructure']::text[], 'budget_estimate', :tt, :tt),
+                (:l2, :fa, 1, :src, 'award', :cid,
+                 'award', 2, true, true, false,
+                 '1', :boid, NULL, 892000000.0,
+                 '000000', ARRAY[]::text[], 'explicit_line_price', :ta, :ta)
+            """),
+            {
+                "l1": "awl_01JAAAAAAAAAAAAAAAAAAAAAE7", "l2": "awl_01JAAAAAAAAAAAAAAAAAAAAAE8",
+                "ft": fid_t, "fa": fid_a, "src": src, "cid": cid,
+                "boid": buyer_oid, "tt": t_tender, "ta": t_award,
+            },
+        )
+
+    q = domain_intelligence.queries(dom_db, provenance=evidence.source_requirements(plane[0]))
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        st = q.org_statistics_from_award_lines([buyer_oid], allowed_sources=frozenset({src}))
+    assert st["total_budget_cny"] == 100000000.0
+    assert st["total_procured_award_cny"] == 892000000.0
+    assert set(st["top_categories"]) == {"environmental_protection", "municipal_infrastructure"}
+    assert st["top_regions"] == ["440100"]
 
 
 

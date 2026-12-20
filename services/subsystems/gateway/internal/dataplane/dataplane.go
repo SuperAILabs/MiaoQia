@@ -3411,7 +3411,7 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 	collapsed := make([]map[string]any, 0, min(len(refs), limit))
 	collapser := newTimelineCollapseIndex()
 	loadedFacts := make([]*fact, 0, len(refs))
-	lazyFirstPage := v2 == nil && offset == 0 && !projectHasAggregator(f) && len(refs) > 100
+	lazyFirstPage := false
 	stoppedEarly := false
 
 	prefetched := map[string]*fact{}
@@ -4021,6 +4021,9 @@ func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequ
 		}
 		if v, ok := st.ConsortiumAttributionMode.Get(); ok && string(v) != "" {
 			item["consortium_attribution_mode"] = string(v)
+		}
+		if v, ok := st.TotalProcuredAwardCny.Get(); ok {
+			item["total_procured_award_cny"] = v
 		}
 		if v, ok := st.OemChannelNoticeCount.Get(); ok {
 			item["oem_channel_notice_count"] = v

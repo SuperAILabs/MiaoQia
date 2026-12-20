@@ -207,7 +207,8 @@ def _metadata(fact, *, current_notice: dict | None = None, source_key: str | Non
         if dt.tzinfo is None:
             raise ProjectionUnavailable("stored observation time lacks timezone")
         fields["observed_at"] = dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-    extracted = extract_search_metadata_fields(fact)
+    cn_source_id = current_notice.get("source_id") if isinstance(current_notice, dict) else None
+    extracted = extract_search_metadata_fields(fact, source_id=cn_source_id if isinstance(cn_source_id, str) else None)
     identifiers = list(fields["identifiers"])
     for value in extracted.pop("extra_identifiers", ()):
         if value and value not in identifiers:

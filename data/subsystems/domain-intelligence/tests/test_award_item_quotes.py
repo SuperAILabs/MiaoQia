@@ -1088,3 +1088,21 @@ def test_r30_sku_hygiene_unit_inheritance_multimodel_and_org_ids() -> None:
     assert extracted[0]["buyer_org_id"] is not None and extracted[0]["buyer_org_id"].startswith("org_")
     assert extracted[0]["winner_org_id"] is not None and extracted[0]["winner_org_id"].startswith("org_")
 
+
+def test_r30_brand_split_preserves_single_chinese_brands_with_he_ji_yu():
+    """R30 E5: bare 和/及/与 must not split legitimate single Chinese brands into is_multi_brand=True."""
+    from miaoqia.domain_intelligence.domain.award_item_quotes import _resolve_brand_and_model
+
+    for single in ("万和", "协和", "泰和", "仁和", "与光"):
+        _bc, _mn, is_multi = _resolve_brand_and_model(
+            brand_raw=single, model_raw="M-100", item_name="测试设备", is_medical=False
+        )
+        assert is_multi is False, f"{single} was falsely flagged multi-brand"
+
+    for multi in ("迈瑞、飞利浦", "迈瑞 及 飞利浦", "迈瑞及飞利浦"):
+        _bc, _mn, is_multi = _resolve_brand_and_model(
+            brand_raw=multi, model_raw=None, item_name="彩超", is_medical=True
+        )
+        assert is_multi is True, f"{multi} should be multi-brand"
+
+
