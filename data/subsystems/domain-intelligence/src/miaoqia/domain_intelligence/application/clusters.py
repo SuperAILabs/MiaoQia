@@ -1146,10 +1146,22 @@ def cluster_notice(
     best_ev = by_cluster[target_cid] if target_cid in by_cluster else (1, "existing_member", 1.0, rec)
     target_tier, target_rule, target_conf = best_ev[0], best_ev[1], best_ev[2]
 
-    # Circuit breaker for target addition without high-entropy code
+    # Circuit breaker for target addition: block unbounded no-code growth AND colliding batch-serial growth.
     running_count = int(target_row["member_count"])
     target_has_he = bool(target_row["has_high_entropy_code"]) or bool(rec["code_high_entropy"])
-    if existing_self != target_cid and target_tier >= 3 and not target_has_he and running_count >= MAX_NO_CODE_CLUSTER_SIZE:
+    from miaoqia.sdk.fingerprint import is_batch_serial_project_code as _is_batch_serial_code
+    from ..domain.clustering import _subject_title_dice as _subj_dice_cb
+    matched_peer = best_ev[3] if len(best_ev) >= 4 and isinstance(best_ev[3], dict) else {}
+    batch_serial_collision = bool(
+        running_count >= 4
+        and target_rule in ("high_entropy_code", "buyer_code_exact")
+        and _is_batch_serial_code(rec.get("code_norm"))
+        and _subj_dice_cb(rec, matched_peer) < 0.35
+    )
+    if existing_self != target_cid and (
+        (target_tier >= 3 and not target_has_he and running_count >= MAX_NO_CODE_CLUSTER_SIZE)
+        or batch_serial_collision
+    ):
         _log_cluster_event(
             conn,
             event_type="circuit_breaker_blocked",

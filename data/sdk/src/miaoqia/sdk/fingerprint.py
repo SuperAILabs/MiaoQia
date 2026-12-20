@@ -29,6 +29,91 @@ ALPHANUM_LOT_CODE_RE = re.compile(
 _LOT_SUFFIX_RE = re.compile(
     r"(?:-(?:0?[1-9]|[1-9]\d|(?:SG|TJ|JL|BD|JD|LM|QL|SD|FZ|JA|ZB|GC|ZCB|EPC)0?\d{1,3}[A-Z]?|B0?\d{1,2}|标段\d{1,3})|/(?:0?[1-9]|[1-9]\d)|第?[一二三四五六七八九十\d]{1,3}标[段包]?)$"
 )
+_BATCH_SERIAL_CODE_RE = re.compile(
+    r"^[A-Z]{2,8}(?:20\d{2}|\d{2})(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{2,4}$"
+)
+_SUBJECT_STRIP_RE = re.compile(r"[\s\-—–_·:：()（）【】\[\]/／、,，。]+")
+
+
+def is_batch_serial_project_code(code_norm: str | None) -> bool:
+    """Return True for portal/agency contiguous daily batch serial codes (e.g. QJCSZ20261209012).
+
+    Hyphenated year-sequence-lot codes like JSGGZY-2026-1001-01 are intentionally NOT treated as batch serials.
+    """
+    if not isinstance(code_norm, str):
+        return False
+    compact = _WRAP_CHARS_RE.sub("", _canon.to_halfwidth_ascii(code_norm).strip()).upper()
+    compact = "".join(compact.split())
+    if not compact or "-" in compact or "_" in compact or "/" in compact:
+        return False
+    return bool(_BATCH_SERIAL_CODE_RE.fullmatch(compact))
+
+
+def strip_subject_title(
+    title: str | None,
+    *,
+    buyer: str | None = "",
+    code: str | None = "",
+) -> str:
+    """Strip normalized buyer and project code from a core title to isolate the procurement subject."""
+    s = _canon.to_halfwidth_ascii(normalize_core_title(title or "").strip()).lower()
+    if not s:
+        return ""
+    if isinstance(buyer, str) and buyer.strip():
+        b_comp = _SUBJECT_STRIP_RE.sub("", _canon.to_halfwidth_ascii(buyer)).lower()
+        if len(b_comp) >= 4:
+            s = s.replace(b_comp, "")
+    if isinstance(code, str) and code.strip():
+        c_comp = _SUBJECT_STRIP_RE.sub("", _canon.to_halfwidth_ascii(code)).lower()
+        if len(c_comp) >= 4:
+            s = s.replace(c_comp, "")
+    return s
+
+
+def _incompatible_procurement_categories(cat_a: str | None, cat_b: str | None) -> bool:
+    a = (cat_a or "").strip().lower()
+    b = (cat_b or "").strip().lower()
+    if not a or not b or a == b or "other" in (a, b) or "mixed" in (a, b):
+        return False
+    return {a, b} in ({"goods", "works"}, {"goods", "service"}, {"it_software", "works"})
+
+
+class ProjectCodeEntropyAndCoherencePolicy:
+    """SSOT policy preventing colliding batch serial codes from over-merging unrelated tenders."""
+
+    is_batch_serial_code = staticmethod(is_batch_serial_project_code)
+    strip_subject_title = staticmethod(strip_subject_title)
+
+    @staticmethod
+    def subject_hash(title: str | None, *, buyer: str | None = "", code: str | None = "") -> str:
+        subj = strip_subject_title(title, buyer=buyer, code=code)
+        if not subj:
+            return ""
+        return sha256(subj.encode("utf-8")).hexdigest()[:12]
+
+    @staticmethod
+    def subjects_coherent(
+        title_a: str | None,
+        title_b: str | None,
+        *,
+        buyer_a: str | None = "",
+        buyer_b: str | None = "",
+        code_a: str | None = "",
+        code_b: str | None = "",
+        cat_a: str | None = None,
+        cat_b: str | None = None,
+        min_subject_len: int = 4,
+    ) -> bool:
+        sa = strip_subject_title(title_a, buyer=buyer_a, code=code_a)
+        sb = strip_subject_title(title_b, buyer=buyer_b, code=code_b)
+        if len(sa) < min_subject_len or len(sb) < min_subject_len:
+            return True
+        if sa in sb or sb in sa:
+            return True
+        d = dice_3gram(sa, sb)
+        if _incompatible_procurement_categories(cat_a, cat_b) and d < 0.35:
+            return False
+        return d >= 0.25
 _FOOTNOTE_LOT_PREFIX_RE = re.compile(
     r"^(?:(?:注|备注|附注|说明|特别说明|温馨提示|提示|友情提示|注\s*[一二三四五六七八九十\d])\s*[：:、.．,，]|[*※★●▲]\s*(?:注|说明|备注|上述|以上|本表))"
 )
@@ -368,6 +453,7 @@ def normalize_project_code(raw: str | None) -> tuple[str | None, str | None, str
         and ((has_alpha and has_digit) or len(alnum) >= 12)
         and not _YEAR_DATE_8_RE.fullmatch(alnum)
         and len(set(alnum)) >= 3
+        and not is_batch_serial_project_code(code_norm)
     )
     return code_norm, code_base_norm, subproject_token, is_high_entropy
 

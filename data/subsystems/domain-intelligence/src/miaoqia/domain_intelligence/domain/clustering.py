@@ -9,6 +9,7 @@ import re
 
 from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.fingerprint import (
+    ProjectCodeEntropyAndCoherencePolicy,
     body_fingerprint_from_notice,
     classify_project_scope,
     dice_3gram,
@@ -347,7 +348,9 @@ def has_hard_cluster_conflict(target: dict, candidate: dict) -> bool:
         return True
     t_seq = _extract_sequence_batch_token(target.get("core_title_norm"))
     c_seq = _extract_sequence_batch_token(candidate.get("core_title_norm"))
-    if t_seq and c_seq and t_seq != c_seq and not _same_exact_he_code(target, candidate):
+    if t_seq and c_seq and t_seq != c_seq and not (
+        _same_exact_he_code(target, candidate) and _subject_title_dice(target, candidate) >= 0.35
+    ):
         return True
     t_buyer = target.get("buyer_equiv_key")
     c_buyer = candidate.get("buyer_equiv_key")
@@ -479,7 +482,16 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
             and target.get("province_prefix") == candidate.get("province_prefix")
         )
         same_real_buyer = bool(t_buyer and c_buyer and _records_buyers_compatible(target, candidate))
-        if t_code == c_code and (pub_days is None or pub_days <= 365.0) and (
+        if t_code == c_code and (pub_days is None or pub_days <= 365.0) and ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+            target.get("core_title_norm"),
+            candidate.get("core_title_norm"),
+            buyer_a=target.get("buyer_name_norm") or "",
+            buyer_b=candidate.get("buyer_name_norm") or "",
+            code_a=t_code,
+            code_b=c_code,
+            cat_a=target.get("procurement_category"),
+            cat_b=candidate.get("procurement_category"),
+        ) and (
             (same_reg and (_records_buyers_compatible(target, candidate) or title_dice >= 0.35))
             or (same_real_buyer and title_dice >= 0.50)
             or (same_prov and _records_buyers_compatible(target, candidate) and title_dice >= 0.65)
@@ -509,11 +521,21 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
     ):
         t_base = target.get("code_base_norm")
         c_base = candidate.get("code_base_norm")
-        if t_code and c_code and t_code == c_code:
+        codes_coherent = ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+            target.get("core_title_norm"),
+            candidate.get("core_title_norm"),
+            buyer_a=target.get("buyer_name_norm") or "",
+            buyer_b=candidate.get("buyer_name_norm") or "",
+            code_a=t_code,
+            code_b=c_code,
+            cat_a=target.get("procurement_category"),
+            cat_b=candidate.get("procurement_category"),
+        )
+        if t_code and c_code and t_code == c_code and codes_coherent:
             return (2, "buyer_code_exact", 0.96)
         if t_base and c_base and t_base == c_base and len(t_base) >= 8:
             if not (t_sub and c_sub and t_sub != c_sub):
-                if t_code == c_code or _subject_title_dice(target, candidate) >= 0.55:
+                if codes_coherent and _subject_title_dice(target, candidate) >= 0.55:
                     return (2, "buyer_code_base", 0.94)
 
     # Guard against merging two notices that carry conflicting high-entropy project codes in Tier 3,

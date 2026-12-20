@@ -19,9 +19,11 @@ from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.derivation import fingerprint
 from miaoqia.sdk.fingerprint import (
     ALPHANUM_LOT_CODE_RE,
+    ProjectCodeEntropyAndCoherencePolicy,
     classify_project_scope,
     dice_3gram,
     extract_subproject_or_lot_token,
+    is_batch_serial_project_code,
     is_footnote_or_junk_lot_key,
     normalize_buyer_equiv_name,
     normalize_core_title,
@@ -2925,13 +2927,44 @@ def _is_project_compatible_for_stitch(
     if prev_sub and notice_sub and prev_sub != notice_sub:
         return False
     prev_seq = _extract_sequence_batch_token(normalize_core_title(prev_title))
-    new_seq = _extract_sequence_batch_token(normalize_core_title(((notice.get("title") or {}).get("value") or "").strip()))
+    new_title_val = ((notice.get("title") or {}).get("value") or "").strip()
+    new_seq = _extract_sequence_batch_token(normalize_core_title(new_title_val))
+    prev_buyer_for_subj = _effective_buyer(prev)
+    new_buyer_for_subj = _effective_buyer(notice)
     if prev_seq and new_seq and prev_seq != new_seq:
         p_norm, _, _, p_he = normalize_project_code(prev_code)
         n_raw = ((notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value") or "").strip()
         n_norm, _, _, n_he = normalize_project_code(n_raw)
-        if not (p_he and n_he and p_norm and p_norm == n_norm):
+        same_coherent_he = bool(
+            p_he
+            and n_he
+            and p_norm
+            and p_norm == n_norm
+            and ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+                prev_title,
+                new_title_val,
+                buyer_a=prev_buyer_for_subj.get("name_raw") or "",
+                buyer_b=new_buyer_for_subj.get("name_raw") or "",
+                code_a=prev_code,
+                code_b=n_raw,
+                cat_a=prev.get("procurement_category"),
+                cat_b=notice.get("procurement_category"),
+            )
+        )
+        if not same_coherent_he:
             return False
+    if not ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        prev_title,
+        new_title_val,
+        buyer_a=prev_buyer_for_subj.get("name_raw") or "",
+        buyer_b=new_buyer_for_subj.get("name_raw") or "",
+        code_a=prev_code,
+        code_b=((notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value") or "").strip(),
+        cat_a=prev.get("procurement_category"),
+        cat_b=notice.get("procurement_category"),
+        min_subject_len=6,
+    ):
+        return False
     prev_buyer = _effective_buyer(prev)
     new_buyer = _effective_buyer(notice)
     prev_uscc = (prev_buyer.get("uscc") or "").strip()
@@ -4095,13 +4128,56 @@ def aggregate_notice(
             """),
             {"ks": lock_keys},
         )
-        key_rows = _lookup_project_keys(conn, namespace, cand_bks, code)
         prio_idx = {bk: i for i, bk in enumerate(cand_bks)}
-        for r in sorted(key_rows, key=lambda row: (prio_idx.get(row.buyer_key, 999), getattr(row, "src_prio", 1))):
-            resolved_pid = _resolve_active_consolidated_project_id(conn, r.project_id)
-            if resolved_pid and _no_conflicting_uscc(conn, resolved_pid, notice):
+        base_code_only = code.split("|", 1)[0]
+        is_bs_code = (not code.startswith("title:")) and is_batch_serial_project_code(base_code_only)
+        notice_title_chk = ((notice.get("title") or {}).get("value") or "").strip()
+        notice_buyer_chk = (buyer_obj.get("name_raw") or "").strip()
+        if is_bs_code:
+            subj_h = ProjectCodeEntropyAndCoherencePolicy.subject_hash(
+                notice_title_chk, buyer=notice_buyer_chk, code=base_code_only
+            )
+            if subj_h:
+                subj_code = f"{code}|subj:{subj_h}"
+                subj_rows = _lookup_project_keys(conn, namespace, cand_bks, subj_code)
+                for sr in sorted(subj_rows, key=lambda row: (prio_idx.get(row.buyer_key, 999), getattr(row, "src_prio", 1))):
+                    resolved_pid = _resolve_active_consolidated_project_id(conn, sr.project_id)
+                    if resolved_pid and _no_conflicting_uscc(conn, resolved_pid, notice):
+                        project_id = resolved_pid
+                        code = subj_code
+                        identity = (namespace, buyer_key, code)
+                        break
+        if project_id is None:
+            key_rows = _lookup_project_keys(conn, namespace, cand_bks, code)
+            incoherent_batch_collision = False
+            for r in sorted(key_rows, key=lambda row: (prio_idx.get(row.buyer_key, 999), getattr(row, "src_prio", 1))):
+                resolved_pid = _resolve_active_consolidated_project_id(conn, r.project_id)
+                if not resolved_pid or not _no_conflicting_uscc(conn, resolved_pid, notice):
+                    continue
+                if not code.startswith("title:"):
+                    prev_p = fact_version(conn, resolved_pid)
+                    if prev_p is not None and not ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+                        ((prev_p.get("title") or {}).get("value") or "").strip(),
+                        notice_title_chk,
+                        buyer_a=(_effective_buyer(prev_p).get("name_raw") or "").strip(),
+                        buyer_b=notice_buyer_chk,
+                        code_a=base_code_only,
+                        code_b=base_code_only,
+                        cat_a=prev_p.get("procurement_category"),
+                        cat_b=notice.get("procurement_category"),
+                        min_subject_len=6,
+                    ):
+                        incoherent_batch_collision = True
+                        continue
                 project_id = resolved_pid
                 break
+            if project_id is None and incoherent_batch_collision:
+                subj_h = ProjectCodeEntropyAndCoherencePolicy.subject_hash(
+                    notice_title_chk, buyer=notice_buyer_chk, code=base_code_only
+                )
+                if subj_h:
+                    code = f"{code}|subj:{subj_h}"
+                    identity = (namespace, buyer_key, code)
         if project_id is None:
             # 2A-Safe-v2: adopt existing code-less title:<scope>:<hash> project or same-source dual-code sibling
             # via append-only dom_project_key_aliases instead of minting a split pp_*.

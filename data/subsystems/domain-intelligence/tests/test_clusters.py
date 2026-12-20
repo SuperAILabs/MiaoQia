@@ -2442,4 +2442,73 @@ def test_m41_cross_portal_codeless_mirror_and_buyer_alias(plane):
     assert by_fid[f_lot["id"]]["project_id"] != by_fid[f_lot1["id"]]["project_id"]
 
 
+def test_ws3_batch_serial_code_coherence_prevents_overmerge():
+    """WS3: pp_01M9F0ZCFPXCFQS2X4MDEQ1CZH pattern — daily batch serial QJCSZ20261209012 must not merge unrelated MRO tenders."""
+    from miaoqia.domain_intelligence.domain.clustering import evaluate_cluster_match
+    from miaoqia.sdk.fingerprint import ProjectCodeEntropyAndCoherencePolicy, normalize_project_code
+
+    code_norm, _, _, is_he = normalize_project_code("QJCSZ20261209012")
+    assert code_norm == "QJCSZ20261209012"
+    assert is_he is False
+    assert ProjectCodeEntropyAndCoherencePolicy.is_batch_serial_code(code_norm) is True
+
+    base = {
+        "source_id": "chnenergy-ecp",
+        "source_tier": 1,
+        "scope": "main",
+        "region_code": "110100",
+        "province_prefix": "11",
+        "code_norm": code_norm,
+        "code_base_norm": code_norm,
+        "subproject_token": None,
+        "code_high_entropy": is_he,
+        "buyer_equiv_key": "name:某能源集团物资采购中心",
+        "buyer_name_norm": "某能源集团物资采购中心",
+        "body_simhash": 0,
+        "effective_pub_at": "2026-12-09T00:00:00Z",
+    }
+    hoist_tender = {
+        **base,
+        "fact_id": "ntc_01WS30000000000000000001",
+        "stage_bucket": "opportunity",
+        "core_title_norm": "手拉葫芦一批物资采购",
+        "procurement_category": "goods",
+        "body_sha256": "1" * 64,
+        "body_simhash": 0x1111111111111111,
+    }
+    poe_switch = {
+        **base,
+        "fact_id": "ntc_01WS30000000000000000002",
+        "stage_bucket": "opportunity",
+        "core_title_norm": "工业PoE交换机网络设备采购",
+        "procurement_category": "it_software",
+        "body_sha256": "2" * 64,
+        "body_simhash": 0x2222222222222222,
+    }
+    coal_ref = {
+        **base,
+        "fact_id": "ntc_01WS30000000000000000003",
+        "stage_bucket": "opportunity",
+        "core_title_norm": "煤质标准物质检定样品采购",
+        "procurement_category": "goods",
+        "body_sha256": "3" * 64,
+        "body_simhash": 0x4444444444444444,
+    }
+    hoist_award = {
+        **base,
+        "fact_id": "ntc_01WS30000000000000000004",
+        "stage_bucket": "award",
+        "core_title_norm": "手拉葫芦一批物资采购结果",
+        "procurement_category": "goods",
+        "body_sha256": "4" * 64,
+        "body_simhash": 0x8888888888888888,
+        "effective_pub_at": "2026-12-12T00:00:00Z",
+    }
+    # Unrelated MRO tenders sharing QJCSZ20261209012 MUST NOT merge.
+    assert evaluate_cluster_match(hoist_tender, poe_switch) is None
+    assert evaluate_cluster_match(hoist_tender, coal_ref) is None
+    # Same-subject tender + award sharing QJCSZ20261209012 MUST still merge.
+    assert evaluate_cluster_match(hoist_tender, hoist_award) == (2, "buyer_code_exact", 0.96)
+
+
 
