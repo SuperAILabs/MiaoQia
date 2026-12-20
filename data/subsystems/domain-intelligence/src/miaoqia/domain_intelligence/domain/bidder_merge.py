@@ -54,13 +54,17 @@ class BidderMergePolicy:
     """Cohesive domain rules for merging duplicate candidate and winner bid_result rows within a lot."""
 
     @staticmethod
+    def is_multi_winner_or_framework_title(title: str | None) -> bool:
+        return bool(_MULTI_WINNER_OR_FRAMEWORK_TITLE_RE.search(title or ""))
+
+    @staticmethod
     def canonical_lead_org_key(name_raw: str, *, has_consortium: bool = False) -> str:
         raw = (name_raw or "").strip()
         if not raw:
             return ""
-        if has_consortium or _canon.has_explicit_consortium_cue(raw):
-            parts = _canon.split_consortium_orgs(raw)
-            lead = parts[0] if parts else raw
+        parts = _canon.split_consortium_orgs(raw)
+        if len(parts) >= 2 or has_consortium or _canon.has_explicit_consortium_cue(raw):
+            lead = parts[0] if parts else (_canon.clean_org_name(raw) or raw)
         else:
             lead = _canon.clean_org_name(raw) or raw
         return re.sub(r"[\s()（）]+", "", _canon.to_halfwidth_ascii(lead))
@@ -314,6 +318,7 @@ class BidderMergePolicy:
         ctr_pk_prov: dict | None,
         ctr_items: list | None,
         row_id_fn,
+        is_multi_winner_title: bool = False,
     ) -> None:
         """SSOT merge for a contract notice supplier into lot winners (contract supersedes award, never sums)."""
         sup_name = (supplier.get("name_raw") or "").strip()
@@ -327,6 +332,31 @@ class BidderMergePolicy:
                 if wn == sup_name or wn.startswith((sup_name + "（", sup_name + "(")):
                     existing_idx = idx_w
                     break
+        if (
+            existing_idx is None
+            and len(winners) == 1
+            and winners[0].get("_source_stage") == "award"
+            and not is_multi_winner_title
+        ):
+            prev_dec = _positive_cny_decimal(winners[0].get("price"))
+            ctr_dec = _positive_cny_decimal(ctr_price)
+            if prev_dec is not None and ctr_dec is not None and (
+                prev_dec == ctr_dec
+                or abs(ctr_dec - prev_dec) / max(prev_dec, ctr_dec) <= Decimal("0.05")
+            ):
+                updated = dict(winners[0])
+                updated["bidder"] = supplier
+                updated["price"] = ctr_price
+                if ctr_pk and isinstance(ctr_pk_prov, dict):
+                    updated["price_kind"] = ctr_pk
+                    updated["price_kind_prov"] = ctr_pk_prov
+                if not updated.get("awarded_items") and ctr_items:
+                    updated["awarded_items"] = ctr_items
+                updated["_source_stage"] = "contract"
+                winners[0] = updated
+                if norm_sup_key:
+                    index_by_key[norm_sup_key] = 0
+                return
         if existing_idx is not None:
             prev_w = winners[existing_idx]
             updated = dict(prev_w)

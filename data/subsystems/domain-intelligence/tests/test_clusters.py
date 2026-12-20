@@ -2511,4 +2511,47 @@ def test_ws3_batch_serial_code_coherence_prevents_overmerge():
     assert evaluate_cluster_match(hoist_tender, hoist_award) == (2, "buyer_code_exact", 0.96)
 
 
+def test_ws3b_simhash_and_buyer_title_dice_block_inline_batch_code_collisions():
+    from miaoqia.domain_intelligence.domain.clustering import evaluate_cluster_match
+
+    base = {
+        "source_id": "china-tender-soe",
+        "source_tier": 3,
+        "scope": "public",
+        "region_code": "630000",
+        "province_prefix": "63",
+        "code_norm": "CGXM-SD10070250-2026120132",
+        "code_base_norm": "CGXM-SD10070250-2026120132",
+        "code_high_entropy": True,
+        "buyer_equiv_key": "name:青海发投碱业有限公司",
+        "buyer_name_norm": "青海发投碱业有限公司",
+        "stage_bucket": "opportunity",
+        "effective_pub_at": "2026-12-10T00:00:00Z",
+    }
+    hoist = {
+        **base,
+        "fact_id": "ntc_01WS3B000000000000000001",
+        "core_title_norm": "青海发投碱业有限公司关于中盐青碱qjcsz20261209012手板葫芦采购项目",
+        "title_stem_len": 38,
+        "body_sha256": "a" * 64,
+        "body_simhash": 0x1111111111111111,
+    }
+    rubber = {
+        **base,
+        "fact_id": "ntc_01WS3B000000000000000002",
+        "core_title_norm": "青海发投碱业有限公司关于中盐青碱qjcsz20261209012胶皮采购项目",
+        "title_stem_len": 36,
+        "body_sha256": "b" * 64,
+        "body_simhash": 0x1111111111111113,  # hamming == 1 (near dup!)
+    }
+    # Even with Hamming=1 and exact same hyphenated requisition code, unrelated subjects MUST NOT merge.
+    assert evaluate_cluster_match(hoist, rubber) is None
+
+    # Tier 3 buyer_title_dice (no code) must also reject when inline batch prefix is stripped.
+    no_code_a = {**hoist, "code_norm": None, "code_base_norm": None, "code_high_entropy": False, "body_simhash": 0x1111111111111111}
+    no_code_b = {**rubber, "code_norm": None, "code_base_norm": None, "code_high_entropy": False, "body_simhash": 0xF0F0F0F0F0F0F0F0}
+    assert evaluate_cluster_match(no_code_a, no_code_b) is None
+
+
+
 

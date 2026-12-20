@@ -465,6 +465,15 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
                 if _records_buyers_compatible(target, candidate) and (
                     title_dice >= 0.70
                     or (target.get("code_norm") and candidate.get("code_norm") and target["code_norm"] == candidate["code_norm"])
+                ) and ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+                    target.get("core_title_norm"),
+                    candidate.get("core_title_norm"),
+                    buyer_a=target.get("buyer_name_norm") or "",
+                    buyer_b=candidate.get("buyer_name_norm") or "",
+                    code_a=target.get("code_norm") or "",
+                    code_b=candidate.get("code_norm") or "",
+                    cat_a=target.get("procurement_category"),
+                    cat_b=candidate.get("procurement_category"),
                 ):
                     return (0, "simhash_near_dup", 0.95)
 
@@ -482,7 +491,7 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
             and target.get("province_prefix") == candidate.get("province_prefix")
         )
         same_real_buyer = bool(t_buyer and c_buyer and _records_buyers_compatible(target, candidate))
-        if t_code == c_code and (pub_days is None or pub_days <= 365.0) and ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        he_coherent = ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
             target.get("core_title_norm"),
             candidate.get("core_title_norm"),
             buyer_a=target.get("buyer_name_norm") or "",
@@ -491,7 +500,8 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
             code_b=c_code,
             cat_a=target.get("procurement_category"),
             cat_b=candidate.get("procurement_category"),
-        ) and (
+        )
+        if t_code == c_code and (pub_days is None or pub_days <= 365.0) and he_coherent and (
             (same_reg and (_records_buyers_compatible(target, candidate) or title_dice >= 0.35))
             or (same_real_buyer and title_dice >= 0.50)
             or (same_prov and _records_buyers_compatible(target, candidate) and title_dice >= 0.65)
@@ -506,6 +516,7 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
             and not (t_sub and c_sub and t_sub != c_sub)
             and same_reg
             and (pub_days is None or pub_days <= 365.0)
+            and he_coherent
             and (_records_buyers_compatible(target, candidate) or title_dice >= 0.55)
             and _subject_title_dice(target, candidate) >= 0.55
         ):
@@ -633,7 +644,16 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
     ):
         if target.get("core_title_norm") == candidate.get("core_title_norm"):
             return (3, "buyer_title_exact", 0.92)
-        if title_dice >= 0.85:
+        if title_dice >= 0.85 and ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+            target.get("core_title_norm"),
+            candidate.get("core_title_norm"),
+            buyer_a=target.get("buyer_name_norm") or "",
+            buyer_b=candidate.get("buyer_name_norm") or "",
+            code_a=target.get("code_norm") or "",
+            code_b=candidate.get("code_norm") or "",
+            cat_a=target.get("procurement_category"),
+            cat_b=candidate.get("procurement_category"),
+        ):
             return (3, "buyer_title_dice", 0.88)
 
     return None

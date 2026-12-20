@@ -32,6 +32,13 @@ _LOT_SUFFIX_RE = re.compile(
 _BATCH_SERIAL_CODE_RE = re.compile(
     r"^[A-Z]{2,8}(?:20\d{2}|\d{2})(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{2,4}$"
 )
+_INLINE_BATCH_CODE_PREFIX_RE = re.compile(
+    r"^(?:关于)?[\u4e00-\u9fff]{0,10}[a-z]{2,8}(?:20\d{2}|\d{2})(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{2,4}"
+)
+_INLINE_BATCH_CODE_RE = re.compile(
+    r"[a-z]{2,8}(?:20\d{2}|\d{2})(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{2,4}"
+)
+_GENERIC_SUBJECT_TAIL_RE = re.compile(r"(?:采购项目|招标项目|采购预公告|项目|采购)$")
 _SUBJECT_STRIP_RE = re.compile(r"[\s\-—–_·:：()（）【】\[\]/／、,，。]+")
 
 
@@ -67,6 +74,16 @@ def strip_subject_title(
         c_comp = _SUBJECT_STRIP_RE.sub("", _canon.to_halfwidth_ascii(code)).lower()
         if len(c_comp) >= 4:
             s = s.replace(c_comp, "")
+    m = _INLINE_BATCH_CODE_PREFIX_RE.match(s)
+    if m and len(s) - m.end() >= 2:
+        s = s[m.end():]
+    else:
+        s2 = _INLINE_BATCH_CODE_RE.sub("", s)
+        if len(s2) >= 2:
+            s = s2
+    trimmed = _GENERIC_SUBJECT_TAIL_RE.sub("", s)
+    if len(trimmed) >= 2:
+        s = trimmed
     return s
 
 
@@ -104,12 +121,18 @@ class ProjectCodeEntropyAndCoherencePolicy:
         cat_b: str | None = None,
         min_subject_len: int = 4,
     ) -> bool:
+        raw_a = _canon.to_halfwidth_ascii(normalize_core_title(title_a or "").strip()).lower()
+        raw_b = _canon.to_halfwidth_ascii(normalize_core_title(title_b or "").strip()).lower()
+        inline_stripped = bool(_INLINE_BATCH_CODE_RE.search(raw_a) or _INLINE_BATCH_CODE_RE.search(raw_b))
         sa = strip_subject_title(title_a, buyer=buyer_a, code=code_a)
         sb = strip_subject_title(title_b, buyer=buyer_b, code=code_b)
-        if len(sa) < min_subject_len or len(sb) < min_subject_len:
+        eff_min_len = 2 if inline_stripped else min_subject_len
+        if len(sa) < eff_min_len or len(sb) < eff_min_len:
             return True
         if sa in sb or sb in sa:
             return True
+        if len(sa) < 3 or len(sb) < 3:
+            return len(set(sa) & set(sb)) >= 2
         d = dice_3gram(sa, sb)
         if _incompatible_procurement_categories(cat_a, cat_b) and d < 0.35:
             return False

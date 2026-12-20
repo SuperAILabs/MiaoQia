@@ -202,3 +202,50 @@ def test_e1_3digit_ggzy_lot_suffix_and_compound_parent_title_normalization():
     assert extract_explicit_lot_key("苏州北站综合交通枢纽工程DCS-TJ-SG01标段中标公告", "DCS-TJ-SG01") == "code:DCS-TJ-SG01"
     assert extract_subproject_or_lot_token("DCS-TJ-SG01", "苏州北站综合交通枢纽工程DCS-TJ-SG01标段中标公告") == "code:DCS-TJ-SG01"
 
+
+def test_ws3b_inline_batch_code_subject_coherence():
+    from miaoqia.sdk.fingerprint import ProjectCodeEntropyAndCoherencePolicy, strip_subject_title
+
+    buyer = "青海发投碱业有限公司"
+    code = "CGXM-SD10070250-2026120132"
+    t_hoist = "青海发投碱业有限公司-关于中盐青碱QJCSZ20261209012手板葫芦采购项目-采购公告"
+    t_rubber = "青海发投碱业有限公司-关于中盐青碱QJCSZ20261209012胶皮采购项目-采购公告"
+    t_poe = "青海发投碱业有限公司-关于中盐青碱QJCSZ20261209012POE交换机采购项目-采购公告"
+    t_hoist_awd = "青海发投碱业有限公司-关于中盐青碱QJCSZ20261209012手板葫芦采购项目-中选结果公告"
+
+    assert strip_subject_title(t_hoist, buyer=buyer, code=code) == "手板葫芦"
+    assert strip_subject_title(t_rubber, buyer=buyer, code=code) == "胶皮"
+    assert strip_subject_title(t_poe, buyer=buyer, code=code) == "poe交换机"
+
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        t_hoist, t_rubber, buyer_a=buyer, buyer_b=buyer, code_a=code, code_b=code
+    ) is False
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        t_hoist, t_poe, buyer_a=buyer, buyer_b=buyer, code_a=code, code_b=code
+    ) is False
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        t_rubber, t_poe, buyer_a=buyer, buyer_b=buyer, code_a=code, code_b=code
+    ) is False
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        t_hoist, t_hoist_awd, buyer_a=buyer, buyer_b=buyer, code_a=code, code_b=code
+    ) is True
+
+    # Positive preservation: multi-lot EPC & VBP titles remain coherent
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "霍邱至金寨高速公路项目特许经营者招标公告",
+        "霍邱至金寨高速公路项目特许经营者中标结果公告",
+    ) is True
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "广州市中心城区东部水环境治理优化布局一期工程——南侧厂区EPC",
+        "广州市中心城区东部水环境治理优化布局一期工程——配套转输系统东圃化龙区间EPC",
+    ) is True
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "马鞍山市雨山区湖西片区城市更新EPCO项目监理服务",
+        "马鞍山市雨山区湖西片区城市更新EPCO项目",
+    ) is True
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "关于2025-2026年度广西大型医用设备X射线计算机体层摄影设备集中采购公告",
+        "关于2025-2026年度广西大型医用设备X射线计算机体层摄影设备集中采购结果公告",
+    ) is True
+
+

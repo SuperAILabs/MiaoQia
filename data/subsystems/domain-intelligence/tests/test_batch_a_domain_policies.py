@@ -531,3 +531,88 @@ def test_m43_cluster_finer_region_inheritance_and_duplicate_rank_normalization()
     ranks = [c["rank"] for c in folded]
     assert len(ranks) == len(set(ranks)) == 5 and ranks == [1, 2, 3, 4, 5]
 
+
+def test_ws2b_consortium_lead_key_contract_supersede_and_multi_contract_sum():
+    from miaoqia.domain_intelligence.application.projects import _lot_award_amount
+    from miaoqia.domain_intelligence.domain.bidder_merge import BidderMergePolicy
+
+    # 1. Comma / semicolon / dunhao / parenthetical consortium strings all map to the lead org key.
+    lead = BidderMergePolicy.canonical_lead_org_key("上海申厚建设咨询事务所有限公司")
+    assert BidderMergePolicy.canonical_lead_org_key("上海申厚建设咨询事务所有限公司,上海中洲会计师事务所有限公司") == lead
+    assert BidderMergePolicy.canonical_lead_org_key("众安集团有限公司;浙江大瓯港建设集团有限公司") == BidderMergePolicy.canonical_lead_org_key("众安集团有限公司")
+    assert BidderMergePolicy.canonical_lead_org_key("杭州同盈禾医疗器械有限公司、杭州沃克医疗器械有限公司") == BidderMergePolicy.canonical_lead_org_key("杭州同盈禾医疗器械有限公司")
+    assert BidderMergePolicy.canonical_lead_org_key("中国市政工程西南设计研究总院有限公司（大连市勘察测绘研究院集团有限公司）") == BidderMergePolicy.canonical_lead_org_key("中国市政工程西南设计研究总院有限公司")
+
+    # Merging award lead + contract comma-consortium must keep 1 winner row (never double count).
+    ev = {"method": "rule", "extractor": "proc.test@0.1.0", "confidence": 0.95, "evidence_ref": ids.new("ev")}
+    winners: list[dict] = []
+    idx_map: dict[str, int] = {}
+    win_seen: set[tuple] = set()
+    flat_idx: set[int] = set()
+    BidderMergePolicy.merge_winner_row(
+        winners, idx_map, win_seen, flat_idx,
+        {"id": "bdr_1", "stage": "award", "is_winner": True, "bidder": {"name_raw": "上海申厚建设咨询事务所有限公司", "prov": ev}, "price": {"value": "1012350", "currency": "CNY", "prov": ev}},
+        source_stage="award",
+    )
+    BidderMergePolicy.merge_contract_supplier_row(
+        winners, idx_map, win_seen,
+        entry_id="lot_1",
+        supplier={"name_raw": "上海申厚建设咨询事务所有限公司,上海中洲会计师事务所有限公司", "prov": ev},
+        ctr_price={"value": "1012350", "currency": "CNY", "prov": ev},
+        ctr_pk=None, ctr_pk_prov=None, ctr_items=None,
+        row_id_fn=lambda k: f"bdr_{hash(k) & 0xFFFF}",
+    )
+    assert len(winners) == 1
+    assert winners[0]["price"]["value"] == "1012350"
+
+    # 2. Single-lot award -> contract with different supplier name & <=5% price supersedes in place.
+    w2: list[dict] = []
+    i2: dict[str, int] = {}
+    s2: set[tuple] = set()
+    BidderMergePolicy.merge_winner_row(
+        w2, i2, s2, set(),
+        {"id": "bdr_2", "stage": "award", "is_winner": True, "bidder": {"name_raw": "舟山市莲航船舶修造有限公司", "prov": ev}, "price": {"value": "1277210", "currency": "CNY", "prov": ev}},
+        source_stage="award",
+    )
+    BidderMergePolicy.merge_contract_supplier_row(
+        w2, i2, s2,
+        entry_id="lot_2",
+        supplier={"name_raw": "舟山市三江船舶修造有限公司", "prov": ev},
+        ctr_price={"value": "1276584", "currency": "CNY", "prov": ev},
+        ctr_pk=None, ctr_pk_prov=None, ctr_items=None,
+        row_id_fn=lambda k: "bdr_2b",
+    )
+    assert len(w2) == 1
+    assert w2[0]["bidder"]["name_raw"] == "舟山市三江船舶修造有限公司"
+    assert w2[0]["price"]["value"] == "1276584"
+
+    # Multi-winner title or >5% diff must NOT supersede in place.
+    w3: list[dict] = []
+    i3: dict[str, int] = {}
+    s3: set[tuple] = set()
+    BidderMergePolicy.merge_winner_row(
+        w3, i3, s3, set(),
+        {"id": "bdr_3", "stage": "award", "is_winner": True, "bidder": {"name_raw": "甲公司", "prov": ev}, "price": {"value": "1000000", "currency": "CNY", "prov": ev}},
+        source_stage="award",
+    )
+    BidderMergePolicy.merge_contract_supplier_row(
+        w3, i3, s3,
+        entry_id="lot_3",
+        supplier={"name_raw": "乙公司", "prov": ev},
+        ctr_price={"value": "1000000", "currency": "CNY", "prov": ev},
+        ctr_pk=None, ctr_pk_prov=None, ctr_items=None,
+        row_id_fn=lambda k: "bdr_3b",
+        is_multi_winner_title=True,
+    )
+    assert len(w3) == 2
+
+    # 3. _lot_award_amount sums multiple contract winners even when price_kind is omitted (None).
+    multi_ctr = [
+        {"bidder": {"name_raw": "甲药业有限公司"}, "price": {"value": "4400000", "currency": "CNY", "prov": ev}},
+        {"bidder": {"name_raw": "乙药业有限公司"}, "price": {"value": "3300000", "currency": "CNY", "prov": ev}},
+        {"bidder": {"name_raw": "丙药业有限公司"}, "price": {"value": "3300000", "currency": "CNY", "prov": ev}},
+    ]
+    amt = _lot_award_amount(multi_ctr, 1, None)
+    assert amt is not None and amt["value"] == "11000000"
+
+

@@ -639,8 +639,12 @@ def _lot_award_amount(
 ) -> dict | None:
     if winners:
         currencies = {(w.get("price") or {}).get("currency") for w in winners if isinstance(w.get("price"), dict)}
-        kinds = {w.get("price_kind") for w in winners}
-        if len(currencies) == 1 and None not in currencies and kinds == {"total"}:
+        if (
+            len(currencies) == 1
+            and None not in currencies
+            and len(winners) == sum(1 for w in winners if isinstance(w.get("price"), dict))
+            and all(BidderMergePolicy.has_usable_total_price(w) for w in winners)
+        ):
             if len(winners) == 1:
                 return winners[0]["price"]
             cur = next(iter(currencies))
@@ -812,12 +816,16 @@ def _merge_lot_member_fields(
                 ctr_pk_prov=contract.get("amount_kind_prov") if isinstance(contract.get("amount_kind_prov"), dict) else None,
                 ctr_items=ctr_items,
                 row_id_fn=_deterministic_bdr_id,
+                is_multi_winner_title=BidderMergePolicy.is_multi_winner_or_framework_title(
+                    ((m.get("title") or {}).get("value") or "")
+                ),
             )
         if contract.get("amount_kind") not in ("ceiling", "estimated"):
             c_amt = contract.get("amount")
             c_dec = _cny_decimal(c_amt)
             if isinstance(c_amt, dict) and c_dec is not None and c_dec > Decimal(0):
-                amt_key = (c_amt.get("currency"), _format_decimal_str(c_dec))
+                sup_key = BidderMergePolicy.canonical_lead_org_key(sup_name) if sup_name else ""
+                amt_key = (sup_key, c_amt.get("currency"), _format_decimal_str(c_dec))
                 if amt_key not in entry["_contract_amt_seen"]:
                     entry["_contract_amt_seen"].add(amt_key)
                     entry["_contract_amts"].append((c_amt, c_dec))
@@ -4182,6 +4190,12 @@ def aggregate_notice(
                 if subj_h:
                     code = f"{code}|subj:{subj_h}"
                     identity = (namespace, buyer_key, code)
+                    subj_rows = _lookup_project_keys(conn, namespace, cand_bks, code)
+                    for sr in sorted(subj_rows, key=lambda row: (prio_idx.get(row.buyer_key, 999), getattr(row, "src_prio", 1))):
+                        resolved_pid = _resolve_active_consolidated_project_id(conn, sr.project_id)
+                        if resolved_pid and _no_conflicting_uscc(conn, resolved_pid, notice):
+                            project_id = resolved_pid
+                            break
         if project_id is None:
             # 2A-Safe-v2: adopt existing code-less title:<scope>:<hash> project or same-source dual-code sibling
             # via append-only dom_project_key_aliases instead of minting a split pp_*.
