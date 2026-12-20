@@ -1648,6 +1648,8 @@ func IsPureAncillaryTitle(title string) bool {
 }
 
 // NormalizeProcurementCategory normalizes explicit procurement_category and infers unambiguous missing categories symmetrically.
+var explicitEPCWorksRe = regexp.MustCompile(`(?i)(?:EPC|EPCO)总承包|设计[-—/、]?施工总承包|设计[-—/、]?采购[-—/、]?施工总承包|工程总承包[（(]?EPC`)
+
 func NormalizeProcurementCategory(rawCat, title string, subjectCats []string) string {
 	ensureInit()
 	cat := strings.TrimSpace(rawCat)
@@ -1697,6 +1699,10 @@ func NormalizeProcurementCategory(rawCat, title string, subjectCats []string) st
 	if cat == "goods" && !pureEngSvc && !isHostStrippedSvc && !consultingOnlySvc && !isPackagedSW && !isPureMaterialGoods && !isEPCMaterialGoods && !isEmallGoods && !isHostStrippedGoods && worksInfer &&
 		!containsAnyCanonSubstr(strippedWork, taxPCat.explicitGoodsPurchaseTerms) &&
 		!containsAnyCanonSubstr(titleGoodsLow, taxPCat.goodsInferLow) {
+		return "works"
+	}
+	if cat != "works" && explicitEPCWorksRe.MatchString(strippedWork) &&
+		!pureEngSvc && !isEPCMaterialGoods && !isPureMaterialGoods && !isHostStrippedSvc && !isHostStrippedGoods {
 		return "works"
 	}
 	if cat == "goods" || cat == "works" || cat == "services" {

@@ -809,3 +809,14 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
     assert canon.classify_title_subject_categories("某医院骨科植入类耗材及体外诊断试剂采购项目") == ["medical_consumables"]
     assert canon.classify_title_subject_categories("某医院IVD试剂采购项目") == ["medical_consumables"]
     assert canon.classify_title_subject_categories("某工程IVD2026项目") == []
+
+    # Batch C: exact legal entity org expansion (no short-root subsidiary bleed) + EPC works & cybersecurity priority.
+    full_c8, _ = canon.expand_org_query("中国建筑第八工程局有限公司")
+    assert "中建八局" not in full_c8
+    short_c8, _ = canon.expand_org_query("中建八局")
+    assert "中国建筑第八工程局有限公司" in short_c8
+    assert canon.normalize_procurement_category("services", "某供水工程EPC总承包招标公告", []) == "works"
+    assert canon.normalize_procurement_category("goods", "某市场设计施工总承包招标公告", []) == "works"
+    assert "it_software" in canon.classify_title_subject_categories("中国电信股份有限公司河北分公司2027年网络安全保障服务采购项目")
+    assert "property_service" not in canon.classify_title_subject_categories("中国电信股份有限公司河北分公司2027年网络安全保障服务采购项目")
+    assert "it_software" in canon.classify_title_subject_categories("广东电网有限责任公司2026年度系统运行服务类第七批专项招标（网安主站功能开发）")

@@ -1566,6 +1566,17 @@ func TestWave8AExcludeCategoriesDSLTrimAndValidation(t *testing.T) {
 	if !strings.Contains(rawBW, `"中国建筑第三工程局有限公司"`) || !strings.Contains(rawBW, `"安徽医科大学第一附属医院"`) {
 		t.Fatalf("expected buyer/winner org alias expansion, got %s", rawBW)
 	}
+	// Exact legal entity names must NOT expand downward to short bare roots that match subsidiaries.
+	fullAliases, _ := ExpandOrgFilterQuery("中国建筑第八工程局有限公司")
+	for _, a := range fullAliases {
+		if a == "中建八局" {
+			t.Fatalf("full legal entity name must not expand to short root 中建八局, got %v", fullAliases)
+		}
+	}
+	shortAliases, _ := ExpandOrgFilterQuery("中建八局")
+	if len(shortAliases) < 2 {
+		t.Fatalf("short org alias 中建八局 should still expand upward, got %v", shortAliases)
+	}
 	dslTextExpand, err := json.Marshal(buildPublicBoolQuery(api.PublicQuery{
 		Kind:            api.PublicNotice,
 		Text:            `通用电气 NOT Mindray`,

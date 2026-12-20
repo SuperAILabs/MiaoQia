@@ -1416,7 +1416,8 @@ def extract_search_metadata_fields(fact: dict) -> dict:
     if cand_rank1_val is not None:
         out["candidate_rank1_amount_cny"] = cand_rank1_val
 
-    if fact.get("notice_type") in ("award", "contract") and award_val is not None:
+    is_awarded_project = fact.get("notice_type") is None and fact.get("stage") in ("awarded", "contracted")
+    if (fact.get("notice_type") in ("award", "contract") or is_awarded_project) and award_val is not None:
         effective_val = award_val
     else:
         effective_val = (

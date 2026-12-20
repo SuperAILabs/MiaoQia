@@ -1141,6 +1141,12 @@ class Queries:
                            'project_code', pv.content->'project_code',
                            'rights_tags', pv.content->'rights_tags',
                            'stage', pv.content->'stage',
+                           'title', pv.content->'title',
+                           'budget', pv.content->'budget',
+                           'max_price', pv.content->'max_price',
+                           'award_amount', pv.content->'award_amount',
+                           'location', pv.content->'location',
+                           'procurement_category', pv.content->'procurement_category',
                            'notice_ids', pv.content->'notice_ids',
                            'notice_refs', CASE
                                WHEN COALESCE(pv.content->>'stage', '') = ANY(CAST(:term_stages AS text[]))

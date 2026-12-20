@@ -869,15 +869,33 @@ def expand_org_aliases(raw: str | None) -> list[str]:
     return [strip_cjk_inner_spaces(raw)]
 
 
+_FULL_LEGAL_ENTITY_SUFFIXES: tuple[str, ...] = (
+    "股份有限公司", "有限责任公司", "集团有限公司", "有限公司", "总公司", "研究院", "设计院", "医院",
+)
+
+
+def _is_full_legal_entity_name(s: str) -> bool:
+    return bool(s) and s.endswith(_FULL_LEGAL_ENTITY_SUFFIXES)
+
+
 def expand_org_query(raw: str | None) -> tuple[list[str], list[str]]:
     """Expand an org query term unidirectionally (umbrella group or bidirectional aliases) plus excludes."""
     if not isinstance(raw, str):
         return [], []
-    key = strip_cjk_inner_spaces(raw).lower()
+    surface = strip_cjk_inner_spaces(raw)
+    key = surface.lower()
     if not key:
         return [], []
     c = _compiled()
     if key in c.umbrella_query_by_key:
         exp, exc = c.umbrella_query_by_key[key]
         return list(exp), list(exc)
-    return expand_org_aliases(raw), []
+    expanded = expand_org_aliases(raw)
+    if _is_full_legal_entity_name(surface) and len(expanded) > 1:
+        filtered = [
+            a for a in expanded
+            if strip_cjk_inner_spaces(a).lower() == key or _is_full_legal_entity_name(a)
+        ]
+        if filtered:
+            return filtered, []
+    return expanded, []

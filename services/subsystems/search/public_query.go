@@ -572,7 +572,7 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		} else if result.Aggregations != nil && result.Aggregations.ProjectGroups != nil && result.Aggregations.ProjectGroups.Value >= 0 {
 			total := result.Aggregations.ProjectGroups.Value
 			rel := "eq"
-			if out.TotalRelation == "gte" || total >= maxCollapseWindow {
+			if total >= maxCollapseWindow || total >= 40000 {
 				rel = "gte"
 			}
 			out.TotalHits = &total

@@ -969,6 +969,17 @@ func ExpandOrgAliases(raw string) []string {
 	return []string{surface}
 }
 
+func isFullLegalEntityName(s string) bool {
+	for _, suf := range []string{
+		"股份有限公司", "有限责任公司", "集团有限公司", "有限公司", "总公司", "研究院", "设计院", "医院",
+	} {
+		if strings.HasSuffix(s, suf) {
+			return true
+		}
+	}
+	return false
+}
+
 // ExpandOrgQuery expands an organization query term unidirectionally (umbrella group or curated aliases) and returns excludes.
 func ExpandOrgQuery(raw string) ([]string, []string) {
 	ensureInit()
@@ -980,5 +991,17 @@ func ExpandOrgQuery(raw string) ([]string, []string) {
 	if entry, ok := orgUmbrellaQueryByKey[key]; ok {
 		return append([]string(nil), entry.expandsTo...), append([]string(nil), entry.excludes...)
 	}
-	return ExpandOrgAliases(raw), nil
+	expanded := ExpandOrgAliases(raw)
+	if isFullLegalEntityName(surface) && len(expanded) > 1 {
+		filtered := make([]string, 0, len(expanded))
+		for _, a := range expanded {
+			if strings.EqualFold(StripCJKInnerSpaces(a), surface) || isFullLegalEntityName(a) {
+				filtered = append(filtered, a)
+			}
+		}
+		if len(filtered) > 0 {
+			return filtered, nil
+		}
+	}
+	return expanded, nil
 }

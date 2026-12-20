@@ -1043,6 +1043,12 @@ def is_pure_ancillary_title(title: str) -> bool:
     return _has_pure_eng_service_title(t, rules) and (not _has_works_construction_exempt(t, rules) or epc_tail_svc)
 
 
+_EXPLICIT_EPC_WORKS_RE = re.compile(
+    r"(?:EPC|EPCO)总承包|设计[-—/、]?施工总承包|设计[-—/、]?采购[-—/、]?施工总承包|工程总承包[（(]?EPC",
+    re.IGNORECASE,
+)
+
+
 def normalize_procurement_category(
     raw_cat: str | None,
     title: str,
@@ -1119,6 +1125,16 @@ def normalize_procurement_category(
         and _matches_works_infer_title(t_work, rules)
         and not _contains_any(t_work, rules.explicit_goods_purchase_terms)
         and not any(k in t_goods_low for k in rules.goods_infer_terms)
+    ):
+        return "works"
+    if (
+        cat != "works"
+        and _EXPLICIT_EPC_WORKS_RE.search(t_work)
+        and not is_pure_eng_svc
+        and not is_epc_material_goods
+        and not is_pure_material_goods
+        and not is_host_stripped_svc
+        and not is_host_stripped_goods
     ):
         return "works"
     if cat in ("goods", "works", "services"):

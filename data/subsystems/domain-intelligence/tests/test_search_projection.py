@@ -1072,6 +1072,7 @@ def test_stage1_notice_project_fields_and_pp_fanout_pagination(plane, export, mo
     # Unlinked notice gets its own isolated singleton pcl_ cluster without project_id.
     unlinked_facts = deepcopy(list(rev_n1.facts))
     unlinked_facts[0].pop("project_code", None)
+    unlinked_facts[0].pop("buyer", None)
     unlinked_facts[0]["notice_code"] = {**unlinked_facts[0]["title"], "value": "NO-PROJ-CODE-001"}
     unlinked_facts[0]["title"] = {**unlinked_facts[0]["title"], "value": "独立未关联项目招标公告"}
     _materialize(plane, replace(rev_n1, id="exr_" + "3" * 26, source_key="unlinked-src-key", facts=tuple(unlinked_facts)))

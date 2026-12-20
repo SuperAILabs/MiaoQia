@@ -4099,6 +4099,102 @@ def test_m44_brand_conglomerate_scoping_and_category_noise_floor():
     assert small_cats == ["medical_equipment", "it_software"]
 
 
+def test_r30_resolve_project_link_rows_carries_pp_award_amount(plane):
+    """R30 C1: _resolve_project_link_rows must carry pp_* award/budget/max_price so awarded projects expose aggregate award_amount."""
+    import dataclasses
+    from pathlib import Path
+    from sqlalchemy import text
+    from miaoqia import domain_intelligence, evidence
+    from miaoqia.evidence.replay import corpus_artifact
+
+    corpus_dir = Path(__file__).resolve().parents[4] / "packs/information_domains/procurement/corpus/official-building-tender-20261026"
+    src = "official-qzygjy"
+    art = dataclasses.replace(
+        corpus_artifact(corpus_dir),
+        source_id=src,
+        source_key="r30-c1-pp-amt",
+        rights_tags=("public:" + src,),
+    )
+    with reqctx.use(reqctx.service("evidence-worker")), plane[0].tx() as conn:
+        rev_id = plane[2].ingest(conn, art).revisions[0]
+    rev = plane[3].extractions.revision(rev_id)
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        [f_ntc] = plane[3].materialize(conn, rev)
+        proj_id = conn.execute(
+            text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
+            {"fid": f_ntc["id"]},
+        ).scalar_one()
+        cur_ver = conn.execute(
+            text("SELECT current_version FROM dom_facts WHERE id = :pid"),
+            {"pid": proj_id},
+        ).scalar_one()
+        next_ver = int(cur_ver) + 1
+        conn.execute(
+            text("""
+                INSERT INTO dom_fact_versions (
+                    fact_id, version, content, value_hash, schema_version,
+                    snapshot_ref, revision_ref, changed_fields, rights_tags,
+                    observed_at, recorded_at, derivation_key
+                )
+                SELECT
+                    pv.fact_id,
+                    :next_ver,
+                    jsonb_set(
+                        jsonb_set(
+                            jsonb_set(
+                                jsonb_set(
+                                    jsonb_set(
+                                        jsonb_set(
+                                            pv.content,
+                                            '{stage}', '"awarded"'::jsonb
+                                        ),
+                                        '{award_amount}', '{"value": "8920363259.25", "currency": "CNY"}'::jsonb
+                                    ),
+                                    '{budget}', '{"value": "9500000000", "currency": "CNY"}'::jsonb
+                                ),
+                                '{max_price}', '{"value": "9200000000", "currency": "CNY"}'::jsonb
+                            ),
+                            '{title}', '{"value": "广州东部水环境治理项目"}'::jsonb
+                        ),
+                        '{procurement_category}', '"works"'::jsonb
+                    ),
+                    'sha256:' || repeat('a', 64),
+                    pv.schema_version,
+                    pv.snapshot_ref,
+                    pv.revision_ref,
+                    '["stage","award_amount"]'::jsonb,
+                    pv.rights_tags,
+                    pv.observed_at,
+                    now(),
+                    'r30_test_v2'
+                FROM dom_fact_versions pv
+                WHERE pv.fact_id = :pid AND pv.version = :cur_ver
+            """),
+            {"pid": proj_id, "cur_ver": cur_ver, "next_ver": next_ver},
+        )
+        conn.execute(
+            text("UPDATE dom_facts SET current_version = :next_ver WHERE id = :pid"),
+            {"pid": proj_id, "next_ver": next_ver},
+        )
+
+    q = domain_intelligence.queries(plane[1], provenance=evidence.source_requirements(plane[0]))
+    with reqctx.use(reqctx.service("domain-intelligence")), plane[1].tx() as conn:
+        rows = q._resolve_project_link_rows(conn, [{"id": f_ntc["id"], "version": f_ntc["version"]}])
+        assert len(rows) == 1
+        content = rows[0].content
+        for key in ("title", "budget", "max_price", "award_amount", "location", "procurement_category"):
+            assert key in content, f"missing {key} in _resolve_project_link_rows content"
+        links = q._project_links_conn(
+            conn,
+            [{"id": f_ntc["id"], "version": f_ntc["version"]}],
+            approved_sources=frozenset({src}),
+        )
+    assert links[f_ntc["id"]]["project_id"] == proj_id
+    assert links[f_ntc["id"]]["stage"] == "awarded"
+    assert links[f_ntc["id"]]["project_effective_amount_cny"] == 8920363259.25
+
+
+
 
 
 
