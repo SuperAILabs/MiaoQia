@@ -335,6 +335,9 @@ type CapabilitiesSnapshot struct {
 	Coverage    CapabilitiesCoverage `json:"coverage"`
 }
 
+// ErrSearchIndexUnauthorized 表示下游 /v1/search/index-status 因调用方凭证被拒（HTTP 401/403），不得污染共享缓存。
+var ErrSearchIndexUnauthorized = errors.New("gateway: search index status unauthorized")
+
 // SearchIndexStatus 描述公共检索当前索引发布代数与截至时间。
 type SearchIndexStatus struct {
 	Available      bool       `json:"available"`

@@ -3472,6 +3472,25 @@ func TestResolveAndReadNoticeEffectiveRegionFallback(t *testing.T) {
 	if nd.Region != "330000" {
 		t.Fatalf("expected derived region 330000 from portal hint on ReadNotice, got %q", nd.Region)
 	}
+
+	// Multi-portal rights_tags where national portal precedes regional portal must still derive 330000.
+	f.tamper = func(req map[string]any, resp map[string]any) {
+		id, _ := req["fact_id"].(string)
+		if id == pp || id == ntc1 {
+			fact := resp["fact"].(map[string]any)
+			delete(fact, "location")
+			fact["title"] = map[string]any{"value": "通用采购项目公告"}
+			delete(fact, "buyer")
+			fact["rights_tags"] = []any{"public:national-public-resources", "public:zhejiang-government-procurement"}
+		}
+	}
+	objMulti, err := p.Resolve(user("tnt_a"), pp, current)
+	if err != nil {
+		t.Fatalf("Resolve multi-portal failed: %v", err)
+	}
+	if objMulti.Region != "330000" {
+		t.Fatalf("expected derived region 330000 with national tag before zhejiang tag, got %q", objMulti.Region)
+	}
 }
 
 func TestPrepareSectionCacheBatchesMemberReadsOnceAndOmitsMissingMember(t *testing.T) {

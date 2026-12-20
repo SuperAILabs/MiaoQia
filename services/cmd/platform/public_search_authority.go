@@ -498,7 +498,7 @@ func checkCanSearchPublic(ctx context.Context, a identityapi.Authorizer) error {
 		return searchapi.ErrPublicDenied
 	}
 	if a == nil {
-		return nil
+		return searchapi.ErrPublicUnavailable
 	}
 	rc, _ := reqctx.From(ctx)
 	ok, err := a.Check(ctx, authz.Request{

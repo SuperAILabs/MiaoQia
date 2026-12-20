@@ -212,6 +212,7 @@ func TestCommit1BAuthorityTier2PortalListTemporalParity(t *testing.T) {
 		}),
 	}
 	auth := publicSearchAuthority{
+		authorizer:  &waveADenyAuthorizer{allow: true},
 		reader:    reader,
 		discovery: map[string]bool{"public:ccgp": true},
 	}

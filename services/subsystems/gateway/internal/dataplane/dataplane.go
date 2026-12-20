@@ -728,34 +728,65 @@ func effectiveFactRegionCode(f *fact) string {
 			rawCode = strings.TrimSpace(code)
 		}
 	}
-	var sourceID string
+	var sourceIDs []string
+	seenSID := map[string]bool{}
+	addSID := func(s string) {
+		if sid, ok := strings.CutPrefix(strings.TrimSpace(s), "public:"); ok {
+			sid = strings.TrimSpace(sid)
+			if sid != "" && !seenSID[sid] {
+				seenSID[sid] = true
+				sourceIDs = append(sourceIDs, sid)
+			}
+		}
+	}
 	switch rawTags := f.raw["rights_tags"].(type) {
 	case []any:
 		for _, rt := range rawTags {
 			if s, ok := rt.(string); ok {
-				if sid, ok := strings.CutPrefix(strings.TrimSpace(s), "public:"); ok && strings.TrimSpace(sid) != "" {
-					sourceID = strings.TrimSpace(sid)
-					break
-				}
+				addSID(s)
 			}
 		}
 	case []string:
 		for _, s := range rawTags {
-			if sid, ok := strings.CutPrefix(strings.TrimSpace(s), "public:"); ok && strings.TrimSpace(sid) != "" {
-				sourceID = strings.TrimSpace(sid)
-				break
-			}
+			addSID(s)
 		}
 	}
-	derived := canon.EffectiveRegionCodeWithHints(rawCode, sourceID, nil, canon.RegionHints{
+	firstSID := ""
+	if len(sourceIDs) > 0 {
+		firstSID = sourceIDs[0]
+	}
+	hints := canon.RegionHints{
 		Title:            dpTextVal(f.raw["title"]),
 		BuyerName:        dpOrgNameRaw(f.raw, "buyer"),
 		ProjectOwnerName: dpOrgNameRaw(f.raw, "project_owner"),
 		ProjectCode:      dpTextVal(f.raw["project_code"]),
 		ApprovalCode:     dpTextVal(f.raw["approval_code"]),
-	})
+	}
+	derived := canon.EffectiveRegionCodeWithHints(rawCode, firstSID, nil, hints)
 	if region.MatchString(derived) && derived != "000000" && derived != "100000" {
 		return derived
+	}
+	if len(sourceIDs) > 1 {
+		unanimous := ""
+		for _, sid := range sourceIDs {
+			cand := canon.EffectiveRegionCodeWithHints("", sid, nil, canon.RegionHints{})
+			if !region.MatchString(cand) || cand == "000000" || cand == "100000" {
+				continue
+			}
+			if unanimous == "" {
+				unanimous = cand
+			} else if unanimous != cand {
+				// Conflicting regional portals: refuse to fabricate a single region.
+				if len(unanimous) == 6 && len(cand) == 6 && unanimous[:2] == cand[:2] {
+					unanimous = unanimous[:2] + "0000"
+				} else {
+					return ""
+				}
+			}
+		}
+		if unanimous != "" {
+			return unanimous
+		}
 	}
 	return ""
 }

@@ -2,6 +2,7 @@ package bff
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -170,8 +171,8 @@ func (s *Service) GetCapabilities(ctx context.Context) (*CapabilitiesView, error
 			ExternalDomains: defaultExternalDomains(),
 			Limits:          capabilitiesLimits(),
 		}
-		// Never let a no-Bearer caller poison the shared capabilities cache with SearchIndex.Available=false.
-		if !(!hasAuth && s.SearchIndex != nil && !idxStatus.Available) {
+		// Never let a no-Bearer or unauthorized caller poison the shared capabilities cache with SearchIndex.Available=false.
+		if !(s.SearchIndex != nil && !idxStatus.Available && (!hasAuth || errors.Is(idxErr, api.ErrSearchIndexUnauthorized))) {
 			s.storeCapabilities(view, s.now().Add(ttl))
 		}
 		return view, nil

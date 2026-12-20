@@ -141,6 +141,9 @@ func (r *publicSearchIndexReader) SearchIndexStatus(ctx context.Context) (*api.S
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("%w: HTTP %d", api.ErrSearchIndexUnauthorized, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("search index status HTTP %d", resp.StatusCode)
 	}

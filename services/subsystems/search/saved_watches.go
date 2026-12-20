@@ -337,7 +337,7 @@ func (s *savedWatchService) userContext(ctx context.Context) (reqctx.Context, er
 		return rc, err
 	}
 	if s.authz == nil {
-		return rc, nil
+		return rc, &watchError{Status: http.StatusServiceUnavailable, Code: "identity_unavailable"}
 	}
 	ok, err := s.authz.Check(ctx, authz.Request{
 		Subject:  authz.Subject(rc.Principal),

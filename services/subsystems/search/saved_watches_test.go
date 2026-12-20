@@ -797,7 +797,7 @@ func TestWave18A6bSavedWatchSynchronousBackfill(t *testing.T) {
 	backfiller := newHTTPWatchBackfiller(srv.URL+"/v1/search", srv.Client(), nil)
 	backfiller.timeout = 80 * time.Millisecond
 
-	svc := newSavedWatchService(handle, withWatchBackfiller(backfiller))
+	svc := newSavedWatchService(handle, withWatchBackfiller(backfiller), withWatchAuthorizer(waveAWatchAuthz{allow: true}))
 	contractSrv, err := searchcontract.NewServer(
 		&watchServer{svc: svc},
 		watchSecurity{},
@@ -970,7 +970,7 @@ func TestSavedWatchPatchQueryChangeClearsStaleHitsAndUnretractsBackfill(t *testi
 	defer srv.Close()
 
 	backfiller := newHTTPWatchBackfiller(srv.URL+"/v1/search", srv.Client(), nil)
-	svc := newSavedWatchService(handle, withWatchBackfiller(backfiller))
+	svc := newSavedWatchService(handle, withWatchBackfiller(backfiller), withWatchAuthorizer(waveAWatchAuthz{allow: true}))
 	contractSrv, err := searchcontract.NewServer(&watchServer{svc: svc}, watchSecurity{}, searchcontract.WithErrorHandler(writeWatchProtocolError))
 	if err != nil {
 		t.Fatal(err)
@@ -1097,6 +1097,12 @@ func TestSavedWatchEnforcesCanSearchPublic(t *testing.T) {
 		t.Fatal("expected List denied without can_search_public")
 	} else if we, ok := err.(*watchError); !ok || we.Status != http.StatusForbidden {
 		t.Fatalf("expected 403 watchError, got %#v", err)
+	}
+	svcNil := newSavedWatchService(nil)
+	if _, err := svcNil.List(userCtx, ""); err == nil {
+		t.Fatal("expected List fail-closed with nil authorizer")
+	} else if we, ok := err.(*watchError); !ok || we.Status != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 watchError for nil authorizer, got %#v", err)
 	}
 	svcDown := newSavedWatchService(nil, withWatchAuthorizer(waveAWatchAuthz{err: fmt.Errorf("fga down")}))
 	if _, err := svcDown.List(userCtx, ""); err == nil {

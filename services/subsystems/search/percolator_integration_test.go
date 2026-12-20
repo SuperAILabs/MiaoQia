@@ -255,7 +255,7 @@ func TestPercolatorPostgresPersistenceAndRLS(t *testing.T) {
 	}
 
 	// SavedSearchWatch union + paused exclusion + MatchWatches UnitIndex + idempotent RecordSavedWatchHits + cross-tenant protection.
-	watchSvc := newSavedWatchService(handle)
+	watchSvc := newSavedWatchService(handle, withWatchAuthorizer(waveAWatchAuthz{allow: true}))
 	userCtxA := percolatorContext(queryA.Tenant, "usr_01JA8ZXXXXXXXXXXXXXXXXXXX1", "user")
 	userCtxB := percolatorContext(queryB.Tenant, "usr_01JA8ZXXXXXXXXXXXXXXXXXXX2", "user")
 	activeSavedA, err := watchSvc.Create(userCtxA, createWatchInput{

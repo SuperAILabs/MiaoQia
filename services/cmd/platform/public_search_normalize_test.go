@@ -97,7 +97,7 @@ func TestPublicSearchHandlerNormalizesAndReturnsActionable400Details(t *testing.
 	handler := publicSearchHandler(stubPublicSearcher(func(_ context.Context, req searchapi.PublicSearchRequest) (searchapi.PublicSearchPage, error) {
 		captured = req
 		return searchapi.PublicSearchPage{Hits: []searchapi.PublicHit{}}, nil
-	}))
+	}), &waveADenyAuthorizer{allow: true})
 	userCtx := reqctx.With(t.Context(), reqctx.Context{
 		Tenant:    "t1",
 		Cell:      "cell-1",
@@ -448,7 +448,7 @@ func TestPublicAnalyticsHandlerNormalizationValidationAndLabels(t *testing.T) {
 			StageBreakdown:      []searchapi.PublicAnalyticsBucket{{Value: "awarded", NoticeCount: 5, ProjectCount: 4, AmountSumCNY: 600000}},
 			NoticeTypeBreakdown: []searchapi.PublicAnalyticsBucket{{Value: "award", NoticeCount: 5, ProjectCount: 4, AmountSumCNY: 600000}},
 		}, nil
-	}))
+	}), &waveADenyAuthorizer{allow: true})
 
 	scopeCtx := reqctx.With(context.Background(), reqctx.Context{
 		Tenant:    "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV",
@@ -602,7 +602,7 @@ func TestWave14CSearchDefaultPageSizeAndAnalyticsAliases(t *testing.T) {
 	searchSrv := publicSearchHandler(stubPublicSearcher(func(_ context.Context, req searchapi.PublicSearchRequest) (searchapi.PublicSearchPage, error) {
 		gotSearchReq = req
 		return searchapi.PublicSearchPage{Hits: []searchapi.PublicHit{}}, nil
-	}))
+	}), &waveADenyAuthorizer{allow: true})
 	userCtx := reqctx.With(t.Context(), reqctx.Context{
 		Principal: reqctx.Principal{ID: "usr_01", Kind: "user"},
 		Tenant:    "tnt_01",
@@ -638,7 +638,7 @@ func TestWave14CSearchDefaultPageSizeAndAnalyticsAliases(t *testing.T) {
 			RankBy:      req.RankBy,
 			DedupMode:   req.DedupMode,
 		}, nil
-	}))
+	}), &waveADenyAuthorizer{allow: true})
 	for alias, want := range map[string]searchapi.PublicAmountField{
 		"effective_amount_cny":       searchapi.PublicAmountEffective,
 		"budget_cny":                 searchapi.PublicAmountBudget,

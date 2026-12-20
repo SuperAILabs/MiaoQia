@@ -239,4 +239,32 @@ func TestCapabilitiesNoBearerDoesNotPoisonCache(t *testing.T) {
 	if !vAuth.SearchIndex.Available || vAuth.SearchIndex.Generation != "gen-ok" {
 		t.Fatalf("expected Bearer call unaffected by prior no-Bearer call, got %+v", vAuth.SearchIndex)
 	}
+
+	// Expired/revoked Bearer returning ErrSearchIndexUnauthorized must NOT poison shared cache either.
+	var unauthHit atomic.Bool
+	idx2 := &stubIdxReader{
+		fn: func(ctx context.Context) (*api.SearchIndexStatus, error) {
+			if unauthHit.Load() {
+				return nil, api.ErrSearchIndexUnauthorized
+			}
+			ts := now
+			return &api.SearchIndexStatus{Available: true, Generation: "gen-2", AsOf: &ts}, nil
+		},
+	}
+	svc2 := &Service{
+		Authz:        decider(func(authz.Request) (bool, error) { return true, nil }),
+		Capabilities: caps,
+		SearchIndex:  idx2,
+		Now:          func() time.Time { return now },
+	}
+	unauthHit.Store(true)
+	vRevoked, err := svc2.GetCapabilities(authCtx)
+	if err != nil || vRevoked.SearchIndex.Available {
+		t.Fatalf("expected degraded response for unauthorized bearer, got %+v err=%v", vRevoked, err)
+	}
+	unauthHit.Store(false)
+	vFresh, err := svc2.GetCapabilities(authCtx)
+	if err != nil || !vFresh.SearchIndex.Available || vFresh.SearchIndex.Generation != "gen-2" {
+		t.Fatalf("expected ErrSearchIndexUnauthorized NOT to poison capsCache, got %+v err=%v", vFresh, err)
+	}
 }

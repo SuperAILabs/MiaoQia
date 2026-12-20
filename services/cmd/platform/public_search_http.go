@@ -35,18 +35,14 @@ func registerPublicSearchRoutes(env *runtime.Env, public, _ *http.ServeMux) {
 		panic("public-search-api：缺少 " + identityapi.AuthorizerBinding + " 绑定")
 	}
 	searcher, _ := runtime.Lookup[searchapi.PublicSearcher](env.Bindings, searchapi.PublicSearchBinding)
-	public.Handle(publicSearchRoute, publicSearchHandlerWithAuthz(searcher, authzChecker))
+	public.Handle(publicSearchRoute, publicSearchHandler(searcher, authzChecker))
 	analyzer, _ := runtime.Lookup[searchapi.PublicAnalyzer](env.Bindings, searchapi.PublicAnalyticsBinding)
-	public.Handle(publicAnalyticsRoute, publicAnalyticsHandlerWithAuthz(analyzer, authzChecker))
+	public.Handle(publicAnalyticsRoute, publicAnalyticsHandler(analyzer, authzChecker))
 	currentIndex, _ := runtime.Lookup[func(context.Context) (search.PublicPublication, error)](env.Bindings, publicIndexStatusBinding)
-	public.Handle(publicIndexStatusRoute, publicIndexStatusHandlerWithAuthz(currentIndex, authzChecker))
+	public.Handle(publicIndexStatusRoute, publicIndexStatusHandler(currentIndex, authzChecker))
 }
 
-func publicIndexStatusHandler(currentIndex func(context.Context) (search.PublicPublication, error)) http.Handler {
-	return publicIndexStatusHandlerWithAuthz(currentIndex, nil)
-}
-
-func publicIndexStatusHandlerWithAuthz(currentIndex func(context.Context) (search.PublicPublication, error), authzChecker identityapi.Authorizer) http.Handler {
+func publicIndexStatusHandler(currentIndex func(context.Context) (search.PublicPublication, error), authzChecker identityapi.Authorizer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if err := checkCanSearchPublic(r.Context(), authzChecker); err != nil {
@@ -86,11 +82,7 @@ func publicIndexStatusHandlerWithAuthz(currentIndex func(context.Context) (searc
 	})
 }
 
-func publicAnalyticsHandler(analyzer searchapi.PublicAnalyzer) http.Handler {
-	return publicAnalyticsHandlerWithAuthz(analyzer, nil)
-}
-
-func publicAnalyticsHandlerWithAuthz(analyzer searchapi.PublicAnalyzer, authzChecker identityapi.Authorizer) http.Handler {
+func publicAnalyticsHandler(analyzer searchapi.PublicAnalyzer, authzChecker identityapi.Authorizer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if err := checkCanSearchPublic(r.Context(), authzChecker); err != nil {
@@ -163,11 +155,7 @@ func publicAnalyticsHandlerWithAuthz(analyzer searchapi.PublicAnalyzer, authzChe
 	})
 }
 
-func publicSearchHandler(searcher searchapi.PublicSearcher) http.Handler {
-	return publicSearchHandlerWithAuthz(searcher, nil)
-}
-
-func publicSearchHandlerWithAuthz(searcher searchapi.PublicSearcher, authzChecker identityapi.Authorizer) http.Handler {
+func publicSearchHandler(searcher searchapi.PublicSearcher, authzChecker identityapi.Authorizer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if err := checkCanSearchPublic(r.Context(), authzChecker); err != nil {

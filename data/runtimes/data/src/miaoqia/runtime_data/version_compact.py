@@ -548,11 +548,6 @@ def _populate_ev_ref_keep_table_streaming(
             with psycopg.connect(dom_owner_dsn, autocommit=False) as dom_conn:
                 dom_conn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 try:
-                    has_al = True
-                    has_abl = True
-                    has_aiq = True
-                    has_se = True
-                    has_er = True
                     if dom_kept_only:
                         _populate_dom_keep_temp_table(dom_conn)
                         _stream_ev_matches_to_copy(
@@ -577,100 +572,91 @@ def _populate_ev_ref_keep_table_streaming(
                             (ev_pat,),
                             cp,
                         )
-                    if has_al:
-                        _stream_ev_matches_to_copy(
-                            dom_conn,
-                            """
-                            SELECT ev FROM (
-                                SELECT winner_evidence_ref AS ev FROM public.dom_award_lines
-                                UNION ALL SELECT amount_evidence_ref FROM public.dom_award_lines
-                                UNION ALL SELECT brand_evidence_ref FROM public.dom_award_lines
-                            ) s WHERE ev IS NOT NULL AND ev <> ''
-                            """,
-                            (),
-                            cp,
-                        )
-                    if has_abl:
-                        _stream_ev_matches_to_copy(
-                            dom_conn,
-                            "SELECT brand_evidence_ref FROM public.dom_award_brand_lines WHERE brand_evidence_ref IS NOT NULL AND brand_evidence_ref <> ''",
-                            (),
-                            cp,
-                        )
-                    if has_aiq:
-                        _stream_ev_matches_to_copy(
-                            dom_conn,
-                            """
-                            SELECT ev FROM (
-                                SELECT item_evidence_ref AS ev FROM public.dom_award_item_quotes
-                                UNION ALL SELECT brand_evidence_ref FROM public.dom_award_item_quotes
-                                UNION ALL SELECT model_evidence_ref FROM public.dom_award_item_quotes
-                                UNION ALL SELECT unit_price_evidence_ref FROM public.dom_award_item_quotes
-                                UNION ALL SELECT total_price_evidence_ref FROM public.dom_award_item_quotes
-                                UNION ALL SELECT winner_evidence_ref FROM public.dom_award_item_quotes
-                            ) s WHERE ev IS NOT NULL AND ev <> ''
-                            """,
-                            (),
-                            cp,
-                        )
-                    if has_se:
-                        _stream_ev_matches_to_copy(
-                            dom_conn,
-                            """
-                            SELECT m[1]
-                            FROM public.dom_notice_search_enrichments se
-                            CROSS JOIN LATERAL regexp_matches(
-                                COALESCE(se.search_keywords::text, '') || ' ' ||
-                                COALESCE(se.flexible_attributes::text, '') || ' ' ||
-                                COALESCE(se.decision_brief::text, '') || ' ' ||
-                                COALESCE(se.semantic_tags::text, ''),
-                                %s, 'g'
-                            ) AS m
-                            """,
-                            (ev_pat,),
-                            cp,
-                        )
-                    if has_er:
-                        _stream_ev_matches_to_copy(
-                            dom_conn,
-                            """
-                            SELECT m[1]
-                            FROM public.dom_enrichment_receipts r
-                            CROSS JOIN LATERAL regexp_matches(
-                                COALESCE(r.evidence_refs::text, '') || ' ' || COALESCE(r.outputs::text, ''),
-                                %s, 'g'
-                            ) AS m
-                            """,
-                            (ev_pat,),
-                            cp,
-                        )
+                    _stream_ev_matches_to_copy(
+                        dom_conn,
+                        """
+                        SELECT ev FROM (
+                            SELECT winner_evidence_ref AS ev FROM public.dom_award_lines
+                            UNION ALL SELECT amount_evidence_ref FROM public.dom_award_lines
+                            UNION ALL SELECT brand_evidence_ref FROM public.dom_award_lines
+                        ) s WHERE ev IS NOT NULL AND ev <> ''
+                        """,
+                        (),
+                        cp,
+                    )
+                    _stream_ev_matches_to_copy(
+                        dom_conn,
+                        "SELECT brand_evidence_ref FROM public.dom_award_brand_lines WHERE brand_evidence_ref IS NOT NULL AND brand_evidence_ref <> ''",
+                        (),
+                        cp,
+                    )
+                    _stream_ev_matches_to_copy(
+                        dom_conn,
+                        """
+                        SELECT ev FROM (
+                            SELECT item_evidence_ref AS ev FROM public.dom_award_item_quotes
+                            UNION ALL SELECT brand_evidence_ref FROM public.dom_award_item_quotes
+                            UNION ALL SELECT model_evidence_ref FROM public.dom_award_item_quotes
+                            UNION ALL SELECT unit_price_evidence_ref FROM public.dom_award_item_quotes
+                            UNION ALL SELECT total_price_evidence_ref FROM public.dom_award_item_quotes
+                            UNION ALL SELECT winner_evidence_ref FROM public.dom_award_item_quotes
+                        ) s WHERE ev IS NOT NULL AND ev <> ''
+                        """,
+                        (),
+                        cp,
+                    )
+                    _stream_ev_matches_to_copy(
+                        dom_conn,
+                        """
+                        SELECT m[1]
+                        FROM public.dom_notice_search_enrichments se
+                        CROSS JOIN LATERAL regexp_matches(
+                            COALESCE(se.search_keywords::text, '') || ' ' ||
+                            COALESCE(se.flexible_attributes::text, '') || ' ' ||
+                            COALESCE(se.decision_brief::text, '') || ' ' ||
+                            COALESCE(se.semantic_tags::text, ''),
+                            %s, 'g'
+                        ) AS m
+                        """,
+                        (ev_pat,),
+                        cp,
+                    )
+                    _stream_ev_matches_to_copy(
+                        dom_conn,
+                        """
+                        SELECT m[1]
+                        FROM public.dom_enrichment_receipts r
+                        CROSS JOIN LATERAL regexp_matches(
+                            COALESCE(r.evidence_refs::text, '') || ' ' || COALESCE(r.outputs::text, ''),
+                            %s, 'g'
+                        ) AS m
+                        """,
+                        (ev_pat,),
+                        cp,
+                    )
                 finally:
                     dom_conn.rollback()
 
             with psycopg.connect(ent_owner_dsn, autocommit=False) as ent_conn:
                 ent_conn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 try:
-                    has_ov = True
-                    has_om = True
-                    if has_ov:
-                        _stream_ev_matches_to_copy(
-                            ent_conn,
-                            """
-                            SELECT ev FROM (
-                                SELECT name_evidence_ref AS ev FROM public.ent_organization_versions
-                                UNION ALL SELECT identifier_evidence_ref FROM public.ent_organization_versions
-                            ) s WHERE ev IS NOT NULL AND ev <> ''
-                            """,
-                            (),
-                            cp,
-                        )
-                    if has_om:
-                        _stream_ev_matches_to_copy(
-                            ent_conn,
-                            "SELECT evidence_ref FROM public.ent_public_org_mentions WHERE evidence_ref IS NOT NULL AND evidence_ref <> ''",
-                            (),
-                            cp,
-                        )
+                    _stream_ev_matches_to_copy(
+                        ent_conn,
+                        """
+                        SELECT ev FROM (
+                            SELECT name_evidence_ref AS ev FROM public.ent_organization_versions
+                            UNION ALL SELECT identifier_evidence_ref FROM public.ent_organization_versions
+                        ) s WHERE ev IS NOT NULL AND ev <> ''
+                        """,
+                        (),
+                        cp,
+                    )
+                    _stream_ev_matches_to_copy(
+                        ent_conn,
+                        "SELECT evidence_ref FROM public.ent_public_org_mentions WHERE evidence_ref IS NOT NULL AND evidence_ref <> ''",
+                        (),
+                        cp,
+                    )
                 finally:
                     ent_conn.rollback()
 

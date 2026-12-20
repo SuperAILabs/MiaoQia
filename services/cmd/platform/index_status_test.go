@@ -37,7 +37,7 @@ func TestPublicIndexStatusHandler(t *testing.T) {
 		replayed := now.Add(5 * time.Minute)
 		h := publicIndexStatusHandler(func(context.Context) (search.PublicPublication, error) {
 			return search.PublicPublication{Generation: "abcd1234abcd1234abcd1234abcd1234", IndexedAt: now, LastReplayedAt: &replayed}, nil
-		})
+		}, &waveADenyAuthorizer{allow: true})
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/search/index-status", nil).WithContext(userCtx))
 		if rec.Code != http.StatusOK {
@@ -60,7 +60,7 @@ func TestPublicIndexStatusHandler(t *testing.T) {
 	t.Run("unpublished", func(t *testing.T) {
 		h := publicIndexStatusHandler(func(context.Context) (search.PublicPublication, error) {
 			return search.PublicPublication{}, search.ErrPublicIndexUnpublished
-		})
+		}, &waveADenyAuthorizer{allow: true})
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/search/index-status", nil).WithContext(userCtx))
 		if rec.Code != http.StatusOK {
@@ -77,7 +77,7 @@ func TestPublicIndexStatusHandler(t *testing.T) {
 		h := publicIndexStatusHandler(func(context.Context) (search.PublicPublication, error) {
 			t.Fatal("should not query index when unauthenticated")
 			return search.PublicPublication{}, nil
-		})
+		}, &waveADenyAuthorizer{allow: true})
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/search/index-status", nil))
 		if rec.Code != http.StatusForbidden {
@@ -95,6 +95,7 @@ func TestPublicSearchAuthoritySourceHealthCache(t *testing.T) {
 		Principal: reqctx.Principal{ID: "usr_1", Kind: "user"},
 	})
 	auth := publicSearchAuthority{
+		authorizer:  &waveADenyAuthorizer{allow: true},
 		reader: stubAuthorityCapabilitiesReader{
 			capFn: func(context.Context) (*dataapi.CapabilitiesRead, error) {
 				calls.Add(1)
@@ -138,6 +139,7 @@ func TestPublicSearchAuthoritySourceHealthStaleWhileRevalidateAndColdBound(t *te
 		cache := newSourceHealthCache(45 * time.Second)
 		cache.now = func() time.Time { return now }
 		auth := publicSearchAuthority{
+		authorizer:  &waveADenyAuthorizer{allow: true},
 			reader: stubAuthorityCapabilitiesReader{
 				capFn: func(context.Context) (*dataapi.CapabilitiesRead, error) {
 					n := calls.Add(1)
@@ -196,6 +198,7 @@ func TestPublicSearchAuthoritySourceHealthStaleWhileRevalidateAndColdBound(t *te
 		doneFetch := make(chan struct{})
 		cache := newSourceHealthCache(45 * time.Second)
 		auth := publicSearchAuthority{
+		authorizer:  &waveADenyAuthorizer{allow: true},
 			reader: stubAuthorityCapabilitiesReader{
 				capFn: func(context.Context) (*dataapi.CapabilitiesRead, error) {
 					defer close(doneFetch)

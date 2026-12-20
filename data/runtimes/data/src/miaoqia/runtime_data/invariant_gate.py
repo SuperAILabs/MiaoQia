@@ -265,83 +265,79 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
     award_brand_lines_scanned = 0
     with dom_db.tx() as dom_conn:
         dom_conn.execute(text("SET TRANSACTION READ ONLY"))
-        has_al = True
-        has_abl = True
-    if has_al:
-        al_cursor = ""
-        while True:
-            with dom_db.tx() as dom_conn:
-                dom_conn.execute(text("SET TRANSACTION READ ONLY"))
-                al_rows = dom_conn.execute(
-                    text("""
-                        SELECT line_id, winner_evidence_ref, amount_evidence_ref, brand_evidence_ref
-                        FROM dom_award_lines
-                        WHERE line_id > :after
-                        ORDER BY line_id ASC
-                        LIMIT :limit
-                    """),
-                    {"after": al_cursor, "limit": batch_size},
-                ).all()
-            if not al_rows:
-                break
-            al_evs: set[str] = set()
-            for lid, w_ev, a_ev, b_ev in al_rows:
-                al_cursor = str(lid)
-                award_lines_scanned += 1
-                for ev in (w_ev, a_ev, b_ev):
-                    if isinstance(ev, str) and ev:
-                        al_evs.add(ev)
-            if al_evs:
-                ev_refs_checked += len(al_evs)
-                with evd_db.tx() as evd_conn:
-                    evd_conn.execute(text("SET TRANSACTION READ ONLY"))
-                    found_al = {
-                        r[0]
-                        for r in evd_conn.execute(
-                            text("SELECT id FROM evd_evidence_refs WHERE id = ANY(:ids)"),
-                            {"ids": sorted(al_evs)},
-                        ).all()
-                    }
-                    for missing in sorted(al_evs - found_al):
-                        if len(orphan_award_line_evs) < 20:
-                            orphan_award_line_evs.append(missing)
-    if has_abl:
-        abl_cursor = ""
-        while True:
-            with dom_db.tx() as dom_conn:
-                dom_conn.execute(text("SET TRANSACTION READ ONLY"))
-                abl_rows = dom_conn.execute(
-                    text("""
-                        SELECT line_id, brand_evidence_ref
-                        FROM dom_award_brand_lines
-                        WHERE line_id > :after
-                        ORDER BY line_id ASC
-                        LIMIT :limit
-                    """),
-                    {"after": abl_cursor, "limit": batch_size},
-                ).all()
-            if not abl_rows:
-                break
-            abl_evs: set[str] = set()
-            for lid, b_ev in abl_rows:
-                abl_cursor = str(lid)
-                award_brand_lines_scanned += 1
-                if isinstance(b_ev, str) and b_ev:
-                    abl_evs.add(b_ev)
-            if abl_evs:
-                ev_refs_checked += len(abl_evs)
-                with evd_db.tx() as evd_conn:
-                    evd_conn.execute(text("SET TRANSACTION READ ONLY"))
-                    found_abl = {
-                        r[0]
-                        for r in evd_conn.execute(
-                            text("SELECT id FROM evd_evidence_refs WHERE id = ANY(:ids)"),
-                            {"ids": sorted(abl_evs)},
-                        ).all()
-                    }
-                    for missing in sorted(abl_evs - found_abl):
-                        if len(orphan_award_line_evs) < 20:
-                            orphan_award_line_evs.append(missing)
+    al_cursor = ""
+    while True:
+        with dom_db.tx() as dom_conn:
+            dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+            al_rows = dom_conn.execute(
+                text("""
+                    SELECT line_id, winner_evidence_ref, amount_evidence_ref, brand_evidence_ref
+                    FROM dom_award_lines
+                    WHERE line_id > :after
+                    ORDER BY line_id ASC
+                    LIMIT :limit
+                """),
+                {"after": al_cursor, "limit": batch_size},
+            ).all()
+        if not al_rows:
+            break
+        al_evs: set[str] = set()
+        for lid, w_ev, a_ev, b_ev in al_rows:
+            al_cursor = str(lid)
+            award_lines_scanned += 1
+            for ev in (w_ev, a_ev, b_ev):
+                if isinstance(ev, str) and ev:
+                    al_evs.add(ev)
+        if al_evs:
+            ev_refs_checked += len(al_evs)
+            with evd_db.tx() as evd_conn:
+                evd_conn.execute(text("SET TRANSACTION READ ONLY"))
+                found_al = {
+                    r[0]
+                    for r in evd_conn.execute(
+                        text("SELECT id FROM evd_evidence_refs WHERE id = ANY(:ids)"),
+                        {"ids": sorted(al_evs)},
+                    ).all()
+                }
+                for missing in sorted(al_evs - found_al):
+                    if len(orphan_award_line_evs) < 20:
+                        orphan_award_line_evs.append(missing)
+    abl_cursor = ""
+    while True:
+        with dom_db.tx() as dom_conn:
+            dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+            abl_rows = dom_conn.execute(
+                text("""
+                    SELECT line_id, brand_evidence_ref
+                    FROM dom_award_brand_lines
+                    WHERE line_id > :after
+                    ORDER BY line_id ASC
+                    LIMIT :limit
+                """),
+                {"after": abl_cursor, "limit": batch_size},
+            ).all()
+        if not abl_rows:
+            break
+        abl_evs: set[str] = set()
+        for lid, b_ev in abl_rows:
+            abl_cursor = str(lid)
+            award_brand_lines_scanned += 1
+            if isinstance(b_ev, str) and b_ev:
+                abl_evs.add(b_ev)
+        if abl_evs:
+            ev_refs_checked += len(abl_evs)
+            with evd_db.tx() as evd_conn:
+                evd_conn.execute(text("SET TRANSACTION READ ONLY"))
+                found_abl = {
+                    r[0]
+                    for r in evd_conn.execute(
+                        text("SELECT id FROM evd_evidence_refs WHERE id = ANY(:ids)"),
+                        {"ids": sorted(abl_evs)},
+                    ).all()
+                }
+                for missing in sorted(abl_evs - found_abl):
+                    if len(orphan_award_line_evs) < 20:
+                        orphan_award_line_evs.append(missing)
 
     search_enrichments_scanned = 0
     orphan_enrichment_evs: list[str] = []
@@ -591,23 +587,12 @@ def check_inv02_clustering_hygiene(
     filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
     with dom_db.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        has_clusters_tbl = True
         active_notices = int(
             conn.execute(
                 text(f"SELECT count(*) FROM dom_proc_notices_current c WHERE {filt_sql}"),
                 filt_params,
             ).scalar_one()
         )
-        if not has_clusters_tbl:
-            status = "FAIL" if require_clusters and active_notices > 0 else "SKIP"
-            return {
-                "id": "INV-02",
-                "severity": "P1",
-                "status": status,
-                "reason": "dom_project_clusters table not migrated",
-                "metrics": {"active_notices": active_notices},
-            }
-
         total_clusters = int(conn.execute(text("SELECT count(*) FROM dom_project_clusters")).scalar_one())
         total_members = int(conn.execute(text("SELECT count(*) FROM dom_project_cluster_members")).scalar_one())
         if total_members == 0 and active_notices > 0 and not require_clusters:
@@ -1031,25 +1016,24 @@ def check_inv04_canon_and_org_dossiers(
                         bad_nc_orgs_total += 1
                         if len(bad_nc_orgs) < 20:
                             bad_nc_orgs.append({"fact_id": str(fid), "role": "winner", "raw": w, "cleaned": cn})
-        if True:  # migrated table dom_award_lines
-            al_filt_sql, al_filt_params = _active_source_filter(excluded_sources, alias="al")
-            al_stream = conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
-                text(f"""
-                    SELECT al.fact_id, al.buyer_name, al.winner_name
-                    FROM dom_award_lines al
-                    WHERE {al_filt_sql}
-                """),
-                al_filt_params,
-            )
-            for fid, bname, wname in al_stream:
-                for role, nm in (("buyer", bname), ("winner", wname)):
-                    if isinstance(nm, str) and nm:
-                        al_orgs_checked += 1
-                        cn = clean_org_name(nm)
-                        if not cn or cn != nm or is_junk_procurement_org(nm) or _DIRTY_ORG_KV_RE.search(nm):
-                            bad_al_orgs_total += 1
-                            if len(bad_al_orgs) < 20:
-                                bad_al_orgs.append({"fact_id": str(fid), "role": role, "raw": nm, "cleaned": cn})
+        al_filt_sql, al_filt_params = _active_source_filter(excluded_sources, alias="al")
+        al_stream = conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
+            text(f"""
+                SELECT al.fact_id, al.buyer_name, al.winner_name
+                FROM dom_award_lines al
+                WHERE {al_filt_sql}
+            """),
+            al_filt_params,
+        )
+        for fid, bname, wname in al_stream:
+            for role, nm in (("buyer", bname), ("winner", wname)):
+                if isinstance(nm, str) and nm:
+                    al_orgs_checked += 1
+                    cn = clean_org_name(nm)
+                    if not cn or cn != nm or is_junk_procurement_org(nm) or _DIRTY_ORG_KV_RE.search(nm):
+                        bad_al_orgs_total += 1
+                        if len(bad_al_orgs) < 20:
+                            bad_al_orgs.append({"fact_id": str(fid), "role": role, "raw": nm, "cleaned": cn})
         raw_stream = conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
             text(f"""
                 SELECT c.fact_id,
@@ -1091,22 +1075,21 @@ def check_inv04_canon_and_org_dossiers(
         ent_filt_sql, ent_filt_params = _active_source_filter(excluded_sources, alias="m")
         with ent_db.tx() as ent_conn:
             ent_conn.execute(text("SET TRANSACTION READ ONLY"))
-            if True:  # migrated table ent_public_org_mentions
-                stale_mentions_count = int(
-                    ent_conn.execute(
-                        text("""
-                            WITH lv AS (
-                                SELECT fact_id, max(fact_version) AS mv
-                                FROM ent_public_org_mentions
-                                GROUP BY fact_id
-                            )
-                            SELECT count(*)
-                            FROM ent_public_org_mentions m
-                            JOIN lv
-                              ON lv.fact_id = m.fact_id AND m.fact_version < lv.mv
-                        """)
-                    ).scalar_one()
-                )
+            stale_mentions_count = int(
+                ent_conn.execute(
+                    text("""
+                        WITH lv AS (
+                            SELECT fact_id, max(fact_version) AS mv
+                            FROM ent_public_org_mentions
+                            GROUP BY fact_id
+                        )
+                        SELECT count(*)
+                        FROM ent_public_org_mentions m
+                        JOIN lv
+                          ON lv.fact_id = m.fact_id AND m.fact_version < lv.mv
+                    """)
+                ).scalar_one()
+            )
             top_candidates = [
                 r[0]
                 for r in ent_conn.execute(
@@ -1128,73 +1111,72 @@ def check_inv04_canon_and_org_dossiers(
                     {**ent_filt_params, "top_n": top_n},
                 ).all()
             ]
-            if True:  # migrated table ent_public_org_profiles
-                null_public_org_id = int(
-                    ent_conn.execute(
-                        text("SELECT count(*) FROM ent_public_org_profiles WHERE public_org_id IS NULL")
-                    ).scalar_one()
-                )
-                consortium_org_profiles = int(
-                    ent_conn.execute(
-                        text("""
-                            SELECT count(*) FROM ent_public_org_profiles
-                            WHERE (
-                                display_name ~ '(联合体|牵头人|成员单位)'
-                                AND (
-                                    display_name ~ '(牵头人|成员单位|[；;])'
-                                    OR display_name !~ '(项目经理部|工程总承包部|总承包部|项目部|指挥部|分部|经理部)$'
-                                )
+            null_public_org_id = int(
+                ent_conn.execute(
+                    text("SELECT count(*) FROM ent_public_org_profiles WHERE public_org_id IS NULL")
+                ).scalar_one()
+            )
+            consortium_org_profiles = int(
+                ent_conn.execute(
+                    text("""
+                        SELECT count(*) FROM ent_public_org_profiles
+                        WHERE (
+                            display_name ~ '(联合体|牵头人|成员单位)'
+                            AND (
+                                display_name ~ '(牵头人|成员单位|[；;])'
+                                OR display_name !~ '(项目经理部|工程总承包部|总承包部|项目部|指挥部|分部|经理部)$'
                             )
-                               OR position(E'\n' in display_name) > 0
-                        """)
-                    ).scalar_one()
-                )
-                p_after = ""
-                while True:
-                    p_rows = ent_conn.execute(
-                        text("""
-                            SELECT profile_key, display_name
-                            FROM ent_public_org_profiles
-                            WHERE profile_key > :after
-                            ORDER BY profile_key ASC
-                            LIMIT 500
-                        """),
-                        {"after": p_after},
-                    ).all()
-                    if not p_rows:
-                        break
-                    for pk, disp in p_rows:
-                        p_after = pk
-                        ent_profiles_checked += 1
-                        if isinstance(disp, str) and STRICT_HTML_TAG_RE.search(disp):
-                            html_tag_residue_org_profiles_count += 1
-                        if not isinstance(disp, str) or is_junk_procurement_org(disp):
-                            bad_org_profiles.append(str(disp))
-                        else:
-                            cn = clean_org_name(disp)
-                            parts = split_consortium_orgs(disp)
-                            if not cn or cn != disp or len(parts) != 1 or parts[0] != disp:
-                                bad_org_profiles.append(disp)
-                ent_probe_terms = ["华为"]
-                if top_winners:
-                    ent_probe_terms.append(top_winners[0][:12])
-                for eterm in ent_probe_terms:
-                    t_ent0 = time.monotonic()
-                    ent_conn.execute(
-                        text("""
-                            SELECT profile_key, public_org_id, display_name
-                            FROM ent_public_org_profiles
-                            WHERE name_norm LIKE :pat ESCAPE '\\'
-                            ORDER BY mention_count DESC
-                            LIMIT 5
-                        """),
-                        {"pat": f"%{eterm}%"},
-                    ).all()
-                    ent_ms = (time.monotonic() - t_ent0) * 1000.0
-                    if ent_ms > max_ent_lookup_ms_seen:
-                        max_ent_lookup_ms_seen = ent_ms
-                    if ent_ms > max_ent_lookup_ms:
-                        ent_errors.append(f"ent lookup '{eterm}' latency {ent_ms:.1f}ms > {max_ent_lookup_ms:.1f}ms")
+                        )
+                           OR position(E'\n' in display_name) > 0
+                    """)
+                ).scalar_one()
+            )
+            p_after = ""
+            while True:
+                p_rows = ent_conn.execute(
+                    text("""
+                        SELECT profile_key, display_name
+                        FROM ent_public_org_profiles
+                        WHERE profile_key > :after
+                        ORDER BY profile_key ASC
+                        LIMIT 500
+                    """),
+                    {"after": p_after},
+                ).all()
+                if not p_rows:
+                    break
+                for pk, disp in p_rows:
+                    p_after = pk
+                    ent_profiles_checked += 1
+                    if isinstance(disp, str) and STRICT_HTML_TAG_RE.search(disp):
+                        html_tag_residue_org_profiles_count += 1
+                    if not isinstance(disp, str) or is_junk_procurement_org(disp):
+                        bad_org_profiles.append(str(disp))
+                    else:
+                        cn = clean_org_name(disp)
+                        parts = split_consortium_orgs(disp)
+                        if not cn or cn != disp or len(parts) != 1 or parts[0] != disp:
+                            bad_org_profiles.append(disp)
+            ent_probe_terms = ["华为"]
+            if top_winners:
+                ent_probe_terms.append(top_winners[0][:12])
+            for eterm in ent_probe_terms:
+                t_ent0 = time.monotonic()
+                ent_conn.execute(
+                    text("""
+                        SELECT profile_key, public_org_id, display_name
+                        FROM ent_public_org_profiles
+                        WHERE name_norm LIKE :pat ESCAPE '\\'
+                        ORDER BY mention_count DESC
+                        LIMIT 5
+                    """),
+                    {"pat": f"%{eterm}%"},
+                ).all()
+                ent_ms = (time.monotonic() - t_ent0) * 1000.0
+                if ent_ms > max_ent_lookup_ms_seen:
+                    max_ent_lookup_ms_seen = ent_ms
+                if ent_ms > max_ent_lookup_ms:
+                    ent_errors.append(f"ent lookup '{eterm}' latency {ent_ms:.1f}ms > {max_ent_lookup_ms:.1f}ms")
 
     gw_errors: list[str] = []
     brand_counter: Counter[str] = Counter()
@@ -1308,65 +1290,63 @@ def check_inv04_canon_and_org_dossiers(
             filt_params,
         ).scalars().all()
         seen_cjk_spaced = {b for b in distinct_cur_brands if isinstance(b, str) and strip_cjk_inner_spaces(b) != b}
-        if True:  # migrated table dom_award_brand_lines
-            abl_filt_sql, abl_filt_params = _active_source_filter(excluded_sources, alias="abl")
-            distinct_abl_brands = b_conn.execute(
-                text(f"""
-                    SELECT DISTINCT abl.brand
-                    FROM dom_award_brand_lines abl
-                    WHERE {abl_filt_sql} AND abl.brand IS NOT NULL AND abl.brand <> ''
-                """),
-                abl_filt_params,
-            ).scalars().all()
-            seen_cjk_spaced.update(b for b in distinct_abl_brands if isinstance(b, str) and strip_cjk_inner_spaces(b) != b)
+        abl_filt_sql, abl_filt_params = _active_source_filter(excluded_sources, alias="abl")
+        distinct_abl_brands = b_conn.execute(
+            text(f"""
+                SELECT DISTINCT abl.brand
+                FROM dom_award_brand_lines abl
+                WHERE {abl_filt_sql} AND abl.brand IS NOT NULL AND abl.brand <> ''
+            """),
+            abl_filt_params,
+        ).scalars().all()
+        seen_cjk_spaced.update(b for b in distinct_abl_brands if isinstance(b, str) and strip_cjk_inner_spaces(b) != b)
         cjk_spaced_brands_count = len(seen_cjk_spaced)
 
-        if True:  # migrated table dom_award_lines
-            al_filt_sql, al_filt_params = _active_source_filter(excluded_sources, alias="al")
-            mw_rows = b_conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
-                text(f"""
-                    WITH multi_win AS (
-                        SELECT al.fact_id
-                        FROM dom_award_lines al
-                        WHERE {al_filt_sql}
-                          AND al.is_project_active IS TRUE
-                          AND al.stage = 'award'
-                          AND al.winner_name IS NOT NULL
-                        GROUP BY al.fact_id, al.lot_key_norm
-                        HAVING count(DISTINCT al.winner_name) >= 2
-                           AND bool_or(cardinality(al.brands) > 0)
-                    )
-                    SELECT al.line_id, al.fact_id, al.source_id, al.cluster_id, al.brands,
-                           dv.content
+        al_filt_sql, al_filt_params = _active_source_filter(excluded_sources, alias="al")
+        mw_rows = b_conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
+            text(f"""
+                WITH multi_win AS (
+                    SELECT al.fact_id
                     FROM dom_award_lines al
-                    JOIN dom_facts df ON df.id = al.fact_id
-                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
-                    WHERE al.fact_id IN (SELECT fact_id FROM multi_win)
+                    WHERE {al_filt_sql}
                       AND al.is_project_active IS TRUE
                       AND al.stage = 'award'
-                      AND cardinality(al.brands) > 0
-                    ORDER BY al.fact_id ASC, al.line_id ASC
-                """),
-                al_filt_params,
-            )
-            cached_expected_by_fid: dict[str, dict[str, list[str]]] = {}
-            bleeding_fids: set[str] = set()
-            for line_id, fid_w, sid_w, cid_w, persisted_brands, content_w in mw_rows:
-                if fid_w not in cached_expected_by_fid:
-                    cached_expected_by_fid.clear()
-                    exp_map: dict[str, list[str]] = {}
-                    if isinstance(content_w, dict):
-                        for exp_row in extract_award_lines(
-                            content_w,
-                            source_id=str(sid_w),
-                            cluster_id=str(cid_w or fid_w),
-                        ):
-                            exp_map[str(exp_row["line_id"])] = list(exp_row.get("brands") or ())
-                    cached_expected_by_fid[fid_w] = exp_map
-                expected_brands = cached_expected_by_fid[fid_w].get(str(line_id))
-                if expected_brands is not None and list(persisted_brands or ()) != expected_brands:
-                    bleeding_fids.add(str(fid_w))
-            multi_winner_brand_bleed_count = len(bleeding_fids)
+                      AND al.winner_name IS NOT NULL
+                    GROUP BY al.fact_id, al.lot_key_norm
+                    HAVING count(DISTINCT al.winner_name) >= 2
+                       AND bool_or(cardinality(al.brands) > 0)
+                )
+                SELECT al.line_id, al.fact_id, al.source_id, al.cluster_id, al.brands,
+                       dv.content
+                FROM dom_award_lines al
+                JOIN dom_facts df ON df.id = al.fact_id
+                JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                WHERE al.fact_id IN (SELECT fact_id FROM multi_win)
+                  AND al.is_project_active IS TRUE
+                  AND al.stage = 'award'
+                  AND cardinality(al.brands) > 0
+                ORDER BY al.fact_id ASC, al.line_id ASC
+            """),
+            al_filt_params,
+        )
+        cached_expected_by_fid: dict[str, dict[str, list[str]]] = {}
+        bleeding_fids: set[str] = set()
+        for line_id, fid_w, sid_w, cid_w, persisted_brands, content_w in mw_rows:
+            if fid_w not in cached_expected_by_fid:
+                cached_expected_by_fid.clear()
+                exp_map: dict[str, list[str]] = {}
+                if isinstance(content_w, dict):
+                    for exp_row in extract_award_lines(
+                        content_w,
+                        source_id=str(sid_w),
+                        cluster_id=str(cid_w or fid_w),
+                    ):
+                        exp_map[str(exp_row["line_id"])] = list(exp_row.get("brands") or ())
+                cached_expected_by_fid[fid_w] = exp_map
+            expected_brands = cached_expected_by_fid[fid_w].get(str(line_id))
+            if expected_brands is not None and list(persisted_brands or ()) != expected_brands:
+                bleeding_fids.add(str(fid_w))
+        multi_winner_brand_bleed_count = len(bleeding_fids)
 
     bad_buyers = check_org_list_hygiene(top_buyers)
     bad_winners = check_org_list_hygiene(top_winners)
@@ -1779,13 +1759,12 @@ def check_inv06_rights_access_and_watches(
     if acq_db is not None:
         with acq_db.tx() as acq_conn:
             acq_conn.execute(text("SET TRANSACTION READ ONLY"))
-            if True:  # migrated table acq_rights.public_source_state
-                revoked_sources = {
-                    r[0]
-                    for r in acq_conn.execute(
-                        text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
-                    ).all()
-                }
+            revoked_sources = {
+                r[0]
+                for r in acq_conn.execute(
+                    text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
+                ).all()
+            }
     forbidden_sources = sorted(staged_sources | revoked_sources)
 
     leaked_os_sources: dict[str, int] = {}
@@ -1818,32 +1797,30 @@ def check_inv06_rights_access_and_watches(
     if dom_db is not None and forbidden_sources:
         with reqctx.use(reqctx.service("detection")), dom_db.tx() as dconn:
             dconn.execute(text("SET TRANSACTION READ ONLY"))
-            if True:  # migrated table dom_award_item_quotes
-                for sid, cnt in dconn.execute(
-                    text("""
-                        SELECT source_id, COUNT(*)::bigint
-                        FROM dom_award_item_quotes
-                        WHERE source_id = ANY(:forbidden)
-                        GROUP BY source_id
-                    """),
-                    {"forbidden": forbidden_sources},
-                ).all():
-                    if int(cnt or 0) > 0 and isinstance(sid, str):
-                        leaked_aiq_sources[sid] = int(cnt)
+            for sid, cnt in dconn.execute(
+                text("""
+                    SELECT source_id, COUNT(*)::bigint
+                    FROM dom_award_item_quotes
+                    WHERE source_id = ANY(:forbidden)
+                    GROUP BY source_id
+                """),
+                {"forbidden": forbidden_sources},
+            ).all():
+                if int(cnt or 0) > 0 and isinstance(sid, str):
+                    leaked_aiq_sources[sid] = int(cnt)
 
     stale_watches: list[dict[str, str]] = []
     if search_db is not None:
         with reqctx.use(reqctx.service("detection")), search_db.tx() as sconn:
             sconn.execute(text("SET TRANSACTION READ ONLY"))
-            if True:  # migrated table sea_saved_watches
-                for wid, wname in sconn.execute(
-                    text("""
-                        SELECT id, name FROM sea_saved_watches
-                        WHERE name LIKE '[R%' OR name LIKE '[INV-GATE%'
-                        LIMIT 20
-                    """)
-                ).all():
-                    stale_watches.append({"id": wid, "name": wname})
+            for wid, wname in sconn.execute(
+                text("""
+                    SELECT id, name FROM sea_saved_watches
+                    WHERE name LIKE '[R%' OR name LIKE '[INV-GATE%'
+                    LIMIT 20
+                """)
+            ).all():
+                stale_watches.append({"id": wid, "name": wname})
 
     discovery_violations: list[dict[str, str]] = []
     discovery_dir = Path(packs_dir) / "information_domains/procurement/discovery"
@@ -1927,255 +1904,181 @@ def check_inv07_parity_replay_and_smoke(
     global_pg_distinct_clusters = 0
     with dom_db.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        has_clusters = True
-        has_al = True
-        has_abl = True
-        if has_clusters:
-            # Mirror Commit 3B + Wave 18A.2 + dom_award_lines parity in ONE single-statement CTE
-            # (guaranteed identical MVCC snapshot even under READ COMMITTED inside dom_db.tx()).
-            if has_al:
-                al_filt, al_params = _active_source_filter(excluded_sources, alias="al")
-                filt_params = {**filt_params, **al_params}
-                abl_drift_expr = (
-                    f"(SELECT count(*) FROM dom_award_brand_lines abl JOIN active a ON a.fact_id = abl.fact_id WHERE abl.project_id IS DISTINCT FROM a.project_id)"
-                    if has_abl
-                    else "0"
-                )
-                al_cte = f""",
-                    active_al AS (
-                        SELECT fact_id, cluster_id, is_content_dup, is_stage_active, is_project_active
-                        FROM dom_award_lines al
-                        WHERE {al_filt}
-                    ),
-                    orphan_cl AS (
-                        SELECT cluster_id
-                        FROM active_al
-                        GROUP BY cluster_id
-                        HAVING bool_or(NOT is_content_dup) AND count(*) FILTER (WHERE is_project_active) = 0
-                    ),
-                    al_summary AS (
-                        SELECT
-                            (SELECT count(*) FROM dom_award_lines)::bigint AS al_total,
-                            (SELECT count(DISTINCT fact_id) FROM active_al)::bigint AS al_active_ntc,
-                            (SELECT count(*) FROM orphan_cl)::bigint AS al_orphan_cl,
-                            (SELECT count(DISTINCT fact_id) FROM active_al WHERE is_stage_active)::bigint AS al_stage_active_ntc,
-                            (SELECT count(*) FROM dom_award_lines al JOIN active a ON a.fact_id = al.fact_id WHERE al.project_id IS DISTINCT FROM a.project_id)::bigint AS al_project_id_drift,
-                            {abl_drift_expr}::bigint AS abl_project_id_drift
-                    )"""
-                al_cols_summary = """
-                        (SELECT al_total FROM al_summary)::bigint AS al_total,
-                        (SELECT al_active_ntc FROM al_summary)::bigint AS al_active_ntc,
-                        (SELECT al_orphan_cl FROM al_summary)::bigint AS al_orphan_cl,
-                        (SELECT al_stage_active_ntc FROM al_summary)::bigint AS al_stage_active_ntc,
-                        (SELECT al_project_id_drift FROM al_summary)::bigint AS al_project_id_drift,
-                        (SELECT abl_project_id_drift FROM al_summary)::bigint AS abl_project_id_drift,"""
-            else:
-                al_cte = ""
-                al_cols_summary = """
-                        0::bigint AS al_total,
-                        NULL::bigint AS al_active_ntc,
-                        NULL::bigint AS al_orphan_cl,
-                        NULL::bigint AS al_stage_active_ntc,
-                        NULL::bigint AS al_project_id_drift,
-                        NULL::bigint AS abl_project_id_drift,"""
-            snap_rows = conn.execute(
-                text(f"""
-                    WITH active AS (
-                        SELECT
-                            c.fact_id,
-                            c.source_id,
-                            c.project_id,
-                            m.cluster_id,
-                            COALESCE(m.is_content_dup, false) AS is_content_dup,
-                            c.notice_type,
-                            c.award_amount_cny,
-                            c.budget_cny
-                        FROM dom_proc_notices_current c
-                        LEFT JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id
-                        WHERE {filt_sql}
-                    ),
-                    cluster_counts AS (
-                        SELECT cluster_id, count(*) AS cnt
-                        FROM active
-                        WHERE cluster_id IS NOT NULL
-                        GROUP BY cluster_id
-                    ),
-                    singleton_stage AS (
-                        SELECT count(*) AS cnt
-                        FROM active a
-                        LEFT JOIN cluster_counts cc ON cc.cluster_id = a.cluster_id
-                        WHERE a.cluster_id IS NULL OR COALESCE(cc.cnt, 1) = 1
-                    ),
-                    distinct_clusters AS (
-                        SELECT count(DISTINCT COALESCE(cluster_id, project_id, fact_id))::bigint AS cnt
-                        FROM active
-                    ),
-                    multi_clusters AS (
-                        SELECT cluster_id
-                        FROM cluster_counts
-                        WHERE cnt >= 2
-                    ){al_cte}
+        # Mirror Commit 3B + Wave 18A.2 + dom_award_lines parity in ONE single-statement CTE
+        # (guaranteed identical MVCC snapshot even under READ COMMITTED inside dom_db.tx()).
+        al_filt, al_params = _active_source_filter(excluded_sources, alias="al")
+        filt_params = {**filt_params, **al_params}
+        abl_drift_expr = (
+            f"(SELECT count(*) FROM dom_award_brand_lines abl JOIN active a ON a.fact_id = abl.fact_id WHERE abl.project_id IS DISTINCT FROM a.project_id)"
+        )
+        al_cte = f""",
+            active_al AS (
+                SELECT fact_id, cluster_id, is_content_dup, is_stage_active, is_project_active
+                FROM dom_award_lines al
+                WHERE {al_filt}
+            ),
+            orphan_cl AS (
+                SELECT cluster_id
+                FROM active_al
+                GROUP BY cluster_id
+                HAVING bool_or(NOT is_content_dup) AND count(*) FILTER (WHERE is_project_active) = 0
+            ),
+            al_summary AS (
+                SELECT
+                    (SELECT count(*) FROM dom_award_lines)::bigint AS al_total,
+                    (SELECT count(DISTINCT fact_id) FROM active_al)::bigint AS al_active_ntc,
+                    (SELECT count(*) FROM orphan_cl)::bigint AS al_orphan_cl,
+                    (SELECT count(DISTINCT fact_id) FROM active_al WHERE is_stage_active)::bigint AS al_stage_active_ntc,
+                    (SELECT count(*) FROM dom_award_lines al JOIN active a ON a.fact_id = al.fact_id WHERE al.project_id IS DISTINCT FROM a.project_id)::bigint AS al_project_id_drift,
+                    {abl_drift_expr}::bigint AS abl_project_id_drift
+            )"""
+        al_cols_summary = """
+                (SELECT al_total FROM al_summary)::bigint AS al_total,
+                (SELECT al_active_ntc FROM al_summary)::bigint AS al_active_ntc,
+                (SELECT al_orphan_cl FROM al_summary)::bigint AS al_orphan_cl,
+                (SELECT al_stage_active_ntc FROM al_summary)::bigint AS al_stage_active_ntc,
+                (SELECT al_project_id_drift FROM al_summary)::bigint AS al_project_id_drift,
+                (SELECT abl_project_id_drift FROM al_summary)::bigint AS abl_project_id_drift,"""
+        snap_rows = conn.execute(
+            text(f"""
+                WITH active AS (
                     SELECT
-                        'summary' AS row_kind,
-                        (SELECT count(*) FROM active)::bigint AS pg_active,
-                        (SELECT cnt FROM singleton_stage)::bigint AS singleton_stage_cnt,
-                        (SELECT cnt FROM distinct_clusters)::bigint AS global_pg_distinct_clusters,
-                        {al_cols_summary}
-                        NULL::text AS cluster_id,
-                        NULL::text AS fact_id,
-                        NULL::text AS source_id,
-                        NULL::boolean AS is_content_dup,
-                        NULL::text AS notice_type,
-                        NULL::integer AS completeness_score,
-                        NULL::integer AS source_tier,
-                        NULL::timestamptz AS effective_pub_at,
-                        NULL::boolean AS has_amount,
-                        NULL::boolean AS has_budget,
-                        NULL::boolean AS has_award,
-                        NULL::text AS subproject_token,
-                        NULL::text AS code_norm,
-                        NULL::text AS member_title,
-                        NULL::integer AS lot_count,
-                        NULL::text AS lot0_key,
-                        NULL::text AS lot0_name,
-                        NULL::numeric AS effective_amount_cny
-                    UNION ALL
-                    SELECT
-                        'member' AS row_kind,
-                        NULL::bigint AS pg_active,
-                        NULL::bigint AS singleton_stage_cnt,
-                        NULL::bigint AS global_pg_distinct_clusters,
-                        NULL::bigint AS al_total,
-                        NULL::bigint AS al_active_ntc,
-                        NULL::bigint AS al_orphan_cl,
-                        NULL::bigint AS al_stage_active_ntc,
-                        NULL::bigint AS al_project_id_drift,
-                        NULL::bigint AS abl_project_id_drift,
-                        a.cluster_id,
-                        a.fact_id,
-                        a.source_id,
-                        a.is_content_dup,
-                        COALESCE(k.notice_type, a.notice_type) AS notice_type,
-                        COALESCE(k.completeness_score, 0) AS completeness_score,
-                        COALESCE(k.source_tier, 3) AS source_tier,
-                        COALESCE(k.effective_pub_at, dv.observed_at) AS effective_pub_at,
-                        COALESCE(k.has_amount, a.award_amount_cny IS NOT NULL OR a.budget_cny IS NOT NULL) AS has_amount,
-                        COALESCE(k.has_budget, a.budget_cny IS NOT NULL) AS has_budget,
-                        COALESCE(k.has_award, a.award_amount_cny IS NOT NULL) AS has_award,
-                        k.subproject_token,
-                        k.code_norm,
-                        COALESCE(dv.content->'title'->>'value', c_title.title) AS member_title,
-                        CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN jsonb_array_length(dv.content->'lots') ELSE 0 END AS lot_count,
-                        CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->>'lot_key' ELSE NULL END AS lot0_key,
-                        CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->'name'->>'value' ELSE NULL END AS lot0_name,
-                        COALESCE(a.award_amount_cny, a.budget_cny) AS effective_amount_cny
+                        c.fact_id,
+                        c.source_id,
+                        c.project_id,
+                        m.cluster_id,
+                        COALESCE(m.is_content_dup, false) AS is_content_dup,
+                        c.notice_type,
+                        c.award_amount_cny,
+                        c.budget_cny
+                    FROM dom_proc_notices_current c
+                    LEFT JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id
+                    WHERE {filt_sql}
+                ),
+                cluster_counts AS (
+                    SELECT cluster_id, count(*) AS cnt
+                    FROM active
+                    WHERE cluster_id IS NOT NULL
+                    GROUP BY cluster_id
+                ),
+                singleton_stage AS (
+                    SELECT count(*) AS cnt
                     FROM active a
-                    JOIN multi_clusters mc ON mc.cluster_id = a.cluster_id
-                    LEFT JOIN dom_notice_canonical_keys k ON k.fact_id = a.fact_id
-                    LEFT JOIN dom_proc_notices_current c_title ON c_title.fact_id = a.fact_id
-                    LEFT JOIN dom_facts df ON df.id = a.fact_id
-                    LEFT JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
-                """),
-                filt_params,
-            ).mappings().all()
-            pg_active_count = 0
-            pg_effective_content_dups = 0
-            singleton_stage_cnt = 0
-            total_al = 0
-            al_stage_active_ntc: int | None = None
-            multi_by_cluster: dict[str, list[dict]] = {}
-            for sr in snap_rows:
-                if sr["row_kind"] == "summary":
-                    pg_active_count = int(sr["pg_active"] or 0)
-                    singleton_stage_cnt = int(sr["singleton_stage_cnt"] or 0)
-                    global_pg_distinct_clusters = int(sr["global_pg_distinct_clusters"] or 0)
-                    total_al = int(sr["al_total"] or 0)
-                    if has_al and total_al > 0:
-                        award_lines_active_notices = int(sr["al_active_ntc"] or 0)
-                        award_lines_orphan_clusters = int(sr["al_orphan_cl"] or 0)
-                        al_stage_active_ntc = int(sr["al_stage_active_ntc"] or 0)
-                        award_lines_project_id_drift = int(sr["al_project_id_drift"] or 0)
-                        award_brand_lines_project_id_drift = int(sr["abl_project_id_drift"] or 0)
-                else:
-                    multi_by_cluster.setdefault(sr["cluster_id"], []).append(dict(sr))
-            for c_members in multi_by_cluster.values():
-                by_sb: dict[str, list[bool]] = {}
-                for m in c_members:
-                    by_sb.setdefault(stage_bucket_for(m.get("notice_type")), []).append(bool(m.get("is_content_dup")))
-                for dup_flags in by_sb.values():
-                    dup_cnt = sum(1 for d in dup_flags if d)
-                    if dup_cnt:
-                        has_non_dup = any(not d for d in dup_flags)
-                        pg_effective_content_dups += dup_cnt if has_non_dup else max(dup_cnt - 1, 0)
-            if al_stage_active_ntc is not None:
-                pg_stage_deduped_count = al_stage_active_ntc
+                    LEFT JOIN cluster_counts cc ON cc.cluster_id = a.cluster_id
+                    WHERE a.cluster_id IS NULL OR COALESCE(cc.cnt, 1) = 1
+                ),
+                distinct_clusters AS (
+                    SELECT count(DISTINCT COALESCE(cluster_id, project_id, fact_id))::bigint AS cnt
+                    FROM active
+                ),
+                multi_clusters AS (
+                    SELECT cluster_id
+                    FROM cluster_counts
+                    WHERE cnt >= 2
+                ){al_cte}
+                SELECT
+                    'summary' AS row_kind,
+                    (SELECT count(*) FROM active)::bigint AS pg_active,
+                    (SELECT cnt FROM singleton_stage)::bigint AS singleton_stage_cnt,
+                    (SELECT cnt FROM distinct_clusters)::bigint AS global_pg_distinct_clusters,
+                    {al_cols_summary}
+                    NULL::text AS cluster_id,
+                    NULL::text AS fact_id,
+                    NULL::text AS source_id,
+                    NULL::boolean AS is_content_dup,
+                    NULL::text AS notice_type,
+                    NULL::integer AS completeness_score,
+                    NULL::integer AS source_tier,
+                    NULL::timestamptz AS effective_pub_at,
+                    NULL::boolean AS has_amount,
+                    NULL::boolean AS has_budget,
+                    NULL::boolean AS has_award,
+                    NULL::text AS subproject_token,
+                    NULL::text AS code_norm,
+                    NULL::text AS member_title,
+                    NULL::integer AS lot_count,
+                    NULL::text AS lot0_key,
+                    NULL::text AS lot0_name,
+                    NULL::numeric AS effective_amount_cny
+                UNION ALL
+                SELECT
+                    'member' AS row_kind,
+                    NULL::bigint AS pg_active,
+                    NULL::bigint AS singleton_stage_cnt,
+                    NULL::bigint AS global_pg_distinct_clusters,
+                    NULL::bigint AS al_total,
+                    NULL::bigint AS al_active_ntc,
+                    NULL::bigint AS al_orphan_cl,
+                    NULL::bigint AS al_stage_active_ntc,
+                    NULL::bigint AS al_project_id_drift,
+                    NULL::bigint AS abl_project_id_drift,
+                    a.cluster_id,
+                    a.fact_id,
+                    a.source_id,
+                    a.is_content_dup,
+                    COALESCE(k.notice_type, a.notice_type) AS notice_type,
+                    COALESCE(k.completeness_score, 0) AS completeness_score,
+                    COALESCE(k.source_tier, 3) AS source_tier,
+                    COALESCE(k.effective_pub_at, dv.observed_at) AS effective_pub_at,
+                    COALESCE(k.has_amount, a.award_amount_cny IS NOT NULL OR a.budget_cny IS NOT NULL) AS has_amount,
+                    COALESCE(k.has_budget, a.budget_cny IS NOT NULL) AS has_budget,
+                    COALESCE(k.has_award, a.award_amount_cny IS NOT NULL) AS has_award,
+                    k.subproject_token,
+                    k.code_norm,
+                    COALESCE(dv.content->'title'->>'value', c_title.title) AS member_title,
+                    CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN jsonb_array_length(dv.content->'lots') ELSE 0 END AS lot_count,
+                    CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->>'lot_key' ELSE NULL END AS lot0_key,
+                    CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' AND jsonb_array_length(dv.content->'lots') = 1 THEN dv.content->'lots'->0->'name'->>'value' ELSE NULL END AS lot0_name,
+                    COALESCE(a.award_amount_cny, a.budget_cny) AS effective_amount_cny
+                FROM active a
+                JOIN multi_clusters mc ON mc.cluster_id = a.cluster_id
+                LEFT JOIN dom_notice_canonical_keys k ON k.fact_id = a.fact_id
+                LEFT JOIN dom_proc_notices_current c_title ON c_title.fact_id = a.fact_id
+                LEFT JOIN dom_facts df ON df.id = a.fact_id
+                LEFT JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+            """),
+            filt_params,
+        ).mappings().all()
+        pg_active_count = 0
+        pg_effective_content_dups = 0
+        singleton_stage_cnt = 0
+        total_al = 0
+        al_stage_active_ntc: int | None = None
+        multi_by_cluster: dict[str, list[dict]] = {}
+        for sr in snap_rows:
+            if sr["row_kind"] == "summary":
+                pg_active_count = int(sr["pg_active"] or 0)
+                singleton_stage_cnt = int(sr["singleton_stage_cnt"] or 0)
+                global_pg_distinct_clusters = int(sr["global_pg_distinct_clusters"] or 0)
+                total_al = int(sr["al_total"] or 0)
+                if total_al > 0:
+                    award_lines_active_notices = int(sr["al_active_ntc"] or 0)
+                    award_lines_orphan_clusters = int(sr["al_orphan_cl"] or 0)
+                    al_stage_active_ntc = int(sr["al_stage_active_ntc"] or 0)
+                    award_lines_project_id_drift = int(sr["al_project_id_drift"] or 0)
+                    award_brand_lines_project_id_drift = int(sr["abl_project_id_drift"] or 0)
             else:
-                multi_stage_rep_cnt = 0
-                for c_members in multi_by_cluster.values():
-                    approved_src = frozenset(str(m["source_id"]) for m in c_members if m.get("source_id"))
-                    elected = elect_cluster_representatives(c_members, approved_src)
-                    multi_stage_rep_cnt += sum(
-                        1 for info in (elected.get("by_fact") or {}).values() if "stage_rep" in (info.get("dedup_roles") or ())
-                    )
-                pg_stage_deduped_count = singleton_stage_cnt + multi_stage_rep_cnt
+                multi_by_cluster.setdefault(sr["cluster_id"], []).append(dict(sr))
+        for c_members in multi_by_cluster.values():
+            by_sb: dict[str, list[bool]] = {}
+            for m in c_members:
+                by_sb.setdefault(stage_bucket_for(m.get("notice_type")), []).append(bool(m.get("is_content_dup")))
+            for dup_flags in by_sb.values():
+                dup_cnt = sum(1 for d in dup_flags if d)
+                if dup_cnt:
+                    has_non_dup = any(not d for d in dup_flags)
+                    pg_effective_content_dups += dup_cnt if has_non_dup else max(dup_cnt - 1, 0)
+        if al_stage_active_ntc is not None:
+            pg_stage_deduped_count = al_stage_active_ntc
         else:
-            if has_al:
-                al_filt, al_params = _active_source_filter(excluded_sources, alias="al")
-                merged_params = {**filt_params, **al_params}
-                abl_drift_sql = (
-                    f"(SELECT count(*) FROM dom_award_brand_lines abl JOIN dom_proc_notices_current c ON c.fact_id = abl.fact_id WHERE {filt_sql} AND abl.project_id IS DISTINCT FROM c.project_id)"
-                    if has_abl
-                    else "0"
+            multi_stage_rep_cnt = 0
+            for c_members in multi_by_cluster.values():
+                approved_src = frozenset(str(m["source_id"]) for m in c_members if m.get("source_id"))
+                elected = elect_cluster_representatives(c_members, approved_src)
+                multi_stage_rep_cnt += sum(
+                    1 for info in (elected.get("by_fact") or {}).values() if "stage_rep" in (info.get("dedup_roles") or ())
                 )
-                no_cl_row = conn.execute(
-                    text(f"""
-                        WITH active_al AS (
-                            SELECT fact_id, cluster_id, is_content_dup, is_stage_active, is_project_active
-                            FROM dom_award_lines al
-                            WHERE {al_filt}
-                        ),
-                        orphan_cl AS (
-                            SELECT cluster_id
-                            FROM active_al
-                            GROUP BY cluster_id
-                            HAVING bool_or(NOT is_content_dup) AND count(*) FILTER (WHERE is_project_active) = 0
-                        )
-                        SELECT
-                            (SELECT count(*) FROM dom_proc_notices_current c WHERE {filt_sql})::bigint AS pg_active,
-                            (SELECT count(DISTINCT COALESCE(c.project_id, c.fact_id)) FROM dom_proc_notices_current c WHERE {filt_sql})::bigint AS distinct_clusters,
-                            (SELECT count(*) FROM dom_award_lines)::bigint AS al_total,
-                            (SELECT count(DISTINCT fact_id) FROM active_al)::bigint AS al_active_ntc,
-                            (SELECT count(*) FROM orphan_cl)::bigint AS al_orphan_cl,
-                            (SELECT count(DISTINCT fact_id) FROM active_al WHERE is_stage_active)::bigint AS al_stage_active_ntc,
-                            (SELECT count(*) FROM dom_award_lines al JOIN dom_proc_notices_current c ON c.fact_id = al.fact_id WHERE {filt_sql} AND al.project_id IS DISTINCT FROM c.project_id)::bigint AS al_project_id_drift,
-                            {abl_drift_sql}::bigint AS abl_project_id_drift
-                    """),
-                    merged_params,
-                ).one()
-                pg_active_count = int(no_cl_row[0] or 0)
-                global_pg_distinct_clusters = int(no_cl_row[1] or 0)
-                if int(no_cl_row[2] or 0) > 0:
-                    award_lines_active_notices = int(no_cl_row[3] or 0)
-                    award_lines_orphan_clusters = int(no_cl_row[4] or 0)
-                    pg_stage_deduped_count = int(no_cl_row[5] or 0)
-                    award_lines_project_id_drift = int(no_cl_row[6] or 0)
-                    award_brand_lines_project_id_drift = int(no_cl_row[7] or 0)
-                else:
-                    pg_stage_deduped_count = pg_active_count
-            else:
-                no_cl_counts = conn.execute(
-                    text(
-                        f"SELECT count(*)::bigint, count(DISTINCT COALESCE(c.project_id, c.fact_id))::bigint "
-                        f"FROM dom_proc_notices_current c WHERE {filt_sql}"
-                    ),
-                    filt_params,
-                ).one()
-                pg_active_count = int(no_cl_counts[0] or 0)
-                global_pg_distinct_clusters = int(no_cl_counts[1] or 0)
-            pg_effective_content_dups = 0
-            if not has_al or int(no_cl_row[2] or 0) == 0:
-                pg_stage_deduped_count = pg_active_count
-
+            pg_stage_deduped_count = singleton_stage_cnt + multi_stage_rep_cnt
         if award_lines_active_notices is not None and award_lines_active_notices != pg_active_count:
             failures.append(
                 f"dom_award_lines active notices ({award_lines_active_notices}) != pg_active ({pg_active_count})"
@@ -2186,12 +2089,11 @@ def check_inv07_parity_replay_and_smoke(
             failures.append(f"dom_award_lines project_id_drift={award_lines_project_id_drift}")
         if award_brand_lines_project_id_drift is not None and award_brand_lines_project_id_drift > 0:
             failures.append(f"dom_award_brand_lines project_id_drift={award_brand_lines_project_id_drift}")
-        if has_al:
-            candidate_dup_award_lines = len(
-                find_candidate_dup_award_fact_ids(conn, excluded_sources=excluded_sources)
-            )
-            if candidate_dup_award_lines > 0:
-                failures.append(f"dom_award_lines candidate_dup_award_lines={candidate_dup_award_lines}")
+        candidate_dup_award_lines = len(
+            find_candidate_dup_award_fact_ids(conn, excluded_sources=excluded_sources)
+        )
+        if candidate_dup_award_lines > 0:
+            failures.append(f"dom_award_lines candidate_dup_award_lines={candidate_dup_award_lines}")
         aiq_chk = conn.execute(
             text(f"""
                 SELECT
@@ -2281,23 +2183,22 @@ def check_inv07_parity_replay_and_smoke(
                         for topic, parts in basis["replay_start"].items()
                         if isinstance(parts, dict)
                     }
-            if True:  # migrated table sea_public_delivery
-                conflict_rows = sconn.execute(
-                    text("SELECT topic, kafka_partition, kafka_offset FROM sea_public_delivery WHERE outcome = 'conflict'")
-                ).all()
-                total_conflicts = len(conflict_rows)
-                if replay_start:
-                    active_conflicts = sum(
-                        1
-                        for topic, part, offset in conflict_rows
-                        if int(offset) >= int((replay_start.get(str(topic)) or {}).get(str(part), 0))
-                    )
-                else:
-                    active_conflicts = total_conflicts
-                historical_replay_conflicts = total_conflicts - active_conflicts
-                replay_conflicts = max(replay_conflicts or 0, active_conflicts)
-                if active_conflicts > 0:
-                    failures.append(f"sea_public_delivery has {active_conflicts} conflict rows in active generation")
+            conflict_rows = sconn.execute(
+                text("SELECT topic, kafka_partition, kafka_offset FROM sea_public_delivery WHERE outcome = 'conflict'")
+            ).all()
+            total_conflicts = len(conflict_rows)
+            if replay_start:
+                active_conflicts = sum(
+                    1
+                    for topic, part, offset in conflict_rows
+                    if int(offset) >= int((replay_start.get(str(topic)) or {}).get(str(part), 0))
+                )
+            else:
+                active_conflicts = total_conflicts
+            historical_replay_conflicts = total_conflicts - active_conflicts
+            replay_conflicts = max(replay_conflicts or 0, active_conflicts)
+            if active_conflicts > 0:
+                failures.append(f"sea_public_delivery has {active_conflicts} conflict rows in active generation")
 
     if opensearch_url:
         st_os, os_body = http_json(
@@ -2992,40 +2893,22 @@ def check_inv08_regional_balance(
     filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
     with dom_db.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        has_clusters = True
-        if has_clusters:
-            rows = conn.execute(
-                text(f"""
-                    SELECT
-                        COALESCE(NULLIF(LEFT(c.region_code, 2), ''), 'unknown') AS prov,
-                        count(*) AS raw_cnt,
-                        count(DISTINCT COALESCE(m.cluster_id, c.project_id, c.fact_id)) AS stage_dedup_cnt
-                    FROM dom_proc_notices_current c
-                    LEFT JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id
-                    WHERE {filt_sql}
-                      AND c.notice_type = 'award'
-                      AND NOT COALESCE(m.is_content_dup, false)
-                    GROUP BY 1
-                    ORDER BY raw_cnt DESC, prov ASC
-                """),
-                filt_params,
-            ).all()
-        else:
-            rows = conn.execute(
-                text(f"""
-                    SELECT
-                        COALESCE(NULLIF(LEFT(c.region_code, 2), ''), 'unknown') AS prov,
-                        count(*) AS raw_cnt,
-                        count(DISTINCT COALESCE(c.project_id, c.fact_id)) AS stage_dedup_cnt
-                    FROM dom_proc_notices_current c
-                    WHERE {filt_sql}
-                      AND c.notice_type = 'award'
-                    GROUP BY 1
-                    ORDER BY raw_cnt DESC, prov ASC
-                """),
-                filt_params,
-            ).all()
-
+        rows = conn.execute(
+            text(f"""
+                SELECT
+                    COALESCE(NULLIF(LEFT(c.region_code, 2), ''), 'unknown') AS prov,
+                    count(*) AS raw_cnt,
+                    count(DISTINCT COALESCE(m.cluster_id, c.project_id, c.fact_id)) AS stage_dedup_cnt
+                FROM dom_proc_notices_current c
+                LEFT JOIN dom_project_cluster_members m ON m.fact_id = c.fact_id
+                WHERE {filt_sql}
+                  AND c.notice_type = 'award'
+                  AND NOT COALESCE(m.is_content_dup, false)
+                GROUP BY 1
+                ORDER BY raw_cnt DESC, prov ASC
+            """),
+            filt_params,
+        ).all()
     raw_total = sum(int(r[1]) for r in rows)
     dedup_total = sum(int(r[2]) for r in rows)
     top_raw_prov = str(rows[0][0]) if rows else ""
@@ -3233,18 +3116,17 @@ def check_inv09_extreme_values(
     if collected:
         with dom_db.tx() as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            if True:  # migrated table dom_award_lines
-                rows = conn.execute(
-                    text("""
-                        SELECT fact_id, lot_key_norm, stage, winner_name, winner_uscc,
-                               item_name, full_lot_award_cny, is_stage_active, is_project_active
-                        FROM dom_award_lines
-                        WHERE fact_id = ANY(:fids)
-                    """),
-                    {"fids": sorted(collected)},
-                ).all()
-                for row in rows:
-                    al_by_fact.setdefault(str(row[0]), []).append(row)
+            rows = conn.execute(
+                text("""
+                    SELECT fact_id, lot_key_norm, stage, winner_name, winner_uscc,
+                           item_name, full_lot_award_cny, is_stage_active, is_project_active
+                    FROM dom_award_lines
+                    WHERE fact_id = ANY(:fids)
+                """),
+                {"fids": sorted(collected)},
+            ).all()
+            for row in rows:
+                al_by_fact.setdefault(str(row[0]), []).append(row)
 
     pp_cache: dict[str, tuple[dict[str, Any] | None, list[dict[str, Any]]]] = {}
     for ntc_id, rec in collected.items():
@@ -3519,10 +3401,9 @@ def check_inv10_metamorphic_cross_surface(
         if stuck_projects_count > 0:
             failures.append(f"stuck_award_announced_projects={stuck_projects_count}")
 
-        if True:  # migrated table dom_award_lines
-            cand_dup_count = len(find_candidate_dup_award_fact_ids(conn, excluded_sources=excluded_sources))
-            if cand_dup_count > 0:
-                failures.append(f"candidate_dup_award_lines={cand_dup_count}")
+        cand_dup_count = len(find_candidate_dup_award_fact_ids(conn, excluded_sources=excluded_sources))
+        if cand_dup_count > 0:
+            failures.append(f"candidate_dup_award_lines={cand_dup_count}")
 
         multilot_violations = find_multilot_award_conservation_violations(
             conn, excluded_sources=excluded_sources, limit=25,
@@ -4284,13 +4165,12 @@ def run_invariant_gate(
             if acq_db is not None:
                 with acq_db.tx() as acq_conn:
                     acq_conn.execute(text("SET TRANSACTION READ ONLY"))
-                    if True:  # migrated table acq_rights.public_source_state
-                        revoked_sources = {
-                            r[0]
-                            for r in acq_conn.execute(
-                                text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
-                            ).all()
-                        }
+                    revoked_sources = {
+                        r[0]
+                        for r in acq_conn.execute(
+                            text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
+                        ).all()
+                    }
             excluded = staged_sources | revoked_sources
 
             def _fresh_bearer() -> str | None:

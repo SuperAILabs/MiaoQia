@@ -1654,7 +1654,8 @@ func TestPublicSearchAuthorityAndMutationDecodeProjectLinksStage1(t *testing.T) 
 		stubBatchFactReader
 	}
 	auth := publicSearchAuthority{
-		discovery: map[string]bool{"public:anhui": true},
+		discovery:  map[string]bool{"public:anhui": true},
+		authorizer: &waveADenyAuthorizer{allow: true},
 		reader: stubAuthorityBatchReader{
 			stubBatchFactReader: stubBatchFactReader(func(_ context.Context, req dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error) {
 				out := &dataapi.FactBatchRead{Basis: req.Basis, Items: []dataapi.Fact{f1, f2}}
@@ -3565,7 +3566,7 @@ func TestWave16DDomainValidationAnalyticsLabelsAndStrictWinner(t *testing.T) {
 				SemanticTags: []searchapi.PublicFacetBucket{{Value: "医疗器械采购", Count: 3}},
 			},
 		}, nil
-	}))
+	}), &waveADenyAuthorizer{allow: true})
 
 	// 1. query.domain allowlist + alias normalization
 	badDom := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(`{"query":{"domain":"INVALID-DOM","text":"CT"}}`)).WithContext(userCtx)
@@ -3607,7 +3608,7 @@ func TestWave16DDomainValidationAnalyticsLabelsAndStrictWinner(t *testing.T) {
 			TopBrands:       []searchapi.PublicAnalyticsBucket{{Value: "迈瑞", NoticeCount: 2}},
 			TopSemanticTags: []searchapi.PublicAnalyticsBucket{{Value: "急诊急救设备", NoticeCount: 2}},
 		}, nil
-	}))
+	}), &waveADenyAuthorizer{allow: true})
 	badAn := httptest.NewRequest(http.MethodPost, "/v1/search/analytics", strings.NewReader(`{"query":{"domain":"INF-ORG"}}`)).WithContext(userCtx)
 	badAn.Header.Set("Content-Type", "application/json")
 	badAnRec := httptest.NewRecorder()
@@ -3878,7 +3879,8 @@ func TestWave18A6cAuthorityDetailedBatchAndSearchableTextsAlignment(t *testing.T
 		stubBatchFactReader
 	}
 	auth := publicSearchAuthority{
-		discovery: map[string]bool{"public:anhui": true},
+		discovery:  map[string]bool{"public:anhui": true},
+		authorizer: &waveADenyAuthorizer{allow: true},
 		reader: stubAuthorityBatchReader{
 			stubBatchFactReader: stubBatchFactReader(func(_ context.Context, req dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error) {
 				items := make([]dataapi.Fact, 0, len(req.Items))
@@ -4070,7 +4072,7 @@ func TestWave18CTaxonomyAndRegionDisplayName(t *testing.T) {
 				Regions: []searchapi.PublicFacetBucket{{Value: "430105", Count: 2}},
 			},
 		}, nil
-	}))
+	}), &waveADenyAuthorizer{allow: true})
 	req := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(`{"query":{"domain":"INF-PROC","text":"超算"}}`)).WithContext(userCtx)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -4822,11 +4824,13 @@ func TestFactCanonCacheParityAndRightsIsolation(t *testing.T) {
 	}
 
 	uncached := publicSearchAuthority{
-		discovery: map[string]bool{"public:anhui": true},
-		reader:    reader,
+		discovery:  map[string]bool{"public:anhui": true},
+		authorizer: &waveADenyAuthorizer{allow: true},
+		reader:     reader,
 	}
 	cached := publicSearchAuthority{
 		discovery:  map[string]bool{"public:anhui": true},
+		authorizer: &waveADenyAuthorizer{allow: true},
 		reader:     reader,
 		canonCache: newFactCanonCache(4),
 	}
@@ -5016,7 +5020,7 @@ func TestPublicSearchAndAnalyticsEnforceCanSearchPublic(t *testing.T) {
 	reqSearch.Header.Set("Content-Type", "application/json")
 	reqSearch = reqSearch.WithContext(reqctx.With(reqSearch.Context(), rc))
 	recS := httptest.NewRecorder()
-	publicSearchHandlerWithAuthz(nil, deny).ServeHTTP(recS, reqSearch)
+	publicSearchHandler(nil, deny).ServeHTTP(recS, reqSearch)
 	if recS.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 on /v1/search without can_search_public, got %d %s", recS.Code, recS.Body.String())
 	}
@@ -5025,7 +5029,7 @@ func TestPublicSearchAndAnalyticsEnforceCanSearchPublic(t *testing.T) {
 	reqAna.Header.Set("Content-Type", "application/json")
 	reqAna = reqAna.WithContext(reqctx.With(reqAna.Context(), rc))
 	recA := httptest.NewRecorder()
-	publicAnalyticsHandlerWithAuthz(nil, deny).ServeHTTP(recA, reqAna)
+	publicAnalyticsHandler(nil, deny).ServeHTTP(recA, reqAna)
 	if recA.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 on /v1/search/analytics without can_search_public, got %d %s", recA.Code, recA.Body.String())
 	}
@@ -5033,17 +5037,36 @@ func TestPublicSearchAndAnalyticsEnforceCanSearchPublic(t *testing.T) {
 	reqIdx := httptest.NewRequest(http.MethodGet, "/v1/search/index-status", nil)
 	reqIdx = reqIdx.WithContext(reqctx.With(reqIdx.Context(), rc))
 	recI := httptest.NewRecorder()
-	publicIndexStatusHandlerWithAuthz(nil, deny).ServeHTTP(recI, reqIdx)
+	publicIndexStatusHandler(nil, deny).ServeHTTP(recI, reqIdx)
 	if recI.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 on /v1/search/index-status without can_search_public, got %d %s", recI.Code, recI.Body.String())
 	}
 
-	// Authz outage fails closed with 503.
+	// Authz outage and nil authorizer both fail closed with 503.
 	down := &waveADenyAuthorizer{err: errors.New("openfga down")}
 	recDown := httptest.NewRecorder()
-	publicSearchHandlerWithAuthz(nil, down).ServeHTTP(recDown, reqSearch)
+	publicSearchHandler(nil, down).ServeHTTP(recDown, reqSearch)
 	if recDown.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when authorizer errors, got %d", recDown.Code)
+	}
+	recNil := httptest.NewRecorder()
+	publicSearchHandler(nil, nil).ServeHTTP(recNil, reqSearch)
+	if recNil.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when authorizer is nil, got %d", recNil.Code)
+	}
+	recNilAna := httptest.NewRecorder()
+	publicAnalyticsHandler(nil, nil).ServeHTTP(recNilAna, reqAna)
+	if recNilAna.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on analytics when authorizer is nil, got %d", recNilAna.Code)
+	}
+	recNilIdx := httptest.NewRecorder()
+	publicIndexStatusHandler(nil, nil).ServeHTTP(recNilIdx, reqIdx)
+	if recNilIdx.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on index-status when authorizer is nil, got %d", recNilIdx.Code)
+	}
+	var nilAuth publicSearchAuthority
+	if _, err := nilAuth.AuthorizePublicSearchDetailed(reqSearch.Context(), searchapi.PublicQuery{}, nil); !errors.Is(err, searchapi.ErrPublicUnavailable) {
+		t.Fatalf("expected ErrPublicUnavailable from nil-authorizer publicSearchAuthority, got %v", err)
 	}
 	if deny.calls.Load() != 3 {
 		t.Fatalf("expected 3 authorizer checks, got %d", deny.calls.Load())
