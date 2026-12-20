@@ -1146,6 +1146,23 @@ class Queries:
                            'budget', pv.content->'budget',
                            'max_price', pv.content->'max_price',
                            'award_amount', pv.content->'award_amount',
+                           'lots', COALESCE(
+                               (
+                                   SELECT jsonb_agg(
+                                       jsonb_build_object(
+                                           'lot_key', elem->'lot_key',
+                                           'budget', elem->'budget',
+                                           'max_price', elem->'max_price',
+                                           'award_amount', elem->'award_amount',
+                                           'procurement_category', elem->'procurement_category'
+                                       )
+                                   )
+                                   FROM jsonb_array_elements(
+                                       CASE WHEN jsonb_typeof(pv.content->'lots') = 'array' THEN pv.content->'lots' ELSE '[]'::jsonb END
+                                   ) AS elem
+                               ),
+                               '[]'::jsonb
+                           ),
                            'location', pv.content->'location',
                            'procurement_category', pv.content->'procurement_category',
                            'notice_ids', pv.content->'notice_ids',

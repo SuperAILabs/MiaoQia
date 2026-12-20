@@ -3217,7 +3217,7 @@ def test_expected_summary_effective_amount_precedence():
             },
             "candidate_published",
         )
-        == "6548294.85"
+        == 6548294.85
     )
     assert (
         _expected_summary_effective_amount_cny(
@@ -3227,7 +3227,7 @@ def test_expected_summary_effective_amount_precedence():
             },
             "candidate_published",
         )
-        == 897390000
+        == 897390000.0
     )
     assert (
         _expected_summary_effective_amount_cny(
@@ -3244,7 +3244,7 @@ def test_expected_summary_effective_amount_precedence():
             },
             "awarded",
         )
-        == "1200000.00"
+        == 1200000.0
     )
     assert (
         _expected_summary_effective_amount_cny(
@@ -3254,5 +3254,25 @@ def test_expected_summary_effective_amount_precedence():
             },
             "announced",
         )
-        == "2000000.00"
+        == 2000000.0
+    )
+    # prefer_max_price for works when budget > max_price * 1.15
+    assert (
+        _expected_summary_effective_amount_cny(
+            {
+                "procurement_category": "works",
+                "budget": {"value": "20000000", "currency": "CNY"},
+                "max_price": {"value": "15000000", "currency": "CNY"},
+            },
+            "announced",
+        )
+        == 15000000.0
+    )
+    # sub-1000 noise budget suppressed
+    assert (
+        _expected_summary_effective_amount_cny(
+            {"budget": {"value": "500", "currency": "CNY"}},
+            "announced",
+        )
+        is None
     )

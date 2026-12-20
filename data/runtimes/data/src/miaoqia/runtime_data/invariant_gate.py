@@ -29,6 +29,7 @@ from miaoqia.domain_intelligence.domain.award_lines import extract_award_lines
 from miaoqia.domain_intelligence.domain.clustering import elect_cluster_representatives, stage_bucket_for
 from miaoqia.domain_intelligence.domain.notice_projection import (
     effective_region_code,
+    extract_fact_amounts_cny,
     has_junk_project_code,
     is_disqualification_reason_text,
 )
@@ -1874,20 +1875,26 @@ def _public_doc_key(kind: str, domain: str, obj_id: str) -> str:
 
 
 def _expected_summary_effective_amount_cny(sum_item: dict[str, Any], dos_stage: str | None) -> Any:
-    """Resolve summary effective amount using notice_projection.py precedence:
-    effective_amount_cny > (award_amount when awarded/contracted) > budget > max_price > award_amount > candidate_rank1_amount_cny (when candidate_published).
-    """
+    """Resolve summary effective amount via SSOT extract_fact_amounts_cny parity."""
     eff = sum_item.get("effective_amount_cny")
     if eff is not None:
         return eff
-    if dos_stage in {"awarded", "contracted"}:
-        aw_val = sum_item.get("award_amount")
-        if isinstance(aw_val, dict) and str(aw_val.get("currency") or "CNY").upper() == "CNY" and aw_val.get("value") is not None:
-            return aw_val.get("value")
+    norm_item = dict(sum_item)
+    if dos_stage and not norm_item.get("stage"):
+        norm_item["stage"] = dos_stage
     for money_key in ("budget", "max_price", "award_amount"):
-        mval = sum_item.get(money_key)
-        if isinstance(mval, dict) and str(mval.get("currency") or "CNY").upper() == "CNY" and mval.get("value") is not None:
-            return mval.get("value")
+        mval = norm_item.get(money_key)
+        if isinstance(mval, dict):
+            mc = dict(mval)
+            if not mc.get("currency"):
+                mc["currency"] = "CNY"
+            val = mc.get("value")
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                mc["value"] = str(val)
+            norm_item[money_key] = mc
+    derived = extract_fact_amounts_cny(norm_item).get("effective_amount_cny")
+    if derived is not None:
+        return derived
     if dos_stage == "candidate_published":
         cr1 = sum_item.get("candidate_rank1_amount_cny")
         if isinstance(cr1, (int, float)) and not isinstance(cr1, bool) and cr1 > 0:

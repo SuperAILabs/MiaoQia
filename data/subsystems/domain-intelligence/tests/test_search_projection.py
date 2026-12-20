@@ -3943,5 +3943,41 @@ def test_project_links_and_search_projection_share_candidate_effective_amount_ss
     )
     assert links_only["ntc_only_cand"]["project_effective_amount_cny"] == 5821859.72
 
+    # 4. pp with lots[0].max_price (pp_01M9FY5N81WQB5G6XAR4N95EQ1 shape) prefers pp lot amount over last member
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        extract_fact_amounts_cny,
+        extract_search_metadata_fields,
+    )
+
+    pp_lot_max = {
+        "id": "pp_01M9FY5N81WQB5G6XAR4N95EQ1",
+        "stage": "candidate_published",
+        "lots": [
+            {
+                "lot_key": "1",
+                "status": "candidate_published",
+                "max_price": {"value": "68980000", "currency": "CNY"},
+            }
+        ],
+        "notice_ids": ["ntc_last"],
+        "notice_refs": [{"id": "ntc_last", "version": 1}],
+    }
+    m_last = {
+        "notice_type": "candidate",
+        "max_price": {"value": "67000000", "currency": "CNY"},
+    }
+    assert derive_project_effective_amount_cny(pp_lot_max, [m_last]) == 68980000.0
+    links_lot_max = Queries._finalize_project_links(
+        {"ntc_last": ("pp_01M9FY5N81WQB5G6XAR4N95EQ1", pp_lot_max)},
+        {("ntc_last", 1): m_last},
+    )
+    assert links_lot_max["ntc_last"]["project_effective_amount_cny"] == 68980000.0
+    # Parity check between lightweight extract_fact_amounts_cny and full extract_search_metadata_fields
+    for sample in (pp_lot_max, pp_bgt, m_tender, m_cand_1):
+        full_meta = extract_search_metadata_fields(sample)
+        lite = extract_fact_amounts_cny(sample)
+        for ak in ("budget_cny", "max_price_cny", "award_amount_cny", "candidate_rank1_amount_cny", "effective_amount_cny"):
+            assert lite.get(ak) == full_meta.get(ak), f"{ak} mismatch: {lite} vs {full_meta}"
+
 
 

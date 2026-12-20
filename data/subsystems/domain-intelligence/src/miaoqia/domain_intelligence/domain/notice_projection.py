@@ -1412,59 +1412,13 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
     if sme_reserved_vals:
         out["sme_reserved"] = True if True in sme_reserved_vals else False
 
-    budget_val = _quantize_cny(_derive_budget_cny(fact))
-    max_price_val = _quantize_cny(_derive_max_price_cny(fact))
-    if _is_suppressed_noise_max_price(max_price_val, budget_val):
-        max_price_val = None
-    award_val = _quantize_cny(_derive_award_amount_cny(fact))
-    if budget_val is not None:
-        out["budget_cny"] = budget_val
-    if max_price_val is not None:
-        out["max_price_cny"] = max_price_val
-    if award_val is not None:
-        out["award_amount_cny"] = award_val
-    lots_list = fact.get("lots") if isinstance(fact.get("lots"), list) else []
-    budget_raw = _raw_money_text(fact.get("budget")) or (
-        _raw_money_text(lots_list[0].get("budget")) if len(lots_list) == 1 and isinstance(lots_list[0], dict) else ""
-    )
-    mp_raw = _raw_money_text(fact.get("max_price")) or (
-        _raw_money_text(lots_list[0].get("max_price")) if len(lots_list) == 1 and isinstance(lots_list[0], dict) else ""
-    )
-    prefer_max_price = (
-        len(lots_list) <= 1
-        and budget_val is not None
-        and max_price_val is not None
-        and max_price_val >= 10000.0
-        and not _LOT1_OR_UNIT_RAW_RE.search(mp_raw)
-        and (
-            budget_val > max_price_val * 1.5
-            or (bool(_TOTAL_INVEST_RAW_RE.search(budget_raw)) and budget_val > max_price_val * 1.05)
-            or (norm_proc_cat == "works" and budget_val > max_price_val * 1.15)
-        )
-    )
-    cand_rank1_val = _quantize_cny(derive_candidate_rank1_amount_cny(fact))
-    if cand_rank1_val is not None:
-        out["candidate_rank1_amount_cny"] = cand_rank1_val
-
-    is_awarded_project = fact.get("notice_type") is None and fact.get("stage") in ("awarded", "contracted")
-    if (fact.get("notice_type") in ("award", "contract") or is_awarded_project) and award_val is not None:
-        effective_val = award_val
-    else:
-        effective_val = (
-            max_price_val
-            if prefer_max_price
-            else (
-                budget_val
-                if budget_val is not None
-                else (
-                    max_price_val
-                    if max_price_val is not None
-                    else (award_val if award_val is not None else cand_rank1_val)
-                )
-            )
-        )
-    if effective_val is not None:
-        out["effective_amount_cny"] = effective_val
+    amounts = extract_fact_amounts_cny(fact, norm_proc_cat=norm_proc_cat)
+    out.update(amounts)
+    budget_val = amounts.get("budget_cny")
+    max_price_val = amounts.get("max_price_cny")
+    award_val = amounts.get("award_amount_cny")
+    effective_val = amounts.get("effective_amount_cny")
+    cand_rank1_val = amounts.get("candidate_rank1_amount_cny")
     rank1_cands = derive_rank1_candidates(fact)
     if rank1_cands:
         safe_rank1 = _fit_list(rank1_cands, max_items=16, max_field_bytes=1024, max_item_bytes=MAX_BUYER_NAME_BYTES)
@@ -2474,19 +2428,93 @@ def _valid_project_cny(raw: object) -> float | None:
     return round(val, 2)
 
 
+def extract_fact_amounts_cny(fact: dict, *, norm_proc_cat: str | None = None) -> dict[str, float]:
+    """Lightweight SSOT extractor for normalized CNY amounts without full metadata parsing."""
+    lots_list = fact.get("lots") if isinstance(fact.get("lots"), list) else []
+    if norm_proc_cat is None:
+        raw_proc_cat = fact.get("procurement_category")
+        if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()):
+            lot_cats = {
+                lot["procurement_category"].strip()
+                for lot in lots_list
+                if isinstance(lot, dict)
+                and isinstance(lot.get("procurement_category"), str)
+                and lot["procurement_category"].strip()
+            }
+            if len(lot_cats) == 1:
+                raw_proc_cat = next(iter(lot_cats))
+        title_str = strip_html_tags(_text_value(fact.get("title")) or "").strip()
+        norm_proc_cat = _normalize_procurement_category(raw_proc_cat, title_str, ())
+
+    out: dict[str, float] = {}
+    budget_val = _quantize_cny(_derive_budget_cny(fact))
+    max_price_val = _quantize_cny(_derive_max_price_cny(fact))
+    if _is_suppressed_noise_max_price(max_price_val, budget_val):
+        max_price_val = None
+    award_val = _quantize_cny(_derive_award_amount_cny(fact))
+    if budget_val is not None:
+        out["budget_cny"] = budget_val
+    if max_price_val is not None:
+        out["max_price_cny"] = max_price_val
+    if award_val is not None:
+        out["award_amount_cny"] = award_val
+    budget_raw = _raw_money_text(fact.get("budget")) or (
+        _raw_money_text(lots_list[0].get("budget")) if len(lots_list) == 1 and isinstance(lots_list[0], dict) else ""
+    )
+    mp_raw = _raw_money_text(fact.get("max_price")) or (
+        _raw_money_text(lots_list[0].get("max_price")) if len(lots_list) == 1 and isinstance(lots_list[0], dict) else ""
+    )
+    prefer_max_price = (
+        len(lots_list) <= 1
+        and budget_val is not None
+        and max_price_val is not None
+        and max_price_val >= 10000.0
+        and not _LOT1_OR_UNIT_RAW_RE.search(mp_raw)
+        and (
+            budget_val > max_price_val * 1.5
+            or (bool(_TOTAL_INVEST_RAW_RE.search(budget_raw)) and budget_val > max_price_val * 1.05)
+            or (norm_proc_cat == "works" and budget_val > max_price_val * 1.15)
+        )
+    )
+    cand_rank1_val = _quantize_cny(derive_candidate_rank1_amount_cny(fact))
+    if cand_rank1_val is not None:
+        out["candidate_rank1_amount_cny"] = cand_rank1_val
+
+    is_awarded_project = fact.get("notice_type") is None and fact.get("stage") in ("awarded", "contracted")
+    if (fact.get("notice_type") in ("award", "contract") or is_awarded_project) and award_val is not None:
+        effective_val = award_val
+    else:
+        effective_val = (
+            max_price_val
+            if prefer_max_price
+            else (
+                budget_val
+                if budget_val is not None
+                else (
+                    max_price_val
+                    if max_price_val is not None
+                    else (award_val if award_val is not None else cand_rank1_val)
+                )
+            )
+        )
+    if effective_val is not None:
+        out["effective_amount_cny"] = effective_val
+    return out
+
+
 def derive_project_effective_amount_cny(
     project_doc: dict, member_contents: Sequence[dict] = ()
 ) -> float | None:
     """Resolve project-level effective CNY amount consistently across search projection and data-api.
 
-    Precedence matches extract_search_metadata_fields:
+    Precedence matches extract_fact_amounts_cny:
     project doc effective_amount_cny > member budget_cny > max_price_cny >
     candidate_rank1_amount_cny (only when project stage == 'candidate_published').
     """
-    p_eff = _valid_project_cny(extract_search_metadata_fields(project_doc).get("effective_amount_cny"))
+    p_eff = _valid_project_cny(extract_fact_amounts_cny(project_doc).get("effective_amount_cny"))
     if p_eff is not None or not member_contents:
         return p_eff
-    m_metas = [extract_search_metadata_fields(mc) for mc in member_contents if isinstance(mc, dict)]
+    m_metas = [extract_fact_amounts_cny(mc) for mc in member_contents if isinstance(mc, dict)]
     pref_keys = (
         ("budget_cny", "max_price_cny", "candidate_rank1_amount_cny")
         if project_doc.get("stage") == "candidate_published"
