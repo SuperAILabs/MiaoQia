@@ -44,6 +44,7 @@ from ..domain.lifecycle import (
     ACTIVE_REOPEN_TYPES as _ACTIVE_REOPEN_TYPES,
     REBID_TITLE_RE as _REBID_TITLE_RE,
     TENDER_STAGE_TYPES as _TENDER_STAGE_TYPES,
+    ProjectLifecycleRoundResolver,
     active_retender_after_award_stage as _active_retender_after_award_stage,
     compute_project_stage,
     derive_lot_status as _derive_lot_status,
@@ -52,6 +53,7 @@ from ..domain.lifecycle import (
     member_order_dt as _member_order_dt,
     notice_timeline_sort_key as _notice_timeline_sort_key,
     selected_title_member as _selected_title_member,
+    valid_pub_dt as _valid_pub_dt,
 )
 from ..domain.project_lots import PLACEHOLDER_LOT_NAME_RE as _PLACEHOLDER_LOT_NAME_RE, LotKeyCanonicalizer
 from ..domain.notice_projection import (
@@ -598,96 +600,19 @@ _LOT_RANGE_KEY_RE = re.compile(
 
 
 def _active_round_members(ordered: list[dict]) -> tuple[int, list[dict]]:
-    """Split chronologically sorted members at reopened termination/failure boundaries or implicit re-tender rounds."""
-    round_start = 0
-    round_idx = 0
-    last_term_idx = -1
-    last_term_dt: datetime | None = None
-    last_term_obs: datetime | None = None
-    last_award_dt: datetime | None = None
-    last_tender_dt: datetime | None = None
-    last_tender_title = ""
-    last_tender_is_rebid = False
-    seen_tender_discs: set[str] = set()
-    for idx, m in enumerate(ordered):
-        nt = m.get("notice_type")
-        mdt = _member_order_dt(m)
-        title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
-        is_rebid = bool(_REBID_TITLE_RE.search(title))
-        if nt in ("award", "contract", "acceptance") and mdt is not None:
-            if last_award_dt is None or mdt > last_award_dt:
-                last_award_dt = mdt
-            if a_disc := _extract_explicit_lot_discriminator(m):
-                seen_tender_discs.add(a_disc)
-        elif nt in ("termination", "failure") and mdt is not None:
-            t_disc = _extract_explicit_lot_discriminator(m)
-            # Only reset round tracking on project-wide termination or same-lot termination.
-            if t_disc is None or not seen_tender_discs or t_disc in seen_tender_discs:
-                last_term_idx = idx
-                last_term_dt = mdt
-                last_term_obs = _instant_dt(m.get("observed_at"))
-        elif last_term_idx >= 0 and last_term_dt is not None and nt in _ACTIVE_REOPEN_TYPES and mdt is not None:
-            m_obs = _instant_dt(m.get("observed_at"))
-            same_day_rebid = bool(
-                mdt.date() == last_term_dt.date()
-                and is_rebid
-                and not (mdt == last_term_dt and m_obs is not None and last_term_obs is not None and m_obs < last_term_obs)
-            )
-            if mdt > last_term_dt or same_day_rebid:
-                round_start = last_term_idx + 1
-                round_idx += 1
-                last_term_idx = -1
-                last_term_dt = None
-                last_term_obs = None
-                last_award_dt = None
-                last_tender_dt = None
-                last_tender_title = ""
-                last_tender_is_rebid = False
-                seen_tender_discs = set()
-                if nt in _TENDER_STAGE_TYPES:
-                    last_tender_dt = mdt
-                    last_tender_title = title
-                    last_tender_is_rebid = is_rebid
-                    if disc := _extract_explicit_lot_discriminator(m):
-                        seen_tender_discs.add(disc)
-                continue
-        if nt in _TENDER_STAGE_TYPES and mdt is not None:
-            disc = _extract_explicit_lot_discriminator(m)
-            reopened_after_tender = (
-                last_tender_dt is not None
-                and is_rebid
-                and mdt > last_tender_dt
-                and (disc is None or disc in seen_tender_discs)
-                and (not last_tender_is_rebid or title != last_tender_title)
-            )
-            reopened_after_award = (
-                last_award_dt is not None
-                and mdt > last_award_dt
-                and (is_rebid or _member_has_future_bid_deadline(m, last_award_dt))
-                and (disc is None or not seen_tender_discs or disc in seen_tender_discs)
-            )
-            if reopened_after_tender or reopened_after_award:
-                round_start = idx
-                round_idx += 1
-                last_term_idx = -1
-                last_term_dt = None
-                last_award_dt = None
-                seen_tender_discs = set()
-            last_tender_dt = mdt
-            last_tender_title = title
-            last_tender_is_rebid = is_rebid
-            if disc is not None:
-                seen_tender_discs.add(disc)
-    return round_idx, ordered[round_start:] or ordered
+    """Delegate round splitting to the SSOT ProjectLifecycleRoundResolver."""
+    return ProjectLifecycleRoundResolver.split_active_round(
+        ordered,
+        extract_lot_disc=_extract_explicit_lot_discriminator,
+    )
 
 
 def _active_round_members_for(ordered: list[dict]) -> tuple[int, list[dict]]:
-    """Chronologically sort ordered members via _member_order_dt and return (round_idx, round_members)."""
-    chron = sorted(
+    """Chronologically sort ordered members and return (round_idx, round_members)."""
+    return ProjectLifecycleRoundResolver.split_active_round_for(
         ordered,
-        key=_notice_timeline_sort_key,
+        extract_lot_disc=_extract_explicit_lot_discriminator,
     )
-    return _active_round_members(chron)
 
 
 def _prioritized_members(members: list[dict], selected: dict) -> list[dict]:
@@ -1313,6 +1238,23 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     keys.add(_normalize_buyer_key_name(sn))
             return keys
 
+        def _lot_blocks_result_merge(gentry: dict, gtouch: list[dict], notice_m: dict) -> bool:
+            if notice_m.get("notice_type") not in ("candidate", "award", "contract"):
+                return False
+            lstatus = _derive_lot_status(gtouch, gentry.get("ending"))
+            if lstatus not in ("terminated", "failed"):
+                return False
+            term_dts = [
+                dt
+                for tm in gtouch
+                if tm.get("notice_type") in ("termination", "failure")
+                and (dt := _valid_pub_dt(tm)) is not None
+            ]
+            m_dt = _valid_pub_dt(notice_m)
+            if term_dts and m_dt is not None and m_dt > max(term_dts):
+                return False
+            return True
+
         matched_unconfirmed_ids: set[str] = set()
         for m, l in list(unconfirmed_single_lots):
             if m.get("notice_type") not in ("candidate", "award", "contract"):
@@ -1322,7 +1264,8 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 continue
             matched_gkeys = [
                 gk for gk, ge in grouped.items()
-                if wkeys & _lot_cand_rank1_keys(ge)
+                if (wkeys & _lot_cand_rank1_keys(ge))
+                and not _lot_blocks_result_merge(ge, touching[gk], m)
             ]
             if len(matched_gkeys) == 1:
                 tgkey = matched_gkeys[0]
@@ -1364,7 +1307,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                         break
                 if matched_gk is None:
                     matched_gk = unique_num_gkeys.get(_normalize_lot_num(m_val))
-            if matched_gk is not None:
+            if matched_gk is not None and not _lot_blocks_result_merge(grouped[matched_gk], touching[matched_gk], m):
                 _merge_lot_member_fields(
                     grouped[matched_gk],
                     touching[matched_gk],
@@ -1682,21 +1625,23 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     total_lots=total_active,
                     notice_award_amount=eff_notice_award,
                 )
-        if ddls:
-            entry["deadlines"] = ddls
-        if cands:
-            entry["candidates"] = cands
-        if wins:
-            entry["winners"] = wins
-        if shorts:
-            entry["shortlisted_suppliers"] = shorts
         status = _derive_lot_status(touching[gkey], entry.get("ending"))
         if status is not None:
             entry["status"] = status
-        lot_contract_award = None if (gkey == "k:all" and has_named_award_or_contract) else contract_award
-        award_amt = _lot_award_amount(wins, total_active, notice_award, contract_award=lot_contract_award)
-        if award_amt is not None:
-            entry["award_amount"] = award_amt
+        is_ended_lot = status in ("terminated", "failed")
+        if ddls:
+            entry["deadlines"] = ddls
+        if cands and not is_ended_lot:
+            entry["candidates"] = cands
+        if wins and not is_ended_lot:
+            entry["winners"] = wins
+        if shorts and not is_ended_lot:
+            entry["shortlisted_suppliers"] = shorts
+        if not is_ended_lot:
+            lot_contract_award = None if (gkey == "k:all" and has_named_award_or_contract) else contract_award
+            award_amt = _lot_award_amount(wins, total_active, notice_award, contract_award=lot_contract_award)
+            if award_amt is not None:
+                entry["award_amount"] = award_amt
         if all(m.get("notice_type") in ("amendment", "clarification") for m in touching[gkey]):
             amend_only_ids.add(entry["id"])
         out.append(entry)
@@ -2075,6 +2020,13 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         body["budget"] = budget
 
     award_amount = _pick_project_award_amount(round_main, merged_lots)
+    if stage in ("announced", "amended", "intent"):
+        # Reopened or un-awarded project must never carry stale Round-1 winners/award_amount inside lots[].
+        award_amount = None
+        for lot in merged_lots:
+            if isinstance(lot, dict):
+                lot.pop("winners", None)
+                lot.pop("award_amount", None)
     if award_amount is not None:
         body["award_amount"] = award_amount
 

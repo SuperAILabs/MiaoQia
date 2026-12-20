@@ -5,7 +5,7 @@ Zero SQLAlchemy, psycopg, or kernel imports (import-linter R5 safe).
 from __future__ import annotations
 
 from collections.abc import Set as AbstractSet
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN
 import hashlib
 import re
@@ -15,6 +15,7 @@ from miaoqia.sdk.fingerprint import extract_explicit_lot_key
 
 from .bidder_merge import BidderMergePolicy
 from .clustering import _FRAMEWORK_SHORTLIST_RE, _norm_lot_name
+from .lifecycle import MIN_VALID_PUBLISHED_AT
 from .notice_projection import (
     MAX_CNY_AMOUNT,
     _bid_entry_total_cny,
@@ -1519,10 +1520,17 @@ def resolve_cluster_line_activity(
             eligible.append(r)
 
     # Promote the best eligible content_dup per canonical stage ONLY when its canonical non-dup donor was excluded.
+    # Keep terminal notices (termination/failure) isolated from amendments/clarifications that share stage='other'.
+    def _stage_group_key(row: dict) -> tuple[str, str]:
+        stg = str(row["stage"])
+        if stg == "other" and str(row.get("notice_type") or "") in ("termination", "failure"):
+            return (stg, "terminal")
+        return (stg, "normal")
+
     non_dup: list[dict] = []
-    by_eligible_stage: dict[str, list[dict]] = {}
+    by_eligible_stage: dict[tuple[str, str], list[dict]] = {}
     for r in eligible:
-        by_eligible_stage.setdefault(str(r["stage"]), []).append(r)
+        by_eligible_stage.setdefault(_stage_group_key(r), []).append(r)
     for stg_eligible in by_eligible_stage.values():
         if any(not r.get("is_content_dup") for r in stg_eligible):
             for r in stg_eligible:
@@ -1545,15 +1553,15 @@ def resolve_cluster_line_activity(
     if not non_dup:
         return out
 
-    # Step 1: Intra-stage deduplication across same (stage, effective_lot_bucket) and multi-lot vs whole-project '1' summary.
-    by_stage: dict[str, list[dict]] = {}
+    # Step 1: Intra-stage deduplication across same (stage_group, effective_lot_bucket) and multi-lot vs whole-project '1' summary.
+    by_stage: dict[tuple[str, str], list[dict]] = {}
     for r in non_dup:
-        by_stage.setdefault(str(r["stage"]), []).append(r)
+        by_stage.setdefault(_stage_group_key(r), []).append(r)
 
     stage_rep_bucket_by_row: dict[str, str] = {}
     stage_buckets_count_by_stage: dict[str, int] = {}
 
-    for stg, stg_lines in by_stage.items():
+    for (stg, stg_kind), stg_lines in by_stage.items():
         eff_buckets = _intra_stage_lot_buckets(stg_lines)
         stage_winners_by_bucket: dict[str, tuple[str, list[dict]]] = {}
         for bkey, blines in eff_buckets.items():
@@ -1576,7 +1584,7 @@ def resolve_cluster_line_activity(
         # Guard: within the same stage, suppress an unpartitioned whole-project '1' summary ONLY when
         # >=2 explicit non-'1' buckets exist AND '1' is not an explicit Lot 1 (e.g. 第1标段).
         non_default_keys = [bk for bk in stage_winners_by_bucket if bk != "1" and not bk.startswith("1::")]
-        if "1" in stage_winners_by_bucket and len(non_default_keys) >= 2:
+        if stg_kind == "normal" and "1" in stage_winners_by_bucket and len(non_default_keys) >= 2:
             w1_fid, w1_rows = stage_winners_by_bucket["1"]
             if (
                 all(str(r["fact_id"]) == w1_fid for r in w1_rows)
@@ -1672,12 +1680,88 @@ def resolve_cluster_line_activity(
         and bool(_ALNUM_LOT_KEY_RE.fullmatch(next(iter(qualifying_higher_multi_lots)).upper()))
     )
 
+    def _row_valid_pub_dt(r: dict) -> datetime | None:
+        pub_raw = r.get("published_at")
+        pub_dt = pub_raw if isinstance(pub_raw, datetime) else _instant_dt(pub_raw)
+        if pub_dt is None:
+            return None
+        if pub_dt.tzinfo is None:
+            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+        obs_raw = r.get("observed_at")
+        obs_dt = obs_raw if isinstance(obs_raw, datetime) else _instant_dt(obs_raw)
+        if obs_dt is not None and obs_dt.tzinfo is None:
+            obs_dt = obs_dt.replace(tzinfo=timezone.utc)
+        if pub_dt >= MIN_VALID_PUBLISHED_AT and (obs_dt is None or pub_dt <= obs_dt + timedelta(hours=24)):
+            return pub_dt
+        return None
+
     for lk, lrows in by_lot.items():
-        has_award_in_lot = any(r["stage"] == "award" for r in lrows)
+        term_rows = [r for r in lrows if str(r.get("notice_type") or "") in ("termination", "failure")]
+        non_term_rows = [r for r in lrows if str(r.get("notice_type") or "") not in ("termination", "failure")]
+        active_eval_rows = lrows
+
+        if term_rows:
+            valid_terms = [(dt, r) for r in term_rows if (dt := _row_valid_pub_dt(r)) is not None]
+            valid_non_terms = [(dt, r) for r in non_term_rows if (dt := _row_valid_pub_dt(r)) is not None]
+            if valid_terms:
+                term_dt = max(dt for dt, _ in valid_terms)
+                latest_terms = [r for dt, r in valid_terms if dt == term_dt]
+                by_term_f: dict[str, list[dict]] = {}
+                for r in latest_terms:
+                    by_term_f.setdefault(str(r["fact_id"]), []).append(r)
+                term_win_fid = _best_fact_id(by_term_f)
+                term_win_rows = by_term_f[term_win_fid]
+                term_win_lid = str(sorted(term_win_rows, key=lambda x: str(x["line_id"]))[0]["line_id"])
+                max_non_term_dt = max((dt for dt, _ in valid_non_terms), default=None)
+
+                if max_non_term_dt is None or term_dt >= max_non_term_dt:
+                    # Chronologically terminal ending: keep term_row active (stage='other') so line 1718
+                    # safety net never resurrects voided awards, and deactivate all prior lot rows.
+                    term_win_lids = {str(r["line_id"]) for r in term_win_rows}
+                    for r in term_rows:
+                        if str(r["line_id"]) in term_win_lids:
+                            r["is_project_active"] = True
+                            r["superseded_reason"] = None
+                            r["superseded_by_line_id"] = None
+                        else:
+                            r["is_project_active"] = False
+                            r["superseded_reason"] = "same_stage_duplicate"
+                            r["superseded_by_line_id"] = term_win_lid
+                    for r in non_term_rows:
+                        r["is_project_active"] = False
+                        r["superseded_reason"] = "terminated_or_failed"
+                        r["superseded_by_line_id"] = term_win_lid
+                    continue
+
+                # Newer active Round-2 notice(s) follow the termination/failure.
+                round2_rows = [
+                    r for r in non_term_rows
+                    if (dt := _row_valid_pub_dt(r)) is not None and dt > term_dt
+                ]
+                if not round2_rows:
+                    round2_rows = [r for dt, r in valid_non_terms if dt == max_non_term_dt]
+                round2_ids = {str(r["line_id"]) for r in round2_rows}
+                for r in non_term_rows:
+                    if str(r["line_id"]) not in round2_ids:
+                        r["is_project_active"] = False
+                        r["superseded_reason"] = "terminated_or_failed"
+                        r["superseded_by_line_id"] = term_win_lid
+                for r in term_rows:
+                    r["is_project_active"] = False
+                    r["superseded_reason"] = "reopened_next_round"
+                active_eval_rows = round2_rows
+            elif non_term_rows:
+                # Undated termination never suppresses a validly-dated award/tender.
+                for r in term_rows:
+                    r["is_project_active"] = False
+                    r["superseded_reason"] = "undated_terminal"
+                active_eval_rows = non_term_rows
+
+        has_award_in_lot = any(r["stage"] == "award" for r in active_eval_rows)
         has_substantive_contract_in_lot = any(
             r["stage"] == "contract"
             and (bool(r.get("winner_name")) or _to_dec(r.get("lot_amount_cny")) > 0 or _to_dec(r.get("effective_amount_cny")) > 0)
-            for r in lrows
+            for r in active_eval_rows
         )
 
         def _eff_rank(r: dict) -> int:
@@ -1686,33 +1770,39 @@ def resolve_cluster_line_activity(
                 return 1
             return rk
 
-        max_rk = max(_eff_rank(r) for r in lrows)
+        max_rk = max(_eff_rank(r) for r in active_eval_rows)
         # Disjoint multi-lot guard: if award/contract covers >=2 explicit non-'1' lots across the cluster,
         # supersede an unnamed whole-project lower-stage '1' summary (never suppress explicit Lot 1 like 第1标段).
         if (
             lk == "1"
             and (len(qualifying_higher_multi_lots) >= 2 or sole_higher_alnum_lot)
             and max_rk < 2
-            and not any(_is_explicit_lot1_name(r.get("lot_name")) for r in lrows)
+            and not any(_is_explicit_lot1_name(r.get("lot_name")) for r in active_eval_rows)
         ):
             first_high_row = sorted(
                 (r for r in active_stage_lines if _cross_stage_lot_bucket(r) in qualifying_higher_multi_lots and int(r["stage_rank"]) >= 2),
                 key=lambda x: (-int(x["stage_rank"]), str(x["line_id"])),
             )[0]
-            for r in lrows:
+            for r in active_eval_rows:
                 r["is_project_active"] = False
                 r["superseded_reason"] = "higher_stage"
                 r["superseded_by_line_id"] = str(first_high_row["line_id"])
+            for r in term_rows:
+                if r.get("superseded_reason") == "reopened_next_round" and not r.get("superseded_by_line_id"):
+                    r["superseded_by_line_id"] = str(first_high_row["line_id"])
             continue
 
-        winners = [r for r in lrows if _eff_rank(r) == max_rk]
+        winners = [r for r in active_eval_rows if _eff_rank(r) == max_rk]
         rep_win_lid = str(sorted(winners, key=lambda x: str(x["line_id"]))[0]["line_id"])
-        for r in lrows:
+        for r in active_eval_rows:
             if _eff_rank(r) == max_rk:
                 r["is_project_active"] = True
             else:
                 r["is_project_active"] = False
                 r["superseded_reason"] = "higher_stage"
+                r["superseded_by_line_id"] = rep_win_lid
+        for r in term_rows:
+            if r.get("superseded_reason") == "reopened_next_round" and not r.get("superseded_by_line_id"):
                 r["superseded_by_line_id"] = rep_win_lid
 
     if non_dup and not any(r["is_project_active"] for r in non_dup):

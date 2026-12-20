@@ -1936,3 +1936,98 @@ def test_e_parity_stage_scoped_content_dup_and_brand_lot_attribution():
         "1": Decimal("600000.00"),
         "2": Decimal("1400000.00"),
     }
+
+
+def test_ws1_post_award_termination_and_reopen_round_supersession():
+    """WS1: keep stage='other' (-1) CHECK safety while preventing termination suppression as higher_stage."""
+    assert stage_for_notice_type("termination") == ("other", -1)
+    assert stage_for_notice_type("failure") == ("other", -1)
+
+    # 1) Award (Dec 1) + Amendment (Dec 2, stage='other') + Termination (Dec 5, stage='other')
+    # Amendment must NOT dedup away Termination in Step 1, and Termination must void Award (never higher_stage).
+    f_aw = _base_fact(
+        notice_type="award",
+        title="某医院设备采购中标公告",
+        award_amount="500000",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "甲医疗器械有限公司"},
+                "price": {"value": "500000", "currency": "CNY"},
+            }],
+        }],
+    )
+    f_amd = _base_fact(notice_type="amendment", title="某医院设备采购更正公告")
+    f_term = _base_fact(notice_type="termination", title="某医院设备采购终止公告")
+    from datetime import timedelta
+
+    def _with_pub(rows, pub_dt):
+        for r in rows:
+            r["published_at"] = pub_dt
+            r["observed_at"] = pub_dt + timedelta(hours=1)
+        return rows
+
+    aw_rows = _with_pub(
+        extract_award_lines(f_aw, source_id="zhejiang-ggzy", cluster_id="pcl_ws1_term"),
+        datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc),
+    )
+    amd_rows = _with_pub(
+        extract_award_lines(f_amd, source_id="zhejiang-ggzy", cluster_id="pcl_ws1_term"),
+        datetime(2026, 12, 2, 8, 0, tzinfo=timezone.utc),
+    )
+    term_rows = _with_pub(
+        extract_award_lines(f_term, source_id="zhejiang-ggzy", cluster_id="pcl_ws1_term"),
+        datetime(2026, 12, 5, 8, 0, tzinfo=timezone.utc),
+    )
+    res1 = resolve_cluster_line_activity([*aw_rows, *amd_rows, *term_rows])
+    by_nt = {r["notice_type"]: r for r in res1}
+    assert by_nt["termination"]["is_project_active"] is True
+    assert by_nt["termination"]["superseded_reason"] is None
+    assert by_nt["termination"]["stage"] == "other"
+    assert by_nt["award"]["is_project_active"] is False
+    assert by_nt["award"]["superseded_reason"] == "terminated_or_failed"
+    assert by_nt["award"]["superseded_by_line_id"] == by_nt["termination"]["line_id"]
+    assert by_nt["amendment"]["is_project_active"] is False
+    assert by_nt["amendment"]["superseded_reason"] == "terminated_or_failed"
+
+    # 2) Round-1 tender (Dec 1) + failure (Dec 3) + Round-2 award (Dec 10) -> failure is reopened_next_round.
+    f_t1 = _base_fact(notice_type="tender", title="某工程招标公告", budget="900000")
+    f_fail = _base_fact(notice_type="failure", title="某工程废标公告")
+    f_aw2 = _base_fact(
+        notice_type="award",
+        title="某工程二次中标公告",
+        award_amount="880000",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "乙建设有限公司"},
+                "price": {"value": "880000", "currency": "CNY"},
+            }],
+        }],
+    )
+    res2 = resolve_cluster_line_activity([
+        *_with_pub(
+            extract_award_lines(f_t1, source_id="zhejiang-ggzy", cluster_id="pcl_ws1_r2"),
+            datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc),
+        ),
+        *_with_pub(
+            extract_award_lines(f_fail, source_id="zhejiang-ggzy", cluster_id="pcl_ws1_r2"),
+            datetime(2026, 12, 3, 8, 0, tzinfo=timezone.utc),
+        ),
+        *_with_pub(
+            extract_award_lines(f_aw2, source_id="zhejiang-ggzy", cluster_id="pcl_ws1_r2"),
+            datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc),
+        ),
+    ])
+    by_nt2 = {r["notice_type"]: r for r in res2}
+    assert by_nt2["award"]["is_project_active"] is True
+    assert by_nt2["failure"]["is_project_active"] is False
+    assert by_nt2["failure"]["superseded_reason"] == "reopened_next_round"
+    assert by_nt2["tender"]["is_project_active"] is False
+    assert by_nt2["tender"]["superseded_reason"] == "terminated_or_failed"

@@ -3831,6 +3831,126 @@ def test_multilot_contract_notices_rollup_lot_and_project_award_amount():
     assert body["award_amount"]["value"] == "867400"
 
 
+def test_ws1_reopened_announced_strips_round1_winners_and_undated_no_reopen():
+    """WS1: reopened announced tender must never retain Round-1 winners in lots[0], and undated tender must not reopen."""
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+    from miaoqia.domain_intelligence.domain.lifecycle import active_retender_after_award_stage, derive_lot_status
+
+    ev = {"evidence_ref": "ev_01JAAAAAAAAAAAAAAAAAAAAA01"}
+    m_aw1 = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA601",
+        "version": 1,
+        "revision_ref": "exr_01JAAAAAAAAAAAAAAAAAAAA601",
+        "snapshot_ref": "snp_01JAAAAAAAAAAAAAAAAAAAA601",
+        "notice_type": "award",
+        "title": {"value": "某保洁服务采购项目中标公告", "prov": ev},
+        "published_at": {"value": "2026-11-10T00:00:00Z", "prov": ev},
+        "observed_at": "2026-11-10T01:00:00Z",
+        "rights_tags": ["public:zhejiang-ggzy"],
+        "classification": "public",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "舟山市蓝森保洁服务有限公司", "prov": ev},
+                "price": {"value": "527655", "currency": "CNY", "prov": ev},
+            }],
+        }],
+    }
+    m_reopen_dated = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA602",
+        "version": 1,
+        "revision_ref": "exr_01JAAAAAAAAAAAAAAAAAAAA602",
+        "snapshot_ref": "snp_01JAAAAAAAAAAAAAAAAAAAA602",
+        "notice_type": "tender",
+        "title": {"value": "某保洁服务采购项目重新招标公告", "prov": ev},
+        "published_at": {"value": "2026-11-25T00:00:00Z", "prov": ev},
+        "observed_at": "2026-11-25T01:00:00Z",
+        "rights_tags": ["public:zhejiang-ggzy"],
+        "classification": "public",
+        "lots": [{"lot_key": "1"}],
+    }
+    body = _build_project_body([m_aw1, m_reopen_dated], "pp_" + "R" * 26)
+    assert body["stage"] == "announced"
+    assert "award_amount" not in body
+    for lot in body["lots"]:
+        assert not lot.get("winners")
+        assert lot.get("award_amount") is None
+
+    # Undated late-crawled tender must NOT reopen an awarded project.
+    m_reopen_undated = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA603",
+        "version": 1,
+        "revision_ref": "exr_01JAAAAAAAAAAAAAAAAAAAA603",
+        "snapshot_ref": "snp_01JAAAAAAAAAAAAAAAAAAAA603",
+        "notice_type": "tender",
+        "title": {"value": "某保洁服务采购项目二次招标公告", "prov": ev},
+        "observed_at": "2026-12-10T01:00:00Z",
+        "rights_tags": ["public:zhejiang-ggzy"],
+        "classification": "public",
+        "lots": [{"lot_key": "1"}],
+    }
+    assert active_retender_after_award_stage([m_aw1, m_reopen_undated]) is None
+
+    # Post-contract termination must mark lot status terminated and strip winners/award_amount.
+    m_ctr = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA604",
+        "version": 1,
+        "revision_ref": "exr_01JAAAAAAAAAAAAAAAAAAAA604",
+        "snapshot_ref": "snp_01JAAAAAAAAAAAAAAAAAAAA604",
+        "notice_type": "contract",
+        "title": {"value": "某设备采购合同公告", "prov": ev},
+        "published_at": {"value": "2026-11-12T00:00:00Z", "prov": ev},
+        "observed_at": "2026-11-12T01:00:00Z",
+        "contract": {"amount": {"value": "300000", "currency": "CNY", "prov": ev}, "supplier": {"name_raw": "甲公司", "prov": ev}},
+        "lots": [{"lot_key": "3", "name": {"value": "标段3", "prov": ev}}],
+    }
+    m_term = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA605",
+        "version": 1,
+        "revision_ref": "exr_01JAAAAAAAAAAAAAAAAAAAA605",
+        "snapshot_ref": "snp_01JAAAAAAAAAAAAAAAAAAAA605",
+        "notice_type": "termination",
+        "title": {"value": "某设备采购标段3终止公告", "prov": ev},
+        "published_at": {"value": "2026-11-20T00:00:00Z", "prov": ev},
+        "observed_at": "2026-11-20T01:00:00Z",
+        "lots": [{"lot_key": "3", "name": {"value": "标段3", "prov": ev}, "ending": {"ending_type": "terminated"}}],
+    }
+    assert derive_lot_status([m_ctr, m_term], {"ending_type": "terminated"}) == "terminated"
+    m_t_lot = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA606",
+        "version": 1,
+        "revision_ref": "exr_01JAAAAAAAAAAAAAAAAAAAA606",
+        "snapshot_ref": "snp_01JAAAAAAAAAAAAAAAAAAAA606",
+        "notice_type": "tender",
+        "title": {"value": "某设备采购招标公告", "prov": ev},
+        "published_at": {"value": "2026-11-01T00:00:00Z", "prov": ev},
+        "observed_at": "2026-11-01T01:00:00Z",
+        "lots": [
+            {"lot_key": "1", "name": {"value": "标段1", "prov": ev}},
+            {"lot_key": "3", "name": {"value": "标段3", "prov": ev}},
+        ],
+    }
+    m_aw_l1 = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA607",
+        "version": 1,
+        "revision_ref": "exr_01JAAAAAAAAAAAAAAAAAAAA607",
+        "snapshot_ref": "snp_01JAAAAAAAAAAAAAAAAAAAA607",
+        "notice_type": "award",
+        "title": {"value": "某设备采购标段1中标公告", "prov": ev},
+        "published_at": {"value": "2026-11-12T00:00:00Z", "prov": ev},
+        "observed_at": "2026-11-12T01:00:00Z",
+        "lots": [{"lot_key": "1", "name": {"value": "标段1", "prov": ev}, "bid_results": [{"stage": "award", "is_winner": True, "price_kind": "total", "bidder": {"name_raw": "乙公司", "prov": ev}, "price": {"value": "200000", "currency": "CNY", "prov": ev}}]}],
+    }
+    body_ml = _build_project_body([m_t_lot, m_aw_l1, m_ctr, m_term], "pp_" + "T" * 26)
+    by_lk_ml = {l["lot_key"]: l for l in body_ml["lots"]}
+    assert by_lk_ml["3"]["status"] == "terminated"
+    assert not by_lk_ml["3"].get("winners")
+    assert by_lk_ml["3"].get("award_amount") is None
+
+
 
 
 

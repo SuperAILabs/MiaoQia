@@ -107,14 +107,22 @@ def _cny_dec(obj: object) -> Decimal | None:
     return d if d.is_finite() and d > Decimal(0) else None
 
 
-def member_order_dt(m: dict) -> datetime | None:
-    pub_raw = (m.get("published_at") or {}).get("value") if isinstance(m.get("published_at"), dict) else None
+def valid_pub_dt(m: dict) -> datetime | None:
+    """Return parsed published_at ONLY when it is a valid historical timestamp (never falls back to observed_at)."""
+    pub_raw = (m.get("published_at") or {}).get("value") if isinstance(m.get("published_at"), dict) else m.get("published_at")
     obs_dt = _instant_dt(m.get("observed_at"))
     pub_dt = _instant_dt(pub_raw)
     if pub_dt is not None:
         if pub_dt >= MIN_VALID_PUBLISHED_AT and (obs_dt is None or pub_dt <= obs_dt + timedelta(hours=24)):
             return pub_dt
-    return obs_dt
+    return None
+
+
+def member_order_dt(m: dict) -> datetime | None:
+    pub_dt = valid_pub_dt(m)
+    if pub_dt is not None:
+        return pub_dt
+    return _instant_dt(m.get("observed_at"))
 
 
 _CST_TZ = timezone(timedelta(hours=8))
@@ -203,7 +211,7 @@ def active_retender_after_award_stage(members: list[dict]) -> str | None:
         nt = effective_member_type(m)
         if nt not in (TENDER_STAGE_TYPES | {"amendment", "clarification"}):
             continue
-        mdt = member_order_dt(m)
+        mdt = valid_pub_dt(m)
         if mdt is None or mdt <= t_res:
             continue
         title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
@@ -254,6 +262,29 @@ def active_retender_after_award_stage(members: list[dict]) -> str | None:
 def derive_lot_status(touching_notices: list[dict], lot_ending: dict | None) -> str | None:
     """Derive canonical per-lot lifecycle status from its touching round notices."""
     types = {effective_member_type(n) for n in touching_notices}
+    term_notices = [n for n in touching_notices if n.get("notice_type") in ("termination", "failure")]
+    post_term_reopened = False
+    if term_notices:
+        term_valid = [(dt, n) for n in term_notices if (dt := valid_pub_dt(n)) is not None]
+        if term_valid:
+            t_end, t_end_notice = max(term_valid, key=lambda item: (item[0], str(item[1].get("id") or "")))
+            res_valid = [
+                dt
+                for n in touching_notices
+                if effective_member_type(n) in ("acceptance", "contract", "award")
+                and (dt := valid_pub_dt(n)) is not None
+            ]
+            reopen_valid = [
+                dt
+                for n in touching_notices
+                if effective_member_type(n) in ACTIVE_REOPEN_TYPES
+                and (dt := valid_pub_dt(n)) is not None
+                and dt > t_end
+            ]
+            if reopen_valid or (res_valid and max(res_valid) > t_end):
+                post_term_reopened = True
+            elif not res_valid or t_end >= max(res_valid):
+                return "terminated" if t_end_notice.get("notice_type") == "termination" else "failed"
     if "acceptance" in types:
         results = {((n.get("acceptance") or {}).get("result") or "") for n in touching_notices if n.get("notice_type") == "acceptance"}
         if "failed" in results:
@@ -263,7 +294,7 @@ def derive_lot_status(touching_notices: list[dict], lot_ending: dict | None) -> 
         return "accepted"
     if "contract" in types:
         return "contracted"
-    if isinstance(lot_ending, dict):
+    if isinstance(lot_ending, dict) and not post_term_reopened:
         et = lot_ending.get("ending_type")
         if et in ("cancelled", "terminated"):
             return "terminated"
@@ -392,7 +423,7 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
                 nt = effective_member_type(m)
                 if nt not in ACTIVE_REOPEN_TYPES:
                     continue
-                mdt = member_order_dt(m)
+                mdt = valid_pub_dt(m)
                 if mdt is None:
                     continue
                 if mdt > t_end:
@@ -427,6 +458,180 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
     return "intent"
 
 
+def resolve_reopened_cluster_stage(
+    best_stage: str,
+    approved: list[dict],
+    *,
+    stage_fn,
+    pub_ts_fn,
+    has_future_bid_deadline_fn,
+    member_title_fn,
+) -> str:
+    """Single SSOT chronological reopening resolver shared by clustering representative election."""
+    amend_types = frozenset({"amendment", "clarification"})
+    if best_stage in ("terminated", "failed"):
+        end_ts = max(
+            (pub_ts_fn(m) for m in approved if stage_fn(m) in ("terminated", "failed")),
+            default=float("-inf"),
+        )
+        reopened = [
+            m
+            for m in approved
+            if (m.get("notice_type") or "") in (TENDER_STAGE_TYPES | amend_types)
+            and m.get("has_valid_pub_at", True)
+            and (
+                pub_ts_fn(m) > end_ts
+                or (pub_ts_fn(m) == end_ts and bool(REBID_TITLE_RE.search(member_title_fn(m))))
+            )
+        ]
+        if reopened:
+            latest_reopen_ts = max(pub_ts_fn(m) for m in reopened)
+            awards_after = [
+                m
+                for m in approved
+                if stage_fn(m) == "awarded" and pub_ts_fn(m) >= latest_reopen_ts and pub_ts_fn(m) > end_ts
+            ]
+            cands_after = [
+                m
+                for m in approved
+                if (m.get("notice_type") or "") == "candidate" and pub_ts_fn(m) >= latest_reopen_ts and pub_ts_fn(m) > end_ts
+            ]
+            if awards_after:
+                return "awarded"
+            if cands_after:
+                return "candidate_published"
+            latest_reopened = max(
+                reopened,
+                key=lambda m: (pub_ts_fn(m), 1 if (m.get("notice_type") or "") in amend_types else 0),
+            )
+            return "amended" if (latest_reopened.get("notice_type") or "") in amend_types else "announced"
+    elif best_stage == "awarded":
+        award_ts = max(
+            (pub_ts_fn(m) for m in approved if stage_fn(m) == "awarded"),
+            default=float("-inf"),
+        )
+        retenders = [
+            m
+            for m in approved
+            if (m.get("notice_type") or "") in TENDER_STAGE_TYPES
+            and m.get("has_valid_pub_at", True)
+            and (
+                pub_ts_fn(m) > award_ts
+                or (pub_ts_fn(m) == award_ts and bool(REBID_TITLE_RE.search(member_title_fn(m))))
+            )
+            and (bool(REBID_TITLE_RE.search(member_title_fn(m))) or has_future_bid_deadline_fn(m))
+        ]
+        if retenders:
+            latest_retender_ts = max(pub_ts_fn(m) for m in retenders)
+            cands_after = [
+                m
+                for m in approved
+                if (m.get("notice_type") or "") == "candidate" and pub_ts_fn(m) >= latest_retender_ts and pub_ts_fn(m) > award_ts
+            ]
+            if cands_after:
+                return "candidate_published"
+            if any(
+                (m.get("notice_type") or "") in amend_types and m.get("has_valid_pub_at", True) and pub_ts_fn(m) > latest_retender_ts
+                for m in approved
+            ):
+                return "amended"
+            return "announced"
+    return best_stage
+
+
+def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[int, list[dict]]:
+    """Split chronologically sorted members at reopened termination/failure or re-tender boundaries."""
+    round_start = 0
+    round_idx = 0
+    last_term_idx = -1
+    last_term_dt: datetime | None = None
+    last_term_obs: datetime | None = None
+    last_award_dt: datetime | None = None
+    last_tender_dt: datetime | None = None
+    last_tender_title = ""
+    last_tender_is_rebid = False
+    seen_tender_discs: set[str] = set()
+    _disc = extract_lot_disc or (lambda _m: None)
+    for idx, m in enumerate(ordered):
+        nt = effective_member_type(m)
+        mdt = member_order_dt(m)
+        pub_dt = valid_pub_dt(m)
+        title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
+        is_rebid = bool(REBID_TITLE_RE.search(title))
+        if nt in ("award", "contract", "acceptance") and mdt is not None:
+            if last_award_dt is None or mdt > last_award_dt:
+                last_award_dt = mdt
+            if a_disc := _disc(m):
+                seen_tender_discs.add(a_disc)
+        elif nt in ("termination", "failure") and mdt is not None:
+            t_disc = _disc(m)
+            if t_disc is None or not seen_tender_discs or t_disc in seen_tender_discs:
+                last_term_idx = idx
+                last_term_dt = mdt
+                last_term_obs = _instant_dt(m.get("observed_at"))
+        elif last_term_idx >= 0 and last_term_dt is not None and nt in ACTIVE_REOPEN_TYPES and pub_dt is not None:
+            m_obs = _instant_dt(m.get("observed_at"))
+            same_day_rebid = bool(
+                pub_dt.date() == last_term_dt.date()
+                and is_rebid
+                and not (pub_dt == last_term_dt and m_obs is not None and last_term_obs is not None and m_obs < last_term_obs)
+            )
+            if pub_dt > last_term_dt or same_day_rebid:
+                round_start = last_term_idx + 1
+                round_idx += 1
+                last_term_idx = -1
+                last_term_dt = None
+                last_term_obs = None
+                last_award_dt = None
+                last_tender_dt = None
+                last_tender_title = ""
+                last_tender_is_rebid = False
+                seen_tender_discs = set()
+                if nt in TENDER_STAGE_TYPES:
+                    last_tender_dt = pub_dt
+                    last_tender_title = title
+                    last_tender_is_rebid = is_rebid
+                    if disc := _disc(m):
+                        seen_tender_discs.add(disc)
+                continue
+        if nt in (TENDER_STAGE_TYPES | {"amendment", "clarification"}) and pub_dt is not None:
+            disc = _disc(m)
+            reopened_after_tender = (
+                nt in TENDER_STAGE_TYPES
+                and last_tender_dt is not None
+                and is_rebid
+                and pub_dt > last_tender_dt
+                and (disc is None or disc in seen_tender_discs)
+                and (not last_tender_is_rebid or title != last_tender_title)
+            )
+            reopened_after_award = (
+                last_award_dt is not None
+                and pub_dt > last_award_dt
+                and (is_rebid or member_has_future_bid_deadline(m, last_award_dt))
+                and (disc is None or not seen_tender_discs or disc in seen_tender_discs)
+            )
+            if reopened_after_tender or reopened_after_award:
+                round_start = idx
+                round_idx += 1
+                last_term_idx = -1
+                last_term_dt = None
+                last_award_dt = None
+                seen_tender_discs = set()
+            if nt in TENDER_STAGE_TYPES:
+                last_tender_dt = pub_dt
+                last_tender_title = title
+                last_tender_is_rebid = is_rebid
+                if disc is not None:
+                    seen_tender_discs.add(disc)
+    return round_idx, ordered[round_start:] or ordered
+
+
+def split_active_round_for(ordered: list[dict], *, extract_lot_disc=None) -> tuple[int, list[dict]]:
+    """Chronologically sort ordered members and return (round_idx, active_round_members)."""
+    chron = sorted(ordered, key=notice_timeline_sort_key)
+    return split_active_round(chron, extract_lot_disc=extract_lot_disc)
+
+
 class LifecycleStagePolicy:
     """Facade exposing single deterministic lifecycle stage transitions."""
 
@@ -435,3 +640,10 @@ class LifecycleStagePolicy:
     derive_lot_status = staticmethod(derive_lot_status)
     active_retender_after_award_stage = staticmethod(active_retender_after_award_stage)
     selected_title_member = staticmethod(selected_title_member)
+    valid_pub_dt = staticmethod(valid_pub_dt)
+    resolve_reopened_cluster_stage = staticmethod(resolve_reopened_cluster_stage)
+    split_active_round = staticmethod(split_active_round)
+    split_active_round_for = staticmethod(split_active_round_for)
+
+
+ProjectLifecycleRoundResolver = LifecycleStagePolicy
