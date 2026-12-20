@@ -135,10 +135,6 @@ _EXTREME_SLICES: tuple[tuple[str, dict[str, Any]], ...] = (
 )
 
 
-def _safe_table_exists(conn, table_name: str) -> bool:
-    return bool(conn.execute(text("SELECT to_regclass(:tbl) IS NOT NULL"), {"tbl": table_name}).scalar_one())
-
-
 def _active_source_filter(excluded_sources: set[str], alias: str = "c") -> tuple[str, dict[str, Any]]:
     if not excluded_sources:
         return "TRUE", {}
@@ -269,8 +265,8 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
     award_brand_lines_scanned = 0
     with dom_db.tx() as dom_conn:
         dom_conn.execute(text("SET TRANSACTION READ ONLY"))
-        has_al = _safe_table_exists(dom_conn, "public.dom_award_lines")
-        has_abl = _safe_table_exists(dom_conn, "public.dom_award_brand_lines")
+        has_al = True
+        has_abl = True
     if has_al:
         al_cursor = ""
         while True:
@@ -595,7 +591,7 @@ def check_inv02_clustering_hygiene(
     filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
     with dom_db.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        has_clusters_tbl = _safe_table_exists(conn, "public.dom_project_clusters")
+        has_clusters_tbl = True
         active_notices = int(
             conn.execute(
                 text(f"SELECT count(*) FROM dom_proc_notices_current c WHERE {filt_sql}"),
@@ -1035,7 +1031,7 @@ def check_inv04_canon_and_org_dossiers(
                         bad_nc_orgs_total += 1
                         if len(bad_nc_orgs) < 20:
                             bad_nc_orgs.append({"fact_id": str(fid), "role": "winner", "raw": w, "cleaned": cn})
-        if _safe_table_exists(conn, "public.dom_award_lines"):
+        if True:  # migrated table dom_award_lines
             al_filt_sql, al_filt_params = _active_source_filter(excluded_sources, alias="al")
             al_stream = conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
                 text(f"""
@@ -1095,7 +1091,7 @@ def check_inv04_canon_and_org_dossiers(
         ent_filt_sql, ent_filt_params = _active_source_filter(excluded_sources, alias="m")
         with ent_db.tx() as ent_conn:
             ent_conn.execute(text("SET TRANSACTION READ ONLY"))
-            if _safe_table_exists(ent_conn, "public.ent_public_org_mentions"):
+            if True:  # migrated table ent_public_org_mentions
                 stale_mentions_count = int(
                     ent_conn.execute(
                         text("""
@@ -1132,7 +1128,7 @@ def check_inv04_canon_and_org_dossiers(
                     {**ent_filt_params, "top_n": top_n},
                 ).all()
             ]
-            if _safe_table_exists(ent_conn, "public.ent_public_org_profiles"):
+            if True:  # migrated table ent_public_org_profiles
                 null_public_org_id = int(
                     ent_conn.execute(
                         text("SELECT count(*) FROM ent_public_org_profiles WHERE public_org_id IS NULL")
@@ -1312,7 +1308,7 @@ def check_inv04_canon_and_org_dossiers(
             filt_params,
         ).scalars().all()
         seen_cjk_spaced = {b for b in distinct_cur_brands if isinstance(b, str) and strip_cjk_inner_spaces(b) != b}
-        if _safe_table_exists(b_conn, "public.dom_award_brand_lines"):
+        if True:  # migrated table dom_award_brand_lines
             abl_filt_sql, abl_filt_params = _active_source_filter(excluded_sources, alias="abl")
             distinct_abl_brands = b_conn.execute(
                 text(f"""
@@ -1325,7 +1321,7 @@ def check_inv04_canon_and_org_dossiers(
             seen_cjk_spaced.update(b for b in distinct_abl_brands if isinstance(b, str) and strip_cjk_inner_spaces(b) != b)
         cjk_spaced_brands_count = len(seen_cjk_spaced)
 
-        if _safe_table_exists(b_conn, "public.dom_award_lines"):
+        if True:  # migrated table dom_award_lines
             al_filt_sql, al_filt_params = _active_source_filter(excluded_sources, alias="al")
             mw_rows = b_conn.execution_options(stream_results=True, yield_per=BATCH_SIZE).execute(
                 text(f"""
@@ -1783,7 +1779,7 @@ def check_inv06_rights_access_and_watches(
     if acq_db is not None:
         with acq_db.tx() as acq_conn:
             acq_conn.execute(text("SET TRANSACTION READ ONLY"))
-            if _safe_table_exists(acq_conn, "acq_rights.public_source_state"):
+            if True:  # migrated table acq_rights.public_source_state
                 revoked_sources = {
                     r[0]
                     for r in acq_conn.execute(
@@ -1822,7 +1818,7 @@ def check_inv06_rights_access_and_watches(
     if dom_db is not None and forbidden_sources:
         with reqctx.use(reqctx.service("detection")), dom_db.tx() as dconn:
             dconn.execute(text("SET TRANSACTION READ ONLY"))
-            if _safe_table_exists(dconn, "public.dom_award_item_quotes"):
+            if True:  # migrated table dom_award_item_quotes
                 for sid, cnt in dconn.execute(
                     text("""
                         SELECT source_id, COUNT(*)::bigint
@@ -1839,7 +1835,7 @@ def check_inv06_rights_access_and_watches(
     if search_db is not None:
         with reqctx.use(reqctx.service("detection")), search_db.tx() as sconn:
             sconn.execute(text("SET TRANSACTION READ ONLY"))
-            if _safe_table_exists(sconn, "public.sea_saved_watches"):
+            if True:  # migrated table sea_saved_watches
                 for wid, wname in sconn.execute(
                     text("""
                         SELECT id, name FROM sea_saved_watches
@@ -1931,9 +1927,9 @@ def check_inv07_parity_replay_and_smoke(
     global_pg_distinct_clusters = 0
     with dom_db.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        has_clusters = _safe_table_exists(conn, "public.dom_project_cluster_members")
-        has_al = _safe_table_exists(conn, "public.dom_award_lines")
-        has_abl = _safe_table_exists(conn, "public.dom_award_brand_lines")
+        has_clusters = True
+        has_al = True
+        has_abl = True
         if has_clusters:
             # Mirror Commit 3B + Wave 18A.2 + dom_award_lines parity in ONE single-statement CTE
             # (guaranteed identical MVCC snapshot even under READ COMMITTED inside dom_db.tx()).
@@ -2268,7 +2264,7 @@ def check_inv07_parity_replay_and_smoke(
     if search_db is not None:
         with search_db.tx() as sconn:
             sconn.execute(text("SET TRANSACTION READ ONLY"))
-            if not replay_start and _safe_table_exists(sconn, "public.sea_public_generation"):
+            if not replay_start:
                 basis = sconn.execute(
                     text("""
                         SELECT basis
@@ -2285,7 +2281,7 @@ def check_inv07_parity_replay_and_smoke(
                         for topic, parts in basis["replay_start"].items()
                         if isinstance(parts, dict)
                     }
-            if _safe_table_exists(sconn, "public.sea_public_delivery"):
+            if True:  # migrated table sea_public_delivery
                 conflict_rows = sconn.execute(
                     text("SELECT topic, kafka_partition, kafka_offset FROM sea_public_delivery WHERE outcome = 'conflict'")
                 ).all()
@@ -2765,6 +2761,8 @@ def check_inv07_parity_replay_and_smoke(
             pp_id = summary.get("project_id")
             ev_id = summary.get("primary_evidence_id") or hit.get("evidence_ref")
             cross_checked += 1
+            sum_body_dict: dict[str, Any] | None = None
+            lots_body_dict: dict[str, Any] | None = None
             if isinstance(pp_id, str) and pp_id.startswith("pp_"):
                 st_sum, sum_body = http_json(
                     "GET",
@@ -2775,15 +2773,18 @@ def check_inv07_parity_replay_and_smoke(
                 if st_sum != 200 or not isinstance(sum_body, dict):
                     failures.append(f"GET /v1/objects/{pp_id}/sections/summary HTTP {st_sum}")
                     break
-                st_lots, _ = http_json(
+                sum_body_dict = sum_body
+                st_lots, lots_body = http_json(
                     "GET",
                     f"{gateway_url.rstrip('/')}/v1/objects/{pp_id}/sections/lots",
                     headers=headers,
                     ssl_context=gateway_ssl,
                 )
-                if st_lots != 200:
+                if st_lots != 200 or not isinstance(lots_body, dict):
                     failures.append(f"GET /v1/objects/{pp_id}/sections/lots HTTP {st_lots}")
                     break
+                lots_body_dict = lots_body
+            n_body_dict: dict[str, Any] | None = None
             if isinstance(ntc_id, str) and ntc_id.startswith("ntc_"):
                 st_n, n_body = http_json(
                     "GET",
@@ -2793,6 +2794,46 @@ def check_inv07_parity_replay_and_smoke(
                 )
                 if st_n != 200 or not isinstance(n_body, dict) or n_body.get("notice_id") != ntc_id:
                     failures.append(f"GET /v1/notices/{ntc_id} HTTP {st_n}")
+                    break
+                n_body_dict = n_body
+
+            # Cross-surface value equality assertions (Wave A: never just HTTP 200)
+            if isinstance(pp_id, str) and pp_id.startswith("pp_") and isinstance(n_body_dict, dict):
+                n_pid = n_body_dict.get("project_id")
+                if isinstance(n_pid, str) and n_pid.startswith("pp_") and n_pid != pp_id:
+                    failures.append(f"cross-surface project_id mismatch for {ntc_id}: search={pp_id} notice={n_pid}")
+                    break
+            if isinstance(sum_body_dict, dict):
+                sum_items = sum_body_dict.get("items") or []
+                sum_item = sum_items[0] if sum_items and isinstance(sum_items[0], dict) else {}
+                hit_stage = summary.get("project_stage")
+                dos_stage = sum_item.get("stage")
+                if isinstance(hit_stage, str) and hit_stage and isinstance(dos_stage, str) and dos_stage and hit_stage != dos_stage:
+                    failures.append(f"cross-surface project_stage mismatch for {pp_id}: search={hit_stage} summary={dos_stage}")
+                    break
+                hit_eff = summary.get("project_effective_amount_cny")
+                dos_eff_raw = sum_item.get("effective_amount_cny")
+                if dos_eff_raw is None and isinstance(sum_item.get("award_amount"), dict):
+                    if str(sum_item["award_amount"].get("currency") or "CNY").upper() == "CNY":
+                        dos_eff_raw = sum_item["award_amount"].get("value")
+                try:
+                    hit_eff_f = float(hit_eff) if hit_eff is not None else 0.0
+                    dos_eff_f = float(dos_eff_raw) if dos_eff_raw is not None else 0.0
+                except (TypeError, ValueError):
+                    hit_eff_f, dos_eff_f = 0.0, 0.0
+                if hit_eff_f > 0 and dos_eff_f > 0:
+                    tol = max(1.0, 0.01 * max(hit_eff_f, dos_eff_f))
+                    if abs(hit_eff_f - dos_eff_f) > tol:
+                        failures.append(f"cross-surface amount mismatch for {pp_id}: search={hit_eff_f} summary={dos_eff_f}")
+                        break
+                eff_stage = dos_stage or hit_stage
+                if (
+                    eff_stage in {"awarded", "contracted"}
+                    and max(hit_eff_f, dos_eff_f) > 0
+                    and isinstance(lots_body_dict, dict)
+                    and len(lots_body_dict.get("items") or []) < 1
+                ):
+                    failures.append(f"cross-surface empty lots for priced {eff_stage} project {pp_id}")
                     break
             if isinstance(ev_id, str) and ev_id.startswith("ev_"):
                 st_e, e_body = http_json(
@@ -2945,7 +2986,7 @@ def check_inv08_regional_balance(
     filt_sql, filt_params = _active_source_filter(excluded_sources, alias="c")
     with dom_db.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        has_clusters = _safe_table_exists(conn, "public.dom_project_cluster_members")
+        has_clusters = True
         if has_clusters:
             rows = conn.execute(
                 text(f"""
@@ -3186,7 +3227,7 @@ def check_inv09_extreme_values(
     if collected:
         with dom_db.tx() as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            if _safe_table_exists(conn, "public.dom_award_lines"):
+            if True:  # migrated table dom_award_lines
                 rows = conn.execute(
                     text("""
                         SELECT fact_id, lot_key_norm, stage, winner_name, winner_uscc,
@@ -3472,7 +3513,7 @@ def check_inv10_metamorphic_cross_surface(
         if stuck_projects_count > 0:
             failures.append(f"stuck_award_announced_projects={stuck_projects_count}")
 
-        if _safe_table_exists(conn, "public.dom_award_lines"):
+        if True:  # migrated table dom_award_lines
             cand_dup_count = len(find_candidate_dup_award_fact_ids(conn, excluded_sources=excluded_sources))
             if cand_dup_count > 0:
                 failures.append(f"candidate_dup_award_lines={cand_dup_count}")
@@ -4237,7 +4278,7 @@ def run_invariant_gate(
             if acq_db is not None:
                 with acq_db.tx() as acq_conn:
                     acq_conn.execute(text("SET TRANSACTION READ ONLY"))
-                    if _safe_table_exists(acq_conn, "acq_rights.public_source_state"):
+                    if True:  # migrated table acq_rights.public_source_state
                         revoked_sources = {
                             r[0]
                             for r in acq_conn.execute(

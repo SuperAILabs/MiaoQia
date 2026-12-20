@@ -96,12 +96,17 @@ func (s *Service) GetCapabilities(ctx context.Context) (*CapabilitiesView, error
 		return nil, failure(503, "capabilities_unavailable")
 	}
 
+	hasAuth := api.ForwardedAuth(ctx) != ""
 	now := s.now()
 	if cached, ok := s.cachedCapabilities(now); ok {
 		return cached, nil
 	}
 
-	v, err, _ := s.capsFlight.Do("capabilities", func() (any, error) {
+	flightKey := "capabilities"
+	if !hasAuth && s.SearchIndex != nil {
+		flightKey = "capabilities:noauth"
+	}
+	v, err, _ := s.capsFlight.Do(flightKey, func() (any, error) {
 		if cached, ok := s.cachedCapabilities(s.now()); ok {
 			return cached, nil
 		}
@@ -165,7 +170,10 @@ func (s *Service) GetCapabilities(ctx context.Context) (*CapabilitiesView, error
 			ExternalDomains: defaultExternalDomains(),
 			Limits:          capabilitiesLimits(),
 		}
-		s.storeCapabilities(view, s.now().Add(ttl))
+		// Never let a no-Bearer caller poison the shared capabilities cache with SearchIndex.Available=false.
+		if !(!hasAuth && s.SearchIndex != nil && !idxStatus.Available) {
+			s.storeCapabilities(view, s.now().Add(ttl))
+		}
 		return view, nil
 	})
 	if err != nil {

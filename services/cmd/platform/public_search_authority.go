@@ -18,9 +18,11 @@ import (
 
 	"github.com/superailabs/miaoqia/services/contracts"
 	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
+	"github.com/superailabs/miaoqia/services/kernel/authz"
 	"github.com/superailabs/miaoqia/services/kernel/canon"
 	"github.com/superailabs/miaoqia/services/kernel/dataread"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
+	identityapi "github.com/superailabs/miaoqia/services/subsystems/identity/api"
 	"github.com/superailabs/miaoqia/services/subsystems/search"
 	searchapi "github.com/superailabs/miaoqia/services/subsystems/search/api"
 	"golang.org/x/sync/singleflight"
@@ -30,6 +32,7 @@ import (
 type publicSearchAuthority struct {
 	reader      dataread.Reader
 	discovery   map[string]bool
+	authorizer  identityapi.Authorizer
 	canonCache  *factCanonCache
 	healthCache *sourceHealthCache
 }
@@ -452,8 +455,8 @@ var (
 var publicDiscoverySource = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,95}$`)
 
 func (a publicSearchAuthority) AllowedPublicSources(ctx context.Context) ([]string, error) {
-	if !publicSearchScope(ctx) {
-		return nil, searchapi.ErrPublicDenied
+	if err := checkCanSearchPublic(ctx, a.authorizer); err != nil {
+		return nil, err
 	}
 	if a.reader == nil || a.discovery == nil {
 		return nil, searchapi.ErrPublicUnavailable
@@ -490,6 +493,28 @@ func publicSearchScope(ctx context.Context) bool {
 		scope.Purpose == "interactive" && scope.Principal.Kind == "user"
 }
 
+func checkCanSearchPublic(ctx context.Context, a identityapi.Authorizer) error {
+	if !publicSearchScope(ctx) {
+		return searchapi.ErrPublicDenied
+	}
+	if a == nil {
+		return nil
+	}
+	rc, _ := reqctx.From(ctx)
+	ok, err := a.Check(ctx, authz.Request{
+		Subject:  authz.Subject(rc.Principal),
+		Relation: "can_search_public",
+		Object:   "tenant:" + rc.Tenant,
+	})
+	if err != nil {
+		return searchapi.ErrPublicUnavailable
+	}
+	if !ok {
+		return searchapi.ErrPublicDenied
+	}
+	return nil
+}
+
 // Public results use the owner's latest confirmed public fact view. Matching
 // again there prevents an indexed-only term or filter from disclosing a ref.
 var _ searchapi.PublicDetailedAuthority = publicSearchAuthority{}
@@ -503,8 +528,8 @@ func (a publicSearchAuthority) AuthorizePublicSearch(ctx context.Context, query 
 }
 
 func (a publicSearchAuthority) AuthorizePublicSearchDetailed(ctx context.Context, query searchapi.PublicQuery, refs []searchapi.PublicRef) (searchapi.PublicSearchAuthBatch, error) {
-	if !publicSearchScope(ctx) {
-		return searchapi.PublicSearchAuthBatch{}, searchapi.ErrPublicDenied
+	if err := checkCanSearchPublic(ctx, a.authorizer); err != nil {
+		return searchapi.PublicSearchAuthBatch{}, err
 	}
 	if a.reader == nil || a.discovery == nil {
 		return searchapi.PublicSearchAuthBatch{}, searchapi.ErrPublicUnavailable

@@ -18,6 +18,7 @@ import (
 	"github.com/superailabs/miaoqia/services/kernel/outbox"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/kernel/runtime"
+	identityapi "github.com/superailabs/miaoqia/services/subsystems/identity/api"
 	"github.com/superailabs/miaoqia/services/subsystems/search"
 	searchapi "github.com/superailabs/miaoqia/services/subsystems/search/api"
 )
@@ -29,19 +30,28 @@ const (
 )
 
 func registerPublicSearchRoutes(env *runtime.Env, public, _ *http.ServeMux) {
+	authzChecker, _ := runtime.Lookup[identityapi.Authorizer](env.Bindings, identityapi.AuthorizerBinding)
 	searcher, _ := runtime.Lookup[searchapi.PublicSearcher](env.Bindings, searchapi.PublicSearchBinding)
-	public.Handle(publicSearchRoute, publicSearchHandler(searcher))
+	public.Handle(publicSearchRoute, publicSearchHandlerWithAuthz(searcher, authzChecker))
 	analyzer, _ := runtime.Lookup[searchapi.PublicAnalyzer](env.Bindings, searchapi.PublicAnalyticsBinding)
-	public.Handle(publicAnalyticsRoute, publicAnalyticsHandler(analyzer))
+	public.Handle(publicAnalyticsRoute, publicAnalyticsHandlerWithAuthz(analyzer, authzChecker))
 	currentIndex, _ := runtime.Lookup[func(context.Context) (search.PublicPublication, error)](env.Bindings, publicIndexStatusBinding)
-	public.Handle(publicIndexStatusRoute, publicIndexStatusHandler(currentIndex))
+	public.Handle(publicIndexStatusRoute, publicIndexStatusHandlerWithAuthz(currentIndex, authzChecker))
 }
 
 func publicIndexStatusHandler(currentIndex func(context.Context) (search.PublicPublication, error)) http.Handler {
+	return publicIndexStatusHandlerWithAuthz(currentIndex, nil)
+}
+
+func publicIndexStatusHandlerWithAuthz(currentIndex func(context.Context) (search.PublicPublication, error), authzChecker identityapi.Authorizer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if !publicSearchScope(r.Context()) {
-			writePlatformProblem(w, http.StatusForbidden, "search_denied")
+		if err := checkCanSearchPublic(r.Context(), authzChecker); err != nil {
+			if errors.Is(err, searchapi.ErrPublicUnavailable) {
+				writePlatformProblem(w, http.StatusServiceUnavailable, "identity_unavailable")
+			} else {
+				writePlatformProblem(w, http.StatusForbidden, "search_denied")
+			}
 			return
 		}
 		if currentIndex == nil {
@@ -74,10 +84,18 @@ func publicIndexStatusHandler(currentIndex func(context.Context) (search.PublicP
 }
 
 func publicAnalyticsHandler(analyzer searchapi.PublicAnalyzer) http.Handler {
+	return publicAnalyticsHandlerWithAuthz(analyzer, nil)
+}
+
+func publicAnalyticsHandlerWithAuthz(analyzer searchapi.PublicAnalyzer, authzChecker identityapi.Authorizer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if !publicSearchScope(r.Context()) {
-			writePlatformProblem(w, http.StatusForbidden, "search_denied")
+		if err := checkCanSearchPublic(r.Context(), authzChecker); err != nil {
+			if errors.Is(err, searchapi.ErrPublicUnavailable) {
+				writePlatformProblem(w, http.StatusServiceUnavailable, "identity_unavailable")
+			} else {
+				writePlatformProblem(w, http.StatusForbidden, "search_denied")
+			}
 			return
 		}
 		contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -143,10 +161,18 @@ func publicAnalyticsHandler(analyzer searchapi.PublicAnalyzer) http.Handler {
 }
 
 func publicSearchHandler(searcher searchapi.PublicSearcher) http.Handler {
+	return publicSearchHandlerWithAuthz(searcher, nil)
+}
+
+func publicSearchHandlerWithAuthz(searcher searchapi.PublicSearcher, authzChecker identityapi.Authorizer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if !publicSearchScope(r.Context()) {
-			writePlatformProblem(w, http.StatusForbidden, "search_denied")
+		if err := checkCanSearchPublic(r.Context(), authzChecker); err != nil {
+			if errors.Is(err, searchapi.ErrPublicUnavailable) {
+				writePlatformProblem(w, http.StatusServiceUnavailable, "identity_unavailable")
+			} else {
+				writePlatformProblem(w, http.StatusForbidden, "search_denied")
+			}
 			return
 		}
 		contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))

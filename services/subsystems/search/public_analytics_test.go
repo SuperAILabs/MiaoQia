@@ -1351,3 +1351,22 @@ func TestPublicAnalyticsM3SingleScopeAndCityExclude(t *testing.T) {
 		t.Fatalf("expected top_methods aggregation in analytics DSL")
 	}
 }
+
+func TestAnalyticsPrimaryDedupRoleProjectStagesPlural(t *testing.T) {
+	got := analyticsPrimaryDedupRole(
+		api.PublicDedupModeProject,
+		api.PublicAmountEffective,
+		api.PublicQuery{ProjectStages: []string{"awarded"}},
+	)
+	if got != "stage_rep" {
+		t.Fatalf("expected ProjectStages filter to select stage_rep, got %q", got)
+	}
+	gotUnfiltered := analyticsPrimaryDedupRole(
+		api.PublicDedupModeProject,
+		api.PublicAmountEffective,
+		api.PublicQuery{},
+	)
+	if gotUnfiltered != "cluster_rep" {
+		t.Fatalf("expected unfiltered project mode to select cluster_rep, got %q", gotUnfiltered)
+	}
+}

@@ -140,9 +140,11 @@ func truncateRunes(s string, maxRunes int) string {
 }
 
 type sectionFactCache struct {
-	needRelated bool
-	mu          sync.Mutex
-	byKey       map[string]*fact
+	needRelated  bool
+	mu           sync.Mutex
+	byKey        map[string]*fact
+	noticesByKey map[string]*fact
+	missingByKey map[string]bool
 }
 
 type sectionFactCacheKey struct{}
@@ -150,9 +152,19 @@ type sectionFactCacheKey struct{}
 // PrepareSectionCache installs a per-request cache on ctx so GetSection avoids duplicate GetFact calls between Resolve and Section.
 func (PublicData) PrepareSectionCache(ctx context.Context, section string) context.Context {
 	return context.WithValue(ctx, sectionFactCacheKey{}, &sectionFactCache{
-		needRelated: section == "parent_projects",
-		byKey:       make(map[string]*fact, 1),
+		needRelated:  section == "parent_projects",
+		byKey:        make(map[string]*fact, 1),
+		noticesByKey: make(map[string]*fact),
+		missingByKey: make(map[string]bool),
 	})
+}
+
+func noticeCacheKey(id string, version int, basis dataread.Basis) string {
+	cutoff := ""
+	if basis.RecordedCutoff != nil && !basis.RecordedCutoff.IsZero() {
+		cutoff = basis.RecordedCutoff.UTC().Format(time.RFC3339Nano)
+	}
+	return fmt.Sprintf("%s\x00%d\x00%s\x00%s", id, version, basis.View, cutoff)
 }
 
 func sectionCacheFrom(ctx context.Context) *sectionFactCache {
@@ -522,17 +534,53 @@ func (p PublicData) readBatchNoticeFacts(ctx context.Context, refs []noticeRef, 
 	if len(refs) == 0 {
 		return map[string]*fact{}, nil
 	}
-	batchReader, hasBatch := p.Data.(dataread.BatchFactReader)
-	if !hasBatch || basis.View != "current" || len(refs) == 1 {
-		out := make(map[string]*fact, len(refs))
-		for _, r := range refs {
-			if _, ok := out[r.ID]; ok {
+	cache := sectionCacheFrom(ctx)
+	out := make(map[string]*fact, len(refs))
+	missingRefs := make([]noticeRef, 0, len(refs))
+	seenQueued := make(map[string]bool, len(refs))
+	for _, r := range refs {
+		if _, ok := out[r.ID]; ok {
+			continue
+		}
+		if cache != nil {
+			key := noticeCacheKey(r.ID, r.Version, basis)
+			cache.mu.Lock()
+			cachedFact, hit := cache.noticesByKey[key]
+			knownMissing := cache.missingByKey[key]
+			cache.mu.Unlock()
+			if hit && cachedFact != nil {
+				out[r.ID] = cachedFact
 				continue
 			}
+			if knownMissing {
+				continue
+			}
+		}
+		if !seenQueued[r.ID] {
+			seenQueued[r.ID] = true
+			missingRefs = append(missingRefs, r)
+		}
+	}
+	if len(missingRefs) == 0 {
+		if len(out) == 0 {
+			return nil, fmt.Errorf("%w：全部成员公告均不可读", errInvalid)
+		}
+		return out, nil
+	}
+
+	batchReader, hasBatch := p.Data.(dataread.BatchFactReader)
+	if !hasBatch || basis.View != "current" || len(missingRefs) == 1 {
+		for _, r := range missingRefs {
 			n, err := p.read(ctx, r.ID, basis, &r.Version)
 			if err != nil {
 				if errors.Is(err, api.ErrNotFound) {
-					return nil, fmt.Errorf("%w：公告 %s 版本 %d 读不到", errInvalid, r.ID, r.Version)
+					if cache != nil {
+						key := noticeCacheKey(r.ID, r.Version, basis)
+						cache.mu.Lock()
+						cache.missingByKey[key] = true
+						cache.mu.Unlock()
+					}
+					continue
 				}
 				return nil, err
 			}
@@ -540,16 +588,24 @@ func (p PublicData) readBatchNoticeFacts(ctx context.Context, refs []noticeRef, 
 				return nil, fmt.Errorf("%w：公告信息领域", errInvalid)
 			}
 			out[r.ID] = n
+			if cache != nil {
+				key := noticeCacheKey(r.ID, r.Version, basis)
+				cache.mu.Lock()
+				cache.noticesByKey[key] = n
+				cache.mu.Unlock()
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("%w：全部成员公告均不可读", errInvalid)
 		}
 		return out, nil
 	}
 
 	reqBasis := dataapi.Basis{View: dataapi.BasisViewCurrent}
 	reqBasis.RecordedCutoff.SetToNull()
-	out := make(map[string]*fact, len(refs))
-	for start := 0; start < len(refs); start += 64 {
-		end := min(start+64, len(refs))
-		chunk := refs[start:end]
+	for start := 0; start < len(missingRefs); start += 64 {
+		end := min(start+64, len(missingRefs))
+		chunk := missingRefs[start:end]
 		items := make([]dataapi.FactBatchItem, 0, len(chunk))
 		wantVer := make(map[string]int, len(chunk))
 		for _, r := range chunk {
@@ -625,15 +681,75 @@ func (p PublicData) readBatchNoticeFacts(ctx context.Context, refs []noticeRef, 
 					IsClusterRep: cl.IsClusterRep,
 				}
 			}
-			out[meta.ID] = &fact{meta: meta, raw: raw, at: at, projectLink: pl, temporal: nt, cluster: nc}
+			loaded := &fact{meta: meta, raw: raw, at: at, projectLink: pl, temporal: nt, cluster: nc}
+			out[meta.ID] = loaded
+			if cache != nil {
+				key := noticeCacheKey(meta.ID, meta.Version, basis)
+				cache.mu.Lock()
+				cache.noticesByKey[key] = loaded
+				cache.mu.Unlock()
+			}
 		}
 		for _, r := range chunk {
-			if _, ok := out[r.ID]; !ok {
-				return nil, fmt.Errorf("%w：公告 %s 版本 %d 读不到", errInvalid, r.ID, r.Version)
+			if _, ok := out[r.ID]; !ok && cache != nil {
+				key := noticeCacheKey(r.ID, r.Version, basis)
+				cache.mu.Lock()
+				cache.missingByKey[key] = true
+				cache.mu.Unlock()
 			}
 		}
 	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w：全部成员公告均不可读", errInvalid)
+	}
 	return out, nil
+}
+
+func dpOrgNameRaw(raw map[string]any, key string) string {
+	obj, ok := raw[key].(map[string]any)
+	if !ok {
+		return ""
+	}
+	if s, ok := obj["name_raw"].(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func effectiveFactRegionCode(f *fact) string {
+	if f == nil {
+		return ""
+	}
+	var rawCode string
+	if loc, ok := f.raw["location"].(map[string]any); ok {
+		if code, _ := loc["code"].(string); region.MatchString(code) && code != "000000" && code != "100000" {
+			return code
+		} else if code != "000000" && code != "100000" {
+			rawCode = strings.TrimSpace(code)
+		}
+	}
+	var sourceID string
+	if rawTags, ok := f.raw["rights_tags"].([]any); ok {
+		for _, rt := range rawTags {
+			if s, ok := rt.(string); ok {
+				if sid, ok := strings.CutPrefix(strings.TrimSpace(s), "public:"); ok && strings.TrimSpace(sid) != "" {
+					sourceID = strings.TrimSpace(sid)
+					break
+				}
+			}
+		}
+	}
+	derived := canon.EffectiveRegionCodeWithHints(rawCode, sourceID, nil, canon.RegionHints{
+		Title:            dpTextVal(f.raw["title"]),
+		BuyerName:        dpOrgNameRaw(f.raw, "buyer"),
+		ProjectOwnerName: dpOrgNameRaw(f.raw, "project_owner"),
+		ProjectCode:      dpTextVal(f.raw["project_code"]),
+		ApprovalCode:     dpTextVal(f.raw["approval_code"]),
+	})
+	if region.MatchString(derived) && derived != "000000" && derived != "100000" {
+		return derived
+	}
+	return ""
 }
 
 // Resolve 实现 api.PublicData。
@@ -657,12 +773,7 @@ func (p PublicData) Resolve(ctx context.Context, id string, b api.Basis) (*api.O
 	if strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("%w：缺少项目名称", errInvalid)
 	}
-	obj := &api.Object{ID: id, RequestedID: id, Type: "procurement_project", Name: name, InfoDomain: procDomain}
-	if loc, ok := f.raw["location"].(map[string]any); ok {
-		if code, _ := loc["code"].(string); region.MatchString(code) {
-			obj.Region = code // 缺少实施地时为空：覆盖判断只在“全部区域”时覆盖
-		}
-	}
+	obj := &api.Object{ID: id, RequestedID: id, Type: "procurement_project", Name: name, InfoDomain: procDomain, Region: effectiveFactRegionCode(f)}
 	return obj, nil
 }
 
@@ -718,12 +829,7 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 			notice["amendment"] = overlayAmendsNoticeIDs(notice["amendment"], resolved)
 		}
 	}
-	var reg string
-	if loc, ok := f.raw["location"].(map[string]any); ok {
-		if code, _ := loc["code"].(string); region.MatchString(code) {
-			reg = code
-		}
-	}
+	reg := effectiveFactRegionCode(f)
 	return &api.NoticeData{
 		ID:         f.meta.ID,
 		Version:    f.meta.Version,
@@ -2164,7 +2270,9 @@ func (p PublicData) readProjectMembersIfPresent(ctx context.Context, b api.Basis
 	}
 	members := make([]*fact, 0, len(refs))
 	for _, r := range refs {
-		members = append(members, byID[r.ID])
+		if n := byID[r.ID]; n != nil {
+			members = append(members, n)
+		}
 	}
 	return members, nil
 }
@@ -3417,6 +3525,9 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 	loadedFacts := make([]*fact, 0, len(refs))
 	for _, r := range refs {
 		n := prefetched[r.ID]
+		if n == nil {
+			continue
+		}
 		loadedFacts = append(loadedFacts, n)
 		if idx, upgraded, prevID := collapser.accept(r.ID, n); idx >= 0 {
 			prim := collapsed[idx]

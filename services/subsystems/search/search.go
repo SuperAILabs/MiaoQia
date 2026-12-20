@@ -7,6 +7,7 @@ import (
 
 	searchcontract "github.com/superailabs/miaoqia/services/contracts/apis/search"
 	"github.com/superailabs/miaoqia/services/kernel/runtime"
+	identityapi "github.com/superailabs/miaoqia/services/subsystems/identity/api"
 	"github.com/superailabs/miaoqia/services/subsystems/search/api"
 	"github.com/superailabs/miaoqia/services/subsystems/search/migrations"
 )
@@ -32,11 +33,13 @@ func Module() runtime.Module {
 			if env.DataScope != "tenant" || env.DB == nil {
 				return
 			}
+			watchAuthz, _ := runtime.Lookup[identityapi.Authorizer](env.Bindings, identityapi.AuthorizerBinding)
 			srv, err := searchcontract.NewServer(
 				&watchServer{svc: newSavedWatchService(
 					env.DB,
 					withWatchBackfiller(newHTTPWatchBackfillerFromEnv(env.Log)),
 					withWatchLogger(env.Log),
+					withWatchAuthorizer(watchAuthz),
 				)},
 				watchSecurity{},
 				searchcontract.WithErrorHandler(writeWatchProtocolError),

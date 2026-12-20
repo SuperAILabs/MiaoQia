@@ -194,3 +194,49 @@ func TestGetCapabilitiesAuthBeforeCacheSingleflightTTLExternalDomainsAndGraceful
 		t.Fatalf("expected search_index.available=false on search error, got %+v", refreshed.SearchIndex)
 	}
 }
+
+func TestCapabilitiesNoBearerDoesNotPoisonCache(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	caps := &stubCapReader{
+		fn: func(context.Context) (*api.CapabilitiesSnapshot, error) {
+			return &api.CapabilitiesSnapshot{GeneratedAt: now}, nil
+		},
+	}
+	idx := &stubIdxReader{
+		fn: func(ctx context.Context) (*api.SearchIndexStatus, error) {
+			if api.ForwardedAuth(ctx) == "" {
+				return nil, errors.New("missing bearer")
+			}
+			ts := now
+			return &api.SearchIndexStatus{Available: true, Generation: "gen-ok", AsOf: &ts}, nil
+		},
+	}
+	svc := &Service{
+		Authz:        decider(func(authz.Request) (bool, error) { return true, nil }),
+		Capabilities: caps,
+		SearchIndex:  idx,
+		Now:          func() time.Time { return now },
+	}
+	rc := reqctx.Context{
+		Tenant:    "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA",
+		Cell:      "cell-01",
+		Principal: reqctx.Principal{ID: "usr_01JAAAAAAAAAAAAAAAAAAAAAAA", Kind: "user"},
+	}
+	noAuthCtx := reqctx.With(context.Background(), rc)
+	authCtx := reqctx.With(api.WithForwardedAuth(context.Background(), "Bearer tok-ok"), rc)
+
+	vNoAuth, err := svc.GetCapabilities(noAuthCtx)
+	if err != nil {
+		t.Fatalf("no-auth call failed: %v", err)
+	}
+	if vNoAuth.SearchIndex.Available {
+		t.Fatalf("expected no-auth call degraded, got %+v", vNoAuth.SearchIndex)
+	}
+	vAuth, err := svc.GetCapabilities(authCtx)
+	if err != nil {
+		t.Fatalf("auth call failed: %v", err)
+	}
+	if !vAuth.SearchIndex.Available || vAuth.SearchIndex.Generation != "gen-ok" {
+		t.Fatalf("expected Bearer call unaffected by prior no-Bearer call, got %+v", vAuth.SearchIndex)
+	}
+}

@@ -585,7 +585,7 @@ func nestedBuyerOrBrandAgg(size int, path, termField, amountOSField string, amou
 func analyticsPrimaryDedupRole(mode api.PublicDedupMode, _ api.PublicAmountField, q api.PublicQuery) string {
 	switch mode {
 	case api.PublicDedupModeProject:
-		if q.NoticeType != "" || len(q.NoticeTypes) > 0 || q.ProjectStage != "" {
+		if q.NoticeType != "" || len(q.NoticeTypes) > 0 || q.ProjectStage != "" || len(q.ProjectStages) > 0 {
 			return "stage_rep"
 		}
 		return "cluster_rep"

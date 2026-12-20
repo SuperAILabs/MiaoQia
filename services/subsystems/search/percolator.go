@@ -1731,28 +1731,9 @@ func unitWinnerNames(unit api.FactUnit) []string {
 		}
 	}
 	add(unit.WinnerName)
-	for _, c := range unit.Candidates {
-		add(c)
-	}
 	if unit.Fields != nil {
 		if winner, ok := unit.Fields["winner"].(map[string]any); ok {
 			add(stringField(winner, "name_raw"))
-		}
-		switch cands := unit.Fields["candidates"].(type) {
-		case []map[string]any:
-			for _, cand := range cands {
-				if bidder, ok := cand["bidder"].(map[string]any); ok {
-					add(stringField(bidder, "name_raw"))
-				}
-			}
-		case []any:
-			for _, item := range cands {
-				if cand, ok := item.(map[string]any); ok {
-					if bidder, ok := cand["bidder"].(map[string]any); ok {
-						add(stringField(bidder, "name_raw"))
-					}
-				}
-			}
 		}
 	}
 	return out

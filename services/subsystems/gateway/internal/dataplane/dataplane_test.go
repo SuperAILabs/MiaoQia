@@ -3448,5 +3448,60 @@ func TestR30NoticeTimelineOver100RefsConsistentPaginationSort(t *testing.T) {
 	}
 }
 
+func TestResolveAndReadNoticeEffectiveRegionFallback(t *testing.T) {
+	f, p := setup(t)
+	f.tamper = func(req map[string]any, resp map[string]any) {
+		id, _ := req["fact_id"].(string)
+		if id == pp || id == ntc1 {
+			fact := resp["fact"].(map[string]any)
+			delete(fact, "location")
+			fact["rights_tags"] = []any{"public:zhejiang-government-procurement"}
+		}
+	}
+	obj, err := p.Resolve(user("tnt_a"), pp, current)
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if obj.Region != "330000" {
+		t.Fatalf("expected derived region 330000 from portal hint on Resolve, got %q", obj.Region)
+	}
+	nd, err := p.ReadNotice(user("tnt_a"), ntc1, current)
+	if err != nil {
+		t.Fatalf("ReadNotice failed: %v", err)
+	}
+	if nd.Region != "330000" {
+		t.Fatalf("expected derived region 330000 from portal hint on ReadNotice, got %q", nd.Region)
+	}
+}
+
+func TestPrepareSectionCacheBatchesMemberReadsOnceAndOmitsMissingMember(t *testing.T) {
+	f, p := setup(t)
+	delete(f.versions, ntc2) // simulate 1 missing/omitted member in HTTP 200 batch response
+	ctx := p.PrepareSectionCache(user("tnt_a"), "")
+	obj, err := p.Resolve(ctx, pp, current)
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if _, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "summary", Basis: current, Limit: 20}); err != nil {
+		t.Fatalf("summary failed with 1 missing member: %v", err)
+	}
+	tl, err := p.Section(ctx, api.SectionRequest{Object: *obj, Section: "notice_timeline", Basis: current, Limit: 20})
+	if err != nil {
+		t.Fatalf("notice_timeline failed with 1 missing member: %v", err)
+	}
+	if len(tl.Items) != 2 {
+		t.Fatalf("expected 2 surviving notices when 1 missing from 200 batch, got %d", len(tl.Items))
+	}
+	batchCalls := 0
+	for _, c := range f.calls {
+		if _, isBatch := c["items"]; isBatch {
+			batchCalls++
+		}
+	}
+	if batchCalls != 1 {
+		t.Fatalf("expected 1 ReadFactsBatch call across summary+notice_timeline with PrepareSectionCache, got %d", batchCalls)
+	}
+}
+
 
 

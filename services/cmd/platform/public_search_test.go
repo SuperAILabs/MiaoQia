@@ -31,6 +31,7 @@ import (
 	"github.com/superailabs/miaoqia/services/contracts"
 	dataapi "github.com/superailabs/miaoqia/services/contracts/apis/data-api"
 	"github.com/superailabs/miaoqia/services/internal/testissuer"
+	"github.com/superailabs/miaoqia/services/kernel/authz"
 	"github.com/superailabs/miaoqia/services/kernel/binding"
 	"github.com/superailabs/miaoqia/services/kernel/canon"
 	"github.com/superailabs/miaoqia/services/kernel/dataread"
@@ -198,6 +199,10 @@ func TestPublicSearchAuthenticatedRoute(t *testing.T) {
 	var membershipRemoved atomic.Bool
 	identity := certs.server("platform-api", "platform-public-search-api", binding.InternalServer("identity", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		checkSearchFixtureContext(t, r.Context())
+		if r.URL.Path == "/internal/v1/authz:check" {
+			replySearchJSON(w, map[string]any{"allowed": !membershipRemoved.Load()})
+			return
+		}
 		if r.URL.Path != "/internal/v1/identity/session" {
 			t.Errorf("unexpected identity route: %s", r.URL.Path)
 		}
@@ -1763,6 +1768,10 @@ func TestPublicAnalyticsAuthenticatedRoute(t *testing.T) {
 
 	var membershipRemoved atomic.Bool
 	identity := certs.server("platform-api", "platform-public-search-api", binding.InternalServer("identity", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/v1/authz:check" {
+			replySearchJSON(w, map[string]any{"allowed": !membershipRemoved.Load()})
+			return
+		}
 		state := "active"
 		if membershipRemoved.Load() {
 			state = "removed"
@@ -4978,6 +4987,66 @@ func TestR30EffectiveTradingSystemAuthorityParity(t *testing.T) {
 	}
 	if soeSingle.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, TradingSystem: "government_procurement"}, ref) {
 		t.Fatal("expected SOE buyer with single_source on national-public-resources NOT to match government_procurement")
+	}
+}
+
+type waveADenyAuthorizer struct {
+	allow bool
+	err   error
+	calls atomic.Int32
+}
+
+func (a *waveADenyAuthorizer) Check(_ context.Context, r authz.Request) (bool, error) {
+	a.calls.Add(1)
+	if r.Relation != "can_search_public" {
+		return false, errors.New("unexpected relation: " + r.Relation)
+	}
+	return a.allow, a.err
+}
+
+func TestPublicSearchAndAnalyticsEnforceCanSearchPublic(t *testing.T) {
+	deny := &waveADenyAuthorizer{allow: false}
+	rc := reqctx.Context{
+		Tenant:    "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA",
+		Cell:      "cell-01",
+		Purpose:   "interactive",
+		Principal: reqctx.Principal{ID: "usr_ext_collab", Kind: "user"},
+	}
+	reqSearch := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(`{"query":{"text":"医疗"}}`))
+	reqSearch.Header.Set("Content-Type", "application/json")
+	reqSearch = reqSearch.WithContext(reqctx.With(reqSearch.Context(), rc))
+	recS := httptest.NewRecorder()
+	publicSearchHandlerWithAuthz(nil, deny).ServeHTTP(recS, reqSearch)
+	if recS.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on /v1/search without can_search_public, got %d %s", recS.Code, recS.Body.String())
+	}
+
+	reqAna := httptest.NewRequest(http.MethodPost, "/v1/search/analytics", strings.NewReader(`{"query":{"text":"医疗"}}`))
+	reqAna.Header.Set("Content-Type", "application/json")
+	reqAna = reqAna.WithContext(reqctx.With(reqAna.Context(), rc))
+	recA := httptest.NewRecorder()
+	publicAnalyticsHandlerWithAuthz(nil, deny).ServeHTTP(recA, reqAna)
+	if recA.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on /v1/search/analytics without can_search_public, got %d %s", recA.Code, recA.Body.String())
+	}
+
+	reqIdx := httptest.NewRequest(http.MethodGet, "/v1/search/index-status", nil)
+	reqIdx = reqIdx.WithContext(reqctx.With(reqIdx.Context(), rc))
+	recI := httptest.NewRecorder()
+	publicIndexStatusHandlerWithAuthz(nil, deny).ServeHTTP(recI, reqIdx)
+	if recI.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on /v1/search/index-status without can_search_public, got %d %s", recI.Code, recI.Body.String())
+	}
+
+	// Authz outage fails closed with 503.
+	down := &waveADenyAuthorizer{err: errors.New("openfga down")}
+	recDown := httptest.NewRecorder()
+	publicSearchHandlerWithAuthz(nil, down).ServeHTTP(recDown, reqSearch)
+	if recDown.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when authorizer errors, got %d", recDown.Code)
+	}
+	if deny.calls.Load() != 3 {
+		t.Fatalf("expected 3 authorizer checks, got %d", deny.calls.Load())
 	}
 }
 

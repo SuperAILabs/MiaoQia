@@ -172,14 +172,14 @@ func TestPercolatorSearchParityFilters(t *testing.T) {
 	chuzhou := api.FactUnit{FactType: "tendering.bid_result", Region: "341100", NoticeType: "tender"}
 	assertMatch("341000 does not match 341100", chuzhou, nil)
 
-	// National wildcard 000000 + Winners matching Candidates slice.
+	// Wave A: losing candidates must NOT trigger winners watches (only actual winners match).
 	candUnit := api.FactUnit{
 		FactType:   "tendering.bid_result",
 		Region:     "440100",
 		NoticeType: "candidate",
 		Candidates: []string{"候选中标甲公司", "候选中标乙公司"},
 	}
-	assertMatch("wildcard region + candidate winner matches", candUnit, []string{"tnt_c"})
+	assertMatch("wildcard region + candidate-only does not match winners watch", candUnit, nil)
 
 	// Unit.Fields fallback when display fields aren't set directly.
 	fieldsFallback := api.FactUnit{
@@ -677,3 +677,29 @@ func TestPercolatorWave18A6aFilterParityEvaluation(t *testing.T) {
 }
 
 func boolPtr(v bool) *bool { return &v }
+
+func TestWatchWinnersDoesNotMatchLosingCandidates(t *testing.T) {
+	unit := api.FactUnit{
+		WinnerName: "实际中标公司",
+		Candidates: []string{"落选候选甲", "落选候选乙"},
+		Fields: map[string]any{
+			"winner": map[string]any{"name_raw": "实际中标公司"},
+			"candidates": []map[string]any{
+				{"bidder": map[string]any{"name_raw": "落选候选丙"}},
+			},
+		},
+	}
+	names := unitWinnerNames(unit)
+	if len(names) != 1 || names[0] != "实际中标公司" {
+		t.Fatalf("expected only actual winner in unitWinnerNames, got %v", names)
+	}
+	candOnly := api.FactUnit{
+		Candidates: []string{"落选候选甲"},
+		Fields: map[string]any{
+			"candidates": []any{map[string]any{"bidder": map[string]any{"name_raw": "落选候选乙"}}},
+		},
+	}
+	if got := unitWinnerNames(candOnly); len(got) != 0 {
+		t.Fatalf("expected candidate-only unit to have zero winner names, got %v", got)
+	}
+}

@@ -254,9 +254,16 @@ def _extract_candidate_names_and_brands(content: dict[str, Any]) -> tuple[tuple[
             b = br.get("bidder")
             if br.get("stage") == "candidate" and isinstance(b, dict) and b.get("name_raw"):
                 candidates.append(str(b["name_raw"]))
+            for aitem in br.get("awarded_items") or ():
+                if isinstance(aitem, dict) and isinstance(aitem.get("brand"), dict) and aitem["brand"].get("value"):
+                    brands.append(str(aitem["brand"]["value"]))
         for item in lot.get("items") or ():
-            if isinstance(item, dict) and isinstance(item.get("brand"), dict) and item["brand"].get("value"):
-                brands.append(str(item["brand"]["value"]))
+            if isinstance(item, dict) and isinstance(item.get("brand_required"), dict) and item["brand_required"].get("value"):
+                brands.append(str(item["brand_required"]["value"]))
+    if isinstance(content.get("contract"), dict):
+        for citem in content["contract"].get("items") or ():
+            if isinstance(citem, dict) and isinstance(citem.get("brand"), dict) and citem["brand"].get("value"):
+                brands.append(str(citem["brand"]["value"]))
     return tuple(candidates), tuple(brands)
 
 

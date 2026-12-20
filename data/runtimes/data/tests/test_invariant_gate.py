@@ -74,6 +74,10 @@ def gate_dbs():
                 up_sql = sql_path.read_text(encoding="utf-8").split("-- +goose Down")[0]
                 up_sql = up_sql.replace("${MIAOQIA_DB_APP_ROLE}", f"{search['name']}_app")
                 sc.execute(up_sql)
+            for sql_path in sorted((REPO / "services/subsystems/search/publicmigrations").glob("*.sql")):
+                up_sql = sql_path.read_text(encoding="utf-8").split("-- +goose Down")[0]
+                up_sql = up_sql.replace("${MIAOQIA_DB_APP_ROLE}", f"{search['name']}_app")
+                sc.execute(up_sql)
         yield {
             "dom": dom["owner"],
             "evd": evd["owner"],

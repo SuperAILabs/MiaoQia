@@ -142,7 +142,11 @@ func (s *Service) PageComposite(ctx context.Context, objectID, viewName, signalI
 	if preparer, ok := s.Public.(interface {
 		PrepareSectionCache(context.Context, string) context.Context
 	}); ok {
-		ctx = preparer.PrepareSectionCache(ctx, "")
+		cacheSec := ""
+		if slices.Contains(reqSections, "parent_projects") {
+			cacheSec = "parent_projects"
+		}
+		ctx = preparer.PrepareSectionCache(ctx, cacheSec)
 	}
 	obj, err := s.resolve(ctx, objectID, v.basis)
 	if err != nil {
@@ -236,7 +240,11 @@ func (s *Service) BatchObjects(ctx context.Context, input BatchObjectsInput, raw
 	if preparer, ok := s.Public.(interface {
 		PrepareSectionCache(context.Context, string) context.Context
 	}); ok {
-		ctx = preparer.PrepareSectionCache(ctx, "")
+		cacheSec := ""
+		if slices.Contains(reqSections, "parent_projects") {
+			cacheSec = "parent_projects"
+		}
+		ctx = preparer.PrepareSectionCache(ctx, cacheSec)
 	}
 
 	items := make([]BatchObjectItem, 0, len(input.ObjectIDs))

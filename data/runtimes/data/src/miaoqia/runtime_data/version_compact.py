@@ -269,11 +269,6 @@ class S3ArchiveSink:
         return f"s3://{self.bucket}/{self.prefix}"
 
 
-def _table_exists(cur: psycopg.Cursor, table_name: str) -> bool:
-    cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{table_name}",))
-    return bool(cur.fetchone()[0])
-
-
 def _table_size_bytes(cur: psycopg.Cursor, table_name: str) -> int:
     cur.execute("SELECT pg_total_relation_size(%s::regclass)::bigint", (f"public.{table_name}",))
     return int(cur.fetchone()[0])
@@ -298,11 +293,8 @@ def _check_res_guard(res_dsn: str | None) -> dict[str, int] | None:
     with psycopg.connect(res_dsn, autocommit=True) as conn, conn.cursor() as cur:
         counts: dict[str, int] = {}
         for tbl in ("res_cases", "res_reports"):
-            if _table_exists(cur, tbl):
-                cur.execute(f"SELECT count(*)::bigint FROM public.{tbl}")
-                counts[tbl] = int(cur.fetchone()[0])
-            else:
-                counts[tbl] = 0
+            cur.execute(f"SELECT count(*)::bigint FROM public.{tbl}")
+            counts[tbl] = int(cur.fetchone()[0])
     if any(v > 0 for v in counts.values()):
         raise RuntimeError(f"Refusing historical version compaction while research records exist: {counts}")
     return counts
@@ -358,12 +350,8 @@ def _populate_dom_keep_temp_table(conn: psycopg.Connection) -> None:
                 "SELECT notice_id AS fact_id, source_base_version AS version FROM dom_enrichment_receipts",
             ),
         )
-        seen_tables: dict[str, bool] = {}
-        for tbl, sql in optional_queries:
-            if tbl not in seen_tables:
-                seen_tables[tbl] = _table_exists(cur, tbl)
-            if seen_tables[tbl]:
-                unions.append(sql)
+        for _, sql in optional_queries:
+            unions.append(sql)
 
         cur.execute("DROP TABLE IF EXISTS pg_temp._c1_dom_keep")
         union_sql = "\nUNION\n".join(f"({q.strip()})" for q in unions)
@@ -455,10 +443,8 @@ def _populate_evd_keep_temp_table(
             ORDER BY snapshot_id, created_at DESC, id DESC
             """,
         ]
-        if _table_exists(cur, "evd_enrichments"):
-            unions.append("SELECT revision_ref AS revision_id FROM public.evd_enrichments WHERE revision_ref IS NOT NULL")
-        if _table_exists(cur, "evd_boq_parse_runs"):
-            unions.append("SELECT revision_id FROM public.evd_boq_parse_runs WHERE revision_id IS NOT NULL")
+        unions.append("SELECT revision_ref AS revision_id FROM public.evd_enrichments WHERE revision_ref IS NOT NULL")
+        unions.append("SELECT revision_id FROM public.evd_boq_parse_runs WHERE revision_id IS NOT NULL")
 
         if active_extractor_refs:
             cur.execute("DROP TABLE IF EXISTS pg_temp._c1_active_ext")
@@ -547,28 +533,26 @@ def _populate_ev_ref_keep_table_streaming(
                 """,
                 (ev_pat,),
             )
-        if _table_exists(cur, "evd_boq_parse_runs"):
-            cur.execute(
-                """
-                INSERT INTO pg_temp._c1_ev_ref_keep_stage (ev_id)
-                SELECT m[1]
-                FROM public.evd_boq_parse_runs b
-                CROSS JOIN LATERAL regexp_matches(COALESCE(b.extracted_rows::text, ''), %s, 'g') AS m
-                """,
-                (ev_pat,),
-            )
+        cur.execute(
+            """
+            INSERT INTO pg_temp._c1_ev_ref_keep_stage (ev_id)
+            SELECT m[1]
+            FROM public.evd_boq_parse_runs b
+            CROSS JOIN LATERAL regexp_matches(COALESCE(b.extracted_rows::text, ''), %s, 'g') AS m
+            """,
+            (ev_pat,),
+        )
 
         # 2) Stream dom + ent references in bounded chunks via COPY FROM STDIN
         with cur.copy("COPY pg_temp._c1_ev_ref_keep_stage (ev_id) FROM STDIN") as cp:
             with psycopg.connect(dom_owner_dsn, autocommit=False) as dom_conn:
                 dom_conn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 try:
-                    with dom_conn.cursor() as dcur:
-                        has_al = _table_exists(dcur, "dom_award_lines")
-                        has_abl = _table_exists(dcur, "dom_award_brand_lines")
-                        has_aiq = _table_exists(dcur, "dom_award_item_quotes")
-                        has_se = _table_exists(dcur, "dom_notice_search_enrichments")
-                        has_er = _table_exists(dcur, "dom_enrichment_receipts")
+                    has_al = True
+                    has_abl = True
+                    has_aiq = True
+                    has_se = True
+                    has_er = True
                     if dom_kept_only:
                         _populate_dom_keep_temp_table(dom_conn)
                         _stream_ev_matches_to_copy(
@@ -666,9 +650,8 @@ def _populate_ev_ref_keep_table_streaming(
             with psycopg.connect(ent_owner_dsn, autocommit=False) as ent_conn:
                 ent_conn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 try:
-                    with ent_conn.cursor() as ncur:
-                        has_ov = _table_exists(ncur, "ent_organization_versions")
-                        has_om = _table_exists(ncur, "ent_public_org_mentions")
+                    has_ov = True
+                    has_om = True
                     if has_ov:
                         _stream_ev_matches_to_copy(
                             ent_conn,
@@ -807,22 +790,6 @@ def _plan_table_compaction(
     include_archive_estimate: bool = True,
 ) -> dict[str, Any]:
     with conn.cursor() as cur:
-        if not _table_exists(cur, table_name):
-            return {
-                "database": db_name,
-                "table": table_name,
-                "exists": False,
-                "total_rows": 0,
-                "keep_rows": 0,
-                "prunable_rows": 0,
-                "current_bytes": 0,
-                "estimated_live_bytes": 0,
-                "estimated_reclaim_bytes": 0,
-                "estimated_archive_bytes": 0,
-                "missing_fk_indexes": [],
-                "free_disk_bytes": _disk_free_bytes(disk_path),
-                "headroom_ok": True,
-            }
         cur.execute(
             f"SELECT count(*)::bigint, count(*) FILTER (WHERE {predicate_sql})::bigint FROM public.{table_name} t"
         )
@@ -1003,7 +970,7 @@ def _delete_and_vacuum_single_table(
                     )
                 cur.execute(f"ALTER TABLE public.{table_name} DISABLE TRIGGER {trigger_name}")
                 cleared_cleaning_runs = 0
-                if db_name == "evd" and table_name == "evd_extraction_revisions" and _table_exists(cur, "evd_cleaning_runs"):
+                if db_name == "evd" and table_name == "evd_extraction_revisions":
                     cur.execute("""
                         UPDATE public.evd_cleaning_runs cr
                         SET revision_id = NULL

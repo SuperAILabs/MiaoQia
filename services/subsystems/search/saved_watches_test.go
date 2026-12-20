@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	searchcontract "github.com/superailabs/miaoqia/services/contracts/apis/search"
+	"github.com/superailabs/miaoqia/services/kernel/authz"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/kernel/runtime"
 	"github.com/superailabs/miaoqia/services/subsystems/search/api"
@@ -1063,5 +1064,38 @@ func TestSavedWatchPatchQueryChangeClearsStaleHitsAndUnretractsBackfill(t *testi
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected PATCH with null sort/group_by to succeed (200), got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+type waveAWatchAuthz struct {
+	allow bool
+	err   error
+}
+
+func (a waveAWatchAuthz) Check(_ context.Context, r authz.Request) (bool, error) {
+	if r.Relation != "can_search_public" {
+		return false, fmt.Errorf("unexpected relation: %s", r.Relation)
+	}
+	return a.allow, a.err
+}
+
+func TestSavedWatchEnforcesCanSearchPublic(t *testing.T) {
+	userCtx := reqctx.With(context.Background(), reqctx.Context{
+		Tenant:    "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA",
+		Cell:      "cell-01",
+		Purpose:   "interactive",
+		Principal: reqctx.Principal{ID: "usr_ext_collab", Kind: "user"},
+	})
+	svcDenied := newSavedWatchService(nil, withWatchAuthorizer(waveAWatchAuthz{allow: false}))
+	if _, err := svcDenied.List(userCtx, ""); err == nil {
+		t.Fatal("expected List denied without can_search_public")
+	} else if we, ok := err.(*watchError); !ok || we.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 watchError, got %#v", err)
+	}
+	svcDown := newSavedWatchService(nil, withWatchAuthorizer(waveAWatchAuthz{err: fmt.Errorf("fga down")}))
+	if _, err := svcDown.List(userCtx, ""); err == nil {
+		t.Fatal("expected List fail-closed on authorizer error")
+	} else if we, ok := err.(*watchError); !ok || we.Status != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 watchError, got %#v", err)
 	}
 }

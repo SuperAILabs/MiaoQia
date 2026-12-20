@@ -16,9 +16,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/superailabs/miaoqia/services/kernel/authz"
 	"github.com/superailabs/miaoqia/services/kernel/db"
 	"github.com/superailabs/miaoqia/services/kernel/ids"
 	"github.com/superailabs/miaoqia/services/kernel/reqctx"
+	identityapi "github.com/superailabs/miaoqia/services/subsystems/identity/api"
 )
 
 const (
@@ -291,11 +293,18 @@ func withWatchLogger(l *slog.Logger) savedWatchOption {
 	}
 }
 
+func withWatchAuthorizer(a identityapi.Authorizer) savedWatchOption {
+	return func(s *savedWatchService) {
+		s.authz = a
+	}
+}
+
 type savedWatchService struct {
 	db         *db.DB
 	now        func() time.Time
 	backfiller WatchBackfiller
 	log        *slog.Logger
+	authz      identityapi.Authorizer
 }
 
 func newSavedWatchService(database *db.DB, opts ...savedWatchOption) *savedWatchService {
@@ -317,6 +326,28 @@ func watchUserContext(ctx context.Context) (reqctx.Context, error) {
 		return rc, &watchError{Status: http.StatusForbidden, Code: "invalid_tenant_context"}
 	}
 	if rc.Principal.Kind != "user" || strings.TrimSpace(rc.Principal.ID) == "" {
+		return rc, &watchError{Status: http.StatusForbidden, Code: "forbidden"}
+	}
+	return rc, nil
+}
+
+func (s *savedWatchService) userContext(ctx context.Context) (reqctx.Context, error) {
+	rc, err := watchUserContext(ctx)
+	if err != nil {
+		return rc, err
+	}
+	if s.authz == nil {
+		return rc, nil
+	}
+	ok, err := s.authz.Check(ctx, authz.Request{
+		Subject:  authz.Subject(rc.Principal),
+		Relation: "can_search_public",
+		Object:   "tenant:" + rc.Tenant,
+	})
+	if err != nil {
+		return rc, &watchError{Status: http.StatusServiceUnavailable, Code: "identity_unavailable"}
+	}
+	if !ok {
 		return rc, &watchError{Status: http.StatusForbidden, Code: "forbidden"}
 	}
 	return rc, nil
@@ -917,7 +948,7 @@ func (s *savedWatchService) tx(ctx context.Context, fn func(pgx.Tx) error) error
 }
 
 func (s *savedWatchService) List(ctx context.Context, statusFilter string) ([]savedWatch, error) {
-	rc, err := watchUserContext(ctx)
+	rc, err := s.userContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -957,7 +988,7 @@ func (s *savedWatchService) List(ctx context.Context, statusFilter string) ([]sa
 }
 
 func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (savedWatch, error) {
-	rc, err := watchUserContext(ctx)
+	rc, err := s.userContext(ctx)
 	if err != nil {
 		return savedWatch{}, err
 	}
@@ -1086,7 +1117,7 @@ func (s *savedWatchService) Create(ctx context.Context, in createWatchInput) (sa
 }
 
 func (s *savedWatchService) Get(ctx context.Context, watchID string) (savedWatch, error) {
-	rc, err := watchUserContext(ctx)
+	rc, err := s.userContext(ctx)
 	if err != nil {
 		return savedWatch{}, err
 	}
@@ -1113,7 +1144,7 @@ func (s *savedWatchService) Get(ctx context.Context, watchID string) (savedWatch
 }
 
 func (s *savedWatchService) Update(ctx context.Context, watchID string, in updateWatchInput) (savedWatch, error) {
-	rc, err := watchUserContext(ctx)
+	rc, err := s.userContext(ctx)
 	if err != nil {
 		return savedWatch{}, err
 	}
@@ -1357,7 +1388,7 @@ WHERE sea_watch_hits.status = 'retracted'`,
 }
 
 func (s *savedWatchService) Delete(ctx context.Context, watchID string) error {
-	rc, err := watchUserContext(ctx)
+	rc, err := s.userContext(ctx)
 	if err != nil {
 		return err
 	}
@@ -1403,7 +1434,7 @@ func decodeHitsCursor(rawCursor, watchID string) (time.Time, string, error) {
 }
 
 func (s *savedWatchService) ListHits(ctx context.Context, watchID string, limit int, cursor string, since *time.Time) (savedWatchHitPage, error) {
-	rc, err := watchUserContext(ctx)
+	rc, err := s.userContext(ctx)
 	if err != nil {
 		return savedWatchHitPage{}, err
 	}

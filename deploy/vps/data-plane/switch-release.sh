@@ -22,6 +22,15 @@ for sub in bin venv src; do
   fi
 done
 
+# Normalize copied-venv Python shebangs to the stable `current` symlink and clear stale bytecode.
+sed -i -E "1s|^#!${BASE_DIR}/releases/[^/]+/venv/bin/python$|#!${BASE_DIR}/current/venv/bin/python|" "${TARGET}"/venv/bin/*
+find "${TARGET}/venv/lib" -path "*/site-packages/miaoqia/*" -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
+if grep -l "/releases/" "${TARGET}/venv/bin/"* 2>/dev/null; then
+  echo "FAIL: leftover release-pinned shebangs in ${TARGET}/venv/bin/" >&2
+  exit 1
+fi
+echo "ZERO_LEFTOVER_SHEBANGS target=${TARGET}"
+
 # Stop batch cleaner unit/timer cleanly before swapping symlinks so no job runs on stale code.
 systemctl stop miaoqia-data-cleaner.timer 2>/dev/null || true
 systemctl stop miaoqia-data-cleaner.service 2>/dev/null || true
@@ -84,6 +93,11 @@ for unit in "${UNITS[@]}"; do
       echo "FAIL: ${unit} pid=${pid} has deleted mapped library/binary" >&2
       FAILED=1
     fi
+  fi
+  cmdline="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+  if [[ "$cmdline" == *"${BASE_DIR}/releases/"* && "$cmdline" != *"${TARGET}"* ]]; then
+    echo "FAIL: ${unit} pid=${pid} cmdline references wrong release: ${cmdline}" >&2
+    FAILED=1
   fi
 done
 

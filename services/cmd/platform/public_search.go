@@ -172,6 +172,7 @@ func bindPublicSearchQuery(env *runtime.Env, index *search.PublicOpenSearch) err
 	auth := publicSearchAuthority{
 		reader:      reader,
 		discovery:   discovery,
+		authorizer:  identity,
 		canonCache:  newFactCanonCache(2048),
 		healthCache: newSourceHealthCache(45 * time.Second),
 	}
@@ -183,6 +184,7 @@ func bindPublicSearchQuery(env *runtime.Env, index *search.PublicOpenSearch) err
 	if err != nil {
 		return err
 	}
+	env.Bindings.Provide(identityapi.AuthorizerBinding, identity)
 	env.Bindings.Provide(identityapi.SessionBinding, resolver)
 	env.Bindings.Provide(searchapi.PublicSearchBinding, searcher)
 	env.Bindings.Provide(searchapi.PublicAnalyticsBinding, analyzer)
