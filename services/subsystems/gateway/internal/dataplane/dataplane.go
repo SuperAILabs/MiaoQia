@@ -1047,6 +1047,7 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 		if memErr != nil {
 			return nil, memErr
 		}
+		enrichSummaryBudgetAndMaxPriceFromMembers(item, members)
 		if shouldEnrichSummaryFromNoticeRefs(f.raw, item) {
 			if err := enrichSummaryFromNoticeRefsWithLotContext(item, members, true, f.raw["lots"]); err != nil {
 				return nil, err
@@ -2267,6 +2268,79 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	if _, exists := item["max_price"]; !exists && allLotsHaveMaxPrice && len(lotMaxPrices) > 0 {
 		if summed, ok := sumSameCurrencyMoney(lotMaxPrices); ok {
 			item["max_price"] = summed
+		}
+	}
+}
+
+func extractNoticeMoney(raw map[string]any, key string) (map[string]any, bool) {
+	if raw == nil {
+		return nil, false
+	}
+	if m, ok := raw[key].(map[string]any); ok {
+		if val, ok := m["value"].(string); ok && strings.TrimSpace(val) != "" {
+			return m, true
+		}
+	}
+	rawLots, _ := raw["lots"].([]any)
+	if len(rawLots) == 1 {
+		if lot0, ok := rawLots[0].(map[string]any); ok {
+			if m, ok := lot0[key].(map[string]any); ok {
+				if val, ok := m["value"].(string); ok && strings.TrimSpace(val) != "" {
+					return m, true
+				}
+			}
+		}
+		return nil, false
+	}
+	if len(rawLots) > 1 {
+		vals := make([]map[string]any, 0, len(rawLots))
+		for _, l := range rawLots {
+			lot, ok := l.(map[string]any)
+			if !ok {
+				return nil, false
+			}
+			m, ok := lot[key].(map[string]any)
+			if !ok {
+				return nil, false
+			}
+			val, ok := m["value"].(string)
+			if !ok || strings.TrimSpace(val) == "" {
+				return nil, false
+			}
+			vals = append(vals, m)
+		}
+		return sumSameCurrencyMoney(vals)
+	}
+	return nil, false
+}
+
+// enrichSummaryBudgetAndMaxPriceFromMembers fills missing project-level budget and max_price
+// from linked member notices (latest-first) without touching winners/award_amount.
+func enrichSummaryBudgetAndMaxPriceFromMembers(item map[string]any, members []*fact) {
+	_, hasBudget := item["budget"]
+	_, hasMaxPrice := item["max_price"]
+	if hasBudget && hasMaxPrice {
+		return
+	}
+	for i := len(members) - 1; i >= 0; i-- {
+		n := members[i]
+		if n == nil {
+			continue
+		}
+		if !hasBudget {
+			if b, ok := extractNoticeMoney(n.raw, "budget"); ok {
+				item["budget"] = b
+				hasBudget = true
+			}
+		}
+		if !hasMaxPrice {
+			if mp, ok := extractNoticeMoney(n.raw, "max_price"); ok {
+				item["max_price"] = mp
+				hasMaxPrice = true
+			}
+		}
+		if hasBudget && hasMaxPrice {
+			break
 		}
 	}
 }

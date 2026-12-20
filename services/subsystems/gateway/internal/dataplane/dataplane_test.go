@@ -3522,5 +3522,79 @@ func TestPrepareSectionCacheBatchesMemberReadsOnceAndOmitsMissingMember(t *testi
 	}
 }
 
+func TestProjectSummaryEnrichesBudgetAndMaxPriceFromMembersWithoutStaleWinners(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_a")
+	t1 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+
+	// Case 1: announced project lacking top-level budget/max_price inherits max_price from tender member.
+	f.versions[ntc1] = []map[string]any{{
+		"id": ntc1, "version": 1, "info_domain": "INF-PROC", "recorded_at": t1.Format(time.RFC3339),
+		"notice_type": "tender",
+		"title":       text("某项目招标公告"),
+		"rights_tags": []any{"public:sichuan-ggzy"},
+		"max_price":   map[string]any{"value": "2560000", "currency": "CNY"},
+	}}
+	f.versions[pp] = []map[string]any{{
+		"id": pp, "version": 1, "info_domain": "INF-PROC", "recorded_at": t1.Format(time.RFC3339),
+		"stage": "announced", "title": text("某项目"),
+		"buyer":       map[string]any{"name_raw": "某市人民医院"},
+		"rights_tags": []any{"public:sichuan-ggzy"},
+		"notice_ids":  []any{ntc1},
+		"notice_refs": []any{map[string]any{"id": ntc1, "version": 1}},
+	}}
+	obj := api.Object{ID: pp, Type: "procurement_project", InfoDomain: "INF-PROC"}
+	sum1, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || sum1.Status != "ok" || len(sum1.Items) != 1 {
+		t.Fatalf("case 1 summary failed: %+v err=%v", sum1, err)
+	}
+	mp1, ok := sum1.Items[0]["max_price"].(map[string]any)
+	if !ok || mp1["value"] != "2560000" {
+		t.Fatalf("expected max_price.value=2560000, got %+v", sum1.Items[0]["max_price"])
+	}
+
+	// Case 2: reopened announced project inherits Round-2 budget without leaking Round-1 contract winners/award_amount.
+	f.versions[ntc1] = []map[string]any{{
+		"id": ntc1, "version": 1, "info_domain": "INF-PROC", "recorded_at": t1.Format(time.RFC3339),
+		"notice_type": "contract",
+		"title":       text("某项目合同公告"),
+		"rights_tags": []any{"public:sichuan-ggzy"},
+		"contract": map[string]any{
+			"supplier": map[string]any{"name_raw": "旧中标供应商有限公司"},
+			"amount":   map[string]any{"value": "999000", "currency": "CNY"},
+		},
+	}}
+	f.versions[ntc2] = []map[string]any{{
+		"id": ntc2, "version": 1, "info_domain": "INF-PROC", "recorded_at": t2.Format(time.RFC3339),
+		"notice_type": "tender",
+		"title":       text("某项目（二次）招标公告"),
+		"rights_tags": []any{"public:sichuan-ggzy"},
+		"budget":      map[string]any{"value": "1500000", "currency": "CNY"},
+	}}
+	f.versions[pp] = []map[string]any{{
+		"id": pp, "version": 1, "info_domain": "INF-PROC", "recorded_at": t2.Format(time.RFC3339),
+		"stage": "announced", "title": text("某项目"),
+		"buyer":       map[string]any{"name_raw": "某市人民医院"},
+		"rights_tags": []any{"public:sichuan-ggzy"},
+		"notice_ids":  []any{ntc1, ntc2},
+		"notice_refs": []any{map[string]any{"id": ntc1, "version": 1}, map[string]any{"id": ntc2, "version": 1}},
+	}}
+	sum2, err := p.Section(ctx, api.SectionRequest{Object: obj, Section: "summary", Basis: current, Limit: 20})
+	if err != nil || sum2.Status != "ok" || len(sum2.Items) != 1 {
+		t.Fatalf("case 2 summary failed: %+v err=%v", sum2, err)
+	}
+	bgt2, ok := sum2.Items[0]["budget"].(map[string]any)
+	if !ok || bgt2["value"] != "1500000" {
+		t.Fatalf("expected budget.value=1500000, got %+v", sum2.Items[0]["budget"])
+	}
+	if _, hasW := sum2.Items[0]["winners"]; hasW {
+		t.Fatalf("reopened announced project must not leak stale Round-1 winners: %+v", sum2.Items[0]["winners"])
+	}
+	if _, hasA := sum2.Items[0]["award_amount"]; hasA {
+		t.Fatalf("reopened announced project must not leak stale Round-1 award_amount: %+v", sum2.Items[0]["award_amount"])
+	}
+}
+
 
 
