@@ -27,6 +27,7 @@ from miaoqia.domain_intelligence.domain.award_lines import (
     resolve_cluster_line_activity,
     stage_for_notice_type,
 )
+from miaoqia.domain_intelligence.domain.project_lots import LotKeyCanonicalizer
 from miaoqia.entity_graph.domain.procurement_mentions import (
     profile_key_for,
     public_org_id_for as ent_public_org_id_for,
@@ -77,12 +78,26 @@ def _base_fact(
 
 
 def test_canonical_lot_key_and_stage_mapping():
-    assert canonical_lot_key(None) == "1"
-    assert canonical_lot_key("01") == "1"
-    assert canonical_lot_key("第2标段") == "2"
-    assert canonical_lot_key("标包三") == "3"
-    assert canonical_lot_key("lot:B") == "B"
-    assert canonical_lot_key("phase:02") == "phase:2"
+    cases = [
+        (None, "1"),
+        ("01", "1"),
+        ("第2标段", "2"),
+        ("标包三", "3"),
+        ("lot:B", "B"),
+        ("phase:02", "phase:2"),
+        ("采购包1", "1"),
+        ("采购包2", "2"),
+        ("合同包3", "3"),
+        ("品目包1", "1"),
+        ("子包2", "2"),
+        ("整包", "1"),
+        ("默认", "1"),
+        ("不分包", "1"),
+        ("A-1标段", "A-1"),
+    ]
+    for raw, expected in cases:
+        assert canonical_lot_key(raw) == expected
+        assert canonical_lot_key(raw) == LotKeyCanonicalizer.canonical_lot_key(raw)
 
     assert stage_for_notice_type("contract") == ("contract", 3)
     assert stage_for_notice_type("award") == ("award", 2)
@@ -91,6 +106,63 @@ def test_canonical_lot_key_and_stage_mapping():
     assert stage_for_notice_type("framework") == ("tender", 0)
     assert stage_for_notice_type("amendment") == ("other", -1)
     assert stage_for_notice_type("failure") == ("other", -1)
+
+
+def test_cluster_supersession_canonicalizes_purchase_pack_lots():
+    ev_w = ids.new("ev")
+    award_fact = _base_fact(
+        notice_type="award",
+        lots=[
+            {
+                "lot_key": "采购包1",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "深圳市甲公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "5980000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                }],
+            },
+            {
+                "lot_key": "采购包2",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "深圳市乙公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "3439600", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                }],
+            },
+        ],
+    )
+    contract_fact_1 = _base_fact(
+        notice_type="contract",
+        lots=[{"lot_key": "1"}],
+        contract={
+            "suppliers": [{"name_raw": "深圳市甲公司", "prov": {"evidence_ref": ev_w}}],
+            "amount": {"value": "5980000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+        },
+    )
+    contract_fact_2 = _base_fact(
+        notice_type="contract",
+        lots=[{"lot_key": "2"}],
+        contract={
+            "suppliers": [{"name_raw": "深圳市乙公司", "prov": {"evidence_ref": ev_w}}],
+            "amount": {"value": "3439600", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+        },
+    )
+    cid = "pcl_pack_supersede"
+    rows = (
+        extract_award_lines(award_fact, source_id="guangdong-ggzy", cluster_id=cid)
+        + extract_award_lines(contract_fact_1, source_id="guangdong-ggzy", cluster_id=cid)
+        + extract_award_lines(contract_fact_2, source_id="guangdong-ggzy", cluster_id=cid)
+    )
+    resolved = resolve_cluster_line_activity(rows)
+    active = [r for r in resolved if r["is_project_active"]]
+    assert len(active) == 2
+    assert sorted(r["lot_key_norm"] for r in active) == ["1", "2"]
+    assert all(r["stage"] == "contract" for r in active)
+    assert sum(r["effective_amount_cny"] for r in active) == Decimal("9419600.00")
 
 
 def test_extract_award_lines_solo_and_consortium_pro_rata():

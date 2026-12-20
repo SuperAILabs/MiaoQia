@@ -34,6 +34,7 @@ from .notice_projection import (
     extract_brand_entries,
     extract_notice_current,
 )
+from .project_lots import LotKeyCanonicalizer
 
 _CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 EV_ID_RE = re.compile(r"^ev_[0-9A-HJKMNP-TV-Z]{26}$")
@@ -43,25 +44,12 @@ _HEADER_OR_EXPERT_NOISE_RE = re.compile(
 )
 _MAINTENANCE_SVC_RE = re.compile(r"维保|维修保养|维护保养|保修服务|运维服务")
 _EXPLICIT_LOT1_NAME_RE = re.compile(
-    r"(?:^|[\s(\[（【\-—_:：])(?:第?\s*0*[1一Ⅰ]\s*(?:标段|标包|分包|包件|标项|包)|(?:标段|标包|分包|包件|标项|包)\s*0*[1一ⅠA](?![0-9A-Za-z]))"
+    r"(?:^|[\s(\[（【\-—_:：])(?:第?\s*0*[1一Ⅰ]\s*(?:采购包|合同包|品目包|子包|标段|标包|分包|包件|标项|包)|(?:采购包|合同包|品目包|子包|标段|标包|分包|包件|标项|包)\s*0*[1一ⅠA](?![0-9A-Za-z]))"
 )
 _HYPHEN_LOT_KEY_RE = re.compile(
-    r"(?:[A-Za-z]{1,12}[-_])0*([1-9]\d{0,2})\s*(?:标段|标包|分包|包件|标项)"
+    r"(?:[A-Za-z]{1,12}[-_])0*([1-9]\d{0,2})\s*(?:采购包|合同包|品目包|子包|标段|标包|分包|包件|标项)"
 )
 _ALNUM_LOT_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_-]*\d+[A-Z0-9_-]*$")
-
-_UNPARTITIONED_LOT_KEYS = frozenset({"1", "01", "0", "all", "default", "unpartitioned"})
-_LOT_TOKEN_MAP = {
-    "一": "1", "Ⅰ": "1", "二": "2", "Ⅱ": "2", "三": "3", "Ⅲ": "3",
-    "四": "4", "Ⅳ": "4", "五": "5", "Ⅴ": "5", "六": "6", "Ⅵ": "6",
-    "七": "7", "Ⅶ": "7", "八": "8", "Ⅷ": "8", "九": "9", "Ⅸ": "9",
-    "十": "10", "Ⅹ": "10",
-}
-_CANON_LOT_KEY_RE = re.compile(
-    r"^(?:第\s*)?([0-9一二三四五六七八九十ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包|分包|包件|标项|包)?$"
-    r"|^(?:标段|标包|分包|包件|标项|包)\s*([0-9A-Za-z一二三四五六七八九十ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)$"
-    r"|^([A-Za-z0-9_-]+)(?:标段|标包|分包|包件|标项|包)$"
-)
 
 _TENDER_STAGE_NOTICE_TYPES = frozenset({
     "tender",
@@ -77,37 +65,9 @@ _TENDER_STAGE_NOTICE_TYPES = frozenset({
 })
 
 
-def _normalize_lot_num(raw: str) -> str:
-    s = raw.strip().upper()
-    if s in _LOT_TOKEN_MAP:
-        return _LOT_TOKEN_MAP[s]
-    if s.isdigit():
-        return str(int(s))
-    if len(s) >= 2 and s[0] == "十":
-        return "1" + (_LOT_TOKEN_MAP.get(s[1:], s[1:]) if len(s) == 2 else s[1:])
-    if len(s) == 2 and s[1] == "十" and s[0] in _LOT_TOKEN_MAP:
-        return _LOT_TOKEN_MAP[s[0]] + "0"
-    return s
-
-
 def canonical_lot_key(raw_key: object) -> str:
-    """Normalize lot identifiers across stages and sources (e.g. '第1标段'/'01' -> '1')."""
-    s = _canon.to_halfwidth_ascii(str(raw_key or "").strip()).strip()
-    if not s or s.lower() in _UNPARTITIONED_LOT_KEYS:
-        return "1"
-    if s.startswith("phase:") and "|sub:" not in s:
-        return f"phase:{_normalize_lot_num(s.split(':', 1)[1])}"
-    if s.startswith("zone:") and "|sub:" not in s:
-        return f"zone:{_normalize_lot_num(s.split(':', 1)[1])}"
-    if s.startswith(("sub:", "phase:", "zone:")) or "|sub:" in s:
-        return s
-    if s.startswith(("seg:", "lot:", "code:")):
-        s = s.split(":", 1)[1].strip()
-    m = _CANON_LOT_KEY_RE.fullmatch(s)
-    if m:
-        tok = m.group(1) or m.group(2) or m.group(3)
-        return _normalize_lot_num(tok)
-    return s.upper() if re.fullmatch(r"[A-Za-z0-9_-]+", s) else s
+    """Normalize lot identifiers across stages and sources (delegated to LotKeyCanonicalizer SSOT)."""
+    return LotKeyCanonicalizer.canonical_lot_key(raw_key)
 
 
 def award_line_id_for(
