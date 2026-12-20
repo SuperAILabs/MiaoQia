@@ -3671,6 +3671,23 @@ def _next_unused_resolution_rule(conn, notice_id: str, notice_version: int, base
     return f"{base_rule}#r{idx}"
 
 
+def _bootstrap_core_title(title_val: str, notice_type: str | None) -> str:
+    core = normalize_core_title(title_val)
+    if (
+        len(core) < 8
+        and notice_type in (
+            "tender", "candidate", "award", "contract",
+            "prequalification", "inquiry", "consultation", "negotiation", "single_source",
+        )
+        and ("【" in title_val or "[" in title_val)
+    ):
+        unwrapped = title_val.replace("【", "").replace("】", "").replace("[", "").replace("]", "")
+        cand = normalize_core_title(unwrapped)
+        if len(cand) > len(core):
+            return cand
+    return core
+
+
 def _bootstrap_cluster_project(
     conn,
     revision,
@@ -3766,7 +3783,7 @@ def _bootstrap_cluster_project(
             raw_uscc = n_attrs["uscc"]
             raw_code_str = ((notice.get("project_code") or {}).get("value") or "").strip()
             valid_code = _valid_project_code_obj(notice.get("project_code"))
-            core_title = normalize_core_title(n_attrs["title_val"])
+            core_title = _bootstrap_core_title(n_attrs["title_val"], notice.get("notice_type"))
             if raw_buyer_name and not raw_uscc and len(raw_buyer_name.encode("utf-8")) > MAX_BUYER_NAME_BYTES:
                 continue
             if raw_code_str and len(raw_code_str.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
@@ -3848,7 +3865,11 @@ def _bootstrap_cluster_project(
                 m["fact_id"],
             ),
         )[0]
-        raw_cot = anchor["code_norm"] or normalize_core_title(anchor["title_val"]) or anchor["fact_id"]
+        raw_cot = (
+            anchor["code_norm"]
+            or _bootstrap_core_title(anchor["title_val"], anchor["content"].get("notice_type"))
+            or anchor["fact_id"]
+        )
         if len(raw_cot.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
             raw_cot = "h:" + hashlib.sha256(raw_cot.encode("utf-8")).hexdigest()[:32]
         code_or_title_key = raw_cot

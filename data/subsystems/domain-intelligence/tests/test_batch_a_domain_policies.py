@@ -616,3 +616,20 @@ def test_ws2b_consortium_lead_key_contract_supersede_and_multi_contract_sum():
     assert amt is not None and amt["value"] == "11000000"
 
 
+def test_bootstrap_core_title_unwraps_central_soe_brackets():
+    from miaoqia.domain_intelligence.application.projects import _bootstrap_core_title
+
+    t1 = "（谈判采购）【四川省会东县多功能绿色浮选厂（年处理100万吨低品位磷矿）项目工程勘察钻探服务/7140-PS202612200234】采购公告"
+    got1 = _bootstrap_core_title(t1, "tender")
+    assert "四川省会东县多功能绿色浮选厂" in got1 and len(got1) >= 20
+
+    t2 = "【华能上海分公司上海电力检修公司2027年度机组检修维护借工框架协议服务】招标公告"
+    assert _bootstrap_core_title(t2, "tender") == "华能上海分公司上海电力检修公司2027年度机组检修维护借工框架协议服务"
+
+    assert _bootstrap_core_title("【招标公告】", "tender") == ""
+
+    t_amd = "（询比采购）【河南骏化合成氨10月-雾化喷头两套/7272-PS202610150174】采购变更公告（第5号）"
+    assert _bootstrap_core_title(t_amd, "amendment") == ""
+
+
+
