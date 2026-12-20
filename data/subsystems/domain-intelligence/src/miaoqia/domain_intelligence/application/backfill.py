@@ -38,6 +38,7 @@ from .projects import (
     _no_conflicting_uscc,
     _selected_title_member,
     _sync_notices_current_project,
+    _synth_project_members,
     _valid_project_code_obj,
     _write_project,
     aggregate_notice,
@@ -625,22 +626,25 @@ def _project_needs_refresh(prev: dict, members: list[dict], project_id: str) -> 
     if not members:
         return False, None
     ordered = _sorted_project_members(members)
-    _, round_members = _active_round_members_for(ordered)
+    synth_members = _synth_project_members(ordered)
+    _, round_members = _active_round_members_for(synth_members)
     selected = _selected_title_member(round_members)
     rev_holder = selected if isinstance(selected.get("revision_ref"), str) else next(
-        (m for m in ordered if isinstance(m.get("revision_ref"), str)),
+        (m for m in synth_members if isinstance(m.get("revision_ref"), str)),
         None,
     )
     if rev_holder is None:
         return False, None
-    new_body = _build_project_body(ordered, project_id, prev=prev)
+    new_body = _build_project_body(synth_members, project_id, prev=prev)
     if not (
         isinstance((new_body.get("title") or {}).get("value"), str)
         and (isinstance(new_body.get("buyer"), dict) or not isinstance(prev.get("buyer"), dict))
     ):
         return False, None
     old_body = {k: v for k, v in prev.items() if k not in META}
-    return new_body != old_body, rev_holder
+    new_rights = sorted({tag for n in synth_members for tag in (n.get("rights_tags") or ()) if isinstance(tag, str)})
+    old_rights = sorted(t for t in (prev.get("rights_tags") or ()) if isinstance(t, str))
+    return (new_body != old_body) or (new_rights != old_rights), rev_holder
 
 
 def refresh_projects(

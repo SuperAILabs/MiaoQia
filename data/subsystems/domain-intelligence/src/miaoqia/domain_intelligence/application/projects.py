@@ -1529,7 +1529,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
         for gk, ge in grouped.items():
             if gk == "k:all" or len(ge["_winners"]) < 2:
                 continue
-            aw_members = [tm for tm in touching[gk] if tm.get("notice_type") == "award"]
+            aw_members = [tm for tm in touching[gk] if tm.get("notice_type") in ("award", "contract")]
             if not aw_members:
                 continue
             pairs = {p for w in ge["_winners"] if (p := _win_dedupe_pair(w)) is not None}
@@ -1568,8 +1568,15 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     ge = grouped[gk]
                     if unscoped["_notice_award"] is None and ge["_notice_award"] is not None:
                         unscoped["_notice_award"] = ge["_notice_award"]
+                    for c_amt, c_dec in ge["_contract_amts"]:
+                        amt_k = (c_amt.get("currency"), _format_decimal_str(c_dec))
+                        if amt_k not in unscoped["_contract_amt_seen"]:
+                            unscoped["_contract_amt_seen"].add(amt_k)
+                            unscoped["_contract_amts"].append((c_amt, c_dec))
                     ge["_winners"] = []
                     ge["_notice_award"] = None
+                    ge["_contract_amts"].clear()
+                    ge["_contract_amt_seen"].clear()
 
     if len(grouped) >= 2 and "k:1" in grouped:
         k1_entry = grouped["k:1"]
@@ -4816,6 +4823,16 @@ def aggregate_notice(
                   method=link_method, confidence=link_confidence, status="confirmed")
 
 
+def _synth_project_members(members: list[dict]) -> list[dict]:
+    """Filter out staged/revoked members when >=1 active member exists, preserving pure-staged clusters."""
+    excluded_sources = load_default_excluded_sources()
+    excluded_tags = {f"public:{s}" for s in excluded_sources}
+    if not excluded_tags:
+        return members
+    active_members = [m for m in members if not (set(m.get("rights_tags") or ()) & excluded_tags)]
+    return active_members if active_members and len(active_members) < len(members) else members
+
+
 def _write_project(
     conn,
     revision,
@@ -4835,13 +4852,7 @@ def _write_project(
         {m["id"]: m for m in [*members, notice]}.values(),
         key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
     )
-    excluded_sources = load_default_excluded_sources()
-    excluded_tags = {f"public:{s}" for s in excluded_sources}
-    if excluded_tags:
-        active_members = [m for m in members if not (set(m.get("rights_tags") or ()) & excluded_tags)]
-        synth_members = active_members if active_members and len(active_members) < len(members) else members
-    else:
-        synth_members = members
+    synth_members = _synth_project_members(members)
     eff_body_prev = prev if body_prev is ... else body_prev
     body = _build_project_body(synth_members, project_id, prev=eff_body_prev)
     rights = sorted({tag for n in synth_members for tag in n["rights_tags"]})

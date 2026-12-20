@@ -3662,6 +3662,113 @@ def test_write_project_excludes_staged_members_from_mixed_rights_tags(monkeypatc
     assert req_fids == [active_m["id"]]
 
 
+def test_contract_broadcast_multi_winner_collapses_into_all_lot():
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+    from miaoqia.kernel import ids
+
+    ev = ids.new("ev")
+    prov = {"evidence_ref": ev, "method": "rule", "extractor": "test", "confidence": 0.95}
+    base = {
+        "version": 1,
+        "notice_type": "contract",
+        "buyer": {"name_raw": "合肥市公安局特巡警支队", "prov": prov},
+        "location": {"code": "340100", "prov": prov},
+        "rights_tags": ["public:anhui-government-procurement-spa"],
+        "classification": "public",
+    }
+    br1 = {
+        "stage": "award",
+        "is_winner": True,
+        "price_kind": "total",
+        "bidder": {"name_raw": "安徽福泽汽车服务有限公司", "prov": prov},
+        "price": {"value": "2057.65", "currency": "CNY", "prov": prov},
+    }
+    br2 = {
+        "stage": "award",
+        "is_winner": True,
+        "price_kind": "total",
+        "bidder": {"name_raw": "安徽大联合汽车服务有限公司", "prov": prov},
+        "price": {"value": "8437.55", "currency": "CNY", "prov": prov},
+    }
+    m1 = {
+        **base,
+        "id": ids.new("ntc"),
+        "title": {"value": "车辆维保项目合同1", "prov": prov},
+        "published_at": {"value": "2026-11-21T00:00:00+08:00", "prov": prov},
+        "observed_at": "2026-11-21T01:00:00Z",
+        "lots": [
+            {"lot_key": "标项一", "name": {"value": "第1包", "prov": prov}, "bid_results": [br1]},
+            {"lot_key": "标项二", "name": {"value": "工时费率", "prov": prov}, "bid_results": [br1]},
+            {"lot_key": "标项三", "name": {"value": "材料费率", "prov": prov}, "bid_results": [br1]},
+        ],
+        "contract": {
+            "supplier": {"name_raw": "安徽福泽汽车服务有限公司", "prov": prov},
+            "amount": {"value": "2057.65", "currency": "CNY", "prov": prov},
+        },
+    }
+    m2 = {
+        **base,
+        "id": ids.new("ntc"),
+        "title": {"value": "车辆维保项目合同2", "prov": prov},
+        "published_at": {"value": "2026-11-22T00:00:00+08:00", "prov": prov},
+        "observed_at": "2026-11-22T01:00:00Z",
+        "lots": [
+            {"lot_key": "1", "name": {"value": "第1包", "prov": prov}, "bid_results": [br2]},
+            {"lot_key": "2", "name": {"value": "材料费率", "prov": prov}, "bid_results": [br2]},
+            {"lot_key": "3", "name": {"value": "工时费率", "prov": prov}, "bid_results": [br2]},
+        ],
+        "contract": {
+            "supplier": {"name_raw": "安徽大联合汽车服务有限公司", "prov": prov},
+            "amount": {"value": "8437.55", "currency": "CNY", "prov": prov},
+        },
+    }
+    pp = _build_project_body([m1, m2], "pp_" + "C" * 26)
+    non_all_winners = [l for l in pp["lots"] if str(l.get("lot_key")) != "all" and l.get("winners")]
+    assert non_all_winners == []
+    all_lot = [l for l in pp["lots"] if str(l.get("lot_key")) == "all"]
+    assert len(all_lot) == 1
+    assert len(all_lot[0]["winners"]) == 2
+    assert float(pp["award_amount"]["value"]) == 10495.2
+
+
+def test_project_needs_refresh_detects_mixed_staged_rights_tags(monkeypatch):
+    from miaoqia.domain_intelligence.application import backfill as bf_mod, projects as proj_mod
+    from miaoqia.kernel import ids
+
+    monkeypatch.setattr(proj_mod, "load_default_excluded_sources", lambda: frozenset({"guangxi-government-procurement"}))
+    ev = ids.new("ev")
+    prov = {"evidence_ref": ev, "method": "rule", "extractor": "test", "confidence": 0.95}
+    active_m = {
+        "id": ids.new("ntc"),
+        "version": 1,
+        "revision_ref": ids.new("exr"),
+        "notice_type": "tender",
+        "title": {"value": "广西某设备采购项目招标公告", "prov": prov},
+        "buyer": {"name_raw": "广西某医院", "prov": prov},
+        "location": {"code": "450100", "prov": prov},
+        "published_at": {"value": "2026-12-07T10:00:00Z", "prov": prov},
+        "observed_at": "2026-12-07T10:05:00Z",
+        "rights_tags": ["public:guangxi-ggzy"],
+        "classification": "public",
+    }
+    staged_m = {
+        **active_m,
+        "id": ids.new("ntc"),
+        "revision_ref": ids.new("exr"),
+        "rights_tags": ["public:guangxi-government-procurement"],
+    }
+    prev_body = proj_mod._build_project_body([active_m], "pp_" + "R" * 26)
+    prev = {
+        **prev_body,
+        "id": "pp_" + "R" * 26,
+        "version": 1,
+        "rights_tags": ["public:guangxi-ggzy", "public:guangxi-government-procurement"],
+    }
+    changed, selected = bf_mod._project_needs_refresh(prev, [active_m, staged_m], "pp_" + "R" * 26)
+    assert changed is True
+    assert selected is not None and selected["id"] == active_m["id"]
+
+
 
 
 
