@@ -2715,7 +2715,15 @@ def check_inv07_parity_replay_and_smoke(
                 hit_eff = summary.get("project_effective_amount_cny")
                 dos_eff_raw = sum_item.get("effective_amount_cny")
                 if dos_eff_raw is None:
-                    for money_key in ("award_amount", "budget", "max_price"):
+                    aw_val = sum_item.get("award_amount")
+                    if isinstance(aw_val, dict) and str(aw_val.get("currency") or "CNY").upper() == "CNY" and aw_val.get("value") is not None:
+                        dos_eff_raw = aw_val.get("value")
+                if dos_eff_raw is None and dos_stage == "candidate_published":
+                    cr1 = sum_item.get("candidate_rank1_amount_cny")
+                    if isinstance(cr1, (int, float)) and not isinstance(cr1, bool) and cr1 > 0:
+                        dos_eff_raw = cr1
+                if dos_eff_raw is None:
+                    for money_key in ("budget", "max_price"):
                         mval = sum_item.get(money_key)
                         if isinstance(mval, dict) and str(mval.get("currency") or "CNY").upper() == "CNY" and mval.get("value") is not None:
                             dos_eff_raw = mval.get("value")

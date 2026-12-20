@@ -37,6 +37,7 @@ from miaoqia.sdk.title_parser import (
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
 from .award_line_sync import AwardLineProjectSyncService
+from .source_catalog import load_default_excluded_sources
 from ..domain.bidder_merge import BidderMergePolicy
 from ..domain.clustering import _STAGE_BUCKET_BY_TYPE, _extract_orig_ref_hints, _extract_sequence_batch_token
 from ..domain.lifecycle import (
@@ -4834,12 +4835,19 @@ def _write_project(
         {m["id"]: m for m in [*members, notice]}.values(),
         key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
     )
+    excluded_sources = load_default_excluded_sources()
+    excluded_tags = {f"public:{s}" for s in excluded_sources}
+    if excluded_tags:
+        active_members = [m for m in members if not (set(m.get("rights_tags") or ()) & excluded_tags)]
+        synth_members = active_members if active_members and len(active_members) < len(members) else members
+    else:
+        synth_members = members
     eff_body_prev = prev if body_prev is ... else body_prev
-    body = _build_project_body(members, project_id, prev=eff_body_prev)
-    rights = sorted({tag for n in members for tag in n["rights_tags"]})
+    body = _build_project_body(synth_members, project_id, prev=eff_body_prev)
+    rights = sorted({tag for n in synth_members for tag in n["rights_tags"]})
     deriv_parts: list[object] = [
         RULE,
-        [(n["id"], n["version"]) for n in members],
+        [(n["id"], n["version"]) for n in synth_members],
         fingerprint({"body": body, "rights_tags": rights}),
     ]
     if extra_derivation_key is not None:
@@ -4865,13 +4873,13 @@ def _write_project(
                             derivation_key=derivation, rights_tags=rights, compare_evidence=True, defer_closure=True,
                             force_write=force_write)
     if project:
-        for member in members:
+        for member in synth_members:
             conn.execute(text("INSERT INTO dom_project_dependencies VALUES (:p,:v,:n,:nv)"),
                          {"p": project_id, "v": project["version"], "n": member["id"], "nv": member["version"]})
         from . import requirements
         from miaoqia.evidence.api import Unbound
         try:
-            closure = requirements.members(conn, members)
+            closure = requirements.members(conn, synth_members)
         except Unbound:
             pass  # Legacy members stay local-only until explicit, proven backfill.
         else:

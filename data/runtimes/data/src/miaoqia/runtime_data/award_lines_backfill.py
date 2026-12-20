@@ -31,6 +31,9 @@ def _resolve_excluded_sources(packs_dir: str, acq_dsn: str, *, allow_default_pac
 
     eff_packs = packs_dir.strip() if packs_dir else ""
     if eff_packs:
+        sources_yaml = Path(eff_packs) / "information_domains/procurement/sources.yaml"
+        if not sources_yaml.is_file():
+            raise FileNotFoundError(f"invalid --packs directory (missing sources.yaml): {eff_packs}")
         _active, staged = load_source_catalog_sets(eff_packs)
         excluded.update(staged)
         explicit = True

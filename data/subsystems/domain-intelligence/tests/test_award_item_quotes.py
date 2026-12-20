@@ -131,6 +131,57 @@ def test_unit_normalization_and_zero_fabrication_comparability() -> None:
     )
     assert bundled["is_comparable_unit_price"] is False
 
+    # 6. Mass/volume units on equipment categories are rejected unless consumable item
+    fert = evaluate_comparability(
+        item_name="45%氯化钾复合肥",
+        brand_canonical=None,
+        model_norm=None,
+        spec_raw=None,
+        quantity_value=Decimal("10"),
+        quantity_unit_norm="吨",
+        raw_unit_price_cny=Decimal("3320"),
+        unit_price_unit_norm="吨",
+        total_price_cny=Decimal("33200"),
+        unit_price_evidence_ref="ev_" + "F" * 26,
+        total_price_evidence_ref=None,
+        categories=["industrial_equipment"],
+    )
+    assert fert["is_comparable_unit_price"] is False
+    assert fert["comparability_reason"] == "equipment_mass_volume_unit_mismatch"
+
+    oxygen = evaluate_comparability(
+        item_name="萨迦县干部职工用氧项目采购",
+        brand_canonical=None,
+        model_norm=None,
+        spec_raw=None,
+        quantity_value=Decimal("100"),
+        quantity_unit_norm="升",
+        raw_unit_price_cny=Decimal("8.4"),
+        unit_price_unit_norm="升",
+        total_price_cny=Decimal("840"),
+        unit_price_evidence_ref="ev_" + "G" * 26,
+        total_price_evidence_ref=None,
+        categories=["medical_equipment"],
+    )
+    assert oxygen["is_comparable_unit_price"] is False
+    assert oxygen["comparability_reason"] == "equipment_mass_volume_unit_mismatch"
+
+    reagent = evaluate_comparability(
+        item_name="生化检测试剂",
+        brand_canonical="迈瑞",
+        model_norm="BS800",
+        spec_raw=None,
+        quantity_value=Decimal("2"),
+        quantity_unit_norm="升",
+        raw_unit_price_cny=Decimal("500"),
+        unit_price_unit_norm="升",
+        total_price_cny=Decimal("1000"),
+        unit_price_evidence_ref="ev_" + "H" * 26,
+        total_price_evidence_ref=None,
+        categories=["medical_equipment"],
+    )
+    assert reagent["is_comparable_unit_price"] is True
+
 
 def test_extract_body_item_quotes_handles_award_and_contract_items() -> None:
     fid_aw = ids.new("ntc")

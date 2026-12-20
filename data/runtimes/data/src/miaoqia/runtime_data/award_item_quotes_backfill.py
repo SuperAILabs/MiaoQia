@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from pathlib import Path
 import sys
 
 from miaoqia.domain_intelligence.application.award_item_quotes import backfill_body_item_quotes
@@ -27,6 +28,9 @@ def _resolve_excluded_sources(packs_dir: str, acq_dsn: str) -> frozenset[str]:
 
     excluded = set(load_default_excluded_sources(packs_dir or None))
     if packs_dir.strip():
+        sources_yaml = Path(packs_dir.strip()) / "information_domains/procurement/sources.yaml"
+        if not sources_yaml.is_file():
+            raise FileNotFoundError(f"invalid --packs directory (missing sources.yaml): {packs_dir}")
         _active, staged = load_source_catalog_sets(packs_dir.strip())
         excluded.update(staged)
     if acq_dsn.strip():

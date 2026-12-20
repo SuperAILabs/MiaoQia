@@ -3588,6 +3588,80 @@ def test_r30_multilot_lot1_preserved_and_broadcast_winners_collapsed() -> None:
     assert int(float(sparse_pp["award_amount"]["value"])) == 600000
 
 
+def test_write_project_excludes_staged_members_from_mixed_rights_tags(monkeypatch):
+    from types import SimpleNamespace
+    from miaoqia.domain_intelligence.application import projects as proj_mod
+    from miaoqia.kernel import ids
+
+    captured: dict = {}
+
+    def _fake_write_version(conn, revision, body, **kwargs):
+        captured["body"] = body
+        captured["rights_tags"] = kwargs.get("rights_tags")
+        return {"id": kwargs["fact_id"], "version": 1, "rights_tags": kwargs["rights_tags"], **body}
+
+    dep_fids: list[str] = []
+    req_fids: list[str] = []
+
+    class _FakeExec:
+        def first(self):
+            return None
+
+        def mappings(self):
+            return self
+
+        def one_or_none(self):
+            return None
+
+    class _FakeConn:
+        def execute(self, stmt, params=None):
+            s = str(stmt)
+            if "dom_project_dependencies" in s and isinstance(params, dict) and "n" in params:
+                dep_fids.append(params["n"])
+            if "dom_version_requirements" in s and isinstance(params, dict) and "i" in params:
+                req_fids.append(params["i"])
+            return _FakeExec()
+
+    monkeypatch.setattr(proj_mod, "load_default_excluded_sources", lambda: frozenset({"guangxi-government-procurement"}))
+    monkeypatch.setattr(proj_mod, "write_version", _fake_write_version)
+    monkeypatch.setattr(proj_mod, "_emit", lambda *args, **kwargs: None)
+    monkeypatch.setattr("miaoqia.domain_intelligence.application.requirements.put", lambda *args, **kwargs: None)
+
+    ev = ids.new("ev")
+    rev = SimpleNamespace(id=ids.new("exr"), snapshot_id=ids.new("snp"), source_id="guangxi-ggzy")
+    active_m = {
+        "id": ids.new("ntc"),
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "广西某设备采购项目招标公告", "prov": {"evidence_ref": ev}},
+        "buyer": {"name_raw": "广西某医院", "prov": {"evidence_ref": ev}},
+        "location": {"code": "450100", "prov": {"evidence_ref": ev}},
+        "published_at": {"value": "2026-12-07T10:00:00Z", "prov": {"evidence_ref": ev}},
+        "observed_at": "2026-12-07T10:05:00Z",
+        "rights_tags": ["public:guangxi-ggzy"],
+        "classification": "public",
+    }
+    staged_m = {
+        **active_m,
+        "id": ids.new("ntc"),
+        "rights_tags": ["public:guangxi-government-procurement"],
+    }
+    proj_mod._write_project(
+        _FakeConn(),
+        rev,
+        active_m,
+        "pp_" + "M" * 26,
+        [active_m, staged_m],
+        None,
+        "guangxi-ggzy",
+        "k1",
+    )
+    assert captured["rights_tags"] == ["public:guangxi-ggzy"]
+    assert captured["body"]["notice_ids"] == [active_m["id"]]
+    assert dep_fids == [active_m["id"]]
+    assert req_fids == [active_m["id"]]
+
+
 
 
 

@@ -422,13 +422,17 @@ def find_multilot_award_conservation_violations(
                 if len(violations) >= limit:
                     break
                 continue
-            # 2. Check award_amount conservation when >=2 priced non-all lots exist with uniform CNY currency.
+            # 2. Check award_amount conservation across ALL priced CNY lots[] (matching projects.py:_pick_project_award_amount),
+            #    and verify any priced lot_key='all' does NOT duplicate the sum of >=2 named non_all lots.
             pp_aw = content.get("award_amount") if isinstance(content.get("award_amount"), dict) else None
             if pp_aw and pp_aw.get("currency", "CNY") == "CNY" and pp_aw.get("value") is not None:
-                lot_sum = Decimal(0)
+                all_lot_sum = Decimal(0)
+                non_all_sum = Decimal(0)
+                all_key_val = Decimal(0)
+                non_all_priced_cnt = 0
                 priced_cnt = 0
                 all_cny = True
-                for l in non_all_lots:
+                for l in lots:
                     la = l.get("award_amount")
                     if not isinstance(la, dict) or la.get("value") is None:
                         continue
@@ -440,19 +444,36 @@ def find_multilot_award_conservation_violations(
                     except (InvalidOperation, ValueError):
                         continue
                     if dv > 0:
-                        lot_sum += dv
+                        all_lot_sum += dv
                         priced_cnt += 1
+                        if str(l.get("lot_key") or "").strip().lower() == "all":
+                            all_key_val += dv
+                        else:
+                            non_all_sum += dv
+                            non_all_priced_cnt += 1
+                if all_cny and non_all_priced_cnt >= 2 and all_key_val > 0 and non_all_sum > 0:
+                    dup_tol = max(Decimal("1.0"), non_all_sum * Decimal("0.01"))
+                    if abs(all_key_val - non_all_sum) <= dup_tol:
+                        violations.append({
+                            "project_id": str(pid),
+                            "kind": "all_lot_duplicates_named_lots",
+                            "all_lot_amount": str(all_key_val),
+                            "non_all_lot_sum": str(non_all_sum),
+                        })
+                        if len(violations) >= limit:
+                            break
+                        continue
                 if all_cny and priced_cnt >= 2:
                     try:
                         pp_val = Decimal(str(pp_aw["value"]))
                     except (InvalidOperation, ValueError):
                         pp_val = Decimal(0)
-                    if pp_val > 0 and abs(pp_val - lot_sum) > Decimal("1.0"):
+                    if pp_val > 0 and abs(pp_val - all_lot_sum) > Decimal("1.0"):
                         violations.append({
                             "project_id": str(pid),
                             "kind": "award_amount_conservation",
                             "pp_award_amount": str(pp_val),
-                            "lot_sum": str(lot_sum),
+                            "lot_sum": str(all_lot_sum),
                         })
                         if len(violations) >= limit:
                             break

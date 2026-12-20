@@ -95,6 +95,13 @@ _BUNDLED_OR_SERVICE_RE = re.compile(
 )
 _SMALL_PACK_UNITS: frozenset[str] = frozenset({"盒", "支", "瓶", "包", "片"})
 _SMALL_PACK_UNVERIFIED_MAX_CNY = Decimal("100000")
+_MASS_VOLUME_UNITS: frozenset[str] = frozenset({"克", "千克", "吨", "升", "毫升"})
+_EQUIPMENT_CATEGORIES: frozenset[str] = frozenset({
+    "medical_equipment", "it_software", "security_weak_current", "office_equipment", "industrial_equipment",
+})
+_MASS_VOLUME_CONSUMABLE_ITEM_RE = re.compile(
+    r"试剂|气体|液体|药|油|粉|沙|石|钢|铁|铜|铝|管|线|缆|纸|胶|漆|煤|料|水|耗材|溶剂|溶液"
+)
 _MODEL_WS_RE = re.compile(r"[\s\-_/]+")
 _MODEL_ATT_PAREN_RE = re.compile(r"[（(]\s*(?:具体|详细)?详见[^)）]*[)）]")
 _MODEL_ATT_TAIL_RE = re.compile(r"[，,;；]\s*(?:其他|具体|详细)?详见.*$")
@@ -290,6 +297,7 @@ def evaluate_comparability(
     total_price_evidence_ref: str | None,
     is_multi_brand: bool = False,
     is_multi_model: bool = False,
+    categories: tuple[str, ...] | list[str] = (),
 ) -> dict[str, Any]:
     """Enforce zero-fabrication comparability rules (AGENTS.md Section 6).
 
@@ -297,6 +305,8 @@ def evaluate_comparability(
     """
     scope_blob = " ".join(x for x in (item_name, spec_raw or "") if x)
     is_bundled_text = bool(_BUNDLED_OR_SERVICE_RE.search(scope_blob))
+    is_equip_cat = bool(set(categories) & _EQUIPMENT_CATEGORIES)
+    is_mass_vol_consumable = bool(_MASS_VOLUME_CONSUMABLE_ITEM_RE.search(item_name))
 
     arithmetic_checked = False
     arithmetic_consistent: bool | None = None
@@ -360,6 +370,21 @@ def evaluate_comparability(
                 "arithmetic_checked": arithmetic_checked,
                 "arithmetic_consistent": arithmetic_consistent,
             }
+        if (
+            unit_price_unit_norm in _MASS_VOLUME_UNITS
+            and is_equip_cat
+            and not is_mass_vol_consumable
+        ):
+            return {
+                "unit_price_cny": raw_unit_price_cny,
+                "unit_price_unit_norm": unit_price_unit_norm,
+                "unit_price_evidence_ref": unit_price_evidence_ref,
+                "price_basis": "explicit_unit_price",
+                "is_comparable_unit_price": False,
+                "comparability_reason": "equipment_mass_volume_unit_mismatch",
+                "arithmetic_checked": arithmetic_checked,
+                "arithmetic_consistent": arithmetic_consistent,
+            }
         return {
             "unit_price_cny": raw_unit_price_cny,
             "unit_price_unit_norm": unit_price_unit_norm,
@@ -381,6 +406,21 @@ def evaluate_comparability(
             and not is_multi_model
             and not is_bundled_text
         ):
+            if (
+                quantity_unit_norm in _MASS_VOLUME_UNITS
+                and is_equip_cat
+                and not is_mass_vol_consumable
+            ):
+                return {
+                    "unit_price_cny": total_price_cny,
+                    "unit_price_unit_norm": quantity_unit_norm,
+                    "unit_price_evidence_ref": total_price_evidence_ref,
+                    "price_basis": "explicit_qty1_item_total",
+                    "is_comparable_unit_price": False,
+                    "comparability_reason": "equipment_mass_volume_unit_mismatch",
+                    "arithmetic_checked": True,
+                    "arithmetic_consistent": True,
+                }
             return {
                 "unit_price_cny": total_price_cny,
                 "unit_price_unit_norm": quantity_unit_norm,
@@ -710,6 +750,7 @@ def build_item_quote_row(
         total_price_evidence_ref=tp_ev,
         is_multi_brand=is_multi_brand,
         is_multi_model=is_multi_model,
+        categories=categories,
     )
     eff_up_unit_raw = (
         (up_unit_raw if not inherited_qty_unit else (qty_unit_raw or up_unit_raw))

@@ -213,10 +213,25 @@ def active_retender_after_award_stage(members: list[dict]) -> str | None:
         return None
     t_reopen = min(reopen_dts)
     if any(
-        effective_member_type(m) in ("award", "contract", "acceptance", "termination", "failure")
-        and (dt := member_order_dt(m)) is not None
-        and dt >= t_reopen
+        (
+            (effective_member_type(m) in ("award", "contract", "acceptance") and dt >= t_reopen)
+            or (
+                effective_member_type(m) in ("termination", "failure")
+                and (
+                    dt > t_reopen
+                    or (
+                        dt == t_reopen
+                        and bool(
+                            REBID_TITLE_RE.search(
+                                (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
+                            )
+                        )
+                    )
+                )
+            )
+        )
         for m in members
+        if (dt := member_order_dt(m)) is not None
     ):
         return None
     if any(
@@ -298,6 +313,8 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
             return "partially_accepted"
         return "accepted"
     if "contract" in types:
+        if (reopened := active_retender_after_award_stage(eff_members)) is not None:
+            return reopened
         return "contracted"
     if "award" in types:
         if (reopened := active_retender_after_award_stage(eff_members)) is not None:

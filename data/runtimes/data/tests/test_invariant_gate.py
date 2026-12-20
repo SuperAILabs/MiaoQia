@@ -3151,3 +3151,56 @@ def test_bearer_file_rotation_refreshes_on_401(tmp_path, monkeypatch):
     st2, _ = invariant_gate._gw_http_json("GET", "https://example.invalid/x", headers={"Authorization": "Bearer tok-rotated-2"}, bearer_file=str(tok_file))
     assert st2 == 401
     assert calls == ["Bearer tok-rotated-2"]
+
+
+def test_multilot_conservation_checks_all_lots_and_flags_all_duplicate(gate_dbs):
+    from miaoqia.runtime_data.quality_common import find_multilot_award_conservation_violations
+
+    dom_db = db.Database(gate_dbs["dom"])
+    try:
+        now = datetime.now(timezone.utc)
+        snp = ids.new("snp")
+        exr = ids.new("exr")
+        pp_ok = ids.new("pp")
+        pp_dup = ids.new("pp")
+        ok_doc = {
+            "stage": "awarded",
+            "rights_tags": ["public:shenzhen-ggzy"],
+            "award_amount": {"value": "15192000", "currency": "CNY"},
+            "lots": [
+                {"lot_key": "seg:1", "award_amount": {"value": "2182000", "currency": "CNY"}},
+                {"lot_key": "seg:2", "award_amount": {"value": "4180000", "currency": "CNY"}},
+                {"lot_key": "seg:3", "award_amount": {"value": "4300000", "currency": "CNY"}},
+                {"lot_key": "all", "award_amount": {"value": "4530000", "currency": "CNY"}},
+            ],
+        }
+        dup_doc = {
+            "stage": "awarded",
+            "rights_tags": ["public:shenzhen-ggzy"],
+            "award_amount": {"value": "12000000", "currency": "CNY"},
+            "lots": [
+                {"lot_key": "seg:1", "award_amount": {"value": "2000000", "currency": "CNY"}},
+                {"lot_key": "seg:2", "award_amount": {"value": "4000000", "currency": "CNY"}},
+                {"lot_key": "all", "award_amount": {"value": "6000000", "currency": "CNY"}},
+            ],
+        }
+        with psycopg.connect(gate_dbs["dom"]) as dc:
+            for pid, doc, sk in ((pp_ok, ok_doc, "ok"), (pp_dup, dup_doc, "dup")):
+                dc.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.procurement_project', 'shenzhen-ggzy', %s, 0, 1)",
+                    (pid, sk),
+                )
+                dc.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.4.0', %s, %s, '[\"/stage\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (pid, json.dumps(doc), "sha256:" + "a" * 64, snp, exr, now, now),
+                )
+            dc.commit()
+        with reqctx.use(reqctx.service("test")), dom_db.tx() as conn:
+            vs = find_multilot_award_conservation_violations(conn, excluded_sources=set(), limit=20)
+        assert len(vs) == 1
+        assert vs[0]["project_id"] == pp_dup
+        assert vs[0]["kind"] == "all_lot_duplicates_named_lots"
+    finally:
+        dom_db.close()

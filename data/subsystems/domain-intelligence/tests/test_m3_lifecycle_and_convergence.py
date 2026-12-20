@@ -228,3 +228,58 @@ def test_brand_allocation_policy_multi_brand_conservation():
     assert len(brand_lines) == 2
     brand_sum = sum(Decimal(str(b["award_amount_cny"])) for b in brand_lines)
     assert brand_sum == Decimal("1000000")
+
+
+def test_contract_with_same_day_termination_and_retender_reopens_to_announced():
+    from miaoqia.domain_intelligence.domain.lifecycle import compute_project_stage
+
+    members = [
+        {
+            "id": "ntc_1",
+            "notice_type": "tender",
+            "title": {"value": "某医院设备采购项目竞争性谈判公告"},
+            "published_at": {"value": "2026-11-27T00:00:00+08:00"},
+        },
+        {
+            "id": "ntc_2",
+            "notice_type": "contract",
+            "title": {"value": "某医院设备采购项目第二包合同公告"},
+            "published_at": {"value": "2026-11-27T00:00:00+08:00"},
+        },
+        {
+            "id": "ntc_3",
+            "notice_type": "termination",
+            "title": {"value": "某医院设备采购项目（第二包）终止公告"},
+            "published_at": {"value": "2026-12-04T00:00:00+08:00"},
+        },
+        {
+            "id": "ntc_4",
+            "notice_type": "tender",
+            "title": {"value": "某医院设备采购项目（二次）竞争性谈判公告"},
+            "published_at": {"value": "2026-12-04T00:00:00+08:00"},
+        },
+    ]
+    assert compute_project_stage(members) == "announced"
+
+    # A genuine post-reopen contract/termination keeps stage terminal ('contracted').
+    members_closed = [
+        *members,
+        {
+            "id": "ntc_5",
+            "notice_type": "termination",
+            "title": {"value": "某医院设备采购项目（二次）终止公告"},
+            "published_at": {"value": "2026-12-04T00:00:00+08:00"},
+        },
+    ]
+    assert compute_project_stage(members_closed) == "contracted"
+
+    members_later_term = [
+        *members,
+        {
+            "id": "ntc_6",
+            "notice_type": "failure",
+            "title": {"value": "某医院设备采购项目废标公告"},
+            "published_at": {"value": "2026-12-06T00:00:00+08:00"},
+        },
+    ]
+    assert compute_project_stage(members_later_term) == "contracted"
