@@ -63,6 +63,7 @@ from ..domain.notice_projection import (
     _LOT1_OR_UNIT_RAW_RE,
     _RESULT_AMEND_TITLE_RE,
     _TOTAL_INVEST_RAW_RE,
+    MAX_CNY_AMOUNT,
     TERMINAL_DEADLINE_NOTICE_TYPES,
     TERMINAL_PROJECT_STAGES,
     _cny_decimal,
@@ -785,7 +786,7 @@ def _merge_lot_member_fields(
                 br,
                 is_flattened_default_award=is_flattened_default_award,
             )
-    if isinstance(m.get("award_amount"), dict) and entry["_notice_award"] is None:
+    if isinstance(m.get("award_amount"), dict) and not _is_implausible_cny_money(m["award_amount"]) and entry["_notice_award"] is None:
         entry["_notice_award"] = m["award_amount"]
     contract = m.get("contract")
     if m.get("notice_type") == "contract" and isinstance(contract, dict) and len(m_lots) <= 1:
@@ -793,7 +794,13 @@ def _merge_lot_member_fields(
         sup_name = (sup.get("name_raw") or "").strip() if isinstance(sup, dict) else ""
         c_amt_raw = contract.get("amount")
         c_amt_rep = _repair_spaced_decimal_money(c_amt_raw) if isinstance(c_amt_raw, dict) else None
-        ctr_price = c_amt_rep if isinstance(c_amt_rep, dict) and contract.get("amount_kind") not in ("ceiling", "estimated") else None
+        ctr_price = (
+            c_amt_rep
+            if isinstance(c_amt_rep, dict)
+            and not _is_implausible_cny_money(c_amt_rep)
+            and contract.get("amount_kind") not in ("ceiling", "estimated")
+            else None
+        )
         ctr_pk = (
             contract.get("amount_kind")
             if contract.get("amount_kind") in ("total", "ceiling", "estimated") and isinstance(contract.get("amount_kind_prov"), dict)
@@ -838,19 +845,43 @@ def _format_decimal_str(d: Decimal) -> str:
     return val_str
 
 
+def _is_implausible_cny_money(obj: object) -> bool:
+    """Return True iff obj is a CNY (or untagged) money dict outside [0, MAX_CNY_AMOUNT] or non-finite."""
+    if not isinstance(obj, dict):
+        return False
+    cur = obj.get("currency")
+    if cur is not None and str(cur).strip() not in ("", "CNY"):
+        return False
+    raw_val = obj.get("value")
+    if raw_val is None:
+        return False
+    try:
+        dec = Decimal(str(raw_val).strip())
+    except (InvalidOperation, ValueError):
+        return False
+    return not dec.is_finite() or dec < Decimal(0) or dec > MAX_CNY_AMOUNT
+
+
 def _sum_distinct_contract_awards(contract_amts: list[tuple[dict, Decimal]]) -> dict | None:
     if not contract_amts:
         return None
     if len(contract_amts) == 1:
-        return contract_amts[0][0]
+        amt, dec = contract_amts[0]
+        if _is_implausible_cny_money(amt) or not dec.is_finite() or dec < Decimal(0):
+            return None
+        return amt
     currencies = {amt.get("currency") for amt, _ in contract_amts}
     if len(currencies) != 1 or None in currencies:
+        return None
+    if any(_is_implausible_cny_money(amt) or not dec.is_finite() or dec < Decimal(0) for amt, dec in contract_amts):
         return None
     first_prov = contract_amts[0][0].get("prov")
     if not isinstance(first_prov, dict):
         return None
     cur = next(iter(currencies))
     total = sum((dec for _, dec in contract_amts), Decimal(0))
+    if cur in ("", "CNY") and total > MAX_CNY_AMOUNT:
+        return None
     return {"value": _format_decimal_str(total), "currency": cur, "prov": first_prov}
 
 
@@ -861,20 +892,25 @@ def _sum_money_dicts(amts: list[dict]) -> dict | None:
     if not isinstance(first_prov, dict):
         return None
     if len(amts) == 1:
-        return amts[0]
+        return None if _is_implausible_cny_money(amts[0]) else amts[0]
     currencies = {a.get("currency") for a in amts}
     if len(currencies) != 1 or None in currencies:
         return None
+    cur = next(iter(currencies))
     total = Decimal(0)
     try:
         for a in amts:
+            if _is_implausible_cny_money(a):
+                return None
             val = Decimal(str(a["value"]))
             if not val.is_finite() or val < Decimal(0):
                 return None
             total += val
     except (InvalidOperation, KeyError, TypeError):
         return None
-    return {"value": _format_decimal_str(total), "currency": next(iter(currencies)), "prov": first_prov}
+    if cur in ("", "CNY") and total > MAX_CNY_AMOUNT:
+        return None
+    return {"value": _format_decimal_str(total), "currency": cur, "prov": first_prov}
 
 
 def _has_buyer(notice: dict | None) -> bool:

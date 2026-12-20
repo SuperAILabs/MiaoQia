@@ -632,4 +632,43 @@ def test_bootstrap_core_title_unwraps_central_soe_brackets():
     assert _bootstrap_core_title(t_amd, "amendment") == ""
 
 
+def test_contract_amount_over_50b_cny_not_promoted_to_project():
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+
+    ev = {"evidence_ref": "ev_" + "A" * 26, "confidence": 0.9, "method": "model", "extractor": "proc.llm-cleaner@0.8.0"}
+
+    def _contract_notice(nid: str, amount_val: str) -> dict:
+        return {
+            "id": nid,
+            "version": 1,
+            "snapshot_ref": "snp_" + "B" * 26,
+            "revision_ref": "exr_" + "C" * 26,
+            "rights_tags": ["public"],
+            "observed_at": "2026-12-11T04:00:00Z",
+            "published_at": {"value": "2026-12-11T04:00:00Z", "precision": "day", "prov": ev},
+            "notice_type": "contract",
+            "title": {"value": "四川省南充市营山县2026年中央财政国土绿化项目一标段合同公告", "prov": ev},
+            "buyer": {"name_raw": "营山县林业局", "prov": ev},
+            "contract": {
+                "id": "ctr_" + "D" * 26,
+                "supplier": {"name_raw": "四川烁骏建筑工程有限公司", "prov": ev},
+                "amount": {"value": amount_val, "currency": "CNY", "raw": amount_val, "prov": ev},
+            },
+            "lots": [{"lot_key": "1", "name": {"value": "一标段", "prov": ev}}],
+        }
+
+    pid = "pp_" + "E" * 26
+    bad_body = _build_project_body([_contract_notice("ntc_" + "1" * 26, "169892841500")], pid)
+    assert "award_amount" not in bad_body
+    assert "award_amount" not in bad_body["lots"][0]
+    assert bad_body["lots"][0]["winners"][0]["bidder"]["name_raw"] == "四川烁骏建筑工程有限公司"
+    assert "price" not in bad_body["lots"][0]["winners"][0]
+
+    good_body = _build_project_body([_contract_notice("ntc_" + "2" * 26, "16989284.15")], pid)
+    assert good_body["award_amount"]["value"] == "16989284.15"
+    assert good_body["lots"][0]["award_amount"]["value"] == "16989284.15"
+    assert good_body["lots"][0]["winners"][0]["price"]["value"] == "16989284.15"
+
+
+
 
