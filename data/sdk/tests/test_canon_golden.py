@@ -839,3 +839,10 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
     assert canon.derive_trading_system(None, source_id="national-public-resources", procurement_category="goods") is None
     assert canon.derive_trading_system(None, source_id="some-commercial-bank-portal", procurement_category="goods") is None
     assert canon.derive_trading_system(None, source_id="national-public-resources", buyer_name="中国移动通信集团有限公司") == "soe_procurement"
+    assert canon.derive_trading_system(
+        None,
+        source_id="national-public-resources",
+        method="single_source",
+        title="中国移动某省分公司设备单一来源采购公告",
+        buyer_name="中国移动通信集团有限公司",
+    ) == "soe_procurement"

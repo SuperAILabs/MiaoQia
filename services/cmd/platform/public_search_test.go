@@ -4965,6 +4965,20 @@ func TestR30EffectiveTradingSystemAuthorityParity(t *testing.T) {
 	if nprGoods.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, TradingSystem: "government_procurement"}, ref) {
 		t.Fatal("expected bare goods on national-public-resources with empty raw TradingSystem NOT to match government_procurement")
 	}
+
+	soeSingle := publicFactFields{
+		NoticeType: "single_source",
+		Method:     "single_source",
+		RightsTags: []string{"public:national-public-resources"},
+		Title:      contracts.Text{Value: "中国移动某省分公司设备单一来源采购公告"},
+		Buyer:      &publicOrgField{NameRaw: "中国移动通信集团有限公司"},
+	}
+	if !soeSingle.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, TradingSystem: "soe_procurement"}, ref) {
+		t.Fatal("expected SOE buyer with single_source on national-public-resources to match soe_procurement")
+	}
+	if soeSingle.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, TradingSystem: "government_procurement"}, ref) {
+		t.Fatal("expected SOE buyer with single_source on national-public-resources NOT to match government_procurement")
+	}
 }
 
 

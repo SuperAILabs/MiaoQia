@@ -1378,15 +1378,15 @@ def derive_trading_system(
     pcode = (project_code or "").strip().upper()
     if pcode and any(pcode.startswith(pref) for pref in rules.gp_project_code_prefixes):
         return "government_procurement"
+    buyer = (buyer_name or "").strip()
+    if buyer and any(cue in buyer for cue in rules.soe_buyer_cues):
+        return "soe_procurement"
     meth = (method or "").strip().lower()
     if meth and meth in rules.gp_methods:
         return "government_procurement"
     t = (title or "").strip()
     if t and any(cue in t for cue in rules.gp_title_cues):
         return "government_procurement"
-    buyer = (buyer_name or "").strip()
-    if buyer and any(cue in buyer for cue in rules.soe_buyer_cues):
-        return "soe_procurement"
     if not sid or any(sub in sid for sub in rules.public_resource_source_substrings):
         pcat = (procurement_category or "").strip().lower()
         t_low = t.lower()

@@ -1839,6 +1839,10 @@ func DeriveTradingSystem(rawTradingSystem, sourceID, projectCode, method, procur
 			}
 		}
 	}
+	buyer := strings.TrimSpace(buyerName)
+	if buyer != "" && containsAnyCanonSubstr(buyer, taxTSRules.soeBuyerCues) {
+		return "soe_procurement"
+	}
 	meth := strings.ToLower(strings.TrimSpace(method))
 	if meth != "" && taxTSRules.gpMethods[meth] {
 		return "government_procurement"
@@ -1846,10 +1850,6 @@ func DeriveTradingSystem(rawTradingSystem, sourceID, projectCode, method, procur
 	t := strings.TrimSpace(title)
 	if t != "" && containsAnyCanonSubstr(t, taxTSRules.gpTitleCues) {
 		return "government_procurement"
-	}
-	buyer := strings.TrimSpace(buyerName)
-	if buyer != "" && containsAnyCanonSubstr(buyer, taxTSRules.soeBuyerCues) {
-		return "soe_procurement"
 	}
 	if sid == "" || containsAnyCanonSubstr(sid, taxTSRules.publicResourceSourceSubstrings) {
 		pcat := strings.ToLower(strings.TrimSpace(procurementCategory))

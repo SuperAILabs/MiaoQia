@@ -391,6 +391,7 @@ func TestTaxonomyM21Helpers(t *testing.T) {
 		{"", "national-public-resources", "", "", "goods", "", "", ""},
 		{"", "some-commercial-bank-portal", "", "", "goods", "", "", ""},
 		{"", "national-public-resources", "", "", "", "", "中国移动通信集团有限公司", "soe_procurement"},
+		{"", "national-public-resources", "", "single_source", "", "中国移动某省分公司设备单一来源采购公告", "中国移动通信集团有限公司", "soe_procurement"},
 	}
 	for _, tc := range tsCases {
 		if got := DeriveTradingSystem(tc.raw, tc.sid, tc.pcode, tc.meth, tc.pcat, tc.title, tc.buyer); got != tc.want {
