@@ -65,12 +65,13 @@ type TierCPolicy struct {
 
 // BrandsBundle holds Tier A brands, Tier B noise sets/patterns, and Tier C bounds.
 type BrandsBundle struct {
-	TierCPolicy           TierCPolicy `json:"tier_c_policy"`
-	StripTrailingPaiExemp []string    `json:"strip_trailing_pai_exempt"`
-	TierABrands           []BrandSpec `json:"tier_a_brands"`
-	TierBNoiseExact       []string    `json:"tier_b_noise_exact"`
-	TierBNoiseSubstrings  []string    `json:"tier_b_noise_substrings"`
-	TierBNoisePatterns    []string    `json:"tier_b_noise_patterns"`
+	TierCPolicy              TierCPolicy `json:"tier_c_policy"`
+	StripTrailingPaiExemp    []string    `json:"strip_trailing_pai_exempt"`
+	ConglomerateSharedBrands []string    `json:"conglomerate_shared_brands"`
+	TierABrands              []BrandSpec `json:"tier_a_brands"`
+	TierBNoiseExact          []string    `json:"tier_b_noise_exact"`
+	TierBNoiseSubstrings     []string    `json:"tier_b_noise_substrings"`
+	TierBNoisePatterns       []string    `json:"tier_b_noise_patterns"`
 }
 
 // OrgAliasSpec describes one canonical organization alias group.
@@ -251,24 +252,38 @@ type ProcurementCategoryRules struct {
 	GoodsExcludeTerms            []string          `json:"goods_exclude_terms"`
 }
 
+// TradingSystemDerivationRules holds declarative rules for deterministic trading_system derivation.
+type TradingSystemDerivationRules struct {
+	GPSourceSubstrings             []string `json:"gp_source_substrings"`
+	ConstructionSourceSubstrings   []string `json:"construction_source_substrings"`
+	SOESourceIDs                   []string `json:"soe_source_ids"`
+	PublicResourceSourceSubstrings []string `json:"public_resource_source_substrings"`
+	GPProjectCodePrefixes          []string `json:"gp_project_code_prefixes"`
+	GPMethods                      []string `json:"gp_methods"`
+	GPTitleCues                    []string `json:"gp_title_cues"`
+	SOEBuyerCues                   []string `json:"soe_buyer_cues"`
+	ConstructionTitleCues          []string `json:"construction_title_cues"`
+}
+
 // TaxonomyBundle holds all canonical procurement enum mappings and subject classifiers.
 type TaxonomyBundle struct {
-	NoticeTypes              EnumGroup                `json:"notice_types"`
-	ProcurementCategories    EnumGroup                `json:"procurement_categories"`
-	Methods                  EnumGroup                `json:"methods"`
-	MultiMethodAliases       map[string][]string      `json:"multi_method_aliases"`
-	MultiCategoryAliases     map[string][]string      `json:"multi_category_aliases"`
-	TradingSystems           EnumGroup                `json:"trading_systems"`
-	EvaluationMethods        EnumGroup                `json:"evaluation_methods"`
-	ProjectStages            EnumGroup                `json:"project_stages"`
-	SubjectCategories        SubjectCategoriesGroup   `json:"subject_categories"`
-	DisqualificationRules    DisqualificationRules    `json:"disqualification_rules"`
-	ITSubcategoryRules       ITSubcategoryRules       `json:"it_subcategory_rules"`
-	SMEPolicyRules           SMEPolicyRules           `json:"sme_policy_rules"`
-	OEMAuthRules             OEMAuthRules             `json:"oem_auth_rules"`
-	JunkLotNameRules         JunkLotNameRules         `json:"junk_lot_name_rules"`
-	CatalogCodeMappings      []CatalogCodeRule        `json:"catalog_code_mappings"`
-	ProcurementCategoryRules ProcurementCategoryRules `json:"procurement_category_rules"`
+	NoticeTypes              EnumGroup                    `json:"notice_types"`
+	ProcurementCategories    EnumGroup                    `json:"procurement_categories"`
+	Methods                  EnumGroup                    `json:"methods"`
+	MultiMethodAliases       map[string][]string          `json:"multi_method_aliases"`
+	MultiCategoryAliases     map[string][]string          `json:"multi_category_aliases"`
+	TradingSystems           EnumGroup                    `json:"trading_systems"`
+	EvaluationMethods        EnumGroup                    `json:"evaluation_methods"`
+	ProjectStages            EnumGroup                    `json:"project_stages"`
+	SubjectCategories        SubjectCategoriesGroup       `json:"subject_categories"`
+	DisqualificationRules    DisqualificationRules        `json:"disqualification_rules"`
+	ITSubcategoryRules       ITSubcategoryRules           `json:"it_subcategory_rules"`
+	SMEPolicyRules           SMEPolicyRules               `json:"sme_policy_rules"`
+	OEMAuthRules             OEMAuthRules                 `json:"oem_auth_rules"`
+	JunkLotNameRules         JunkLotNameRules             `json:"junk_lot_name_rules"`
+	CatalogCodeMappings      []CatalogCodeRule            `json:"catalog_code_mappings"`
+	ProcurementCategoryRules ProcurementCategoryRules     `json:"procurement_category_rules"`
+	TradingSystemDerivation  TradingSystemDerivationRules `json:"trading_system_derivation"`
 }
 
 var (

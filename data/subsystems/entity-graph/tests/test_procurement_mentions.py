@@ -1735,8 +1735,34 @@ def test_r30_single_owner_brand_manufacturer_fallback_grounded():
     mfrs = {(m.name_norm, m.evidence_ref) for m in mentions if m.role == "manufacturer"}
     assert ("奥林巴斯(北京)销售服务有限公司", ev_oly) in mfrs
     assert ("深圳市大疆创新科技有限公司", ev_dji) in mfrs
-    # Multi-owner conglomerate brand (GE) must NOT auto-attribute without explicit legal manufacturer name.
+    # Multi-owner / conglomerate shared brands (GE, 西门子, 飞利浦, 富士) must NOT auto-attribute without explicit legal manufacturer name.
     assert not any(ev == ev_ge for _, ev in mfrs)
+
+    # Batch F: non-medical notices with single-owner conglomerate brands (飞利浦, 富士, 西门子, GE) must also block Tier-A fallback.
+    ev_ph = ids.new("ev")
+    ev_fj = ids.new("ev")
+    ev_si = ids.new("ev")
+    ev_ge2 = ids.new("ev")
+    non_med_fact = _notice_base(notice_type="award", observed_at="2026-12-10T03:00:00Z")
+    non_med_fact["categories"] = ["office_supplies"]
+    non_med_fact["title"] = {"value": "办公照明及打印设备采购中标公告", "prov": {"evidence_ref": ev_ph}}
+    non_med_fact["lots"] = [{
+        "lot_key": "1",
+        "bid_results": [{
+            "stage": "award",
+            "is_winner": True,
+            "bidder": _org("某综合贸易有限公司"),
+            "awarded_items": [
+                {"brand": {"value": "飞利浦", "prov": {"evidence_ref": ev_ph}}},
+                {"brand": {"value": "富士", "prov": {"evidence_ref": ev_fj}}},
+                {"brand": {"value": "西门子", "prov": {"evidence_ref": ev_si}}},
+                {"brand": {"value": "GE", "prov": {"evidence_ref": ev_ge2}}},
+            ],
+        }],
+    }]
+    non_med_mentions = extract_procurement_org_mentions(non_med_fact, source_id="zhejiang-government-procurement")
+    non_med_mfrs = [m for m in non_med_mentions if m.role == "manufacturer"]
+    assert non_med_mfrs == []
 
 
 

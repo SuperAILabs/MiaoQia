@@ -128,6 +128,19 @@ class _CompiledProcurementCategoryRules:
 
 
 @dataclass(frozen=True)
+class _CompiledTradingSystemRules:
+    gp_source_substrings: tuple[str, ...]
+    construction_source_substrings: tuple[str, ...]
+    soe_source_ids: frozenset[str]
+    public_resource_source_substrings: tuple[str, ...]
+    gp_project_code_prefixes: tuple[str, ...]
+    gp_methods: frozenset[str]
+    gp_title_cues: tuple[str, ...]
+    soe_buyer_cues: tuple[str, ...]
+    construction_title_cues: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class _CompiledTaxonomy:
     notice_types: dict[str, str]
     procurement_categories: dict[str, str]
@@ -143,6 +156,7 @@ class _CompiledTaxonomy:
     it_subcategories: _CompiledITSubcategoryRules
     catalog_code_mappings: tuple[tuple[str, str, tuple[str, ...]], ...]
     pcat: _CompiledProcurementCategoryRules
+    ts_rules: _CompiledTradingSystemRules
 
 
 _CACHE: _CompiledTaxonomy | None = None
@@ -294,6 +308,19 @@ def _compiled() -> _CompiledTaxonomy:
         subproject_ancillary_prefixes=tuple(str(x) for x in (rl.get("subproject_ancillary_prefixes") or ())),
     )
 
+    tsd = tax.get("trading_system_derivation") or {}
+    ts_rules = _CompiledTradingSystemRules(
+        gp_source_substrings=tuple(str(x).strip().lower() for x in (tsd.get("gp_source_substrings") or ()) if str(x).strip()),
+        construction_source_substrings=tuple(str(x).strip().lower() for x in (tsd.get("construction_source_substrings") or ()) if str(x).strip()),
+        soe_source_ids=frozenset(str(x).strip().lower() for x in (tsd.get("soe_source_ids") or ()) if str(x).strip()),
+        public_resource_source_substrings=tuple(str(x).strip().lower() for x in (tsd.get("public_resource_source_substrings") or ()) if str(x).strip()),
+        gp_project_code_prefixes=tuple(str(x).strip().upper() for x in (tsd.get("gp_project_code_prefixes") or ()) if str(x).strip()),
+        gp_methods=frozenset(str(x).strip().lower() for x in (tsd.get("gp_methods") or ()) if str(x).strip()),
+        gp_title_cues=tuple(str(x).strip() for x in (tsd.get("gp_title_cues") or ()) if str(x).strip()),
+        soe_buyer_cues=tuple(str(x).strip() for x in (tsd.get("soe_buyer_cues") or ()) if str(x).strip()),
+        construction_title_cues=tuple(str(x).strip().lower() for x in (tsd.get("construction_title_cues") or ()) if str(x).strip()),
+    )
+
     _CACHE = _CompiledTaxonomy(
         notice_types=_build_ci_map(tax["notice_types"]["aliases"]),
         procurement_categories=_build_ci_map(tax["procurement_categories"]["aliases"]),
@@ -309,6 +336,7 @@ def _compiled() -> _CompiledTaxonomy:
         it_subcategories=it_subcategories,
         catalog_code_mappings=tuple(cat_entries),
         pcat=pcat_rules,
+        ts_rules=ts_rules,
     )
     return _CACHE
 
@@ -1319,3 +1347,49 @@ def derive_it_subcategory_tags(
         elif matched:
             tags.append(spec.tag)
     return tags
+
+
+_VALID_TRADING_SYSTEMS = frozenset({"government_procurement", "construction_bidding", "soe_procurement"})
+
+
+def derive_trading_system(
+    raw_trading_system: str | None = None,
+    *,
+    source_id: str | None = None,
+    project_code: str | None = None,
+    method: str | None = None,
+    procurement_category: str | None = None,
+    title: str | None = None,
+    buyer_name: str | None = None,
+) -> str | None:
+    """Deterministically derive trading_system from Canon rules (zero-fabrication)."""
+    raw = (raw_trading_system or "").strip()
+    if raw in _VALID_TRADING_SYSTEMS:
+        return raw
+    rules = _compiled().ts_rules
+    sid = (source_id or "").strip().lower()
+    if sid:
+        if any(sub in sid for sub in rules.gp_source_substrings):
+            return "government_procurement"
+        if any(sub in sid for sub in rules.construction_source_substrings):
+            return "construction_bidding"
+        if sid in rules.soe_source_ids:
+            return "soe_procurement"
+    pcode = (project_code or "").strip().upper()
+    if pcode and any(pcode.startswith(pref) for pref in rules.gp_project_code_prefixes):
+        return "government_procurement"
+    meth = (method or "").strip().lower()
+    if meth and meth in rules.gp_methods:
+        return "government_procurement"
+    t = (title or "").strip()
+    if t and any(cue in t for cue in rules.gp_title_cues):
+        return "government_procurement"
+    buyer = (buyer_name or "").strip()
+    if buyer and any(cue in buyer for cue in rules.soe_buyer_cues):
+        return "soe_procurement"
+    if not sid or any(sub in sid for sub in rules.public_resource_source_substrings):
+        pcat = (procurement_category or "").strip().lower()
+        t_low = t.lower()
+        if pcat == "works" or (t_low and any(cue in t_low for cue in rules.construction_title_cues)):
+            return "construction_bidding"
+    return None

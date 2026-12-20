@@ -33,6 +33,7 @@ class _CompiledBrands:
     tier_a_aliases_by_canonical: dict[str, tuple[str, ...]]
     owner_orgs_by_canonical: dict[str, tuple[str, ...]]
     owner_brands_by_org_key: dict[str, tuple[str, ...]]
+    conglomerate_shared: frozenset[str]
     specs: tuple[_BrandPatternSpec, ...]
     noise_exact_folded: frozenset[str]
     noise_substrings: tuple[str, ...]
@@ -190,6 +191,9 @@ def _compiled() -> _CompiledBrands:
         tier_a_aliases_by_canonical=aliases_by_can,
         owner_orgs_by_canonical=owner_orgs_by_can,
         owner_brands_by_org_key={k: tuple(v) for k, v in owner_brands_tmp.items()},
+        conglomerate_shared=frozenset(
+            str(x).strip() for x in (cfg.get("conglomerate_shared_brands") or ()) if str(x).strip()
+        ),
         specs=tuple(specs),
         noise_exact_folded=noise_folded,
         noise_substrings=tuple(x.lower() for x in cfg["tier_b_noise_substrings"]),
@@ -337,3 +341,10 @@ def owner_brands_for_org(org_name: str | None) -> tuple[str, ...]:
     if not key:
         return ()
     return c.owner_brands_by_org_key.get(key, ())
+
+
+def is_conglomerate_shared_brand(canonical: str | None) -> bool:
+    """Return True if canonical Tier A brand spans multiple unrelated divisions (never auto-attribute owner_org)."""
+    if not isinstance(canonical, str) or not canonical.strip():
+        return False
+    return canonical.strip() in _compiled().conglomerate_shared

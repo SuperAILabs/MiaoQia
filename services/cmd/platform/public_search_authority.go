@@ -2735,6 +2735,29 @@ func (f publicFactFields) effectiveMethod() string {
 	return m
 }
 
+func (f *publicFactFields) effectiveTradingSystem() string {
+	var sourceID string
+	for _, rt := range f.RightsTags {
+		if sid, ok := strings.CutPrefix(strings.TrimSpace(rt), "public:"); ok && strings.TrimSpace(sid) != "" {
+			sourceID = strings.TrimSpace(sid)
+			break
+		}
+	}
+	buyerName := ""
+	if f.Buyer != nil {
+		buyerName = f.Buyer.NameRaw
+	}
+	return canon.DeriveTradingSystem(
+		f.TradingSystem,
+		sourceID,
+		f.ProjectCode.Value,
+		f.effectiveMethod(),
+		f.effectiveProcurementCategory(),
+		f.Title.Value,
+		buyerName,
+	)
+}
+
 func (f *publicFactFields) effectiveProcurementCategory() string {
 	if f.cachedProcCatOK {
 		return f.cachedProcCatVal
@@ -4225,7 +4248,7 @@ func (f *publicFactFields) matchesQueryFilters(q searchapi.PublicQuery, ref sear
 	}
 	procCat := f.effectiveProcurementCategory()
 	method := f.effectiveMethod()
-	tradingSys := strings.TrimSpace(f.TradingSystem)
+	tradingSys := f.effectiveTradingSystem()
 	stage := f.effectiveProjectStage()
 	reg := f.effectiveRegionCode()
 	if !regionMatches(reg, q.Region) ||

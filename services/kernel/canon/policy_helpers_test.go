@@ -366,4 +366,35 @@ func TestTaxonomyM21Helpers(t *testing.T) {
 			t.Fatalf("expected IsJunkOrg(%q) == false", good)
 		}
 	}
+
+	// Batch F: symmetric conglomerate_shared_brands + DeriveTradingSystem
+	for _, shared := range []string{"GE", "西门子", "飞利浦", "富士", "东芝", "佳能", "三星", "日立"} {
+		if !IsConglomerateSharedBrand(shared) {
+			t.Fatalf("expected IsConglomerateSharedBrand(%q) == true", shared)
+		}
+	}
+	for _, focused := range []string{"迈瑞", "联影", "奥林巴斯", "大疆"} {
+		if IsConglomerateSharedBrand(focused) {
+			t.Fatalf("expected IsConglomerateSharedBrand(%q) == false", focused)
+		}
+	}
+	tsCases := []struct {
+		raw, sid, pcode, meth, pcat, title, buyer, want string
+	}{
+		{"soe_procurement", "zhejiang-government-procurement", "", "", "", "", "", "soe_procurement"},
+		{"", "zhejiang-government-procurement", "", "", "", "", "", "government_procurement"},
+		{"", "sichuan-ggzy-construction", "", "", "", "", "", "construction_bidding"},
+		{"", "china-tower-cg", "", "", "", "", "", "soe_procurement"},
+		{"", "guangxi-ggzy", "GXZC2026-G1-010001-JYZX", "", "", "", "", "government_procurement"},
+		{"", "national-public-resources", "", "", "", "某项目工程施工总承包政府采购竞争性磋商公告", "", "government_procurement"},
+		{"", "national-public-resources", "", "", "works", "", "", "construction_bidding"},
+		{"", "national-public-resources", "", "", "goods", "", "", ""},
+		{"", "some-commercial-bank-portal", "", "", "goods", "", "", ""},
+		{"", "national-public-resources", "", "", "", "", "中国移动通信集团有限公司", "soe_procurement"},
+	}
+	for _, tc := range tsCases {
+		if got := DeriveTradingSystem(tc.raw, tc.sid, tc.pcode, tc.meth, tc.pcat, tc.title, tc.buyer); got != tc.want {
+			t.Fatalf("DeriveTradingSystem(%+v) = %q, want %q", tc, got, tc.want)
+		}
+	}
 }

@@ -929,61 +929,30 @@ def _is_org_brand_keyword(kw: str, org_names: tuple[str, ...]) -> bool:
 
 derive_it_subcategory_tags = _canon.derive_it_subcategory_tags
 
-_VALID_TRADING_SYSTEMS = frozenset({"government_procurement", "construction_bidding", "soe_procurement"})
-_SOE_PORTAL_SOURCE_IDS = frozenset({
-    "china-tower-cg", "china-post-cg", "csg-bidding", "chnenergy-bidding",
-    "china-tender-soe", "crecgec-home", "crccep-bidding-mat", "cncecyc-ywgg1gc",
-    "bfjsjt-tender", "ymzec-trade-info", "scbid-zbxx", "cnooc", "sinopec",
-    "sgcc", "csg", "cmcc", "chinatelecom", "chinaunicom", "crrc", "crec",
-    "cscec", "powerchina", "spic", "chd", "ceec",
-})
-_GP_PROJECT_CODE_PREFIX_RE = re.compile(
-    r"^(?:GXZC|ZJZC|SHZC|JSZC|AHZC|SCZC|GDZC|HNZC|HBZC|SDZC|BJZC|FJZC|YNZC|CQZC|SXZC|HEZC|LNZC|JLZC|HLZC|NXZC|QHZC|XZZC|XJZC|GZZC|HIZC|ZFCG)\d*",
-    re.IGNORECASE,
-)
-_CONSTRUCTION_TRACK_TITLE_RE = re.compile(
-    r"施工总承包|施工招标|监理|勘察设计|工程施工|EPC|房屋建筑|市政道路|水利工程"
-)
-_GP_TRACK_TITLE_RE = re.compile(
-    r"政府采购|政采|竞争性磋商|竞争性谈判|单一来源|询价|集中采购"
-)
-_GP_METHODS = frozenset({"consultation", "negotiation", "inquiry", "single_source", "framework", "e_mall"})
-
-
 def derive_trading_system(
     fact: dict,
     *,
     source_id: str | None = None,
     procurement_category: str | None = None,
 ) -> str | None:
-    """Deterministically derive trading_system when not explicitly extracted."""
-    raw = fact.get("trading_system")
-    if isinstance(raw, str) and raw.strip() in _VALID_TRADING_SYSTEMS:
-        return raw.strip()
-    sid = (source_id or "").strip().lower()
+    """Deterministically delegate trading_system derivation to shared Canon rules (zero-fabrication)."""
+    sid = (source_id or "").strip()
     if not sid:
         for rt in (fact.get("rights_tags") or ()):
             if isinstance(rt, str) and rt.startswith("public:") and len(rt) > 7:
-                sid = rt[7:].strip().lower()
+                sid = rt[7:].strip()
                 break
-    if sid:
-        if "government-procurement" in sid or "ccgp" in sid or "zfcg" in sid:
-            return "government_procurement"
-        if "ggzy-construction" in sid or sid.endswith("-works") or "-works-" in sid:
-            return "construction_bidding"
-        if sid in _SOE_PORTAL_SOURCE_IDS:
-            return "soe_procurement"
-    pcode = _safe_project_code(fact.get("project_code")) or ""
-    if pcode and _GP_PROJECT_CODE_PREFIX_RE.match(pcode):
-        return "government_procurement"
-    title_str = _text_value(fact.get("title")) or ""
-    pcat = (procurement_category or fact.get("procurement_category") or "").strip().lower()
-    if pcat == "works" or _CONSTRUCTION_TRACK_TITLE_RE.search(title_str):
-        return "construction_bidding"
-    method = (fact.get("method") or "").strip().lower()
-    if method in _GP_METHODS or pcat in ("goods", "services") or _GP_TRACK_TITLE_RE.search(title_str):
-        return "government_procurement"
-    return None
+    return _canon.derive_trading_system(
+        fact.get("trading_system") if isinstance(fact.get("trading_system"), str) else None,
+        source_id=sid or None,
+        project_code=_safe_project_code(fact.get("project_code")),
+        method=fact.get("method") if isinstance(fact.get("method"), str) else None,
+        procurement_category=procurement_category or (
+            fact.get("procurement_category") if isinstance(fact.get("procurement_category"), str) else None
+        ),
+        title=_text_value(fact.get("title")),
+        buyer_name=_safe_buyer_name(fact.get("buyer")),
+    )
 
 
 def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) -> dict:

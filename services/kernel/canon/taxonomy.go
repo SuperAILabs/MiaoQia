@@ -42,7 +42,20 @@ var (
 	taxITTags              []contractcanon.ITSubcategoryTagSpec
 	taxCatalogMappings     []contractcanon.CatalogCodeRule
 	taxPCat                compiledPCatRules
+	taxTSRules             compiledTradingSystemRules
 )
+
+type compiledTradingSystemRules struct {
+	gpSourceSubstrings             []string
+	constructionSourceSubstrings   []string
+	soeSourceIDs                   map[string]bool
+	publicResourceSourceSubstrings []string
+	gpProjectCodePrefixes          []string
+	gpMethods                      map[string]bool
+	gpTitleCues                    []string
+	soeBuyerCues                   []string
+	constructionTitleCuesLow       []string
+}
 
 type compiledBareTail struct {
 	stem     string
@@ -269,6 +282,36 @@ func initTaxonomy(b *contractcanon.Bundle) {
 		servicesInferLow:            toLowerSlice(pr.ServicesInferTerms),
 		goodsInferLow:               toLowerSlice(pr.GoodsInferTerms),
 		goodsExcludeTerms:           append([]string(nil), pr.GoodsExcludeTerms...),
+	}
+	tsd := t.TradingSystemDerivation
+	soeMap := make(map[string]bool, len(tsd.SOESourceIDs))
+	for _, s := range tsd.SOESourceIDs {
+		if t := strings.ToLower(strings.TrimSpace(s)); t != "" {
+			soeMap[t] = true
+		}
+	}
+	gpMethMap := make(map[string]bool, len(tsd.GPMethods))
+	for _, s := range tsd.GPMethods {
+		if t := strings.ToLower(strings.TrimSpace(s)); t != "" {
+			gpMethMap[t] = true
+		}
+	}
+	gpPrefs := make([]string, 0, len(tsd.GPProjectCodePrefixes))
+	for _, s := range tsd.GPProjectCodePrefixes {
+		if t := strings.ToUpper(strings.TrimSpace(s)); t != "" {
+			gpPrefs = append(gpPrefs, t)
+		}
+	}
+	taxTSRules = compiledTradingSystemRules{
+		gpSourceSubstrings:             toLowerSlice(tsd.GPSourceSubstrings),
+		constructionSourceSubstrings:   toLowerSlice(tsd.ConstructionSourceSubstrings),
+		soeSourceIDs:                   soeMap,
+		publicResourceSourceSubstrings: toLowerSlice(tsd.PublicResourceSourceSubstrings),
+		gpProjectCodePrefixes:          gpPrefs,
+		gpMethods:                      gpMethMap,
+		gpTitleCues:                    append([]string(nil), tsd.GPTitleCues...),
+		soeBuyerCues:                   append([]string(nil), tsd.SOEBuyerCues...),
+		constructionTitleCuesLow:       toLowerSlice(tsd.ConstructionTitleCues),
 	}
 }
 
@@ -1767,4 +1810,53 @@ func ClassifyCatalogCode(rawCode string) (string, []string) {
 		}
 	}
 	return "", nil
+}
+
+// DeriveTradingSystem deterministically derives trading_system from Canon rules (zero-fabrication).
+func DeriveTradingSystem(rawTradingSystem, sourceID, projectCode, method, procurementCategory, title, buyerName string) string {
+	ensureInit()
+	raw := strings.TrimSpace(rawTradingSystem)
+	if raw == "government_procurement" || raw == "construction_bidding" || raw == "soe_procurement" {
+		return raw
+	}
+	sid := strings.ToLower(strings.TrimSpace(sourceID))
+	if sid != "" {
+		if containsAnyCanonSubstr(sid, taxTSRules.gpSourceSubstrings) {
+			return "government_procurement"
+		}
+		if containsAnyCanonSubstr(sid, taxTSRules.constructionSourceSubstrings) {
+			return "construction_bidding"
+		}
+		if taxTSRules.soeSourceIDs[sid] {
+			return "soe_procurement"
+		}
+	}
+	pcode := strings.ToUpper(strings.TrimSpace(projectCode))
+	if pcode != "" {
+		for _, pref := range taxTSRules.gpProjectCodePrefixes {
+			if strings.HasPrefix(pcode, pref) {
+				return "government_procurement"
+			}
+		}
+	}
+	meth := strings.ToLower(strings.TrimSpace(method))
+	if meth != "" && taxTSRules.gpMethods[meth] {
+		return "government_procurement"
+	}
+	t := strings.TrimSpace(title)
+	if t != "" && containsAnyCanonSubstr(t, taxTSRules.gpTitleCues) {
+		return "government_procurement"
+	}
+	buyer := strings.TrimSpace(buyerName)
+	if buyer != "" && containsAnyCanonSubstr(buyer, taxTSRules.soeBuyerCues) {
+		return "soe_procurement"
+	}
+	if sid == "" || containsAnyCanonSubstr(sid, taxTSRules.publicResourceSourceSubstrings) {
+		pcat := strings.ToLower(strings.TrimSpace(procurementCategory))
+		tLow := strings.ToLower(t)
+		if pcat == "works" || (tLow != "" && containsAnyCanonSubstr(tLow, taxTSRules.constructionTitleCuesLow)) {
+			return "construction_bidding"
+		}
+	}
+	return ""
 }

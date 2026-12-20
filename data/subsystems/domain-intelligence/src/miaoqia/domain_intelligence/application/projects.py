@@ -1196,9 +1196,8 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
             )
             if has_award_winner and not has_explicit_id:
                 cand_ckey = _canonical_lot_key(norm_key)
-                if cand_ckey in ("1",) and f"k:{cand_ckey}" not in grouped and any(
-                    (other_k := _canonical_lot_key(str(ge.get("lot_key") or ""))) and other_k != "1"
-                    for ge in grouped.values()
+                if f"k:{cand_ckey}" not in grouped and LotKeyCanonicalizer.should_preserve_lot1_award(
+                    cand_ckey, [ge.get("lot_key") for ge in grouped.values()]
                 ):
                     gkey = f"k:{cand_ckey}"
                     canon_to_gkey[cand_ckey] = gkey
@@ -2002,8 +2001,8 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
     body: dict = {
         "stage": stage,
         "title": title_obj,
-        "notice_ids": [n["id"] for n in ordered],
-        "notice_refs": [{"id": n["id"], "version": n["version"]} for n in ordered],
+        "notice_ids": [n["id"] for n in chron],
+        "notice_refs": [{"id": n["id"], "version": n["version"]} for n in chron],
     }
     if isinstance(buyer, dict) and buyer:
         body["buyer"] = buyer

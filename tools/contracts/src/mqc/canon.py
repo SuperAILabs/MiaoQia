@@ -201,6 +201,7 @@ def compile_canon_bundle(repo: Repo) -> dict:
     brands_out = {
         "tier_c_policy": dict(brands_doc.get("tier_c_policy") or {"min_runes": 2, "max_runes": 32, "max_bytes": 96}),
         "strip_trailing_pai_exempt": [str(x) for x in (brands_doc.get("strip_trailing_pai_exempt") or ())],
+        "conglomerate_shared_brands": [str(x) for x in (brands_doc.get("conglomerate_shared_brands") or ())],
         "tier_a_brands": tier_a_brands,
         "tier_b_noise_exact": sorted(noise_exact),
         "tier_b_noise_substrings": [str(x) for x in (noise_cfg.get("substrings") or ())],
@@ -333,6 +334,7 @@ def compile_canon_bundle(repo: Repo) -> dict:
             for item in (tax_doc.get("catalog_code_mappings") or ())
         ],
         "procurement_category_rules": dict(tax_doc.get("procurement_category_rules") or {}),
+        "trading_system_derivation": dict(tax_doc.get("trading_system_derivation") or {}),
     }
 
     return {

@@ -18,6 +18,7 @@ from miaoqia.sdk.canon import (
     has_explicit_consortium_cue,
     has_real_org_suffix,
     is_bare_generic_org_suffix,
+    is_conglomerate_shared_brand,
     is_junk_org,
     owner_brands_for_org,
     public_org_id_for,
@@ -454,8 +455,8 @@ def extract_procurement_org_mentions(fact: dict, *, source_id: str) -> list[Publ
             _collect({"name_raw": cleaned, "prov": prov}, "manufacturer", field_path)
             return
         cls = classify_brand(stripped, is_medical=is_medical_notice)
-        if cls.tier == "A" and cls.canonical:
-            owners = brand_owner_orgs(cls.canonical)
+        if cls.tier == "A" and cls.canonical and not is_conglomerate_shared_brand(cls.canonical):
+            owners = brand_owner_orgs(cls.canonical, is_medical=is_medical_notice)
             if len(owners) == 1:
                 _collect({"name_raw": owners[0], "prov": prov}, "manufacturer", field_path)
 

@@ -181,3 +181,13 @@ class LotKeyCanonicalizer:
                 ):
                     return False
         return saw_single_lot
+
+    @classmethod
+    def should_preserve_lot1_award(cls, lot_key: object, existing_lot_keys: list | tuple) -> bool:
+        """Return True when an unnumbered/Lot-1 award should be preserved alongside distinct sibling lots."""
+        if cls.canonical_lot_key(lot_key) != "1":
+            return False
+        return any(
+            (other_k := cls.canonical_lot_key(k)) and other_k != "1"
+            for k in existing_lot_keys
+        )

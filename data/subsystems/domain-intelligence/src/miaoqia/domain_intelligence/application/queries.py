@@ -2541,7 +2541,6 @@ class Queries:
             "fact_ids": [str(x) for x in (row["fact_ids"] or ()) if x],
         }
 
-    _CONGLOMERATE_SHARED_BRANDS = frozenset({"GE", "西门子", "飞利浦", "东芝", "佳能", "三星", "日立", "富士"})
     _CONGLOMERATE_MEDICAL_OWNER_ORGS = frozenset({"飞利浦(中国)投资有限公司", "飞利浦（中国）投资有限公司"})
     _MEDICAL_SUBSIDIARY_ORG_RE = re.compile(r"医疗|医学|健康|生命科学|器械|诊断|影像")
     _MEDICAL_TERM_QUALIFIER_RE = re.compile(r"医疗|医学|健康|healthcare", re.IGNORECASE)
@@ -2567,7 +2566,7 @@ class Queries:
     def _conglomerate_channel_mode(cls, org_name: str | None, brands: Sequence[str]) -> str | None:
         if not isinstance(org_name, str) or not org_name.strip():
             return None
-        if not (set(brands) & cls._CONGLOMERATE_SHARED_BRANDS):
+        if not any(_canon.is_conglomerate_shared_brand(b) for b in brands):
             return None
         norm_org = re.sub(r"\s+", "", org_name.strip())
         if norm_org in cls._CONGLOMERATE_MEDICAL_OWNER_ORGS or cls._MEDICAL_SUBSIDIARY_ORG_RE.search(org_name):
@@ -2905,12 +2904,19 @@ class Queries:
                     })
 
                 if channel_rows:
+                    ch_src_params = {
+                        **ch_params,
+                        "vb": [r["brand"] for r in channel_rows],
+                        "vs": [r["source_id"] for r in channel_rows],
+                    }
                     raw_ch_src = conn.execute(
                         text(f"""
                             SELECT
                                 abl.source_id,
                                 count(DISTINCT abl.fact_id)::bigint AS distinct_notice_count
                             FROM dom_award_brand_lines abl
+                            JOIN unnest(CAST(:vb AS text[]), CAST(:vs AS text[])) AS valid(brand, source_id)
+                              ON valid.brand = abl.brand AND valid.source_id = abl.source_id
                             WHERE abl.brand = ANY(CAST(:brands AS text[]))
                               AND abl.is_project_active = true
                               AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
@@ -2918,7 +2924,7 @@ class Queries:
                               {conglom_sql}
                             GROUP BY abl.source_id
                         """),
-                        ch_params,
+                        ch_src_params,
                     ).mappings().all()
                     channel_source_distinct_counts = {
                         str(r["source_id"]): int(r["distinct_notice_count"] or 0)
@@ -3396,7 +3402,7 @@ class Queries:
                 bcls = classify_brand(cleaned, is_medical=is_med)
                 if bcls.tier == "A" and bcls.canonical:
                     matched_alias_by_brand.setdefault(bcls.canonical, cleaned[:128])
-                    if has_med_qual and bcls.canonical in self._CONGLOMERATE_SHARED_BRANDS:
+                    if has_med_qual and _canon.is_conglomerate_shared_brand(bcls.canonical):
                         med_scoped_brands.add(bcls.canonical)
                     if bcls.canonical not in seen_brands:
                         seen_brands.add(bcls.canonical)
@@ -3405,7 +3411,7 @@ class Queries:
                     if not b:
                         continue
                     matched_alias_by_brand.setdefault(b, cleaned[:128])
-                    if has_med_qual and b in self._CONGLOMERATE_SHARED_BRANDS:
+                    if has_med_qual and _canon.is_conglomerate_shared_brand(b):
                         med_scoped_brands.add(b)
                     if b not in seen_brands:
                         seen_brands.add(b)

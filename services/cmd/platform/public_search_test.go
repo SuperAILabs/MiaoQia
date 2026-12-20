@@ -4934,4 +4934,37 @@ func TestDeriveBudgetCNYMultiLotSumParity(t *testing.T) {
 	}
 }
 
+func TestR30EffectiveTradingSystemAuthorityParity(t *testing.T) {
+	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, ID: "ntc_01JAAAAAAAAAAAAAAAAAAAAA01"}
+
+	zjFact := publicFactFields{
+		NoticeType: "tender",
+		RightsTags: []string{"public:zhejiang-government-procurement"},
+		Title:      contracts.Text{Value: "某医院设备采购招标公告"},
+	}
+	if !zjFact.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, TradingSystem: "government_procurement"}, ref) {
+		t.Fatal("expected zhejiang-government-procurement with empty raw TradingSystem to match government_procurement")
+	}
+
+	gxFact := publicFactFields{
+		NoticeType:  "tender",
+		RightsTags:  []string{"public:guangxi-ggzy"},
+		ProjectCode: contracts.Text{Value: "GXZC2026-G1-010001-JYZX"},
+		Title:       contracts.Text{Value: "某项目招标公告"},
+	}
+	if !gxFact.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, TradingSystem: "government_procurement"}, ref) {
+		t.Fatal("expected guangxi-ggzy GXZC code with empty raw TradingSystem to match government_procurement")
+	}
+
+	nprGoods := publicFactFields{
+		NoticeType:          "tender",
+		RightsTags:          []string{"public:national-public-resources"},
+		ProcurementCategory: "goods",
+		Title:               contracts.Text{Value: "某货物采购公告"},
+	}
+	if nprGoods.matchesQueryFilters(searchapi.PublicQuery{Kind: searchapi.PublicNotice, TradingSystem: "government_procurement"}, ref) {
+		t.Fatal("expected bare goods on national-public-resources with empty raw TradingSystem NOT to match government_procurement")
+	}
+}
+
 

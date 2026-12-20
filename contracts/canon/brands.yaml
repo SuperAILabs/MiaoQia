@@ -10,6 +10,24 @@ tier_c_policy:
 strip_trailing_pai_exempt:
   - 壳牌
 
+# Multi-division conglomerates whose single curated owner_org must not be auto-attributed outside explicit legal-name mentions.
+conglomerate_shared_brands:
+  - GE
+  - 西门子
+  - 飞利浦
+  - 富士
+  - 东芝
+  - 佳能
+  - 三星
+  - 日立
+  - 三菱
+  - 松下
+  - 索尼
+  - 海信
+  - 海尔
+  - 博世
+  - 霍尼韦尔
+
 # Tier A canonical brands and aliases.
 # Every alias MUST be unique across Tier A and MUST NOT collide with Tier B noise or region names.
 tier_a_brands:

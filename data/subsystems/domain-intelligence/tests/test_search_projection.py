@@ -3840,7 +3840,7 @@ def test_m41_live_current_priority_over_retracted_and_orphan_outbox(plane, expor
 
 
 def test_r30_derive_trading_system_fallbacks():
-    """R30 E8: deterministic trading_system fallback eliminates NULL track inflation across portals."""
+    """R30 E8/F: deterministic Canon trading_system derivation (zero-fabrication)."""
     from miaoqia.domain_intelligence.domain.notice_projection import derive_trading_system
 
     assert derive_trading_system({"trading_system": "soe_procurement"}, source_id="zhejiang-government-procurement") == "soe_procurement"
@@ -3848,7 +3848,14 @@ def test_r30_derive_trading_system_fallbacks():
     assert derive_trading_system({}, source_id="sichuan-ggzy-construction") == "construction_bidding"
     assert derive_trading_system({}, source_id="china-tower-cg") == "soe_procurement"
     assert derive_trading_system({"procurement_category": "works"}, source_id="national-public-resources") == "construction_bidding"
-    assert derive_trading_system({"procurement_category": "goods"}, source_id="national-public-resources") == "government_procurement"
+    # Zero-fabrication: bare goods/services on national-public-resources or unlisted bank portals stay None.
+    assert derive_trading_system({"procurement_category": "goods"}, source_id="national-public-resources") is None
+    assert derive_trading_system({"procurement_category": "goods"}, source_id="some-commercial-bank-portal") is None
+    # Precedence: GP cues beat construction cues when a notice is a GP competitive consultation for works.
+    assert derive_trading_system(
+        {"title": {"value": "某项目工程施工总承包政府采购竞争性磋商公告"}},
+        source_id="national-public-resources",
+    ) == "government_procurement"
     assert derive_trading_system(
         {"project_code": {"value": "GXZC2026-G1-010001-JYZX"}},
         source_id="guangxi-ggzy",

@@ -1229,3 +1229,14 @@ procurement_category_rules:
     body_services_exclude_cues: [施工总承包, 建安工程造价]
     service_budget_cues: [监理, 设计, 勘察, 造价, 咨询, 检测, 代理, 跟踪审计, 技术服务, 环境保护, 环评, 评估, 审查, 图审, 可研, 测绘]
     subproject_ancillary_prefixes: [监理, 勘察, 设计, 造价, 跟踪审计, 审计, 评估, 招标代理, 代理服务, 全过程工程咨询, 全过程咨询, 工程咨询, 项目管理服务, 检测, 监测, 测绘, 图审, 施工图审查]
+
+trading_system_derivation:
+  gp_source_substrings: [government-procurement, ccgp, zfcg]
+  construction_source_substrings: [ggzy-construction, -works]
+  soe_source_ids: [china-tower-cg, china-post-cg, csg-bidding, chnenergy-bidding, china-tender-soe, crecgec-home, crccep-bidding-mat, cncecyc-ywgg1gc, bfjsjt-tender, ymzec-trade-info, scbid-zbxx]
+  public_resource_source_substrings: [national-public-resources, ggzy]
+  gp_project_code_prefixes: [GXZC, ZJZC, SHZC, JSZC, AHZC, SCZC, GDZC, HNZC, HBZC, SDZC, BJZC, FJZC, YNZC, CQZC, SXZC, HEZC, LNZC, JLZC, HLZC, NXZC, QHZC, XZZC, XJZC, GZZC, HIZC, ZFCG]
+  gp_methods: [consultation, negotiation, inquiry, single_source, framework, e_mall]
+  gp_title_cues: [政府采购, 政采, 竞争性磋商, 竞争性谈判, 单一来源, 询价, 集中采购]
+  soe_buyer_cues: [国家电网, 南方电网, 中国电信, 中国移动, 中国联通, 中国铁塔, 中国邮政, 中国石化, 中国石油, 中国海油, 中国华能, 国家能源, 中国中铁, 中国铁建, 中国建筑, 中国交建, 中国电建, 中国能建, 中国烟草, 农村商业银行, 工商银行, 建设银行, 农业银行, 中国银行, 交通银行, 邮储银行]
+  construction_title_cues: [施工总承包, 工程总承包, 施工招标, 工程施工, EPC, 施工监理, 工程监理, 勘察设计, 房屋建筑, 市政道路, 水利工程]

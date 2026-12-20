@@ -36,6 +36,7 @@ var (
 	brandTierAAliasesByCan  map[string][]string
 	brandOwnerOrgsByCan     map[string][]string
 	brandOwnersByOrgKey     map[string][]string
+	brandConglomerateShared map[string]bool
 	brandSpecs              []compiledBrandSpec
 	brandNoiseExactFolded   map[string]bool
 	brandNoiseSubstrings    []string
@@ -247,6 +248,12 @@ func initBrands(b *contractcanon.Bundle) {
 	brandMinRunes = cfg.TierCPolicy.MinRunes
 	brandMaxRunes = cfg.TierCPolicy.MaxRunes
 	brandMaxBytes = cfg.TierCPolicy.MaxBytes
+	brandConglomerateShared = make(map[string]bool, len(cfg.ConglomerateSharedBrands))
+	for _, b := range cfg.ConglomerateSharedBrands {
+		if t := strings.TrimSpace(b); t != "" {
+			brandConglomerateShared[t] = true
+		}
+	}
 	brandGeoPrefixSet = make(map[string]bool, len(orgRegionPrefixes))
 	for _, p := range orgRegionPrefixes {
 		brandGeoPrefixSet[p] = true
@@ -449,4 +456,10 @@ func OwnerBrandsForOrg(orgName string) []string {
 		return append([]string(nil), brands...)
 	}
 	return nil
+}
+
+// IsConglomerateSharedBrand reports whether canonical Tier A brand spans multiple unrelated divisions.
+func IsConglomerateSharedBrand(canonical string) bool {
+	ensureInit()
+	return brandConglomerateShared[strings.TrimSpace(canonical)]
 }

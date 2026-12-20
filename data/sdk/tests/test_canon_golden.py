@@ -822,3 +822,20 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
     assert "it_software" in canon.classify_title_subject_categories("广东电网有限责任公司2026年度系统运行服务类第七批专项招标（网安主站功能开发）")
     # Batch D: DJI owner_orgs mapping
     assert "大疆" in canon.owner_brands_exact_or_branch("深圳市大疆创新科技有限公司")
+
+    # Batch F: symmetric conglomerate_shared_brands + derive_trading_system
+    for shared in ("GE", "西门子", "飞利浦", "富士", "东芝", "佳能", "三星", "日立"):
+        assert canon.is_conglomerate_shared_brand(shared) is True, shared
+    for focused in ("迈瑞", "联影", "奥林巴斯", "大疆"):
+        assert canon.is_conglomerate_shared_brand(focused) is False, focused
+
+    assert canon.derive_trading_system("soe_procurement", source_id="zhejiang-government-procurement") == "soe_procurement"
+    assert canon.derive_trading_system(None, source_id="zhejiang-government-procurement") == "government_procurement"
+    assert canon.derive_trading_system(None, source_id="sichuan-ggzy-construction") == "construction_bidding"
+    assert canon.derive_trading_system(None, source_id="china-tower-cg") == "soe_procurement"
+    assert canon.derive_trading_system(None, source_id="guangxi-ggzy", project_code="GXZC2026-G1-010001-JYZX") == "government_procurement"
+    assert canon.derive_trading_system(None, source_id="national-public-resources", title="某项目工程施工总承包政府采购竞争性磋商公告") == "government_procurement"
+    assert canon.derive_trading_system(None, source_id="national-public-resources", procurement_category="works") == "construction_bidding"
+    assert canon.derive_trading_system(None, source_id="national-public-resources", procurement_category="goods") is None
+    assert canon.derive_trading_system(None, source_id="some-commercial-bank-portal", procurement_category="goods") is None
+    assert canon.derive_trading_system(None, source_id="national-public-resources", buyer_name="中国移动通信集团有限公司") == "soe_procurement"
