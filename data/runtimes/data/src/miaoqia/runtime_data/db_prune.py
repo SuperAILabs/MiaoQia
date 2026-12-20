@@ -641,6 +641,185 @@ def _prune_gw_batch_attempts(
     return {"present": True, "eligible": eligible, "deleted": deleted}
 
 
+def _vacuum_full_analyze(dsn: str, table_name: str) -> str:
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("VACUUM (FULL, ANALYZE) public.{}").format(sql.Identifier(table_name)))
+    return "ok"
+
+
+def _prune_acq_process_logs(
+    conn: psycopg.Connection,
+    *,
+    retention_hours: int,
+    batch_size: int,
+    execute: bool,
+) -> dict[str, dict[str, Any]]:
+    """Prune unreferenced finished-run acq_fetch_attempts, acq_download_starts, and acq_request_tasks rows."""
+    prunable_attempts_sql = """
+        SELECT a.id
+        FROM public.acq_fetch_attempts a
+        JOIN public.acq_collection_runs r ON r.id = a.run_id
+        WHERE r.finished_at IS NOT NULL
+          AND r.finished_at < now() - make_interval(hours => %s)
+          AND NOT EXISTS (SELECT 1 FROM public.acq_source_observations o WHERE o.attempt_id = a.id)
+          AND NOT EXISTS (SELECT 1 FROM public.acq_detail_checks c WHERE c.attempt_id = a.id)
+          AND NOT EXISTS (SELECT 1 FROM public.acq_observation_attachments oa WHERE oa.attempt_id = a.id)
+          AND NOT EXISTS (SELECT 1 FROM public.acq_discovery_pages p WHERE p.attempt_id = a.id)
+          AND NOT EXISTS (SELECT 1 FROM public.acq_group_receipts g WHERE g.attempt_id = a.id)
+          AND NOT EXISTS (SELECT 1 FROM public.acq_browser_receipts b WHERE b.attempt_id = a.id)
+          AND NOT EXISTS (SELECT 1 FROM public.acq_pending_identity pi WHERE pi.attempt_id = a.id)
+    """
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT count(*)::bigint FROM ({prunable_attempts_sql}) sub", (retention_hours,))
+        att_eligible = int(cur.fetchone()[0] or 0)
+        cur.execute(
+            """
+            SELECT count(*)::bigint
+            FROM public.acq_download_starts d
+            JOIN public.acq_collection_runs r ON r.id = d.run_id
+            WHERE r.finished_at IS NOT NULL
+              AND r.finished_at < now() - make_interval(hours => %s)
+            """,
+            (retention_hours,),
+        )
+        dl_eligible = int(cur.fetchone()[0] or 0)
+        cur.execute(
+            """
+            SELECT count(*)::bigint
+            FROM public.acq_request_tasks t
+            JOIN public.acq_collection_runs r ON r.id = t.run_id
+            WHERE r.finished_at IS NOT NULL
+              AND r.finished_at < now() - make_interval(hours => %s)
+              AND NOT EXISTS (SELECT 1 FROM public.acq_group_receipts g WHERE g.task_key = t.task_key)
+              AND NOT EXISTS (SELECT 1 FROM public.acq_browser_receipts b WHERE b.task_key = t.task_key)
+            """,
+            (retention_hours,),
+        )
+        task_eligible = int(cur.fetchone()[0] or 0)
+    conn.rollback()
+
+    if not execute:
+        return {
+            "acq_fetch_attempts": {"present": True, "eligible": att_eligible, "deleted": 0},
+            "acq_download_starts": {"present": True, "eligible": dl_eligible, "deleted": 0},
+            "acq_request_tasks": {"present": True, "eligible": task_eligible, "deleted": 0},
+        }
+
+    # 1) One owner transaction: disable append-only trigger, detach FKs, delete prunable attempts, re-enable trigger.
+    att_deleted = 0
+    if att_eligible > 0 or dl_eligible > 0:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute("ALTER TABLE public.acq_fetch_attempts DISABLE TRIGGER acq_fetch_attempts_append_only")
+                if att_eligible > 0:
+                    cur.execute(
+                        f"""
+                        CREATE TEMP TABLE _prn_acq_attempts ON COMMIT DROP AS
+                        {prunable_attempts_sql}
+                        """,
+                        (retention_hours,),
+                    )
+                    cur.execute("CREATE UNIQUE INDEX ON pg_temp._prn_acq_attempts (id)")
+                    cur.execute(
+                        """
+                        UPDATE public.acq_request_tasks t
+                        SET last_attempt = NULL
+                        WHERE t.last_attempt IN (SELECT id FROM pg_temp._prn_acq_attempts)
+                        """
+                    )
+                    cur.execute(
+                        """
+                        DELETE FROM public.acq_fetch_attempts a
+                        USING pg_temp._prn_acq_attempts p
+                        WHERE a.id = p.id
+                        """
+                    )
+                    att_deleted = int(cur.rowcount or 0)
+                if dl_eligible > 0:
+                    cur.execute(
+                        """
+                        UPDATE public.acq_fetch_attempts a
+                        SET download_id = NULL
+                        FROM public.acq_collection_runs r
+                        WHERE a.run_id = r.id
+                          AND a.download_id IS NOT NULL
+                          AND r.finished_at IS NOT NULL
+                          AND r.finished_at < now() - make_interval(hours => %s)
+                        """,
+                        (retention_hours,),
+                    )
+                cur.execute("ALTER TABLE public.acq_fetch_attempts ENABLE TRIGGER acq_fetch_attempts_append_only")
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT tgenabled::text FROM pg_trigger WHERE tgrelid = 'public.acq_fetch_attempts'::regclass AND tgname = 'acq_fetch_attempts_append_only'"
+            )
+            trig = cur.fetchone()
+            if not trig or str(trig[0]) != "O":
+                raise RuntimeError(f"acq_fetch_attempts_append_only trigger not enabled after prune: {trig!r}")
+        conn.commit()
+
+    # 2) Delete finished-run acq_download_starts rows not referenced by any remaining attempt.
+    dl_deleted = 0
+    while dl_eligible > 0:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM public.acq_download_starts
+                WHERE id IN (
+                    SELECT d.id
+                    FROM public.acq_download_starts d
+                    JOIN public.acq_collection_runs r ON r.id = d.run_id
+                    WHERE r.finished_at IS NOT NULL
+                      AND r.finished_at < now() - make_interval(hours => %s)
+                      AND NOT EXISTS (SELECT 1 FROM public.acq_fetch_attempts a WHERE a.download_id = d.id)
+                    ORDER BY d.id
+                    LIMIT %s
+                )
+                """,
+                (retention_hours, batch_size),
+            )
+            n = int(cur.rowcount or 0)
+        conn.commit()
+        dl_deleted += n
+        if n < batch_size:
+            break
+
+    # 3) Delete finished-run acq_request_tasks rows not referenced by download_starts, group_receipts, or browser_receipts.
+    task_deleted = 0
+    while task_eligible > 0:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM public.acq_request_tasks
+                WHERE task_key IN (
+                    SELECT t.task_key
+                    FROM public.acq_request_tasks t
+                    JOIN public.acq_collection_runs r ON r.id = t.run_id
+                    WHERE r.finished_at IS NOT NULL
+                      AND r.finished_at < now() - make_interval(hours => %s)
+                      AND NOT EXISTS (SELECT 1 FROM public.acq_download_starts d WHERE d.task_key = t.task_key)
+                      AND NOT EXISTS (SELECT 1 FROM public.acq_group_receipts g WHERE g.task_key = t.task_key)
+                      AND NOT EXISTS (SELECT 1 FROM public.acq_browser_receipts b WHERE b.task_key = t.task_key)
+                    ORDER BY t.task_key
+                    LIMIT %s
+                )
+                """,
+                (retention_hours, batch_size),
+            )
+            n = int(cur.rowcount or 0)
+        conn.commit()
+        task_deleted += n
+        if n < batch_size:
+            break
+
+    return {
+        "acq_fetch_attempts": {"present": True, "eligible": att_eligible, "deleted": att_deleted, "trigger_state_after": "O"},
+        "acq_download_starts": {"present": True, "eligible": dl_eligible, "deleted": dl_deleted},
+        "acq_request_tasks": {"present": True, "eligible": task_eligible, "deleted": task_deleted},
+    }
+
+
 def _prune_discovery_captures(
     conn: psycopg.Connection,
     *,
@@ -787,6 +966,9 @@ def run_db_prune(
     discovery_store: ObjectStore | None = None,
     purge_s3_versions: bool = False,
     discovery_workers: int = 16,
+    prune_acq_process_logs: bool = False,
+    acq_process_retention_hours: int = 168,
+    vacuum_full_acq_logs: bool = False,
 ) -> dict[str, Any]:
     """Run fail-closed PostgreSQL bloat pruning across configured subsystem databases."""
     if not 100 <= batch_size <= 50_000:
@@ -799,6 +981,7 @@ def run_db_prune(
         or tenant_inbox_retention_hours < 1
         or batch_attempts_retention_hours < 1
         or discovery_max_age_hours < 0
+        or acq_process_retention_hours < 1
     ):
         raise ValueError("retention hours must be >= 1 (discovery_max_age_hours >= 0)")
     if inbox_retention_hours is not None and inbox_retention_hours < 1:
@@ -872,6 +1055,15 @@ def run_db_prune(
                         )
                         db_rep["tables"]["acq_discovery_pages"] = dp_res
 
+                    if db_name == "acq" and prune_acq_process_logs:
+                        pl_res = _prune_acq_process_logs(
+                            conn,
+                            retention_hours=acq_process_retention_hours,
+                            batch_size=batch_size,
+                            execute=execute,
+                        )
+                        db_rep["tables"].update(pl_res)
+
                     if db_name == "sea_public":
                         if gc_abandoned_generations:
                             db_rep["gc_abandoned_generations"] = _gc_abandoned_sea_public_generations(
@@ -923,7 +1115,15 @@ def run_db_prune(
             del_cnt = int(tbl_res.get("deleted") or 0)
             total_deleted += del_cnt
             if execute and del_cnt > 0 and not skip_vacuum:
+                if db_name == "acq" and vacuum_full_acq_logs and tbl_name in ("acq_request_tasks", "acq_download_starts", "acq_fetch_attempts"):
+                    continue
                 tbl_res["vacuum"] = _vacuum_analyze(dsn, tbl_name)
+
+        if db_name == "acq" and execute and prune_acq_process_logs and vacuum_full_acq_logs:
+            with acquire_heavy_disk_lock("mq-db-prune-acq-vacuum", lock_path=heavy_disk_lock_path):
+                for tbl_name in ("acq_request_tasks", "acq_download_starts", "acq_fetch_attempts"):
+                    if tbl_name in db_rep["tables"] and int(db_rep["tables"][tbl_name].get("deleted") or 0) > 0:
+                        db_rep["tables"][tbl_name]["vacuum"] = _vacuum_full_analyze(dsn, tbl_name)
 
         results[db_name] = db_rep
 
@@ -1000,6 +1200,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--object-store-dir", default=os.environ.get("MIAOQIA_EVIDENCE_OBJECT_STORE_DIR", ""))
     ap.add_argument("--purge-s3-versions", action="store_true")
     ap.add_argument("--discovery-workers", type=int, default=16)
+    ap.add_argument(
+        "--prune-acq-process-logs",
+        action="store_true",
+        help="Prune unreferenced finished-run acq_fetch_attempts, acq_download_starts, and acq_request_tasks rows",
+    )
+    ap.add_argument("--acq-process-retention-hours", type=int, default=168)
+    ap.add_argument("--vacuum-full-acq-logs", action="store_true")
     ap.add_argument("--json-out", type=Path)
     ap.add_argument("--acq-dsn", default="")
     ap.add_argument("--evd-dsn", default="")
@@ -1049,6 +1256,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             discovery_store=discovery_store,
             purge_s3_versions=bool(args.purge_s3_versions),
             discovery_workers=args.discovery_workers,
+            prune_acq_process_logs=bool(args.prune_acq_process_logs),
+            acq_process_retention_hours=args.acq_process_retention_hours,
+            vacuum_full_acq_logs=bool(args.vacuum_full_acq_logs),
         )
     except Exception as exc:  # noqa: BLE001
         print(f"mq-db-prune failed: {exc}", file=sys.stderr)

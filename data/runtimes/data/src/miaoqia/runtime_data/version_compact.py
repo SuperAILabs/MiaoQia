@@ -485,170 +485,222 @@ def _ev_ref_prunable_predicate(alias: str = "t") -> str:
     return f"NOT EXISTS (SELECT 1 FROM pg_temp._c1_ev_ref_keep k WHERE k.ev_id = {alias}.id)"
 
 
-def _populate_ev_ref_keep_temp_table(evd_conn: psycopg.Connection, kept_ev_refs: Iterable[str]) -> None:
-    with evd_conn.cursor() as cur:
-        cur.execute("DROP TABLE IF EXISTS pg_temp._c1_ev_ref_keep")
-        cur.execute("CREATE TEMP TABLE _c1_ev_ref_keep (ev_id text PRIMARY KEY) ON COMMIT DROP")
-        seen: set[str] = set()
-        with cur.copy("COPY pg_temp._c1_ev_ref_keep (ev_id) FROM STDIN") as cp:
-            for ref in kept_ev_refs:
-                if ref and ref not in seen:
-                    seen.add(ref)
-                    cp.write_row((ref,))
-
-
-def _collect_kept_ev_refs(
-    dom_owner_dsn: str,
-    evd_owner_dsn: str,
-    ent_owner_dsn: str,
+def _stream_ev_matches_to_copy(
+    src_conn: psycopg.Connection,
+    sql_query: str,
+    params: Sequence[Any],
+    cp,
     *,
+    chunk_rows: int = 10000,
+) -> int:
+    written = 0
+    with src_conn.cursor(name=f"c1ev_{uuid.uuid4().hex[:8]}") as cur:
+        cur.itersize = chunk_rows
+        cur.execute(sql_query, params)
+        while True:
+            batch = cur.fetchmany(chunk_rows)
+            if not batch:
+                break
+            for row in batch:
+                val = row[0]
+                if val:
+                    cp.write_row((str(val),))
+                    written += 1
+    return written
+
+
+def _populate_ev_ref_keep_table_streaming(
+    evd_conn: psycopg.Connection,
+    *,
+    dom_owner_dsn: str,
+    ent_owner_dsn: str,
     dom_kept_only: bool,
     evd_kept_rev_refs: list[str] | None,
     active_extractor_refs: list[str],
-) -> set[str]:
-    """Collect every ev_* reference pinned by dom, ent, and evd rows to guarantee 0 orphan ev_* after GC."""
-    kept: set[str] = set()
+) -> None:
+    """Populate pg_temp._c1_ev_ref_keep inside evd_conn using bounded streaming COPY (zero full ev_* Python set)."""
     ev_pat = r"ev_[0-9A-HJKMNP-TV-Z]{26}"
+    with evd_conn.cursor() as cur:
+        cur.execute("DROP TABLE IF EXISTS pg_temp._c1_ev_ref_keep_stage")
+        cur.execute("CREATE TEMP TABLE _c1_ev_ref_keep_stage (ev_id text) ON COMMIT DROP")
 
-    with psycopg.connect(dom_owner_dsn, autocommit=False) as dom_conn:
-        dom_conn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        try:
-            with dom_conn.cursor() as cur:
-                if dom_kept_only:
-                    _populate_dom_keep_temp_table(dom_conn)
-                    cur.execute(
-                        """
-                        SELECT DISTINCT m[1]
-                        FROM public.dom_fact_versions fv
-                        JOIN pg_temp._c1_dom_keep k ON k.fact_id = fv.fact_id AND k.version = fv.version
-                        CROSS JOIN LATERAL regexp_matches(fv.content::text, %s, 'g') AS m
-                        """,
-                        (ev_pat,),
-                    )
-                else:
-                    cur.execute(
-                        """
-                        SELECT DISTINCT m[1]
-                        FROM public.dom_fact_versions fv
-                        CROSS JOIN LATERAL regexp_matches(fv.content::text, %s, 'g') AS m
-                        """,
-                        (ev_pat,),
-                    )
-                kept.update(str(r[0]) for r in cur.fetchall() if r[0])
+        # 1) Insert evd-local references directly inside PostgreSQL (0 bytes transferred through Python)
+        if evd_kept_rev_refs is not None:
+            _populate_evd_keep_temp_table(evd_conn, evd_kept_rev_refs, active_extractor_refs)
+            cur.execute(
+                """
+                INSERT INTO pg_temp._c1_ev_ref_keep_stage (ev_id)
+                SELECT m[1]
+                FROM public.evd_extraction_revisions r
+                JOIN pg_temp._c1_evd_keep k ON k.revision_id = r.id
+                CROSS JOIN LATERAL regexp_matches(r.facts::text, %s, 'g') AS m
+                """,
+                (ev_pat,),
+            )
+        else:
+            cur.execute(
+                """
+                INSERT INTO pg_temp._c1_ev_ref_keep_stage (ev_id)
+                SELECT m[1]
+                FROM public.evd_extraction_revisions r
+                CROSS JOIN LATERAL regexp_matches(r.facts::text, %s, 'g') AS m
+                """,
+                (ev_pat,),
+            )
+        if _table_exists(cur, "evd_boq_parse_runs"):
+            cur.execute(
+                """
+                INSERT INTO pg_temp._c1_ev_ref_keep_stage (ev_id)
+                SELECT m[1]
+                FROM public.evd_boq_parse_runs b
+                CROSS JOIN LATERAL regexp_matches(COALESCE(b.extracted_rows::text, ''), %s, 'g') AS m
+                """,
+                (ev_pat,),
+            )
 
-                if _table_exists(cur, "dom_award_lines"):
-                    cur.execute("""
-                        SELECT ev FROM (
-                            SELECT winner_evidence_ref AS ev FROM public.dom_award_lines
-                            UNION ALL SELECT amount_evidence_ref FROM public.dom_award_lines
-                            UNION ALL SELECT brand_evidence_ref FROM public.dom_award_lines
-                        ) s WHERE ev IS NOT NULL AND ev <> ''
-                    """)
-                    kept.update(str(r[0]) for r in cur.fetchall())
-                if _table_exists(cur, "dom_award_brand_lines"):
-                    cur.execute("SELECT DISTINCT brand_evidence_ref FROM public.dom_award_brand_lines WHERE brand_evidence_ref IS NOT NULL AND brand_evidence_ref <> ''")
-                    kept.update(str(r[0]) for r in cur.fetchall())
-                if _table_exists(cur, "dom_award_item_quotes"):
-                    cur.execute("""
-                        SELECT ev FROM (
-                            SELECT item_evidence_ref AS ev FROM public.dom_award_item_quotes
-                            UNION ALL SELECT brand_evidence_ref FROM public.dom_award_item_quotes
-                            UNION ALL SELECT model_evidence_ref FROM public.dom_award_item_quotes
-                            UNION ALL SELECT unit_price_evidence_ref FROM public.dom_award_item_quotes
-                            UNION ALL SELECT total_price_evidence_ref FROM public.dom_award_item_quotes
-                            UNION ALL SELECT winner_evidence_ref FROM public.dom_award_item_quotes
-                        ) s WHERE ev IS NOT NULL AND ev <> ''
-                    """)
-                    kept.update(str(r[0]) for r in cur.fetchall())
-                if _table_exists(cur, "dom_notice_search_enrichments"):
-                    cur.execute(
-                        """
-                        SELECT DISTINCT m[1]
-                        FROM public.dom_notice_search_enrichments se
-                        CROSS JOIN LATERAL regexp_matches(
-                            COALESCE(se.search_keywords::text, '') || ' ' ||
-                            COALESCE(se.flexible_attributes::text, '') || ' ' ||
-                            COALESCE(se.decision_brief::text, '') || ' ' ||
-                            COALESCE(se.semantic_tags::text, ''),
-                            %s, 'g'
-                        ) AS m
-                        """,
-                        (ev_pat,),
-                    )
-                    kept.update(str(r[0]) for r in cur.fetchall() if r[0])
-                if _table_exists(cur, "dom_enrichment_receipts"):
-                    cur.execute(
-                        """
-                        SELECT DISTINCT m[1]
-                        FROM public.dom_enrichment_receipts r
-                        CROSS JOIN LATERAL regexp_matches(
-                            COALESCE(r.evidence_refs::text, '') || ' ' || COALESCE(r.outputs::text, ''),
-                            %s, 'g'
-                        ) AS m
-                        """,
-                        (ev_pat,),
-                    )
-                    kept.update(str(r[0]) for r in cur.fetchall() if r[0])
-        finally:
-            dom_conn.rollback()
+        # 2) Stream dom + ent references in bounded chunks via COPY FROM STDIN
+        with cur.copy("COPY pg_temp._c1_ev_ref_keep_stage (ev_id) FROM STDIN") as cp:
+            with psycopg.connect(dom_owner_dsn, autocommit=False) as dom_conn:
+                dom_conn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                try:
+                    with dom_conn.cursor() as dcur:
+                        has_al = _table_exists(dcur, "dom_award_lines")
+                        has_abl = _table_exists(dcur, "dom_award_brand_lines")
+                        has_aiq = _table_exists(dcur, "dom_award_item_quotes")
+                        has_se = _table_exists(dcur, "dom_notice_search_enrichments")
+                        has_er = _table_exists(dcur, "dom_enrichment_receipts")
+                    if dom_kept_only:
+                        _populate_dom_keep_temp_table(dom_conn)
+                        _stream_ev_matches_to_copy(
+                            dom_conn,
+                            """
+                            SELECT m[1]
+                            FROM public.dom_fact_versions fv
+                            JOIN pg_temp._c1_dom_keep k ON k.fact_id = fv.fact_id AND k.version = fv.version
+                            CROSS JOIN LATERAL regexp_matches(fv.content::text, %s, 'g') AS m
+                            """,
+                            (ev_pat,),
+                            cp,
+                        )
+                    else:
+                        _stream_ev_matches_to_copy(
+                            dom_conn,
+                            """
+                            SELECT m[1]
+                            FROM public.dom_fact_versions fv
+                            CROSS JOIN LATERAL regexp_matches(fv.content::text, %s, 'g') AS m
+                            """,
+                            (ev_pat,),
+                            cp,
+                        )
+                    if has_al:
+                        _stream_ev_matches_to_copy(
+                            dom_conn,
+                            """
+                            SELECT ev FROM (
+                                SELECT winner_evidence_ref AS ev FROM public.dom_award_lines
+                                UNION ALL SELECT amount_evidence_ref FROM public.dom_award_lines
+                                UNION ALL SELECT brand_evidence_ref FROM public.dom_award_lines
+                            ) s WHERE ev IS NOT NULL AND ev <> ''
+                            """,
+                            (),
+                            cp,
+                        )
+                    if has_abl:
+                        _stream_ev_matches_to_copy(
+                            dom_conn,
+                            "SELECT brand_evidence_ref FROM public.dom_award_brand_lines WHERE brand_evidence_ref IS NOT NULL AND brand_evidence_ref <> ''",
+                            (),
+                            cp,
+                        )
+                    if has_aiq:
+                        _stream_ev_matches_to_copy(
+                            dom_conn,
+                            """
+                            SELECT ev FROM (
+                                SELECT item_evidence_ref AS ev FROM public.dom_award_item_quotes
+                                UNION ALL SELECT brand_evidence_ref FROM public.dom_award_item_quotes
+                                UNION ALL SELECT model_evidence_ref FROM public.dom_award_item_quotes
+                                UNION ALL SELECT unit_price_evidence_ref FROM public.dom_award_item_quotes
+                                UNION ALL SELECT total_price_evidence_ref FROM public.dom_award_item_quotes
+                                UNION ALL SELECT winner_evidence_ref FROM public.dom_award_item_quotes
+                            ) s WHERE ev IS NOT NULL AND ev <> ''
+                            """,
+                            (),
+                            cp,
+                        )
+                    if has_se:
+                        _stream_ev_matches_to_copy(
+                            dom_conn,
+                            """
+                            SELECT m[1]
+                            FROM public.dom_notice_search_enrichments se
+                            CROSS JOIN LATERAL regexp_matches(
+                                COALESCE(se.search_keywords::text, '') || ' ' ||
+                                COALESCE(se.flexible_attributes::text, '') || ' ' ||
+                                COALESCE(se.decision_brief::text, '') || ' ' ||
+                                COALESCE(se.semantic_tags::text, ''),
+                                %s, 'g'
+                            ) AS m
+                            """,
+                            (ev_pat,),
+                            cp,
+                        )
+                    if has_er:
+                        _stream_ev_matches_to_copy(
+                            dom_conn,
+                            """
+                            SELECT m[1]
+                            FROM public.dom_enrichment_receipts r
+                            CROSS JOIN LATERAL regexp_matches(
+                                COALESCE(r.evidence_refs::text, '') || ' ' || COALESCE(r.outputs::text, ''),
+                                %s, 'g'
+                            ) AS m
+                            """,
+                            (ev_pat,),
+                            cp,
+                        )
+                finally:
+                    dom_conn.rollback()
 
-    with psycopg.connect(ent_owner_dsn, autocommit=False) as ent_conn:
-        ent_conn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        try:
-            with ent_conn.cursor() as cur:
-                if _table_exists(cur, "ent_organization_versions"):
-                    cur.execute("""
-                        SELECT ev FROM (
-                            SELECT name_evidence_ref AS ev FROM public.ent_organization_versions
-                            UNION ALL SELECT identifier_evidence_ref FROM public.ent_organization_versions
-                        ) s WHERE ev IS NOT NULL AND ev <> ''
-                    """)
-                    kept.update(str(r[0]) for r in cur.fetchall())
-                if _table_exists(cur, "ent_public_org_mentions"):
-                    cur.execute("SELECT DISTINCT evidence_ref FROM public.ent_public_org_mentions WHERE evidence_ref IS NOT NULL AND evidence_ref <> ''")
-                    kept.update(str(r[0]) for r in cur.fetchall())
-        finally:
-            ent_conn.rollback()
+            with psycopg.connect(ent_owner_dsn, autocommit=False) as ent_conn:
+                ent_conn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                try:
+                    with ent_conn.cursor() as ncur:
+                        has_ov = _table_exists(ncur, "ent_organization_versions")
+                        has_om = _table_exists(ncur, "ent_public_org_mentions")
+                    if has_ov:
+                        _stream_ev_matches_to_copy(
+                            ent_conn,
+                            """
+                            SELECT ev FROM (
+                                SELECT name_evidence_ref AS ev FROM public.ent_organization_versions
+                                UNION ALL SELECT identifier_evidence_ref FROM public.ent_organization_versions
+                            ) s WHERE ev IS NOT NULL AND ev <> ''
+                            """,
+                            (),
+                            cp,
+                        )
+                    if has_om:
+                        _stream_ev_matches_to_copy(
+                            ent_conn,
+                            "SELECT evidence_ref FROM public.ent_public_org_mentions WHERE evidence_ref IS NOT NULL AND evidence_ref <> ''",
+                            (),
+                            cp,
+                        )
+                finally:
+                    ent_conn.rollback()
 
-    with psycopg.connect(evd_owner_dsn, autocommit=False) as evd_conn:
-        evd_conn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        try:
-            with evd_conn.cursor() as cur:
-                if evd_kept_rev_refs is not None:
-                    _populate_evd_keep_temp_table(evd_conn, evd_kept_rev_refs, active_extractor_refs)
-                    cur.execute(
-                        """
-                        SELECT DISTINCT m[1]
-                        FROM public.evd_extraction_revisions r
-                        JOIN pg_temp._c1_evd_keep k ON k.revision_id = r.id
-                        CROSS JOIN LATERAL regexp_matches(r.facts::text, %s, 'g') AS m
-                        """,
-                        (ev_pat,),
-                    )
-                else:
-                    cur.execute(
-                        """
-                        SELECT DISTINCT m[1]
-                        FROM public.evd_extraction_revisions r
-                        CROSS JOIN LATERAL regexp_matches(r.facts::text, %s, 'g') AS m
-                        """,
-                        (ev_pat,),
-                    )
-                kept.update(str(r[0]) for r in cur.fetchall() if r[0])
-                if _table_exists(cur, "evd_boq_parse_runs"):
-                    cur.execute(
-                        """
-                        SELECT DISTINCT m[1]
-                        FROM public.evd_boq_parse_runs b
-                        CROSS JOIN LATERAL regexp_matches(COALESCE(b.extracted_rows::text, ''), %s, 'g') AS m
-                        """,
-                        (ev_pat,),
-                    )
-                    kept.update(str(r[0]) for r in cur.fetchall() if r[0])
-        finally:
-            evd_conn.rollback()
-
-    return kept
+        cur.execute("DROP TABLE IF EXISTS pg_temp._c1_ev_ref_keep")
+        cur.execute(
+            """
+            CREATE TEMP TABLE _c1_ev_ref_keep ON COMMIT DROP AS
+            SELECT DISTINCT ev_id FROM pg_temp._c1_ev_ref_keep_stage
+            WHERE ev_id IS NOT NULL AND ev_id <> ''
+            """
+        )
+        cur.execute("CREATE UNIQUE INDEX ON pg_temp._c1_ev_ref_keep (ev_id)")
+        cur.execute("DROP TABLE IF EXISTS pg_temp._c1_ev_ref_keep_stage")
 
 
 def _find_unindexed_incoming_fks(cur: psycopg.Cursor, table_name: str) -> list[dict[str, Any]]:
@@ -1356,17 +1408,16 @@ def _run_version_compaction_body(
 
         if ev_ref_specs:
             assert ent_owner_dsn is not None
-            kept_evs = _collect_kept_ev_refs(
-                dom_owner_dsn,
-                evd_owner_dsn,
-                ent_owner_dsn,
-                dom_kept_only=any(s[1] == "dom_fact_versions" for s in dom_specs),
-                evd_kept_rev_refs=dom_kept_refs if evd_specs else None,
-                active_extractor_refs=active_extractor_refs,
-            )
             with psycopg.connect(evd_owner_dsn, autocommit=False) as evd_conn:
                 with evd_conn.transaction():
-                    _populate_ev_ref_keep_temp_table(evd_conn, kept_evs)
+                    _populate_ev_ref_keep_table_streaming(
+                        evd_conn,
+                        dom_owner_dsn=dom_owner_dsn,
+                        ent_owner_dsn=ent_owner_dsn,
+                        dom_kept_only=any(s[1] == "dom_fact_versions" for s in dom_specs),
+                        evd_kept_rev_refs=dom_kept_refs if evd_specs else None,
+                        active_extractor_refs=active_extractor_refs,
+                    )
                     for _db_n, tbl, _trg in ev_ref_specs:
                         rep = _plan_table_compaction(
                             evd_conn,
@@ -1416,17 +1467,16 @@ def _run_version_compaction_body(
 
         if ev_ref_specs:
             assert ent_owner_dsn is not None
-            kept_evs = _collect_kept_ev_refs(
-                dom_owner_dsn,
-                evd_owner_dsn,
-                ent_owner_dsn,
-                dom_kept_only=False,
-                evd_kept_rev_refs=None,
-                active_extractor_refs=active_extractor_refs,
-            )
 
             def _setup_ev_ref_keep(econn: psycopg.Connection) -> None:
-                _populate_ev_ref_keep_temp_table(econn, kept_evs)
+                _populate_ev_ref_keep_table_streaming(
+                    econn,
+                    dom_owner_dsn=dom_owner_dsn,
+                    ent_owner_dsn=ent_owner_dsn,
+                    dom_kept_only=False,
+                    evd_kept_rev_refs=None,
+                    active_extractor_refs=active_extractor_refs,
+                )
 
             for _db_n, tbl, trg in ev_ref_specs:
                 table_reports.append(

@@ -749,5 +749,121 @@ def test_db_prune_discovery_captures_dedup_and_refcount_real_pg(tmp_path: Path):
             pass
 
 
+def test_db_prune_acq_process_logs_preserves_observations_and_discovery_real_pg(tmp_path: Path):
+    """Prune only unreferenced finished-run attempts, download_starts, and request_tasks; restore trigger to 'O'."""
+    from miaoqia import acquisition
+
+    admin = os.environ.get("MIAOQIA_TEST_PG")
+    if not admin:
+        pytest.skip("未设置 MIAOQIA_TEST_PG")
+    name = f"prnl{int(time.time()) % 100000}_{random.randint(0, 99999):05d}"
+    with psycopg.connect(admin, autocommit=True) as c:
+        c.execute(f"CREATE ROLE {name}_owner LOGIN PASSWORD 'pw'")
+        c.execute(f"CREATE DATABASE {name} OWNER {name}_owner")
+    owner_dsn = _db_url(admin, f"{name}_owner", name)
+    try:
+        db.migrate(owner_dsn, acquisition.MIGRATIONS)
+        now = datetime.now(timezone.utc)
+        old_ts = now - timedelta(hours=72)
+        fresh_ts = now - timedelta(hours=4)
+        h1, h2, h3 = "1" * 64, "2" * 64, "3" * 64
+        with psycopg.connect(owner_dsn) as c:
+            c.execute("INSERT INTO acq_sources(source_id, handler, access) VALUES ('src-a', 'src-a@1', '{}'::jsonb)")
+            r_old = c.execute(
+                "INSERT INTO acq_collection_runs(source_id, window_start, window_end, max_pages, refetch, started_at, finished_at, report) "
+                "VALUES ('src-a', '2026-12-01', '2026-12-01', 1, false, %s, %s, '{}'::jsonb) RETURNING id",
+                (old_ts, old_ts),
+            ).fetchone()[0]
+            r_fresh = c.execute(
+                "INSERT INTO acq_collection_runs(source_id, window_start, window_end, max_pages, refetch, started_at, finished_at, report) "
+                "VALUES ('src-a', '2026-12-02', '2026-12-02', 1, false, %s, %s, '{}'::jsonb) RETURNING id",
+                (fresh_ts, fresh_ts),
+            ).fetchone()[0]
+
+            c.execute(
+                "INSERT INTO acq_request_tasks(task_key, run_id, kind, scope, fingerprint, state) VALUES "
+                "(%s, %s, 'body', '[]'::jsonb, %s, 'failed'), (%s, %s, 'list', '[]'::jsonb, %s, 'settled'), (%s, %s, 'body', '[]'::jsonb, %s, 'settled')",
+                (h1, r_old, f"sha256:{h1}", h2, r_old, f"sha256:{h2}", h3, r_fresh, f"sha256:{h3}"),
+            )
+            dl_old = c.execute(
+                "INSERT INTO acq_download_starts(run_id, generation, fingerprint, site, task_key) "
+                "VALUES (%s, 1, %s, 'example.test', %s) RETURNING id",
+                (r_old, f"sha256:{h1}", h1),
+            ).fetchone()[0]
+            dl_fresh = c.execute(
+                "INSERT INTO acq_download_starts(run_id, generation, fingerprint, site, task_key) "
+                "VALUES (%s, 1, %s, 'example.test', %s) RETURNING id",
+                (r_fresh, f"sha256:{h3}", h3),
+            ).fetchone()[0]
+            a_unreferenced = c.execute(
+                "INSERT INTO acq_fetch_attempts(source_id, fingerprint, method, url, status, outcome, duration_ms, run_id, download_id) "
+                "VALUES ('src-a', %s, 'GET', 'https://example.test/old', 500, 'http_error', 10, %s, %s) RETURNING id",
+                (f"sha256:{h1}", r_old, dl_old),
+            ).fetchone()[0]
+            c.execute("UPDATE acq_request_tasks SET last_attempt = %s WHERE task_key = %s", (a_unreferenced, h1))
+            a_disc = c.execute(
+                "INSERT INTO acq_fetch_attempts(source_id, fingerprint, method, url, status, outcome, duration_ms, run_id) "
+                "VALUES ('src-a', %s, 'GET', 'https://example.test/list', 200, 'ok', 10, %s) RETURNING id",
+                (f"sha256:{h2}", r_old),
+            ).fetchone()[0]
+            c.execute(
+                "INSERT INTO acq_discovery_pages(attempt_id, run_id, channel, window_start, window_end, page, response_hash, refs, has_next) "
+                "VALUES (%s, %s, 'ch', '2026-12-01', '2026-12-01', 1, %s, '[]'::jsonb, false)",
+                (a_disc, r_old, f"sha256:{h2}"),
+            )
+            a_fresh = c.execute(
+                "INSERT INTO acq_fetch_attempts(source_id, fingerprint, method, url, status, outcome, duration_ms, run_id, download_id) "
+                "VALUES ('src-a', %s, 'GET', 'https://example.test/fresh', 200, 'ok', 10, %s, %s) RETURNING id",
+                (f"sha256:{h3}", r_fresh, dl_fresh),
+            ).fetchone()[0]
+            c.commit()
+
+        dry = run_db_prune(
+            db_dsns={"acq": owner_dsn},
+            prune_acq_process_logs=True,
+            acq_process_retention_hours=48,
+            execute=False,
+        )
+        t_dry = dry["databases"]["acq"]["tables"]
+        assert t_dry["acq_fetch_attempts"]["eligible"] == 1
+        assert t_dry["acq_download_starts"]["eligible"] == 1
+        assert t_dry["acq_request_tasks"]["eligible"] == 2
+
+        res = run_db_prune(
+            db_dsns={"acq": owner_dsn},
+            prune_acq_process_logs=True,
+            acq_process_retention_hours=48,
+            vacuum_full_acq_logs=True,
+            execute=True,
+            heavy_disk_lock_path=tmp_path / "hd.lock",
+        )
+        t_res = res["databases"]["acq"]["tables"]
+        assert t_res["acq_fetch_attempts"]["deleted"] == 1
+        assert t_res["acq_fetch_attempts"]["trigger_state_after"] == "O"
+        assert t_res["acq_download_starts"]["deleted"] == 1
+        assert t_res["acq_request_tasks"]["deleted"] == 2
+
+        with psycopg.connect(owner_dsn) as c:
+            assert {r[0] for r in c.execute("SELECT id FROM acq_fetch_attempts").fetchall()} == {a_disc, a_fresh}
+            assert c.execute("SELECT count(*) FROM acq_discovery_pages").fetchone()[0] == 1
+            assert {r[0] for r in c.execute("SELECT id FROM acq_download_starts").fetchall()} == {dl_fresh}
+            assert {r[0] for r in c.execute("SELECT task_key FROM acq_request_tasks").fetchall()} == {h3}
+            assert c.execute(
+                "SELECT tgenabled FROM pg_trigger WHERE tgrelid = 'public.acq_fetch_attempts'::regclass AND tgname = 'acq_fetch_attempts_append_only'"
+            ).fetchone()[0] == "O"
+    finally:
+        try:
+            with psycopg.connect(admin, autocommit=True) as c:
+                c.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+                    (name,),
+                )
+                c.execute(f"DROP DATABASE IF EXISTS {name}")
+                c.execute(f"DROP ROLE IF EXISTS {name}_owner")
+        except Exception:
+            pass
+
+
+
 
 
