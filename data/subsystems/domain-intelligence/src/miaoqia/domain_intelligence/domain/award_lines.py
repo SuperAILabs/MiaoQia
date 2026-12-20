@@ -1724,10 +1724,13 @@ def resolve_cluster_line_activity(
                             r["superseded_reason"] = None
                             r["superseded_by_line_id"] = None
                         else:
+                            r["is_stage_active"] = False
                             r["is_project_active"] = False
                             r["superseded_reason"] = "same_stage_duplicate"
                             r["superseded_by_line_id"] = term_win_lid
                     for r in non_term_rows:
+                        if r["stage"] == "other":
+                            r["is_stage_active"] = False
                         r["is_project_active"] = False
                         r["superseded_reason"] = "terminated_or_failed"
                         r["superseded_by_line_id"] = term_win_lid
@@ -1741,18 +1744,26 @@ def resolve_cluster_line_activity(
                 if not round2_rows:
                     round2_rows = [r for dt, r in valid_non_terms if dt == max_non_term_dt]
                 round2_ids = {str(r["line_id"]) for r in round2_rows}
+                round2_has_other = any(r["stage"] == "other" for r in round2_rows)
                 for r in non_term_rows:
                     if str(r["line_id"]) not in round2_ids:
+                        if r["stage"] == "other":
+                            r["is_stage_active"] = False
                         r["is_project_active"] = False
                         r["superseded_reason"] = "terminated_or_failed"
                         r["superseded_by_line_id"] = term_win_lid
                 for r in term_rows:
+                    if round2_has_other:
+                        r["is_stage_active"] = False
                     r["is_project_active"] = False
                     r["superseded_reason"] = "reopened_next_round"
                 active_eval_rows = round2_rows
             elif non_term_rows:
                 # Undated termination never suppresses a validly-dated award/tender.
+                non_term_has_other = any(r["stage"] == "other" for r in non_term_rows)
                 for r in term_rows:
+                    if non_term_has_other:
+                        r["is_stage_active"] = False
                     r["is_project_active"] = False
                     r["superseded_reason"] = "undated_terminal"
                 active_eval_rows = non_term_rows

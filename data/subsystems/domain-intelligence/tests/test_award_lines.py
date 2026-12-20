@@ -1984,14 +1984,17 @@ def test_ws1_post_award_termination_and_reopen_round_supersession():
     )
     res1 = resolve_cluster_line_activity([*aw_rows, *amd_rows, *term_rows])
     by_nt = {r["notice_type"]: r for r in res1}
+    assert by_nt["termination"]["is_stage_active"] is True
     assert by_nt["termination"]["is_project_active"] is True
     assert by_nt["termination"]["superseded_reason"] is None
     assert by_nt["termination"]["stage"] == "other"
     assert by_nt["award"]["is_project_active"] is False
     assert by_nt["award"]["superseded_reason"] == "terminated_or_failed"
     assert by_nt["award"]["superseded_by_line_id"] == by_nt["termination"]["line_id"]
+    assert by_nt["amendment"]["is_stage_active"] is False
     assert by_nt["amendment"]["is_project_active"] is False
     assert by_nt["amendment"]["superseded_reason"] == "terminated_or_failed"
+    assert len({r["fact_id"] for r in res1 if r["stage"] == "other" and r["is_stage_active"]}) == 1
 
     # 2) Round-1 tender (Dec 1) + failure (Dec 3) + Round-2 award (Dec 10) -> failure is reopened_next_round.
     f_t1 = _base_fact(notice_type="tender", title="某工程招标公告", budget="900000")
@@ -2027,7 +2030,56 @@ def test_ws1_post_award_termination_and_reopen_round_supersession():
     ])
     by_nt2 = {r["notice_type"]: r for r in res2}
     assert by_nt2["award"]["is_project_active"] is True
+    assert by_nt2["failure"]["is_stage_active"] is True
     assert by_nt2["failure"]["is_project_active"] is False
     assert by_nt2["failure"]["superseded_reason"] == "reopened_next_round"
     assert by_nt2["tender"]["is_project_active"] is False
     assert by_nt2["tender"]["superseded_reason"] == "terminated_or_failed"
+
+    # 3) Round-1 amendment (Dec 1) + failure (Dec 3) + Round-2 amendment (Dec 10) -> only Round-2 amendment is stage_active in 'other'.
+    f_amd1 = _base_fact(notice_type="amendment", title="某工程更正公告")
+    f_fail3 = _base_fact(notice_type="failure", title="某工程废标公告")
+    f_amd2 = _base_fact(notice_type="amendment", title="某工程二次更正公告")
+    res3 = resolve_cluster_line_activity([
+        *_with_pub(
+            extract_award_lines(f_amd1, source_id="zhejiang-ggzy", cluster_id="pcl_ws1_r3"),
+            datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc),
+        ),
+        *_with_pub(
+            extract_award_lines(f_fail3, source_id="zhejiang-ggzy", cluster_id="pcl_ws1_r3"),
+            datetime(2026, 12, 3, 8, 0, tzinfo=timezone.utc),
+        ),
+        *_with_pub(
+            extract_award_lines(f_amd2, source_id="zhejiang-ggzy", cluster_id="pcl_ws1_r3"),
+            datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc),
+        ),
+    ])
+    by_fid3 = {r["fact_id"]: r for r in res3}
+    assert by_fid3[f_amd1["id"]]["is_stage_active"] is False
+    assert by_fid3[f_fail3["id"]]["is_stage_active"] is False
+    assert by_fid3[f_fail3["id"]]["superseded_reason"] == "reopened_next_round"
+    assert by_fid3[f_amd2["id"]]["is_stage_active"] is True
+    assert by_fid3[f_amd2["id"]]["is_project_active"] is True
+    assert len({r["fact_id"] for r in res3 if r["stage"] == "other" and r["is_stage_active"]}) == 1
+
+    # 4) Round-1 amendment (Dec 1) + failure (Dec 3) + Round-2 tender (Dec 10, no Round-2 'other') -> failure keeps stage_active, Round-1 amendment deactivated.
+    f_t2 = _base_fact(notice_type="tender", title="某工程二次招标公告", budget="900000")
+    res4 = resolve_cluster_line_activity([
+        *_with_pub(
+            extract_award_lines(f_amd1, source_id="zhejiang-ggzy", cluster_id="pcl_ws1_r4"),
+            datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc),
+        ),
+        *_with_pub(
+            extract_award_lines(f_fail3, source_id="zhejiang-ggzy", cluster_id="pcl_ws1_r4"),
+            datetime(2026, 12, 3, 8, 0, tzinfo=timezone.utc),
+        ),
+        *_with_pub(
+            extract_award_lines(f_t2, source_id="zhejiang-ggzy", cluster_id="pcl_ws1_r4"),
+            datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc),
+        ),
+    ])
+    by_fid4 = {r["fact_id"]: r for r in res4}
+    assert by_fid4[f_amd1["id"]]["is_stage_active"] is False
+    assert by_fid4[f_fail3["id"]]["is_stage_active"] is True
+    assert by_fid4[f_t2["id"]]["is_project_active"] is True
+    assert len({r["fact_id"] for r in res4 if r["stage"] == "other" and r["is_stage_active"]}) == 1
