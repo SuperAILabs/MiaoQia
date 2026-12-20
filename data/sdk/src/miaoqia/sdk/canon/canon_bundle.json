@@ -1549,7 +1549,9 @@
         "canonical": "大疆",
         "context_aliases": {},
         "exclude_patterns": [],
-        "owner_orgs": [],
+        "owner_orgs": [
+          "深圳市大疆创新科技有限公司"
+        ],
         "strong_text_aliases": [
           "大疆",
           "DJI"

@@ -231,6 +231,13 @@ func TestSearchAwardItemsAuthEntitlementsCursorsRegionFilterAndSerialization(t *
 	if asc, ok := res.CoverageContext.ActiveSourceCount.Get(); !ok || asc != 147 {
 		t.Fatalf("expected dynamic active_source_count=147 from Capabilities, got %+v", res.CoverageContext)
 	}
+	shs, ok := res.CoverageContext.SourceHealthSummary.Get()
+	if !ok || shs["configured_active"] != 147 || shs["currently_healthy"] != 135 || shs["degraded"] != 5 || shs["unavailable"] != 7 || shs["revoked"] != 0 {
+		t.Fatalf("unexpected unified source_health_summary keys: ok=%v map=%+v", ok, shs)
+	}
+	if _, hasOldKey := shs["healthy"]; hasOldKey {
+		t.Fatalf("legacy 'healthy' key must not be emitted: %+v", shs)
+	}
 
 	// Cursor tampering, filter change, and cross-user reuse must all return 400 invalid_cursor.
 	cur := res.NextCursor.Value

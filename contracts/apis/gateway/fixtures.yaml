@@ -896,7 +896,7 @@ fixtures:
     distinct_project_count: 8
     region_bounds: ['330000']
     active_source_count: 147
-    source_health_summary: {healthy: 135, degraded: 5, unavailable: 7, revoked: 0}
+    source_health_summary: {configured_active: 147, currently_healthy: 135, degraded: 5, unavailable: 7, revoked: 0}
   cases:
   - name: 网关SKU覆盖上下文缺少region_bounds被拒
     valid: false

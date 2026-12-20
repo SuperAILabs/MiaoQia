@@ -4029,7 +4029,7 @@ def test_batch_e4_conglomerate_guard_brand_summary_parity_and_mfr_union():
         def org_aliases(self, profile, *, deadline=None):
             return []
 
-    class _UnionFacts:
+    class _UnionFacts(Facts):
         def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, owner_brands=(), org_name=None, recorded_cutoff=None, deadline=None):
             return {
                 "has_rows": True,
@@ -4192,6 +4192,108 @@ def test_r30_resolve_project_link_rows_carries_pp_award_amount(plane):
     assert links[f_ntc["id"]]["project_id"] == proj_id
     assert links[f_ntc["id"]]["stage"] == "awarded"
     assert links[f_ntc["id"]]["project_effective_amount_cny"] == 8920363259.25
+
+
+def test_r30_oem_channel_notice_count_in_statistics():
+    """R30 D6: statistics exposes optional oem_channel_notice_count summing only admitted channel rows."""
+    import time
+    from datetime import datetime, timezone
+    from miaoqia.domain_intelligence.application.read_transport import routes
+
+    src_ok = "official-qzygjy"
+    src_rev = "revoked-src-xyz"
+    t0 = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    dl = time.monotonic() + 10.0
+    p_oem = _FakeOrgProfile(
+        profile_key="uscc:91440300DJ12345678",
+        identity_basis="uscc",
+        display_name="深圳市大疆创新科技有限公司",
+        name_norm="深圳市大疆创新科技有限公司",
+        uscc="91440300DJ12345678",
+        source_coverage="public_procurement_notice",
+        mention_count=1,
+        award_count=0,
+        buyer_count=0,
+        first_seen_at=t0,
+        last_seen_at=t0,
+        linked_org_id=None,
+        public_org_id="org_01JAAAAAAAAAAAAAAAAAAAAA92",
+    )
+
+    class _OemProfiles:
+        def get_profile_with_sibling(self, org_id, *, deadline=None):
+            if org_id == p_oem.public_org_id:
+                return p_oem, None, {src_ok}, set()
+            return None, None, set(), set()
+
+        def role_fact_ids(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
+            return set()
+
+        def org_aliases(self, profile, *, deadline=None):
+            return []
+
+    class _OemFacts(Facts):
+        def org_summary_meta_from_award_lines(self, org_ids, *, allowed_sources, uscc=None, owner_brands=(), org_name=None, recorded_cutoff=None, deadline=None):
+            return {
+                "has_rows": True,
+                "latest_recorded_at": t0,
+                "uscc_evidence_ref": None,
+                "channel_source_latest": {},
+            }
+
+        def org_statistics_from_award_lines(self, org_ids, *, allowed_sources, recorded_cutoff=None, deadline=None):
+            return {
+                "distinct_notice_count": 0,
+                "award_count": 0,
+                "buyer_count": 0,
+                "candidate_count": 0,
+                "supplier_count": 0,
+                "roles_breakdown": {},
+                "fact_ids": [],
+            }
+
+        def org_supplied_brands_from_award_lines(self, org_ids, *, owner_brands, org_name=None, allowed_sources, recorded_cutoff=None, deadline=None):
+            return {
+                "direct_rows": [],
+                "channel_rows": [
+                    {"source_id": src_ok, "brand": "大疆", "notice_count": 7},
+                    {"source_id": src_rev, "brand": "大疆", "notice_count": 99},
+                ],
+            }
+
+    class _Identity:
+        def resolve(self, *, deadline):
+            return None
+
+    class _SelectiveAuth:
+        def status(self, *, deadline):
+            return {"domain_service": "live"}
+
+        def resolve(self, request=None, *, deadline):
+            inputs = request.get("inputs") if isinstance(request, dict) else []
+            if any(isinstance(inp, dict) and inp.get("source_id") == src_rev for inp in (inputs or ())):
+                return {"allowed": False, "display": "none", "redistribution": False, "epoch": 1, "receipt": {"ok": 0}}
+            return {"allowed": True, "display": "full_text", "redistribution": False, "epoch": 1, "receipt": {"ok": 1}}
+
+        def confirm(self, request, *, deadline):
+            return {"allowed": True, "display": "full_text", "redistribution": False, "epoch": 1}
+
+    authz = ReadAuthorization(_SelectiveAuth(), _Identity())
+    handlers = routes(
+        _OemFacts(),
+        Evidence(),
+        admit=authz.prepare,
+        evidence_groups=lambda ref, deadline: [],
+        org_profiles=_OemProfiles(),
+    )
+    user_ctx = reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")
+    with reqctx.use(user_ctx):
+        res = handlers["/internal/v1/data/get-organization-dossier"][1](
+            {"org_id": p_oem.public_org_id, "basis": {"view": "current", "recorded_cutoff": None}, "section": "statistics"}, dl
+        )
+        res.before_send(dl)
+    assert res.payload["statistics"]["oem_channel_notice_count"] == 7
+
 
 
 

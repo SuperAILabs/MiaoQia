@@ -1026,6 +1026,10 @@
           "generation": {
             "maxLength": 64,
             "type": "string"
+          },
+          "last_replayed_at": {
+            "format": "date-time",
+            "type": "string"
           }
         },
         "required": [

@@ -437,10 +437,11 @@ func (s *Service) SearchAwardItems(ctx context.Context, req AwardItemSearchInput
 			activeCnt := caps.Sources.ConfiguredActive
 			covCtx.ActiveSourceCount = &activeCnt
 			covCtx.SourceHealthSummary = map[string]int{
-				"healthy":     caps.Sources.CurrentlyHealthy,
-				"degraded":    caps.Sources.Degraded,
-				"unavailable": caps.Sources.Unavailable,
-				"revoked":     caps.Sources.Revoked,
+				"configured_active": caps.Sources.ConfiguredActive,
+				"currently_healthy": caps.Sources.CurrentlyHealthy,
+				"degraded":          caps.Sources.Degraded,
+				"unavailable":       caps.Sources.Unavailable,
+				"revoked":           caps.Sources.Revoked,
 			}
 		}
 	}

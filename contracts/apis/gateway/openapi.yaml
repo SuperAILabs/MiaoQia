@@ -1561,6 +1561,9 @@ components:
         as_of:
           type: string
           format: date-time
+        last_replayed_at:
+          type: string
+          format: date-time
     ExternalDomainStatus:
       type: object
       additionalProperties: false

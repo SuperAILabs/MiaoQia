@@ -5022,12 +5022,19 @@ func (s *CapabilitiesSearchIndex) encodeFields(e *jx.Encoder) {
 			s.AsOf.Encode(e, json.EncodeDateTime)
 		}
 	}
+	{
+		if s.LastReplayedAt.Set {
+			e.FieldStart("last_replayed_at")
+			s.LastReplayedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
 }
 
-var jsonFieldsNameOfCapabilitiesSearchIndex = [3]string{
+var jsonFieldsNameOfCapabilitiesSearchIndex = [4]string{
 	0: "available",
 	1: "generation",
 	2: "as_of",
+	3: "last_replayed_at",
 }
 
 // Decode decodes CapabilitiesSearchIndex from json.
@@ -5070,6 +5077,16 @@ func (s *CapabilitiesSearchIndex) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"as_of\"")
+			}
+		case "last_replayed_at":
+			if err := func() error {
+				s.LastReplayedAt.Reset()
+				if err := s.LastReplayedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"last_replayed_at\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)

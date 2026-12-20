@@ -60,13 +60,15 @@ func publicIndexStatusHandler(currentIndex func(context.Context) (search.PublicP
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(struct {
-			Available  bool      `json:"available"`
-			Generation string    `json:"generation"`
-			AsOf       time.Time `json:"as_of"`
+			Available      bool       `json:"available"`
+			Generation     string     `json:"generation"`
+			AsOf           time.Time  `json:"as_of"`
+			LastReplayedAt *time.Time `json:"last_replayed_at,omitempty"`
 		}{
-			Available:  true,
-			Generation: pub.Generation,
-			AsOf:       pub.IndexedAt,
+			Available:      true,
+			Generation:     pub.Generation,
+			AsOf:           pub.IndexedAt,
+			LastReplayedAt: pub.LastReplayedAt,
 		})
 	})
 }

@@ -820,3 +820,5 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
     assert "it_software" in canon.classify_title_subject_categories("中国电信股份有限公司河北分公司2027年网络安全保障服务采购项目")
     assert "property_service" not in canon.classify_title_subject_categories("中国电信股份有限公司河北分公司2027年网络安全保障服务采购项目")
     assert "it_software" in canon.classify_title_subject_categories("广东电网有限责任公司2026年度系统运行服务类第七批专项招标（网安主站功能开发）")
+    # Batch D: DJI owner_orgs mapping
+    assert "大疆" in canon.owner_brands_exact_or_branch("深圳市大疆创新科技有限公司")

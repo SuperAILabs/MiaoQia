@@ -447,3 +447,87 @@ def test_capabilities_reader_invalidates_coverage_cache_on_dynamic_revocation(pl
         after_revoke = reader.read()
         assert sql_calls == 2
         assert after_revoke["sources"]["revoked"] == 1
+
+
+def test_capabilities_reader_dynamic_health_status_and_placeholder_region_exclusion(plane, tmp_path):
+    from datetime import datetime, timezone
+    from sqlalchemy import text
+
+    _, dom_db, _, _, _ = plane
+    packs_dir = _write_pack_catalog(tmp_path)
+    ctx = reqctx.Context(reqctx.Principal("svc:data", "service"), "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA", "cell-01", "interactive")
+
+    # Seed valid + placeholder ('000000', '100000') region notices directly via owner-like test helper.
+    with reqctx.use(ctx), dom_db.tx() as conn:
+        t0 = datetime(2026, 12, 16, 8, 0, tzinfo=timezone.utc)
+        for idx, reg in enumerate(("330100", "000000", "100000")):
+            fid = ids.new("ntc")
+            conn.execute(
+                text("""
+                    INSERT INTO dom_facts (
+                        id, info_domain, object_type, source_id, source_key,
+                        ordinal, current_version, created_at
+                    ) VALUES (
+                        :fid, 'INF-PROC', 'tendering.notice', 'anhui-ggzy', :sk,
+                        0, 1, :t0
+                    )
+                """),
+                {"fid": fid, "sk": f"anhui-ggzy:r30-reg-{idx}", "t0": t0},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO dom_fact_versions (
+                        fact_id, version, content, value_hash, schema_version,
+                        snapshot_ref, revision_ref, changed_fields, rights_tags,
+                        observed_at, recorded_at, derivation_key
+                    ) VALUES (
+                        :fid, 1, '{}'::jsonb, 'sha256:' || repeat('0', 64), '0.1.0',
+                        :snp, :rev, '["title"]'::jsonb, '["public:anhui-ggzy"]'::jsonb,
+                        :t0, :t0, 'base'
+                    )
+                """),
+                {"fid": fid, "snp": ids.new("snp"), "rev": ids.new("exr"), "t0": t0},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO dom_proc_notices_current (
+                        fact_id, current_version, source_id, notice_type, title,
+                        region_code, categories, published_at, observed_at, recorded_at,
+                        first_observed_at, published_at_source, published_at_estimated, buyer_name
+                    ) VALUES (
+                        :fid, 1, 'anhui-ggzy', 'tender', '测试公告',
+                        :reg, ARRAY['medical_equipment']::text[], :t0, :t0, :t0,
+                        :t0, 'notice_body', false, '测试采购人'
+                    )
+                """),
+                {"fid": fid, "reg": reg, "t0": t0},
+            )
+
+    class _FixedHealthRights:
+        def __init__(self, healthy, degraded, unavailable):
+            self.payload = {
+                "fetch_succeeded_7d": healthy,
+                "currently_healthy": healthy,
+                "degraded": degraded,
+                "unavailable": unavailable,
+                "revoked": 0,
+                "health_status": "ok",
+                "approved_source_ids": ["anhui-ggzy"],
+            }
+
+        def health(self, active_sources, *, deadline=None):
+            return dict(self.payload)
+
+    with reqctx.use(ctx):
+        out_unavail = DomainCapabilitiesReader(dom_db, rights=_FixedHealthRights(0, 0, 5), packs_dir=packs_dir).read()
+        out_deg = DomainCapabilitiesReader(dom_db, rights=_FixedHealthRights(3, 0, 22), packs_dir=packs_dir).read()
+        out_ok = DomainCapabilitiesReader(dom_db, rights=_FixedHealthRights(25, 1, 1), packs_dir=packs_dir).read()
+
+    assert out_unavail["sources"]["health_status"] == "unavailable"
+    assert out_deg["sources"]["health_status"] == "degraded"
+    assert out_ok["sources"]["health_status"] == "ok"
+    provinces = [p["province_code"] for p in out_ok["coverage"]["by_province"]]
+    assert "330000" in provinces
+    assert "000000" not in provinces
+    assert "100000" not in provinces
+

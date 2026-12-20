@@ -144,13 +144,28 @@ class DomainCapabilitiesReader:
         try:
             res = self.rights.health(active_ids, deadline=deadline)
             if isinstance(res, dict):
+                healthy = int(res.get("currently_healthy") or 0)
+                degraded = int(res.get("degraded") or 0)
+                unavailable = int(res.get("unavailable") or 0)
+                raw_status = str(res.get("health_status") or "ok")
+                fleet_total = healthy + degraded + unavailable
+                if raw_status != "ok":
+                    derived_status = raw_status
+                elif fleet_total == 0:
+                    derived_status = "ok"
+                elif healthy == 0:
+                    derived_status = "unavailable"
+                elif unavailable * 2 >= fleet_total or (degraded + unavailable) > healthy:
+                    derived_status = "degraded"
+                else:
+                    derived_status = "ok"
                 health = {
                     "fetch_succeeded_7d": int(res.get("fetch_succeeded_7d") or 0),
-                    "currently_healthy": int(res.get("currently_healthy") or 0),
-                    "degraded": int(res.get("degraded") or 0),
-                    "unavailable": int(res.get("unavailable") or 0),
+                    "currently_healthy": healthy,
+                    "degraded": degraded,
+                    "unavailable": unavailable,
                     "revoked": int(res.get("revoked") or 0),
-                    "health_status": str(res.get("health_status") or "ok"),
+                    "health_status": derived_status,
                 }
                 raw_approved = res.get("approved_source_ids")
                 if isinstance(raw_approved, list):
@@ -260,6 +275,7 @@ class DomainCapabilitiesReader:
                     FROM dom_proc_notices_current c
                     WHERE c.source_id = ANY(CAST(:approved_ids AS text[]))
                       AND c.region_code ~ '^[0-9]{6}$'
+                      AND c.region_code NOT IN ('000000', '100000')
                       AND NOT EXISTS (
                           SELECT 1 FROM dom_fact_retractions fr
                           WHERE fr.fact_id = c.fact_id

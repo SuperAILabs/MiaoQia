@@ -670,9 +670,41 @@ func (s *PublicOpenSearch) refresh(ctx context.Context, generation string) error
 // PublicPublication comes from the atomic alias state, including an activation
 // token that changes on rollback to a previous physical generation.
 type PublicPublication struct {
-	Generation string    `json:"generation"`
-	Activation string    `json:"activation"`
-	IndexedAt  time.Time `json:"indexed_at"`
+	Generation     string     `json:"generation"`
+	Activation     string     `json:"activation"`
+	IndexedAt      time.Time  `json:"indexed_at"`
+	LastReplayedAt *time.Time `json:"last_replayed_at,omitempty"`
+}
+
+// LatestObservedAt queries OpenSearch doc_values max(observed_at) for non-withdrawn
+// documents to report the freshest event timestamp reflected in the active index.
+func (s *PublicOpenSearch) LatestObservedAt(ctx context.Context) (*time.Time, error) {
+	var resp struct {
+		Aggregations struct {
+			LatestObservedAt struct {
+				Value *float64 `json:"value"`
+			} `json:"latest_observed_at"`
+		} `json:"aggregations"`
+	}
+	_, err := s.call(ctx, http.MethodPost, "/"+s.alias+"/_search", nil, map[string]any{
+		"size":             0,
+		"track_total_hits": false,
+		"query":            map[string]any{"term": map[string]any{"withdrawn": false}},
+		"aggs": map[string]any{
+			"latest_observed_at": map[string]any{
+				"max": map[string]any{"field": "observed_at"},
+			},
+		},
+	}, &resp)
+	if err != nil {
+		return nil, err
+	}
+	v := resp.Aggregations.LatestObservedAt.Value
+	if v == nil || *v <= 0 {
+		return nil, nil
+	}
+	t := time.UnixMilli(int64(*v)).UTC()
+	return &t, nil
 }
 
 // Warmup resolves the current public alias and executes a lightweight zero-hit query to warm OpenSearch connections and caches.

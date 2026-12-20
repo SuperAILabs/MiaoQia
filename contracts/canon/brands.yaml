@@ -359,6 +359,7 @@ tier_a_brands:
   - canonical: 大疆
     aliases: [大疆, DJI, 大疆创新]
     strong_text_aliases: [大疆, DJI]
+    owner_orgs: [深圳市大疆创新科技有限公司]
   - canonical: 正泰
     aliases: [正泰, 正泰电器, CHINT]
     strong_text_aliases: [正泰电器, CHINT]

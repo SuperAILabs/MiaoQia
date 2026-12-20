@@ -256,23 +256,17 @@ func ModuleWith(adapters Adapters) runtime.Module {
 
 func mountPublicRoutes(public *http.ServeMux, pub http.Handler) {
 	for _, pattern := range publicRoutes {
-		handler := pub
-		switch pattern {
-		case "GET /v1/search/presets":
-			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Cache-Control", "no-store")
-				pub.ServeHTTP(w, r)
-			})
-		case "GET /v1/capabilities", "POST /v1/award-items/search":
-			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Cache-Control", "no-store")
+		forwardAuth := pattern == "GET /v1/capabilities" || pattern == "POST /v1/award-items/search"
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			if forwardAuth {
 				authz := strings.TrimSpace(r.Header.Get("Authorization"))
 				if len(authz) > len("Bearer ") && strings.EqualFold(authz[:len("Bearer ")], "Bearer ") && strings.TrimSpace(authz[len("Bearer "):]) != "" {
 					r = r.Clone(api.WithForwardedAuth(r.Context(), authz))
 				}
-				pub.ServeHTTP(w, r)
-			})
-		}
+			}
+			pub.ServeHTTP(w, r)
+		})
 		public.Handle(pattern, handler)
 	}
 }

@@ -2443,7 +2443,7 @@ class Queries:
                         FROM (
                             SELECT region_code, count(*) AS cnt
                             FROM cluster_meta
-                            WHERE region_code IS NOT NULL AND region_code <> ''
+                            WHERE region_code IS NOT NULL AND region_code <> '' AND region_code NOT IN ('000000', '100000')
                             GROUP BY region_code
                             ORDER BY cnt DESC, region_code ASC
                             LIMIT 10

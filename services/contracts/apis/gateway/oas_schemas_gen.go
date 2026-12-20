@@ -2363,9 +2363,10 @@ func (s *CapabilitiesResponse) SetLimits(val CapabilitiesLimits) {
 
 // Ref: #/components/schemas/CapabilitiesSearchIndex
 type CapabilitiesSearchIndex struct {
-	Available  bool        `json:"available"`
-	Generation OptString   `json:"generation"`
-	AsOf       OptDateTime `json:"as_of"`
+	Available      bool        `json:"available"`
+	Generation     OptString   `json:"generation"`
+	AsOf           OptDateTime `json:"as_of"`
+	LastReplayedAt OptDateTime `json:"last_replayed_at"`
 }
 
 // GetAvailable returns the value of Available.
@@ -2383,6 +2384,11 @@ func (s *CapabilitiesSearchIndex) GetAsOf() OptDateTime {
 	return s.AsOf
 }
 
+// GetLastReplayedAt returns the value of LastReplayedAt.
+func (s *CapabilitiesSearchIndex) GetLastReplayedAt() OptDateTime {
+	return s.LastReplayedAt
+}
+
 // SetAvailable sets the value of Available.
 func (s *CapabilitiesSearchIndex) SetAvailable(val bool) {
 	s.Available = val
@@ -2396,6 +2402,11 @@ func (s *CapabilitiesSearchIndex) SetGeneration(val OptString) {
 // SetAsOf sets the value of AsOf.
 func (s *CapabilitiesSearchIndex) SetAsOf(val OptDateTime) {
 	s.AsOf = val
+}
+
+// SetLastReplayedAt sets the value of LastReplayedAt.
+func (s *CapabilitiesSearchIndex) SetLastReplayedAt(val OptDateTime) {
+	s.LastReplayedAt = val
 }
 
 // Ref: #/components/schemas/CapabilitiesSourcesSummary

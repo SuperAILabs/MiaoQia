@@ -315,13 +315,31 @@ def test_queries_project_links_batch_real_pg_and_provenance_guards(plane, monkey
         # Check dom_notice_links (n_award), dom_notice_link_resolutions (n_tender_v1), and negative guards
         links_v1 = query.project_links_batch([n_award, n_tender_v1, n_mix_pub, n_nonpub])
         assert links_v1 == {
-            n_award["id"]: {"project_id": p_pair["id"], "stage": "awarded", "notice_count": 2},
-            n_tender_v1["id"]: {"project_id": p_pair["id"], "stage": "awarded", "notice_count": 2},
+            n_award["id"]: {
+                "project_id": p_pair["id"],
+                "stage": "awarded",
+                "notice_count": 2,
+                "project_region": "330881",
+                "project_effective_amount_cny": 6000000.0,
+            },
+            n_tender_v1["id"]: {
+                "project_id": p_pair["id"],
+                "stage": "awarded",
+                "notice_count": 2,
+                "project_region": "330881",
+                "project_effective_amount_cny": 6000000.0,
+            },
         }
         # Check v2 fallback via dom_proc_notices_current when dom_proc_notices_current is synced
         links_v2 = query.project_links_batch([n_tender_v2])
         assert links_v2 == {
-            n_tender_v2["id"]: {"project_id": p_pair["id"], "stage": "awarded", "notice_count": 2},
+            n_tender_v2["id"]: {
+                "project_id": p_pair["id"],
+                "stage": "awarded",
+                "notice_count": 2,
+                "project_region": "330881",
+                "project_effective_amount_cny": 6000000.0,
+            },
         }
 
 

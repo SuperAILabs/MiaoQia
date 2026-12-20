@@ -12,16 +12,16 @@
 - **请求顶层字段**：
   - `query`（必填）：查询条件对象，所有字符串上限 `512` UTF-8 字节，数组上限 `32` 项。
   - `sort`（可选，默认 `relevance`）：排序/意图打分模式（见第 4 节）。
-  - `group_by`（可选，仅支持 `project`）：按所属采购项目（`project_id`）折叠去重，同一项目下的采购意向、招标、更正、候选人、中标、合同、验收等多条公告合并返回排序最高（或最符合 `sort`）的一条代表公告；未归属项目的独立公告按单公告保留。设置 `group_by: "project"` 时仅检索 `notice`（未传 `kind` 时自动设为 `notice`），且分页通过 PIT + `from` 在前 `10000` 组内推进。
+  - `group_by`（可选，默认 `project`，支持 `project` | `none`）：按所属采购项目（`project_id`）折叠去重，同一项目下的采购意向、招标、更正、候选人、中标、合同、验收等多条公告合并返回排序最高（或最符合 `sort`）的一条代表公告；未归属项目的独立公告按单公告保留。传 `group_by: "none"` 可关闭折叠返回原始公告流。设置 `group_by: "project"` 时仅检索 `notice`（未传 `kind` 时自动设为 `notice`），且分页通过 PIT + `from` 在前 `10000` 组内推进。
   - `page_size`（必填）：每页返回条数，范围 `1..50`。
   - `cursor`（可选）：续页不透明游标，与原 `query`、`sort`、`group_by`、`page_size` 及当前索引世代强绑定。
 - **响应核心字段**：
   - `indexed_as_of`：当前公开索引的最新生效时间。
-  - `coverage_context`：本次检索匹配的运行时覆盖上下文，含 `index_generation`、`indexed_as_of`、`matched_earliest_at`、`matched_latest_at`、`active_source_count`、`matched_source_count` 与短缓存信源健康摘要 `source_health_summary`（当全量命中被权责过滤全部拦截时自动裁剪匹配时间跨度并清零 `matched_source_count`）。
+  - `coverage_context`：本次检索匹配的运行时覆盖上下文，含 `index_generation`、`indexed_as_of`、`matched_earliest_at`、`matched_latest_at`、`active_source_count`、`matched_source_count` 与短缓存信源健康摘要 `source_health_summary`（统一键名：`configured_active`、`currently_healthy`、`degraded`、`unavailable`、`revoked` / `health_status`，当全量命中被权责过滤全部拦截时自动裁剪匹配时间跨度并清零 `matched_source_count`）。
   - `total_hits` & `total_relation`：`eq` 表示精确总数，`gte` 表示匹配数超过追踪上限；开启 `group_by: "project"` 时返回去重后的项目分组数。
   - `next_cursor`：若存在下一页则返回加密 PIT 游标；末页不返回。
   - `facets`（首页返回）：当前查询条件下各维度命中分布（`regions`、`notice_types`、`procurement_categories`、`categories`、`project_stages`、`semantic_tags`，每项包含 `value`、`label`、`count`）。
-  - `hits[]`：经权限与版本一致性实时核验后的结果列表，包含 `ref`、`title`、`excerpt` 及结构化 `summary`（含 `notice_type`、`procurement_category`、`method`（采购方式标准码）、`region`、`region_name`、`published_at`（公告正文/页面明确标注的发布时间，部分源缺失时为 `null`）、`observed_at`（平台采集观察时间戳，始终存在）、`deadline_at`、`doc_obtain_end_at`、`budget_cny`、`max_price_cny`、`award_amount_cny`、`effective_amount_cny`、`project_effective_amount_cny`（所属采购项目汇总有效金额，供 `group_by: "project"` 下大额排序与展示对齐）、`buyer`、`winners`、`candidates`、`categories`、`evaluation_method`、`consortium_allowed`、`authorization_required`、`sme_reserved`、`sme_policy`、`brands`、`semantic_tags`、`search_keywords`、`decision_brief`、`flexible_attributes`、`primary_evidence_id`（首选实证溯源 ID `ev_...`，切勿由 `req_*`/`lot_*`/`ntc_*` 改写前缀臆造）、`project_id`、`project_stage`、`project_notice_count`）。
+  - `hits[]`：经权限与版本一致性实时核验后的结果列表，包含 `ref`、`title`、`excerpt` 及结构化 `summary`（含 `notice_type`、`procurement_category`、`method`（采购方式标准码）、`region`、`region_name`、`published_at`（公告正文/页面明确标注的发布时间，部分源缺失时为 `null`）、`observed_at`（平台采集观察时间戳，始终存在）、`deadline_at`、`doc_obtain_end_at`、`budget_cny`、`max_price_cny`、`award_amount_cny`、`candidate_rank1_amount_cny`、`effective_amount_cny`、`project_effective_amount_cny`（所属采购项目汇总有效金额，供 `group_by: "project"` 下大额排序与展示对齐）、`buyer`、`winners`、`candidates`、`rank1_candidates`、`categories`、`evaluation_method`、`consortium_allowed`、`authorization_required`、`sme_reserved`、`sme_policy`、`brands`、`semantic_tags`、`search_keywords`、`decision_brief`、`flexible_attributes`、`primary_evidence_id`（首选实证溯源 ID `ev_...`，切勿由 `req_*`/`lot_*`/`ntc_*` 改写前缀臆造）、`project_id`、`project_stage`、`project_notice_count`）。
 
 ---
 
@@ -105,7 +105,7 @@
 
 1. **翻页与快照一致性（PIT + 时间锚点冻结）**：
    - 首次请求返回 `next_cursor` 与首页 `facets`；后续翻页仅需保持完全相同的 `query`、`sort`、`page_size` 并传入上一页的 `next_cursor`。
-   - 游标内部通过 AES-GCM 加密封装了 OpenSearch Point-in-Time（`keep_alive=60s`，游标有效期 `55s`）、排序断点（`search_after`）、查询指纹以及首页冻结的 `anchored_at` 时间戳，确保基于 `opportunity` 等时间衰减模式翻页时**排序基准不会因时间推移漂移导致重排或漏页**。
+   - 游标内部通过 AES-GCM 加密封装了 OpenSearch Point-in-Time（`keep_alive=60s` 按页刷新，游标有效期 `15m`）、排序断点（`search_after`）、查询指纹以及首页冻结的 `anchored_at` 时间戳，确保基于 `opportunity` 等时间衰减模式翻页时**排序基准不会因时间推移漂移导致重排或漏页**。
    - 若游标过期、索引发生世代切换或修改了任意查询参数，服务端返回 `400 invalid_search_cursor`，此时去掉 `cursor` 重新发起首轮检索即可。
 2. **分面（`facets`）与统计值**：
    - 首页响应返回的 `total_hits` 和 `facets` 反映当前条件下的全局分布，Agent 可据此判断是否需要补充同义词、收窄 `regions`/`categories` 或拆分子查询。
@@ -142,8 +142,8 @@
 - **`POST /v1/search/analytics`**：全量条件实时市场统计与分位分析入口（项目/标包级宏观盘子与排行）。
 - **`POST /v1/award-items/search`**：可比 SKU 中标/合同单价检索与分位基准入口（基于独立物化的 `dom_award_item_quotes` 行表，覆盖正文中标明细 `body_item`、合同标的 `contract_item` 与异步解析附件 `boq_attachment`）：
   - **严格零捏造原则**：`price_groups`（按 `(brand_canonical, model_norm, unit)` 分组输出 `min`/`p25`/`p50`/`p75`/`max` 与 `tax_regime_mix`）仅统计经确认的纯可比单价行（`is_comparable_unit_price = true`），绝不拿捆绑多配置标包总价或预算均摊金额除以数量充当单价；
-  - **过滤与排序**：支持 `query`、`brand`（自动扩展品牌别名）、`model`（型号归一化匹配）、`category`、`region`、`buyer`、`winner`、`unit`、`tax_regime`、`quote_sources`、`date_from` / `date_to`、`comparable_only`、`sort`（`published_desc` / `unit_price_asc` / `unit_price_desc`）、`limit`（`1..50` 默认 `20`）与 HMAC 游标 `cursor`（翻页上限 `200` 条）；
-  - **证据与覆盖**：返回动态 `coverage_context`（含 `matched_source_count`、`distinct_project_count`、`region_bounds` 及运行态 `active_source_count` / `source_health_summary`）；明细行仅返回 `ev_*` 原文证据 ID（`evidence_refs`），不内联原文片段，需核对报价原文时通过 `POST /v1/evidence/resolve` 或 `GET /v1/evidence/{evidenceID}` 受控解析。
+  - **过滤与排序**：支持 `query`、`brand`（自动扩展品牌别名）、`model`（型号归一化匹配）、`category`、`region`、`buyer`、`winner`、`unit`、`tax_regime`、`quote_sources`、`date_from` / `date_to`、`comparable_only`、`include_unpriced`（可选，默认 `false`，仅返回带有效报价的记录）、`sort`（`published_desc` / `unit_price_asc` / `unit_price_desc`）、`limit`（`1..50` 默认 `20`）与 HMAC 游标 `cursor`（翻页上限 `200` 条）；
+  - **证据与覆盖**：返回动态 `coverage_context`（含 `matched_source_count`、`distinct_project_count`、`region_bounds` 及运行态 `active_source_count` / 统一键名 `source_health_summary`：`configured_active`、`currently_healthy`、`degraded`、`unavailable`、`revoked`）；明细行仅返回 `ev_*` 原文证据 ID（`evidence_refs`），不内联原文片段，需核对报价原文时通过 `POST /v1/evidence/resolve` 或 `GET /v1/evidence/{evidenceID}` 受控解析。
 - **`GET /v1/objects/{objectID}`（含复合直取 `?sections=...`）**：深度聚合对象页头入口，亦支持单次请求内联预取多个分区降低串行往返：
   - **支持对象范围**：现已全面支持 **`pp_*` 采购项目 ID**（取自检索命中 `summary.project_id`，线上 `>99.9%` 活跃公告均已关联 `pp_*`）与 **`org_*` 组织/采购人/中标商 ID**（取自 `GET /v1/organizations/lookup` 或详情引用）。
   - **查询参数**：`sections`（逗号分隔分区名如 `summary,lots,notice_timeline`）、`section_limit`（`1..20`，默认 `20`）、`mine`（布尔值，过滤我方品类）；整页共享同一次 `Basis` 与单次 `object_view` 配额计量。
@@ -153,19 +153,19 @@
 - **`GET /v1/capabilities`**：无需逐探即可掌握平台实时数据覆盖清单（短缓存 `45s` TTL，鉴权严格在读缓存之前）：
   - **四口径数据源漏斗（`sources`）**：`configured_active` / `staged` / `deferred_access_review`（含 `deferred_blocker_reasons`） / `decommissioned` / `fetch_succeeded_7d` / `notices_produced_7d` / `currently_healthy` / `degraded` / `unavailable` / `revoked`；
   - **覆蓋与填充率（`coverage`）**：全库有效 `total_notices` / `total_projects`、最早/最晚发布时间与 `dense_window_start`、按采购赛道 `by_track`、省级行政区 `by_province` 与品目 `by_category`（含 `result_notice_count` 与结果公告 `dense_window_start` 窗口）分布、关键结构化字段 `fill_rates` 以及 `allocation_method_mix`；
-  - **检索索引与外部边界**：`search_index` 当前生效代际与时间、各外部域状态 `external_domains`（`INF-PROC` `connected`；`INF-ENTREG`/`INF-CRED`/`INF-INVP`/`INF-DRUG` 显式标为 `not_connected`）及接口硬上限 `limits`。
+  - **检索索引与外部边界**：`search_index` 当前生效代际、`as_of` 与 `last_replayed_at`（活跃索引最新事件回放时间）、各外部域状态 `external_domains`（`INF-PROC` `connected`；`INF-ENTREG`/`INF-CRED`/`INF-INVP`/`INF-DRUG` 显式标为 `not_connected`）及接口硬上限 `limits`。
 - **`GET /v1/objects/{objectID}/sections/{section}`**：按分区按需读取采购项目（`pp_*`）详情：
   - `summary`：采购项目摘要与核心结构化字段（含 `project_stage`、`notice_count`、`budget`、`max_price`、`location`、`procurement_category`、`first_published_at`、`trading_system`、`method`、`agency`、`project_owner`，以及由项目标包与关联公告自动归并、联合体拆分去重后的 `winners` / `candidates` 与精确求和的 `award_amount`）；
   - `lots`：标包与中标明细（完整物化单包、多包与合同阶段标包、`winners` / `candidates` 独立报价与 `awarded_items`；支持 `?mine=true` 按当前租户档案品类前缀匹配过滤）；
   - `bid_schedule`：关键时间节点日程（文件获取起止、答疑澄清截止、投标递交截止 `bid_submission_at`、开标时间及地点，跨公告按 `(kind, timestamp)` 自动去重）；
   - `eligibility`：投标人资格、资质、业绩、信用、联合体与是否接受进口产品（`imported_products`）等准入条件条款及逐条 `ev_*` 引用；
   - `notice_timeline`：该项目关联的全生命周期公告时间线（自动折叠跨门户重复镜像并标注 `duplicate_count`，支持 `limit` `1..20` 与 `cursor` 翻页，透传 `procurement_category`、`location`、`budget`、`max_price`、`award_amount`、`decision_brief`、`amendment` 等关键元字段）；
-  - `parent_projects`：上级投资项目（当前未接入外部立项域，规范返回 `status: "not_connected"`）。
+  - `parent_projects`：上级投资项目（当公告自身提取出批复/立项文号时返回实时 `status: "ok"`，外部审批全库 `INF-INVP` 仍为 `not_connected`）。
 - **`GET /v1/notices/{noticeID}`**：按 `ntc_*` ID 直接读取单篇公告权威结构化详情与关联 `procurement_project_id`。
 - **`GET /v1/evidence/{evidenceID}`**：原文证据溯源详情入口（传入任意由检索 `summary.primary_evidence_id` 或字段 `prov.evidence_ref` 提供的 `ev_...` ID 返回 `200`，含 `evidence_id`、`display_level`、`snippet`、`context`、`locator`、`source` 与当证据归属项目时的 `object_id`；关联项目与独立公告均受来源权利与租户覆盖校验保护。注意：`req_*`/`lot_*`/`ntc_*`/`bdr_*` 不是证据 ID，切勿篡改前缀调用此接口）。
-- **`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`**：岗位化预制模板入口（`0.3.0`，支持 `role` 传 `ROLE-MFR`、`ROLE-BIDDER`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` 或 `tier=primary|enriched` 过滤；在投商机类预设默认启用 `group_by: "project"` 与 `exclude_project_stages: ["awarded", "contracted", "terminated", "failed", "candidate_published"]` 自动剔除已结束/终止项目；`SP-TENDER-WORKS-CANDIDATE` 聚焦工程总包与渠道分包切入（已从 `ROLE-MFR` 移除），其中 `ROLE-PRIME` 仍提供包含 `SP-TENDER-WORKS-EPC-LARGE`、`SP-TENDER-WORKS-CANDIDATE`、`SP-TENDER-DOC-DEADLINE`、`SP-TENDER-INTENT-EARLY` 在内的 9 个专属预设，租户画像经多级缓存与请求合并加速）。当当前租户尚未配置 `CustomerContext` 企业画像时，接口正常降级返回 `profile_applied: false` 及通用可执行 `request` 模板；Agent 可在此基础上叠加 `keywords_any`、`exclude_keywords` 或切换 `sort` 发起细粒度探查。
+- **`GET /v1/search/presets?role=ROLE-BIDDER&apply_profile=true`**：岗位化预制模板入口（`0.3.0`，支持 `role` 传 `ROLE-MFR`、`ROLE-BIDDER`、`ROLE-DEALER`、`ROLE-PRIME`，也可按 `objective` 或 `tier=primary|enriched` 过滤；在投商机类预设默认启用 `group_by: "project"` 与 `exclude_project_stages: ["awarded", "contracted", "terminated", "failed", "candidate_published"]` 自动剔除已结束/终止项目；竞品情报分析可用 `SP-TENDER-COMPETITOR-INTEL`；`SP-TENDER-WORKS-CANDIDATE` 聚焦工程总包与渠道分包切入（已从 `ROLE-MFR` 移除），其中 `ROLE-PRIME` 仍提供包含 `SP-TENDER-WORKS-EPC-LARGE`、`SP-TENDER-WORKS-CANDIDATE`、`SP-TENDER-DOC-DEADLINE`、`SP-TENDER-INTENT-EARLY` 在内的 9 个专属预设，租户画像经多级缓存与请求合并加速）。当当前租户尚未配置 `CustomerContext` 企业画像时，接口正常降级返回 `profile_applied: false` 及通用可执行 `request` 模板；Agent 可在此基础上叠加 `keywords_any`、`exclude_keywords` 或切换 `sort` 发起细粒度探查。
 - **`GET /v1/organizations/lookup`**：按名称、常见简称别名或统一社会信用代码（`?q=...`、`?name=...` 或 `?uscc=...`，`limit` `1..50` 默认 `10`）检索公开组织档案与 `org_*` 对象标识，便于随后下钻组织页详情；仅返回调用方当前有权查看的公共来源提及，不暴露内部来源标签。
-- **`GET /v1/objects/org_*` 与 `GET /v1/objects/org_*/sections/{section}`**：组织/企业/采购人对象页详情（已接入 `entity-graph` 公共招采提及画像 `ent_public_org_profiles`，覆盖历史 `won_history` / `procured_history`、`supplied_brands`、`statistics`、以及登记核验 `registration`（仅已接入可信工商登记来源时为 `ok`，否则返回 `not_connected`）；`people` / `credit` 当前返回 `status: "not_connected"`；若该组织不存在或全部来源已撤权则规范返回 `404`）。
+- **`GET /v1/objects/org_*` 与 `GET /v1/objects/org_*/sections/{section}`**：组织/企业/采购人对象页详情（已接入 `entity-graph` 公共招采提及画像 `ent_public_org_profiles`，覆盖历史 `won_history` / `procured_history`、`supplied_brands`、`statistics`（其中联合体中标统计标明 `consortium_attribution_mode: "full_contract_value"`，原厂通过渠道中标时可选返回 `oem_channel_notice_count`）、以及登记核验 `registration`（仅已接入可信工商登记来源时为 `ok`，否则返回 `not_connected`）；`people` / `credit` 当前返回 `status: "not_connected"`；若该组织不存在或全部来源已撤权则规范返回 `404`）。
 - **当前未接入边界（非检索异常）**：`GET /v1/objects/prj_*`（投资项目）依赖尚未接入的 `entity-graph` 投资项目读模型，调用时固定返回 **`HTTP 503`**（`ErrNotWired`），以及 `/v1/research/*` 暂未开放，均属预期未接入边界而非系统故障。**替代方案**：查看多公告全生命周期或区域统计分析，可继续结合 `POST /v1/search`（`group_by: "project"`）与 `POST /v1/search/analytics`。
 
 ## 8. 持久检索订阅（SavedSearchWatch）与新增命中流

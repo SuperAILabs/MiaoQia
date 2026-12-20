@@ -337,9 +337,10 @@ type CapabilitiesSnapshot struct {
 
 // SearchIndexStatus 描述公共检索当前索引发布代数与截至时间。
 type SearchIndexStatus struct {
-	Available  bool       `json:"available"`
-	Generation string     `json:"generation,omitempty"`
-	AsOf       *time.Time `json:"as_of,omitempty"`
+	Available      bool       `json:"available"`
+	Generation     string     `json:"generation,omitempty"`
+	AsOf           *time.Time `json:"as_of,omitempty"`
+	LastReplayedAt *time.Time `json:"last_replayed_at,omitempty"`
 }
 
 // CapabilitiesReader 读取 data-api 运行态覆盖与信源健康汇总。

@@ -191,7 +191,19 @@ func bindPublicSearchQuery(env *runtime.Env, index *search.PublicOpenSearch) err
 		auth.WarmSourceHealth(warmCtx)
 		return err
 	})
-	env.Bindings.Provide(publicIndexStatusBinding, index.Current)
+	env.Bindings.Provide(publicIndexStatusBinding, func(statusCtx context.Context) (search.PublicPublication, error) {
+		pub, err := index.Current(statusCtx)
+		if err != nil {
+			return pub, err
+		}
+		if latest, latestErr := index.LatestObservedAt(statusCtx); latestErr == nil && latest != nil && latest.After(pub.IndexedAt) {
+			pub.LastReplayedAt = latest
+		} else {
+			t := pub.IndexedAt
+			pub.LastReplayedAt = &t
+		}
+		return pub, nil
+	})
 	return nil
 }
 

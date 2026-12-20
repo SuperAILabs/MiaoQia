@@ -100,7 +100,8 @@ func TestGetCapabilitiesAuthBeforeCacheSingleflightTTLExternalDomainsAndGraceful
 				return nil, errors.New("search down")
 			}
 			ts := curNow()
-			return &api.SearchIndexStatus{Available: true, Generation: "gen123", AsOf: &ts}, nil
+			replayed := ts.Add(3 * time.Minute)
+			return &api.SearchIndexStatus{Available: true, Generation: "gen123", AsOf: &ts, LastReplayedAt: &replayed}, nil
 		},
 	}
 
@@ -136,7 +137,7 @@ func TestGetCapabilitiesAuthBeforeCacheSingleflightTTLExternalDomainsAndGraceful
 		if errs[i] != nil {
 			t.Fatalf("concurrent call %d failed: %v", i, errs[i])
 		}
-		if results[i].CacheTTLSeconds != 45 || !results[i].SearchIndex.Available || results[i].SearchIndex.Generation != "gen123" {
+		if results[i].CacheTTLSeconds != 45 || !results[i].SearchIndex.Available || results[i].SearchIndex.Generation != "gen123" || results[i].SearchIndex.LastReplayedAt == nil {
 			t.Fatalf("unexpected capabilities result[%d]: %+v", i, results[i])
 		}
 	}

@@ -16479,6 +16479,12 @@ func (s *OrganizationStatistics) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.OemChannelNoticeCount.Set {
+			e.FieldStart("oem_channel_notice_count")
+			s.OemChannelNoticeCount.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("total_budget_cny")
 		e.Float64(s.TotalBudgetCny)
 	}
@@ -16516,7 +16522,7 @@ func (s *OrganizationStatistics) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfOrganizationStatistics = [18]string{
+var jsonFieldsNameOfOrganizationStatistics = [19]string{
 	0:  "mention_count",
 	1:  "distinct_notice_count",
 	2:  "award_count",
@@ -16529,12 +16535,13 @@ var jsonFieldsNameOfOrganizationStatistics = [18]string{
 	9:  "consortium_award_cny",
 	10: "consortium_award_pro_rata_cny",
 	11: "consortium_attribution_mode",
-	12: "total_budget_cny",
-	13: "first_seen_at",
-	14: "last_seen_at",
-	15: "roles_breakdown",
-	16: "top_regions",
-	17: "top_categories",
+	12: "oem_channel_notice_count",
+	13: "total_budget_cny",
+	14: "first_seen_at",
+	15: "last_seen_at",
+	16: "roles_breakdown",
+	17: "top_regions",
+	18: "top_categories",
 }
 
 // Decode decodes OrganizationStatistics from json.
@@ -16682,8 +16689,18 @@ func (s *OrganizationStatistics) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"consortium_attribution_mode\"")
 			}
+		case "oem_channel_notice_count":
+			if err := func() error {
+				s.OemChannelNoticeCount.Reset()
+				if err := s.OemChannelNoticeCount.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"oem_channel_notice_count\"")
+			}
 		case "total_budget_cny":
-			requiredBitSet[1] |= 1 << 4
+			requiredBitSet[1] |= 1 << 5
 			if err := func() error {
 				v, err := d.Float64()
 				s.TotalBudgetCny = float64(v)
@@ -16715,7 +16732,7 @@ func (s *OrganizationStatistics) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"last_seen_at\"")
 			}
 		case "roles_breakdown":
-			requiredBitSet[1] |= 1 << 7
+			requiredBitSet[2] |= 1 << 0
 			if err := func() error {
 				if err := s.RolesBreakdown.Decode(d); err != nil {
 					return err
@@ -16725,7 +16742,7 @@ func (s *OrganizationStatistics) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"roles_breakdown\"")
 			}
 		case "top_regions":
-			requiredBitSet[2] |= 1 << 0
+			requiredBitSet[2] |= 1 << 1
 			if err := func() error {
 				s.TopRegions = make([]string, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -16745,7 +16762,7 @@ func (s *OrganizationStatistics) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"top_regions\"")
 			}
 		case "top_categories":
-			requiredBitSet[2] |= 1 << 1
+			requiredBitSet[2] |= 1 << 2
 			if err := func() error {
 				s.TopCategories = make([]string, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -16775,8 +16792,8 @@ func (s *OrganizationStatistics) Decode(d *jx.Decoder) error {
 	var failures []validate.FieldError
 	for i, mask := range [3]uint8{
 		0b11111111,
-		0b10010000,
-		0b00000011,
+		0b00100000,
+		0b00000111,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

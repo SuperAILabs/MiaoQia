@@ -4022,6 +4022,9 @@ func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequ
 		if v, ok := st.ConsortiumAttributionMode.Get(); ok && string(v) != "" {
 			item["consortium_attribution_mode"] = string(v)
 		}
+		if v, ok := st.OemChannelNoticeCount.Get(); ok {
+			item["oem_channel_notice_count"] = v
+		}
 		if u, ok := res.Uscc.Get(); ok {
 			item["uscc"] = u
 		}

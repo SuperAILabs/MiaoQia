@@ -34,8 +34,9 @@ func TestPublicIndexStatusHandler(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 30, 0, 0, time.UTC)
 
 	t.Run("published", func(t *testing.T) {
+		replayed := now.Add(5 * time.Minute)
 		h := publicIndexStatusHandler(func(context.Context) (search.PublicPublication, error) {
-			return search.PublicPublication{Generation: "abcd1234abcd1234abcd1234abcd1234", IndexedAt: now}, nil
+			return search.PublicPublication{Generation: "abcd1234abcd1234abcd1234abcd1234", IndexedAt: now, LastReplayedAt: &replayed}, nil
 		})
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/search/index-status", nil).WithContext(userCtx))
@@ -43,14 +44,15 @@ func TestPublicIndexStatusHandler(t *testing.T) {
 			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 		}
 		var out struct {
-			Available  bool      `json:"available"`
-			Generation string    `json:"generation"`
-			AsOf       time.Time `json:"as_of"`
+			Available      bool       `json:"available"`
+			Generation     string     `json:"generation"`
+			AsOf           time.Time  `json:"as_of"`
+			LastReplayedAt *time.Time `json:"last_replayed_at"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
-		if !out.Available || out.Generation != "abcd1234abcd1234abcd1234abcd1234" || !out.AsOf.Equal(now) {
+		if !out.Available || out.Generation != "abcd1234abcd1234abcd1234abcd1234" || !out.AsOf.Equal(now) || out.LastReplayedAt == nil || !out.LastReplayedAt.Equal(replayed) {
 			t.Fatalf("unexpected payload: %+v", out)
 		}
 	})
