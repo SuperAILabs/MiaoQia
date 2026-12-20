@@ -540,6 +540,8 @@ def find_winner_price_over_award_violations(
     limit: int = 25,
 ) -> list[dict[str, Any]]:
     """Detect single-lot or multi-lot projects where sum(lot.winners[].price) > lot.award_amount * 1.01."""
+    from decimal import Decimal, InvalidOperation
+
     excl = sorted(excluded_sources) if excluded_sources else []
     excl_sql = "AND NOT (f.source_id = ANY(CAST(:excl AS text[])))" if excl else ""
     params: dict[str, Any] = {}
