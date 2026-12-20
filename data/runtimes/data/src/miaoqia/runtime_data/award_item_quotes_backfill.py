@@ -55,20 +55,20 @@ def main(argv: list[str] | None = None) -> int:
         print("missing --dom-dsn or MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN", file=sys.stderr)
         return 2
 
-    excluded_sources = _resolve_excluded_sources(args.packs, args.acq_dsn)
-    db_dom = open_pg_database(args.dom_dsn)
-    try:
-        with reqctx.use(reqctx.service("mq-award-item-quotes-backfill")):
+    with reqctx.use(reqctx.service("mq-award-item-quotes-backfill")):
+        excluded_sources = _resolve_excluded_sources(args.packs, args.acq_dsn)
+        db_dom = open_pg_database(args.dom_dsn)
+        try:
             out = backfill_body_item_quotes(
                 db_dom,
                 batch_size=args.batch_size,
                 dry_run=bool(args.dry_run),
                 excluded_sources=excluded_sources,
             )
-        print(json.dumps(out, ensure_ascii=False))
-        return 0
-    finally:
-        db_dom.close()
+            print(json.dumps(out, ensure_ascii=False))
+            return 0
+        finally:
+            db_dom.close()
 
 
 if __name__ == "__main__":
