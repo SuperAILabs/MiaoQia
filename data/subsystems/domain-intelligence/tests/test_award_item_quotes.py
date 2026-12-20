@@ -1157,3 +1157,80 @@ def test_r30_brand_split_preserves_single_chinese_brands_with_he_ji_yu():
         assert is_multi is True, f"{multi} should be multi-brand"
 
 
+def test_ws5_glued_brands_custom_placeholder_oxygen_fertilizer_and_project_suffix():
+    """WS5: glued product-series prefixes, placeholder '定制' non-comparable, oxygen/fertilizer allowed, project-title suffix rejected."""
+    from miaoqia.domain_intelligence.domain.award_item_quotes import (
+        _is_invalid_item_name,
+        _resolve_brand_and_model,
+        build_item_quote_row,
+    )
+
+    ev_a = ids.new("ev")
+    snp = ids.new("snp")
+    exr = ids.new("exr")
+    fid = ids.new("ntc")
+    now = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
+
+    bc_hw, mn_hw, multi_hw = _resolve_brand_and_model(
+        brand_raw=None, model_raw="CLOUDENGINES87004", item_name="交换机", is_medical=False
+    )
+    assert bc_hw == "华为" and mn_hw == "S87004" and multi_hw is False
+
+    bc_dj, mn_dj, multi_dj = _resolve_brand_and_model(
+        brand_raw=None, model_raw="MATRICE400", item_name="无人机", is_medical=False
+    )
+    assert bc_dj == "大疆" and mn_dj == "400" and multi_dj is False
+
+    assert _is_invalid_item_name("某医院数字化系统采购项目") is True
+    assert _is_invalid_item_name("彩色多普勒超声诊断仪") is False
+
+    r_custom = build_item_quote_row(
+        fact_id=fid, fact_version=1, snapshot_ref=snp, revision_ref=exr,
+        source_id="src-a", notice_type="award", project_id=None, cluster_id=None,
+        lot_key_norm="1", quote_source="body_item", row_ordinal=0,
+        item_dict={
+            "name": {"value": "办公桌", "prov": {"evidence_ref": ev_a}},
+            "model": {"value": "定制", "prov": {"evidence_ref": ev_a}},
+            "unit_price": {"value": "1200", "currency": "CNY", "prov": {"evidence_ref": ev_a}},
+            "unit_price_unit": {"value": "套"},
+        },
+        winner_name="甲公司", winner_org_id=None, winner_evidence_ref=ev_a,
+        buyer_name="乙单位", buyer_org_id=None, region_code="330100", province_code="330000",
+        categories=["office_equipment"], published_at=now, observed_at=now, is_medical=False,
+    )
+    assert r_custom is not None and r_custom["is_comparable_unit_price"] is False
+    assert r_custom["comparability_reason"] == "placeholder_model_custom"
+
+    r_oxy = build_item_quote_row(
+        fact_id=fid, fact_version=1, snapshot_ref=snp, revision_ref=exr,
+        source_id="src-a", notice_type="award", project_id=None, cluster_id=None,
+        lot_key_norm="1", quote_source="body_item", row_ordinal=1,
+        item_dict={
+            "name": {"value": "医用氧气", "prov": {"evidence_ref": ev_a}},
+            "model": {"value": "99.5%医用级", "prov": {"evidence_ref": ev_a}},
+            "unit_price": {"value": "1200", "currency": "CNY", "prov": {"evidence_ref": ev_a}},
+            "unit_price_unit": {"value": "吨"},
+        },
+        winner_name="甲气体公司", winner_org_id=None, winner_evidence_ref=ev_a,
+        buyer_name="乙医院", buyer_org_id=None, region_code="330100", province_code="330000",
+        categories=["medical_equipment"], published_at=now, observed_at=now, is_medical=True,
+    )
+    assert r_oxy is not None and r_oxy["is_comparable_unit_price"] is True
+
+    r_fert = build_item_quote_row(
+        fact_id=fid, fact_version=1, snapshot_ref=snp, revision_ref=exr,
+        source_id="src-a", notice_type="award", project_id=None, cluster_id=None,
+        lot_key_norm="1", quote_source="body_item", row_ordinal=2,
+        item_dict={
+            "name": {"value": "化肥", "prov": {"evidence_ref": ev_a}},
+            "model": {"value": "NPK15-15-15", "prov": {"evidence_ref": ev_a}},
+            "unit_price": {"value": "3100", "currency": "CNY", "prov": {"evidence_ref": ev_a}},
+            "unit_price_unit": {"value": "吨"},
+        },
+        winner_name="甲农资公司", winner_org_id=None, winner_evidence_ref=ev_a,
+        buyer_name="乙农场", buyer_org_id=None, region_code="330100", province_code="330000",
+        categories=["goods"], published_at=now, observed_at=now, is_medical=False,
+    )
+    assert r_fert is not None and r_fert["is_comparable_unit_price"] is True
+
+

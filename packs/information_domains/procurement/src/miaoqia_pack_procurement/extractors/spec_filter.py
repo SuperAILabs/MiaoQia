@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 _PLACEHOLDER_SPEC_RE = re.compile(
-    r"^(?:无|/|\\|—+|-+|_+|\*+|暂无|不涉及|未明确|略|见上|同上|见下|待定|国产|进口|合格|正常|常规|通用|标准|默认)$"
+    r"^(?:无|/|\\|—+|-+|_+|\*+|暂无|不涉及|未明确|略|见上|同上|见下|待定|国产|进口|合格|正常|常规|通用|标准|默认|(?:按需|非标|来样)?定制(?:款|版|型|品)?|非标)$"
 )
 
 # Boilerplate cross-references & generic compliance clauses that describe no physical SKU spec/model.

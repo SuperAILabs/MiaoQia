@@ -32,8 +32,8 @@ conglomerate_shared_brands:
 # Every alias MUST be unique across Tier A and MUST NOT collide with Tier B noise or region names.
 tier_a_brands:
   - canonical: 华为
-    aliases: [华为, 华为云, 华为海思, Huawei, "华为 HUAWEI", "华为/HUAWEI", "HUAWEI 华为", "Huawei/华为"]
-    strong_text_aliases: [华为, 华为云, 华为海思, Huawei]
+    aliases: [华为, 华为云, 华为海思, Huawei, CloudEngine, "华为 HUAWEI", "华为/HUAWEI", "HUAWEI 华为", "Huawei/华为"]
+    strong_text_aliases: [华为, 华为云, 华为海思, Huawei, CloudEngine]
     owner_orgs: [华为技术有限公司, 华为终端有限公司, 华为云计算技术有限公司]
   - canonical: 迈瑞
     aliases: [迈瑞, 迈瑞医疗, 深圳迈瑞, 迈瑞生物, Mindray]
@@ -375,8 +375,8 @@ tier_a_brands:
     aliases: [腾讯云, "Tencent Cloud"]
     strong_text_aliases: [腾讯云]
   - canonical: 大疆
-    aliases: [大疆, DJI, 大疆创新]
-    strong_text_aliases: [大疆, DJI]
+    aliases: [大疆, DJI, 大疆创新, Matrice]
+    strong_text_aliases: [大疆, DJI, Matrice]
     owner_orgs: [深圳市大疆创新科技有限公司]
   - canonical: 正泰
     aliases: [正泰, 正泰电器, CHINT]
@@ -688,7 +688,6 @@ tier_b_noise:
     - 苗木
     - 种子
     - 树苗
-    - 化肥
     - 农药
     - 饲料
     - 宝萝1号

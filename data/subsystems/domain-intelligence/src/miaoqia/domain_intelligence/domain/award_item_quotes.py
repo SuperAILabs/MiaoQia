@@ -101,7 +101,9 @@ _EQUIPMENT_CATEGORIES: frozenset[str] = frozenset({
 })
 _MASS_VOLUME_CONSUMABLE_ITEM_RE = re.compile(
     r"试剂|气体|液体|药|油|粉|沙|石|钢|铁|铜|铝|管|线|缆|纸|胶|漆|煤|料|水|耗材|溶剂|溶液"
+    r"|氧气|医用氧|氮气|氩气|氦气|二氧化碳"
 )
+_PROJECT_TITLE_ITEM_SUFFIX_RE = re.compile(r"(?:采购项目|建设项目|改造工程|施工项目|招标项目)$")
 _MODEL_WS_RE = re.compile(r"[\s\-_/]+")
 _MODEL_ATT_PAREN_RE = re.compile(r"[（(]\s*(?:具体|详细)?详见[^)）]*[)）]")
 _MODEL_ATT_TAIL_RE = re.compile(r"[，,;；]\s*(?:其他|具体|详细)?详见.*$")
@@ -187,6 +189,8 @@ def _is_invalid_item_name(raw: str | None) -> bool:
         return True
     txt = unicodedata.normalize("NFKC", raw).strip()
     if not txt or txt in _INVALID_ITEM_HEADERS:
+        return True
+    if _PROJECT_TITLE_ITEM_SUFFIX_RE.search(txt):
         return True
     return bool(_ORDINAL_ITEM_RE.fullmatch(txt))
 
@@ -297,6 +301,7 @@ def evaluate_comparability(
     total_price_evidence_ref: str | None,
     is_multi_brand: bool = False,
     is_multi_model: bool = False,
+    is_placeholder_model: bool = False,
     categories: tuple[str, ...] | list[str] = (),
 ) -> dict[str, Any]:
     """Enforce zero-fabrication comparability rules (AGENTS.md Section 6).
@@ -385,6 +390,17 @@ def evaluate_comparability(
                 "arithmetic_checked": arithmetic_checked,
                 "arithmetic_consistent": arithmetic_consistent,
             }
+        if is_placeholder_model and model_norm is None:
+            return {
+                "unit_price_cny": raw_unit_price_cny,
+                "unit_price_unit_norm": unit_price_unit_norm,
+                "unit_price_evidence_ref": unit_price_evidence_ref,
+                "price_basis": "explicit_unit_price",
+                "is_comparable_unit_price": False,
+                "comparability_reason": "placeholder_model_custom",
+                "arithmetic_checked": arithmetic_checked,
+                "arithmetic_consistent": arithmetic_consistent,
+            }
         return {
             "unit_price_cny": raw_unit_price_cny,
             "unit_price_unit_norm": unit_price_unit_norm,
@@ -454,6 +470,28 @@ def evaluate_comparability(
     }
 
 
+_GLUED_SERIES_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("cloudengine", "华为"),
+    ("matrice", "大疆"),
+    ("huawei", "华为"),
+    ("mindray", "迈瑞"),
+    ("dji", "大疆"),
+)
+
+
+def _match_glued_series_brand_model(raw: str | None) -> tuple[str, str] | None:
+    if not isinstance(raw, str):
+        return None
+    txt = unicodedata.normalize("NFKC", raw).strip()
+    low = txt.lower()
+    for pref, canon_brand in _GLUED_SERIES_PREFIXES:
+        if low.startswith(pref) and len(txt) > len(pref):
+            rem = txt[len(pref):].lstrip(" -_/")
+            if rem and re.search(r"[0-9]", rem):
+                return canon_brand, rem
+    return None
+
+
 def _resolve_single_brand_canonical(
     *,
     brand_raw: str | None,
@@ -469,6 +507,9 @@ def _resolve_single_brand_canonical(
     )
     if brands:
         return brands[0]
+    for cand in (brand_raw, model_raw):
+        if (gm := _match_glued_series_brand_model(cand)) is not None:
+            return gm[0]
     if brand_raw and not _canon.is_junk_brand(brand_raw, is_medical=is_medical):
         norm = _canon.normalize_brand(brand_raw, is_medical=is_medical)
         return norm or brand_raw.strip()
@@ -637,6 +678,11 @@ def _resolve_brand_and_model(
         is_medical=is_medical,
     )
     if not stripped_leading_brand:
+        if (gm := _match_glued_series_brand_model(eff_model_raw)) is not None and (
+            brand_canonical is None or brand_canonical == gm[0]
+        ):
+            brand_canonical = brand_canonical or gm[0]
+            eff_model_raw = gm[1]
         eff_model_raw = _strip_brand_prefix_from_model(
             eff_model_raw,
             brand_raw=eff_brand_raw,
@@ -750,6 +796,15 @@ def build_item_quote_row(
         total_price_evidence_ref=tp_ev,
         is_multi_brand=is_multi_brand,
         is_multi_model=is_multi_model,
+        is_placeholder_model=bool(
+            isinstance(model_raw, str)
+            and model_raw.strip()
+            and model_norm is None
+            and (
+                unicodedata.normalize("NFKC", model_raw).strip().upper() in _MODEL_PLACEHOLDERS
+                or bool(_MODEL_PLACEHOLDER_RE.fullmatch(unicodedata.normalize("NFKC", model_raw).strip()))
+            )
+        ),
         categories=categories,
     )
     eff_up_unit_raw = (

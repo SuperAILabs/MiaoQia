@@ -27,6 +27,7 @@
           "华为云",
           "华为海思",
           "Huawei",
+          "CloudEngine",
           "华为 HUAWEI",
           "华为/HUAWEI",
           "HUAWEI 华为",
@@ -44,7 +45,8 @@
           "华为",
           "华为云",
           "华为海思",
-          "Huawei"
+          "Huawei",
+          "CloudEngine"
         ]
       },
       {
@@ -1561,7 +1563,8 @@
         "aliases": [
           "大疆",
           "DJI",
-          "大疆创新"
+          "大疆创新",
+          "Matrice"
         ],
         "canonical": "大疆",
         "context_aliases": {},
@@ -1571,7 +1574,8 @@
         ],
         "strong_text_aliases": [
           "大疆",
-          "DJI"
+          "DJI",
+          "Matrice"
         ]
       },
       {
@@ -3057,7 +3061,6 @@
       "包河区",
       "化州市",
       "化德县",
-      "化肥",
       "化隆回族自治县",
       "北京",
       "北京东城区",

@@ -180,16 +180,53 @@ def _default_money_fn(ctx: ExtractionContext, span: Span, default_unit: str | No
 
 
 _TAX_EXCLUDED_RE = re.compile(r"(?:不含税|未税|除税|税前)")
-_TAX_VAT_RATE_RE = re.compile(r"(?:增值税)?税率\s*[:：]?\s*\d+(?:\.\d+)?\s*[%％]")
-_TAX_INCLUDED_RE = re.compile(r"(?:含税|含增值税|包税)")
+_TAX_VAT_RATE_RE = re.compile(r"(?:含\s*\d+(?:\.\d+)?\s*[%％]\s*(?:增值税|税)|(?:增值税)?税率\s*[:：]?\s*\d+(?:\.\d+)?\s*[%％])")
+_TAX_INCLUDED_RE = re.compile(r"(?:以上报价均?为?含税|报价含税|含税价?|含增值税|包税)")
+_BANNER_DISCRETE_UNIT_RE = re.compile(r"(?:单位|计量单位)\s*[:：]?\s*(台|套|件|个|批|盒|支|瓶|包|片|米|千克|吨|升)")
+
+
+def _extract_doc_tax_regime_span(doc: Document, table_block_idx: int | None = None) -> tuple[str, Span] | None:
+    """Scan adjacent table banner/footnote blocks and general document pricing clauses for verbatim tax regime."""
+    if table_block_idx is not None:
+        neighbor_idxs = [
+            i for i in (table_block_idx - 1, table_block_idx + 1, table_block_idx - 2)
+            if 0 <= i < len(doc.blocks)
+        ]
+    else:
+        neighbor_idxs = []
+    scan_idxs = neighbor_idxs + [i for i in range(len(doc.blocks)) if i not in neighbor_idxs]
+    for bi in scan_idxs:
+        blk = doc.blocks[bi]
+        if not isinstance(blk, dict) or blk.get("kind") == "table":
+            continue
+        txt = blk.get("text") or ""
+        if not txt.strip():
+            continue
+        for pat, regime in (
+            (_TAX_EXCLUDED_RE, "tax_excluded"),
+            (_TAX_VAT_RATE_RE, "vat_rate_stated"),
+            (_TAX_INCLUDED_RE, "tax_included"),
+        ):
+            if m := pat.search(txt):
+                sp = Span(
+                    text=m.group(0),
+                    block=bi,
+                    char_start=m.start(),
+                    char_end=m.end(),
+                )
+                return regime, sp
+    return None
 
 
 def _attach_tax_regime(
     ctx: ExtractionContext,
     entry: dict,
     spans: list[Span | None],
+    *,
+    doc: Document | None = None,
+    table_block_idx: int | None = None,
 ) -> None:
-    """Attach verbatim-grounded `tax_regime` + `tax_regime_prov` from explicit price-header/cell spans."""
+    """Attach verbatim-grounded `tax_regime` + `tax_regime_prov` from cell, header, banner, or document clause."""
     if "tax_regime" in entry:
         return
     for sp in spans:
@@ -207,6 +244,9 @@ def _attach_tax_regime(
             entry["tax_regime"] = regime
             entry["tax_regime_prov"] = ctx.prov(sp, 0.9)
             return
+    if doc is not None and (found := _extract_doc_tax_regime_span(doc, table_block_idx)) is not None:
+        entry["tax_regime"] = found[0]
+        entry["tax_regime_prov"] = ctx.prov(found[1], 0.85)
 
 
 def _money_unit_from_label(text: str) -> str | None:
@@ -281,6 +321,9 @@ def extract_table_awarded_item(
     money_fn: Callable[..., dict | None],
     total_price_col: int | None = None,
     header_spans: list[Span | None] | None = None,
+    banner_unit_span: Span | None = None,
+    doc_for_tax: Document | None = None,
+    table_block_idx: int | None = None,
 ) -> dict | None:
     """Extract one structured awarded-item dict (name, brand, model/spec, manufacturer, quantity, unit_price, total_price)."""
     if item_col is None or item_col >= len(row):
@@ -326,6 +369,8 @@ def extract_table_awarded_item(
             up_hdr_span if up_hdr_span is not None else up_hdr_txt,
             spec_cell=spec_for_unit_cell,
         )
+        if up_unit_span is None and banner_unit_span is not None:
+            up_unit_span = banner_unit_span
         if up_unit_span is not None:
             up_money_span = up_cell
             if (slash_m := re.search(r"[/／]\s*[A-Za-z\u4e00-\u9fa5²³]{1,10}\s*$", up_cell.text)) is not None:
@@ -355,7 +400,7 @@ def extract_table_awarded_item(
     for ci, htxt in enumerate(header):
         if ci < len(row) and any(k in (htxt or "") for k in ("税", "备注", "说明")):
             tax_candidate_spans.append(row[ci])
-    _attach_tax_regime(ctx, entry, tax_candidate_spans)
+    _attach_tax_regime(ctx, entry, tax_candidate_spans, doc=doc_for_tax, table_block_idx=table_block_idx)
     return entry
 
 
@@ -478,7 +523,13 @@ def attach_awarded_items_by_lot(
             if _detect_item_cols(row1_hdr)[1] is not None:
                 header_start = 1
         header_rows, header = DOMTableGridParser.compose_header_rows(pgrid, header_start)
-        if any(_is_winner_name_header(h) or _is_candidate_name_header(h) for h in header):
+        winner_hdr_col = next((i for i, h in enumerate(header) if _is_winner_name_header(h)), None)
+        has_combined_winner_item = (
+            winner_hdr_col is not None
+            and _detect_item_cols(header)[1] is not None
+            and (_detect_item_cols(header)[5] is not None or _detect_item_cols(header)[3] is not None)
+        )
+        if any(_is_winner_name_header(h) or _is_candidate_name_header(h) for h in header) and not has_combined_winner_item:
             continue
         norm_headers = [re.sub(r"\s+", "", h) for h in header]
         mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col, total_price_col = _detect_item_cols(header)
@@ -498,6 +549,18 @@ def attach_awarded_items_by_lot(
         data_start = header_rows[-1] + 1
         header_spans = pgrid.raw_spans[header_rows[-1]]
         expected_compact = tuple(re.sub(r"\s+", "", h) for h in header)
+        table_banner_unit_span: Span | None = None
+        for bi in (b["index"] - 1, b["index"] + 1):
+            if 0 <= bi < len(doc.blocks) and doc.blocks[bi].get("kind") != "table":
+                btxt = doc.blocks[bi].get("text") or ""
+                if bm := _BANNER_DISCRETE_UNIT_RE.search(btxt):
+                    table_banner_unit_span = Span(
+                        text=bm.group(1),
+                        block=bi,
+                        char_start=bm.start(1),
+                        char_end=bm.end(1),
+                    )
+                    break
 
         valid_rows: list[tuple[int, list[Span | None], Span]] = []
         for r in range(data_start, len(pgrid.rows)):
@@ -543,7 +606,25 @@ def attach_awarded_items_by_lot(
 
         for idx, (r, row, item_cell) in enumerate(valid_rows):
             lot_cell = row[lot_col] if (lot_col is not None and lot_col < len(row)) else None
-            target_br = _resolve_single_lot_winner(lots, lot_cell=lot_cell, current_heading_lot=current_heading_lot)
+            target_br = None
+            if winner_hdr_col is not None and winner_hdr_col < len(row) and row[winner_hdr_col] is not None:
+                row_win_txt = re.sub(r"\s+", "", row[winner_hdr_col].text or "")
+                if row_win_txt:
+                    all_winners = [
+                        br
+                        for lv in lots.values()
+                        for br in (lv.get("bid_results") or ())
+                        if isinstance(br, dict) and br.get("is_winner", True)
+                    ]
+                    matched_w = [
+                        w for w in all_winners
+                        if (wn := re.sub(r"\s+", "", ((w.get("bidder") or {}).get("name_raw") or "")))
+                        and (wn == row_win_txt or row_win_txt in wn or wn in row_win_txt)
+                    ]
+                    if len(matched_w) == 1:
+                        target_br = matched_w[0]
+            if target_br is None:
+                target_br = _resolve_single_lot_winner(lots, lot_cell=lot_cell, current_heading_lot=current_heading_lot)
 
             if target_br is None and len(lots) == 1 and len(only_winners) > 1:
                 if price_col is not None and price_col < len(row) and row[price_col] is not None:
@@ -574,6 +655,9 @@ def attach_awarded_items_by_lot(
                 money_fn=money_fn,
                 total_price_col=total_price_col,
                 header_spans=header_spans,
+                banner_unit_span=table_banner_unit_span,
+                doc_for_tax=doc,
+                table_block_idx=b["index"],
             )
             if entry is None or not any(
                 k in entry for k in ("brand", "model", "spec", "manufacturer", "quantity", "unit_price", "total_price")

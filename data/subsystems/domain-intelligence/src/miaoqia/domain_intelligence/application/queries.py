@@ -4000,6 +4000,53 @@ class Queries:
 
             pg_rows = conn.execute(
                 text(f"""
+                    WITH deduped AS (
+                        SELECT DISTINCT ON (
+                            COALESCE(q.project_id, q.cluster_id, q.fact_id),
+                            q.lot_key_norm,
+                            COALESCE(q.winner_org_id, lower(COALESCE(q.winner_name, '')), ''),
+                            q.item_name_norm,
+                            COALESCE(q.model_norm, ''),
+                            q.unit_price_unit_norm
+                        )
+                            q.brand_canonical,
+                            q.model_norm,
+                            q.unit_price_unit_norm,
+                            q.project_id,
+                            q.cluster_id,
+                            q.fact_id,
+                            q.unit_price_cny,
+                            q.tax_regime
+                        FROM dom_award_item_quotes q
+                        WHERE {where_sql}
+                          AND q.source_id = ANY(CAST(:sources AS text[]))
+                          AND q.is_comparable_unit_price = true
+                          AND q.model_norm IS NOT NULL
+                          AND q.model_norm <> ''
+                          AND (
+                              q.brand_canonical IS NOT NULL
+                              OR (
+                                  q.item_name_norm IS NOT NULL
+                                  AND q.item_name_norm NOT IN ('', 'unknown')
+                              )
+                          )
+                        ORDER BY
+                            COALESCE(q.project_id, q.cluster_id, q.fact_id),
+                            q.lot_key_norm,
+                            COALESCE(q.winner_org_id, lower(COALESCE(q.winner_name, '')), ''),
+                            q.item_name_norm,
+                            COALESCE(q.model_norm, ''),
+                            q.unit_price_unit_norm,
+                            CASE q.quote_source
+                                WHEN 'boq_attachment' THEN 0
+                                WHEN 'contract_item' THEN 1
+                                ELSE 2
+                            END,
+                            (q.arithmetic_consistent IS TRUE) DESC,
+                            (q.tax_regime <> 'unknown') DESC,
+                            COALESCE(q.published_at, q.observed_at) DESC,
+                            q.quote_id DESC
+                    )
                     SELECT
                         q.brand_canonical,
                         q.model_norm,
@@ -4015,19 +4062,7 @@ class Queries:
                         COUNT(*) FILTER (WHERE q.tax_regime = 'tax_excluded')::bigint AS tax_excluded_cnt,
                         COUNT(*) FILTER (WHERE q.tax_regime = 'vat_rate_stated')::bigint AS vat_rate_stated_cnt,
                         COUNT(*) FILTER (WHERE q.tax_regime = 'unknown')::bigint AS tax_unknown_cnt
-                    FROM dom_award_item_quotes q
-                    WHERE {where_sql}
-                      AND q.source_id = ANY(CAST(:sources AS text[]))
-                      AND q.is_comparable_unit_price = true
-                      AND q.model_norm IS NOT NULL
-                      AND q.model_norm <> ''
-                      AND (
-                          q.brand_canonical IS NOT NULL
-                          OR (
-                              q.item_name_norm IS NOT NULL
-                              AND q.item_name_norm NOT IN ('', 'unknown')
-                          )
-                      )
+                    FROM deduped q
                     GROUP BY q.brand_canonical, q.model_norm, q.unit_price_unit_norm
                     ORDER BY (q.brand_canonical IS NOT NULL) DESC,
                              distinct_project_count DESC, comparable_count DESC,

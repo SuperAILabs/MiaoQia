@@ -280,6 +280,19 @@ def _extract_deterministic_tables(doc: Document, ctx: ExtractionContext) -> list
                         entry["total_price"] = tp_money
 
             if any(k in entry for k in ("unit_price", "total_price", "brand", "model", "quantity")):
+                if "tax_regime" not in entry:
+                    for tax_txt in (up_hdr_text, tp_hdr_text, *(str((c or {}).get("text") or "") for c in row)):
+                        if not tax_txt:
+                            continue
+                        if re.search(r"(?:不含税|未税|除税|税前)", tax_txt):
+                            entry["tax_regime"] = "tax_excluded"
+                            break
+                        if re.search(r"(?:含\s*\d+(?:\.\d+)?\s*[%％]\s*(?:增值税|税)|(?:增值税)?税率\s*[:：]?\s*\d+(?:\.\d+)?\s*[%％])", tax_txt):
+                            entry["tax_regime"] = "vat_rate_stated"
+                            break
+                        if re.search(r"(?:含税|含增值税|包税)", tax_txt):
+                            entry["tax_regime"] = "tax_included"
+                            break
                 _apply_arithmetic_guard(entry)
                 items.append(entry)
     return items
