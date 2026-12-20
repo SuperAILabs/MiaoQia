@@ -26,6 +26,7 @@ from ..domain.award_item_quotes import normalize_model, normalize_unit
 from ..domain.notice_projection import (
     TERMINAL_PROJECT_STAGES,
     _cny_decimal,
+    derive_project_effective_amount_cny,
     derive_project_effective_deadlines,
     effective_region_code,
     extract_awarded_item_brands,
@@ -1306,9 +1307,9 @@ class Queries:
                     and not finer_reg.endswith("0000")
                 ):
                     extra["project_region"] = finer_reg
-                p_eff = extract_search_metadata_fields(content).get("effective_amount_cny")
-                if isinstance(p_eff, (int, float)) and not isinstance(p_eff, bool) and 0 < float(p_eff) <= 50_000_000_000:
-                    extra["project_effective_amount_cny"] = round(float(p_eff), 2)
+                p_eff = derive_project_effective_amount_cny(content, members)
+                if p_eff is not None:
+                    extra["project_effective_amount_cny"] = p_eff
                 project_deadlines_cache[project_id] = extra
             link_entry.update(project_deadlines_cache[project_id])
             links[notice_id] = link_entry

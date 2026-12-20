@@ -3870,4 +3870,78 @@ def test_r30_derive_trading_system_fallbacks():
     ) == "construction_bidding"
 
 
+def test_project_links_and_search_projection_share_candidate_effective_amount_ssot():
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.domain_intelligence.domain.notice_projection import derive_project_effective_amount_cny
+
+    # 1. Empty-amount candidate_published project with tender (max_price=897390000) + candidate (cr1=870826500)
+    pp_max = {
+        "id": "pp_01M9G47131PCV9K6E2WC5AZ6QJ",
+        "stage": "candidate_published",
+        "notice_ids": ["ntc_tender", "ntc_cand"],
+        "notice_refs": [{"id": "ntc_tender", "version": 1}, {"id": "ntc_cand", "version": 1}],
+    }
+    m_tender = {
+        "notice_type": "tender",
+        "max_price": {"value": "897390000", "currency": "CNY"},
+    }
+    m_cand_1 = {
+        "notice_type": "candidate",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {"stage": "candidate", "rank": 1, "price_kind": "total", "price": {"value": "870826500", "currency": "CNY"}},
+                ],
+            }
+        ],
+    }
+    assert derive_project_effective_amount_cny(pp_max, [m_tender, m_cand_1]) == 897390000.0
+    links_max = Queries._finalize_project_links(
+        {"ntc_cand": ("pp_01M9G47131PCV9K6E2WC5AZ6QJ", pp_max)},
+        {("ntc_tender", 1): m_tender, ("ntc_cand", 1): m_cand_1},
+    )
+    assert links_max["ntc_cand"]["project_effective_amount_cny"] == 897390000.0
+
+    # 2. Budget-present candidate_published project prefers budget over candidate_rank1_amount_cny
+    pp_bgt = {
+        "id": "pp_01M91CBRVM8J33HGBFNHZ21HE5",
+        "stage": "candidate_published",
+        "budget": {"value": "6548294.85", "currency": "CNY"},
+        "notice_ids": ["ntc_cand_bgt"],
+        "notice_refs": [{"id": "ntc_cand_bgt", "version": 1}],
+    }
+    m_cand_2 = {
+        "notice_type": "candidate",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {"stage": "candidate", "rank": 1, "price_kind": "total", "price": {"value": "5821859.72", "currency": "CNY"}},
+                ],
+            }
+        ],
+    }
+    assert derive_project_effective_amount_cny(pp_bgt, [m_cand_2]) == 6548294.85
+    links_bgt = Queries._finalize_project_links(
+        {"ntc_cand_bgt": ("pp_01M91CBRVM8J33HGBFNHZ21HE5", pp_bgt)},
+        {("ntc_cand_bgt", 1): m_cand_2},
+    )
+    assert links_bgt["ntc_cand_bgt"]["project_effective_amount_cny"] == 6548294.85
+
+    # 3. Empty-amount candidate_published project with only candidate uses candidate_rank1_amount_cny
+    pp_only = {
+        "id": "pp_01ONLYCAND0000000000000000",
+        "stage": "candidate_published",
+        "notice_ids": ["ntc_only_cand"],
+        "notice_refs": [{"id": "ntc_only_cand", "version": 1}],
+    }
+    assert derive_project_effective_amount_cny(pp_only, [m_cand_2]) == 5821859.72
+    links_only = Queries._finalize_project_links(
+        {"ntc_only_cand": ("pp_01ONLYCAND0000000000000000", pp_only)},
+        {("ntc_only_cand", 1): m_cand_2},
+    )
+    assert links_only["ntc_only_cand"]["project_effective_amount_cny"] == 5821859.72
+
+
 

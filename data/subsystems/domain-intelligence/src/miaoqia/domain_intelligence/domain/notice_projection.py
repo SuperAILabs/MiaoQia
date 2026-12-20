@@ -7,8 +7,10 @@ Strictly preserves MiaoQia's semantic invariants:
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+import math
 import re
 
 from miaoqia.sdk import canon as _canon
@@ -2461,3 +2463,40 @@ def synthesize_deterministic_decision_brief(fact: dict) -> str | None:
     title_val = _text_value(fact.get("title")) or ""
     body = f"{'；'.join(parts)}。"
     return f"{title_val}：{body}" if title_val else body
+
+
+def _valid_project_cny(raw: object) -> float | None:
+    if not isinstance(raw, (int, float, Decimal)) or isinstance(raw, bool):
+        return None
+    val = float(raw)
+    if not math.isfinite(val) or val <= 0 or val > float(MAX_CNY_AMOUNT):
+        return None
+    return round(val, 2)
+
+
+def derive_project_effective_amount_cny(
+    project_doc: dict, member_contents: Sequence[dict] = ()
+) -> float | None:
+    """Resolve project-level effective CNY amount consistently across search projection and data-api.
+
+    Precedence matches extract_search_metadata_fields:
+    project doc effective_amount_cny > member budget_cny > max_price_cny >
+    candidate_rank1_amount_cny (only when project stage == 'candidate_published').
+    """
+    p_eff = _valid_project_cny(extract_search_metadata_fields(project_doc).get("effective_amount_cny"))
+    if p_eff is not None or not member_contents:
+        return p_eff
+    m_metas = [extract_search_metadata_fields(mc) for mc in member_contents if isinstance(mc, dict)]
+    pref_keys = (
+        ("budget_cny", "max_price_cny", "candidate_rank1_amount_cny")
+        if project_doc.get("stage") == "candidate_published"
+        else ("budget_cny", "max_price_cny")
+    )
+    for pk in pref_keys:
+        vals = [
+            v for mm in m_metas
+            if (v := _valid_project_cny(mm.get(pk))) is not None
+        ]
+        if vals:
+            return vals[-1]
+    return None

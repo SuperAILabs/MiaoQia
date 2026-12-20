@@ -29,6 +29,7 @@ from ..domain.notice_projection import (
     TERMINAL_PROJECT_STAGES,
     _instant_dt,
     derive_fallback_project_stage,
+    derive_project_effective_amount_cny,
     derive_project_effective_deadlines,
     effective_region_code,
     extract_search_metadata_fields,
@@ -1045,23 +1046,8 @@ class Projection:
                             and not finer_reg.endswith("0000")
                         ):
                             meta["_project_region"] = finer_reg
-                        p_eff = _safe_float_cny(extract_search_metadata_fields(doc).get("effective_amount_cny"))
-                        if p_eff is None and m_contents:
-                            m_metas = [extract_search_metadata_fields(mc) for mc in m_contents if isinstance(mc, dict)]
-                            pref_keys = (
-                                ("budget_cny", "max_price_cny", "candidate_rank1_amount_cny")
-                                if stage_val == "candidate_published"
-                                else ("budget_cny", "max_price_cny")
-                            )
-                            for pk in pref_keys:
-                                vals = [
-                                    v for mm in m_metas
-                                    if (v := _safe_float_cny(mm.get(pk))) is not None and v > 0
-                                ]
-                                if vals:
-                                    p_eff = vals[-1]
-                                    break
-                        if p_eff is not None and p_eff > 0:
+                        p_eff = derive_project_effective_amount_cny(doc, m_contents)
+                        if p_eff is not None:
                             meta["_project_effective_amount_cny"] = p_eff
                         if isinstance(stage_val, str) and stage_val not in TERMINAL_PROJECT_STAGES:
                             if m_contents:
