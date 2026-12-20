@@ -248,4 +248,25 @@ def test_ws3b_inline_batch_code_subject_coherence():
         "关于2025-2026年度广西大型医用设备X射线计算机体层摄影设备集中采购结果公告",
     ) is True
 
+    # Method-stub vs termination pairs sharing identical PS code MUST remain coherent (no false split).
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "（询比采购）【胶合板/7295-PS202611120274】采购公告",
+        "【询比采购】胶合板/7295-PS202611120274终止公告",
+        code_a="7295-PS202611120274",
+        code_b="7295-PS202611120274",
+    ) is True
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "（询比采购）【2026年中种集团新疆种业有限公司加工厂包装耗材采购项目/3600-PS202611150043】采购公告",
+        "【询比采购】2026年中种集团新疆种业有限公司加工厂包装耗材采购项目/3600-PS202611150043终止公告",
+        code_a="3600-PS202611150043",
+        code_b="3600-PS202611150043",
+    ) is True
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "（询比采购）【氨酸复合肥辅料采购（DA-7）/2416-PS202611180967】采购公告",
+        "【询比采购】氨酸复合肥辅料采购（DA-7）/2416-PS202611180967终止公告",
+        code_a="2416-PS202611180967",
+        code_b="2416-PS202611180967",
+    ) is True
+
+
 

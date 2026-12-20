@@ -56,16 +56,23 @@ def is_batch_serial_project_code(code_norm: str | None) -> bool:
     return bool(_BATCH_SERIAL_CODE_RE.fullmatch(compact))
 
 
-def strip_subject_title(
+_PROCUREMENT_METHOD_STUB_SET = frozenset({
+    "询比采购", "询比", "谈判采购", "谈判", "直接采购", "单一来源", "单一来源采购",
+    "公开招标", "邀请招标", "竞争性谈判", "竞争性磋商", "询价采购", "询价",
+    "比选采购", "公开比选", "网上竞价", "框架协议采购",
+})
+
+
+def _strip_subject_with_inline_flag(
     title: str | None,
     *,
     buyer: str | None = "",
     code: str | None = "",
-) -> str:
-    """Strip normalized buyer and project code from a core title to isolate the procurement subject."""
+) -> tuple[str, bool]:
+    """Strip normalized buyer, project code, and inline batch serial prefix; return (subject, inline_stripped)."""
     s = _canon.to_halfwidth_ascii(normalize_core_title(title or "").strip()).lower()
-    if not s:
-        return ""
+    if not s or s in _PROCUREMENT_METHOD_STUB_SET:
+        return ("", False)
     if isinstance(buyer, str) and buyer.strip():
         b_comp = _SUBJECT_STRIP_RE.sub("", _canon.to_halfwidth_ascii(buyer)).lower()
         if len(b_comp) >= 4:
@@ -74,17 +81,32 @@ def strip_subject_title(
         c_comp = _SUBJECT_STRIP_RE.sub("", _canon.to_halfwidth_ascii(code)).lower()
         if len(c_comp) >= 4:
             s = s.replace(c_comp, "")
+    inline_stripped = False
     m = _INLINE_BATCH_CODE_PREFIX_RE.match(s)
     if m and len(s) - m.end() >= 2:
         s = s[m.end():]
-    else:
+        inline_stripped = True
+    elif _INLINE_BATCH_CODE_RE.search(s):
         s2 = _INLINE_BATCH_CODE_RE.sub("", s)
         if len(s2) >= 2:
             s = s2
+            inline_stripped = True
     trimmed = _GENERIC_SUBJECT_TAIL_RE.sub("", s)
     if len(trimmed) >= 2:
         s = trimmed
-    return s
+    if s in _PROCUREMENT_METHOD_STUB_SET:
+        return ("", False)
+    return (s, inline_stripped)
+
+
+def strip_subject_title(
+    title: str | None,
+    *,
+    buyer: str | None = "",
+    code: str | None = "",
+) -> str:
+    """Strip normalized buyer and project code from a core title to isolate the procurement subject."""
+    return _strip_subject_with_inline_flag(title, buyer=buyer, code=code)[0]
 
 
 def _incompatible_procurement_categories(cat_a: str | None, cat_b: str | None) -> bool:
@@ -121,12 +143,9 @@ class ProjectCodeEntropyAndCoherencePolicy:
         cat_b: str | None = None,
         min_subject_len: int = 4,
     ) -> bool:
-        raw_a = _canon.to_halfwidth_ascii(normalize_core_title(title_a or "").strip()).lower()
-        raw_b = _canon.to_halfwidth_ascii(normalize_core_title(title_b or "").strip()).lower()
-        inline_stripped = bool(_INLINE_BATCH_CODE_RE.search(raw_a) or _INLINE_BATCH_CODE_RE.search(raw_b))
-        sa = strip_subject_title(title_a, buyer=buyer_a, code=code_a)
-        sb = strip_subject_title(title_b, buyer=buyer_b, code=code_b)
-        eff_min_len = 2 if inline_stripped else min_subject_len
+        sa, inline_a = _strip_subject_with_inline_flag(title_a, buyer=buyer_a, code=code_a)
+        sb, inline_b = _strip_subject_with_inline_flag(title_b, buyer=buyer_b, code=code_b)
+        eff_min_len = 2 if (inline_a or inline_b) else min_subject_len
         if len(sa) < eff_min_len or len(sb) < eff_min_len:
             return True
         if sa in sb or sb in sa:
