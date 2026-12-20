@@ -699,7 +699,13 @@ def _prioritized_members(members: list[dict], selected: dict) -> list[dict]:
     return sorted(members, key=_key)
 
 
-def _lot_award_amount(winners: list[dict], active_lot_count: int, notice_award: dict | None) -> dict | None:
+def _lot_award_amount(
+    winners: list[dict],
+    active_lot_count: int,
+    notice_award: dict | None,
+    *,
+    contract_award: dict | None = None,
+) -> dict | None:
     if winners:
         currencies = {(w.get("price") or {}).get("currency") for w in winners if isinstance(w.get("price"), dict)}
         kinds = {w.get("price_kind") for w in winners}
@@ -716,6 +722,8 @@ def _lot_award_amount(winners: list[dict], active_lot_count: int, notice_award: 
                 if "." in val_str:
                     val_str = val_str.rstrip("0").rstrip(".") or "0"
                 return {"value": val_str, "currency": cur, "prov": winners[0]["price"]["prov"]}
+    if isinstance(contract_award, dict):
+        return contract_award
     if active_lot_count == 1 and isinstance(notice_award, dict):
         return notice_award
     return None
@@ -1638,6 +1646,10 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
         (m.get("procurement_category") for m in round_members if isinstance(m.get("procurement_category"), str) and m.get("procurement_category")),
         None,
     )
+    has_named_award_or_contract = any(
+        k != "k:all" and (bool(e.get("_winners")) or bool(e.get("_contract_amts")))
+        for k, e in grouped.items()
+    )
     for gkey, entry in grouped.items():
         ddls = list(entry.pop("_deadlines").values())
         cands = _fold_same_rank_candidate_consortiums(entry.pop("_candidates"))
@@ -1653,7 +1665,8 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
         entry.pop("_contract_amt_seen")
         if entry.pop("_amended_budget"):
             amended_lot_budget = True
-        eff_notice_award = notice_award if notice_award is not None else _sum_distinct_contract_awards(contract_amts)
+        contract_award = _sum_distinct_contract_awards(contract_amts)
+        eff_notice_award = notice_award if notice_award is not None else contract_award
         if total_active == 1 and len(wins) >= 2:
             lot_has_contract_pricing = any(
                 isinstance((l.get("conditions") or {}).get("contract_pricing"), dict)
@@ -1680,7 +1693,8 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
         status = _derive_lot_status(touching[gkey], entry.get("ending"))
         if status is not None:
             entry["status"] = status
-        award_amt = _lot_award_amount(wins, total_active, eff_notice_award)
+        lot_contract_award = None if (gkey == "k:all" and has_named_award_or_contract) else contract_award
+        award_amt = _lot_award_amount(wins, total_active, notice_award, contract_award=lot_contract_award)
         if award_amt is not None:
             entry["award_amount"] = award_amt
         if all(m.get("notice_type") in ("amendment", "clarification") for m in touching[gkey]):

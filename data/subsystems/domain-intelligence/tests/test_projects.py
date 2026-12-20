@@ -3769,6 +3769,68 @@ def test_project_needs_refresh_detects_mixed_staged_rights_tags(monkeypatch):
     assert selected is not None and selected["id"] == active_m["id"]
 
 
+def test_multilot_contract_notices_rollup_lot_and_project_award_amount():
+    """Single-lot contract notices on a multi-lot project roll up lot & top-level award_amount without k:all double-count."""
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+
+    ev = {"method": "rule", "extractor": "test@0.1", "confidence": 0.95, "evidence_ref": "ev_01AAAAAAAAAAAAAAAAAAAAAA"}
+    m_tender = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA501",
+        "version": 1,
+        "revision_ref": "exr_01JAAAAAAAAAAAAAAAAAAAA501",
+        "snapshot_ref": "snp_01JAAAAAAAAAAAAAAAAAAAA501",
+        "notice_type": "tender",
+        "title": {"value": "某省高标准农田建设项目相关服务项目招标公告", "prov": ev},
+        "budget": {"value": "668000", "currency": "CNY", "prov": ev},
+        "published_at": {"value": "2026-12-01T00:00:00Z", "prov": ev},
+        "observed_at": "2026-12-01T01:00:00Z",
+        "rights_tags": ["public:hunan-ggzy"],
+        "classification": "public",
+        "lots": [{"lot_key": "1", "budget": {"value": "668000", "currency": "CNY", "prov": ev}}],
+    }
+    m_ctr2 = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA502",
+        "version": 1,
+        "revision_ref": "exr_01JAAAAAAAAAAAAAAAAAAAA502",
+        "snapshot_ref": "snp_01JAAAAAAAAAAAAAAAAAAAA502",
+        "notice_type": "contract",
+        "title": {"value": "某省高标准农田建设项目相关服务项目(包2)合同公告", "prov": ev},
+        "published_at": {"value": "2026-12-18T00:00:00Z", "prov": ev},
+        "observed_at": "2026-12-18T01:00:00Z",
+        "rights_tags": ["public:hunan-ggzy"],
+        "classification": "public",
+        "contract": {
+            "amount": {"value": "417600", "currency": "CNY", "prov": ev},
+            "supplier": {"name_raw": "甲勘测监测所有限公司", "prov": ev},
+        },
+        "lots": [{"lot_key": "1"}],
+    }
+    m_ctr3 = {
+        "id": "ntc_01JAAAAAAAAAAAAAAAAAAAA503",
+        "version": 1,
+        "revision_ref": "exr_01JAAAAAAAAAAAAAAAAAAAA503",
+        "snapshot_ref": "snp_01JAAAAAAAAAAAAAAAAAAAA503",
+        "notice_type": "contract",
+        "title": {"value": "某省高标准农田建设项目相关服务项目(包3)合同公告", "prov": ev},
+        "published_at": {"value": "2026-12-18T02:00:00Z", "prov": ev},
+        "observed_at": "2026-12-18T03:00:00Z",
+        "rights_tags": ["public:hunan-ggzy"],
+        "classification": "public",
+        "contract": {
+            "amount": {"value": "449800", "currency": "CNY", "prov": ev},
+            "supplier": {"name_raw": "乙勘察设计研究院有限公司", "prov": ev},
+        },
+        "lots": [{"lot_key": "1"}],
+    }
+    body = _build_project_body([m_tender, m_ctr2, m_ctr3], "pp_" + "C" * 26)
+    assert body["stage"] == "contracted"
+    by_lk = {l["lot_key"]: l for l in body["lots"]}
+    assert by_lk["seg:2"]["award_amount"]["value"] == "417600"
+    assert by_lk["seg:3"]["award_amount"]["value"] == "449800"
+    assert "all" not in by_lk or by_lk["all"].get("award_amount") is None
+    assert body["award_amount"]["value"] == "867400"
+
+
 
 
 
