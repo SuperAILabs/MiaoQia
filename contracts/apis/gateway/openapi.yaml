@@ -1690,6 +1690,9 @@ components:
           format: date-time
         comparable_only:
           type: boolean
+        include_unpriced:
+          type: boolean
+          description: Default false excludes unpriced item mentions (price_basis=unpriced).
         sort:
           type: string
           enum: [published_desc, unit_price_asc, unit_price_desc]

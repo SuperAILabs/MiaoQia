@@ -429,6 +429,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "include_unpriced": {
+            "description": "Default false excludes unpriced item mentions (price_basis=unpriced).",
+            "type": "boolean"
+          },
           "limit": {
             "maximum": 50,
             "minimum": 1,

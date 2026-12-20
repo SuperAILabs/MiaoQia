@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/superailabs/miaoqia/services/kernel/canon"
 	"github.com/superailabs/miaoqia/services/subsystems/gateway/api"
 )
 
@@ -28,10 +29,11 @@ type AwardItemSearchInput struct {
 	Unit           string
 	TaxRegime      string
 	QuoteSources   []string
-	DateFrom       *time.Time
-	DateTo         *time.Time
-	ComparableOnly bool
-	Sort           string
+	DateFrom        *time.Time
+	DateTo          *time.Time
+	ComparableOnly  bool
+	IncludeUnpriced bool
+	Sort            string
 	Limit          int
 	Cursor         string
 }
@@ -115,6 +117,39 @@ func normalizeQuoteSources(sources []string) ([]string, error) {
 	return out, nil
 }
 
+func normalizeAwardItemRegion(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if trimmed == "000000" || trimmed == "100000" || trimmed == "全国" {
+		return "", nil
+	}
+	normSingle, normList, conflict := canon.NormalizeRegionsSlice(trimmed, nil)
+	if conflict != "" {
+		return "", &Error{Status: 400, Code: "invalid_request", Detail: "region 参数无效: " + conflict}
+	}
+	if len(normList) > 1 {
+		return "", &Error{Status: 400, Code: "invalid_request", Detail: "SKU 单价检索的 region 仅支持单个省市代码或名称，不支持多省区域别名"}
+	}
+	code := strings.TrimSpace(normSingle)
+	if code == "" && len(normList) == 1 {
+		code = strings.TrimSpace(normList[0])
+	}
+	if code == "" || code == "000000" || code == "100000" {
+		return "", nil
+	}
+	if len(code) != 6 {
+		return "", &Error{Status: 400, Code: "invalid_request", Detail: "region 参数无效，请传入 6 位行政区划代码或省市名称（如 330000、浙江、浙江省）"}
+	}
+	for i := 0; i < 6; i++ {
+		if code[i] < '0' || code[i] > '9' {
+			return "", &Error{Status: 400, Code: "invalid_request", Detail: "region 参数无效，请传入 6 位行政区划代码或省市名称（如 330000、浙江、浙江省）"}
+		}
+	}
+	return code, nil
+}
+
 // SearchAwardItems 通过独立 SKU 报价平面检索可比单价分位与明细，强制租户权限、区域覆盖、游标签名与只返回 ev_* 引用。
 func (s *Service) SearchAwardItems(ctx context.Context, req AwardItemSearchInput) (*AwardItemSearchView, error) {
 	rc, err := s.member(ctx)
@@ -149,7 +184,10 @@ func (s *Service) SearchAwardItems(ctx context.Context, req AwardItemSearchInput
 		limit = awardItemsMaxLimit
 	}
 
-	regionVal := strings.TrimSpace(req.Region)
+	regionVal, err := normalizeAwardItemRegion(req.Region)
+	if err != nil {
+		return nil, err
+	}
 	covered, err := s.Entitlements.Covered(ctx, api.Object{
 		ID:         "pp_00000000000000000000000000",
 		Type:       "procurement_project",
@@ -183,7 +221,7 @@ func (s *Service) SearchAwardItems(ctx context.Context, req AwardItemSearchInput
 		rc.Principal.ID,
 		"award_items_search",
 		qVal, bVal, mVal, cVal, regionVal, buyerVal, winnerVal, unitVal,
-		taxRegimeVal, quoteSources, dfNano, dtNano, req.ComparableOnly, sortVal,
+		taxRegimeVal, quoteSources, dfNano, dtNano, req.ComparableOnly, req.IncludeUnpriced, sortVal,
 	)
 	var pos sectionCursor
 	if cur := strings.TrimSpace(req.Cursor); cur != "" {
@@ -212,8 +250,9 @@ func (s *Service) SearchAwardItems(ctx context.Context, req AwardItemSearchInput
 		QuoteSources:   quoteSources,
 		DateFrom:       req.DateFrom,
 		DateTo:         req.DateTo,
-		ComparableOnly: req.ComparableOnly,
-		Sort:           sortVal,
+		ComparableOnly:  req.ComparableOnly,
+		IncludeUnpriced: req.IncludeUnpriced,
+		Sort:            sortVal,
 		Limit:          effectiveLimit,
 		Offset:         pos.Offset,
 	})

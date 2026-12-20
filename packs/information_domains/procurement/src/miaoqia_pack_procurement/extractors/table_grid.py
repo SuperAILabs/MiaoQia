@@ -573,7 +573,16 @@ def _build_item_quantity(ctx: ExtractionContext, qcell: Span, default_unit_span:
     return out
 
 
-_SPEC_PACK_UNIT_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?\s*[A-Za-z\u4e00-\u9fa5]{0,4}\s*[/／]\s*([A-Za-z\u4e00-\u9fa5²³]{1,6})")
+_SPEC_PACK_UNIT_ALLOWLIST: frozenset[str] = frozenset({
+    "盒", "支", "瓶", "包", "箱", "袋", "桶", "罐", "卷", "张", "片", "条",
+    "双", "副", "对", "套", "台", "个", "只", "件", "根", "米", "升", "毫升",
+    "克", "千克", "公斤", "吨", "m²", "㎡", "m³", "㎥",
+})
+_SPEC_PACK_UNIT_RE = re.compile(
+    r"[0-9]+(?:\.[0-9]+)?\s*[A-Za-z\u4e00-\u9fa5]{0,4}\s*[/／]\s*"
+    r"(盒|支|瓶|包|箱|袋|桶|罐|卷|张|片|条|双|副|对|套|台|个|只|件|根|米|升|毫升|克|千克|公斤|吨|m²|㎡|m³|㎥)"
+    r"(?![A-Za-z0-9\u4e00-\u9fa5])"
+)
 
 
 def _resolve_unit_price_unit_span(
@@ -623,7 +632,11 @@ def _resolve_unit_price_unit_span(
             )
     if spec_cell is not None and (sm := _SPEC_PACK_UNIT_RE.search(spec_cell.text or "")) is not None:
         u_txt = sm.group(1).strip()
-        if u_txt and u_txt not in _STRICT_CNY_UNITS and not u_txt.isdigit():
+        if (
+            u_txt in _SPEC_PACK_UNIT_ALLOWLIST
+            and u_txt not in _STRICT_CNY_UNITS
+            and not (len(u_txt) == 1 and u_txt.isascii())
+        ):
             return Span(
                 text=u_txt,
                 block=spec_cell.block,

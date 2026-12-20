@@ -1027,22 +1027,23 @@ func (s *AwardItemSearchReadUnitDistribution) init() AwardItemSearchReadUnitDist
 
 // Ref: #/components/schemas/AwardItemSearchRequest
 type AwardItemSearchRequest struct {
-	Query          OptString                                `json:"query"`
-	Brand          OptString                                `json:"brand"`
-	Model          OptString                                `json:"model"`
-	Category       OptString                                `json:"category"`
-	Region         OptString                                `json:"region"`
-	Buyer          OptString                                `json:"buyer"`
-	Winner         OptString                                `json:"winner"`
-	Unit           OptString                                `json:"unit"`
-	TaxRegime      OptAwardItemSearchRequestTaxRegime       `json:"tax_regime"`
-	QuoteSources   []AwardItemSearchRequestQuoteSourcesItem `json:"quote_sources"`
-	DateFrom       OptDateTime                              `json:"date_from"`
-	DateTo         OptDateTime                              `json:"date_to"`
-	ComparableOnly OptBool                                  `json:"comparable_only"`
-	Sort           OptAwardItemSearchRequestSort            `json:"sort"`
-	Limit          OptInt                                   `json:"limit"`
-	Offset         OptInt                                   `json:"offset"`
+	Query           OptString                                `json:"query"`
+	Brand           OptString                                `json:"brand"`
+	Model           OptString                                `json:"model"`
+	Category        OptString                                `json:"category"`
+	Region          OptString                                `json:"region"`
+	Buyer           OptString                                `json:"buyer"`
+	Winner          OptString                                `json:"winner"`
+	Unit            OptString                                `json:"unit"`
+	TaxRegime       OptAwardItemSearchRequestTaxRegime       `json:"tax_regime"`
+	QuoteSources    []AwardItemSearchRequestQuoteSourcesItem `json:"quote_sources"`
+	DateFrom        OptDateTime                              `json:"date_from"`
+	DateTo          OptDateTime                              `json:"date_to"`
+	ComparableOnly  OptBool                                  `json:"comparable_only"`
+	IncludeUnpriced OptBool                                  `json:"include_unpriced"`
+	Sort            OptAwardItemSearchRequestSort            `json:"sort"`
+	Limit           OptInt                                   `json:"limit"`
+	Offset          OptInt                                   `json:"offset"`
 }
 
 // GetQuery returns the value of Query.
@@ -1108,6 +1109,11 @@ func (s *AwardItemSearchRequest) GetDateTo() OptDateTime {
 // GetComparableOnly returns the value of ComparableOnly.
 func (s *AwardItemSearchRequest) GetComparableOnly() OptBool {
 	return s.ComparableOnly
+}
+
+// GetIncludeUnpriced returns the value of IncludeUnpriced.
+func (s *AwardItemSearchRequest) GetIncludeUnpriced() OptBool {
+	return s.IncludeUnpriced
 }
 
 // GetSort returns the value of Sort.
@@ -1188,6 +1194,11 @@ func (s *AwardItemSearchRequest) SetDateTo(val OptDateTime) {
 // SetComparableOnly sets the value of ComparableOnly.
 func (s *AwardItemSearchRequest) SetComparableOnly(val OptBool) {
 	s.ComparableOnly = val
+}
+
+// SetIncludeUnpriced sets the value of IncludeUnpriced.
+func (s *AwardItemSearchRequest) SetIncludeUnpriced(val OptBool) {
+	s.IncludeUnpriced = val
 }
 
 // SetSort sets the value of Sort.

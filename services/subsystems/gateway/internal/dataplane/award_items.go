@@ -69,6 +69,9 @@ func (a AwardItemSearcherAdapter) SearchAwardItems(ctx context.Context, q api.Aw
 	if q.ComparableOnly {
 		req.ComparableOnly.SetTo(true)
 	}
+	if q.IncludeUnpriced {
+		req.IncludeUnpriced.SetTo(true)
+	}
 	if q.Sort != "" {
 		req.Sort.SetTo(dataapi.AwardItemSearchRequestSort(q.Sort))
 	}

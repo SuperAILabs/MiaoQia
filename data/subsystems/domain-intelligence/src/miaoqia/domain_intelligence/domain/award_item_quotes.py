@@ -15,6 +15,8 @@ from miaoqia.sdk import canon as _canon
 
 from .award_lines import (
     _CROCKFORD32,
+    _clean_uscc,
+    _safe_org_id,
     _valid_ev_ref,
     canonical_lot_key,
 )
@@ -114,8 +116,21 @@ _MODEL_PLACEHOLDER_RE = re.compile(
 )
 _ORDINAL_ITEM_RE = re.compile(
     r"^(?:[\s()（）【】\[\].,，、\-—_:：;；0-9①-⑳⑴-⒇]+|"
-    r"[第(（]?(?:序号)?\s*[一二三四五六七八九十百千万0-9]+\s*(?:项|条|包|标段|分包|[、.)）])?)$"
+    r"[第(（]?(?:序号)?\s*[一二三四五六七八九十百千万0-9]+\s*(?:项|条|包|标段|分包|[、.)）])?|"
+    r"(?:标段|标包|包件|分包|标项|采购包|合同包)\s*[一二三四五六七八九十百千万0-9A-Za-z]+)$"
 )
+_INVALID_ITEM_HEADERS: frozenset[str] = frozenset({
+    "产品名称", "货物名称", "设备名称", "主要标的名称", "标的名称", "品目名称", "名称",
+})
+_MODEL_QUALIFIER_TAIL_RE = re.compile(
+    r"[（(]\s*(?:含税|不含税|未税|人民币|含安装(?:包|费)?|不含安装|国产|进口|标配|标准版|基础版|黑色|白色|灰色|银色)\s*[)）]\s*$"
+)
+_MODEL_CHINESE_PRODUCT_TAIL_RE = re.compile(
+    r"(?<=[A-Za-z0-9])\s*(?:机架式?服务器|塔式服务器|刀片服务器|交换机|路由器|防火墙|工作站|台式机|笔记本电脑?|打印机|复印机|扫描仪|显示器|投影仪|一体机|摄像机|空调|监护仪|超声|彩超|呼吸机|麻醉机|除颤仪|心电图机|内窥镜)\s*$"
+)
+_UNIT_QUALIFIER_TAIL_RE = re.compile(r"[（(]\s*(?:含税|不含税|未税|人民币|约|折合)\s*[)）]\s*$")
+_MULTI_MODEL_SPLIT_RE = re.compile(r"[、，,;；]|(?:\s+(?:和|及|与)\s+)")
+_MODEL_SINGLE_CODE_RE = re.compile(r"[A-Za-z0-9]{2,}")
 _COMBINED_SPACE_BRAND_MODEL_RE = re.compile(r"^([\u4e00-\u9fff]{2,8})\s+([A-Za-z0-9].+)$")
 _ASCII_MODEL_TOKEN_RE = re.compile(r"^[A-Za-z]{0,8}[0-9][A-Za-z0-9.\-_/()\s]*$|[A-Za-z]{2,}[\s\-_]?[0-9]|^(?:DJI|HUAWEI|MINDRAY|PHILIPS|SIEMENS|OLYMPUS)\b", re.IGNORECASE)
 _HAS_ALNUM_RE = re.compile(r"[0-9A-Za-z]")
@@ -140,19 +155,20 @@ def deterministic_quote_id(
 
 
 def normalize_unit(raw: str | None) -> str:
-    """Normalize SKU measurement/pricing unit; return 'unknown' if empty or currency/rate noise."""
+    """Normalize SKU measurement/pricing unit; return 'unknown' if empty, currency/rate, or unlisted noise."""
     if not isinstance(raw, str):
         return "unknown"
     txt = unicodedata.normalize("NFKC", raw).strip().lower()
+    txt = _UNIT_QUALIFIER_TAIL_RE.sub("", txt).strip()
     txt = re.sub(r"^(?:元|万元|亿元)\s*[/／]\s*", "", txt)
-    txt = txt.strip("()（）[]【】 \t")
+    txt = txt.strip("()（）[]【】 \t/／")
     if not txt or txt in _CURRENCY_OR_RATE_TOKENS:
         return "unknown"
     if txt in _DISCRETE_UNIT_ALIASES:
         return _DISCRETE_UNIT_ALIASES[txt]
     if txt in _NON_COMPARABLE_SERVICE_UNITS:
         return f"svc:{txt}"
-    return txt[:24]
+    return "unknown"
 
 
 def is_discrete_unit(unit_norm: str) -> bool:
@@ -163,7 +179,7 @@ def _is_invalid_item_name(raw: str | None) -> bool:
     if not isinstance(raw, str):
         return True
     txt = unicodedata.normalize("NFKC", raw).strip()
-    if not txt:
+    if not txt or txt in _INVALID_ITEM_HEADERS:
         return True
     return bool(_ORDINAL_ITEM_RE.fullmatch(txt))
 
@@ -178,9 +194,41 @@ def _clean_model_surface(raw: str | None) -> str | None:
         txt = wrap.group(1).strip()
     txt = _MODEL_ATT_PAREN_RE.sub("", txt)
     txt = _MODEL_ATT_TAIL_RE.sub("", txt).strip()
+    txt = _MODEL_QUALIFIER_TAIL_RE.sub("", txt).strip()
     txt = re.sub(r"^(?:品牌[及与/]?)?型号[：:]\s*", "", txt).strip()
+    txt = _MODEL_CHINESE_PRODUCT_TAIL_RE.sub("", txt).strip()
     txt = txt.strip("、，,;；:：/ ")
     return txt or None
+
+
+def _is_multi_model(raw: str | None) -> bool:
+    """Detect strings bundling 2+ distinct model codes (e.g. 'Voluson Expert 20 、Vivid E95')."""
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    txt = unicodedata.normalize("NFKC", raw).strip()
+    parts = [p.strip() for p in _MULTI_MODEL_SPLIT_RE.split(txt) if p.strip()]
+    if len(parts) < 2:
+        # Also catch explicit slash-separated multi-models where both sides look like full model codes (e.g. 'N15/N17').
+        slash_parts = [p.strip() for p in re.split(r"\s*[/／]\s*", txt) if p.strip()]
+        if (
+            len(slash_parts) == 2
+            and all(re.search(r"[0-9]", p) and re.search(r"[A-Za-z]", p) and len(p) >= 3 for p in slash_parts)
+            and len({re.sub(r"[\s\-_]", "", p.upper()) for p in slash_parts}) == 2
+            and not re.fullmatch(r"[A-Za-z]{1,4}[0-9]{1,3}", slash_parts[1]) is None
+            and slash_parts[0][:1].upper() == slash_parts[1][:1].upper()
+        ):
+            return True
+        # Catch spaced slash with two distinct multi-word model names (e.g. 'Voluson Expert 20 / Vivid E95').
+        spaced_slash = [p.strip() for p in re.split(r"\s+[/／]\s+", txt) if p.strip()]
+        if len(spaced_slash) >= 2 and all(re.search(r"[0-9]", p) and len(p) >= 4 for p in spaced_slash):
+            return len({p.upper() for p in spaced_slash}) >= 2
+        return False
+    model_like = [
+        p for p in parts
+        if _MODEL_SINGLE_CODE_RE.search(p)
+        and (re.search(r"[0-9]", p) or len(re.findall(r"[A-Z]{2,}", p)) >= 1)
+    ]
+    return len({re.sub(r"[\s\-_]", "", p.upper()) for p in model_like}) >= 2
 
 
 def normalize_model(raw: str | None) -> str | None:
@@ -241,6 +289,7 @@ def evaluate_comparability(
     unit_price_evidence_ref: str | None,
     total_price_evidence_ref: str | None,
     is_multi_brand: bool = False,
+    is_multi_model: bool = False,
 ) -> dict[str, Any]:
     """Enforce zero-fabrication comparability rules (AGENTS.md Section 6).
 
@@ -274,7 +323,7 @@ def evaluate_comparability(
                 "arithmetic_checked": True,
                 "arithmetic_consistent": False,
             }
-        if is_multi_brand or is_bundled_text:
+        if is_multi_brand or is_multi_model or is_bundled_text:
             return {
                 "unit_price_cny": raw_unit_price_cny,
                 "unit_price_unit_norm": unit_price_unit_norm,
@@ -329,6 +378,7 @@ def evaluate_comparability(
             and is_discrete_unit(quantity_unit_norm)
             and (brand_canonical or model_norm)
             and not is_multi_brand
+            and not is_multi_model
             and not is_bundled_text
         ):
             return {
@@ -385,7 +435,7 @@ def _resolve_single_brand_canonical(
     return None
 
 
-_BRAND_SPLIT_RE = re.compile(r"[、，,;；]+")
+_BRAND_SPLIT_RE = re.compile(r"[、，,;；/／+]+|(?:\s+(?:and|&)\s+)|[和及与]")
 _HAS_MODEL_INDICATOR_RE = re.compile(r"[0-9]|(?:^|[\s\-_/])[A-Za-z0-9\-_]{2,}(?:[\s\-_/]|$)")
 
 
@@ -422,19 +472,36 @@ def _strip_brand_prefix_from_model(
     prefixes.sort(key=len, reverse=True)
 
     cur = cleaned
-    cur_low = cur.lower()
-    for pref in prefixes:
-        pref_low = pref.lower()
-        if not cur_low.startswith(pref_low) or len(cur) <= len(pref):
-            continue
-        rem = cur[len(pref):]
-        if rem[0] in "、，,/\t\n\r·:：- ":
-            cand_rem = rem.lstrip("、，,/\t\n\r·:：- ")
-            if cand_rem:
-                cur = cand_rem
+    for _ in range(2):
+        cur_low = cur.lower()
+        changed = False
+        for pref in prefixes:
+            pref_low = pref.lower()
+            if not cur_low.startswith(pref_low) or len(cur) <= len(pref):
+                continue
+            rem = cur[len(pref):]
+            if rem[0] in "、，,/\t\n\r·:：- ":
+                cand_rem = rem.lstrip("、，,/\t\n\r·:：- ")
+                if cand_rem:
+                    cur = cand_rem
+                    changed = True
+                    break
+            elif re.fullmatch(r"[\u4e00-\u9fff]{2,}", pref) and _HAS_ALNUM_RE.search(rem):
+                cur = rem.strip()
+                changed = True
                 break
-        elif re.fullmatch(r"[\u4e00-\u9fff]{2,}", pref) and _HAS_ALNUM_RE.search(rem):
-            cur = rem.strip()
+            elif (
+                len(pref) >= 2
+                and pref.isascii()
+                and pref.isalpha()
+                and len(rem) >= 2
+                and re.search(r"[0-9]", rem)
+                and not _canon.is_junk_brand(pref, is_medical=is_medical)
+            ):
+                cur = rem.strip()
+                changed = True
+                break
+        if not changed:
             break
     return cur or None
 
@@ -452,8 +519,19 @@ def _resolve_brand_and_model(
     stripped_leading_brand = False
 
     if eff_brand_raw:
+        # Guard legitimate single brands like B&K / J&J before splitting.
+        single_canon = _canon.classify_brand(eff_brand_raw, is_medical=is_medical)
+        if single_canon.tier != "A":
+            canon_all, _ = collect_canonical_brands_from_parts(
+                raw_brand_parts=[eff_brand_raw],
+                item_names=[],
+                raw_model_parts=[],
+                is_medical=is_medical,
+            )
+            if len(canon_all) >= 2:
+                is_multi_brand = True
         sep_parts = [p.strip() for p in _BRAND_SPLIT_RE.split(eff_brand_raw) if p.strip()]
-        if len(sep_parts) >= 2:
+        if not is_multi_brand and len(sep_parts) >= 2 and single_canon.tier != "A":
             canon_brands, _ = collect_canonical_brands_from_parts(
                 raw_brand_parts=[eff_brand_raw],
                 item_names=[],
@@ -482,11 +560,11 @@ def _resolve_brand_and_model(
                     p for p in sep_parts
                     if p not in _ORIGIN_PLACE_SUFFIXES
                     and not _canon.is_junk_brand(p, is_medical=is_medical)
-                    and not _PURE_ASCII_ALNUM_RE.fullmatch(p)
+                    and not (re.search(r"[0-9]", p) and _PURE_ASCII_ALNUM_RE.fullmatch(p))
                 ]
                 if len(set(non_junk_parts)) >= 2:
                     is_multi_brand = True
-        elif pair := _extract_leading_brand_model_pair(eff_brand_raw):
+        elif not is_multi_brand and (pair := _extract_leading_brand_model_pair(eff_brand_raw)):
             b_part, m_part = pair
             if not eff_model_raw or eff_model_raw == eff_brand_raw or eff_model_raw.startswith(eff_brand_raw):
                 eff_brand_raw = b_part
@@ -536,7 +614,7 @@ def _resolve_brand_and_model(
         }
         if model_norm in b_fold:
             model_norm = None
-    return brand_canonical, model_norm, False
+    return brand_canonical, model_norm, is_multi_brand
 
 
 def derive_province_code(region_code: str | None) -> str | None:
@@ -592,13 +670,17 @@ def build_item_quote_row(
         item_name=item_name,
         is_medical=is_medical,
     )
+    is_multi_model = _is_multi_model(model_raw)
 
     mfr_obj = item_dict.get("manufacturer")
     mfr_name = None
     mfr_org_id = None
     if isinstance(mfr_obj, dict):
         mfr_name = (mfr_obj.get("name_raw") or "").strip() or None
-        mfr_org_id = (mfr_obj.get("org_id") or "").strip() or None
+        mfr_org_id = (mfr_obj.get("org_id") or "").strip() or _safe_org_id(
+            _canon.clean_org_name(mfr_name) if mfr_name else None,
+            _clean_uscc(mfr_obj.get("uscc")),
+        )
 
     qty_val, qty_unit_raw = _qty_decimal(item_dict.get("quantity"))
     qty_unit_norm = normalize_unit(qty_unit_raw)
@@ -606,6 +688,10 @@ def build_item_quote_row(
     up_cny = _dec_quant4(_positive_decimal(_cny_decimal(item_dict.get("unit_price"))))
     up_unit_raw = _text_value(item_dict.get("unit_price_unit"))
     up_unit_norm = normalize_unit(up_unit_raw) if up_cny is not None else "unknown"
+    inherited_qty_unit = False
+    if up_cny is not None and up_unit_norm == "unknown" and is_discrete_unit(qty_unit_norm):
+        up_unit_norm = qty_unit_norm
+        inherited_qty_unit = True
     tp_cny = _dec_quant4(_positive_decimal(_cny_decimal(item_dict.get("total_price"))))
 
     up_ev = _valid_ev_ref(item_dict.get("unit_price"))
@@ -623,9 +709,12 @@ def build_item_quote_row(
         unit_price_evidence_ref=up_ev,
         total_price_evidence_ref=tp_ev,
         is_multi_brand=is_multi_brand,
+        is_multi_model=is_multi_model,
     )
-    eff_up_unit_raw = up_unit_raw if comp["price_basis"] == "explicit_unit_price" else (
-        qty_unit_raw if comp["price_basis"] == "explicit_qty1_item_total" else None
+    eff_up_unit_raw = (
+        (up_unit_raw if not inherited_qty_unit else (qty_unit_raw or up_unit_raw))
+        if comp["price_basis"] == "explicit_unit_price"
+        else (qty_unit_raw if comp["price_basis"] == "explicit_qty1_item_total" else None)
     )
 
     tax_reg = str(item_dict.get("tax_regime") or "unknown").strip()
@@ -726,7 +815,10 @@ def extract_body_item_quotes(
     obs_at = proj["observed_at"] or datetime.now(timezone.utc)
     buyer_obj = fact.get("buyer") if isinstance(fact.get("buyer"), dict) else {}
     buyer_name = (buyer_obj.get("name_raw") or "").strip() or proj.get("buyer_name")
-    buyer_org_id = (buyer_obj.get("org_id") or "").strip() or None
+    buyer_org_id = (buyer_obj.get("org_id") or "").strip() or _safe_org_id(
+        _canon.clean_org_name(buyer_name) if buyer_name else None,
+        _clean_uscc(buyer_obj.get("uscc")),
+    )
     cats = list(proj.get("categories") or ())
     is_medical = "medical_equipment" in cats or "medical_consumables" in cats
     region_code = proj.get("region_code")
@@ -751,7 +843,10 @@ def extract_body_item_quotes(
                     bidder_obj = br.get("bidder") if isinstance(br.get("bidder"), dict) else {}
                     w_names = _safe_org_names(bidder_obj)
                     w_name = w_names[0] if w_names else None
-                    w_org_id = (bidder_obj.get("org_id") or "").strip() or None
+                    w_org_id = (bidder_obj.get("org_id") or "").strip() or _safe_org_id(
+                        _canon.clean_org_name(w_name) if w_name else None,
+                        _clean_uscc(bidder_obj.get("uscc")),
+                    )
                     w_ev = _valid_ev_ref(bidder_obj)
                     for aitem in br.get("awarded_items") or ():
                         if not isinstance(aitem, dict):
@@ -790,7 +885,10 @@ def extract_body_item_quotes(
         supp_obj = ctr.get("supplier") if isinstance(ctr.get("supplier"), dict) else {}
         s_names = _safe_org_names(supp_obj)
         s_name = s_names[0] if s_names else None
-        s_org_id = (supp_obj.get("org_id") or "").strip() or None
+        s_org_id = (supp_obj.get("org_id") or "").strip() or _safe_org_id(
+            _canon.clean_org_name(s_name) if s_name else None,
+            _clean_uscc(supp_obj.get("uscc")),
+        )
         s_ev = _valid_ev_ref(supp_obj)
         lots = [l for l in (fact.get("lots") or ()) if isinstance(l, dict)]
         lk_norm = canonical_lot_key(lots[0].get("lot_key")) if len(lots) == 1 else "1"

@@ -179,6 +179,36 @@ def _default_money_fn(ctx: ExtractionContext, span: Span, default_unit: str | No
     return ctx.money(span, default_unit=default_unit)
 
 
+_TAX_EXCLUDED_RE = re.compile(r"(?:不含税|未税|除税|税前)")
+_TAX_VAT_RATE_RE = re.compile(r"(?:增值税)?税率\s*[:：]?\s*\d+(?:\.\d+)?\s*[%％]")
+_TAX_INCLUDED_RE = re.compile(r"(?:含税|含增值税|包税)")
+
+
+def _attach_tax_regime(
+    ctx: ExtractionContext,
+    entry: dict,
+    spans: list[Span | None],
+) -> None:
+    """Attach verbatim-grounded `tax_regime` + `tax_regime_prov` from explicit price-header/cell spans."""
+    if "tax_regime" in entry:
+        return
+    for sp in spans:
+        if sp is None or not (sp.text or "").strip():
+            continue
+        txt = sp.text
+        regime: str | None = None
+        if _TAX_EXCLUDED_RE.search(txt):
+            regime = "tax_excluded"
+        elif _TAX_VAT_RATE_RE.search(txt):
+            regime = "vat_rate_stated"
+        elif _TAX_INCLUDED_RE.search(txt):
+            regime = "tax_included"
+        if regime is not None:
+            entry["tax_regime"] = regime
+            entry["tax_regime_prov"] = ctx.prov(sp, 0.9)
+            return
+
+
 def _money_unit_from_label(text: str) -> str | None:
     if "亿元" in text:
         return "亿元"
@@ -267,7 +297,10 @@ def extract_table_awarded_item(
     if brand_col is not None and brand_col < len(row):
         _attach_clean_brand(ctx, entry, row[brand_col])
     raw_model_cell = row[model_col] if (model_col is not None and model_col < len(row)) else None
+    model_hdr_txt = header[model_col] if (model_col is not None and model_col < len(header)) else ""
+    is_explicit_spec_col = ("型号" not in model_hdr_txt) and ("规格" in model_hdr_txt)
     cleaned_spec_cell = _attach_clean_model_or_spec(ctx, entry, raw_model_cell, prefer_model=True)
+    spec_for_unit_cell = cleaned_spec_cell if (is_explicit_spec_col and "spec" in entry) else None
 
     if mfr_col is not None and mfr_col < len(row) and (mfr_cell := row[mfr_col]) is not None:
         if (
@@ -291,7 +324,7 @@ def extract_table_awarded_item(
             qty_cell,
             item_unit_cell,
             up_hdr_span if up_hdr_span is not None else up_hdr_txt,
-            spec_cell=cleaned_spec_cell or raw_model_cell,
+            spec_cell=spec_for_unit_cell,
         )
         if up_unit_span is not None:
             up_money_span = up_cell
@@ -310,6 +343,19 @@ def extract_table_awarded_item(
             ctx, tp_cell, money_fn=money_fn, default_unit=_money_unit_from_label(tp_hdr_txt),
         )) is not None:
             entry["total_price"] = tp_money
+    tax_candidate_spans: list[Span | None] = []
+    if unit_price_col is not None and header_spans and unit_price_col < len(header_spans):
+        tax_candidate_spans.append(header_spans[unit_price_col])
+    if total_price_col is not None and header_spans and total_price_col < len(header_spans):
+        tax_candidate_spans.append(header_spans[total_price_col])
+    if unit_price_col is not None and unit_price_col < len(row):
+        tax_candidate_spans.append(row[unit_price_col])
+    if total_price_col is not None and total_price_col < len(row):
+        tax_candidate_spans.append(row[total_price_col])
+    for ci, htxt in enumerate(header):
+        if ci < len(row) and any(k in (htxt or "") for k in ("税", "备注", "说明")):
+            tax_candidate_spans.append(row[ci])
+    _attach_tax_regime(ctx, entry, tax_candidate_spans)
     return entry
 
 
@@ -568,12 +614,11 @@ def _assemble_kv_item(
     if (b_pair := fields.get("brand")) is not None and doc.quote(b_pair[1].locator()) == b_pair[1].text:
         _attach_clean_brand(ctx, entry, b_pair[1])
 
-    spec_or_model_span: Span | None = None
+    spec_for_unit_span: Span | None = None
     if (m_pair := fields.get("model")) is not None and doc.quote(m_pair[1].locator()) == m_pair[1].text:
-        spec_or_model_span = _attach_clean_model_or_spec(ctx, entry, m_pair[1], prefer_model=True)
+        _attach_clean_model_or_spec(ctx, entry, m_pair[1], prefer_model=True)
     if (s_pair := fields.get("spec")) is not None and doc.quote(s_pair[1].locator()) == s_pair[1].text:
-        sub_sp = _attach_clean_model_or_spec(ctx, entry, s_pair[1], prefer_model=False)
-        spec_or_model_span = spec_or_model_span or sub_sp
+        spec_for_unit_span = _attach_clean_model_or_spec(ctx, entry, s_pair[1], prefer_model=False)
 
     unit_pair = fields.get("unit")
     unit_sp = unit_pair[1] if (unit_pair is not None and doc.quote(unit_pair[1].locator()) == unit_pair[1].text) else None
@@ -591,7 +636,7 @@ def _assemble_kv_item(
                 qty_sp,
                 unit_sp,
                 up_lbl_sp,
-                spec_cell=spec_or_model_span,
+                spec_cell=spec_for_unit_span,
             )
             if up_unit_sp is not None and doc.quote(up_unit_sp.locator()) == up_unit_sp.text:
                 up_money_sp = up_val_sp
@@ -616,6 +661,11 @@ def _assemble_kv_item(
 
     if not any(k in entry for k in ("brand", "model", "spec", "quantity", "unit_price", "total_price")):
         return None
+    tax_spans: list[Span | None] = []
+    for k in ("unit_price", "total_price"):
+        if (pair := fields.get(k)) is not None:
+            tax_spans.extend([pair[0], pair[1]])
+    _attach_tax_regime(ctx, entry, tax_spans)
     return entry
 
 

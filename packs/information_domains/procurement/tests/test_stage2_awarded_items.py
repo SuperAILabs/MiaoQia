@@ -203,3 +203,56 @@ def test_contract_notice_extracts_items_without_fabricating_missing_unit() -> No
     assert citems[1]["model"]["value"] == "CardioCare H1210"
     assert citems[1]["quantity"]["value"] == "3.00"
     assert "unit_price" not in citems[1]
+
+
+def test_model_code_slashes_never_become_weight_units_and_tax_regime_extracted() -> None:
+    doc = _doc([
+        {"index": 0, "kind": "paragraph", "text": "某医院空调及医疗设备采购中标结果公告"},
+        {
+            "index": 1,
+            "kind": "table",
+            "rows": [
+                [{"text": "中标供应商"}, {"text": "中标金额(元)"}, {"text": "货物名称"}, {"text": "品牌"}, {"text": "规格型号"}, {"text": "数量"}, {"text": "单价(含税,元)"}],
+                [{"text": "上海某电器有限公司"}, {"text": "11960"}, {"text": "空调"}, {"text": "美的"}, {"text": "KFR-35GW/G3-1A"}, {"text": "2"}, {"text": "5980"}],
+                [{"text": "福州某医疗有限公司"}, {"text": "306200"}, {"text": "其他医疗设备"}, {"text": "奥赛福"}, {"text": "OSF-6/T"}, {"text": "1"}, {"text": "306200"}],
+            ],
+        },
+    ])
+    ex = ResultNoticeExtractor()
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert res.facts
+    _validate(doc, res.facts, ctx.evidence)
+    # Neither KFR-35GW/G3-1A nor OSF-6/T may produce bogus unit_price_unit 'G'/'T'!
+    all_items = [
+        ai
+        for lot in res.facts[0]["lots"]
+        for br in lot.get("bid_results") or []
+        for ai in br.get("awarded_items") or []
+    ]
+    for ai in all_items:
+        assert (ai.get("unit_price_unit") or {}).get("value") not in ("G", "g", "T", "t", "克", "吨")
+        if "unit_price" in ai:
+            assert ai.get("tax_regime") == "tax_included"
+
+    # When table provides explicit quantity unit AND tax header, tax_regime is extracted cleanly.
+    doc_tax = _doc([
+        {"index": 0, "kind": "paragraph", "text": "某机构设备采购结果公告"},
+        {
+            "index": 1,
+            "kind": "table",
+            "rows": [
+                [{"text": "中标供应商"}, {"text": "中标金额(元)"}, {"text": "货物名称"}, {"text": "品牌"}, {"text": "规格型号"}, {"text": "数量"}, {"text": "单价(不含税，元/台)"}],
+                [{"text": "上海某电器有限公司"}, {"text": "11960"}, {"text": "空调"}, {"text": "美的"}, {"text": "KFR-35GW/G3-1A"}, {"text": "2台"}, {"text": "5980"}],
+            ],
+        },
+    ])
+    ctx2 = ExtractionContext(doc_tax, f"{ex.id}@{ex.version}")
+    res2 = ex.extract(doc_tax, ctx2)
+    assert res2.facts
+    _validate(doc_tax, res2.facts, ctx2.evidence)
+    ai2 = res2.facts[0]["lots"][0]["bid_results"][0]["awarded_items"][0]
+    assert ai2["unit_price_unit"]["value"] == "台"
+    assert ai2["tax_regime"] == "tax_excluded"
+    assert ai2["tax_regime_prov"]["evidence_ref"].startswith("ev_")
+

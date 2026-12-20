@@ -3594,6 +3594,7 @@ class Queries:
         date_from: datetime | None = None,
         date_to: datetime | None = None,
         comparable_only: bool = False,
+        include_unpriced: bool = False,
     ) -> tuple[str, dict]:
         clauses = ["q.is_project_active = true", "NOT q.is_content_dup"]
         params: dict = {}
@@ -3721,6 +3722,8 @@ class Queries:
 
         if comparable_only:
             clauses.append("q.is_comparable_unit_price = true")
+        elif not include_unpriced:
+            clauses.append("q.price_basis <> 'unpriced'")
 
         return " AND ".join(clauses), params
 
@@ -3740,6 +3743,7 @@ class Queries:
         date_from: datetime | None = None,
         date_to: datetime | None = None,
         comparable_only: bool = False,
+        include_unpriced: bool = False,
         deadline=None,
     ) -> set[str]:
         context = reqctx.current()
@@ -3760,6 +3764,7 @@ class Queries:
             date_from=date_from,
             date_to=date_to,
             comparable_only=comparable_only,
+            include_unpriced=include_unpriced,
         )
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
@@ -3786,6 +3791,7 @@ class Queries:
         date_from: datetime | None = None,
         date_to: datetime | None = None,
         comparable_only: bool = False,
+        include_unpriced: bool = False,
         sort: str = "published_desc",
         limit: int = 20,
         offset: int = 0,
@@ -3837,6 +3843,7 @@ class Queries:
             date_from=date_from,
             date_to=date_to,
             comparable_only=comparable_only,
+            include_unpriced=include_unpriced,
         )
         params["sources"] = sorted(allowed_sources)
         params["limit_plus_one"] = limit + 1
@@ -3938,7 +3945,8 @@ class Queries:
                           )
                       )
                     GROUP BY q.brand_canonical, q.model_norm, q.unit_price_unit_norm
-                    ORDER BY comparable_count DESC, distinct_project_count DESC,
+                    ORDER BY (q.brand_canonical IS NOT NULL) DESC,
+                             distinct_project_count DESC, comparable_count DESC,
                              q.brand_canonical ASC NULLS LAST, q.model_norm ASC NULLS LAST, unit ASC
                     LIMIT 50
                 """),

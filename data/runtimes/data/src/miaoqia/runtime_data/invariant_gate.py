@@ -2215,7 +2215,15 @@ def check_inv07_parity_replay_and_smoke(
                               OR unit_price_unit_norm = 'unknown'
                               OR unit_price_unit_norm LIKE 'svc:%'
                           )
-                    )::bigint AS aiq_invalid_comparable
+                    )::bigint AS aiq_invalid_comparable,
+                    (
+                        SELECT count(*)
+                        FROM dom_award_item_quotes
+                        WHERE is_comparable_unit_price
+                          AND unit_price_unit_norm IN ('克', '千克', '吨', '升', '毫升')
+                          AND categories && ARRAY['medical_equipment', 'it_software', 'security_weak_current', 'office_equipment', 'industrial_equipment']::text[]
+                          AND item_name !~ '(试剂|气体|液体|药|油|粉|沙|石|钢|铁|铜|铝|管|线|缆|纸|胶|漆|煤|料|水|耗材|溶剂|溶液)'
+                    )::bigint AS aiq_implausible_equipment_unit
             """),
             filt_params,
         ).one()
@@ -2223,6 +2231,8 @@ def check_inv07_parity_replay_and_smoke(
             failures.append(f"dom_award_item_quotes project_id_drift={int(aiq_chk[0])}")
         if int(aiq_chk[1] or 0) > 0:
             failures.append(f"dom_award_item_quotes invalid_comparable={int(aiq_chk[1])}")
+        if int(aiq_chk[2] or 0) > 0:
+            failures.append(f"dom_award_item_quotes implausible_equipment_unit={int(aiq_chk[2])}")
     pg_deduped_count = pg_active_count - pg_effective_content_dups
 
     os_active_count: int | None = None

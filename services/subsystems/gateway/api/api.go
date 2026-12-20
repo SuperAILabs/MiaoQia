@@ -364,10 +364,11 @@ type AwardItemSearchQuery struct {
 	Unit           string
 	TaxRegime      string
 	QuoteSources   []string
-	DateFrom       *time.Time
-	DateTo         *time.Time
-	ComparableOnly bool
-	Sort           string
+	DateFrom        *time.Time
+	DateTo          *time.Time
+	ComparableOnly  bool
+	IncludeUnpriced bool
+	Sort            string
 	Limit          int
 	Offset         int
 }

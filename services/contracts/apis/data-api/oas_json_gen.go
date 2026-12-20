@@ -1981,6 +1981,12 @@ func (s *AwardItemSearchRequest) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.IncludeUnpriced.Set {
+			e.FieldStart("include_unpriced")
+			s.IncludeUnpriced.Encode(e)
+		}
+	}
+	{
 		if s.Sort.Set {
 			e.FieldStart("sort")
 			s.Sort.Encode(e)
@@ -2000,7 +2006,7 @@ func (s *AwardItemSearchRequest) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfAwardItemSearchRequest = [16]string{
+var jsonFieldsNameOfAwardItemSearchRequest = [17]string{
 	0:  "query",
 	1:  "brand",
 	2:  "model",
@@ -2014,9 +2020,10 @@ var jsonFieldsNameOfAwardItemSearchRequest = [16]string{
 	10: "date_from",
 	11: "date_to",
 	12: "comparable_only",
-	13: "sort",
-	14: "limit",
-	15: "offset",
+	13: "include_unpriced",
+	14: "sort",
+	15: "limit",
+	16: "offset",
 }
 
 // Decode decodes AwardItemSearchRequest from json.
@@ -2163,6 +2170,16 @@ func (s *AwardItemSearchRequest) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"comparable_only\"")
+			}
+		case "include_unpriced":
+			if err := func() error {
+				s.IncludeUnpriced.Reset()
+				if err := s.IncludeUnpriced.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"include_unpriced\"")
 			}
 		case "sort":
 			if err := func() error {

@@ -189,8 +189,9 @@ func (s *Server) SearchAwardItems(ctx context.Context, req *gw.AwardItemSearchRe
 		QuoteSources:   qs,
 		DateFrom:       dateFrom,
 		DateTo:         dateTo,
-		ComparableOnly: req.ComparableOnly.Or(false),
-		Sort:           string(req.Sort.Or("")),
+		ComparableOnly:  req.ComparableOnly.Or(false),
+		IncludeUnpriced: req.IncludeUnpriced.Or(false),
+		Sort:            string(req.Sort.Or("")),
 		Limit:          req.Limit.Or(awardItemsDefaultLimit),
 		Cursor:         req.Cursor.Or(""),
 	})

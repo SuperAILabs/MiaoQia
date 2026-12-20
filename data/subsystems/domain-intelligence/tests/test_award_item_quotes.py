@@ -893,3 +893,198 @@ def test_stage21_staged_source_exclusion_and_price_groups_sql_guard(plane) -> No
                 text("SELECT COUNT(*) FROM dom_award_item_quotes WHERE source_id = 'guangxi-government-procurement'")
             ).scalar_one()
             assert rem == 0
+
+
+def test_r30_sku_hygiene_unit_inheritance_multimodel_and_org_ids() -> None:
+    # 1. Junk/truncated units collapse to 'unknown'; qualifiers stripped.
+    assert normalize_unit("元/台(含税)") == "台"
+    assert normalize_unit("每瓶液不小于") == "unknown"
+    assert normalize_unit("二级能效或以") == "unknown"
+    assert normalize_unit("/把") == "把"
+
+    # 2. Invalid ordinal lot-label item names rejected.
+    ev = "ev_" + "A" * 26
+    obs = datetime(2026, 12, 18, 1, 0, tzinfo=timezone.utc)
+    lot_lbl = build_item_quote_row(
+        fact_id="ntc_" + "1" * 26,
+        fact_version=1,
+        snapshot_ref="snp_" + "1" * 26,
+        revision_ref="rev_" + "1" * 26,
+        source_id="zhejiang-government-procurement",
+        notice_type="award",
+        project_id=None,
+        cluster_id=None,
+        lot_key_norm="1",
+        quote_source="body_item",
+        row_ordinal=0,
+        item_dict={"name": {"value": "标项二", "prov": {"evidence_ref": ev}}},
+        winner_name=None,
+        winner_org_id=None,
+        winner_evidence_ref=None,
+        buyer_name=None,
+        buyer_org_id=None,
+        region_code="330000",
+        province_code="330000",
+        categories=["medical_equipment"],
+        published_at=obs,
+        observed_at=obs,
+        is_medical=True,
+    )
+    assert lot_lbl is None
+
+    # 3. Multi-model & multi-brand rows are NOT comparable; glued ASCII prefix DJI stripped; qty unit inherited.
+    multi_model_row = build_item_quote_row(
+        fact_id="ntc_" + "2" * 26,
+        fact_version=1,
+        snapshot_ref="snp_" + "1" * 26,
+        revision_ref="rev_" + "1" * 26,
+        source_id="zhejiang-government-procurement",
+        notice_type="award",
+        project_id=None,
+        cluster_id=None,
+        lot_key_norm="1",
+        quote_source="body_item",
+        row_ordinal=0,
+        item_dict={
+            "name": {"value": "彩色多普勒超声", "prov": {"evidence_ref": ev}},
+            "brand": {"value": "GE", "prov": {"evidence_ref": ev}},
+            "model": {"value": "Voluson Expert 20 Premium 、Vivid E95 Aurora", "prov": {"evidence_ref": ev}},
+            "quantity": {"value": "2", "unit_raw": "套", "prov": {"evidence_ref": ev}},
+            "unit_price": {"value": "2090000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+            "unit_price_unit": {"value": "套", "prov": {"evidence_ref": ev}},
+        },
+        winner_name="杭州测试医疗有限公司",
+        winner_org_id=None,
+        winner_evidence_ref=ev,
+        buyer_name="浙江大学医学院附属第一医院",
+        buyer_org_id=None,
+        region_code="330100",
+        province_code="330000",
+        categories=["medical_equipment"],
+        published_at=obs,
+        observed_at=obs,
+        is_medical=True,
+    )
+    assert multi_model_row is not None
+    assert multi_model_row["is_comparable_unit_price"] is False
+    assert multi_model_row["comparability_reason"] == "bundled_or_pro_rata_scope"
+
+    multi_brand_row = build_item_quote_row(
+        fact_id="ntc_" + "3" * 26,
+        fact_version=1,
+        snapshot_ref="snp_" + "1" * 26,
+        revision_ref="rev_" + "1" * 26,
+        source_id="zhejiang-government-procurement",
+        notice_type="award",
+        project_id=None,
+        cluster_id=None,
+        lot_key_norm="1",
+        quote_source="body_item",
+        row_ordinal=0,
+        item_dict={
+            "name": {"value": "监护仪", "prov": {"evidence_ref": ev}},
+            "brand": {"value": "迈瑞/飞利浦", "prov": {"evidence_ref": ev}},
+            "model": {"value": "N15", "prov": {"evidence_ref": ev}},
+            "quantity": {"value": "1", "unit_raw": "台", "prov": {"evidence_ref": ev}},
+            "unit_price": {"value": "50000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+            "unit_price_unit": {"value": "台", "prov": {"evidence_ref": ev}},
+        },
+        winner_name=None,
+        winner_org_id=None,
+        winner_evidence_ref=None,
+        buyer_name=None,
+        buyer_org_id=None,
+        region_code="330100",
+        province_code="330000",
+        categories=["medical_equipment"],
+        published_at=obs,
+        observed_at=obs,
+        is_medical=True,
+    )
+    assert multi_brand_row is not None
+    assert multi_brand_row["is_comparable_unit_price"] is False
+    assert multi_brand_row["brand_canonical"] is None
+
+    # 4. Glued ASCII brand prefix stripping + qty_unit_norm inheritance + company-name junk brand guard.
+    dji_row = build_item_quote_row(
+        fact_id="ntc_" + "4" * 26,
+        fact_version=1,
+        snapshot_ref="snp_" + "1" * 26,
+        revision_ref="rev_" + "1" * 26,
+        source_id="zhejiang-government-procurement",
+        notice_type="award",
+        project_id=None,
+        cluster_id=None,
+        lot_key_norm="1",
+        quote_source="body_item",
+        row_ordinal=0,
+        item_dict={
+            "name": {"value": "无人机", "prov": {"evidence_ref": ev}},
+            "brand": {"value": "大疆", "prov": {"evidence_ref": ev}},
+            "model": {"value": "DJIAIR3S", "prov": {"evidence_ref": ev}},
+            "quantity": {"value": "2", "unit_raw": "架", "prov": {"evidence_ref": ev}},
+            "unit_price": {"value": "12500", "currency": "CNY", "prov": {"evidence_ref": ev}},
+            "unit_price_unit": {"value": "元", "prov": {"evidence_ref": ev}},
+            "manufacturer": {"name_raw": "深圳市大疆创新科技有限公司"},
+        },
+        winner_name="杭州测试科技有限公司",
+        winner_org_id=None,
+        winner_evidence_ref=ev,
+        buyer_name="杭州市测试局",
+        buyer_org_id=None,
+        region_code="330100",
+        province_code="330000",
+        categories=["it_software"],
+        published_at=obs,
+        observed_at=obs,
+        is_medical=False,
+    )
+    assert dji_row is not None
+    assert dji_row["brand_canonical"] == "大疆"
+    assert dji_row["model_norm"] == "AIR3S"
+    assert dji_row["unit_price_unit_norm"] == "架"
+    assert dji_row["is_comparable_unit_price"] is True
+    assert dji_row["manufacturer_org_id"] is not None
+
+    # 5. Deterministic org_id derivation inside extract_body_item_quotes.
+    fact = {
+        "id": "ntc_" + "5" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "医院设备采购中标公告", "prov": {"evidence_ref": ev}},
+        "buyer": {"name_raw": "浙江大学医学院附属第一医院", "prov": {"evidence_ref": ev}},
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "杭州测试医疗有限公司", "prov": {"evidence_ref": ev}},
+                        "awarded_items": [
+                            {
+                                "name": {"value": "农药", "prov": {"evidence_ref": ev}},
+                                "brand": {"value": "曲阜市尔福农药厂(有限责任公司)", "prov": {"evidence_ref": ev}},
+                                "quantity": {"value": "10", "unit_raw": "箱", "prov": {"evidence_ref": ev}},
+                                "unit_price": {"value": "200", "currency": "CNY", "prov": {"evidence_ref": ev}},
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "observed_at": obs.isoformat(),
+    }
+    extracted = extract_body_item_quotes(
+        fact,
+        source_id="zhejiang-government-procurement",
+        fact_version=1,
+        snapshot_ref="snp_" + "1" * 26,
+        revision_ref="rev_" + "1" * 26,
+    )
+    assert len(extracted) == 1
+    assert extracted[0]["brand_canonical"] is None
+    assert extracted[0]["unit_price_unit_norm"] == "箱"
+    assert extracted[0]["buyer_org_id"] is not None and extracted[0]["buyer_org_id"].startswith("org_")
+    assert extracted[0]["winner_org_id"] is not None and extracted[0]["winner_org_id"].startswith("org_")
+

@@ -1890,7 +1890,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         allowed_keys = {
             "query", "brand", "model", "category", "region", "buyer", "winner",
             "unit", "tax_regime", "quote_sources", "date_from", "date_to",
-            "comparable_only", "sort", "limit", "offset",
+            "comparable_only", "include_unpriced", "sort", "limit", "offset",
         }
         if not isinstance(body, dict) or not (set(body) <= allowed_keys):
             raise ValueError("invalid object")
@@ -1946,6 +1946,10 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         if type(comparable_only_v) is not bool:
             raise ValueError("invalid comparable_only")
 
+        include_unpriced_v = body.get("include_unpriced", False)
+        if type(include_unpriced_v) is not bool:
+            raise ValueError("invalid include_unpriced")
+
         sort_v = body.get("sort", "published_desc")
         if sort_v not in ("published_desc", "unit_price_asc", "unit_price_desc"):
             raise ValueError("invalid sort")
@@ -1968,6 +1972,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             "date_from": date_from_v,
             "date_to": date_to_v,
             "comparable_only": comparable_only_v,
+            "include_unpriced": include_unpriced_v,
         }
         try:
             candidate_sources = facts.search_award_items_candidate_sources(

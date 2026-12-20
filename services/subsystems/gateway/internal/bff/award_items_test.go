@@ -260,7 +260,7 @@ func TestSearchAwardItemsAuthEntitlementsCursorsRegionFilterAndSerialization(t *
 	}
 
 	// Depth cap (offset >= 200) -> 422 limit.safety_cap.
-	bind := bindingOf("tnt_1", "usr_1", "award_items_search", "", "迈瑞", "", "", "", "", "", "", "", []string(nil), int64(0), int64(0), true, "published_desc")
+	bind := bindingOf("tnt_1", "usr_1", "award_items_search", "", "迈瑞", "", "", "", "", "", "", "", []string(nil), int64(0), int64(0), true, false, "published_desc")
 	capTok, _ := svcHappy.sealCursor(sectionCursor{Binding: bind, Offset: depthCap, Inner: "200"})
 	if code, c := status(t, func() error {
 		_, err := svcHappy.SearchAwardItems(user, AwardItemSearchInput{Brand: "迈瑞", ComparableOnly: true, Cursor: capTok})
@@ -327,5 +327,46 @@ func TestSearchAwardItemsAuthEntitlementsCursorsRegionFilterAndSerialization(t *
 	}
 	if code, c := status(t, func() error { _, err := svcNW.SearchAwardItems(user, AwardItemSearchInput{}); return err }()); code != 503 || c != "public_data_unavailable" {
 		t.Fatalf("expected 503 public_data_unavailable, got %d %s", code, c)
+	}
+
+	// Region alias normalization: "浙江省" -> "330000" (200), "NOT_A_REGION" -> 400 (never 503), "长三角" -> 400.
+	var seenCovRegion, seenQueryRegion string
+	svcReg := &Service{
+		Authz: allowMemberAuthz(true),
+		Entitlements: stubAwardEntitlements{
+			fn: func(_ context.Context, obj api.Object) (bool, error) {
+				if seenCovRegion == "" {
+					seenCovRegion = obj.Region
+				}
+				return true, nil
+			},
+		},
+		AwardItems: &stubAwardItemSearcher{
+			fn: func(_ context.Context, q api.AwardItemSearchQuery) (*api.AwardItemSearchPage, error) {
+				seenQueryRegion = q.Region
+				p := sampleAwardItemPage(10000)
+				p.HasMore = false
+				return p, nil
+			},
+		},
+		CursorKey: key,
+	}
+	if _, err := svcReg.SearchAwardItems(user, AwardItemSearchInput{Region: "浙江省"}); err != nil {
+		t.Fatalf("expected 浙江省 to normalize and succeed, got %v", err)
+	}
+	if seenCovRegion != "330000" || seenQueryRegion != "330000" {
+		t.Fatalf("expected normalized region 330000 for both entitlement and query, got cov=%q query=%q", seenCovRegion, seenQueryRegion)
+	}
+	if code, c := status(t, func() error {
+		_, err := svcReg.SearchAwardItems(user, AwardItemSearchInput{Region: "NOT_A_REGION"})
+		return err
+	}()); code != 400 || c != "invalid_request" {
+		t.Fatalf("expected 400 invalid_request for NOT_A_REGION, got %d %s", code, c)
+	}
+	if code, c := status(t, func() error {
+		_, err := svcReg.SearchAwardItems(user, AwardItemSearchInput{Region: "长三角"})
+		return err
+	}()); code != 400 || c != "invalid_request" {
+		t.Fatalf("expected 400 invalid_request for multi-province alias 长三角, got %d %s", code, c)
 	}
 }

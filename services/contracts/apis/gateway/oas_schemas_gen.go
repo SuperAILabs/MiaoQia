@@ -1030,9 +1030,11 @@ type AwardItemSearchRequest struct {
 	DateFrom       OptDateTime                              `json:"date_from"`
 	DateTo         OptDateTime                              `json:"date_to"`
 	ComparableOnly OptBool                                  `json:"comparable_only"`
-	Sort           OptAwardItemSearchRequestSort            `json:"sort"`
-	Limit          OptInt                                   `json:"limit"`
-	Cursor         OptString                                `json:"cursor"`
+	// Default false excludes unpriced item mentions (price_basis=unpriced).
+	IncludeUnpriced OptBool                       `json:"include_unpriced"`
+	Sort            OptAwardItemSearchRequestSort `json:"sort"`
+	Limit           OptInt                        `json:"limit"`
+	Cursor          OptString                     `json:"cursor"`
 }
 
 // GetQuery returns the value of Query.
@@ -1098,6 +1100,11 @@ func (s *AwardItemSearchRequest) GetDateTo() OptDateTime {
 // GetComparableOnly returns the value of ComparableOnly.
 func (s *AwardItemSearchRequest) GetComparableOnly() OptBool {
 	return s.ComparableOnly
+}
+
+// GetIncludeUnpriced returns the value of IncludeUnpriced.
+func (s *AwardItemSearchRequest) GetIncludeUnpriced() OptBool {
+	return s.IncludeUnpriced
 }
 
 // GetSort returns the value of Sort.
@@ -1178,6 +1185,11 @@ func (s *AwardItemSearchRequest) SetDateTo(val OptDateTime) {
 // SetComparableOnly sets the value of ComparableOnly.
 func (s *AwardItemSearchRequest) SetComparableOnly(val OptBool) {
 	s.ComparableOnly = val
+}
+
+// SetIncludeUnpriced sets the value of IncludeUnpriced.
+func (s *AwardItemSearchRequest) SetIncludeUnpriced(val OptBool) {
+	s.IncludeUnpriced = val
 }
 
 // SetSort sets the value of Sort.
