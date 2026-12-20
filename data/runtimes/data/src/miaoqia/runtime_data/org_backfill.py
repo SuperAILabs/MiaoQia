@@ -136,7 +136,7 @@ def backfill_org_profiles(
                 cursor = fid
                 if isinstance(content, dict) and isinstance(source_id, str) and source_id:
                     batch_items.append((fid, source_id, content))
-        elif only_missing:
+        else:
             with dom_database.tx() as dom_conn:
                 dom_conn.execute(text("SET TRANSACTION READ ONLY"))
                 id_rows = dom_conn.execute(
@@ -146,6 +146,7 @@ def backfill_org_profiles(
                         WHERE f.info_domain = 'INF-PROC'
                           AND f.object_type = 'tendering.notice'
                           AND f.id > :after
+                          AND f.id < 'ntd'
                           AND NOT EXISTS (
                               SELECT 1 FROM dom_fact_retractions fr
                               WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
@@ -158,24 +159,25 @@ def backfill_org_profiles(
             if not id_rows:
                 break
             cursor = id_rows[-1][0]
-            scanned += len(id_rows)
-            all_fids = [fid for fid, _ver in id_rows]
-            with ent_database.tx() as ent_conn:
-                ent_conn.execute(text("SET TRANSACTION READ ONLY"))
-                present_pairs = {
-                    (r[0], int(r[1]))
-                    for r in ent_conn.execute(
-                        text("""
-                            SELECT DISTINCT fact_id, fact_version
-                            FROM ent_public_org_mentions
-                            WHERE fact_id = ANY(:fids)
-                        """),
-                        {"fids": all_fids},
-                    ).all()
-                }
-            missing_fids = [fid for fid, ver in id_rows if (fid, int(ver)) not in present_pairs]
-            batch_items: list[tuple[str, str, dict]] = []
-            if missing_fids:
+            page_fids = [fid for fid, _ver in id_rows]
+            if only_missing:
+                scanned += len(id_rows)
+                with ent_database.tx() as ent_conn:
+                    ent_conn.execute(text("SET TRANSACTION READ ONLY"))
+                    present_pairs = {
+                        (r[0], int(r[1]))
+                        for r in ent_conn.execute(
+                            text("""
+                                SELECT DISTINCT fact_id, fact_version
+                                FROM ent_public_org_mentions
+                                WHERE fact_id = ANY(:fids)
+                            """),
+                            {"fids": page_fids},
+                        ).all()
+                    }
+                page_fids = [fid for fid, ver in id_rows if (fid, int(ver)) not in present_pairs]
+            batch_items = []
+            if page_fids:
                 with dom_database.tx() as dom_conn:
                     dom_conn.execute(text("SET TRANSACTION READ ONLY"))
                     crows = dom_conn.execute(
@@ -193,44 +195,13 @@ def backfill_org_profiles(
                               )
                             ORDER BY f.id ASC
                         """),
-                        {"fids": missing_fids},
+                        {"fids": page_fids},
                     ).all()
+                if not only_missing:
+                    scanned += len(crows)
                 for fid, source_id, content in crows:
                     if isinstance(content, dict) and isinstance(source_id, str) and source_id:
                         batch_items.append((fid, source_id, content))
-        else:
-            with dom_database.tx() as dom_conn:
-                dom_conn.execute(text("SET TRANSACTION READ ONLY"))
-                rows = dom_conn.execute(
-                    text("""
-                        SELECT f.id, f.source_id, dv.content
-                        FROM dom_facts f
-                        JOIN dom_fact_versions dv
-                          ON dv.fact_id = f.id AND dv.version = f.current_version
-                        WHERE f.info_domain = 'INF-PROC'
-                          AND f.object_type = 'tendering.notice'
-                          AND f.id > :after
-                          AND dv.content->>'classification' = 'public'
-                          AND dv.rights_tags = jsonb_build_array('public:' || f.source_id)
-                          AND NOT EXISTS (
-                              SELECT 1 FROM dom_fact_retractions fr
-                              WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
-                          )
-                        ORDER BY f.id ASC
-                        LIMIT :limit
-                    """),
-                    {"after": cursor, "limit": take},
-                ).all()
-
-            if not rows:
-                break
-
-            batch_items = []
-            for fid, source_id, content in rows:
-                cursor = fid
-                scanned += 1
-                if isinstance(content, dict) and isinstance(source_id, str) and source_id:
-                    batch_items.append((fid, source_id, content))
 
         if not batch_items:
             continue
