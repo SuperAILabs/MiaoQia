@@ -32,6 +32,11 @@ from miaoqia.sdk.canon.taxonomy import classify_title_subject_categories
 from ..api import NAME
 from ..api.handlers import (DetailFetch, DetailRef, FetchRequest, FetchResponse, ListPage, NoticeGroup, SourceBlocked, Window,
                             checked_detail_ref, resolve_detail_request)
+from ..domain.attachment_policy import (
+    COMMON_TEMPLATE_NOTICE_THRESHOLD,
+    attachment_skip_reason,
+    normalize_attachment_url,
+)
 from ..infrastructure.archive_spool import ArchiveSpool, Capture, IncomingCapture, InvalidCaptureMetadata, SpoolFull, SpoolWriteError
 from ..infrastructure.download_slots import DownloadSlots
 from ..infrastructure.transport import MAX_BODY, REDIRECTS, TransportError, redirect_request, request_origin, site_identity
@@ -856,7 +861,19 @@ class Fetcher:
                 parts = ()
         if len(declarations) != 1:
             self._attachment_issue(channel, ref, None, "unverified_attachment_declaration", run)
-        archived = self._archive_body(src, channel, ref, artifact, receipt, parts, run)
+        reused_attachments: dict[str, _Attachment] = {}
+        if parts:
+            parts = tuple(
+                part for part in parts
+                if attachment_skip_reason(
+                    name=part.name,
+                    url=part.request.url if part.request is not None else None,
+                    artifact_key=part.artifact_key,
+                ) is None
+            )
+        if parts and not refetch:
+            parts, reused_attachments = self._resolve_cross_notice_attachments(src, ref, parts)
+        archived = self._archive_body(src, channel, ref, artifact, receipt, parts, run, reused=reused_attachments)
         if isinstance(archived, _Failure):
             self._failed(src, ref.source_url, archived, run)
         if archived is None or isinstance(archived, _Failure):
@@ -950,8 +967,75 @@ class Fetcher:
             ORDER BY p.part_key
         """), {**key, "v": version}).mappings()}
 
-    def _archive_body(self, src, channel, ref, artifact, receipt, parts, run):
+    def _resolve_cross_notice_attachments(
+        self,
+        src: DeclaredSource,
+        ref: DetailRef,
+        parts: tuple[DetailFetch, ...],
+    ) -> tuple[tuple[DetailFetch, ...], dict[str, _Attachment]]:
+        """Reuse identical cross-notice attachments without HTTP downloads and trip common-template circuit breaker."""
+        kept: list[DetailFetch] = []
+        reused: dict[str, _Attachment] = {}
+        with self.db.tx() as conn:
+            for part in parts:
+                if part.request is None:
+                    kept.append(part)
+                    continue
+                fp = part.request.fingerprint()
+                _norm_url, has_id_query = normalize_attachment_url(part.request.url)
+                match_path_only = bool(urlsplit(part.request.url).query) and not has_id_query
+                attempt_url = _attempt_url(part.request.url)
+                row = conn.execute(text("""
+                    SELECT a.id, a.content_hash, a.artifact_ref, a.media_type, a.size_bytes, oa.attempt_id
+                    FROM acq_raw_artifacts a
+                    JOIN acq_observation_attachments oa
+                      ON (oa.source_id, oa.artifact_id) = (a.source_id, a.id)
+                    WHERE a.source_id = :s
+                      AND oa.status = 'available'
+                      AND oa.notice_key <> :k
+                      AND (
+                          a.request_fingerprint = :fp
+                          OR (:match_path_only AND a.source_url = :attempt_url)
+                      )
+                    ORDER BY a.id DESC
+                    LIMIT 1
+                """), {
+                    "s": src.source_id,
+                    "k": ref.source_key,
+                    "fp": fp,
+                    "match_path_only": match_path_only,
+                    "attempt_url": attempt_url,
+                }).mappings().first()
+                if row is not None:
+                    distinct_notices = int(conn.execute(text("""
+                        SELECT count(DISTINCT oa.notice_key)
+                        FROM acq_observation_attachments oa
+                        JOIN acq_raw_artifacts a
+                          ON (a.source_id, a.id) = (oa.source_id, oa.artifact_id)
+                        WHERE oa.source_id = :s
+                          AND oa.status = 'available'
+                          AND a.content_hash = :h
+                    """), {"s": src.source_id, "h": row["content_hash"]}).scalar_one() or 0)
+                    if distinct_notices >= COMMON_TEMPLATE_NOTICE_THRESHOLD:
+                        continue
+                    reused[part.artifact_key] = _Attachment(
+                        part_key=part.artifact_key,
+                        required=part.required,
+                        name=part.name,
+                        request_fingerprint=fp,
+                        artifact_id=int(row["id"]),
+                        attempt_id=int(row["attempt_id"]),
+                        artifact_ref=str(row["artifact_ref"]),
+                        content_hash=str(row["content_hash"]),
+                        media_type=str(row["media_type"]),
+                        size_bytes=int(row["size_bytes"]),
+                    )
+                kept.append(part)
+        return tuple(kept), reused
+
+    def _archive_body(self, src, channel, ref, artifact, receipt, parts, run, *, reused: dict[str, _Attachment] | None = None):
         key = {"s": src.source_id, "k": ref.source_key}
+        reused_map = reused or {}
         with self._write(run) as conn:
             conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"{src.source_id}|{ref.source_key}"})
             latest = self._latest(conn, key)
@@ -982,7 +1066,12 @@ class Fetcher:
                 fingerprint = part.request.fingerprint() if part.request is not None else None
                 saved = attached.get(part.artifact_key)
                 if saved is not None and saved.request_fingerprint == fingerprint:
-                    attached[part.artifact_key] = replace(saved, required=part.required, name=part.name)
+                    if saved.artifact_id is None and part.artifact_key in reused_map:
+                        attached[part.artifact_key] = reused_map[part.artifact_key]
+                    else:
+                        attached[part.artifact_key] = replace(saved, required=part.required, name=part.name)
+                elif part.artifact_key in reused_map:
+                    attached[part.artifact_key] = reused_map[part.artifact_key]
                 else:
                     attached[part.artifact_key] = _Attachment(part.artifact_key, part.required, part.name, fingerprint)
             legacy = latest.legacy_artifact_id if latest else conn.execute(text("""
@@ -1061,9 +1150,25 @@ class Fetcher:
         handler_cap = getattr(src.handler, "max_attachment_bytes", MAX_BODY)
         max_att_bytes = min(MAX_BODY, handler_cap) if isinstance(handler_cap, int) and handler_cap > 0 else MAX_BODY
         if (not 1 <= len(response.body) <= max_att_bytes or not 1 <= len(response.media_type) <= 128
-                or response.media_type in ("text/html", "application/xhtml+xml", "application/json")):
+                or response.media_type in ("text/html", "application/xhtml+xml", "application/json")
+                or attachment_skip_reason(media_type=response.media_type) is not None):
             self._reject_capture(run, result)
             return _Failure("invalid_attachment_content", False)
+        body_hash = f"sha256:{hashlib.sha256(response.body).hexdigest()}"
+        with self.db.tx() as conn:
+            distinct_notices = int(conn.execute(text("""
+                SELECT count(DISTINCT oa.notice_key)
+                FROM acq_observation_attachments oa
+                JOIN acq_raw_artifacts a
+                  ON (a.source_id, a.id) = (oa.source_id, oa.artifact_id)
+                WHERE oa.source_id = :s
+                  AND oa.status = 'available'
+                  AND oa.notice_key <> :k
+                  AND a.content_hash = :h
+            """), {"s": src.source_id, "k": ref.source_key, "h": body_hash}).scalar_one() or 0)
+        if distinct_notices >= COMMON_TEMPLATE_NOTICE_THRESHOLD:
+            self._reject_capture(run, result)
+            return _Failure("common_template_attachment", False)
         self._persist_capture(run, result)
         # Catalog identity remains distinct from both the body and another notice with the same part key.
         stable = hashlib.sha256(json.dumps([ref.source_key, part.artifact_key]).encode()).hexdigest()

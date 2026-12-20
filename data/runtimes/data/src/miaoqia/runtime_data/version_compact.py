@@ -33,8 +33,13 @@ DOM_TABLE_SPECS: tuple[tuple[str, str, str], ...] = (
 EVD_TABLE_SPECS: tuple[tuple[str, str, str], ...] = (
     ("evd", "evd_extraction_revisions", "evd_extraction_revisions_immutable"),
 )
+OPTIONAL_EVD_TABLE_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("evd", "evd_evidence_refs", "evd_evidence_refs_immutable"),
+)
 ALL_TABLE_SPECS: tuple[tuple[str, str, str], ...] = DOM_TABLE_SPECS + EVD_TABLE_SPECS
-TABLE_SPEC_BY_NAME: dict[str, tuple[str, str, str]] = {t: spec for spec in ALL_TABLE_SPECS for t in (spec[1],)}
+TABLE_SPEC_BY_NAME: dict[str, tuple[str, str, str]] = {
+    t: spec for spec in (ALL_TABLE_SPECS + OPTIONAL_EVD_TABLE_SPECS) for t in (spec[1],)
+}
 
 _DEFAULT_ZSTD_LEVEL = 6
 _DRY_RUN_SAMPLE_ROWS = 200
@@ -46,6 +51,7 @@ _TABLE_PK_EXPR: dict[str, str] = {
     "dom_notice_link_resolutions": "t.notice_id || ':' || t.notice_version::text || ':' || t.rule_version",
     "dom_project_dependencies": "t.project_id || ':' || t.project_version::text || ':' || t.notice_id",
     "evd_extraction_revisions": "t.id",
+    "evd_evidence_refs": "t.id",
 }
 _DEFAULT_WRITER_ROLES_BY_DB: dict[str, tuple[str, ...]] = {
     "dom": ("dom_app",),
@@ -66,6 +72,8 @@ def _extract_row_pk(table_name: str, row: dict[str, Any]) -> str:
     if table_name == "dom_project_dependencies":
         return f"{row['project_id']}:{row['project_version']}:{row['notice_id']}"
     if table_name == "evd_extraction_revisions":
+        return str(row["id"])
+    if table_name == "evd_evidence_refs":
         return str(row["id"])
     raise ValueError(f"Unsupported table: {table_name}")
 
@@ -473,6 +481,176 @@ def _evd_prunable_predicate(alias: str = "t") -> str:
     return f"NOT EXISTS (SELECT 1 FROM pg_temp._c1_evd_keep k WHERE k.revision_id = {alias}.id)"
 
 
+def _ev_ref_prunable_predicate(alias: str = "t") -> str:
+    return f"NOT EXISTS (SELECT 1 FROM pg_temp._c1_ev_ref_keep k WHERE k.ev_id = {alias}.id)"
+
+
+def _populate_ev_ref_keep_temp_table(evd_conn: psycopg.Connection, kept_ev_refs: Iterable[str]) -> None:
+    with evd_conn.cursor() as cur:
+        cur.execute("DROP TABLE IF EXISTS pg_temp._c1_ev_ref_keep")
+        cur.execute("CREATE TEMP TABLE _c1_ev_ref_keep (ev_id text PRIMARY KEY) ON COMMIT DROP")
+        seen: set[str] = set()
+        with cur.copy("COPY pg_temp._c1_ev_ref_keep (ev_id) FROM STDIN") as cp:
+            for ref in kept_ev_refs:
+                if ref and ref not in seen:
+                    seen.add(ref)
+                    cp.write_row((ref,))
+
+
+def _collect_kept_ev_refs(
+    dom_owner_dsn: str,
+    evd_owner_dsn: str,
+    ent_owner_dsn: str,
+    *,
+    dom_kept_only: bool,
+    evd_kept_rev_refs: list[str] | None,
+    active_extractor_refs: list[str],
+) -> set[str]:
+    """Collect every ev_* reference pinned by dom, ent, and evd rows to guarantee 0 orphan ev_* after GC."""
+    kept: set[str] = set()
+    ev_pat = r"ev_[0-9A-HJKMNP-TV-Z]{26}"
+
+    with psycopg.connect(dom_owner_dsn, autocommit=False) as dom_conn:
+        dom_conn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        try:
+            with dom_conn.cursor() as cur:
+                if dom_kept_only:
+                    _populate_dom_keep_temp_table(dom_conn)
+                    cur.execute(
+                        """
+                        SELECT DISTINCT m[1]
+                        FROM public.dom_fact_versions fv
+                        JOIN pg_temp._c1_dom_keep k ON k.fact_id = fv.fact_id AND k.version = fv.version
+                        CROSS JOIN LATERAL regexp_matches(fv.content::text, %s, 'g') AS m
+                        """,
+                        (ev_pat,),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT DISTINCT m[1]
+                        FROM public.dom_fact_versions fv
+                        CROSS JOIN LATERAL regexp_matches(fv.content::text, %s, 'g') AS m
+                        """,
+                        (ev_pat,),
+                    )
+                kept.update(str(r[0]) for r in cur.fetchall() if r[0])
+
+                if _table_exists(cur, "dom_award_lines"):
+                    cur.execute("""
+                        SELECT ev FROM (
+                            SELECT winner_evidence_ref AS ev FROM public.dom_award_lines
+                            UNION ALL SELECT amount_evidence_ref FROM public.dom_award_lines
+                            UNION ALL SELECT brand_evidence_ref FROM public.dom_award_lines
+                        ) s WHERE ev IS NOT NULL AND ev <> ''
+                    """)
+                    kept.update(str(r[0]) for r in cur.fetchall())
+                if _table_exists(cur, "dom_award_brand_lines"):
+                    cur.execute("SELECT DISTINCT brand_evidence_ref FROM public.dom_award_brand_lines WHERE brand_evidence_ref IS NOT NULL AND brand_evidence_ref <> ''")
+                    kept.update(str(r[0]) for r in cur.fetchall())
+                if _table_exists(cur, "dom_award_item_quotes"):
+                    cur.execute("""
+                        SELECT ev FROM (
+                            SELECT item_evidence_ref AS ev FROM public.dom_award_item_quotes
+                            UNION ALL SELECT brand_evidence_ref FROM public.dom_award_item_quotes
+                            UNION ALL SELECT model_evidence_ref FROM public.dom_award_item_quotes
+                            UNION ALL SELECT unit_price_evidence_ref FROM public.dom_award_item_quotes
+                            UNION ALL SELECT total_price_evidence_ref FROM public.dom_award_item_quotes
+                            UNION ALL SELECT winner_evidence_ref FROM public.dom_award_item_quotes
+                        ) s WHERE ev IS NOT NULL AND ev <> ''
+                    """)
+                    kept.update(str(r[0]) for r in cur.fetchall())
+                if _table_exists(cur, "dom_notice_search_enrichments"):
+                    cur.execute(
+                        """
+                        SELECT DISTINCT m[1]
+                        FROM public.dom_notice_search_enrichments se
+                        CROSS JOIN LATERAL regexp_matches(
+                            COALESCE(se.search_keywords::text, '') || ' ' ||
+                            COALESCE(se.flexible_attributes::text, '') || ' ' ||
+                            COALESCE(se.decision_brief::text, '') || ' ' ||
+                            COALESCE(se.semantic_tags::text, ''),
+                            %s, 'g'
+                        ) AS m
+                        """,
+                        (ev_pat,),
+                    )
+                    kept.update(str(r[0]) for r in cur.fetchall() if r[0])
+                if _table_exists(cur, "dom_enrichment_receipts"):
+                    cur.execute(
+                        """
+                        SELECT DISTINCT m[1]
+                        FROM public.dom_enrichment_receipts r
+                        CROSS JOIN LATERAL regexp_matches(
+                            COALESCE(r.evidence_refs::text, '') || ' ' || COALESCE(r.outputs::text, ''),
+                            %s, 'g'
+                        ) AS m
+                        """,
+                        (ev_pat,),
+                    )
+                    kept.update(str(r[0]) for r in cur.fetchall() if r[0])
+        finally:
+            dom_conn.rollback()
+
+    with psycopg.connect(ent_owner_dsn, autocommit=False) as ent_conn:
+        ent_conn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        try:
+            with ent_conn.cursor() as cur:
+                if _table_exists(cur, "ent_organization_versions"):
+                    cur.execute("""
+                        SELECT ev FROM (
+                            SELECT name_evidence_ref AS ev FROM public.ent_organization_versions
+                            UNION ALL SELECT identifier_evidence_ref FROM public.ent_organization_versions
+                        ) s WHERE ev IS NOT NULL AND ev <> ''
+                    """)
+                    kept.update(str(r[0]) for r in cur.fetchall())
+                if _table_exists(cur, "ent_public_org_mentions"):
+                    cur.execute("SELECT DISTINCT evidence_ref FROM public.ent_public_org_mentions WHERE evidence_ref IS NOT NULL AND evidence_ref <> ''")
+                    kept.update(str(r[0]) for r in cur.fetchall())
+        finally:
+            ent_conn.rollback()
+
+    with psycopg.connect(evd_owner_dsn, autocommit=False) as evd_conn:
+        evd_conn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        try:
+            with evd_conn.cursor() as cur:
+                if evd_kept_rev_refs is not None:
+                    _populate_evd_keep_temp_table(evd_conn, evd_kept_rev_refs, active_extractor_refs)
+                    cur.execute(
+                        """
+                        SELECT DISTINCT m[1]
+                        FROM public.evd_extraction_revisions r
+                        JOIN pg_temp._c1_evd_keep k ON k.revision_id = r.id
+                        CROSS JOIN LATERAL regexp_matches(r.facts::text, %s, 'g') AS m
+                        """,
+                        (ev_pat,),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT DISTINCT m[1]
+                        FROM public.evd_extraction_revisions r
+                        CROSS JOIN LATERAL regexp_matches(r.facts::text, %s, 'g') AS m
+                        """,
+                        (ev_pat,),
+                    )
+                kept.update(str(r[0]) for r in cur.fetchall() if r[0])
+                if _table_exists(cur, "evd_boq_parse_runs"):
+                    cur.execute(
+                        """
+                        SELECT DISTINCT m[1]
+                        FROM public.evd_boq_parse_runs b
+                        CROSS JOIN LATERAL regexp_matches(COALESCE(b.extracted_rows::text, ''), %s, 'g') AS m
+                        """,
+                        (ev_pat,),
+                    )
+                    kept.update(str(r[0]) for r in cur.fetchall() if r[0])
+        finally:
+            evd_conn.rollback()
+
+    return kept
+
+
 def _find_unindexed_incoming_fks(cur: psycopg.Cursor, table_name: str) -> list[dict[str, Any]]:
     """Return incoming foreign keys referencing `table_name` that lack a supporting leading index."""
     cur.execute(
@@ -574,6 +752,7 @@ def _plan_table_compaction(
     predicate_sql: str,
     disk_path: str | Path,
     min_headroom_bytes: int,
+    include_archive_estimate: bool = True,
 ) -> dict[str, Any]:
     with conn.cursor() as cur:
         if not _table_exists(cur, table_name):
@@ -600,7 +779,11 @@ def _plan_table_compaction(
         current_bytes = _table_size_bytes(cur, table_name)
         est_live = int(round(current_bytes * (keep_rows / total_rows))) if total_rows > 0 else 0
         est_reclaim = max(0, current_bytes - est_live)
-        est_archive = _estimate_zstd_archive_bytes(cur, table_name, predicate_sql, prunable_rows)
+        est_archive = (
+            _estimate_zstd_archive_bytes(cur, table_name, predicate_sql, prunable_rows)
+            if include_archive_estimate
+            else 0
+        )
         missing_fk_indexes = _find_unindexed_incoming_fks(cur, table_name)
     free_bytes = _disk_free_bytes(disk_path)
     required_for_vacuum = int(round(est_live * _VACUUM_SAFETY_MULTIPLIER)) + min_headroom_bytes + est_archive
@@ -945,11 +1128,14 @@ def run_version_compaction(
     *,
     dom_owner_dsn: str,
     evd_owner_dsn: str,
+    ent_owner_dsn: str | None = None,
     packs_dir: str | Path | None = None,
     res_dsn: str | None = None,
     sink: ArchiveSink | None = None,
     tables: list[str] | tuple[str, ...] | None = None,
+    include_evidence_refs: bool = False,
     execute: bool = False,
+    no_archive: bool = False,
     disk_path: str | Path = "/",
     min_free_headroom_bytes: int = int(1.5 * 1024**3),
     chunk_rows: int = 5000,
@@ -957,7 +1143,7 @@ def run_version_compaction(
     writer_roles_by_db: dict[str, tuple[str, ...]] | None = None,
     heavy_disk_lock_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Run ADR-0011 dry-run or serial single-table archival + compaction on dom/evd version tables."""
+    """Run ADR-0011 dry-run or serial single-table archival (or direct-delete) compaction on dom/evd version tables."""
     if chunk_rows < 1 or chunk_rows > 50000:
         raise ValueError("chunk_rows must be in 1..50000")
     selected_specs: list[tuple[str, str, str]] = []
@@ -965,23 +1151,41 @@ def run_version_compaction(
         for t in tables:
             if t not in TABLE_SPEC_BY_NAME:
                 raise ValueError(f"Unsupported table {t!r}; expected one of {list(TABLE_SPEC_BY_NAME)}")
-            selected_specs.append(TABLE_SPEC_BY_NAME[t])
+            spec = TABLE_SPEC_BY_NAME[t]
+            if spec not in selected_specs:
+                selected_specs.append(spec)
+        if include_evidence_refs:
+            for spec in OPTIONAL_EVD_TABLE_SPECS:
+                if spec not in selected_specs:
+                    selected_specs.append(spec)
     else:
-        selected_specs = list(ALL_TABLE_SPECS)
+        selected_specs = list(ALL_TABLE_SPECS) + (list(OPTIONAL_EVD_TABLE_SPECS) if include_evidence_refs else [])
 
-    if execute and sink is None:
-        raise ValueError("Archive sink (--s3-bucket or --archive-dir) is required in --execute mode")
+    # Ensure evd_extraction_revisions always executes before evd_evidence_refs.
+    ev_ref_spec = OPTIONAL_EVD_TABLE_SPECS[0]
+    if ev_ref_spec in selected_specs:
+        selected_specs = [s for s in selected_specs if s != ev_ref_spec] + [ev_ref_spec]
+        if not ent_owner_dsn:
+            raise ValueError(
+                "Compacting evd_evidence_refs requires --ent-owner-dsn / MIAOQIA_ENT_OWNER_DB_DSN "
+                "to protect entity-graph evidence references"
+            )
+
+    if execute and not no_archive and sink is None:
+        raise ValueError("Archive sink (--s3-bucket or --archive-dir) is required in --execute mode unless --no-archive is set")
 
     if execute:
         with acquire_heavy_disk_lock("mq-version-compact", lock_path=heavy_disk_lock_path):
             return _run_version_compaction_body(
                 dom_owner_dsn=dom_owner_dsn,
                 evd_owner_dsn=evd_owner_dsn,
+                ent_owner_dsn=ent_owner_dsn,
                 packs_dir=packs_dir,
                 res_dsn=res_dsn,
-                sink=sink,
+                sink=None if no_archive else sink,
                 selected_specs=selected_specs,
                 execute=True,
+                no_archive=no_archive,
                 disk_path=disk_path,
                 min_free_headroom_bytes=min_free_headroom_bytes,
                 chunk_rows=chunk_rows,
@@ -991,11 +1195,13 @@ def run_version_compaction(
     return _run_version_compaction_body(
         dom_owner_dsn=dom_owner_dsn,
         evd_owner_dsn=evd_owner_dsn,
+        ent_owner_dsn=ent_owner_dsn,
         packs_dir=packs_dir,
         res_dsn=res_dsn,
-        sink=sink,
+        sink=None if no_archive else sink,
         selected_specs=selected_specs,
         execute=False,
+        no_archive=no_archive,
         disk_path=disk_path,
         min_free_headroom_bytes=min_free_headroom_bytes,
         chunk_rows=chunk_rows,
@@ -1008,11 +1214,13 @@ def _run_version_compaction_body(
     *,
     dom_owner_dsn: str,
     evd_owner_dsn: str,
+    ent_owner_dsn: str | None,
     packs_dir: str | Path | None,
     res_dsn: str | None,
     sink: ArchiveSink | None,
     selected_specs: list[tuple[str, str, str]],
     execute: bool,
+    no_archive: bool,
     disk_path: str | Path,
     min_free_headroom_bytes: int,
     chunk_rows: int,
@@ -1028,16 +1236,93 @@ def _run_version_compaction_body(
 
     table_reports: list[dict[str, Any]] = []
     dom_specs = [s for s in selected_specs if s[0] == "dom"]
-    evd_specs = [s for s in selected_specs if s[0] == "evd"]
+    evd_specs = [s for s in selected_specs if s[0] == "evd" and s[1] != "evd_evidence_refs"]
+    ev_ref_specs = [s for s in selected_specs if s[1] == "evd_evidence_refs"]
     eff_writer_roles = writer_roles_by_db if writer_roles_by_db is not None else _DEFAULT_WRITER_ROLES_BY_DB
 
     if execute:
         for dsn, check_db in ((dom_owner_dsn, "dom"), (evd_owner_dsn, "evd")):
-            if (check_db == "dom" and dom_specs) or (check_db == "evd" and evd_specs):
+            if (check_db == "dom" and dom_specs) or (check_db == "evd" and (evd_specs or ev_ref_specs)):
                 with psycopg.connect(dsn, autocommit=True) as wconn, wconn.cursor() as wcur:
                     _assert_no_active_writers(wcur, db_name=check_db, writer_roles=eff_writer_roles.get(check_db, ()))
 
+    def _run_table_execute(
+        owner_dsn: str,
+        *,
+        db_name: str,
+        tbl: str,
+        trg: str,
+        pred: str,
+        setup_keep_fn,
+    ) -> dict[str, Any]:
+        with psycopg.connect(owner_dsn, autocommit=False) as rconn:
+            rconn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            try:
+                setup_keep_fn(rconn)
+                plan = _plan_table_compaction(
+                    rconn,
+                    db_name=db_name,
+                    table_name=tbl,
+                    predicate_sql=pred,
+                    disk_path=disk_path,
+                    min_headroom_bytes=min_free_headroom_bytes,
+                    include_archive_estimate=not no_archive,
+                )
+                if not plan["exists"] or plan["prunable_rows"] == 0:
+                    return {**plan, "action": "skipped_empty"}
+                if plan.get("missing_fk_indexes"):
+                    raise RuntimeError(
+                        f"Missing supporting index(es) for incoming FK(s) referencing {tbl}: {plan['missing_fk_indexes']}"
+                    )
+                if not plan["headroom_ok"]:
+                    raise RuntimeError(f"Headroom check failed for {tbl}: {plan}")
+                if no_archive:
+                    with rconn.cursor() as fcur:
+                        expected_fp = _compute_prunable_pk_fingerprint(fcur, table_name=tbl, predicate_sql=pred)
+                    expected_rows = int(plan["prunable_rows"])
+                    manifest = None
+                else:
+                    assert sink is not None
+                    manifest = _archive_table_prunable_rows(
+                        rconn,
+                        run_id=effective_run_id,
+                        db_name=db_name,
+                        table_name=tbl,
+                        predicate_sql=pred,
+                        expected_rows=plan["prunable_rows"],
+                        sink=sink,
+                        chunk_rows=chunk_rows,
+                    )
+                    expected_fp = manifest["pk_fingerprint"]
+                    expected_rows = int(manifest["total_rows"])
+            finally:
+                rconn.rollback()
+
+        exec_res = _delete_and_vacuum_single_table(
+            owner_dsn,
+            db_name=db_name,
+            table_name=tbl,
+            trigger_name=trg,
+            predicate_sql=pred,
+            setup_keep_fn=setup_keep_fn,
+            expected_delete_rows=expected_rows,
+            expected_pk_fingerprint=expected_fp,
+            writer_roles=eff_writer_roles.get(db_name, ()),
+            est_live_bytes=int(plan["estimated_live_bytes"]),
+            disk_path=disk_path,
+            min_headroom_bytes=min_free_headroom_bytes,
+        )
+        return {
+            **plan,
+            **exec_res,
+            "action": "compacted_direct" if no_archive else "compacted",
+            "archive_manifest_key": None if manifest is None else manifest["manifest_key"],
+            "archived_compressed_bytes": 0 if manifest is None else manifest["total_compressed_bytes"],
+            "actual_reclaim_bytes": max(0, plan["current_bytes"] - exec_res["post_vacuum_bytes"]),
+        }
+
     if not execute:
+        dom_kept_refs: list[str] = []
         with psycopg.connect(dom_owner_dsn, autocommit=False) as dom_conn:
             with dom_conn.transaction():
                 dom_kept_refs = _collect_kept_dom_revision_refs(dom_conn)
@@ -1049,6 +1334,7 @@ def _run_version_compaction_body(
                         predicate_sql=_dom_prunable_predicate(tbl),
                         disk_path=disk_path,
                         min_headroom_bytes=min_free_headroom_bytes,
+                        include_archive_estimate=not no_archive,
                     )
                     table_reports.append(rep)
 
@@ -1064,68 +1350,46 @@ def _run_version_compaction_body(
                             predicate_sql=_evd_prunable_predicate(),
                             disk_path=disk_path,
                             min_headroom_bytes=min_free_headroom_bytes,
+                            include_archive_estimate=not no_archive,
+                        )
+                        table_reports.append(rep)
+
+        if ev_ref_specs:
+            assert ent_owner_dsn is not None
+            kept_evs = _collect_kept_ev_refs(
+                dom_owner_dsn,
+                evd_owner_dsn,
+                ent_owner_dsn,
+                dom_kept_only=any(s[1] == "dom_fact_versions" for s in dom_specs),
+                evd_kept_rev_refs=dom_kept_refs if evd_specs else None,
+                active_extractor_refs=active_extractor_refs,
+            )
+            with psycopg.connect(evd_owner_dsn, autocommit=False) as evd_conn:
+                with evd_conn.transaction():
+                    _populate_ev_ref_keep_temp_table(evd_conn, kept_evs)
+                    for _db_n, tbl, _trg in ev_ref_specs:
+                        rep = _plan_table_compaction(
+                            evd_conn,
+                            db_name="evd",
+                            table_name=tbl,
+                            predicate_sql=_ev_ref_prunable_predicate(),
+                            disk_path=disk_path,
+                            min_headroom_bytes=min_free_headroom_bytes,
+                            include_archive_estimate=not no_archive,
                         )
                         table_reports.append(rep)
     else:
-        assert sink is not None
         for _db_n, tbl, trg in dom_specs:
-            pred = _dom_prunable_predicate(tbl)
-            with psycopg.connect(dom_owner_dsn, autocommit=False) as rconn:
-                rconn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                try:
-                    _populate_dom_keep_temp_table(rconn)
-                    plan = _plan_table_compaction(
-                        rconn,
-                        db_name="dom",
-                        table_name=tbl,
-                        predicate_sql=pred,
-                        disk_path=disk_path,
-                        min_headroom_bytes=min_free_headroom_bytes,
-                    )
-                    if not plan["exists"] or plan["prunable_rows"] == 0:
-                        table_reports.append({**plan, "action": "skipped_empty"})
-                        continue
-                    if plan.get("missing_fk_indexes"):
-                        raise RuntimeError(
-                            f"Missing supporting index(es) for incoming FK(s) referencing {tbl}: {plan['missing_fk_indexes']}"
-                        )
-                    if not plan["headroom_ok"]:
-                        raise RuntimeError(f"Headroom check failed for {tbl}: {plan}")
-                    manifest = _archive_table_prunable_rows(
-                        rconn,
-                        run_id=effective_run_id,
-                        db_name="dom",
-                        table_name=tbl,
-                        predicate_sql=pred,
-                        expected_rows=plan["prunable_rows"],
-                        sink=sink,
-                        chunk_rows=chunk_rows,
-                    )
-                finally:
-                    rconn.rollback()
-
-            exec_res = _delete_and_vacuum_single_table(
-                dom_owner_dsn,
-                db_name="dom",
-                table_name=tbl,
-                trigger_name=trg,
-                predicate_sql=pred,
-                setup_keep_fn=_populate_dom_keep_temp_table,
-                expected_delete_rows=int(manifest["total_rows"]),
-                expected_pk_fingerprint=manifest["pk_fingerprint"],
-                writer_roles=eff_writer_roles.get("dom", ()),
-                est_live_bytes=int(plan["estimated_live_bytes"]),
-                disk_path=disk_path,
-                min_headroom_bytes=min_free_headroom_bytes,
+            table_reports.append(
+                _run_table_execute(
+                    dom_owner_dsn,
+                    db_name="dom",
+                    tbl=tbl,
+                    trg=trg,
+                    pred=_dom_prunable_predicate(tbl),
+                    setup_keep_fn=_populate_dom_keep_temp_table,
+                )
             )
-            table_reports.append({
-                **plan,
-                **exec_res,
-                "action": "compacted",
-                "archive_manifest_key": manifest["manifest_key"],
-                "archived_compressed_bytes": manifest["total_compressed_bytes"],
-                "actual_reclaim_bytes": max(0, plan["current_bytes"] - exec_res["post_vacuum_bytes"]),
-            })
 
         if evd_specs:
             with psycopg.connect(dom_owner_dsn, autocommit=False) as dom_conn:
@@ -1139,63 +1403,42 @@ def _run_version_compaction_body(
                 _populate_evd_keep_temp_table(econn, dom_kept_refs, active_extractor_refs)
 
             for _db_n, tbl, trg in evd_specs:
-                pred = _evd_prunable_predicate()
-                with psycopg.connect(evd_owner_dsn, autocommit=False) as rconn:
-                    rconn.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                    try:
-                        _setup_evd_keep(rconn)
-                        plan = _plan_table_compaction(
-                            rconn,
-                            db_name="evd",
-                            table_name=tbl,
-                            predicate_sql=pred,
-                            disk_path=disk_path,
-                            min_headroom_bytes=min_free_headroom_bytes,
-                        )
-                        if not plan["exists"] or plan["prunable_rows"] == 0:
-                            table_reports.append({**plan, "action": "skipped_empty"})
-                            continue
-                        if plan.get("missing_fk_indexes"):
-                            raise RuntimeError(
-                                f"Missing supporting index(es) for incoming FK(s) referencing {tbl}: {plan['missing_fk_indexes']}"
-                            )
-                        if not plan["headroom_ok"]:
-                            raise RuntimeError(f"Headroom check failed for {tbl}: {plan}")
-                        manifest = _archive_table_prunable_rows(
-                            rconn,
-                            run_id=effective_run_id,
-                            db_name="evd",
-                            table_name=tbl,
-                            predicate_sql=pred,
-                            expected_rows=plan["prunable_rows"],
-                            sink=sink,
-                            chunk_rows=chunk_rows,
-                        )
-                    finally:
-                        rconn.rollback()
-
-                exec_res = _delete_and_vacuum_single_table(
-                    evd_owner_dsn,
-                    db_name="evd",
-                    table_name=tbl,
-                    trigger_name=trg,
-                    predicate_sql=pred,
-                    setup_keep_fn=_setup_evd_keep,
-                    expected_delete_rows=int(manifest["total_rows"]),
-                    expected_pk_fingerprint=manifest["pk_fingerprint"],
-                    writer_roles=eff_writer_roles.get("evd", ()),
-                    est_live_bytes=int(plan["estimated_live_bytes"]),
-                    disk_path=disk_path,
-                    min_headroom_bytes=min_free_headroom_bytes,
+                table_reports.append(
+                    _run_table_execute(
+                        evd_owner_dsn,
+                        db_name="evd",
+                        tbl=tbl,
+                        trg=trg,
+                        pred=_evd_prunable_predicate(),
+                        setup_keep_fn=_setup_evd_keep,
+                    )
                 )
-                table_reports.append({
-                    **plan,
-                    **exec_res,
-                    "action": "compacted",
-                    "archive_manifest_key": manifest["manifest_key"],
-                    "archived_compressed_bytes": manifest["total_compressed_bytes"],
-                    "actual_reclaim_bytes": max(0, plan["current_bytes"] - exec_res["post_vacuum_bytes"]),
-                })
+
+        if ev_ref_specs:
+            assert ent_owner_dsn is not None
+            kept_evs = _collect_kept_ev_refs(
+                dom_owner_dsn,
+                evd_owner_dsn,
+                ent_owner_dsn,
+                dom_kept_only=False,
+                evd_kept_rev_refs=None,
+                active_extractor_refs=active_extractor_refs,
+            )
+
+            def _setup_ev_ref_keep(econn: psycopg.Connection) -> None:
+                _populate_ev_ref_keep_temp_table(econn, kept_evs)
+
+            for _db_n, tbl, trg in ev_ref_specs:
+                table_reports.append(
+                    _run_table_execute(
+                        evd_owner_dsn,
+                        db_name="evd",
+                        tbl=tbl,
+                        trg=trg,
+                        pred=_ev_ref_prunable_predicate(),
+                        setup_keep_fn=_setup_ev_ref_keep,
+                    )
+                )
 
     total_est_reclaim = sum(int(r.get("estimated_reclaim_bytes") or 0) for r in table_reports)
     total_est_archive = sum(int(r.get("estimated_archive_bytes") or 0) for r in table_reports)
@@ -1204,6 +1447,7 @@ def _run_version_compaction_body(
     final_free_bytes = _disk_free_bytes(disk_path)
     return {
         "mode": "execute" if execute else "dry_run",
+        "no_archive": no_archive,
         "run_id": effective_run_id,
         "archive_destination": sink.describe() if sink is not None else None,
         "res_guard": res_counts,
@@ -1251,9 +1495,12 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--verify-archive", action="store_true", help="Cold-readback and integrity verification of an existing C.1 archive manifest & parts")
     tgt = ap.add_mutually_exclusive_group()
     tgt.add_argument("--table", choices=list(TABLE_SPEC_BY_NAME), help="Compact a single version table")
-    tgt.add_argument("--all-tables", action="store_true", help="Process all version tables serially in safe FK order")
+    tgt.add_argument("--all-tables", action="store_true", help="Process all core version tables serially in safe FK order")
+    ap.add_argument("--include-evidence-refs", action="store_true", help="Also GC orphan evd_evidence_refs after evd_extraction_revisions (requires --ent-owner-dsn)")
+    ap.add_argument("--no-archive", "--direct-delete", dest="no_archive", action="store_true", help="Directly delete prunable superseded rows without writing zstd archive files")
     ap.add_argument("--dom-owner-dsn", default=os.environ.get("MIAOQIA_DOM_OWNER_DB_DSN"))
     ap.add_argument("--evd-owner-dsn", default=os.environ.get("MIAOQIA_EVD_OWNER_DB_DSN"))
+    ap.add_argument("--ent-owner-dsn", default=os.environ.get("MIAOQIA_ENT_OWNER_DB_DSN"))
     ap.add_argument("--res-dsn", default=os.environ.get("MIAOQIA_RES_OWNER_DB_DSN"))
     ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", "packs"))
     ap.add_argument("--s3-endpoint", default=os.environ.get("S3_ENDPOINT"))
@@ -1303,19 +1550,23 @@ def main(argv: list[str] | None = None) -> int:
         args.all_tables = True
 
     execute = bool(args.execute)
-    if execute and sink is None:
-        print("--execute requires SeaweedFS S3 (--s3-bucket) or --archive-dir", file=sys.stderr)
+    no_archive = bool(args.no_archive)
+    if execute and not no_archive and sink is None:
+        print("--execute requires SeaweedFS S3 (--s3-bucket) or --archive-dir (or pass --no-archive)", file=sys.stderr)
         return 2
 
     try:
         report = run_version_compaction(
             dom_owner_dsn=args.dom_owner_dsn,
             evd_owner_dsn=args.evd_owner_dsn,
+            ent_owner_dsn=args.ent_owner_dsn,
             packs_dir=args.packs,
             res_dsn=args.res_dsn,
-            sink=sink,
+            sink=None if no_archive else sink,
             tables=[args.table] if args.table else None,
+            include_evidence_refs=bool(args.include_evidence_refs),
             execute=execute,
+            no_archive=no_archive,
             disk_path=args.disk_check_path,
             min_free_headroom_bytes=int(args.min_free_headroom_gb * (1024**3)),
             chunk_rows=args.chunk_rows,

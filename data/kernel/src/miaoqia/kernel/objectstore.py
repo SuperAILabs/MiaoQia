@@ -10,8 +10,9 @@ import re
 import tempfile
 import time
 from base64 import b64encode
+from collections.abc import Sequence
 from contextlib import closing
-from hashlib import md5
+from hashlib import md5, sha256
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -21,6 +22,10 @@ from urllib.parse import urlsplit
 # ".tmp-" files of the filesystem store).
 SEGMENT = r"[A-Za-z0-9_@-][A-Za-z0-9_.@-]{0,199}"
 KEY = re.compile(rf"(raw|normalized|enrichment|discovery)(/{SEGMENT}){{1,5}}|projection/[a-f0-9]{{64}}")
+_CONTENT_ADDRESSED_SHA256_KEY = re.compile(
+    rf"^(?:raw|projection)/(?P<sha>[0-9a-f]{{64}})$|^discovery/{SEGMENT}/sha256/(?P<dsha>[0-9a-f]{{64}})$"
+)
+_MD5_ETAG_RE = re.compile(r"^[0-9a-f]{32}$")
 MAX_KEY = 512
 
 
@@ -48,7 +53,7 @@ class ObjectStore(Protocol):
 
     def get(self, key: str, *, max_bytes: int | None = None, deadline: float | None = None) -> bytes: ...
 
-    def delete_discovery(self, key: str) -> None: ...
+    def delete_discovery(self, key: str, *, purge_versions: bool = False) -> None: ...
 
 
 class _ReadOnlyStore:
@@ -61,7 +66,7 @@ class _ReadOnlyStore:
     def put(self, key: str, data: bytes) -> None:
         raise PermissionError("object store is read only")
 
-    def delete_discovery(self, key: str) -> None:
+    def delete_discovery(self, key: str, *, purge_versions: bool = False) -> None:
         raise PermissionError("object store is read only")
 
 
@@ -79,11 +84,11 @@ def parse_s3_location(location: str) -> tuple[str, str]:
     return uri.netloc, prefix
 
 
-def s3_client(*, profile: str | None = None):
+def s3_client(*, profile: str | None = None, read_timeout: float = 2.0, max_attempts: int = 1):
     import boto3
     from botocore.config import Config
 
-    config = Config(connect_timeout=2, read_timeout=2, retries={"total_max_attempts": 1},
+    config = Config(connect_timeout=2, read_timeout=read_timeout, retries={"total_max_attempts": max_attempts},
                     request_checksum_calculation="when_required")
     if profile is None:
         return boto3.client("s3", config=config)
@@ -109,11 +114,22 @@ def s3_client(*, profile: str | None = None):
     return session.create_client("s3", endpoint_url=endpoint, region_name=region, config=config)
 
 
-def open_object_store(location: str | Path, *, read_only: bool = False, s3_profile: str | None = None) -> ObjectStore:
+def open_object_store(
+    location: str | Path,
+    *,
+    read_only: bool = False,
+    s3_profile: str | None = None,
+    read_timeout: float = 2.0,
+    max_attempts: int = 1,
+) -> ObjectStore:
     store: ObjectStore
     if isinstance(location, str) and "://" in location:
         bucket, prefix = parse_s3_location(location)
-        store = S3ObjectStore(bucket, prefix, client=s3_client(profile=s3_profile))
+        store = S3ObjectStore(
+            bucket,
+            prefix,
+            client=s3_client(profile=s3_profile, read_timeout=read_timeout, max_attempts=max_attempts),
+        )
     else:
         if s3_profile is not None:
             raise ValueError("S3 profile requires an S3 location")
@@ -187,7 +203,7 @@ class FilesystemObjectStore:
         with path.open("rb") as stream:
             return _read_bytes(stream, os.fstat(stream.fileno()).st_size, max_bytes=max_bytes, deadline=deadline)
 
-    def delete_discovery(self, key: str) -> None:
+    def delete_discovery(self, key: str, *, purge_versions: bool = False) -> None:
         if not key.startswith("discovery/"):
             raise ValueError("only discovery captures may expire")
         self._path(key).unlink(missing_ok=True)
@@ -221,6 +237,21 @@ class S3ObjectStore:
                     raise OSError("S3 object write failed") from exc
             except BotoCoreError as exc:
                 raise OSError("S3 object write failed") from exc
+            matched = _CONTENT_ADDRESSED_SHA256_KEY.fullmatch(key)
+            if matched is not None:
+                expected_sha = matched.group("sha") or matched.group("dsha")
+                if sha256(data).hexdigest() != expected_sha:
+                    raise ObjectConflict(key)
+                try:
+                    head = self._client.head_object(Bucket=self._bucket, Key=object_key)
+                except (BotoCoreError, ClientError) as exc:
+                    raise OSError("S3 object head failed") from exc
+                if int(head.get("ContentLength", -1)) != len(data):
+                    raise ObjectConflict(key)
+                etag = str(head.get("ETag") or "").strip().strip('"').lower()
+                if _MD5_ETAG_RE.fullmatch(etag) and etag != md5(data, usedforsecurity=False).hexdigest():
+                    raise ObjectConflict(key)
+                return
             try:
                 if self.get(key, max_bytes=len(data)) == data:
                     return
@@ -244,12 +275,168 @@ class S3ObjectStore:
         except BotoCoreError as exc:
             raise OSError("S3 object read failed") from exc
 
-    def delete_discovery(self, key: str) -> None:
+    def _purge_object_versions(self, object_key: str) -> int:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        removed = 0
+        key_marker: str | None = None
+        version_marker: str | None = None
+        while True:
+            params = {"Bucket": self._bucket, "Prefix": object_key}
+            if key_marker is not None:
+                params["KeyMarker"] = key_marker
+            if version_marker is not None:
+                params["VersionIdMarker"] = version_marker
+            try:
+                page = self._client.list_object_versions(**params)
+            except (BotoCoreError, ClientError) as exc:
+                raise OSError("S3 list_object_versions failed") from exc
+            for bucket_list in (page.get("Versions") or (), page.get("DeleteMarkers") or ()):
+                for entry in bucket_list:
+                    if entry.get("Key") != object_key:
+                        continue
+                    vid = entry.get("VersionId")
+                    if not vid:
+                        continue
+                    try:
+                        self._client.delete_object(Bucket=self._bucket, Key=object_key, VersionId=vid)
+                        removed += 1
+                    except (BotoCoreError, ClientError) as exc:
+                        raise OSError("S3 discovery version purge failed") from exc
+            if not page.get("IsTruncated"):
+                break
+            next_km = page.get("NextKeyMarker")
+            next_vm = page.get("NextVersionIdMarker")
+            if not next_km and not next_vm:
+                break
+            key_marker, version_marker = next_km, next_vm
+        return removed
+
+    def delete_discovery(self, key: str, *, purge_versions: bool = False) -> None:
         from botocore.exceptions import BotoCoreError, ClientError
 
         if not key.startswith("discovery/"):
             raise ValueError("only discovery captures may expire")
+        object_key = self._key(key)
         try:
-            self._client.delete_object(Bucket=self._bucket, Key=self._key(key))
+            resp = self._client.delete_object(Bucket=self._bucket, Key=object_key)
         except (BotoCoreError, ClientError) as exc:
             raise OSError("S3 discovery capture expiry failed") from exc
+        if purge_versions or (isinstance(resp, dict) and (resp.get("VersionId") or resp.get("DeleteMarker"))):
+            self._purge_object_versions(object_key)
+
+    def delete_discovery_batch(self, keys: Sequence[str], *, purge_versions: bool = False) -> dict[str, int]:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        target_object_keys: set[str] = set()
+        for key in keys:
+            if not key.startswith("discovery/"):
+                raise ValueError("only discovery captures may expire")
+            target_object_keys.add(self._key(key))
+        if not target_object_keys:
+            return {"objects_requested": 0, "entries_deleted": 0, "versions_purged": 0}
+
+        entries_deleted = 0
+        versions_purged = 0
+
+        def _delete_objects_chunk(chunk: list[dict[str, str]], *, quiet: bool) -> list[dict]:
+            nonlocal entries_deleted
+            deleted_out: list[dict] = []
+            try:
+                resp = self._client.delete_objects(
+                    Bucket=self._bucket,
+                    Delete={"Objects": chunk, "Quiet": quiet},
+                )
+            except (BotoCoreError, ClientError):
+                for obj in chunk:
+                    kw = {"Bucket": self._bucket, "Key": obj["Key"]}
+                    if "VersionId" in obj:
+                        kw["VersionId"] = obj["VersionId"]
+                    try:
+                        r = self._client.delete_object(**kw)
+                        entries_deleted += 1
+                        if isinstance(r, dict) and (r.get("DeleteMarker") or r.get("VersionId")):
+                            deleted_out.append({"Key": obj["Key"], **r})
+                    except (BotoCoreError, ClientError) as exc:
+                        raise OSError("S3 discovery batch delete fallback failed") from exc
+                return deleted_out
+            if not quiet:
+                deleted_items = list(resp.get("Deleted") or ())
+                entries_deleted += len(deleted_items)
+                deleted_out.extend(deleted_items)
+            else:
+                errors = list(resp.get("Errors") or ())
+                entries_deleted += max(0, len(chunk) - len(errors))
+            for err in resp.get("Errors") or ():
+                obj_key = err.get("Key")
+                if not obj_key:
+                    continue
+                kw = {"Bucket": self._bucket, "Key": obj_key}
+                if err.get("VersionId"):
+                    kw["VersionId"] = err["VersionId"]
+                try:
+                    r = self._client.delete_object(**kw)
+                    entries_deleted += 1
+                    if isinstance(r, dict) and (r.get("DeleteMarker") or r.get("VersionId")):
+                        deleted_out.append({"Key": obj_key, **r})
+                except (BotoCoreError, ClientError) as exc:
+                    raise OSError("S3 discovery batch delete error retry failed") from exc
+            return deleted_out
+
+        if purge_versions:
+            prefix = f"{self._prefix}/discovery/" if self._prefix else "discovery/"
+            seen_keys: set[str] = set()
+            to_delete: list[dict[str, str]] = []
+            key_marker: str | None = None
+            version_marker: str | None = None
+            while True:
+                params = {"Bucket": self._bucket, "Prefix": prefix}
+                if key_marker is not None:
+                    params["KeyMarker"] = key_marker
+                if version_marker is not None:
+                    params["VersionIdMarker"] = version_marker
+                try:
+                    page = self._client.list_object_versions(**params)
+                except (BotoCoreError, ClientError) as exc:
+                    raise OSError("S3 list_object_versions failed") from exc
+                for bucket_list in (page.get("Versions") or (), page.get("DeleteMarkers") or ()):
+                    for entry in bucket_list:
+                        ekey = entry.get("Key")
+                        if ekey not in target_object_keys:
+                            continue
+                        seen_keys.add(ekey)
+                        obj = {"Key": ekey}
+                        if entry.get("VersionId"):
+                            obj["VersionId"] = entry["VersionId"]
+                            versions_purged += 1
+                        to_delete.append(obj)
+                while len(to_delete) >= 500:
+                    chunk = to_delete[:500]
+                    del to_delete[:500]
+                    _delete_objects_chunk(chunk, quiet=True)
+                if not page.get("IsTruncated"):
+                    break
+                next_km = page.get("NextKeyMarker")
+                next_vm = page.get("NextVersionIdMarker")
+                if not next_km and not next_vm:
+                    break
+                key_marker, version_marker = next_km, next_vm
+            for missing_key in sorted(target_object_keys - seen_keys):
+                to_delete.append({"Key": missing_key})
+            for idx in range(0, len(to_delete), 500):
+                _delete_objects_chunk(to_delete[idx : idx + 500], quiet=True)
+        else:
+            all_objs = [{"Key": k} for k in sorted(target_object_keys)]
+            purge_needed: set[str] = set()
+            for idx in range(0, len(all_objs), 500):
+                deleted_items = _delete_objects_chunk(all_objs[idx : idx + 500], quiet=False)
+                for item in deleted_items:
+                    if item.get("DeleteMarker") or item.get("VersionId"):
+                        purge_needed.add(item["Key"])
+            for obj_key in sorted(purge_needed):
+                versions_purged += self._purge_object_versions(obj_key)
+        return {
+            "objects_requested": len(target_object_keys),
+            "entries_deleted": entries_deleted,
+            "versions_purged": versions_purged,
+        }

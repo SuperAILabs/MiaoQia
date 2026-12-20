@@ -322,7 +322,7 @@ class AccessContract:
     max_attempts: int = 3
     timeout_seconds: float = 30.0
     headers: tuple[tuple[str, str], ...] = field(default=())
-    list_retention_days: int = 30
+    list_retention_days: int = 5
     attachment_origins: tuple[str, ...] = ()
     tls_legacy_renegotiation: bool = False
 

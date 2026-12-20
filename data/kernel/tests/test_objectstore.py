@@ -133,3 +133,87 @@ def test_s3_preserves_bounded_read_and_missing_keys(s3):
 def test_invalid_store_uri_is_rejected(location):
     with pytest.raises(ValueError):
         open_object_store(location)
+
+
+def test_s3_put_412_sha256_uses_head_object_fast_path(s3):
+    from hashlib import md5, sha256
+
+    store, stub = s3
+    payload = b"content-addressed-binary-payload"
+    digest = sha256(payload).hexdigest()
+    etag = f'"{md5(payload, usedforsecurity=False).hexdigest()}"'
+    key = f"raw/{digest}"
+    expected_req = {"Bucket": "fixture-bucket", "Key": f"public/{key}"}
+    stub.add_client_error("put_object", http_status_code=412, expected_params={
+        **expected_req, "Body": payload, "IfNoneMatch": "*", "ContentMD5": ANY,
+    })
+    stub.add_response("head_object", {"ContentLength": len(payload), "ETag": etag}, expected_req)
+    store.put(key, payload)
+
+    # Mismatched length triggers ObjectConflict without calling get_object
+    stub.add_client_error("put_object", http_status_code=412, expected_params={
+        **expected_req, "Body": payload, "IfNoneMatch": "*", "ContentMD5": ANY,
+    })
+    stub.add_response("head_object", {"ContentLength": len(payload) + 1, "ETag": etag}, expected_req)
+    with pytest.raises(ObjectConflict):
+        store.put(key, payload)
+
+    # Discovery sha256 key also uses head_object fast-path
+    dkey = f"discovery/src-a/sha256/{digest}"
+    dreq = {"Bucket": "fixture-bucket", "Key": f"public/{dkey}"}
+    stub.add_client_error("put_object", http_status_code=412, expected_params={
+        **dreq, "Body": payload, "IfNoneMatch": "*", "ContentMD5": ANY,
+    })
+    stub.add_response("head_object", {"ContentLength": len(payload), "ETag": '"multipart-etag-1"'}, dreq)
+    store.put(dkey, payload)
+
+
+def test_s3_delete_discovery_purges_versions_and_batch(s3):
+    store, stub = s3
+    key = "discovery/source/sha256/" + "a" * 64
+    obj_key = f"public/{key}"
+
+    # Auto-purge when delete_object returns DeleteMarker=True
+    stub.add_response("delete_object", {"DeleteMarker": True, "VersionId": "dm-1"}, {"Bucket": "fixture-bucket", "Key": obj_key})
+    stub.add_response(
+        "list_object_versions",
+        {
+            "IsTruncated": False,
+            "Versions": [{"Key": obj_key, "VersionId": "v-1"}, {"Key": f"{obj_key}-other", "VersionId": "skip"}],
+            "DeleteMarkers": [{"Key": obj_key, "VersionId": "dm-1"}],
+        },
+        {"Bucket": "fixture-bucket", "Prefix": obj_key},
+    )
+    stub.add_response("delete_object", {}, {"Bucket": "fixture-bucket", "Key": obj_key, "VersionId": "v-1"})
+    stub.add_response("delete_object", {}, {"Bucket": "fixture-bucket", "Key": obj_key, "VersionId": "dm-1"})
+    store.delete_discovery(key)
+
+    # Batch purge with purge_versions=True
+    key2 = "discovery/source/sha256/" + "b" * 64
+    obj_key2 = f"public/{key2}"
+    stub.add_response(
+        "list_object_versions",
+        {
+            "IsTruncated": False,
+            "Versions": [{"Key": obj_key, "VersionId": "v-2"}],
+            "DeleteMarkers": [{"Key": obj_key, "VersionId": "dm-2"}],
+        },
+        {"Bucket": "fixture-bucket", "Prefix": "public/discovery/"},
+    )
+    stub.add_response(
+        "delete_objects",
+        {"Deleted": []},
+        {
+            "Bucket": "fixture-bucket",
+            "Delete": {
+                "Objects": [
+                    {"Key": obj_key, "VersionId": "v-2"},
+                    {"Key": obj_key, "VersionId": "dm-2"},
+                    {"Key": obj_key2},
+                ],
+                "Quiet": True,
+            },
+        },
+    )
+    res = store.delete_discovery_batch([key, key2], purge_versions=True)
+    assert res == {"objects_requested": 2, "entries_deleted": 3, "versions_purged": 2}

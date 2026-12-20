@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,8 @@ from typing import Any
 
 import psycopg
 from psycopg import sql
+
+from miaoqia.kernel.objectstore import ObjectStore, S3ObjectStore, open_object_store
 
 from .heavy_disk_lock import acquire_heavy_disk_lock, is_heavy_disk_lock_held
 
@@ -638,6 +641,131 @@ def _prune_gw_batch_attempts(
     return {"present": True, "eligible": eligible, "deleted": deleted}
 
 
+def _prune_discovery_captures(
+    conn: psycopg.Connection,
+    *,
+    store: ObjectStore | None,
+    max_age_hours: int,
+    batch_size: int,
+    execute: bool,
+    purge_s3_versions: bool,
+    workers: int,
+) -> dict[str, Any]:
+    """Expire duplicate or aged finished-run acq_discovery_pages captures while preserving audit metadata."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            WITH ranked AS (
+                SELECT
+                    p.attempt_id,
+                    p.object_ref,
+                    p.expires_at,
+                    r.finished_at,
+                    max(p.attempt_id) OVER (PARTITION BY r.source_id, p.response_hash) AS newest_attempt_id
+                FROM public.acq_discovery_pages p
+                JOIN public.acq_collection_runs r ON r.id = p.run_id
+                WHERE p.object_ref IS NOT NULL
+                  AND p.expired_at IS NULL
+            ),
+            classified AS (
+                SELECT
+                    attempt_id,
+                    object_ref,
+                    (
+                        finished_at IS NOT NULL
+                        AND (
+                            finished_at < now() - make_interval(hours => %s)
+                            OR expires_at <= now()
+                            OR attempt_id < newest_attempt_id
+                        )
+                    ) AS is_eligible
+                FROM ranked
+            )
+            SELECT attempt_id, object_ref, is_eligible
+            FROM classified
+            ORDER BY attempt_id
+            """,
+            (max_age_hours,),
+        )
+        rows = cur.fetchall()
+    conn.rollback()
+
+    eligible_ids: list[int] = []
+    eligible_refs: set[str] = set()
+    protected_refs: set[str] = set()
+    for attempt_id, obj_ref, is_eligible in rows:
+        if not obj_ref:
+            continue
+        ref_str = str(obj_ref)
+        if bool(is_eligible):
+            eligible_ids.append(int(attempt_id))
+            eligible_refs.add(ref_str)
+        else:
+            protected_refs.add(ref_str)
+
+    deletable_refs = sorted(eligible_refs - protected_refs)
+    if not execute or not eligible_ids:
+        return {
+            "present": True,
+            "eligible": len(eligible_ids),
+            "deleted": 0,
+            "unique_eligible_objects": len(eligible_refs),
+            "unique_deletable_objects": len(deletable_refs),
+            "protected_shared_objects": len(eligible_refs & protected_refs),
+            "objects_deleted": 0,
+            "versions_purged": 0,
+        }
+    if store is None:
+        raise ValueError("object store is required when --prune-discovery-captures is used with --execute")
+
+    objects_deleted = 0
+    versions_purged = 0
+    if deletable_refs:
+        if isinstance(store, S3ObjectStore):
+            batch_res = store.delete_discovery_batch(deletable_refs, purge_versions=purge_s3_versions)
+            objects_deleted = int(batch_res["entries_deleted"])
+            versions_purged = int(batch_res["versions_purged"])
+        else:
+            eff_workers = max(1, min(int(workers), 64))
+            def _del_one(ref: str) -> None:
+                store.delete_discovery(ref, purge_versions=purge_s3_versions)
+            if eff_workers == 1 or len(deletable_refs) < 4:
+                for ref in deletable_refs:
+                    _del_one(ref)
+            else:
+                with ThreadPoolExecutor(max_workers=eff_workers) as ex:
+                    for _ in ex.map(_del_one, deletable_refs):
+                        pass
+            objects_deleted = len(deletable_refs)
+
+    updated = 0
+    for idx in range(0, len(eligible_ids), batch_size):
+        chunk = eligible_ids[idx : idx + batch_size]
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.acq_discovery_pages
+                SET expired_at = now()
+                WHERE attempt_id = ANY(%s)
+                  AND expired_at IS NULL
+                """,
+                (chunk,),
+            )
+            updated += int(cur.rowcount or 0)
+        conn.commit()
+
+    return {
+        "present": True,
+        "eligible": len(eligible_ids),
+        "deleted": updated,
+        "unique_eligible_objects": len(eligible_refs),
+        "unique_deletable_objects": len(deletable_refs),
+        "protected_shared_objects": len(eligible_refs & protected_refs),
+        "objects_deleted": objects_deleted,
+        "versions_purged": versions_purged,
+    }
+
+
 def run_db_prune(
     *,
     db_dsns: dict[str, str],
@@ -654,6 +782,11 @@ def run_db_prune(
     skip_vacuum: bool = False,
     heavy_disk_lock_path: str | Path | None = None,
     gc_abandoned_generations: bool = False,
+    prune_discovery_captures: bool = False,
+    discovery_max_age_hours: int = 48,
+    discovery_store: ObjectStore | None = None,
+    purge_s3_versions: bool = False,
+    discovery_workers: int = 16,
 ) -> dict[str, Any]:
     """Run fail-closed PostgreSQL bloat pruning across configured subsystem databases."""
     if not 100 <= batch_size <= 50_000:
@@ -665,12 +798,15 @@ def run_db_prune(
         or public_inbox_retention_hours < 1
         or tenant_inbox_retention_hours < 1
         or batch_attempts_retention_hours < 1
+        or discovery_max_age_hours < 0
     ):
-        raise ValueError("retention hours must be >= 1")
+        raise ValueError("retention hours must be >= 1 (discovery_max_age_hours >= 0)")
     if inbox_retention_hours is not None and inbox_retention_hours < 1:
         raise ValueError("inbox_retention_hours must be >= 1")
     if retain_generations < 1:
         raise ValueError("retain_generations must be >= 1")
+    if prune_discovery_captures and execute and discovery_store is None:
+        raise ValueError("--object-store-dir (or MIAOQIA_EVIDENCE_OBJECT_STORE_DIR) is required for --prune-discovery-captures --execute")
 
     results: dict[str, Any] = {}
     total_eligible = 0
@@ -723,6 +859,18 @@ def run_db_prune(
                         max_batches=max_batches,
                         execute=execute,
                     )
+
+                    if db_name == "acq" and prune_discovery_captures:
+                        dp_res = _prune_discovery_captures(
+                            conn,
+                            store=discovery_store,
+                            max_age_hours=discovery_max_age_hours,
+                            batch_size=batch_size,
+                            execute=execute,
+                            purge_s3_versions=purge_s3_versions,
+                            workers=discovery_workers,
+                        )
+                        db_rep["tables"]["acq_discovery_pages"] = dp_res
 
                     if db_name == "sea_public":
                         if gc_abandoned_generations:
@@ -843,6 +991,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Safely GC historical unsealed applied_seq=0 sea_public_generation rows older than latest sealed generation while holding both flock and PG advisory lock",
     )
+    ap.add_argument(
+        "--prune-discovery-captures",
+        action="store_true",
+        help="Expire duplicate or aged finished-run acq_discovery_pages captures while preserving response_hash/refs metadata",
+    )
+    ap.add_argument("--discovery-max-age-hours", type=int, default=48)
+    ap.add_argument("--object-store-dir", default=os.environ.get("MIAOQIA_EVIDENCE_OBJECT_STORE_DIR", ""))
+    ap.add_argument("--purge-s3-versions", action="store_true")
+    ap.add_argument("--discovery-workers", type=int, default=16)
     ap.add_argument("--json-out", type=Path)
     ap.add_argument("--acq-dsn", default="")
     ap.add_argument("--evd-dsn", default="")
@@ -860,6 +1017,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     active_versions = [tok.strip() for tok in (args.active_cleaner_versions or "").split(",") if tok.strip()]
+    discovery_store: ObjectStore | None = None
+    if args.prune_discovery_captures:
+        if args.execute and not (args.object_store_dir or "").strip():
+            print("--object-store-dir (or MIAOQIA_EVIDENCE_OBJECT_STORE_DIR) is required for --prune-discovery-captures --execute", file=sys.stderr)
+            return 2
+        if (args.object_store_dir or "").strip():
+            obj_loc = args.object_store_dir.strip()
+            if obj_loc.startswith("s3://"):
+                discovery_store = open_object_store(obj_loc, read_timeout=30.0, max_attempts=3)
+            else:
+                discovery_store = open_object_store(obj_loc)
     try:
         report = run_db_prune(
             db_dsns=db_dsns,
@@ -876,6 +1044,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             skip_vacuum=bool(args.skip_vacuum),
             heavy_disk_lock_path=args.heavy_disk_lock_path,
             gc_abandoned_generations=bool(args.gc_abandoned_generations),
+            prune_discovery_captures=bool(args.prune_discovery_captures),
+            discovery_max_age_hours=args.discovery_max_age_hours,
+            discovery_store=discovery_store,
+            purge_s3_versions=bool(args.purge_s3_versions),
+            discovery_workers=args.discovery_workers,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"mq-db-prune failed: {exc}", file=sys.stderr)

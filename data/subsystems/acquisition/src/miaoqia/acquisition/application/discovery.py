@@ -137,7 +137,7 @@ def record(write: Callable[[], AbstractContextManager[Connection]], store: Objec
     digest = hashlib.sha256(response.body).hexdigest()
     object_ref, expiry, kept = None, None, True
     if days:
-        key = f"discovery/{source}/{attempt}/{digest}"
+        key = f"discovery/{source}/sha256/{digest}"
         try:
             store.put(key, response.body)
             if require_storage and store.get(key, max_bytes=len(response.body)) != response.body:
@@ -187,7 +187,18 @@ def expire(database: db.Database, store: ObjectStore, *, deadline: float) -> int
                 """)).first()
                 if capture is None:
                     break
-                store.delete_discovery(capture.object_ref)
+                still_referenced = False
+                if capture.object_ref:
+                    conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:obj))"), {"obj": capture.object_ref})
+                    still_referenced = conn.execute(text("""
+                        SELECT 1 FROM acq_discovery_pages
+                        WHERE object_ref = :obj
+                          AND expired_at IS NULL
+                          AND attempt_id <> :id
+                        LIMIT 1
+                    """), {"obj": capture.object_ref, "id": capture.attempt_id}).first() is not None
+                if capture.object_ref and not still_referenced:
+                    store.delete_discovery(capture.object_ref)
                 conn.execute(text("UPDATE acq_discovery_pages SET expired_at = now() WHERE attempt_id = :id"),
                              {"id": capture.attempt_id})
             expired += 1

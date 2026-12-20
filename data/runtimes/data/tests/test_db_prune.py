@@ -625,4 +625,129 @@ def test_db_prune_gw_batch_attempts_14d_real_pg():
             pass
 
 
+def test_db_prune_discovery_captures_dedup_and_refcount_real_pg(tmp_path: Path):
+    """Expire duplicate or >48h finished-run discovery captures while protecting active runs and shared blobs."""
+    from miaoqia import acquisition
+    from miaoqia.kernel.objectstore import FilesystemObjectStore
+
+    admin = os.environ.get("MIAOQIA_TEST_PG")
+    if not admin:
+        pytest.skip("未设置 MIAOQIA_TEST_PG")
+    name = f"prna{int(time.time()) % 100000}_{random.randint(0, 99999):05d}"
+    with psycopg.connect(admin, autocommit=True) as c:
+        c.execute(f"CREATE ROLE {name}_owner LOGIN PASSWORD 'pw'")
+        c.execute(f"CREATE DATABASE {name} OWNER {name}_owner")
+    owner_dsn = _db_url(admin, f"{name}_owner", name)
+    store = FilesystemObjectStore(tmp_path / "obj")
+    try:
+        db.migrate(owner_dsn, acquisition.MIGRATIONS)
+        now = datetime.now(timezone.utc)
+        old_ts = now - timedelta(hours=60)
+        fresh_ts = now - timedelta(hours=2)
+        h_dup = "a" * 64
+        h_old = "b" * 64
+        h_active = "c" * 64
+        ref_shared = f"discovery/src-a/sha256/{h_dup}"
+        ref_old = f"discovery/src-a/sha256/{h_old}"
+        ref_active = f"discovery/src-a/sha256/{h_active}"
+        store.put(ref_shared, b"shared-list-bytes")
+        store.put(ref_old, b"old-list-bytes")
+        store.put(ref_active, b"active-list-bytes")
+
+        with psycopg.connect(owner_dsn) as c:
+            c.execute("INSERT INTO acq_sources(source_id, handler, access) VALUES ('src-a', 'src-a@1', '{}'::jsonb)")
+            r_old = c.execute(
+                "INSERT INTO acq_collection_runs(source_id, window_start, window_end, max_pages, refetch, started_at, finished_at, report) "
+                "VALUES ('src-a', '2026-12-01', '2026-12-01', 1, false, %s, %s, '{}'::jsonb) RETURNING id",
+                (old_ts, old_ts),
+            ).fetchone()[0]
+            r_fresh = c.execute(
+                "INSERT INTO acq_collection_runs(source_id, window_start, window_end, max_pages, refetch, started_at, finished_at, report) "
+                "VALUES ('src-a', '2026-12-02', '2026-12-02', 1, false, %s, %s, '{}'::jsonb) RETURNING id",
+                (fresh_ts, fresh_ts),
+            ).fetchone()[0]
+            r_active = c.execute(
+                "INSERT INTO acq_collection_runs(source_id, window_start, window_end, max_pages, refetch, started_at, finished_at, report) "
+                "VALUES ('src-a', '2026-12-03', '2026-12-03', 1, false, %s, NULL, NULL) RETURNING id",
+                (old_ts,),
+            ).fetchone()[0]
+
+            def add_page(run_id, page_no, rhash, obj_ref):
+                att_id = c.execute(
+                    "INSERT INTO acq_fetch_attempts(source_id, fingerprint, method, url, status, outcome, duration_ms, run_id) "
+                    "VALUES ('src-a', %s, 'GET', 'https://example.test/list', 200, 'ok', 10, %s) RETURNING id",
+                    (f"sha256:{rhash}", run_id),
+                ).fetchone()[0]
+                c.execute(
+                    "INSERT INTO acq_discovery_pages(attempt_id, run_id, channel, window_start, window_end, page, response_hash, refs, has_next, object_ref, expires_at) "
+                    "VALUES (%s, %s, 'ch', '2026-12-01', '2026-12-01', %s, %s, '[{\"k\":\"1\"}]'::jsonb, false, %s, %s)",
+                    (att_id, run_id, page_no, f"sha256:{rhash}", obj_ref, now + timedelta(days=5)),
+                )
+                return att_id
+
+            # Duplicate older row shares ref_shared with fresh newest row -> row expires, blob MUST stay!
+            a_dup_old = add_page(r_old, 1, h_dup, ref_shared)
+            # Aged unique finished-run row -> row expires AND ref_old deleted!
+            a_old_unique = add_page(r_old, 2, h_old, ref_old)
+            # Fresh newest row -> kept unexpired!
+            a_dup_new = add_page(r_fresh, 1, h_dup, ref_shared)
+            # Unfinished active run (>48h) -> MUST NOT expire!
+            a_active = add_page(r_active, 1, h_active, ref_active)
+            c.commit()
+
+        dry = run_db_prune(
+            db_dsns={"acq": owner_dsn},
+            prune_discovery_captures=True,
+            discovery_max_age_hours=48,
+            discovery_store=store,
+            execute=False,
+        )
+        dp_dry = dry["databases"]["acq"]["tables"]["acq_discovery_pages"]
+        assert dp_dry["eligible"] == 2
+        assert dp_dry["unique_deletable_objects"] == 1
+        assert dp_dry["protected_shared_objects"] == 1
+
+        res = run_db_prune(
+            db_dsns={"acq": owner_dsn},
+            prune_discovery_captures=True,
+            discovery_max_age_hours=48,
+            discovery_store=store,
+            execute=True,
+            discovery_workers=2,
+        )
+        dp_res = res["databases"]["acq"]["tables"]["acq_discovery_pages"]
+        assert dp_res["deleted"] == 2
+        assert dp_res["objects_deleted"] == 1
+
+        with pytest.raises(FileNotFoundError):
+            store.get(ref_old)
+        assert store.get(ref_shared) == b"shared-list-bytes"
+        assert store.get(ref_active) == b"active-list-bytes"
+
+        with psycopg.connect(owner_dsn) as c:
+            rows_map = {
+                r[0]: (r[1] is not None, r[2], r[3])
+                for r in c.execute("SELECT attempt_id, expired_at, response_hash, refs FROM acq_discovery_pages").fetchall()
+            }
+            assert rows_map[a_dup_old][0] is True
+            assert rows_map[a_old_unique][0] is True
+            assert rows_map[a_dup_new][0] is False
+            assert rows_map[a_active][0] is False
+            # Audit metadata preserved intact
+            assert rows_map[a_old_unique][1] == f"sha256:{h_old}"
+            assert rows_map[a_old_unique][2] == [{"k": "1"}]
+    finally:
+        try:
+            with psycopg.connect(admin, autocommit=True) as c:
+                c.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+                    (name,),
+                )
+                c.execute(f"DROP DATABASE IF EXISTS {name}")
+                c.execute(f"DROP ROLE IF EXISTS {name}_owner")
+        except Exception:
+            pass
+
+
+
 

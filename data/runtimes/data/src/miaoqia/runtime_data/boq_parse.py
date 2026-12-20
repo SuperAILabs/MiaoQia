@@ -11,6 +11,10 @@ from typing import Any
 
 from sqlalchemy import text
 
+from miaoqia.acquisition.domain.attachment_policy import (
+    COMMON_TEMPLATE_NOTICE_THRESHOLD,
+    attachment_skip_reason,
+)
 from miaoqia.domain_intelligence.application.award_item_quotes import upsert_boq_item_quotes
 from miaoqia.domain_intelligence.application.source_catalog import load_default_excluded_sources
 from miaoqia.domain_intelligence.domain.award_item_quotes import build_item_quote_row
@@ -105,11 +109,12 @@ def run_boq_parse_batch(
     # Preload attachment receipts in evd first so we only load full notice facts that actually have available files.
     att_by_snp: dict[str, list[dict[str, Any]]] = {}
     rights_by_snp: dict[str, list[str]] = {}
+    sha_notices: dict[tuple[str, str], set[str]] = {}
     with evd_db.tx() as econn:
         econn.execute(text("SET TRANSACTION READ ONLY"))
         for r in econn.execute(
             text("""
-                SELECT a.snapshot_id, a.receipts, s.rights_tags
+                SELECT a.snapshot_id, a.receipts, s.rights_tags, s.source_id, s.source_key
                 FROM evd_snapshot_attachments a
                 JOIN evd_snapshots s ON s.id = a.snapshot_id
                 WHERE jsonb_array_length(a.receipts) > 0
@@ -117,8 +122,20 @@ def run_boq_parse_batch(
         ).all():
             recs = [x for x in (r[1] or ()) if isinstance(x, dict) and x.get("status") == "available" and x.get("artifact_ref")]
             if recs:
-                att_by_snp[str(r[0])] = recs
-                rights_by_snp[str(r[0])] = [str(t) for t in (r[2] or ()) if isinstance(t, str)]
+                snp_id_str = str(r[0])
+                rec_src = str(r[3] or "")
+                rec_key = str(r[4] or snp_id_str)
+                att_by_snp[snp_id_str] = recs
+                rights_by_snp[snp_id_str] = [str(t) for t in (r[2] or ()) if isinstance(t, str)]
+                for rec in recs:
+                    art_ref = str(rec.get("artifact_ref") or "")
+                    raw_h = str(rec.get("content_hash") or "")
+                    att_sha = raw_h.removeprefix("sha256:") if raw_h.startswith("sha256:") else (
+                        art_ref.removeprefix("raw/") if art_ref.startswith("raw/") else ""
+                    )
+                    if len(att_sha) == 64:
+                        sha_notices.setdefault((rec_src, att_sha), set()).add(rec_key)
+    sha_snapshot_count = {k: len(v) for k, v in sha_notices.items()}
 
     matched_notices = _load_notice_meta_batch(
         dom_db,
@@ -133,6 +150,8 @@ def run_boq_parse_batch(
         "candidate_available_snapshots": len(att_by_snp),
         "notices_matched": len(matched_notices),
         "attachments_seen": 0,
+        "skipped_blocked_policy": 0,
+        "skipped_common_template": 0,
         "cached_hits": 0,
         "parsed_deterministic": 0,
         "parsed_llm": 0,
@@ -199,6 +218,15 @@ def run_boq_parse_batch(
                 art_ref.removeprefix("raw/") if art_ref.startswith("raw/") else ""
             )
             if len(att_sha) != 64:
+                continue
+            if attachment_skip_reason(
+                name=rec.get("name") or rec.get("part_key"),
+                media_type=rec.get("media_type"),
+            ) is not None:
+                stats["skipped_blocked_policy"] += 1
+                continue
+            if sha_snapshot_count.get((src_id, att_sha), 0) >= COMMON_TEMPLATE_NOTICE_THRESHOLD:
+                stats["skipped_common_template"] += 1
                 continue
             if dry_run:
                 continue

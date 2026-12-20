@@ -676,4 +676,136 @@ def test_c1_cold_archive_verify_legacy_manifest_without_pk_fingerprint(tmp_path:
         verify_cold_archive(sink=sink, manifest_key=manifest_key)
 
 
+def test_direct_delete_no_archive_and_evidence_refs_gc_real_pg(tmp_path: Path):
+    """Direct-delete mode skips archiving while preserving dom/evd/ent referenced ev_* rows and passing INV-01."""
+    from miaoqia import entity_graph
+
+    admin = os.environ.get("MIAOQIA_TEST_PG")
+    if not admin:
+        pytest.skip("未设置 MIAOQIA_TEST_PG")
+    created: list[str] = []
+
+    def make_db():
+        name = f"c1d{int(time.time()) % 100000}_{random.randint(0, 99999):05d}"
+        with psycopg.connect(admin, autocommit=True) as c:
+            c.execute(f"CREATE ROLE {name}_owner LOGIN PASSWORD 'pw'")
+            c.execute(f"CREATE ROLE {name}_app LOGIN PASSWORD 'pw' NOBYPASSRLS")
+            c.execute(f"CREATE DATABASE {name} OWNER {name}_owner")
+        with psycopg.connect(_admin_dsn(admin, f"{name}_owner", name), autocommit=True) as c:
+            c.execute(f"GRANT USAGE ON SCHEMA public TO {name}_app")
+            c.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {name}_app")
+            c.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO {name}_app")
+        created.append(name)
+        return {"owner": _admin_dsn(admin, f"{name}_owner", name), "app": _admin_dsn(admin, f"{name}_app", name)}
+
+    try:
+        dom = make_db()
+        evd = make_db()
+        ent = make_db()
+        db.migrate(dom["owner"], domain_intelligence.MIGRATIONS)
+        db.migrate(evd["owner"], evidence.MIGRATIONS)
+        db.migrate(ent["owner"], entity_graph.MIGRATIONS)
+        dbs = {"dom_owner": dom["owner"], "dom_app": dom["app"], "evd_owner": evd["owner"], "evd_app": evd["app"]}
+        seeded = _seed_c1_fixture(dbs)
+        ev_orphan = ids.new("ev")
+        ev_ent_only = ids.new("ev")
+        with psycopg.connect(evd["owner"]) as ec:
+            snp = ec.execute("SELECT id FROM evd_snapshots LIMIT 1").fetchone()[0]
+            ec.execute(
+                "INSERT INTO evd_evidence_refs(id, snapshot_id, pipeline_version, locator, quote_hash) VALUES "
+                "(%s, %s, 'proc.tender-notice@0.4.0', '{\"block\":1}'::jsonb, 'sha256:" + ("c" * 64) + "'), "
+                "(%s, %s, 'proc.tender-notice@0.4.0', '{\"block\":2}'::jsonb, 'sha256:" + ("d" * 64) + "')",
+                (ev_orphan, snp, ev_ent_only, snp),
+            )
+            ec.commit()
+        with psycopg.connect(ent["owner"]) as nc:
+            nc.execute(
+                "INSERT INTO ent_public_org_mentions("
+                "fact_id, fact_version, source_id, role, name_raw, name_norm, "
+                "evidence_ref, field_path, observed_at, recorded_at"
+                ") VALUES (%s, 1, 'anhui-ggzy-construction', 'buyer', '虚构单位', '虚构单位', "
+                "%s, '/buyer/name_raw', now(), now())",
+                (seeded["ntc1"], ev_ent_only),
+            )
+            nc.commit()
+
+        # Missing ent_owner_dsn must fail closed when evd_evidence_refs is requested
+        with pytest.raises(ValueError, match="ent-owner-dsn"):
+            run_version_compaction(
+                dom_owner_dsn=dom["owner"],
+                evd_owner_dsn=evd["owner"],
+                include_evidence_refs=True,
+                no_archive=True,
+                execute=False,
+                disk_path=tmp_path,
+                min_free_headroom_bytes=1024,
+            )
+
+        dry = run_version_compaction(
+            dom_owner_dsn=dom["owner"],
+            evd_owner_dsn=evd["owner"],
+            ent_owner_dsn=ent["owner"],
+            packs_dir=PACKS_DIR,
+            include_evidence_refs=True,
+            no_archive=True,
+            execute=False,
+            disk_path=tmp_path,
+            min_free_headroom_bytes=1024,
+        )
+        assert dry["no_archive"] is True
+        dry_ev = next(r for r in dry["tables"] if r["table"] == "evd_evidence_refs")
+        assert dry_ev["prunable_rows"] == 1
+
+        res = run_version_compaction(
+            dom_owner_dsn=dom["owner"],
+            evd_owner_dsn=evd["owner"],
+            ent_owner_dsn=ent["owner"],
+            packs_dir=PACKS_DIR,
+            include_evidence_refs=True,
+            no_archive=True,
+            execute=True,
+            disk_path=tmp_path,
+            min_free_headroom_bytes=1024,
+            writer_roles_by_db={},
+            heavy_disk_lock_path=tmp_path / "hd.lock",
+        )
+        assert res["no_archive"] is True
+        assert res["archive_destination"] is None
+        ev_rep = next(r for r in res["tables"] if r["table"] == "evd_evidence_refs")
+        assert ev_rep["action"] == "compacted_direct"
+        assert ev_rep["deleted_rows"] == 1
+        assert ev_rep["trigger_state_after"] == "O"
+        with psycopg.connect(evd["owner"]) as ec:
+            rem_evs = {r[0] for r in ec.execute("SELECT id FROM evd_evidence_refs").fetchall()}
+            assert ev_orphan not in rem_evs
+            assert ev_ent_only in rem_evs
+            assert ec.execute(
+                "SELECT tgenabled FROM pg_trigger WHERE tgrelid = 'public.evd_evidence_refs'::regclass AND tgname = 'evd_evidence_refs_immutable'"
+            ).fetchone()[0] == "O"
+
+        dom_db = db.Database(dom["app"], pool_size=1)
+        evd_db = db.Database(evd["app"], pool_size=1)
+        try:
+            with reqctx.use(reqctx.service("test-direct-inv01")):
+                inv1 = check_inv01_evidence_integrity(dom_db, evd_db)
+            assert inv1["status"] == "PASS", inv1
+        finally:
+            dom_db.close()
+            evd_db.close()
+    finally:
+        for dbname in created:
+            try:
+                with psycopg.connect(admin, autocommit=True) as c:
+                    c.execute(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+                        (dbname,),
+                    )
+                    c.execute(f"DROP DATABASE IF EXISTS {dbname}")
+                    c.execute(f"DROP ROLE IF EXISTS {dbname}_app")
+                    c.execute(f"DROP ROLE IF EXISTS {dbname}_owner")
+            except Exception:
+                pass
+
+
+
 

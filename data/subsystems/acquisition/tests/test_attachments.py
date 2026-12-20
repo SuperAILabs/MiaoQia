@@ -494,3 +494,136 @@ def test_handler_max_attachment_bytes_cap_rejects_oversized_pdf(env, source, cap
     report = collector.run(capped_source, Window(DAY, DAY), max_pages=1)
     assert report.archived == expected_archived
     assert [gap["reason"] for gap in report.gaps] == ([expected_reason] if expected_reason else [])
+
+
+def test_attachment_policy_skips_blocked_extensions_and_manuals(env, source):
+    database, _, _ = env
+    zip_url = f"{BASE}/mock-files/{GUID}/3/drawings.zip"
+    dwg_url = f"{BASE}/mock-files/{GUID}/3/layout.dwg"
+    manual_url = f"{BASE}/mock-files/{GUID}/3/guide.pdf"
+
+    class _PolicyHandler(type(source.handler)):
+        def attachment_fetches(self, channel, ref, response):
+            from miaoqia.acquisition.api.handlers import DetailFetch, FetchRequest
+
+            return (
+                DetailFetch("zip-part", FetchRequest("GET", zip_url), kind="attachment", name="图纸包.zip"),
+                DetailFetch("dwg-part", FetchRequest("GET", dwg_url), kind="attachment", name="平面图.dwg"),
+                DetailFetch("manual-part", FetchRequest("GET", manual_url), kind="attachment", name="供应商操作手册.pdf"),
+                DetailFetch("good-part", FetchRequest("GET", FILE), kind="attachment", name="分项报价表.pdf"),
+            )
+
+    policy_source = replace(source, handler=_PolicyHandler())
+    collector, transport = fetcher(env, {LIST: [page()], BODY: [body()], FILE: [file_response(200)]})
+    report = collector.run(policy_source, Window(DAY, DAY), max_pages=1)
+    assert report.archived == 2 and not report.gaps
+    assert [req.url for req in transport.sent] == [LIST, BODY, FILE]
+    assert rows(database, "SELECT part_key, status FROM acq_observation_attachments ORDER BY version DESC, part_key LIMIT 1") == [
+        ("good-part", "available")
+    ]
+
+
+def test_cross_notice_dedup_and_common_template_circuit_breaker_crccep(env):
+    _, source = for_validation(REPO / "packs", "crccep-bidding-mat")
+    handler = source.handler
+    window = Window(DAY, DAY)
+    list_url = handler.list_request("MAT", window, 1).url
+    att_url = handler.attachment_origin + handler.attachment_path + "?" + urlencode({
+        "fileId": "public/shared-spec.pdf", "fileName": "shared-spec.pdf",
+    })
+    natives = [
+        {"id": f"crc-dedup-{i}", "noticeTitle": f"虚构采购公告{i}", "noticeType": "2", "subtypeId": "MAT",
+         "sourcingModeID": "ZBCG", "publishTime": DAY.isoformat()}
+        for i in range(1, 7)
+    ]
+    listing = FetchResponse(200, "application/json", json.dumps({
+        "list": natives, "pageNum": 1, "pageSize": 15, "currentPageSize": 6, "pages": 1, "total": 6,
+    }).encode(), list_url)
+    refs = handler.parse_list("MAT", listing).refs
+    routes = {list_url: [listing], att_url: [FetchResponse(200, "application/pdf", PDF, att_url)]}
+    for ref, native in zip(refs, natives, strict=True):
+        (part,) = handler.detail_fetches("MAT", ref)
+        routes[part.request.url] = [FetchResponse(200, "application/json", json.dumps(native | {
+            "noticeContent": f'<p>项目编号：MOCK-{native["id"]}</p><p>招标人：虚构测试单位</p><a href="{att_url}">附件</a>',
+        }).encode(), part.request.url)]
+
+    collector, transport = fetcher(env, routes)
+    report = collector.run(source, window, max_pages=1)
+    assert not report.gaps
+    # Attachment downloaded EXACTLY ONCE across all 6 notices (2..5 reused, 6th tripped circuit breaker)
+    assert [req.url for req in transport.sent].count(att_url) == 1
+    assert rows(env[0], "SELECT count(*) FROM acq_raw_artifacts WHERE media_type = 'application/pdf'") == [(1,)]
+    assert rows(env[0], "SELECT count(DISTINCT notice_key) FROM acq_observation_attachments WHERE status = 'available'") == [(5,)]
+
+
+def test_cross_notice_dedup_m2_rotated_signature_and_discovery_refcount(env):
+    from hashlib import sha256
+    from sqlalchemy import text
+    from miaoqia.acquisition.application import discovery
+
+    database, store, clock = env
+    _, source = for_validation(REPO / "packs", "m2-bid-list")
+    handler = source.handler
+    window = Window(DAY, DAY)
+    list_url = handler.list_request("notice", window, 1).url
+    file_path = f"https://{handler.attachment_host}:443/upload1/{'1' * 32}/202611/{'2' * 32}.pdf"
+    url1 = file_path + "?AccessKeyId=k1&Expires=2000000001&Signature=sig1"
+    url2 = file_path + "?AccessKeyId=k2&Expires=2000000099&Signature=sig2"
+    n1 = {"tenderInfoId": "30001", "noticeName": "虚构公告1", "publishedAt": DAY.isoformat()}
+    n2 = {"tenderInfoId": "30002", "noticeName": "虚构公告2", "publishedAt": DAY.isoformat()}
+    listing = FetchResponse(200, "application/json", json.dumps({"data": {"infoList": [n1, n2], "total": 2}}).encode(), list_url)
+    refs = handler.parse_list("notice", listing).refs
+    (p1,) = handler.detail_fetches("notice", refs[0])
+    (p2,) = handler.detail_fetches("notice", refs[1])
+    d1 = FetchResponse(200, "application/json", json.dumps({"data": n1 | {
+        "context": "<p>正文1</p>", "files": [{"id": "9007199254740993001", "name": "规格书.pdf", "url": url1}],
+    }}).encode(), p1.request.url)
+    d2 = FetchResponse(200, "application/json", json.dumps({"data": n2 | {
+        "context": "<p>正文2</p>", "files": [{"id": "9007199254740993002", "name": "规格书.pdf", "url": url2}],
+    }}).encode(), p2.request.url)
+
+    collector, transport = fetcher(env, {
+        list_url: [listing], p1.request.url: [d1], p2.request.url: [d2],
+        url1: [FetchResponse(200, "application/pdf", PDF, url1)],
+    })
+    report = collector.run(source, window, max_pages=1)
+    assert not report.gaps
+    assert [req.url for req in transport.sent if req.url.startswith(file_path)] == [url1]
+    assert rows(database, "SELECT count(*) FROM acq_raw_artifacts WHERE media_type = 'application/pdf'") == [(1,)]
+    assert rows(database, "SELECT count(DISTINCT notice_key) FROM acq_observation_attachments WHERE status = 'available'") == [(2,)]
+
+    # Verify content-addressed discovery key & ref-counted expiry
+    assert source.access.list_retention_days == 5
+    digest = sha256(listing.body).hexdigest()
+    expected_ref = f"discovery/{source.source_id}/sha256/{digest}"
+    refs_in_db = rows(database, "SELECT object_ref FROM acq_discovery_pages")
+    assert refs_in_db == [(expected_ref,)]
+    # Insert a second discovery page sharing the same object_ref and expire only the first
+    with reqctx.use(reqctx.service("test-discovery-refcount")):
+        with database.tx() as conn:
+            run_id = conn.execute(text("SELECT id FROM acq_collection_runs LIMIT 1")).scalar_one()
+            att2 = conn.execute(
+                text(
+                    "INSERT INTO acq_fetch_attempts(source_id, fingerprint, method, url, status, outcome, duration_ms, run_id) "
+                    "VALUES (:s, :fp, 'GET', :u, 200, 'ok', 5, :r) RETURNING id"
+                ),
+                {"s": source.source_id, "fp": f"sha256:{digest}", "u": list_url, "r": run_id},
+            ).scalar_one()
+            conn.execute(
+                text(
+                    "INSERT INTO acq_discovery_pages(attempt_id, run_id, channel, window_start, window_end, page, response_hash, refs, has_next, object_ref, expires_at) "
+                    "VALUES (:a, :r, 'notice', :d, :d, 2, :h, '[]'::jsonb, false, :obj, now() + interval '1 day')"
+                ),
+                {"a": att2, "r": run_id, "d": DAY, "h": f"sha256:{digest}", "obj": expected_ref},
+            )
+            conn.execute(text("UPDATE acq_discovery_pages SET expires_at = now() - interval '1 hour' WHERE attempt_id <> :a"), {"a": att2})
+    import time as _time
+    assert discovery.expire(database, store, deadline=_time.monotonic() + 10) == 1
+    assert store.get(expected_ref) == listing.body  # shared blob preserved!
+    with reqctx.use(reqctx.service("test-discovery-refcount")):
+        with database.tx() as conn:
+            conn.execute(text("UPDATE acq_discovery_pages SET expires_at = now() - interval '1 hour' WHERE attempt_id = :a"), {"a": att2})
+    assert discovery.expire(database, store, deadline=_time.monotonic() + 10) == 1
+    with pytest.raises(FileNotFoundError):
+        store.get(expected_ref)
+
