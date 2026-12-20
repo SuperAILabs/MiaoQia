@@ -19,6 +19,7 @@ from miaoqia.sdk.canon import (
 )
 from miaoqia.sdk.fingerprint import is_footnote_or_junk_lot_key
 from miaoqia.sdk.validation import evidence_links
+from miaoqia.sdk.zh import MAX_PLAUSIBLE_CNY
 
 from .spec_filter import is_valid_model_or_spec
 from ._common import (
@@ -108,6 +109,27 @@ def _is_unconfirmed_placeholder_lot(lot: object) -> bool:
     )
 
 
+_TOP_MONEY_FIELDS = ("budget", "max_price", "award_amount")
+_LOT_MONEY_FIELDS = ("budget", "max_price", "award_amount", "bid_bond", "document_fee")
+
+
+def _is_implausible_cny_money(obj: object) -> bool:
+    """Return True iff obj is a CNY (or untagged) money dict outside [0, MAX_PLAUSIBLE_CNY]."""
+    if not isinstance(obj, dict):
+        return False
+    cur = obj.get("currency")
+    if cur is not None and str(cur).strip() not in ("", "CNY"):
+        return False
+    raw_val = obj.get("value")
+    if raw_val is None:
+        return False
+    try:
+        dec = Decimal(str(raw_val).strip())
+    except (InvalidOperation, ValueError):
+        return False
+    return dec < 0 or dec > MAX_PLAUSIBLE_CNY
+
+
 def _merge_expanded_tender_lots(
     base_lots: list[dict],
     llm_lots: list[dict],
@@ -139,6 +161,9 @@ def _merge_expanded_tender_lots(
         lot_copy["lot_key"] = lkey
         lot_copy.pop("bid_results", None)
         lot_copy.pop("ending", None)
+        for mf in ("budget", "max_price", "bid_bond", "document_fee"):
+            if _is_implausible_cny_money(lot_copy.get(mf)):
+                lot_copy.pop(mf, None)
         valid_lots.append(lot_copy)
     if len(valid_lots) < 2:
         return None
@@ -271,6 +296,8 @@ def merge_verified_fact(
                 fields_added.append("amendment.changes")
 
     for field in _MERGEABLE_SCALAR_FIELDS:
+        if field in _TOP_MONEY_FIELDS and _is_implausible_cny_money(llm_fact.get(field)):
+            continue
         if field not in merged and field in llm_fact:
             merged[field] = copy.deepcopy(llm_fact[field])
             fields_added.append(field)
@@ -284,7 +311,12 @@ def merge_verified_fact(
             merged[field] = copy.deepcopy(llm_fact[field])
             fields_added.append(field)
 
-    if notice_type in ("award", "candidate") and "award_amount" not in merged and "award_amount" in llm_fact:
+    if (
+        notice_type in ("award", "candidate")
+        and "award_amount" not in merged
+        and "award_amount" in llm_fact
+        and not _is_implausible_cny_money(llm_fact.get("award_amount"))
+    ):
         merged["award_amount"] = copy.deepcopy(llm_fact["award_amount"])
         fields_added.append("award_amount")
 
@@ -534,6 +566,8 @@ def merge_verified_fact(
             for lf in _MERGEABLE_LOT_FIELDS:
                 if lf not in llm_lot:
                     continue
+                if lf in ("budget", "max_price", "bid_bond", "document_fee") and _is_implausible_cny_money(llm_lot.get(lf)):
+                    continue
                 if block_lot_money_graft and lf in ("budget", "max_price", "bid_bond", "document_fee"):
                     continue
                 if lf == "conditions":
@@ -644,7 +678,11 @@ def merge_verified_fact(
                             if cleaned_mi:
                                 tbr["awarded_items"] = cleaned_mi
                                 lot_meta_added.add("lots.bid_results.awarded_items")
-                        if "price" not in tbr and isinstance(match_lbr.get("price"), dict):
+                        if (
+                            "price" not in tbr
+                            and isinstance(match_lbr.get("price"), dict)
+                            and not _is_implausible_cny_money(match_lbr.get("price"))
+                        ):
                             tbr["price"] = copy.deepcopy(match_lbr["price"])
                             if isinstance(match_lbr.get("price_kind"), str):
                                 tbr["price_kind"] = match_lbr["price_kind"]
@@ -721,10 +759,17 @@ def merge_verified_fact(
                     if lot.get("ending") and any(br.get("is_winner") for br in lot.get("bid_results", [])):
                         valid_lots = False
                         break
+                    for mf in ("budget", "max_price", "bid_bond", "document_fee"):
+                        if _is_implausible_cny_money(lot.get(mf)):
+                            lot.pop(mf, None)
                     for br in lot.get("bid_results", []):
                         if br.get("stage") != notice_type:
                             valid_lots = False
                             break
+                        if _is_implausible_cny_money(br.get("price")):
+                            br.pop("price", None)
+                            br.pop("price_kind", None)
+                            br.pop("price_kind_prov", None)
                         if notice_type == "candidate" and br.get("is_winner"):
                             valid_lots = False
                             break
@@ -857,6 +902,8 @@ def extract_model_only_overlay(
         if not isinstance(val, dict) or not _is_model_prov_obj(val):
             continue
         if sf == "project_code" and _is_junk_project_code_merge(val):
+            continue
+        if sf in _TOP_MONEY_FIELDS and _is_implausible_cny_money(val):
             continue
         if sf == "award_amount":
             aw_raw = str(val.get("raw") or "")
@@ -1025,8 +1072,11 @@ def extract_model_only_overlay(
         lot_title = (lot.get("name") or {}).get("value") if isinstance(lot.get("name"), dict) else ""
         for lf in ("name", "budget", "max_price", "bid_bond", "document_fee"):
             lv = lot.get(lf)
-            if isinstance(lv, dict) and _is_model_prov_obj(lv):
-                ol[lf] = copy.deepcopy(lv)
+            if not (isinstance(lv, dict) and _is_model_prov_obj(lv)):
+                continue
+            if lf in ("budget", "max_price", "bid_bond", "document_fee") and _is_implausible_cny_money(lv):
+                continue
+            ol[lf] = copy.deepcopy(lv)
         if _is_inflated_total_investment_budget(ol.get("budget"), ol.get("max_price") or overlay.get("max_price"), str(lot_title or title_val)):
             ol.pop("budget", None)
 
@@ -1109,7 +1159,7 @@ def extract_model_only_overlay(
                     continue
                 stage = br.get("stage")
                 bidder_is_model = _is_model_prov_obj(br["bidder"])
-                price_is_model = _is_model_prov_obj(br.get("price"))
+                price_is_model = _is_model_prov_obj(br.get("price")) and not _is_implausible_cny_money(br.get("price"))
                 uscc_is_model = _is_model_prov_obj(br["bidder"].get("uscc_prov"))
                 raw_aitems = br.get("awarded_items") if isinstance(br.get("awarded_items"), list) else []
                 model_aitems = []
@@ -1175,6 +1225,11 @@ def sanitize_llm_only_fact(
         if "project_code" in sanitized:
             sanitized.pop("project_code", None)
             changed_fields.append("project_code")
+
+    for mf in _TOP_MONEY_FIELDS:
+        if _is_implausible_cny_money(sanitized.get(mf)):
+            sanitized.pop(mf, None)
+            changed_fields.append(mf)
 
     if isinstance(sanitized.get("award_amount"), dict):
         aw_raw = str(sanitized["award_amount"].get("raw") or "")
@@ -1253,6 +1308,10 @@ def sanitize_llm_only_fact(
                 lots_changed = True
                 continue
             lot_title = (lot.get("name") or {}).get("value") if isinstance(lot.get("name"), dict) else ""
+            for mf in _LOT_MONEY_FIELDS:
+                if _is_implausible_cny_money(lot.get(mf)):
+                    lot.pop(mf, None)
+                    lots_changed = True
             if _is_inflated_total_investment_budget(lot.get("budget"), lot.get("max_price") or sanitized.get("max_price"), str(lot_title or title_str)):
                 lot.pop("budget", None)
                 lots_changed = True
@@ -1317,6 +1376,11 @@ def sanitize_llm_only_fact(
                     if not isinstance(bname, str) or _is_junk_org_placeholder(bname) or is_junk_org_name(bname):
                         lots_changed = True
                         continue
+                    if _is_implausible_cny_money(br.get("price")):
+                        br.pop("price", None)
+                        br.pop("price_kind", None)
+                        br.pop("price_kind_prov", None)
+                        lots_changed = True
                     if isinstance(br.get("awarded_items"), list):
                         for ai in br["awarded_items"]:
                             if not isinstance(ai, dict):

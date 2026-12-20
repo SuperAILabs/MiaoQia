@@ -2576,3 +2576,87 @@ def test_wave20_junk_project_code_merge_footnote_lot_and_distinct_price_guard():
         },
     ])
     assert len(kept) == 2
+
+
+def test_llm_merge_and_overlay_drop_implausible_cny_money():
+    """Implausible > 50B CNY amounts must be stripped across merge/overlay/sanitize while valid CNY and non-CNY stay."""
+    from miaoqia_pack_procurement.extractors.llm_merge_policy import (
+        extract_model_only_overlay,
+        merge_verified_fact,
+        sanitize_llm_only_fact,
+    )
+
+    def _m(val: str, currency: str = "CNY", method: str = "model") -> dict:
+        return {
+            "value": val,
+            "currency": currency,
+            "raw": val,
+            "prov": {"method": method, "extractor": "proc.llm-cleaner@0.8.0", "confidence": 0.9, "evidence_ref": "ev_" + "a" * 26},
+        }
+
+    bad_award = _m("169892841500")
+    bad_lot_budget = _m("1906915037400")
+    bad_lot_max = _m("152445376900")
+    bad_price = _m("822500000000")
+    good_budget = _m("50000000000")  # exact 50B CNY boundary stays
+    good_usd = _m("90000000000", currency="USD")  # non-CNY stays
+
+    llm_fact = {
+        "notice_type": "award",
+        "title": {"value": "测试项目", "prov": {"method": "rule", "extractor": "proc.result-notice@0.2.32", "confidence": 0.95, "evidence_ref": "ev_" + "b" * 26}},
+        "award_amount": bad_award,
+        "budget": good_budget,
+        "max_price": good_usd,
+        "lots": [{
+            "lot_key": "1",
+            "budget": bad_lot_budget,
+            "max_price": bad_lot_max,
+            "bid_results": [{
+                "stage": "award",
+                "rank": 1,
+                "is_winner": True,
+                "bidder": {"name_raw": "测试供应商有限公司", "prov": {"method": "model", "extractor": "proc.llm-cleaner@0.8.0", "confidence": 0.9, "evidence_ref": "ev_" + "c" * 26}},
+                "price": bad_price,
+                "price_kind": "award",
+                "price_kind_prov": {"method": "model", "extractor": "proc.llm-cleaner@0.8.0", "confidence": 0.9, "evidence_ref": "ev_" + "c" * 26},
+            }],
+        }],
+    }
+
+    overlay = extract_model_only_overlay(llm_fact)
+    assert "award_amount" not in overlay
+    assert overlay["budget"]["value"] == "50000000000"
+    assert overlay["max_price"]["currency"] == "USD"
+    assert "budget" not in overlay["lots"][0]
+    assert "max_price" not in overlay["lots"][0]
+    assert "price" not in overlay["lots"][0]["bid_results"][0]
+    assert "price_kind" not in overlay["lots"][0]["bid_results"][0]
+
+    sanitized, _, changed = sanitize_llm_only_fact(llm_fact)
+    assert "award_amount" not in sanitized
+    assert "award_amount" in changed
+    assert sanitized["budget"]["value"] == "50000000000"
+    assert sanitized["max_price"]["currency"] == "USD"
+    assert "budget" not in sanitized["lots"][0]
+    assert "max_price" not in sanitized["lots"][0]
+    assert "price" not in sanitized["lots"][0]["bid_results"][0]
+    assert "lots" in changed
+
+    ev_map = {
+        "ev_" + "a" * 26: {"id": "ev_" + "a" * 26, "locator": {"block": 0, "start": 0, "end": 2}},
+        "ev_" + "b" * 26: {"id": "ev_" + "b" * 26, "locator": {"block": 0, "start": 0, "end": 2}},
+        "ev_" + "c" * 26: {"id": "ev_" + "c" * 26, "locator": {"block": 0, "start": 0, "end": 2}},
+    }
+    base_fact = {
+        "notice_type": "award",
+        "title": {"value": "测试项目", "prov": {"method": "rule", "extractor": "proc.result-notice@0.2.32", "confidence": 0.95, "evidence_ref": "ev_" + "b" * 26}},
+        "lots": [{"lot_key": "1"}],
+    }
+    merged, _, _ = merge_verified_fact(base_fact, {"ev_" + "b" * 26: ev_map["ev_" + "b" * 26]}, llm_fact, ev_map)
+    assert "award_amount" not in merged
+    assert merged["budget"]["value"] == "50000000000"
+    assert merged["max_price"]["currency"] == "USD"
+    assert "budget" not in merged["lots"][0]
+    assert "max_price" not in merged["lots"][0]
+    assert "price" not in merged["lots"][0]["bid_results"][0]
+
