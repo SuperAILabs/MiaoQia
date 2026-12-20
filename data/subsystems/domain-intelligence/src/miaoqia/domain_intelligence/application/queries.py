@@ -2291,27 +2291,31 @@ class Queries:
                 q_params,
             ).mappings().all()
 
-            missing_ev_fids = [
-                str(r["fact_id"])
+            def _valid_ev(raw: object) -> str | None:
+                return raw if (isinstance(raw, str) and _STRICT_EV_ID_RE.fullmatch(raw)) else None
+
+            missing_ev_pairs = [
+                (str(r["fact_id"]), int(r["fact_version"]))
                 for r in rows
                 if not (
-                    r["buyer_ev_ref"]
-                    or r["owner_ev_ref"]
-                    or r["title_ev_ref"]
-                    or r["amount_evidence_ref"]
+                    _valid_ev(r["buyer_ev_ref"])
+                    or _valid_ev(r["owner_ev_ref"])
+                    or _valid_ev(r["title_ev_ref"])
+                    or _valid_ev(r["amount_evidence_ref"])
                 )
             ]
             fallback_contents: dict[str, dict] = {}
-            if missing_ev_fids:
+            if missing_ev_pairs:
+                fb_fids = [fid for fid, _ in missing_ev_pairs]
+                fb_vers = [ver for _, ver in missing_ev_pairs]
                 fb_rows = conn.execute(
                     text("""
-                        SELECT df.id AS fact_id, dv.content AS content
-                        FROM dom_facts df
+                        SELECT dv.fact_id, dv.content AS content
+                        FROM unnest(CAST(:fids AS text[]), CAST(:vers AS int[])) AS req(fid, ver)
                         JOIN dom_fact_versions dv
-                          ON dv.fact_id = df.id AND dv.version = df.current_version
-                        WHERE df.id = ANY(CAST(:fids AS text[]))
+                          ON dv.fact_id = req.fid AND dv.version = req.ver
                     """),
-                    {"fids": missing_ev_fids},
+                    {"fids": fb_fids, "vers": fb_vers},
                 ).mappings().all()
                 fallback_contents = {
                     str(fr["fact_id"]): fr["content"]
@@ -2323,10 +2327,10 @@ class Queries:
         for r in rows:
             fid_str = str(r["fact_id"])
             ev_ref = (
-                r["buyer_ev_ref"]
-                or r["owner_ev_ref"]
-                or r["title_ev_ref"]
-                or r["amount_evidence_ref"]
+                _valid_ev(r["buyer_ev_ref"])
+                or _valid_ev(r["owner_ev_ref"])
+                or _valid_ev(r["title_ev_ref"])
+                or _valid_ev(r["amount_evidence_ref"])
                 or _first_valid_ev_ref(fallback_contents.get(fid_str) or {})
             )
             if not (isinstance(ev_ref, str) and _STRICT_EV_ID_RE.fullmatch(ev_ref)):

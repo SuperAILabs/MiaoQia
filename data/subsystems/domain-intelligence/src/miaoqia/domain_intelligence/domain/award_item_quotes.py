@@ -437,6 +437,17 @@ def evaluate_comparability(
                     "arithmetic_checked": True,
                     "arithmetic_consistent": True,
                 }
+            if is_placeholder_model and model_norm is None:
+                return {
+                    "unit_price_cny": total_price_cny,
+                    "unit_price_unit_norm": quantity_unit_norm,
+                    "unit_price_evidence_ref": total_price_evidence_ref,
+                    "price_basis": "explicit_qty1_item_total",
+                    "is_comparable_unit_price": False,
+                    "comparability_reason": "placeholder_model_custom",
+                    "arithmetic_checked": True,
+                    "arithmetic_consistent": True,
+                }
             return {
                 "unit_price_cny": total_price_cny,
                 "unit_price_unit_norm": quantity_unit_norm,

@@ -281,17 +281,34 @@ def _extract_deterministic_tables(doc: Document, ctx: ExtractionContext) -> list
 
             if any(k in entry for k in ("unit_price", "total_price", "brand", "model", "quantity")):
                 if "tax_regime" not in entry:
-                    for tax_txt in (up_hdr_text, tp_hdr_text, *(str((c or {}).get("text") or "") for c in row)):
-                        if not tax_txt:
+                    tax_cand_spans: list[Span | None] = []
+                    if (upc_t := cols.get("unit_price")) is not None:
+                        if upc_t < len(hdr_texts):
+                            tax_cand_spans.append(_span_for_cell(bidx, hdr_idx, upc_t, hdr_texts[upc_t]))
+                        if upc_t < len(row):
+                            tax_cand_spans.append(_span_for_cell(bidx, r, upc_t, str((row[upc_t] or {}).get("text") or "")))
+                    if (tpc_t := cols.get("total_price")) is not None:
+                        if tpc_t < len(hdr_texts):
+                            tax_cand_spans.append(_span_for_cell(bidx, hdr_idx, tpc_t, hdr_texts[tpc_t]))
+                        if tpc_t < len(row):
+                            tax_cand_spans.append(_span_for_cell(bidx, r, tpc_t, str((row[tpc_t] or {}).get("text") or "")))
+                    for ci, htxt in enumerate(hdr_texts):
+                        if ci < len(row) and any(k in htxt for k in ("税", "备注", "说明")):
+                            tax_cand_spans.append(_span_for_cell(bidx, r, ci, str((row[ci] or {}).get("text") or "")))
+                    for tax_sp in tax_cand_spans:
+                        if tax_sp is None or doc.quote(tax_sp.locator()) != tax_sp.text:
                             continue
+                        tax_txt = tax_sp.text
+                        regime: str | None = None
                         if re.search(r"(?:不含税|未税|除税|税前)", tax_txt):
-                            entry["tax_regime"] = "tax_excluded"
-                            break
-                        if re.search(r"(?:含\s*\d+(?:\.\d+)?\s*[%％]\s*(?:增值税|税)|(?:增值税)?税率\s*[:：]?\s*\d+(?:\.\d+)?\s*[%％])", tax_txt):
-                            entry["tax_regime"] = "vat_rate_stated"
-                            break
-                        if re.search(r"(?:含税|含增值税|包税)", tax_txt):
-                            entry["tax_regime"] = "tax_included"
+                            regime = "tax_excluded"
+                        elif re.search(r"(?:含\s*\d+(?:\.\d+)?\s*[%％]\s*(?:增值税|税)|(?:增值税)?税率\s*[:：]?\s*\d+(?:\.\d+)?\s*[%％])", tax_txt):
+                            regime = "vat_rate_stated"
+                        elif re.search(r"(?:含税|含增值税|包税)", tax_txt):
+                            regime = "tax_included"
+                        if regime is not None:
+                            entry["tax_regime"] = regime
+                            entry["tax_regime_prov"] = ctx.prov(tax_sp, 0.9)
                             break
                 _apply_arithmetic_guard(entry)
                 items.append(entry)
