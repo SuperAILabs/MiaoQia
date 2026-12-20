@@ -283,3 +283,59 @@ def test_contract_with_same_day_termination_and_retender_reopens_to_announced():
         },
     ]
     assert compute_project_stage(members_later_term) == "contracted"
+
+
+def test_contract_with_earlier_observed_tender_termination_and_retender_reopens_to_announced():
+    from miaoqia.domain_intelligence.domain.lifecycle import compute_project_stage
+
+    members = [
+        {
+            "id": "ntc_r1_contract",
+            "notice_type": "contract",
+            "title": {"value": "某医院设备采购项目第二包合同公告"},
+            "published_at": {"value": "2026-11-26T16:00:00Z"},
+        },
+        {
+            "id": "ntc_r1_tender",
+            "notice_type": "tender",
+            "title": {"value": "某医院设备采购项目竞争性谈判公告"},
+            "published_at": None,
+            "observed_at": "2026-11-27T08:21:34Z",
+            "lots": [
+                {
+                    "lot_key": "1",
+                    "deadlines": [{"type": "bid_submission", "at": {"value": "2026-12-01T01:30:00Z"}}],
+                }
+            ],
+        },
+        {
+            "id": "ntc_r1_term",
+            "notice_type": "termination",
+            "title": {"value": "某医院设备采购项目第二包终止公告"},
+            "published_at": {"value": "2026-12-04T03:04:36Z"},
+        },
+        {
+            "id": "ntc_r1_fail",
+            "notice_type": "failure",
+            "title": {"value": "某医院设备采购项目第三包废标公告"},
+            "published_at": {"value": "2026-12-04T03:04:36Z"},
+        },
+        {
+            "id": "ntc_r2_tender",
+            "notice_type": "tender",
+            "title": {"value": "某医院设备采购项目（二次）竞争性谈判公告"},
+            "published_at": {"value": "2026-12-04T09:19:08Z"},
+        },
+    ]
+    assert compute_project_stage(members) == "announced"
+
+    members_reclosed = [
+        *members,
+        {
+            "id": "ntc_r2_term",
+            "notice_type": "termination",
+            "title": {"value": "某医院设备采购项目（二次）终止公告"},
+            "published_at": {"value": "2026-12-05T00:00:00Z"},
+        },
+    ]
+    assert compute_project_stage(members_reclosed) == "contracted"

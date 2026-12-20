@@ -3204,3 +3204,55 @@ def test_multilot_conservation_checks_all_lots_and_flags_all_duplicate(gate_dbs)
         assert vs[0]["kind"] == "all_lot_duplicates_named_lots"
     finally:
         dom_db.close()
+
+
+def test_expected_summary_effective_amount_precedence():
+    from miaoqia.runtime_data.invariant_gate import _expected_summary_effective_amount_cny
+
+    assert (
+        _expected_summary_effective_amount_cny(
+            {
+                "budget": {"value": "6548294.85", "currency": "CNY"},
+                "candidate_rank1_amount_cny": 5821859.72,
+            },
+            "candidate_published",
+        )
+        == "6548294.85"
+    )
+    assert (
+        _expected_summary_effective_amount_cny(
+            {
+                "max_price": {"value": 897390000, "currency": "CNY"},
+                "candidate_rank1_amount_cny": 870826500,
+            },
+            "candidate_published",
+        )
+        == 897390000
+    )
+    assert (
+        _expected_summary_effective_amount_cny(
+            {"candidate_rank1_amount_cny": 5821859.72},
+            "candidate_published",
+        )
+        == 5821859.72
+    )
+    assert (
+        _expected_summary_effective_amount_cny(
+            {
+                "award_amount": {"value": "1200000.00", "currency": "CNY"},
+                "budget": {"value": "1500000.00", "currency": "CNY"},
+            },
+            "awarded",
+        )
+        == "1200000.00"
+    )
+    assert (
+        _expected_summary_effective_amount_cny(
+            {
+                "budget": {"value": "2000000.00", "currency": "CNY"},
+                "max_price": {"value": "1900000.00", "currency": "CNY"},
+            },
+            "announced",
+        )
+        == "2000000.00"
+    )

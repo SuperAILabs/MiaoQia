@@ -211,7 +211,7 @@ def active_retender_after_award_stage(members: list[dict]) -> str | None:
             reopen_dts.append(mdt)
     if not reopen_dts:
         return None
-    t_reopen = min(reopen_dts)
+    t_reopen = max(reopen_dts)
     if any(
         (
             (effective_member_type(m) in ("award", "contract", "acceptance") and dt >= t_reopen)

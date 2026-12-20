@@ -1049,7 +1049,7 @@ class Projection:
                         if p_eff is None and m_contents:
                             m_metas = [extract_search_metadata_fields(mc) for mc in m_contents if isinstance(mc, dict)]
                             pref_keys = (
-                                ("candidate_rank1_amount_cny", "budget_cny", "max_price_cny")
+                                ("budget_cny", "max_price_cny", "candidate_rank1_amount_cny")
                                 if stage_val == "candidate_published"
                                 else ("budget_cny", "max_price_cny")
                             )

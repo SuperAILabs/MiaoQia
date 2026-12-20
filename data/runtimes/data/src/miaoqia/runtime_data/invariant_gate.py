@@ -1873,6 +1873,28 @@ def _public_doc_key(kind: str, domain: str, obj_id: str) -> str:
     ).hexdigest()
 
 
+def _expected_summary_effective_amount_cny(sum_item: dict[str, Any], dos_stage: str | None) -> Any:
+    """Resolve summary effective amount using notice_projection.py precedence:
+    effective_amount_cny > (award_amount when awarded/contracted) > budget > max_price > award_amount > candidate_rank1_amount_cny (when candidate_published).
+    """
+    eff = sum_item.get("effective_amount_cny")
+    if eff is not None:
+        return eff
+    if dos_stage in {"awarded", "contracted"}:
+        aw_val = sum_item.get("award_amount")
+        if isinstance(aw_val, dict) and str(aw_val.get("currency") or "CNY").upper() == "CNY" and aw_val.get("value") is not None:
+            return aw_val.get("value")
+    for money_key in ("budget", "max_price", "award_amount"):
+        mval = sum_item.get(money_key)
+        if isinstance(mval, dict) and str(mval.get("currency") or "CNY").upper() == "CNY" and mval.get("value") is not None:
+            return mval.get("value")
+    if dos_stage == "candidate_published":
+        cr1 = sum_item.get("candidate_rank1_amount_cny")
+        if isinstance(cr1, (int, float)) and not isinstance(cr1, bool) and cr1 > 0:
+            return cr1
+    return None
+
+
 def check_inv07_parity_replay_and_smoke(
     dom_db,
     *,
@@ -2713,21 +2735,7 @@ def check_inv07_parity_replay_and_smoke(
                     failures.append(f"cross-surface project_stage mismatch for {pp_id}: search={hit_stage} summary={dos_stage}")
                     break
                 hit_eff = summary.get("project_effective_amount_cny")
-                dos_eff_raw = sum_item.get("effective_amount_cny")
-                if dos_eff_raw is None:
-                    aw_val = sum_item.get("award_amount")
-                    if isinstance(aw_val, dict) and str(aw_val.get("currency") or "CNY").upper() == "CNY" and aw_val.get("value") is not None:
-                        dos_eff_raw = aw_val.get("value")
-                if dos_eff_raw is None and dos_stage == "candidate_published":
-                    cr1 = sum_item.get("candidate_rank1_amount_cny")
-                    if isinstance(cr1, (int, float)) and not isinstance(cr1, bool) and cr1 > 0:
-                        dos_eff_raw = cr1
-                if dos_eff_raw is None:
-                    for money_key in ("budget", "max_price"):
-                        mval = sum_item.get(money_key)
-                        if isinstance(mval, dict) and str(mval.get("currency") or "CNY").upper() == "CNY" and mval.get("value") is not None:
-                            dos_eff_raw = mval.get("value")
-                            break
+                dos_eff_raw = _expected_summary_effective_amount_cny(sum_item, dos_stage)
                 try:
                     hit_eff_f = float(hit_eff) if hit_eff is not None else 0.0
                     dos_eff_f = float(dos_eff_raw) if dos_eff_raw is not None else 0.0
