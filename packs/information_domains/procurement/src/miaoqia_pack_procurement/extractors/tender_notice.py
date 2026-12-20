@@ -64,6 +64,7 @@ from ._common import (
     sanitize_lot_name,
     valid_code,
 )
+from miaoqia.sdk.canon.amount_policy import is_macro_total_investment_context
 from .table_grid import DOMTableGridParser, KvTableReader, _clean_kv_label
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
 
@@ -78,11 +79,9 @@ TIER1_BUDGET_LABELS = [
     "预计采购金额", "预算审核价",
 ]
 TIER2_BUDGET_LABELS = ["建安工程造价"]
-TIER3_BUDGET_LABELS = [
-    "项目估算价", "估算价", "工程概算", "项目概算",
-    "概算总投资", "概算投资", "总投资估算", "投资估算", "估算总投资", "项目总投资", "计划总投资", "总投资",
-]
-BUDGET_LABELS = [*TIER1_BUDGET_LABELS, *TIER2_BUDGET_LABELS, *TIER3_BUDGET_LABELS]
+TIER3_BUDGET_LABELS: list[str] = []
+# Macro parent capex labels (项目总投资/工程概算/投资估算) are dropped from tender budget slots in Wave B.
+BUDGET_LABELS = [*TIER1_BUDGET_LABELS, *TIER2_BUDGET_LABELS]
 MAX_PRICE_LABELS = [
     "最高投标限价", "最高报价限价", "最高总价限价", "最高限价", "招标控制价", "最高控制价", "控制价",
 ]
@@ -191,7 +190,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.24"
+    version = "0.5.25"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -318,29 +317,32 @@ class TenderNoticeExtractor:
             bgt_span, bgt_unit = find_labeled_money(doc, TIER3_BUDGET_LABELS, allow_multi_lot=True, target_lot_key=target_lot_key)
             bgt_is_macro = bgt_span is not None
         if bgt_span is not None and not is_unit_rate_price(bgt_span.text, block_prefix=block_clause_prefix_before_span(doc, bgt_span)) and (m := _extract_money_or_multi_lot(ctx, bgt_span, bgt_unit)) is not None:
-            reject_macro = False
-            if bgt_is_macro:
-                blk_txt = ""
-                if 0 <= bgt_span.block < len(doc.blocks):
-                    blk = doc.blocks[bgt_span.block]
-                    if blk.get("kind") == "table":
-                        rows = blk.get("rows") or []
-                        r_i, c_i = getattr(bgt_span, "row", None), getattr(bgt_span, "col", None)
-                        if r_i is not None and c_i is not None and 0 <= r_i < len(rows) and 0 <= c_i < len(rows[r_i]):
-                            blk_txt = rows[r_i][c_i].get("text") or ""
-                    else:
-                        blk_txt = blk.get("text") or ""
-                pre = blk_txt[max(0, bgt_span.char_start - 24) : bgt_span.char_start]
-                post = blk_txt[bgt_span.char_end : bgt_span.char_end + 24]
-                if "总投资" in pre or "其中" in post:
-                    reject_macro = True
-                elif max_price_obj is not None:
-                    try:
-                        mp_val = Decimal(str(max_price_obj["value"]))
-                        if mp_val > 0 and Decimal(str(m["value"])) > mp_val * Decimal("2"):
-                            reject_macro = True
-                    except Exception:
-                        pass
+            label_txt = ""
+            blk_txt = ""
+            if 0 <= bgt_span.block < len(doc.blocks):
+                blk = doc.blocks[bgt_span.block]
+                if blk.get("kind") == "table":
+                    rows = blk.get("rows") or []
+                    r_i, c_i = getattr(bgt_span, "row", None), getattr(bgt_span, "col", None)
+                    if r_i is not None and c_i is not None and 0 <= r_i < len(rows) and 0 <= c_i < len(rows[r_i]):
+                        label_txt = " ".join(
+                            (rows[r_i][prev_c].get("text") or "").strip()
+                            for prev_c in range(max(0, c_i - 2), c_i)
+                            if isinstance(rows[r_i][prev_c], dict)
+                        )
+                        blk_txt = rows[r_i][c_i].get("text") or ""
+                else:
+                    blk_txt = blk.get("text") or ""
+            pre = blk_txt[max(0, bgt_span.char_start - 32) : bgt_span.char_start]
+            post = blk_txt[bgt_span.char_end : bgt_span.char_end + 24]
+            reject_macro = is_macro_total_investment_context(label_txt, pre, post)
+            if not reject_macro and bgt_is_macro and max_price_obj is not None:
+                try:
+                    mp_val = Decimal(str(max_price_obj["value"]))
+                    if mp_val > 0 and Decimal(str(m["value"])) > mp_val * Decimal("2"):
+                        reject_macro = True
+                except Exception:
+                    pass
             if not reject_macro and not is_implausible_service_budget(m, title.text, max_price_obj):
                 fact["budget"] = m
         loc_span = find_region_span(doc, buyer_span=buyer_span)
@@ -1294,7 +1296,14 @@ class TenderNoticeExtractor:
             fee_col = next((i for i, h in enumerate(norm_header) if "招标文件售价" in h), None)
             bond_col = next((i for i, h in enumerate(norm_header) if "投标保证金" in h), None)
             bond_unit = "万元" if bond_col is not None and "万元" in norm_header[bond_col] else "元"
-            lot_budget_col = next((i for i, h in enumerate(norm_header) if any(k in h for k in ("标包金额", "预算金额", "预计金额", "采购金额", "采购预算", "估算价", "概算"))), None)
+            lot_budget_col = next(
+                (
+                    i for i, h in enumerate(norm_header)
+                    if any(k in h for k in ("标包金额", "预算金额", "预计金额", "采购金额", "采购预算"))
+                    and not is_macro_total_investment_context(h)
+                ),
+                None,
+            )
             lot_budget_unit = (
                 "亿元" if lot_budget_col is not None and "亿元" in norm_header[lot_budget_col]
                 else ("万元" if lot_budget_col is not None and "万元" in norm_header[lot_budget_col] else ("元" if lot_budget_col is not None and "元" in norm_header[lot_budget_col] else None))

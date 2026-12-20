@@ -337,23 +337,10 @@ def is_reagent_sub_1k_unit_price(money_obj: dict | None, text: str) -> bool:
 
 
 def is_implausible_service_budget(money_obj: dict | None, title: str, max_price_obj: dict | None = None) -> bool:
-    """Reject >= 500M CNY parent project total investments attached to pure supervision/consulting/design budgets."""
-    if not isinstance(money_obj, dict) or money_obj.get("currency") != "CNY":
-        return False
-    if not is_pure_ancillary_title(title or ""):
-        return False
-    try:
-        from decimal import Decimal
-        bval = Decimal(str(money_obj["value"]))
-        if bval < Decimal("500000000"):
-            return False
-        if isinstance(max_price_obj, dict) and max_price_obj.get("currency") == "CNY":
-            mp = Decimal(str(max_price_obj["value"]))
-            if mp > 0 and bval <= mp * Decimal("5"):
-                return False
-        return True
-    except Exception:
-        return False
+    """Delegate >= 500M CNY ancillary total-investment guard to the shared SDK NoticeAmountSlotPolicy."""
+    from miaoqia.sdk.canon.amount_policy import is_implausible_service_budget as _sdk_is_implausible
+
+    return _sdk_is_implausible(money_obj, title, max_price_obj)
 
 
 def block_clause_prefix_before_span(doc: Document, span: Span, max_chars: int = 36) -> str:

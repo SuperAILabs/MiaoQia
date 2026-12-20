@@ -330,11 +330,11 @@ def _infer_table_money_unit(doc: Document, span) -> str | None:
     return next(iter(matched_units)) if len(matched_units) == 1 else None
 
 
-_TOTAL_INVESTMENT_CONTEXT_RE = re.compile(
-    r"(?:项目总投资|工程总投资|计划总投资|批复总投资|估算总投资|概算总投资|投资总额|总投资)"
-)
-_SELF_BUDGET_CONTEXT_RE = re.compile(
-    r"(?:本次招标|本标段|本项目采购|合同估算价|最高限价|招标控制价|预算金额|采购预算|招标预算)"
+from miaoqia.sdk.canon.amount_policy import (
+    MACRO_TOTAL_INVESTMENT_RE as _TOTAL_INVESTMENT_CONTEXT_RE,
+    SELF_BUDGET_SCOPE_RE as _SELF_BUDGET_CONTEXT_RE,
+    is_inflated_macro_budget_vs_max_price as _is_inflated_macro_budget,
+    is_macro_total_investment_context as _is_macro_total_inv_ctx,
 )
 
 
@@ -364,7 +364,7 @@ def _span_prefix_text(doc: Document, span) -> str:
 
 def _span_is_parent_total_investment(doc: Document, span) -> bool:
     prefix = _span_prefix_text(doc, span)
-    return bool(_TOTAL_INVESTMENT_CONTEXT_RE.search(prefix) and not _SELF_BUDGET_CONTEXT_RE.search(prefix))
+    return _is_macro_total_inv_ctx("", prefix)
 
 
 
@@ -1576,20 +1576,10 @@ def verify_model_extraction(
         or ((base_fact or {}).get("title") or {}).get("value")
         or ""
     )
-    if _is_inflated_total_investment_budget(fact.get("budget"), fact.get("max_price"), title_str_for_budget):
+    if _is_inflated_macro_budget(fact.get("budget"), fact.get("max_price"), title_str_for_budget):
         fact.pop("budget", None)
         _warn(warnings, "UNVERIFIED_MODEL_TOTAL_INVESTMENT", "/budget",
-              "附属服务类公告候选预算显著高于最高限价，疑似母项目总投资已忽略")
-    elif isinstance(fact.get("budget"), dict) and isinstance(fact.get("max_price"), dict):
-        b_raw = str(fact["budget"].get("raw") or "")
-        if re.search(r"总投资|工程概算|项目概算|概算投资|投资估算", b_raw) and not re.search(r"本次招标|本标段", b_raw):
-            try:
-                if Decimal(str(fact["max_price"]["value"])) > 0 and Decimal(str(fact["budget"]["value"])) > Decimal(str(fact["max_price"]["value"])) * Decimal("2"):
-                    fact.pop("budget", None)
-                    _warn(warnings, "UNVERIFIED_MODEL_TOTAL_INVESTMENT", "/budget",
-                          "宏观概算/总投资显著高于最高限价（>2倍），已忽略")
-            except (InvalidOperation, KeyError, TypeError):
-                pass
+              "候选预算显著高于最高限价或属于宏观概算/总投资，已忽略")
 
     if (parsed_pub := _verify_instant(
         doc, staged, candidate.get("published_at_quote"), _hint_block(candidate, "published_at"),
@@ -1936,12 +1926,12 @@ def verify_model_extraction(
                 or ((base_fact or {}).get("title") or {}).get("value")
                 or ""
             )
-            if _is_inflated_total_investment_budget(
+            if _is_inflated_macro_budget(
                 lot_obj.get("budget"), lot_obj.get("max_price") or fact.get("max_price"), title_str_lot
             ):
                 lot_obj.pop("budget", None)
                 _warn(warnings, "UNVERIFIED_MODEL_TOTAL_INVESTMENT", f"{lot_path}/budget",
-                      "附属服务类标段候选预算显著高于最高限价，疑似母项目总投资已忽略")
+                      "标段候选预算显著高于最高限价或属于宏观概算/总投资，已忽略")
 
             eval_m = raw_lot.get("evaluation_method")
             if isinstance(eval_m, str) and eval_m in VALID_EVALUATION_METHODS:

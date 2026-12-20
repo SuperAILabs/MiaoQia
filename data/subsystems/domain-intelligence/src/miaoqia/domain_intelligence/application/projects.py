@@ -547,13 +547,17 @@ def _is_inflated_member_budget(m: dict) -> bool:
         return False
     if _LOT1_OR_UNIT_RAW_RE.search(_raw_money_text(raw_mp)):
         return False
-    if b_dec > mp_dec * Decimal("1.5"):
-        return True
-    if _TOTAL_INVEST_RAW_RE.search(_raw_money_text(raw_b)) and b_dec > mp_dec * Decimal("1.05"):
-        return True
-    if _member_norm_proc_cat(m) == "works" and b_dec > mp_dec * Decimal("1.15"):
-        return True
-    return False
+    from miaoqia.sdk.canon.amount_policy import should_prefer_max_price as _sdk_should_prefer_max_price
+
+    return _sdk_should_prefer_max_price(
+        b_dec,
+        mp_dec,
+        budget_raw=_raw_money_text(raw_b),
+        mp_raw=_raw_money_text(raw_mp),
+        norm_proc_cat=_member_norm_proc_cat(m),
+        total_lots=1,
+        max_price_is_full_project=True,
+    )
 
 
 def _is_inflated_notice_budget_vs_lot(m: dict) -> bool:

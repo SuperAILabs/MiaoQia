@@ -600,17 +600,19 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
         if isinstance(fact.get("buyer"), dict) and isinstance(fact["buyer"].get("org_id"), str) and fact["buyer"]["org_id"]:
             display["buyer_org_id"] = fact["buyer"]["org_id"]
 
-        # Display amount: budget first, then max_price (preferring control price when single-lot budget is inflated/total-investment, without mutating fields.budget).
+        # Display amount: budget first, then max_price via shared SDK NoticeAmountSlotPolicy (without mutating fields.budget).
+        from miaoqia.sdk.canon.amount_policy import should_prefer_max_price as _sdk_should_prefer_max_price
+
         prefer_max_price = (
-            single_lot
-            and b_dec is not None
-            and m_dec is not None
-            and m_dec >= Decimal("10000")
-            and not _LOT1_OR_UNIT_RAW_RE.search(_raw_money_text(raw_max_price))
-            and (
-                b_dec > m_dec * Decimal("1.5")
-                or (bool(_TOTAL_INVEST_RAW_RE.search(_raw_money_text(raw_budget))) and b_dec > m_dec * Decimal("1.05"))
-                or (proc_cat == "works" and b_dec > m_dec * Decimal("1.15"))
+            not _LOT1_OR_UNIT_RAW_RE.search(_raw_money_text(raw_max_price))
+            and _sdk_should_prefer_max_price(
+                b_dec,
+                m_dec,
+                budget_raw=_raw_money_text(raw_budget),
+                mp_raw=_raw_money_text(raw_max_price),
+                norm_proc_cat=proc_cat,
+                total_lots=1 if single_lot else 2,
+                max_price_is_full_project=single_lot or fact.get("max_price") is not None,
             )
         )
         disp_money = raw_max_price if prefer_max_price else (

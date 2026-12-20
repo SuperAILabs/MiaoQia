@@ -1310,3 +1310,55 @@ def test_b2_two_grain_org_queries_award_history_stats_and_brands(plane):
         assert meta_ge["latest_recorded_at"] == ts_ge  # ignores tender-only ts_ge_ten
 
 
+def test_ws4_amount_slot_policy_and_multilot_prefer_max_price():
+    """WS4: NoticeAmountSlotPolicy blocks KV macro total investment, enables full-project multi-lot prefer_max_price, and passes categories."""
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_fact_amounts_cny
+    from miaoqia.sdk.canon.amount_policy import NoticeAmountSlotPolicy
+
+    # 1) KV-table label '项目总投资' rejected even with empty cell prefix and no max_price.
+    assert NoticeAmountSlotPolicy.is_macro_total_investment_context("项目总投资", "", "") is True
+    assert NoticeAmountSlotPolicy.is_macro_total_investment_context("工程概算", "", "") is True
+    assert NoticeAmountSlotPolicy.is_macro_total_investment_context("本次招标预算金额", "", "") is False
+
+    # 2) Multi-lot project with top-level full-project max_price prefers 718M over inflated 1.081B budget.
+    ml_fact = {
+        "id": "pp_01M91CEE4N7KZ9QF8PDT2DT52R",
+        "title": {"value": "某市政配套道路建设工程项目"},
+        "procurement_category": "works",
+        "budget": {"value": "1081000000", "currency": "CNY", "raw": "项目总投资108100万元"},
+        "max_price": {"value": "718000000", "currency": "CNY", "raw": "71800万元"},
+        "lots": [
+            {"lot_key": "1", "name": {"value": "标段一"}},
+            {"lot_key": "2", "name": {"value": "标段二"}},
+        ],
+    }
+    amts = extract_fact_amounts_cny(ml_fact)
+    assert amts["effective_amount_cny"] == 718000000.0
+
+    # 3) Multi-lot project where max_price comes from only 1 lot (NOT full project) must NOT override project budget.
+    partial_mp_fact = {
+        "id": "pp_01WS4PARTIALMP000000000000",
+        "title": {"value": "某医院设备采购项目"},
+        "procurement_category": "goods",
+        "budget": {"value": "5000000", "currency": "CNY", "raw": "500万元"},
+        "lots": [
+            {"lot_key": "1", "max_price": {"value": "2000000", "currency": "CNY", "raw": "200万元"}},
+            {"lot_key": "2"},
+        ],
+    }
+    amts2 = extract_fact_amounts_cny(partial_mp_fact)
+    assert amts2["effective_amount_cny"] == 5000000.0
+
+    # 4) Category collector feeds subject_categories + item gov-procurement-catalog (no empty ()).
+    cat_fact = {
+        "id": "ntc_01WS4CATS00000000000000001",
+        "notice_type": "tender",
+        "title": {"value": "某园区综合配套改造"},
+        "budget": {"value": "12000000", "currency": "CNY"},
+        "max_price": {"value": "10000000", "currency": "CNY"},
+        "lots": [{"lot_key": "1", "items": [{"categories": [{"scheme": "gov-procurement-catalog", "code": "B01010000"}]}]}],
+    }
+    amts3 = extract_fact_amounts_cny(cat_fact)
+    assert amts3["effective_amount_cny"] == 10000000.0
+
+

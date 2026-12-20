@@ -615,16 +615,9 @@ def _is_implausible_unit_max_price(max_price: dict, budget: dict | None) -> bool
 
 
 def _is_inflated_total_investment_budget(budget: dict | None, max_price: dict | None, title_val: str) -> bool:
-    if not isinstance(budget, dict) or not isinstance(max_price, dict):
-        return False
-    if budget.get("currency") != "CNY" or max_price.get("currency") != "CNY":
-        return False
-    if not _canon.is_service_budget_title(title_val or ""):
-        return False
-    try:
-        return Decimal(str(max_price["value"])) > 0 and Decimal(str(budget["value"])) > Decimal(str(max_price["value"])) * Decimal("20")
-    except (InvalidOperation, KeyError, TypeError):
-        return False
+    from miaoqia.sdk.canon.amount_policy import is_inflated_macro_budget_vs_max_price
+
+    return is_inflated_macro_budget_vs_max_price(budget, max_price, title_val)
 
 
 def _collect_text_and_fact_amounts(texts: list[str], facts: list[dict | None]) -> list[Decimal]:

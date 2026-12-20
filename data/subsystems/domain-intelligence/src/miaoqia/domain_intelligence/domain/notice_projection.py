@@ -51,7 +51,11 @@ def _clean_lot_name(raw: str | None) -> str | None:
     if not s or _canon.is_junk_lot_name(s):
         return None
     return s
-_TOTAL_INVEST_RAW_RE = re.compile(r"总投资|概算总投资")
+from miaoqia.sdk.canon.amount_policy import (
+    MACRO_TOTAL_INVESTMENT_RE as _TOTAL_INVEST_RAW_RE,
+    is_implausible_service_budget as _sdk_is_implausible_service_budget,
+    should_prefer_max_price as _sdk_should_prefer_max_price,
+)
 _RESULT_AMEND_TITLE_RE = re.compile(r"(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告")
 _LOT1_OR_UNIT_RAW_RE = re.compile(r"^\s*(?:标包|包|标段|分包|第)\s*[1一]|单价")
 _SMALL_FACILITY_TITLE_RE = re.compile(r"学校|中学|小学|幼儿园|运动场|操场|村|社区|厕所|公厕|路灯|食堂|宿舍")
@@ -616,13 +620,7 @@ def _is_pure_ancillary_title(title: str) -> bool:
 
 
 def _is_implausible_service_budget(val: Decimal | None, title: str, max_price: Decimal | None = None) -> bool:
-    if val is None or val < _SERVICE_BUDGET_OUTLIER_CNY:
-        return False
-    if not _is_pure_ancillary_title(title):
-        return False
-    if max_price is not None and max_price > Decimal(0) and val <= max_price * Decimal(5):
-        return False
-    return True
+    return _sdk_is_implausible_service_budget(val, title, max_price)
 
 
 def _is_implausible_small_facility_amount(val: Decimal | None, title: str) -> bool:
@@ -688,8 +686,8 @@ def _derive_budget_cny(fact: dict) -> Decimal | None:
             if _TOTAL_INVEST_RAW_RE.search(raw_b_text) and val > max_price * Decimal("1.05"):
                 return None
             if (
-                re.search(r"总投资|工程概算|项目概算|概算投资|投资估算", raw_b_text)
-                and not re.search(r"本次招标|本标段", raw_b_text)
+                _TOTAL_INVEST_RAW_RE.search(raw_b_text)
+                and not re.search(r"本次招标|本标段|本包", raw_b_text)
                 and val > max_price * Decimal("2")
             ):
                 return None
@@ -2428,23 +2426,46 @@ def _valid_project_cny(raw: object) -> float | None:
     return round(val, 2)
 
 
+def _collect_fact_categories(fact: dict) -> tuple[list[str], set[str]]:
+    """Shared category collector mirroring extract_notice_current so extract_fact_amounts_cny never passes ()."""
+    cats: list[str] = []
+    seen_cats: set[str] = set()
+    lot_proc_cats: set[str] = set()
+    for sc in fact.get("subject_categories") or []:
+        if isinstance(sc, dict) and isinstance(sc.get("category"), dict):
+            _add_unique(cats, seen_cats, sc["category"].get("code"))
+    for lot in fact.get("lots") or []:
+        if not isinstance(lot, dict):
+            continue
+        lcat = lot.get("procurement_category")
+        if isinstance(lcat, str) and lcat.strip():
+            lot_proc_cats.add(lcat.strip())
+        for item in lot.get("items") or []:
+            if isinstance(item, dict):
+                for cat in item.get("categories") or []:
+                    if isinstance(cat, dict):
+                        code_val = cat.get("code")
+                        _add_unique(cats, seen_cats, code_val)
+                        if cat.get("scheme") == "gov-procurement-catalog" and isinstance(code_val, str):
+                            pcat_mapped, subj_mapped = _canon.classify_catalog_code(code_val)
+                            if pcat_mapped:
+                                lot_proc_cats.add(pcat_mapped)
+                            for sc_mapped in subj_mapped:
+                                _add_unique(cats, seen_cats, sc_mapped)
+    return cats, lot_proc_cats
+
+
 def extract_fact_amounts_cny(fact: dict, *, norm_proc_cat: str | None = None) -> dict[str, float]:
     """Lightweight SSOT extractor for normalized CNY amounts without full metadata parsing."""
     lots_list = fact.get("lots") if isinstance(fact.get("lots"), list) else []
     if norm_proc_cat is None:
+        cats, lot_cats = _collect_fact_categories(fact)
         raw_proc_cat = fact.get("procurement_category")
-        if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()):
-            lot_cats = {
-                lot["procurement_category"].strip()
-                for lot in lots_list
-                if isinstance(lot, dict)
-                and isinstance(lot.get("procurement_category"), str)
-                and lot["procurement_category"].strip()
-            }
-            if len(lot_cats) == 1:
-                raw_proc_cat = next(iter(lot_cats))
+        if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()) and len(lot_cats) == 1:
+            raw_proc_cat = next(iter(lot_cats))
         title_str = strip_html_tags(_text_value(fact.get("title")) or "").strip()
-        norm_proc_cat = _normalize_procurement_category(raw_proc_cat, title_str, ())
+        cats = _filter_blocked_categories(cats, title_str)
+        norm_proc_cat = _normalize_procurement_category(raw_proc_cat, title_str, cats)
 
     out: dict[str, float] = {}
     budget_val = _quantize_cny(_derive_budget_cny(fact))
@@ -2464,16 +2485,21 @@ def extract_fact_amounts_cny(fact: dict, *, norm_proc_cat: str | None = None) ->
     mp_raw = _raw_money_text(fact.get("max_price")) or (
         _raw_money_text(lots_list[0].get("max_price")) if len(lots_list) == 1 and isinstance(lots_list[0], dict) else ""
     )
+    non_all_lots = [l for l in lots_list if isinstance(l, dict) and l.get("lot_key") != "all"]
+    mp_is_full_project = (
+        fact.get("max_price") is not None
+        or (bool(non_all_lots) and all(isinstance(l.get("max_price"), dict) for l in non_all_lots))
+    )
     prefer_max_price = (
-        len(lots_list) <= 1
-        and budget_val is not None
-        and max_price_val is not None
-        and max_price_val >= 10000.0
-        and not _LOT1_OR_UNIT_RAW_RE.search(mp_raw)
-        and (
-            budget_val > max_price_val * 1.5
-            or (bool(_TOTAL_INVEST_RAW_RE.search(budget_raw)) and budget_val > max_price_val * 1.05)
-            or (norm_proc_cat == "works" and budget_val > max_price_val * 1.15)
+        not _LOT1_OR_UNIT_RAW_RE.search(mp_raw)
+        and _sdk_should_prefer_max_price(
+            budget_val,
+            max_price_val,
+            budget_raw=budget_raw,
+            mp_raw=mp_raw,
+            norm_proc_cat=norm_proc_cat,
+            total_lots=len(non_all_lots) or len(lots_list) or 1,
+            max_price_is_full_project=mp_is_full_project,
         )
     )
     cand_rank1_val = _quantize_cny(derive_candidate_rank1_amount_cny(fact))
@@ -2514,7 +2540,13 @@ def derive_project_effective_amount_cny(
     p_eff = _valid_project_cny(extract_fact_amounts_cny(project_doc).get("effective_amount_cny"))
     if p_eff is not None or not member_contents:
         return p_eff
-    m_metas = [extract_fact_amounts_cny(mc) for mc in member_contents if isinstance(mc, dict)]
+    from .lifecycle import notice_timeline_sort_key
+
+    sorted_members = sorted(
+        (mc for mc in member_contents if isinstance(mc, dict)),
+        key=notice_timeline_sort_key,
+    )
+    m_metas = [extract_fact_amounts_cny(mc) for mc in sorted_members]
     pref_keys = (
         ("budget_cny", "max_price_cny", "candidate_rank1_amount_cny")
         if project_doc.get("stage") == "candidate_published"
