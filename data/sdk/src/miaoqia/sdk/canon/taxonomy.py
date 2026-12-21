@@ -1315,9 +1315,14 @@ def classify_project_scope_from_title(title: str | None) -> str:
 
 def is_ancillary_engineering_split_title(title: str | None) -> bool:
     """Return True when title describes ancillary construction consulting/survey/design/supervision/audit/study scope."""
-    t = title or ""
+    if classify_project_scope_from_title(title) != "main":
+        return True
     rules = _compiled().pcat
-    if not (_contains_any(t, rules.subproject_ancillary_prefixes) or "可研" in t or "可行性研究" in t):
+    t = _strip_leading_agency_prefix(
+        _strip_institutional_suffixes(_classification_subject_title(title or ""), rules),
+        rules,
+    )
+    if "可研" not in t and "可行性研究" not in t:
         return False
     epc_tail_svc = _has_epc_tail_service(
         t,

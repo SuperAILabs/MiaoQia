@@ -2402,3 +2402,149 @@ def test_pre_r32_same_day_other_lot_rebid_and_candidate_amendment():
     assert derive_lot_status(cxq_members, {"ending_type": "failed_bid"}) == "open"
     assert compute_project_stage(cxq_members) == "announced"
 
+
+def test_prer33_post_award_failure_and_post_termination_award_reopen():
+    from datetime import datetime, timezone
+    from miaoqia.domain_intelligence.domain.lifecycle import compute_project_stage, split_active_round
+
+    d_t1 = datetime(2026, 11, 16, 0, 0, tzinfo=timezone.utc)
+    d_f1 = datetime(2026, 11, 16, 17, 27, tzinfo=timezone.utc)
+    m_aw = {
+        **_base_fact(notice_type="award", title="某太阳能提灌站项目管网延伸工程（施工一个标段）"),
+        "published_at": d_t1.isoformat(),
+        "observed_at": d_t1.isoformat(),
+    }
+    m_fail = {
+        **_base_fact(notice_type="failure", title="某太阳能提灌站项目管网延伸工程（施工一个标段）"),
+        "published_at": d_f1.isoformat(),
+        "observed_at": d_f1.isoformat(),
+    }
+    assert compute_project_stage([m_aw, m_fail]) == "failed"
+
+    d_term = datetime(2026, 11, 27, 9, 46, tzinfo=timezone.utc)
+    d_aw2 = datetime(2026, 12, 21, 4, 53, tzinfo=timezone.utc)
+    m_term = {
+        **_base_fact(notice_type="termination", title="某单位数字消防服务平台（二期）终止公告"),
+        "published_at": d_term.isoformat(),
+        "observed_at": d_term.isoformat(),
+    }
+    m_aw2 = {
+        **_base_fact(notice_type="award", title="宁波国咨工程造价咨询有限公司关于某单位数字消防服务平台（二期）中标(成交)结果公告"),
+        "published_at": d_aw2.isoformat(),
+        "observed_at": d_aw2.isoformat(),
+    }
+    _, round_active = split_active_round([m_term, m_aw2])
+    assert [m["id"] for m in round_active] == [m_aw2["id"]]
+    assert compute_project_stage([m_term, m_aw2]) == "awarded"
+
+    # Same-day rebid termination must NOT be overridden by same-day rebid tender when t_end_is_rebid=True
+    d_same = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    m_t_r2 = {
+        **_base_fact(notice_type="tender", title="某项目（二次）公开招标公告"),
+        "published_at": d_same.isoformat(),
+        "observed_at": d_same.isoformat(),
+    }
+    m_term_r2 = {
+        **_base_fact(notice_type="termination", title="某项目（二次）终止公告"),
+        "published_at": d_same.isoformat(),
+        "observed_at": d_same.isoformat(),
+    }
+    assert compute_project_stage([m_t_r2, m_term_r2]) == "terminated"
+
+
+def test_prer33_explicit_lot_total_beats_partial_item_sum_and_mirror_award_dedup():
+    # 1) Explicit br_price=886,000 must NOT be overwritten by partial representative items_sum=794,850 (ratio 0.897)
+    fact_partial = {
+        "id": "ntc_partial_lot",
+        "version": 1,
+        "notice_type": "award",
+        "published_at": {"value": "2026-12-01T02:00:00Z"},
+        "observed_at": "2026-12-01T02:10:00Z",
+        "recorded_at": "2026-12-01T02:10:00Z",
+        "title": {"value": "某采购项目中标公告"},
+        "lots": [
+            {
+                "lot_key": "2",
+                "name": {"value": "第二包"},
+                "bid_results": [
+                    {
+                        "is_winner": True,
+                        "bidder": {"name_raw": "郑州潼之峻商贸有限公司"},
+                        "price": {"value": "886000", "currency": "CNY"},
+                        "price_kind": "total",
+                        "awarded_items": [
+                            {"name": {"value": "设备A"}, "total_price": {"value": "447850", "currency": "CNY"}},
+                            {"name": {"value": "设备B"}, "total_price": {"value": "347000", "currency": "CNY"}},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    rows_p = extract_award_lines(fact_partial, source_id="henan-government-procurement-home", cluster_id="pcl_p")
+    assert len(rows_p) == 1
+    assert rows_p[0]["effective_amount_cny"] == Decimal("886000.00")
+    assert rows_p[0]["allocation_method"] == "lot_total"
+
+    # 2) Pass A: Cross-lot_key_norm identical multi-row mirror across distinct fact_ids -> exact 1x
+    common_brs = [
+        {"is_winner": True, "bidder": {"name_raw": "南京博森科技有限公司"}, "price": {"value": "694965", "currency": "CNY"}, "price_kind": "total"},
+        {"is_winner": True, "bidder": {"name_raw": "南京博森科技有限公司"}, "price": {"value": "394530", "currency": "CNY"}, "price_kind": "total"},
+    ]
+    fa = {
+        "id": "ntc_mir_a", "version": 1, "notice_type": "award",
+        "published_at": {"value": "2026-12-01T02:00:00Z"},
+        "observed_at": "2026-12-01T02:10:00Z", "recorded_at": "2026-12-01T02:10:00Z",
+        "title": {"value": "JSZC项目采购包1中标公告"},
+        "lots": [{"lot_key": "1", "name": {"value": "采购包1"}, "bid_results": common_brs}],
+    }
+    fb = {
+        "id": "ntc_mir_b", "version": 1, "notice_type": "award",
+        "published_at": {"value": "2026-12-01T02:05:00Z"},
+        "observed_at": "2026-12-01T02:15:00Z", "recorded_at": "2026-12-01T02:15:00Z",
+        "title": {"value": "JSZC项目采购包2中标公告"},
+        "lots": [{"lot_key": "2", "name": {"value": "采购包2"}, "bid_results": common_brs}],
+    }
+    raw_mir = (
+        extract_award_lines(fa, source_id="nanjing-ggzy", cluster_id="pcl_mir")
+        + extract_award_lines(fb, source_id="nanjing-ggzy", cluster_id="pcl_mir")
+    )
+    res_mir = resolve_cluster_line_activity(raw_mir)
+    act_mir = [r for r in res_mir if r["is_stage_active"]]
+    assert len(act_mir) == 2
+    assert sum(r["effective_amount_cny"] for r in act_mir) == Decimal("1089495.00")
+
+    # 3) Pass B: Collapsed summary '1' overlapping >=2 explicit lot winners preserves unique Lot-1 row
+    f_sum = {
+        "id": "ntc_sum", "version": 1, "notice_type": "award",
+        "published_at": {"value": "2026-12-02T01:00:00Z"},
+        "observed_at": "2026-12-02T01:10:00Z", "recorded_at": "2026-12-02T01:10:00Z",
+        "title": {"value": "某多包项目中标公告"},
+        "lots": [{"lot_key": "1", "bid_results": [
+            {"is_winner": True, "bidder": {"name_raw": "唯一包1公司"}, "price": {"value": "989600", "currency": "CNY"}, "price_kind": "total"},
+            {"is_winner": True, "bidder": {"name_raw": "广西桂测科技有限公司"}, "price": {"value": "958400", "currency": "CNY"}, "price_kind": "total"},
+            {"is_winner": True, "bidder": {"name_raw": "广西数字校园科技有限公司"}, "price": {"value": "646000", "currency": "CNY"}, "price_kind": "total"},
+        ]}],
+    }
+    f_exp = {
+        "id": "ntc_exp", "version": 1, "notice_type": "award",
+        "published_at": {"value": "2026-12-02T02:00:00Z"},
+        "observed_at": "2026-12-02T02:10:00Z", "recorded_at": "2026-12-02T02:10:00Z",
+        "title": {"value": "某多包项目各分包中标公告"},
+        "lots": [
+            {"lot_key": "2", "bid_results": [{"is_winner": True, "bidder": {"name_raw": "广西桂测科技有限公司"}, "price": {"value": "958400", "currency": "CNY"}, "price_kind": "total"}]},
+            {"lot_key": "3", "bid_results": [{"is_winner": True, "bidder": {"name_raw": "广西数字校园科技有限公司"}, "price": {"value": "646000", "currency": "CNY"}, "price_kind": "total"}]},
+        ],
+    }
+    raw_cb = (
+        extract_award_lines(f_sum, source_id="national-public-resources", cluster_id="pcl_cb")
+        + extract_award_lines(f_exp, source_id="guangxi-ggzy", cluster_id="pcl_cb")
+    )
+    res_cb = resolve_cluster_line_activity(raw_cb)
+    act_cb = [r for r in res_cb if r["is_stage_active"]]
+    assert sorted((r["winner_name"], r["effective_amount_cny"]) for r in act_cb) == sorted([
+        ("唯一包1公司", Decimal("989600.00")),
+        ("广西桂测科技有限公司", Decimal("958400.00")),
+        ("广西数字校园科技有限公司", Decimal("646000.00")),
+    ])
+

@@ -632,3 +632,127 @@ def find_winner_price_over_award_violations(
                 if len(violations) >= limit:
                     return violations
     return violations
+
+
+def find_project_stage_award_line_conflicts(
+    conn: Connection,
+    *,
+    excluded_sources: AbstractSet[str] = frozenset(),
+    limit: int = 25,
+) -> list[dict[str, Any]]:
+    """Return active pp_ projects whose stage contradicts active dom_award_lines rows."""
+    excl = sorted(str(s) for s in excluded_sources if str(s).strip())
+    al_excl = "AND al.source_id <> ALL(:excl)" if excl else ""
+    params: dict[str, Any] = {"lim": max(1, int(limit))}
+    if excl:
+        params["excl"] = excl
+    rows = conn.execute(
+        text(f"""
+            WITH al_agg AS (
+                SELECT al.project_id,
+                       count(*) FILTER (WHERE al.stage IN ('award', 'contract')) AS ac_cnt,
+                       count(*) FILTER (WHERE al.stage = 'other' AND al.notice_type IN ('termination', 'failure')) AS term_cnt,
+                       count(*) FILTER (WHERE al.stage IN ('tender', 'candidate')) AS tc_cnt,
+                       count(*) FILTER (WHERE al.stage = 'other' AND al.notice_type = 'amendment') AS amend_cnt,
+                       count(*) FILTER (WHERE al.stage = 'other' AND al.notice_type NOT IN ('termination', 'failure')) AS non_term_other
+                FROM dom_award_lines al
+                WHERE al.is_project_active = true
+                  AND al.project_id IS NOT NULL
+                  {al_excl}
+                GROUP BY al.project_id
+                HAVING count(*) > 0
+            )
+            SELECT f.id, v.content->>'stage' AS pp_stage, a.ac_cnt, a.term_cnt, a.tc_cnt, a.amend_cnt, a.non_term_other
+            FROM dom_facts f
+            JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+            JOIN al_agg a ON a.project_id = f.id
+            WHERE f.info_domain = 'INF-PROC'
+              AND f.object_type = 'tendering.procurement_project'
+              AND NOT EXISTS (
+                  SELECT 1 FROM dom_fact_retractions fr
+                  WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+              )
+              AND (
+                  (v.content->>'stage' IN ('awarded', 'contracted') AND a.ac_cnt = 0 AND (a.term_cnt > 0 OR a.amend_cnt = 0))
+                  OR (v.content->>'stage' IN ('terminated', 'failed') AND (a.ac_cnt > 0 OR a.tc_cnt > 0))
+                  OR (v.content->>'stage' IN ('announced', 'amended', 'intent', 'candidate_published') AND a.term_cnt > 0 AND a.ac_cnt = 0 AND a.tc_cnt = 0 AND a.non_term_other = 0)
+              )
+            ORDER BY f.id
+            LIMIT :lim
+        """),
+        params,
+    ).all()
+    return [
+        {
+            "project_id": str(r[0]),
+            "pp_stage": str(r[1] or ""),
+            "award_contract_cnt": int(r[2] or 0),
+            "terminal_cnt": int(r[3] or 0),
+            "tender_cand_cnt": int(r[4] or 0),
+            "amendment_cnt": int(r[5] or 0),
+            "non_term_other_cnt": int(r[6] or 0),
+        }
+        for r in rows
+    ]
+
+
+def find_cross_notice_mirror_award_duplicates(
+    conn: Connection,
+    *,
+    excluded_sources: AbstractSet[str] = frozenset(),
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    """Return active stage='award' projects with identical multi-winner/multi-amount lead signatures across distinct fact_ids."""
+    excl = sorted(str(s) for s in excluded_sources if str(s).strip())
+    al_excl = "AND al.source_id <> ALL(:excl)" if excl else ""
+    params: dict[str, Any] = {"lim": max(1, int(limit))}
+    if excl:
+        params["excl"] = excl
+    rows = conn.execute(
+        text(f"""
+            WITH per_fact_lot AS (
+                SELECT COALESCE(al.project_id, al.cluster_id) AS scope_id,
+                       min(al.project_id) AS project_id,
+                       min(al.cluster_id) AS cluster_id,
+                       al.fact_id,
+                       al.lot_key_norm,
+                       string_agg(
+                           al.winner_name || '=' || to_char(round(al.effective_amount_cny, 2), 'FM9999999999999990.00'),
+                           '|' ORDER BY al.winner_name, round(al.effective_amount_cny, 2)
+                       ) AS sig
+                FROM dom_award_lines al
+                WHERE al.is_project_active = true
+                  AND al.stage = 'award'
+                  AND al.is_lead = true
+                  AND al.winner_name IS NOT NULL AND al.winner_name <> ''
+                  AND al.effective_amount_cny IS NOT NULL AND al.effective_amount_cny > 0
+                  {al_excl}
+                GROUP BY COALESCE(al.project_id, al.cluster_id), al.fact_id, al.lot_key_norm
+                HAVING count(*) >= 2
+                   AND count(DISTINCT (al.winner_name, round(al.effective_amount_cny, 2))) >= 2
+            )
+            SELECT scope_id,
+                   min(project_id) AS project_id,
+                   min(cluster_id) AS cluster_id,
+                   sig,
+                   count(DISTINCT fact_id)::bigint AS fid_cnt,
+                   array_agg(DISTINCT lot_key_norm ORDER BY lot_key_norm) AS lot_keys
+            FROM per_fact_lot
+            GROUP BY scope_id, sig
+            HAVING count(DISTINCT fact_id) > 1
+            ORDER BY scope_id
+            LIMIT :lim
+        """),
+        params,
+    ).all()
+    return [
+        {
+            "scope_id": str(r[0]),
+            "project_id": str(r[1]) if r[1] is not None else None,
+            "cluster_id": str(r[2]) if r[2] is not None else None,
+            "sig": str(r[3]),
+            "fid_cnt": int(r[4] or 0),
+            "lot_keys": list(r[5] or ()),
+        }
+        for r in rows
+    ]

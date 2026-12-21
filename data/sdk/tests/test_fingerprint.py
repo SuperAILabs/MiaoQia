@@ -107,6 +107,18 @@ def test_scope_classification_isolates_ancillary_from_main_works():
     assert classify_project_scope("烟台幼儿师范高等专科学校高水平专业群人才培养质量检测系统项目中标公告") == "main"
 
 
+def test_is_ancillary_engineering_split_title_strips_agency_prefix_and_keeps_hardware():
+    from miaoqia.sdk.canon import is_ancillary_engineering_split_title
+
+    assert is_ancillary_engineering_split_title("宁波国咨工程造价咨询有限公司关于高新区数字消防服务平台（二期）中标(成交)结果公告") is False
+    assert is_ancillary_engineering_split_title("浙江省工程咨询有限公司关于2026年绍兴鲁迅纪念馆智慧旅游信息化平台运维项目（第二次）的公开招标公告") is False
+    assert is_ancillary_engineering_split_title("浙江凌鼎工程咨询有限公司关于2026年青田县贵岙乡高标准农田建设项目（二次）中标(成交)结果公告") is False
+    assert is_ancillary_engineering_split_title("北京市海淀区妇幼保健院医疗设备采购项目标包3：无创血液动力检测系统") is False
+    assert is_ancillary_engineering_split_title("某医院门诊楼工程造价咨询及跟踪审计招标公告") is True
+    assert is_ancillary_engineering_split_title("某园区建设项目可研编制服务招标公告") is True
+    assert is_ancillary_engineering_split_title("某产业园可行性研究报告编制项目") is True
+
+
 def test_project_code_normalization_preserves_subprojects_and_strips_lots():
     assert is_junk_project_code("/") is True
     assert is_junk_project_code("无编号") is True

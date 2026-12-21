@@ -1748,7 +1748,15 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
                 conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :cid"), {"cid": cid})
                 conn.execute(text("DELETE FROM dom_notice_canonical_keys WHERE fact_id = ANY(:fids)"), {"fids": member_fids})
                 conn.execute(
-                    text("UPDATE dom_award_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids) AND is_content_dup"),
+                    text("""
+                        UPDATE dom_award_lines
+                        SET is_content_dup = false,
+                            superseded_reason = CASE WHEN superseded_reason = 'content_dup' THEN NULL ELSE superseded_reason END,
+                            superseded_by_line_id = CASE WHEN superseded_reason = 'content_dup' THEN NULL ELSE superseded_by_line_id END,
+                            updated_at = now()
+                        WHERE fact_id = ANY(:fids)
+                          AND (is_content_dup OR superseded_reason = 'content_dup')
+                    """),
                     {"fids": member_fids},
                 )
                 conn.execute(
@@ -1776,6 +1784,24 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
                     else:
                         direct_fids.add(r.id)
                     notices_reclustered += 1
+                if direct_fids:
+                    direct_list = sorted(direct_fids)
+                    conn.execute(text("DELETE FROM dom_award_lines WHERE fact_id = ANY(:fids)"), {"fids": direct_list})
+                    conn.execute(text("DELETE FROM dom_award_brand_lines WHERE fact_id = ANY(:fids)"), {"fids": direct_list})
+                    conn.execute(text("DELETE FROM dom_award_item_quotes WHERE fact_id = ANY(:fids)"), {"fids": direct_list})
+                live_cids = conn.execute(
+                    text("""
+                        SELECT DISTINCT cluster_id
+                        FROM dom_project_cluster_members
+                        WHERE fact_id = ANY(:fids)
+                        ORDER BY cluster_id ASC
+                    """),
+                    {"fids": member_fids},
+                ).scalars().all()
+                if live_cids:
+                    from .award_lines import recompute_cluster_award_lines
+                    for live_cid in live_cids:
+                        recompute_cluster_award_lines(conn, str(live_cid), acquire_locks=True)
                 emit_fids = set(direct_fids)
                 if new_cids:
                     rep_rows = conn.execute(

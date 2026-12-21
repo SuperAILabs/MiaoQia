@@ -637,7 +637,8 @@ def extract_award_lines(
             if len(priced_items) >= 2:
                 items_sum = sum((p[2] for p in priced_items), Decimal(0))
                 if br_price is not None:
-                    use_explicit_items = br_price * Decimal("0.85") <= items_sum <= br_price * Decimal("1.05")
+                    tol = max(Decimal("1.00"), br_price * Decimal("0.005"))
+                    use_explicit_items = abs(items_sum - br_price) <= tol
                 else:
                     use_explicit_items = items_sum <= MAX_CNY_AMOUNT
 
@@ -677,10 +678,11 @@ def extract_award_lines(
                 br_brand_ev = _valid_ev_ref(lot_obj.get("name")) or _valid_ev_ref(br.get("bidder")) or title_ev_fallback
 
             if use_explicit_items:
-                shares = _split_dec(items_sum, k_size)
+                authoritative_amt = br_price if br_price is not None else items_sum
+                shares = _split_dec(authoritative_amt, k_size)
                 alloc = "consortium_pro_rata" if k_size > 1 else "explicit_line_price"
-                lot_amt_val: Decimal | None = items_sum
-                amt_ev = priced_items[0][3] or br_price_ev or award_ev_fallback
+                lot_amt_val: Decimal | None = authoritative_amt
+                amt_ev = (br_price_ev if br_price is not None else None) or priced_items[0][3] or award_ev_fallback
             elif br_price is not None:
                 shares = _split_dec(br_price, k_size)
                 alloc = "consortium_pro_rata" if k_size > 1 else "lot_total"
@@ -765,7 +767,8 @@ def extract_award_lines(
         if len(priced_items) >= 2:
             items_sum = sum((p[2] for p in priced_items), Decimal(0))
             if c_amt is not None:
-                use_explicit_items = c_amt * Decimal("0.85") <= items_sum <= c_amt * Decimal("1.05")
+                tol = max(Decimal("1.00"), c_amt * Decimal("0.005"))
+                use_explicit_items = abs(items_sum - c_amt) <= tol
             else:
                 use_explicit_items = items_sum <= MAX_CNY_AMOUNT
 
@@ -803,10 +806,11 @@ def extract_award_lines(
         first_it_model = (_text_value(c_items[0].get("model")) or _text_value(c_items[0].get("spec"))) if c_items else None
         c_brand_ev = _item_brand_ev(c_items[0], is_awarded=True) if c_items else None
         if use_explicit_items:
-            shares = _split_dec(items_sum, k_size)
+            authoritative_c_amt = c_amt if c_amt is not None else items_sum
+            shares = _split_dec(authoritative_c_amt, k_size)
             alloc = "consortium_pro_rata" if k_size > 1 else "explicit_line_price"
-            c_lot_val: Decimal | None = items_sum
-            c_ev_final = priced_items[0][3] or c_amt_ev
+            c_lot_val: Decimal | None = authoritative_c_amt
+            c_ev_final = (c_amt_ev if c_amt is not None else None) or priced_items[0][3]
         elif c_amt is not None:
             shares = _split_dec(c_amt, k_size)
             alloc = "consortium_pro_rata" if k_size > 1 else "lot_total"
@@ -1693,6 +1697,114 @@ def resolve_cluster_line_activity(
                         r["superseded_by_line_id"] = first_multi_lid
                         stage_rep_bucket_by_row.pop(str(r["line_id"]), None)
                     del stage_winners_by_bucket["1"]
+
+        # Pass A & Pass B: Cross-notice mirror and collapsed-summary award/contract deduplication.
+        if stg_kind == "normal" and stg in ("award", "contract") and len(stage_winners_by_bucket) >= 2:
+            def _norm_w(val: object) -> str:
+                s = str(val or "").strip()
+                return (_canon.clean_org_name(s) or s).strip().lower() if s else ""
+
+            def _row_amt(r: dict) -> Decimal:
+                return _to_dec(r.get("pro_rata_amount_cny") or r.get("effective_amount_cny")).quantize(Decimal("0.01"))
+
+            # Pass A: Exact multi-row bucket mirrors across distinct fact_ids (e.g. lot='1' vs lot='2').
+            sig_groups: dict[tuple, list[tuple[str, str, list[dict]]]] = {}
+            for bkey, (wfid, wrows) in list(stage_winners_by_bucket.items()):
+                lead_pairs = tuple(sorted(
+                    (_norm_w(r.get("winner_name")), _row_amt(r))
+                    for r in wrows
+                    if r.get("is_lead", True) and r.get("winner_name") and _row_amt(r) > 0
+                ))
+                if len(lead_pairs) < 2 or len(set(lead_pairs)) < 2:
+                    continue
+                all_pairs = tuple(sorted(
+                    (_norm_w(r.get("winner_name")), _row_amt(r), bool(r.get("is_lead", True)))
+                    for r in wrows
+                    if r.get("winner_name") and _row_amt(r) > 0
+                ))
+                sig_groups.setdefault((lead_pairs, all_pairs), []).append((bkey, wfid, wrows))
+            for grp in sig_groups.values():
+                if len(grp) < 2 or len({fid for _, fid, _ in grp}) < 2:
+                    continue
+                by_gf: dict[str, list[dict]] = {}
+                for _, fid, frows in grp:
+                    by_gf.setdefault(fid, []).extend(frows)
+                win_fid = _best_fact_id(by_gf)
+                win_candidates = sorted((bk for bk, fid, _ in grp if fid == win_fid))
+                win_bk = win_candidates[0]
+                win_rep_lid = str(sorted(stage_winners_by_bucket[win_bk][1], key=lambda x: str(x["line_id"]))[0]["line_id"])
+                for bk, fid, frows in grp:
+                    if bk == win_bk:
+                        continue
+                    for r in frows:
+                        r["is_stage_active"] = False
+                        r["superseded_reason"] = "same_stage_duplicate"
+                        r["superseded_by_line_id"] = win_rep_lid
+                        stage_rep_bucket_by_row.pop(str(r["line_id"]), None)
+                    stage_winners_by_bucket.pop(bk, None)
+
+            # Pass B: Collapsed-summary bucket ('1' / '1::...') overlapping >=2 explicit lot (winner, amount) pairs
+            # owned by other fact_ids. Preserves any unique Lot-1 winner row not covered by other fact_ids.
+            if len(stage_winners_by_bucket) >= 2:
+                buckets_by_fid: dict[str, set[str]] = {}
+                for bk, (wfid, _) in stage_winners_by_bucket.items():
+                    buckets_by_fid.setdefault(wfid, set()).add(bk)
+                for bkey in sorted(list(stage_winners_by_bucket.keys())):
+                    if not (bkey == "1" or bkey.startswith("1::")):
+                        continue
+                    entry = stage_winners_by_bucket.get(bkey)
+                    if entry is None:
+                        continue
+                    wfid, wrows = entry
+                    if not all(str(r["fact_id"]) == wfid for r in wrows):
+                        continue
+                    lead_sigs = [
+                        (_norm_w(r.get("winner_name")), _row_amt(r))
+                        for r in wrows
+                        if r.get("is_lead", True) and r.get("winner_name") and _row_amt(r) > 0
+                    ]
+                    if len(set(lead_sigs)) < 2:
+                        continue
+                    # Map (norm_winner, amount) -> representative line_id from OTHER fact_ids with explicit lots
+                    other_lot_rep: dict[tuple[str, Decimal], str] = {}
+                    for obk, (ofid, orows) in stage_winners_by_bucket.items():
+                        if ofid == wfid:
+                            continue
+                        is_explicit_other = (obk != "1" and not obk.startswith("1::")) or len(buckets_by_fid.get(ofid, ())) >= 2
+                        if not is_explicit_other:
+                            continue
+                        for r in orows:
+                            if r.get("is_lead", True) and r.get("winner_name") and _row_amt(r) > 0:
+                                sig = (_norm_w(r.get("winner_name")), _row_amt(r))
+                                other_lot_rep.setdefault(sig, str(r["line_id"]))
+                    overlap_sigs = set(lead_sigs) & set(other_lot_rep.keys())
+                    if len(overlap_sigs) < 2:
+                        continue
+                    # Suppress overlapping lead rows (and any consortium members sharing the same effective_amount_cny)
+                    suppressed_amts = {amt for _, amt in overlap_sigs}
+                    surviving: list[dict] = []
+                    for r in wrows:
+                        r_amt = _row_amt(r)
+                        r_sig = (_norm_w(r.get("winner_name")), r_amt)
+                        if r.get("is_lead", True) and r_sig in overlap_sigs:
+                            r["is_stage_active"] = False
+                            r["superseded_reason"] = "same_stage_duplicate"
+                            r["superseded_by_line_id"] = other_lot_rep[r_sig]
+                            stage_rep_bucket_by_row.pop(str(r["line_id"]), None)
+                        elif not r.get("is_lead", True) and r_amt in suppressed_amts and any(
+                            lr.get("is_lead", True) and _row_amt(lr) == r_amt and (_norm_w(lr.get("winner_name")), r_amt) in overlap_sigs
+                            for lr in wrows
+                        ):
+                            r["is_stage_active"] = False
+                            r["superseded_reason"] = "same_stage_duplicate"
+                            r["superseded_by_line_id"] = next(other_lot_rep[s] for s in overlap_sigs if s[1] == r_amt)
+                            stage_rep_bucket_by_row.pop(str(r["line_id"]), None)
+                        else:
+                            surviving.append(r)
+                    if surviving:
+                        stage_winners_by_bucket[bkey] = (wfid, surviving)
+                    else:
+                        del stage_winners_by_bucket[bkey]
 
         stage_buckets_count_by_stage[stg] = len(stage_winners_by_bucket)
 

@@ -56,7 +56,9 @@ from .quality_common import (
     check_org_list_hygiene,
     collect_ev_refs,
     find_candidate_dup_award_fact_ids,
+    find_cross_notice_mirror_award_duplicates,
     find_multilot_award_conservation_violations,
+    find_project_stage_award_line_conflicts,
     find_reopened_or_terminated_winner_leaks,
     find_stuck_award_announced_projects,
     find_winner_price_over_award_violations,
@@ -729,6 +731,9 @@ def check_inv02_clustering_hygiene(
         winner_leaks = find_reopened_or_terminated_winner_leaks(
             conn, excluded_sources=excluded_sources, limit=25,
         )
+        stage_al_conflicts = find_project_stage_award_line_conflicts(
+            conn, excluded_sources=excluded_sources, limit=25,
+        )
 
     passed = (
         unclustered == 0
@@ -737,6 +742,7 @@ def check_inv02_clustering_hygiene(
         and orphan_active_projects == 0
         and not stuck_award_announced
         and not winner_leaks
+        and not stage_al_conflicts
     )
     return {
         "id": "INV-02",
@@ -751,6 +757,7 @@ def check_inv02_clustering_hygiene(
             "high_entropy_code_splits": len(high_entropy_splits),
             "incoherent_batch_code_splits": incoherent_batch_code_splits,
             "reopened_or_terminated_winner_leaks": len(winner_leaks),
+            "project_stage_award_line_conflicts": len(stage_al_conflicts),
             "content_dup_count": content_dups,
             "multi_member_clusters": multi_stage_clusters,
             "orphan_active_projects": orphan_active_projects,
@@ -3473,6 +3480,15 @@ def check_inv09_extreme_values(
                 {"project_id": pid, "fid_cnt": fcnt},
             )
 
+        mirror_dups = find_cross_notice_mirror_award_duplicates(conn, excluded_sources=excluded_sources, limit=20)
+        for md in mirror_dups:
+            _add_violation(
+                "cross_notice_mirror_award_dup",
+                str(md.get("project_id") or md.get("scope_id")),
+                f"fids={md['fid_cnt']} lots={md['lot_keys']} sig={md['sig'][:80]}",
+                md,
+            )
+
         excl_tags = sorted(f"public:{s}" for s in (excluded_sources or ()) if s)
         proj_excl_sql = (
             "AND NOT EXISTS ("
@@ -3755,6 +3771,18 @@ def check_inv10_metamorphic_cross_surface(
         )
         if winner_over_award:
             failures.append(f"winner_price_over_award_violations={len(winner_over_award)}")
+
+        stage_al_conflicts = find_project_stage_award_line_conflicts(
+            conn, excluded_sources=excluded_sources, limit=25,
+        )
+        if stage_al_conflicts:
+            failures.append(f"project_stage_award_line_conflicts={len(stage_al_conflicts)}")
+
+        mirror_award_dups = find_cross_notice_mirror_award_duplicates(
+            conn, excluded_sources=excluded_sources, limit=20,
+        )
+        if mirror_award_dups:
+            failures.append(f"cross_notice_mirror_award_duplicates={len(mirror_award_dups)}")
 
         top100_pg = conn.execute(
             text(f"""
