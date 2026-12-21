@@ -504,6 +504,19 @@ def test_page_limit_is_persisted_as_coverage_gap(env):
     assert rows(env[0], "SELECT report->'gaps' FROM acq_collection_runs") == [(report.gaps,)]
 
 
+def test_incremental_page_limit_only_reports_healthy_ok_page_capped(env):
+    db = env[0]
+    collector, _ = fetcher(env, {LIST_URL: [listing("a", has_next=True)],
+                                 "https://src.example/d/a": [ok(b"A")]})
+    report = collector.run(SOURCE, Window(DAY, DAY), max_pages=1, mode="incremental")
+    assert report.archived == 1 and report.health == "healthy"
+    assert rows(db, "SELECT state, reason_code FROM acq_source_health WHERE source_id = 'test-source'") == [
+        ("healthy", "ok_page_capped")
+    ]
+    assert report.gaps == [{"channel": "all", "since": DAY.isoformat(), "until": DAY.isoformat(),
+                            "page": 2, "reason": "page_limit"}]
+
+
 def test_an_older_result_only_ends_a_verified_date_ordered_listing(env):
     class Unordered(Handler):
         ordered_by_publication = False

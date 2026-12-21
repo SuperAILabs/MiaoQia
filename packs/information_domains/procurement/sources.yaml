@@ -5,17 +5,17 @@ sources:
   - source_id: anhui-ggzy-construction
     handler: miaoqia_pack_procurement.sources.anhui_ggzy:AnhuiGgzyConstruction
     access: {min_interval_seconds: 2, throttle_backoff_seconds: 60, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 60, lookback_days: 1, max_pages: 3}
+    schedule: {every_minutes: 60, lookback_days: 1, max_pages: 5}
   - source_id: anhui-government-procurement-spa
     handler: miaoqia_pack_procurement.sources.anhui_ccgp:AnhuiGovernmentProcurement
     # 间隔 1.5 秒连续 6 个请求后返回 429 并持续数分钟
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     # 增量轮次最多约 160 个请求（约 27 分钟），回看窗口内复查详情
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 5}
   - source_id: national-public-resources
     handler: miaoqia_pack_procurement.sources.national_ggzy:NationalPublicResources
     access: {min_interval_seconds: 2, throttle_backoff_seconds: 60, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 10}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 5, backfill_max_pages: 10}
   - source_id: cncecyc-ywgg1gc
     admission: active
     handler: miaoqia_pack_procurement.sources.html_boards:ChemicalEngineeringBoard
@@ -63,7 +63,7 @@ sources:
     admission: active
     handler: miaoqia_pack_procurement.sources.regional_works:HubeiWorks
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2, backfill_max_pages: 12}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 12}
   - source_id: hunan-ggzy-construction
     admission: active
     handler: miaoqia_pack_procurement.sources.regional_works:HunanWorks
@@ -74,7 +74,7 @@ sources:
     handler: miaoqia_pack_procurement.sources.regional_works:JiangxiAnnouncements
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30,
              tls_legacy_renegotiation: true}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 12}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 5, backfill_max_pages: 12}
   - source_id: shaanxi-ggzy-construction
     admission: staged
     handler: miaoqia_pack_procurement.sources.regional_works:ShaanxiWorks
@@ -115,7 +115,7 @@ sources:
     admission: active
     handler: miaoqia_pack_procurement.sources.regional_works:SichuanWorks
     access: {min_interval_seconds: 4, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 25}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 25}
   - source_id: tibet-ggzy-construction
     admission: staged
     handler: miaoqia_pack_procurement.sources.regional_works:TibetWorks
@@ -124,7 +124,7 @@ sources:
     admission: active
     handler: miaoqia_pack_procurement.sources.regional_works:XinjiangWorks
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 12}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 12}
   - source_id: henan-government-procurement-home
     admission: active
     handler: miaoqia_pack_procurement.sources.procurement_homepages:HenanProcurementHomepage
@@ -200,12 +200,12 @@ sources:
     admission: active
     handler: miaoqia_pack_procurement.sources.jiangsu_epoint:JiangsuGgzy
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 25}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 25}
   - source_id: changzhou-ggzy
     admission: active
     handler: miaoqia_pack_procurement.sources.jiangsu_epoint:ChangzhouGgzy
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 10}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 10}
   - source_id: china-tender-soe
     admission: active
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:ChinaTenderSoe
@@ -220,7 +220,7 @@ sources:
     admission: active
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:ShijiazhuangGgzy
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 15}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 15}
   - source_id: chnenergy-bidding
     # CN VPS HTTP 403 WAF block since 2026-12-10; demoted to staged & tracked under deferred_access_review.
     admission: staged
@@ -231,89 +231,89 @@ sources:
     admission: active
     handler: miaoqia_pack_procurement.sources.zcy_portal:ZhejiangGovernmentProcurement
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 40}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 4, backfill_max_pages: 40}
   - source_id: beijing-ggzy
     admission: active
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:BeijingGgzy
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 35}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 35}
   - source_id: shenzhen-ggzy
     admission: active
     handler: miaoqia_pack_procurement.sources.shenzhen_ggzy:ShenzhenGgzy
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 20}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 20}
   - source_id: zhejiang-ggzy
     # Enabled <=15MB same-origin PDF attachment merger for buyer/amount/winner extraction.
     admission: active
     handler: miaoqia_pack_procurement.sources.jiangsu_epoint:ZhejiangGgzy
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 20}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 20}
   - source_id: beijing-ccgp
     admission: active
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:BeijingCcgp
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 35}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 35}
   - source_id: fudan-cggg
     admission: active
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:FudanCggg
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 15}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 15}
   - source_id: nanjing-ggzy
     admission: active
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:NanjingGgzy
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 30}
   - source_id: guangzhou-ggzy
     admission: active
     handler: miaoqia_pack_procurement.sources.jiangsu_epoint:GuangzhouGgzy
     access: {min_interval_seconds: 2, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 30}
   - source_id: yantai-ggzy
     admission: active
     handler: miaoqia_pack_procurement.sources.jiangsu_epoint:YantaiGgzy
     access: {min_interval_seconds: 2, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 30}
   - source_id: zhangzhou-ggzy
     admission: active
     handler: miaoqia_pack_procurement.sources.jiangsu_epoint:ZhangzhouGgzy
     access: {min_interval_seconds: 2, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 25}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 25}
   - source_id: sanming-ggzy
     admission: active
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:SanmingGgzy
     access: {min_interval_seconds: 2, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 25}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 25}
   - source_id: wuhan-ggzy
     admission: active
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:WuhanGgzy
     access: {min_interval_seconds: 2, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 10}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 10}
   - source_id: hebei-ccgp
     admission: active
     handler: miaoqia_pack_procurement.sources.soe_and_north_html:HebeiCcgp
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 25}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 25}
   - source_id: dalian-ggzy
     admission: active
     handler: miaoqia_pack_procurement.sources.jiangsu_epoint:DalianGgzy
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 25}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 25}
   - source_id: guangxi-ggzy
     admission: active
     handler: miaoqia_pack_procurement.sources.jiangsu_epoint:GuangxiGgzy
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 20}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 20}
   - source_id: shanghai-ggzy
     admission: active
     handler: miaoqia_pack_procurement.sources.wave16_portals:ShanghaiGgzy
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 30}
   - source_id: sjtu-cg
     admission: active
     handler: miaoqia_pack_procurement.sources.wave16_portals:SjtuCg
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30,
              attachment_origins: [https://file-ebidding.sjtu.edu.cn]}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 15}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 15}
   - source_id: sysu-cg
     # cg1.sysu.edu.cn requires SSO; public /information/notice holds sparse non-budget bank/agency notices.
     admission: staged
@@ -330,7 +330,7 @@ sources:
     admission: active
     handler: miaoqia_pack_procurement.sources.jiangsu_epoint:ChinaTowerCg
     access: {min_interval_seconds: 2, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
-    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 25}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 25}
   - source_id: qilu-hospital
     admission: active
     handler: miaoqia_pack_procurement.sources.wave16_portals:QiluHospital

@@ -165,6 +165,21 @@ class Snapshot:
                 """),
                 {"sources": targets},
             ).mappings().one()
+            reason_rows = self.conn.execute(
+                text("""
+                    SELECT COALESCE(NULLIF(h.reason_code, ''), 'unknown') AS reason_code, COUNT(*)::bigint AS cnt
+                    FROM (SELECT unnest(CAST(:sources AS text[])) AS source_id) t
+                    JOIN public.acq_sources s USING (source_id)
+                    LEFT JOIN acq_rights.public_source_state r USING (source_id)
+                    JOIN public.acq_source_health h USING (source_id)
+                    WHERE COALESCE(s.state, 'active') = 'active'
+                      AND NOT COALESCE(r.revoked, false)
+                      AND h.state = 'degraded'
+                    GROUP BY 1
+                    ORDER BY 1
+                """),
+                {"sources": targets},
+            ).mappings().all()
         else:
             row = self.conn.execute(
                 text("""
@@ -196,7 +211,20 @@ class Snapshot:
                     LEFT JOIN public.acq_source_health h USING (source_id)
                 """),
             ).mappings().one()
-        return {
+            reason_rows = self.conn.execute(
+                text("""
+                    SELECT COALESCE(NULLIF(h.reason_code, ''), 'unknown') AS reason_code, COUNT(*)::bigint AS cnt
+                    FROM public.acq_sources s
+                    LEFT JOIN acq_rights.public_source_state r USING (source_id)
+                    JOIN public.acq_source_health h USING (source_id)
+                    WHERE s.state = 'active'
+                      AND NOT COALESCE(r.revoked, false)
+                      AND h.state = 'degraded'
+                    GROUP BY 1
+                    ORDER BY 1
+                """),
+            ).mappings().all()
+        out = {
             "revoked": int(row["revoked"] or 0),
             "fetch_succeeded_7d": int(row["fetch_succeeded_7d"] or 0),
             "currently_healthy": int(row["currently_healthy"] or 0),
@@ -205,6 +233,10 @@ class Snapshot:
             "health_status": "ok",
             "approved_source_ids": [str(x) for x in (row["approved_source_ids"] or ())],
         }
+        degraded_reasons = {str(r["reason_code"]): int(r["cnt"]) for r in reason_rows if int(r["cnt"] or 0) > 0}
+        if degraded_reasons:
+            out["degraded_reasons"] = degraded_reasons
+        return out
 
     def versions(self, source):
         row = self.conn.execute(

@@ -1520,12 +1520,16 @@ class Fetcher:
         A change of state is published as source.health_changed in the same transaction."""
         report = run.report
         succeeded = report.pages + report.archived + report.unchanged + report.skipped
+        only_page_limit_gaps = bool(report.gaps) and all(g.get("reason") == "page_limit" for g in report.gaps)
         if report.blocked:
             state, reason = "unavailable", report.blocked
         elif report.deferred:
             state, reason = ("degraded" if succeeded else "unavailable"), report.deferred
         elif (report.truncated and not run.limit_reached) or (report.gaps and report.failed == 0):
-            state, reason = ("degraded" if succeeded else "unavailable"), "incomplete_window"
+            if run.lease.mode == "incremental" and not report.truncated and only_page_limit_gaps and succeeded:
+                state, reason = "healthy", "ok_page_capped"
+            else:
+                state, reason = ("degraded" if succeeded else "unavailable"), "incomplete_window"
         elif report.failed == 0:
             state, reason = "healthy", "ok"
         elif succeeded:
