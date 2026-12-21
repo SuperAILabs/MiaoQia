@@ -2364,6 +2364,18 @@ def test_pre_r32_same_day_other_lot_rebid_and_candidate_amendment():
     assert hgp_by_key["2"]["status"] == "open"
     assert compute_project_stage(hgp_members, merged_lots=hgp_lots) == "awarded"
 
+    # Order-independent check: post-split_active_round [f_aw1, f_r2_l2] (award visited before lot 2 tender)
+    hgp_rmem = [
+        {**f_aw1, "published_at": day1.isoformat(), "observed_at": day1.isoformat()},
+        {**f_r2_l2, "published_at": day2.isoformat(), "observed_at": day2.isoformat()},
+    ]
+    hgp_rmem_lots, _, _ = _collect_group_project_lots(hgp_rmem, "pp_test_hgp_ord", 1)
+    hgp_rmem_by_key = {str(l["lot_key"]): l for l in hgp_rmem_lots}
+    assert hgp_rmem_by_key["1"]["status"] == "awarded"
+    assert hgp_rmem_by_key["1"]["winners"][0]["bidder"]["name_raw"] == "兴保特卫保安有限公司"
+    assert hgp_rmem_by_key["2"]["status"] == "open"
+    assert compute_project_stage(hgp_rmem, merged_lots=hgp_rmem_lots) == "awarded"
+
     # 1D) Exact pp_01M9EVW... scenario: undated failure + later undated （二次） tender
     obs1 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
     obs2 = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)

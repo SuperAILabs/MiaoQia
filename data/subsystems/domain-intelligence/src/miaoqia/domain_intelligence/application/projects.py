@@ -1151,6 +1151,16 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
             if isinstance(l, dict):
                 non_amend_keys.add(str(l.get("lot_key") or "1").strip() or "1")
 
+    round_confirmed_lot_keys: list[str] = []
+    for _rm in round_members:
+        _rm_lots = [_rl for _rl in (_rm.get("lots") or ()) if isinstance(_rl, dict)]
+        for _rl in _rm_lots:
+            if not _is_confirmed_notice_lot(_rl, len(_rm_lots)):
+                continue
+            _rk = str(_rl.get("lot_key") or "1").strip() or "1"
+            if not is_footnote_or_junk_lot_key(_rk):
+                round_confirmed_lot_keys.append(_rk)
+
     unconfirmed_single_lots: list[tuple[dict, dict]] = []
     canon_to_gkey: dict[str, str] = {}
     for m in round_members:
@@ -1227,7 +1237,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
             if has_award_winner and not has_explicit_id:
                 cand_ckey = _canonical_lot_key(norm_key)
                 if f"k:{cand_ckey}" not in grouped and LotKeyCanonicalizer.should_preserve_lot1_award(
-                    cand_ckey, [ge.get("lot_key") for ge in grouped.values()]
+                    cand_ckey, [ge.get("lot_key") for ge in grouped.values()] + round_confirmed_lot_keys
                 ):
                     gkey = f"k:{cand_ckey}"
                     canon_to_gkey[cand_ckey] = gkey
