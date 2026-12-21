@@ -2435,6 +2435,8 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 	seenWinIDs := map[string]bool{}
 	var candidates []any
 	candIdxsByName := map[string][]int{}
+	disqCandNames := map[string]bool{}
+	hasReplCandList := false
 	var awardPrices []map[string]any
 	var awardTopAmounts []map[string]any
 	var contractAmounts []map[string]any
@@ -2466,17 +2468,34 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 			}
 		}
 		nt, _ := n.raw["notice_type"].(string)
-		appendFoldedLotCands := func(rawLotCands []any) {
+		appendFoldedLotCands := func(rawLotCands []any, fromReplAmend bool) {
 			folded := foldSameRankCandidateConsortiums(rawLotCands)
 			for _, fc := range folded {
 				fm, ok := fc.(map[string]any)
 				if !ok {
-					candidates = append(candidates, fc)
+					if fromReplAmend || !hasReplCandList {
+						candidates = append(candidates, fc)
+					}
 					continue
 				}
 				leadName, normFC, hasNamed := normalizeBidRow(fm)
 				if !hasNamed {
-					candidates = append(candidates, fc)
+					if fromReplAmend || !hasReplCandList {
+						candidates = append(candidates, fc)
+					}
+					continue
+				}
+				if disqCandNames[leadName] {
+					continue
+				}
+				if !fromReplAmend && hasReplCandList {
+					if matchIdx, okMatch := findMatchingCandidateIdx(candidates, candIdxsByName[leadName], normFC); okMatch {
+						if prev, okP := candidates[matchIdx].(map[string]any); okP {
+							if merged, changed := mergeBidRowFields(prev, normFC, leadName, false, false); changed {
+								candidates[matchIdx] = merged
+							}
+						}
+					}
 					continue
 				}
 				if matchIdx, okMatch := findMatchingCandidateIdx(candidates, candIdxsByName[leadName], normFC); okMatch {
@@ -2492,6 +2511,64 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 			}
 		}
 		switch nt {
+		case "amendment":
+			if amObj, ok := n.raw["amendment"].(map[string]any); ok {
+				if chs, ok := amObj["changes"].([]any); ok {
+					for _, chRaw := range chs {
+						ch, ok := chRaw.(map[string]any)
+						if !ok {
+							continue
+						}
+						fp, _ := ch["field_path"].(string)
+						if fp != "/lots/0/bid_results" {
+							continue
+						}
+						bef, ok := ch["before"].(map[string]any)
+						if !ok {
+							continue
+						}
+						if st, _ := bef["status"].(string); st != "disqualified" {
+							continue
+						}
+						if bObj, ok := bef["bidder"].(map[string]any); ok {
+							if leadName, _, hasNamed := normalizeBidRow(map[string]any{"bidder": bObj}); hasNamed {
+								disqCandNames[leadName] = true
+							}
+						}
+					}
+				}
+			}
+			rawLots, _ := n.raw["lots"].([]any)
+			replCount := 0
+			for _, l := range rawLots {
+				lot, ok := l.(map[string]any)
+				if !ok {
+					continue
+				}
+				var lotCands []any
+				lotSeen := map[string]bool{}
+				brs, _ := lot["bid_results"].([]any)
+				for _, brRaw := range brs {
+					br, ok := brRaw.(map[string]any)
+					if !ok {
+						continue
+					}
+					if brStage, _ := br["stage"].(string); brStage == "candidate" {
+						if leadName, _, hasNamed := normalizeBidRow(br); hasNamed && disqCandNames[leadName] {
+							continue
+						}
+						lotCands = appendExpandedBidders(lotCands, lotSeen, []any{br}, true)
+					}
+				}
+				if len(lotCands) > 0 {
+					replCount += len(lotCands)
+					lotLK, lotLN := resolveNoticeLotMeta(nTitle, len(rawLots), lot)
+					appendFoldedLotCands(stampLotMetadataOnBidRows(lotCands, lotLK, lotLN), true)
+				}
+			}
+			if replCount >= 2 {
+				hasReplCandList = true
+			}
 		case "candidate":
 			rawLots, _ := n.raw["lots"].([]any)
 			for _, l := range rawLots {
@@ -2512,7 +2589,7 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 					}
 				}
 				lotLK, lotLN := resolveNoticeLotMeta(nTitle, len(rawLots), lot)
-				appendFoldedLotCands(stampLotMetadataOnBidRows(lotCands, lotLK, lotLN))
+				appendFoldedLotCands(stampLotMetadataOnBidRows(lotCands, lotLK, lotLN), false)
 			}
 		case "award":
 			noticePriceCountBefore := len(awardPrices)
@@ -2527,7 +2604,7 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 				if len(lotWins) > 0 {
 					winners = appendAggregatedWinnersWithStage(winners, winnerIdxByName, seenWinIDs, winnerStages, stampLotMetadataOnBidRows(lotWins, lotLK, lotLN), "award", true)
 				}
-				appendFoldedLotCands(stampLotMetadataOnBidRows(lotCands, lotLK, lotLN))
+				appendFoldedLotCands(stampLotMetadataOnBidRows(lotCands, lotLK, lotLN), false)
 			}
 			if len(awardPrices) == noticePriceCountBefore {
 				if aw, ok := n.raw["award_amount"].(map[string]any); ok && isPositiveMoneyMap(aw) {

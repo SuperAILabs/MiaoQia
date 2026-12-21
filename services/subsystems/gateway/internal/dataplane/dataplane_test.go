@@ -3672,6 +3672,78 @@ func TestIsPositiveMoneyMapRejectsImplausibleCNY(t *testing.T) {
 	}
 }
 
+func TestCandidateAmendmentOverridesDisqualifiedAndReplacesRanks(t *testing.T) {
+	ppRaw := map[string]any{
+		"stage": "candidate_published",
+		"title": map[string]any{"value": "广西凤糖鹿寨纸业有限公司连续蒸煮技改工程项目-土建施工中标候选人公示"},
+		"lots":  []any{},
+	}
+	candMem := &fact{raw: map[string]any{
+		"id":           "ntc_01M9MASWRBCY46G8JQN2M1NF13",
+		"notice_type":  "candidate",
+		"published_at": map[string]any{"value": "2026-12-09T08:18:00Z"},
+		"lots": []any{map[string]any{
+			"lot_key": "1",
+			"bid_results": []any{
+				map[string]any{"id": "bdr_1", "stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "广西建港建设集团有限公司"}, "price": map[string]any{"value": "11226643.67", "currency": "CNY"}, "price_kind": "total"},
+				map[string]any{"id": "bdr_2", "stage": "candidate", "rank": 2, "bidder": map[string]any{"name_raw": "广西柳地建设有限公司"}},
+				map[string]any{"id": "bdr_3", "stage": "candidate", "rank": 3, "bidder": map[string]any{"name_raw": "广西瑞宏建设集团有限公司"}},
+			},
+		}},
+	}}
+	amendMem := &fact{raw: map[string]any{
+		"id":           "ntc_01M9Z1YVNVVBF0PJ4FYPBAM06M",
+		"notice_type":  "amendment",
+		"published_at": map[string]any{"value": "2026-12-20T16:00:00Z"},
+		"amendment": map[string]any{
+			"changes": []any{
+				map[string]any{
+					"field_path": "/lots/0/bid_results",
+					"before": map[string]any{
+						"status": "disqualified",
+						"bidder": map[string]any{"name_raw": "广西柳地建设有限公司"},
+					},
+				},
+			},
+		},
+		"lots": []any{map[string]any{
+			"lot_key": "1",
+			"bid_results": []any{
+				map[string]any{"id": "bdr_a1", "stage": "candidate", "rank": 1, "bidder": map[string]any{"name_raw": "广西建港建设集团有限公司"}},
+				map[string]any{"id": "bdr_a2", "stage": "candidate", "rank": 2, "bidder": map[string]any{"name_raw": "广西瑞宏建设集团有限公司"}},
+				map[string]any{"id": "bdr_a3", "stage": "candidate", "rank": 3, "bidder": map[string]any{"name_raw": "广西市政工程集团有限公司"}, "price": map[string]any{"value": "11199172.22", "currency": "CNY"}, "price_kind": "total"},
+			},
+		}},
+	}}
+	synth := synthesizeUnpartitionedLotFromMembers(ppRaw, []*fact{candMem, amendMem})
+	if synth == nil {
+		t.Fatal("expected synthesized lot")
+	}
+	rawCands, _ := synth["candidates"].([]any)
+	if len(rawCands) != 3 {
+		t.Fatalf("expected 3 replacement candidates, got %d: %+v", len(rawCands), rawCands)
+	}
+	byName := map[string]map[string]any{}
+	for _, rc := range rawCands {
+		m := rc.(map[string]any)
+		nm := m["bidder"].(map[string]any)["name_raw"].(string)
+		byName[nm] = m
+	}
+	if _, disqPresent := byName["广西柳地建设有限公司"]; disqPresent {
+		t.Fatalf("disqualified bidder leaked: %+v", rawCands)
+	}
+	if dpIntValue(byName["广西建港建设集团有限公司"]["rank"]) != 1 || byName["广西建港建设集团有限公司"]["price"].(map[string]any)["value"] != "11226643.67" {
+		t.Fatalf("rank-1 candidate price not preserved: %+v", byName["广西建港建设集团有限公司"])
+	}
+	if dpIntValue(byName["广西瑞宏建设集团有限公司"]["rank"]) != 2 {
+		t.Fatalf("expected 广西瑞宏 rank=2, got %+v", byName["广西瑞宏建设集团有限公司"])
+	}
+	if dpIntValue(byName["广西市政工程集团有限公司"]["rank"]) != 3 || byName["广西市政工程集团有限公司"]["price"].(map[string]any)["value"] != "11199172.22" {
+		t.Fatalf("expected 广西市政 rank=3 price=11199172.22, got %+v", byName["广西市政工程集团有限公司"])
+	}
+}
+
+
 
 
 
