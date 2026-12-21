@@ -15,7 +15,7 @@ from miaoqia.sdk.fingerprint import extract_explicit_lot_key
 
 from .bidder_merge import BidderMergePolicy
 from .clustering import _FRAMEWORK_SHORTLIST_RE, _norm_lot_name
-from .lifecycle import MIN_VALID_PUBLISHED_AT, REBID_TITLE_RE, RESULT_AMEND_TITLE_RE
+from .lifecycle import MIN_VALID_PUBLISHED_AT, REBID_TITLE_RE, RESULT_AMEND_TITLE_RE, _FIRST_ROUND_TITLE_RE
 from .notice_projection import (
     MAX_CNY_AMOUNT,
     _bid_entry_total_cny,
@@ -2022,10 +2022,27 @@ def resolve_cluster_line_activity(
                 term_win_lid = str(sorted(term_win_rows, key=lambda x: str(x["line_id"]))[0]["line_id"])
                 max_non_term_dt = max((dt for dt, _ in valid_non_terms), default=None)
 
+                term_obs_max = max(
+                    (_instant_dt(t.get("observed_at")) for t in latest_terms if _instant_dt(t.get("observed_at")) is not None),
+                    default=None,
+                )
+                term_is_r1 = any(_FIRST_ROUND_TITLE_RE.search(str(t.get("title") or "")) for t in latest_terms)
+                has_prior_non_term = any(dt < term_dt for dt, _ in valid_non_terms)
                 same_day_rebid_reopen = (
                     term_dt == max_non_term_dt
-                    and any(REBID_TITLE_RE.search(str(r.get("title") or "")) for dt, r in valid_non_terms if dt == term_dt)
                     and not any(REBID_TITLE_RE.search(str(t.get("title") or "")) for t in latest_terms)
+                    and any(
+                        REBID_TITLE_RE.search(str(r.get("title") or ""))
+                        and (
+                            term_is_r1
+                            or has_prior_non_term
+                            or term_obs_max is None
+                            or (r_obs := _instant_dt(r.get("observed_at"))) is None
+                            or r_obs >= term_obs_max
+                        )
+                        for dt, r in valid_non_terms
+                        if dt == term_dt
+                    )
                 )
                 other_lot_has_later_rebid = lk == "1" and any(
                     other_lk != "1"
@@ -2156,88 +2173,107 @@ def resolve_cluster_line_activity(
             if r.get("superseded_reason") == "reopened_next_round" and not r.get("superseded_by_line_id"):
                 r["superseded_by_line_id"] = rep_win_lid
 
-    # Cross-lot project-wide terminal cleanup: single-lot tender under non-'1' key (e.g. 不划分 / 1-1 / A07060199)
-    # superseded by a strictly later active termination/failure.
-    active_non_term_ac = [
-        r for r in non_dup
-        if r["is_project_active"] and r["stage"] in ("award", "contract", "candidate")
-    ]
+    # Cross-lot project-wide terminal cleanup: supersede all active non-terminal rows across lots
+    # when a strictly later project-wide termination/failure (lot='1', no explicit lot in title) ends the project.
+    # Also preserves single-lot candidate same-day-or-later termination cleanup.
     active_terms_post = [
         r for r in non_dup
         if r["is_project_active"]
         and r["stage"] == "other"
         and str(r.get("notice_type") or "") in ("termination", "failure")
     ]
-    active_tenders_post = [
-        r for r in non_dup
-        if r["is_project_active"] and r["stage"] == "tender"
-    ]
-    if not active_non_term_ac and active_terms_post and active_tenders_post:
-        if len({str(r.get("lot_key_norm") or "1") for r in active_tenders_post}) == 1:
-            term_dated = [(dt, r) for r in active_terms_post if (dt := _row_valid_pub_dt(r)) is not None]
-            if term_dated:
-                max_tdt, rep_term = max(term_dated, key=lambda x: (x[0], str(x[1]["line_id"])))
-                term_lid = str(rep_term["line_id"])
-                _cst_tz = timezone(timedelta(hours=8))
-                term_is_rebid = bool(REBID_TITLE_RE.search(str(rep_term.get("title") or "")))
-                reopened_by_tender_lid: str | None = None
-                for r in active_tenders_post:
-                    t_dt = _row_valid_pub_dt(r)
-                    if t_dt is None:
-                        continue
-                    r_is_rebid = bool(REBID_TITLE_RE.search(str(r.get("title") or "")))
-                    same_cst_day = t_dt.astimezone(_cst_tz).date() == max_tdt.astimezone(_cst_tz).date()
-                    if same_cst_day and r_is_rebid and not term_is_rebid:
+    if active_terms_post:
+        proj_wide_terms = [
+            (dt, r)
+            for r in active_terms_post
+            if str(r.get("lot_key_norm") or "1") == "1"
+            and extract_explicit_lot_key(str(r.get("title") or ""), None, None) is None
+            and (dt := _row_valid_pub_dt(r)) is not None
+        ]
+        if proj_wide_terms:
+            max_tdt, rep_term = max(proj_wide_terms, key=lambda x: (x[0], str(x[1]["line_id"])))
+            term_lid = str(rep_term["line_id"])
+            _cst_tz = timezone(timedelta(hours=8))
+            term_is_rebid = bool(REBID_TITLE_RE.search(str(rep_term.get("title") or "")))
+            term_is_r1 = bool(_FIRST_ROUND_TITLE_RE.search(str(rep_term.get("title") or "")))
+            term_obs = _instant_dt(rep_term.get("observed_at"))
+            active_non_terms = [
+                r for r in non_dup
+                if r["is_project_active"] and r["stage"] in ("tender", "candidate", "award", "contract")
+            ]
+            has_prior_nt = any(
+                (dt := _row_valid_pub_dt(r)) is not None and dt < max_tdt
+                for r in active_non_terms
+            )
+            only_single_lot_cand = (
+                not any(r["stage"] in ("award", "contract", "tender") for r in active_non_terms)
+                and len({str(r.get("lot_key_norm") or "1") for r in active_non_terms}) == 1
+            )
+            reopened_by_tender_lid: str | None = None
+            for r in active_non_terms:
+                r_dt = _row_valid_pub_dt(r)
+                if r_dt is None:
+                    continue
+                r_is_rebid = bool(REBID_TITLE_RE.search(str(r.get("title") or "")))
+                same_cst_day = r_dt.astimezone(_cst_tz).date() == max_tdt.astimezone(_cst_tz).date()
+                if same_cst_day and r_is_rebid and not term_is_rebid:
+                    r_obs = _instant_dt(r.get("observed_at"))
+                    obs_blocked = (
+                        r_obs is not None
+                        and term_obs is not None
+                        and r_obs < term_obs
+                        and not term_is_r1
+                        and not has_prior_nt
+                    )
+                    if not obs_blocked:
                         reopened_by_tender_lid = str(r["line_id"])
                         continue
-                    if max_tdt > t_dt:
-                        r["is_project_active"] = False
-                        r["superseded_reason"] = "terminated_or_failed"
-                        r["superseded_by_line_id"] = term_lid
-                if reopened_by_tender_lid is not None:
-                    for tr in active_terms_post:
-                        tr["is_project_active"] = False
-                        tr["superseded_reason"] = "reopened_next_round"
-                        tr["superseded_by_line_id"] = reopened_by_tender_lid
-
-    # Companion cross-lot cleanup: single-lot candidate superseded by a same-day-or-later project-wide termination/failure.
-    active_award_contract_post = [
-        r for r in non_dup
-        if r["is_project_active"] and r["stage"] in ("award", "contract")
-    ]
-    active_terms_cand_post = [
-        r for r in non_dup
-        if r["is_project_active"]
-        and r["stage"] == "other"
-        and str(r.get("notice_type") or "") in ("termination", "failure")
-    ]
-    active_cands_post = [
-        r for r in non_dup
-        if r["is_project_active"] and r["stage"] == "candidate"
-    ]
-    if not active_award_contract_post and active_terms_cand_post and active_cands_post:
-        if len({str(r.get("lot_key_norm") or "1") for r in active_cands_post}) == 1:
-            term_dated = [(dt, r) for r in active_terms_cand_post if (dt := _row_valid_pub_dt(r)) is not None]
-            if term_dated:
-                max_tdt, rep_term = max(term_dated, key=lambda x: (x[0], str(x[1]["line_id"])))
-                rep_term_is_proj_wide = (
-                    str(rep_term.get("lot_key_norm") or "1") == "1"
-                    and extract_explicit_lot_key(str(rep_term.get("title") or ""), None, None) is None
-                )
-                if rep_term_is_proj_wide:
-                    term_lid = str(rep_term["line_id"])
-                    _cst_tz = timezone(timedelta(hours=8))
-                    term_is_rebid = bool(REBID_TITLE_RE.search(str(rep_term.get("title") or "")))
-                    for r in active_cands_post:
-                        c_dt = _row_valid_pub_dt(r)
-                        if c_dt is None:
-                            continue
-                        r_is_rebid = bool(REBID_TITLE_RE.search(str(r.get("title") or "")))
-                        same_cst_day = c_dt.astimezone(_cst_tz).date() == max_tdt.astimezone(_cst_tz).date()
-                        if max_tdt >= c_dt and not (same_cst_day and r_is_rebid and not term_is_rebid):
-                            r["is_project_active"] = False
-                            r["superseded_reason"] = "terminated_or_failed"
-                            r["superseded_by_line_id"] = term_lid
+                if max_tdt > r_dt or (only_single_lot_cand and max_tdt >= r_dt):
+                    r["is_project_active"] = False
+                    r["superseded_reason"] = "terminated_or_failed"
+                    r["superseded_by_line_id"] = term_lid
+            if reopened_by_tender_lid is not None:
+                for tr in active_terms_post:
+                    tr["is_project_active"] = False
+                    tr["superseded_reason"] = "reopened_next_round"
+                    tr["superseded_by_line_id"] = reopened_by_tender_lid
+        else:
+            # Fallback: single-lot tender superseded by a strictly later active lot-scoped termination/failure.
+            active_non_term_ac = [
+                r for r in non_dup
+                if r["is_project_active"] and r["stage"] in ("award", "contract", "candidate")
+            ]
+            active_tenders_post = [
+                r for r in non_dup
+                if r["is_project_active"] and r["stage"] == "tender"
+            ]
+            if not active_non_term_ac and active_tenders_post:
+                if len({str(r.get("lot_key_norm") or "1") for r in active_tenders_post}) == 1:
+                    term_dated = [(dt, r) for r in active_terms_post if (dt := _row_valid_pub_dt(r)) is not None]
+                    if term_dated:
+                        max_tdt, rep_term = max(term_dated, key=lambda x: (x[0], str(x[1]["line_id"])))
+                        term_lid = str(rep_term["line_id"])
+                        _cst_tz = timezone(timedelta(hours=8))
+                        term_is_rebid = bool(REBID_TITLE_RE.search(str(rep_term.get("title") or "")))
+                        reopened_by_tender_lid = None
+                        for r in active_tenders_post:
+                            t_dt = _row_valid_pub_dt(r)
+                            if t_dt is None:
+                                continue
+                            r_is_rebid = bool(REBID_TITLE_RE.search(str(r.get("title") or "")))
+                            same_cst_day = t_dt.astimezone(_cst_tz).date() == max_tdt.astimezone(_cst_tz).date()
+                            if same_cst_day and r_is_rebid and not term_is_rebid:
+                                reopened_by_tender_lid = str(r["line_id"])
+                                continue
+                            if max_tdt > t_dt:
+                                r["is_project_active"] = False
+                                r["superseded_reason"] = "terminated_or_failed"
+                                r["superseded_by_line_id"] = term_lid
+                        if reopened_by_tender_lid is not None:
+                            for tr in active_terms_post:
+                                tr["is_project_active"] = False
+                                tr["superseded_reason"] = "reopened_next_round"
+                                tr["superseded_by_line_id"] = reopened_by_tender_lid
 
     # Post-Step-2 guard: never leave >1 normal (non-terminal) stage='other' row project-active in one cluster.
     active_other_normal = [

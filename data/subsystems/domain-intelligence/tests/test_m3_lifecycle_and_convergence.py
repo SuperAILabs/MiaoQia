@@ -622,6 +622,124 @@ def test_r34_batch_e0_phantom_candidate_published_lots():
     ) == "candidate_published"
 
 
+def test_r34_batch_e1_structural_closures():
+    """Verify all Batch E1 structural closures with zero new regexes."""
+    from datetime import datetime, timezone
+    from miaoqia.domain_intelligence.application.backfill import _is_same_project_for_consolidation
+    from miaoqia.domain_intelligence.application.projects import _is_project_compatible_for_stitch
+    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
+    from miaoqia.domain_intelligence.domain.notice_projection import extract_notice_current
+
+    # 1) notice_code fallback + same raw location cross-source exact HE stitch + central-vs-provincial HE stitch
+    prev_nc = {
+        "classification": "public",
+        "rights_tags": ["public:beijing-ggzy"],
+        "notice_code": {"value": "105F0SG202600048"},
+        "title": {"value": "朝阳区平房乡黄杉木店道路及配套工程中标候选人公示"},
+        "buyer": {"name_raw": "北京市朝阳区新经纬土地开发有限责任公司"},
+        "location": {"code": "230108", "name_raw": "平房区"},
+        "published_at": {"value": "2026-12-15T00:00:00+08:00"},
+    }
+    next_nat = {
+        "classification": "public",
+        "rights_tags": ["public:national-public-resources"],
+        "project_code": {"value": "105F0SG202600048"},
+        "title": {"value": "朝阳区平房乡黄杉木店道路及配套工程中标候选人公示"},
+        "buyer": {"name_raw": "北京市朝阳区新经纬土地开发有限责任公司"},
+        "location": {"code": "230108", "name_raw": "平房区"},
+        "published_at": {"value": "2026-12-15T16:52:00+08:00"},
+    }
+    assert _is_project_compatible_for_stitch(
+        prev_nc, next_nat, notice_scope="main", notice_sub=None, max_days=365.0, allow_cross_source_public=True,
+    ) is True
+
+    # Same-source central (100000) vs provincial (320321) exact HE code
+    prev_central = {
+        "classification": "public",
+        "rights_tags": ["public:china-tower-cg"],
+        "project_code": {"value": "JSZB-2026-20540"},
+        "title": {"value": "中国铁塔2026年至2027年无源室分监控产品招标公告"},
+        "buyer": {"name_raw": "中国铁塔股份有限公司"},
+        "location": {"code": "100000"},
+        "published_at": {"value": "2026-11-10T00:00:00+08:00"},
+    }
+    next_prov = {
+        **prev_central,
+        "location": {"code": "320321"},
+        "published_at": {"value": "2026-11-25T00:00:00+08:00"},
+    }
+    assert _is_project_compatible_for_stitch(
+        prev_central, next_prov, notice_scope="main", notice_sub=None, max_days=365.0, allow_cross_source_public=False,
+    ) is True
+
+    # 2) Short identical & short contained core titles in _is_same_project_for_consolidation
+    t_short = {
+        "project_code": {"value": "11010526210200032753-XM001"},
+        "title": {"value": "担架工项目公开招标公告更正公告"},
+    }
+    n_short = {
+        "project_code": {"value": "11010526210200032753-XM001"},
+        "title": {"value": "[朝阳区]担架工项目公开招标公告更正公告"},
+    }
+    assert _is_same_project_for_consolidation(t_short, n_short, notice_core_title=None, match_rule="exact_code") is True
+
+    t_disj = {"project_code": {"value": "CGXM-SD10070140-2026120654"}, "title": {"value": "中盐化工wrj202612080074螺栓"}}
+    n_disj = {"project_code": {"value": "CGXM-SD10070140-2026120654"}, "title": {"value": "中盐化工wrj202612080076防坠器"}}
+    assert _is_same_project_for_consolidation(t_disj, n_disj, notice_core_title=None, match_rule="exact_code") is False
+
+    # 3) Project-wide failure supersedes multi-lot active tenders/awards
+    d1 = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    d2 = datetime(2026, 12, 18, tzinfo=timezone.utc)
+    ml_fail = [
+        {
+            "line_id": "al_t2", "fact_id": "ntc_t", "source_id": "s", "notice_type": "tender", "stage": "tender", "stage_rank": 0,
+            "lot_key_norm": "2", "title": "某项目招标公告", "published_at": d1, "observed_at": d1,
+        },
+        {
+            "line_id": "al_t3", "fact_id": "ntc_t", "source_id": "s", "notice_type": "tender", "stage": "tender", "stage_rank": 0,
+            "lot_key_norm": "3", "title": "某项目招标公告", "published_at": d1, "observed_at": d1,
+        },
+        {
+            "line_id": "al_f1", "fact_id": "ntc_f", "source_id": "s", "notice_type": "failure", "stage": "other", "stage_rank": -1,
+            "lot_key_norm": "1", "title": "某项目流标公告", "published_at": d2, "observed_at": d2,
+        },
+    ]
+    res_ml = resolve_cluster_line_activity(ml_fail)
+    assert [r["line_id"] for r in res_ml if r["is_project_active"]] == ["al_f1"]
+    assert all(r["superseded_reason"] == "terminated_or_failed" for r in res_ml if r["line_id"] in ("al_t2", "al_t3"))
+
+    # 4) Same-day rebid observed strictly BEFORE failure (no prior non-term) stays failed
+    d_same = datetime(2026, 12, 9, tzinfo=timezone.utc)
+    o_early = datetime(2026, 12, 10, 19, 0, tzinfo=timezone.utc)
+    o_late = datetime(2026, 12, 10, 20, 0, tzinfo=timezone.utc)
+    sd_fail = [
+        {
+            "line_id": "al_rb", "fact_id": "ntc_rb", "source_id": "s", "notice_type": "tender", "stage": "tender", "stage_rank": 0,
+            "lot_key_norm": "1", "title": "某医院CT采购项目（二次）公开招标公告", "published_at": d_same, "observed_at": o_early,
+        },
+        {
+            "line_id": "al_fl", "fact_id": "ntc_fl", "source_id": "s", "notice_type": "failure", "stage": "other", "stage_rank": -1,
+            "lot_key_norm": "1", "title": "某医院CT采购项目废标公告", "published_at": d_same, "observed_at": o_late,
+        },
+    ]
+    res_sd = resolve_cluster_line_activity(sd_fail)
+    assert [r["line_id"] for r in res_sd if r["is_project_active"]] == ["al_fl"]
+
+    # 5) extract_notice_current inherits categories from extract_search_metadata_fields
+    proj_med = extract_notice_current(
+        {
+            "id": "ntc_01MED000000000000000000001",
+            "version": 1,
+            "notice_type": "tender",
+            "observed_at": "2026-12-21T01:00:00Z",
+            "recorded_at": "2026-12-21T01:00:00Z",
+            "title": {"value": "浙江国际招投标有限公司关于嘉兴市秀洲区王江泾医院中央监护系统（1拖16）的公开招标公告"},
+        },
+        source_id="zhejiang-government-procurement",
+    )
+    assert "medical_equipment" in proj_med["categories"]
+
+
 
 
 

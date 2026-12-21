@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from collections import defaultdict
 from collections.abc import Iterable, Set as AbstractSet
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -260,6 +261,8 @@ def find_stuck_award_announced_projects(
                 SELECT cur.fact_id,
                        cur.project_id,
                        mv.content->>'notice_type' AS notice_type,
+                       cur.published_at_source,
+                       cur.published_at AS cur_published_at,
                        mv.content->'title' AS title,
                        mv.content->'lots' AS lots,
                        mv.content->'winners' AS winners,
@@ -280,7 +283,7 @@ def find_stuck_award_announced_projects(
         ).all()
         members_by_pid: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for mr in mem_rows:
-            members_by_pid[str(mr.project_id)].append({
+            mem_entry = {
                 "id": str(mr.fact_id),
                 "notice_type": mr.notice_type,
                 "title": mr.title if isinstance(mr.title, dict) else {},
@@ -290,7 +293,13 @@ def find_stuck_award_announced_projects(
                 "published_at": mr.published_at if isinstance(mr.published_at, dict) else None,
                 "observed_at": mr.observed_at,
                 "acceptance": mr.acceptance if isinstance(mr.acceptance, dict) else None,
-            })
+            }
+            if mr.published_at_source == "portal_list" and isinstance(mr.cur_published_at, datetime):
+                pdt = mr.cur_published_at
+                if pdt.tzinfo is None:
+                    pdt = pdt.replace(tzinfo=timezone.utc)
+                mem_entry["_portal_published_at"] = pdt.isoformat()
+            members_by_pid[str(mr.project_id)].append(mem_entry)
 
         for pr in proj_rows:
             pid = str(pr.id)

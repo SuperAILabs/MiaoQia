@@ -11,6 +11,7 @@ from sqlalchemy import text
 from miaoqia.contracts import models
 from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.fingerprint import (
+    ProjectCodeEntropyAndCoherencePolicy,
     classify_project_scope,
     dice_3gram,
     extract_subproject_or_lot_token,
@@ -856,7 +857,7 @@ def _is_same_project_for_consolidation(
     """Require same-project identity or high core-title similarity before consolidating cluster splits."""
     t_title = ((target_prev.get("title") or {}).get("value") or "").strip()
     n_title = ((nc.get("title") or {}).get("value") or "").strip()
-    t_raw_code = ((target_prev.get("project_code") or {}).get("value") or "").strip()
+    t_raw_code = ((target_prev.get("project_code") or {}).get("value") or (target_prev.get("notice_code") or {}).get("value") or "").strip()
     n_raw_code = ((nc.get("project_code") or {}).get("value") or (nc.get("notice_code") or {}).get("value") or "").strip()
     t_cn, t_cb, _, t_he = normalize_project_code(t_raw_code)
     n_cn, n_cb, _, n_he = normalize_project_code(n_raw_code)
@@ -889,7 +890,24 @@ def _is_same_project_for_consolidation(
         and (t_cn == t_cb or n_cn == n_cb)
         and not (len(t_lots) == 1 and len(n_lots) == 1 and t_lots != n_lots)
     )
-    if (same_code or same_he_base_whole_vs_lot) and (not t_ct or not n_ct or (has_titles and d >= 0.40) or contained):
+    short_contained = bool(t_ct and n_ct and min(len(t_ct), len(n_ct)) >= 4 and (t_ct in n_ct or n_ct in t_ct))
+    exact_he_coherent = bool(
+        same_code
+        and t_he
+        and n_he
+        and len(t_cn) >= 8
+        and ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+            t_title, n_title, code_a=t_raw_code, code_b=n_raw_code,
+        )
+    )
+    if (same_code or same_he_base_whole_vs_lot) and (
+        not t_ct
+        or not n_ct
+        or t_ct == n_ct
+        or short_contained
+        or (has_titles and d >= 0.40)
+        or exact_he_coherent
+    ):
         return True
     if has_titles and d >= 0.90:
         return True

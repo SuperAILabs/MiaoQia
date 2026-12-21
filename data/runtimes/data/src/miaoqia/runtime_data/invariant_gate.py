@@ -27,7 +27,7 @@ from sqlalchemy import text
 
 from miaoqia.domain_intelligence.domain.award_item_quotes import _MASS_VOLUME_CONSUMABLE_ITEM_RE
 from miaoqia.domain_intelligence.domain.award_lines import extract_award_lines
-from miaoqia.domain_intelligence.domain.clustering import elect_cluster_representatives, stage_bucket_for
+from miaoqia.domain_intelligence.domain.clustering import _TITLE_CODE_RE, elect_cluster_representatives, stage_bucket_for
 from miaoqia.domain_intelligence.domain.notice_projection import (
     effective_region_code,
     extract_fact_amounts_cny,
@@ -763,6 +763,10 @@ def check_inv02_clustering_hygiene(
                 for j in range(i + 1, len(g_members)):
                     pid_b, tb, bb, cb = g_members[j]
                     if pid_a == pid_b:
+                        continue
+                    ta_tc = {m.group(0).upper() for m in _TITLE_CODE_RE.finditer(ta)}
+                    tb_tc = {m.group(0).upper() for m in _TITLE_CODE_RE.finditer(tb)}
+                    if ta_tc and tb_tc and ta_tc.isdisjoint(tb_tc):
                         continue
                     if ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
                         ta, tb, buyer_a=ba, buyer_b=bb,

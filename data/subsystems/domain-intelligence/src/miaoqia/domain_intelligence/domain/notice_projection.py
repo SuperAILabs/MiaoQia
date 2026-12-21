@@ -2398,6 +2398,8 @@ def extract_notice_current(
     norm_proc_cat = _normalize_procurement_category(raw_proc_cat, title, categories)
     categories = _filter_blocked_categories(categories, title, procurement_category=norm_proc_cat)
     search_meta = extract_search_metadata_fields(fact, source_id=source_id)
+    if not categories and search_meta.get("categories"):
+        categories = list(search_meta["categories"])
     raw_brands = search_meta.get("brands") or []
     brands_clean = list(dict.fromkeys(b.strip()[:128] for b in raw_brands if isinstance(b, str) and b.strip()))[:16]
 

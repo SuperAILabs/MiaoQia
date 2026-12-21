@@ -3236,7 +3236,7 @@ def _is_project_compatible_for_stitch(
             )
             if not (both_public_only and (allow_cross_source_public or new_pub_sources.issubset(prev_pub_sources))):
                 return False
-    prev_code = ((prev.get("project_code") or {}).get("value") or "").strip()
+    prev_code = ((prev.get("project_code") or {}).get("value") or (prev.get("notice_code") or {}).get("value") or "").strip()
     prev_title = ((prev.get("title") or {}).get("value") or "").strip()
     if prev_code:
         if is_junk_project_code(prev_code):
@@ -3323,27 +3323,26 @@ def _is_project_compatible_for_stitch(
                     return False
     p_reg = effective_region_code(prev)
     n_reg = effective_region_code(notice)
+    p_cn, _, _, p_he = normalize_project_code(prev_code)
+    n_raw_c = ((notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value") or "").strip()
+    n_cn, _, _, n_he = normalize_project_code(n_raw_c)
+    exact_he_match = bool(p_he and n_he and p_cn and len(p_cn) >= 8 and p_cn == n_cn)
     if not region_compatible(
         p_reg,
         n_reg,
-        allow_central_cross_province=allow_cross_source_public,
+        allow_central_cross_province=(allow_cross_source_public or exact_he_match),
     ):
-        p_cn, _, _, p_he = normalize_project_code(prev_code)
-        n_raw_c = ((notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value") or "").strip()
-        n_cn, _, _, n_he = normalize_project_code(n_raw_c)
-        same_prov_exact_he = bool(
-            p_he
-            and n_he
-            and p_cn
-            and len(p_cn) >= 8
-            and p_cn == n_cn
-            and p_reg
+        same_prov = bool(
+            p_reg
             and n_reg
             and len(p_reg) >= 2
             and len(n_reg) >= 2
             and p_reg[:2] == n_reg[:2]
         )
-        if not same_prov_exact_he:
+        prev_raw_loc = str((prev.get("location") or {}).get("code") or "").strip()
+        new_raw_loc = str((notice.get("location") or {}).get("code") or "").strip()
+        same_raw_loc = bool(allow_cross_source_public and prev_raw_loc and prev_raw_loc == new_raw_loc)
+        if not (exact_he_match and (same_prov or same_raw_loc)):
             return False
     d_prev = _member_or_project_dt(prev)
     d_new = _member_order_dt(notice)
