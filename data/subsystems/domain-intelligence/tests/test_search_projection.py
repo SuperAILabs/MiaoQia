@@ -3541,6 +3541,7 @@ def test_wave20_cluster_sibling_pid_and_reopened_stage_non_clobber_real_pg(plane
     """Wave 20 B1: search_projection inherits unique pure-public sibling project_id & preserves reopened project stage."""
     import copy
     import dataclasses
+    from datetime import datetime, timezone
     from miaoqia.domain_intelligence.application import clusters
     from miaoqia.kernel import ids
 
@@ -3635,7 +3636,7 @@ def test_wave20_cluster_sibling_pid_and_reopened_stage_non_clobber_real_pg(plane
         f_re["buyer"] = {"name_raw": "合肥市某三甲医院", "prov": prov}
         f_re["title"] = {"value": "合肥市某三甲医院CT采购二次招标公告", "prov": prov}
         f_re["published_at"] = {"value": "2026-11-01T08:00:00Z", "precision": "second", "prov": prov}
-        rev_re = dataclasses.replace(rev_t, id=ids.new("exr"), source_id="anhui-ggzy-construction", rights_tags=("public:anhui-ggzy-construction",), source_key="w20-reopen-tender", facts=(f_re,))
+        rev_re = dataclasses.replace(rev_t, id=ids.new("exr"), source_id="anhui-ggzy-construction", rights_tags=("public:anhui-ggzy-construction",), source_key="w20-reopen-tender", observed_at=datetime(2026, 11, 1, 9, 0, tzinfo=timezone.utc), facts=(f_re,))
         (re_ntc,) = _materialize(plane, rev_re)
 
         events2 = _facts_events(plane)

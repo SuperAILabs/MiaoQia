@@ -181,26 +181,73 @@ def _default_money_fn(ctx: ExtractionContext, span: Span, default_unit: str | No
 
 _TAX_EXCLUDED_RE = re.compile(r"(?:不含税|未税|除税|税前)")
 _TAX_VAT_RATE_RE = re.compile(r"(?:含\s*\d+(?:\.\d+)?\s*[%％]\s*(?:增值税|税)|(?:增值税)?税率\s*[:：]?\s*\d+(?:\.\d+)?\s*[%％])")
-_TAX_INCLUDED_RE = re.compile(r"(?:以上报价均?为?含税|报价含税|含税总价|含税单价|含税价?|含增值税|包税)")
-_AGENCY_FEE_CTX_RE = re.compile(r"(?:代理服务费|收费标准|代理费|专家劳务报酬|服务费)")
-_PRICE_CTX_RE = re.compile(r"(?:报价|单价|总价|中标金额|成交金额|投标报价|合同金额|数据库金额)")
-_DELIVERY_SCOPE_RE = re.compile(
-    r"(?:交货期|工期[（(]交货期[)）]|质保期|免费质保|免费保修|安装调试|送货上门|上门安装|含安装|包安装|不含安装|裸机|交钥匙)[^。\n；;]{0,36}"
+_TAX_INCLUDED_RE = re.compile(
+    r"(?<!不)(?:(?:合同总价|中标金额|成交金额|响应报价|投标报价|总价|单价|以上报价|报价|价格|金额)(?:均)?为?含\s*税价?|"
+    r"含\s*税(?:总价|单价|金额|报价|价)?|"
+    r"含(?:一切|全部|所有|相关|各项)?(?:增值)?税费?|"
+    r"包含(?:一切|全部|所有|相关|各项)?(?:增值)?税费?|"
+    r"价税合计|包税)"
 )
+_AGENCY_FEE_CTX_RE = re.compile(
+    r"(?:代理服务费|招标代理服务费|采购代理服务费|收费标准|收费金额|代理费|中标服务费|交易服务费|专家劳务报酬|评审费|公证费|服务费)"
+)
+_AGENCY_COLLECT_CUE_RE = re.compile(r"(?:收取|收费|缴纳|支付)")
+_PRICE_CTX_RE = re.compile(
+    r"(?:报价|单价|总价|中标金额|成交金额|中标（成交）金额|中标\(成交\)金额|投标报价|响应报价|合同金额|合同总价|合同价款?|签约合同价|中标价|成交价|价税合计|数据库金额)"
+)
+_DELIVERY_SCOPE_RE = re.compile(
+    r"(?:不含安装|不包安装|不含运[输费]|不包运[输费]|裸机|仅供货|安装调试|交货期|工期[（(]交货期[)）]|质保期|免费质保|免费保修|保修期|原厂质保|送货上门|上门安装|含安装|包安装|免费安装|负责安装|交钥匙|含运输|含运费|含培训)[^。\n；;）)]{0,36}"
+)
+_DELIVERY_SCOPE_TITLE_NOISE_RE = re.compile(r"(?:公告|公示|中标结果|成交结果|招标项目|采购项目)")
+_NOTICE_TITLE_BLOCK_RE = re.compile(r"(?:中标|成交|结果|招标|采购|合同)(?:结果)?(?:公告|公示)\s*$")
 _BANNER_DISCRETE_UNIT_RE = re.compile(r"(?:单位|计量单位)\s*[:：]?\s*(台|套|件|个|批|盒|支|瓶|包|片|米|千克|吨|升)")
 
 
-def _is_agency_fee_tax_match(txt: str, start: int) -> bool:
-    before = txt[max(0, start - 45) : start]
+def _is_agency_fee_tax_match(txt: str, start: int, end: int | None = None, prev_block_text: str = "") -> bool:
+    if end is None:
+        end = start
+    before = txt[max(0, start - 50) : start]
     ag_pos = max((m.end() for m in _AGENCY_FEE_CTX_RE.finditer(before)), default=-1)
-    if ag_pos < 0:
-        return False
     pr_pos = max((m.end() for m in _PRICE_CTX_RE.finditer(before)), default=-1)
-    return ag_pos > pr_pos
+    if ag_pos >= 0 and ag_pos > pr_pos:
+        return True
+    after = txt[end : min(len(txt), end + 50)]
+    if after:
+        # Allow crossing at most one sentence terminator when before has no price cue or has collection verbs.
+        if pr_pos < 0 or _AGENCY_COLLECT_CUE_RE.search(before):
+            after_win = after
+            first_stop = after_win.find("。")
+            if first_stop >= 0:
+                second_stop = after_win.find("。", first_stop + 1)
+                if second_stop >= 0:
+                    after_win = after_win[:second_stop]
+            ag_after = min((m.start() for m in _AGENCY_FEE_CTX_RE.finditer(after_win)), default=-1)
+            pr_after = min((m.start() for m in _PRICE_CTX_RE.finditer(after_win)), default=-1)
+            if ag_after >= 0 and (pr_after < 0 or ag_after < pr_after):
+                return True
+        else:
+            same_clause = after.split("。", 1)[0]
+            ag_after = min((m.start() for m in _AGENCY_FEE_CTX_RE.finditer(same_clause)), default=-1)
+            pr_after = min((m.start() for m in _PRICE_CTX_RE.finditer(same_clause)), default=-1)
+            if ag_after >= 0 and (pr_after < 0 or ag_after < pr_after):
+                return True
+    if prev_block_text and _AGENCY_FEE_CTX_RE.search(prev_block_text) and pr_pos < 0:
+        return True
+    return False
+
+
+def _prev_non_table_text(doc: Document, bi: int) -> str:
+    for prev_i in range(bi - 1, max(-1, bi - 3), -1):
+        pblk = doc.blocks[prev_i]
+        if isinstance(pblk, dict) and pblk.get("kind") != "table":
+            ptxt = (pblk.get("text") or "").strip()
+            if ptxt:
+                return ptxt
+    return ""
 
 
 def _extract_doc_tax_regime_span(doc: Document, table_block_idx: int | None = None) -> tuple[str, Span] | None:
-    """Scan table headers, adjacent banner/footnote blocks, and pricing clauses for verbatim tax regime."""
+    """Scan table headers/rows, adjacent banner/footnote blocks, and pricing clauses for verbatim tax regime."""
     if table_block_idx is not None:
         neighbor_idxs = [
             i for i in (table_block_idx - 1, table_block_idx + 1, table_block_idx - 2, table_block_idx)
@@ -209,13 +256,18 @@ def _extract_doc_tax_regime_span(doc: Document, table_block_idx: int | None = No
     else:
         neighbor_idxs = []
     scan_idxs = neighbor_idxs + [i for i in range(len(doc.blocks)) if i not in neighbor_idxs]
+    fallback_hit: tuple[str, Span] | None = None
     for bi in scan_idxs:
         blk = doc.blocks[bi]
         if not isinstance(blk, dict):
             continue
+        prev_txt = _prev_non_table_text(doc, bi)
         if blk.get("kind") == "table":
-            # Scan top 2 header rows only (skipping agency-fee text).
-            for r_idx, row in enumerate((blk.get("rows") or ())[:2]):
+            for r_idx, row in enumerate(blk.get("rows") or ()):
+                row_text = " ".join(((c or {}).get("text") or "") for c in (row or ()))
+                row_is_agency = bool(_AGENCY_FEE_CTX_RE.search(row_text) and not _PRICE_CTX_RE.search(row_text))
+                if row_is_agency:
+                    continue
                 for c_idx, cell in enumerate(row or ()):
                     ctxt = (cell or {}).get("text") or ""
                     if not ctxt.strip():
@@ -225,9 +277,17 @@ def _extract_doc_tax_regime_span(doc: Document, table_block_idx: int | None = No
                         (_TAX_VAT_RATE_RE, "vat_rate_stated"),
                         (_TAX_INCLUDED_RE, "tax_included"),
                     ):
-                        if (m := pat.search(ctxt)) is not None and not _is_agency_fee_tax_match(ctxt, m.start()):
+                        for m in pat.finditer(ctxt):
+                            if _is_agency_fee_tax_match(ctxt, m.start(), m.end(), prev_block_text=prev_txt):
+                                continue
+                            # Also skip if another cell in the same row marks this as an agency fee.
+                            if _AGENCY_FEE_CTX_RE.search(row_text) and not _PRICE_CTX_RE.search(ctxt):
+                                continue
                             sp = Span(text=m.group(0), block=bi, char_start=m.start(), char_end=m.end(), row=r_idx, col=c_idx)
-                            return regime, sp
+                            if _PRICE_CTX_RE.search(row_text):
+                                return regime, sp
+                            if fallback_hit is None:
+                                fallback_hit = (regime, sp)
             continue
         txt = blk.get("text") or ""
         if not txt.strip():
@@ -238,7 +298,7 @@ def _extract_doc_tax_regime_span(doc: Document, table_block_idx: int | None = No
             (_TAX_INCLUDED_RE, "tax_included"),
         ):
             for m in pat.finditer(txt):
-                if _is_agency_fee_tax_match(txt, m.start()):
+                if _is_agency_fee_tax_match(txt, m.start(), m.end(), prev_block_text=prev_txt):
                     continue
                 sp = Span(
                     text=m.group(0),
@@ -246,8 +306,22 @@ def _extract_doc_tax_regime_span(doc: Document, table_block_idx: int | None = No
                     char_start=m.start(),
                     char_end=m.end(),
                 )
-                return regime, sp
-    return None
+                ctx_win = txt[max(0, m.start() - 32) : min(len(txt), m.end() + 24)]
+                if _PRICE_CTX_RE.search(ctx_win):
+                    return regime, sp
+                if fallback_hit is None:
+                    fallback_hit = (regime, sp)
+    return fallback_hit
+
+
+def _clean_delivery_scope_match(raw: str) -> bool:
+    if not raw or not (2 <= len(raw) <= 60):
+        return False
+    if _DELIVERY_SCOPE_TITLE_NOISE_RE.search(raw):
+        return False
+    if raw.count("）") > raw.count("（") or raw.count(")") > raw.count("("):
+        return False
+    return True
 
 
 def _attach_delivery_scope(
@@ -267,7 +341,7 @@ def _attach_delivery_scope(
         txt = sp.text
         if (m := _DELIVERY_SCOPE_RE.search(txt)) is not None:
             matched = m.group(0).strip()
-            if len(matched) >= 2:
+            if _clean_delivery_scope_match(matched):
                 ds_sp = _subspan(sp, m.start(), m.end())
                 entry["delivery_scope"] = ctx.text(ds_sp, 0.9)
                 return
@@ -279,15 +353,18 @@ def _attach_delivery_scope(
         else list(range(len(doc.blocks)))
     )
     for bi in cand_idxs:
+        if bi == 0:
+            continue
         blk = doc.blocks[bi]
-        if not isinstance(blk, dict) or blk.get("kind") == "table":
+        if not isinstance(blk, dict) or blk.get("kind") in ("table", "heading"):
             continue
         txt = blk.get("text") or ""
-        if not txt.strip():
+        stripped = txt.strip()
+        if not stripped or _NOTICE_TITLE_BLOCK_RE.search(stripped):
             continue
         if (m := _DELIVERY_SCOPE_RE.search(txt)) is not None:
             val = m.group(0).strip()
-            if 2 <= len(val) <= 60:
+            if _clean_delivery_scope_match(val):
                 sp = Span(text=val, block=bi, char_start=m.start(), char_end=m.end())
                 entry["delivery_scope"] = ctx.text(sp, 0.85)
                 return
@@ -308,17 +385,18 @@ def _attach_tax_regime(
         if sp is None or not (sp.text or "").strip():
             continue
         txt = sp.text
-        regime: str | None = None
-        if _TAX_EXCLUDED_RE.search(txt):
-            regime = "tax_excluded"
-        elif _TAX_VAT_RATE_RE.search(txt):
-            regime = "vat_rate_stated"
-        elif _TAX_INCLUDED_RE.search(txt):
-            regime = "tax_included"
-        if regime is not None:
-            entry["tax_regime"] = regime
-            entry["tax_regime_prov"] = ctx.prov(sp, 0.9)
-            return
+        prev_txt = _prev_non_table_text(doc, sp.block) if doc is not None else ""
+        for pat, regime in (
+            (_TAX_EXCLUDED_RE, "tax_excluded"),
+            (_TAX_VAT_RATE_RE, "vat_rate_stated"),
+            (_TAX_INCLUDED_RE, "tax_included"),
+        ):
+            for m in pat.finditer(txt):
+                if _is_agency_fee_tax_match(txt, m.start(), m.end(), prev_block_text=prev_txt):
+                    continue
+                entry["tax_regime"] = regime
+                entry["tax_regime_prov"] = ctx.prov(sp, 0.9)
+                return
     if doc is not None and (found := _extract_doc_tax_regime_span(doc, table_block_idx)) is not None:
         entry["tax_regime"] = found[0]
         entry["tax_regime_prov"] = ctx.prov(found[1], 0.85)
@@ -396,6 +474,7 @@ def extract_table_awarded_item(
     money_fn: Callable[..., dict | None],
     total_price_col: int | None = None,
     header_spans: list[Span | None] | None = None,
+    extra_header_spans: list[Span | None] | None = None,
     banner_unit_span: Span | None = None,
     doc_for_tax: Document | None = None,
     table_block_idx: int | None = None,
@@ -468,6 +547,8 @@ def extract_table_awarded_item(
         tax_candidate_spans.append(header_spans[unit_price_col])
     if total_price_col is not None and header_spans and total_price_col < len(header_spans):
         tax_candidate_spans.append(header_spans[total_price_col])
+    if extra_header_spans:
+        tax_candidate_spans.extend(extra_header_spans)
     if unit_price_col is not None and unit_price_col < len(row):
         tax_candidate_spans.append(row[unit_price_col])
     if total_price_col is not None and total_price_col < len(row):
@@ -624,6 +705,9 @@ def attach_awarded_items_by_lot(
         price_scale = Decimal("10000") if (price_col is not None and "万元" in norm_headers[price_col]) else Decimal("1")
         data_start = header_rows[-1] + 1
         header_spans = pgrid.raw_spans[header_rows[-1]]
+        all_header_spans: list[Span | None] = [
+            sp for hr in header_rows for sp in pgrid.raw_spans[hr]
+        ]
         expected_compact = tuple(re.sub(r"\s+", "", h) for h in header)
         table_banner_unit_span: Span | None = None
         for bi in (b["index"] - 1, b["index"] + 1):
@@ -731,6 +815,7 @@ def attach_awarded_items_by_lot(
                 money_fn=money_fn,
                 total_price_col=total_price_col,
                 header_spans=header_spans,
+                extra_header_spans=all_header_spans,
                 banner_unit_span=table_banner_unit_span,
                 doc_for_tax=doc,
                 table_block_idx=b["index"],
@@ -825,8 +910,8 @@ def _assemble_kv_item(
     for k in ("unit_price", "total_price"):
         if (pair := fields.get(k)) is not None:
             tax_spans.extend([pair[0], pair[1]])
-    _attach_tax_regime(ctx, entry, tax_spans, doc=doc)
-    _attach_delivery_scope(ctx, entry, tax_spans + [name_sp, spec_for_unit_span], doc=doc)
+    _attach_tax_regime(ctx, entry, tax_spans, doc=doc, table_block_idx=name_sp.block)
+    _attach_delivery_scope(ctx, entry, tax_spans + [name_sp, spec_for_unit_span], doc=doc, table_block_idx=name_sp.block)
     return entry
 
 
@@ -966,10 +1051,13 @@ def _attach_inline_awarded_items(
                 continue
 
             entry: dict = {"name": ctx.text(name_sp), "brand": ctx.text(brand_sp)}
+            model_sp: Span | None = None
             if m.group(4):
                 model_sp = unit.span(m.start(4), m.end(4))
                 if doc.quote(model_sp.locator()) == model_sp.text:
                     _attach_clean_model_or_spec(ctx, entry, model_sp, prefer_model=True)
+            _attach_tax_regime(ctx, entry, [name_sp, brand_sp, model_sp], doc=doc, table_block_idx=unit.block)
+            _attach_delivery_scope(ctx, entry, [name_sp, brand_sp, model_sp], doc=doc, table_block_idx=unit.block)
             _append_unique(target_br, entry)
 
     for b in doc.blocks:
@@ -1038,6 +1126,9 @@ def extract_contract_items(
                 continue
             expected_compact = tuple(re.sub(r"\s+", "", h) for h in header)
             header_spans = pgrid.raw_spans[header_rows[-1]]
+            all_header_spans: list[Span | None] = [
+                sp for hr in header_rows for sp in pgrid.raw_spans[hr]
+            ]
             for r in range(header_rows[-1] + 1, len(pgrid.rows)):
                 row = pgrid.raw_spans[r]
                 if DOMTableGridParser.classify_row(pgrid.rows[r], name_col=item_col, expected_compact_headers=expected_compact) in (
@@ -1049,6 +1140,7 @@ def extract_contract_items(
                 _add(extract_table_awarded_item(
                     ctx, row, header, item_col, brand_col, model_col, mfr_col, qty_col, unit_price_col, item_unit_col,
                     money_fn=money_fn, total_price_col=total_price_col, header_spans=header_spans,
+                    extra_header_spans=all_header_spans,
                     doc_for_tax=doc, table_block_idx=b["index"],
                 ))
             for r, cell_row in enumerate(pgrid.raw_spans):

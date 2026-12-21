@@ -304,12 +304,32 @@ def _extract_deterministic_tables(doc: Document, ctx: ExtractionContext) -> list
                             regime = "tax_excluded"
                         elif re.search(r"(?:含\s*\d+(?:\.\d+)?\s*[%％]\s*(?:增值税|税)|(?:增值税)?税率\s*[:：]?\s*\d+(?:\.\d+)?\s*[%％])", tax_txt):
                             regime = "vat_rate_stated"
-                        elif re.search(r"(?:含税|含增值税|包税)", tax_txt):
+                        elif re.search(r"(?<!不)(?:含\s*税(?:总价|单价|金额|报价|价)?|含(?:一切|全部|所有|相关|各项)?(?:增值)?税费?|包含(?:一切|全部|所有|相关|各项)?(?:增值)?税费?|价税合计|包税)", tax_txt):
                             regime = "tax_included"
                         if regime is not None:
                             entry["tax_regime"] = regime
                             entry["tax_regime_prov"] = ctx.prov(tax_sp, 0.9)
                             break
+                    if "tax_regime" not in entry:
+                        for note_b in doc.blocks:
+                            if note_b.get("kind") == "table":
+                                continue
+                            ntxt = str(note_b.get("text") or "")
+                            if not ntxt.strip() or any(ag in ntxt for ag in ("代理服务费", "代理费", "收费标准", "服务费")):
+                                continue
+                            for pat, reg in (
+                                (r"(?:不含税|未税|除税|税前)", "tax_excluded"),
+                                (r"(?:含\s*\d+(?:\.\d+)?\s*[%％]\s*(?:增值税|税)|(?:增值税)?税率\s*[:：]?\s*\d+(?:\.\d+)?\s*[%％])", "vat_rate_stated"),
+                                (r"(?<!不)(?:含\s*税(?:总价|单价|金额|报价|价)?|含(?:一切|全部|所有|相关|各项)?(?:增值)?税费?|包含(?:一切|全部|所有|相关|各项)?(?:增值)?税费?|价税合计|包税)", "tax_included"),
+                            ):
+                                if (nm := re.search(pat, ntxt)) is not None:
+                                    nsp = Span(text=nm.group(0), block=note_b["index"], char_start=nm.start(), char_end=nm.end())
+                                    if doc.quote(nsp.locator()) == nsp.text:
+                                        entry["tax_regime"] = reg
+                                        entry["tax_regime_prov"] = ctx.prov(nsp, 0.85)
+                                        break
+                            if "tax_regime" in entry:
+                                break
                 _apply_arithmetic_guard(entry)
                 items.append(entry)
     return items
@@ -407,9 +427,9 @@ def _verify_llm_boq_items(doc: Document, ctx: ExtractionContext, parsed: BoQExtr
         if cand.tax_regime_quote and (tax_sp := verify_quote_span_lenient(doc, cand.tax_regime_quote)) is not None:
             tv = tax_sp.text
             treg = (
-                "tax_excluded" if any(k in tv for k in ("不含税", "未税", "除税"))
+                "tax_excluded" if any(k in tv for k in ("不含税", "未税", "除税", "税前"))
                 else ("vat_rate_stated" if ("%" in tv or "％" in tv or "税率" in tv)
-                      else ("tax_included" if "含税" in tv else "unknown"))
+                      else ("tax_included" if re.search(r"(?<!不)(?:含\s*税(?:总价|单价|金额|报价|价)?|含(?:一切|全部|所有|相关|各项)?(?:增值)?税费?|包含(?:一切|全部|所有|相关|各项)?(?:增值)?税费?|价税合计|包税)", tv) else "unknown"))
             )
             entry["tax_regime"] = treg
             entry["tax_regime_prov"] = ctx.prov(tax_sp, 0.8, method="model")

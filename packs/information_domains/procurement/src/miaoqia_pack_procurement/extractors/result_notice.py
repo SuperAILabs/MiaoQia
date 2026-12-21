@@ -46,11 +46,16 @@ from ._common import (
     EXPLICIT_TOTAL_PRICE_LABEL_RE,
     MAX_ORG_NAME_BYTES,
     UNIT_RATE_PREFIX_RE,
+    _PERF_CUE_RE,
+    _eligible_buyer_block_indices,
+    _is_center_self_procurement_title,
     _iter_lines_with_offsets,
     block_clause_prefix_before_span,
+    extract_buyer_and_agency,
     extract_emall_method,
     extract_objection_dept_corporate_buyer,
     is_reagent_sub_1k_unit_price,
+    is_trading_center_or_gov_proc_center,
     sanitize_lot_name,
     attach_org_uscc,
     attach_procurement_category,
@@ -275,7 +280,7 @@ def _has_positive_consortium_doc_cue(doc: Document) -> bool:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.34"
+    version = "0.2.35"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -348,10 +353,13 @@ class ResultNoticeExtractor:
             fact["method"] = "framework"
         elif (emall_m := extract_emall_method(title.text)) is not None:
             fact["method"] = emall_m
-        buyer_span = self._buyer(doc)
+        buyer_span, agency_span = self._buyer_and_agency(doc, title_text=title.text)
         if buyer_span is not None:
             fact["buyer"] = ctx.org(buyer_span)
             attach_org_uscc(doc, ctx, fact["buyer"], span=buyer_span)
+        if agency_span is not None:
+            fact["agency"] = ctx.org(agency_span)
+            attach_org_uscc(doc, ctx, fact["agency"], span=agency_span)
         loc_span = find_region_span(doc, buyer_span=buyer_span)
         if loc_span is None:
             loc_span = find_title_region_span(doc, title)
@@ -457,14 +465,38 @@ class ResultNoticeExtractor:
                 return u.span(m.start(g), m.end(g))
         return None
 
-    def _buyer(self, doc: Document) -> Span | None:
-        """招标人/采购人：优先复用 _common.extract_buyer（覆盖采购人/招标人小节、表格KV与叙述正文），失败再走宽容正则。"""
-        common_buyer = clean_org_span(extract_buyer(doc))
+    def _buyer_and_agency(self, doc: Document, *, title_text: str = "") -> tuple[Span | None, Span | None]:
+        """提取采购人/招标人与代理机构：复用 _common.extract_buyer_and_agency，并拦截业绩段与非自采交易中心。"""
+        common_buyer, common_agency = extract_buyer_and_agency(doc, title_text=title_text)
         if common_buyer is not None and not is_buyer_header_noise(common_buyer.text) and _within_org_bytes(common_buyer):
-            return common_buyer
+            return common_buyer, common_agency
+        fallback_buyer = self._buyer_fallback(doc, title_text=title_text)
+        if fallback_buyer is not None and is_trading_center_or_gov_proc_center(fallback_buyer.text) and not _is_center_self_procurement_title(title_text, fallback_buyer.text):
+            return None, common_agency or fallback_buyer
+        return fallback_buyer, common_agency
+
+    def _buyer(self, doc: Document, *, title_text: str = "") -> Span | None:
+        buyer, _ = self._buyer_and_agency(doc, title_text=title_text)
+        return buyer
+
+    def _buyer_fallback(self, doc: Document, *, title_text: str = "") -> Span | None:
+        """宽容兜底：严格过滤过往业绩区块、集中采购机构信息与非自采交易中心。"""
+        eligible = _eligible_buyer_block_indices(doc)
+
+        def _usable(cand: Span | None) -> Span | None:
+            if cand is None or is_buyer_header_noise(cand.text) or not _within_org_bytes(cand):
+                return None
+            if is_trading_center_or_gov_proc_center(cand.text) and not _is_center_self_procurement_title(title_text, cand.text):
+                return None
+            return cand
+
         label = re.compile(r"(?:^|[\s.．、\d])(?:招\s*标\s*人|招\s*标\s*单\s*位|采\s*购\s*人|采\s*购\s*单\s*位|建\s*设\s*单\s*位|发\s*包\s*人|项\s*目\s*业\s*主|业\s*主\s*单\s*位)[：:]\s*([^\n，,。；;]{4,80})", re.M)
         for u in doc.units():
-            if (m := label.search(u.text)):
+            if u.block not in eligible:
+                continue
+            for m in label.finditer(u.text):
+                if _PERF_CUE_RE.search(u.text[max(0, m.start() - 60) : m.start()]):
+                    continue
                 bs, be = m.start(1), m.end(1)
                 seg = u.text[bs:be]
                 if cue := re.search(r"[\s　]+\S{2,12}[：:]|[（(]\s*(?:电话|联系电话|地址|联系地址|联系人|统一社会信用代码|信用代码)[：:]", seg):
@@ -472,23 +504,21 @@ class ResultNoticeExtractor:
                 while be > bs and u.text[be - 1] in " \t　:：":
                     be -= 1
                 if be > bs:
-                    cand = clean_org_span(u.span(bs, be))
-                    if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
+                    if (cand := _usable(clean_org_span(u.span(bs, be)))) is not None:
                         return cand
         name_colon_re = re.compile(rf"^{_OPT_LABEL_NUM_RE}(?:单位)?名\s*称[：:]$")
-        stop_re = re.compile(r"代理机构信息|项目联系方式")
+        stop_re = re.compile(r"代理机构信息|集中采购(?:实施)?机构信息|项目联系方式")
         section = False
         for idx, b in enumerate(doc.blocks):
             text = b.get("text", "")
             if b["kind"] == "table":
                 continue
-            if re.search(r"采购人信息|招标人信息|建设单位信息|发包人信息|业主信息|采购单位信息|招标单位信息|集中采购(?:实施)?机构信息", text):
+            if re.search(r"采购人信息|招标人信息|建设单位信息|发包人信息|业主信息|采购单位信息|招标单位信息", text):
                 section = True
                 continue
             if section:
                 if (m := re.match(r"^\s*(?:单位)?名\s*称[：:]\s*(\S.{2,60}?)\s*$", text)):
-                    cand = clean_org_span(TextUnit(text, b["index"]).span(m.start(1), m.end(1)))
-                    if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
+                    if (cand := _usable(clean_org_span(TextUnit(text, b["index"]).span(m.start(1), m.end(1))))) is not None:
                         return cand
                 elif name_colon_re.match(re.sub(r"[\s\u3000]+", "", text)):
                     blanks_skipped = 0
@@ -509,34 +539,33 @@ class ResultNoticeExtractor:
                         raw_cand = _first_nonempty_line_span(raw_nxt, nxt_b["index"])
                         if raw_cand is None or _CROSS_BLOCK_LABEL_REJECT_RE.match(raw_cand.text):
                             break
-                        cand = clean_org_span(raw_cand)
-                        if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
+                        if (cand := _usable(clean_org_span(raw_cand))) is not None:
                             return cand
                         break
                 if stop_re.search(text):
                     break
         # 表格排版的采购人信息：文本单元保留换行，仍按小节边界读取。
         for u in doc.units():
-            m = re.search(r"(?:采购人信息|招标人信息|建设单位信息|采购单位信息|招标单位信息|集中采购(?:实施)?机构信息)\s+(?:单位)?名\s*称[：:]\s*([^\n]+)", u.text)
+            if u.block not in eligible:
+                continue
+            m = re.search(r"(?:采购人信息|招标人信息|建设单位信息|采购单位信息|招标单位信息)\s+(?:单位)?名\s*称[：:]\s*([^\n]+)", u.text)
             if m:
-                cand = clean_org_span(u.span(m.start(1), m.end(1)))
-                if cand is not None and not is_buyer_header_noise(cand.text) and _within_org_bytes(cand):
+                if (cand := _usable(clean_org_span(u.span(m.start(1), m.end(1))))) is not None:
                     return cand
         for raw_cand in iter_labeled(doc, [
             "招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "采购单位",
             "发包人", "发包人名称", "建设单位", "建设单位名称", "公示单位",
             "项目业主", "业主单位", "招标人（项目业主）", "招标人(项目业主)",
-        ], skip_horizontal_table_headers=True, unwrap_org=True):
-            found = clean_org_span(raw_cand)
-            if found is not None and not is_buyer_header_noise(found.text) and _within_org_bytes(found):
+        ], skip_horizontal_table_headers=True, unwrap_org=True, exclude_perf=True):
+            if (found := _usable(clean_org_span(raw_cand))) is not None:
                 return found
         agency_sp = doc.find_labeled(["招标代理机构", "采购代理机构", "代理机构"]) or section_org(
-            doc, r"(?:采购|招标)?代理机构信息", r"项目联系方式|联系方法|采购人信息|招标人信息"
+            doc, r"(?:采购|招标)?代理机构信息|集中采购(?:实施)?机构信息", r"项目联系方式|联系方法|采购人信息|招标人信息"
         )
-        return extract_objection_dept_corporate_buyer(
+        return _usable(extract_objection_dept_corporate_buyer(
             doc,
             agency_text=agency_sp.text if agency_sp is not None else None,
-        )
+        ))
 
     @staticmethod
     def _signature_date(doc: Document) -> Span | None:
@@ -1057,6 +1086,10 @@ class ResultNoticeExtractor:
             mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col, total_price_col = binding.item_cols
             cur_header = binding.header
             cur_header_spans = pgrid.raw_spans[binding.header_rows[-1]] if not continuation else None
+            cur_all_header_spans = (
+                [sp for hr in binding.header_rows for sp in pgrid.raw_spans[hr]]
+                if not continuation else None
+            )
             hdr_unit = binding.hdr_unit
             rate_spans: dict[str, list[Span]] = {}
             non_rate_lots: set[str] = set()
@@ -1175,6 +1208,7 @@ class ResultNoticeExtractor:
                     if (aitem := _extract_table_awarded_item_impl(
                         ctx, row, cur_header, item_col, brand_col, model_col, mfr_col, qty_col, unit_price_col, item_unit_col,
                         money_fn=self._money, total_price_col=total_price_col, header_spans=cur_header_spans,
+                        extra_header_spans=cur_all_header_spans,
                         doc_for_tax=doc, table_block_idx=b["index"],
                     )) is not None and any(k in aitem for k in ("brand", "model", "spec", "manufacturer", "quantity", "unit_price", "total_price")):
                         aitems = first_res.setdefault("awarded_items", [])

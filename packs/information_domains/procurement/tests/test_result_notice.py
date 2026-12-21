@@ -745,7 +745,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.34"
+    assert ex.version == "0.2.35"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -784,7 +784,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.34"
+    assert ex.version == "0.2.35"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -2787,6 +2787,66 @@ def test_pre_r32_candidate_amendment_and_tax_delivery_guards():
     c_brs = cons_res.facts[0]["lots"][0]["bid_results"]
     assert len(c_brs) == 1
     assert c_brs[0]["bidder"]["name_raw"] == "济南市市政工程设计研究院(集团)有限责任公司"
+
+
+def test_pre_r33_trading_center_routing_prior_perf_and_tiered_published_at():
+    """Trading centers route to agency (unless self-procurement); prior-perf 项目业主 ignored; Tier-1 信息时间 beats 公示时间 range."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+
+    ex = ResultNoticeExtractor()
+
+    # 1) Agency-about trading center title -> agency, NOT buyer
+    tc_html = """
+    <h1>广西壮族自治区公共资源交易中心关于2025-2026年度广西大型医用设备集中采购中标结果公告</h1>
+    <p>集中采购机构信息</p>
+    <p>名称：广西壮族自治区公共资源交易中心</p>
+    <p>采购单位：广西壮族自治区公共资源交易中心</p>
+    <p>公示时间：自2026年12月22日至2026年12月24日</p>
+    <p>【信息时间：2026-12-21】</p>
+    <table>
+      <tr><th>中标供应商</th><th>中标金额（万元）</th></tr>
+      <tr><td>甲医疗有限公司</td><td>100</td></tr>
+    </table>
+    """
+    tc_doc = Document(prod_html(tc_html, "snp_" + "c" * 26))
+    tc_ctx = ExtractionContext(tc_doc, f"{ex.id}@{ex.version}")
+    tc_res = ex.extract(tc_doc, tc_ctx)
+    assert tc_res.facts and not validate_extraction(tc_doc, tc_res.facts, tc_ctx.evidence)
+    tc_fact = tc_res.facts[0]
+    assert "buyer" not in tc_fact
+    assert tc_fact["agency"]["name_raw"] == "广西壮族自治区公共资源交易中心"
+    assert tc_fact["published_at"]["value"] == "2026-12-20T16:00:00Z"  # 2026-12-21 00:00+08:00
+
+    # 2) Genuine self-procurement keeps center as buyer
+    self_html = """
+    <h1>某区政府采购中心办公设备成交公告</h1>
+    <p>采购人：某区政府采购中心</p>
+    <p>公示时间：20261119</p>
+    <table>
+      <tr><th>成交供应商</th><th>成交金额（元）</th></tr>
+      <tr><td>乙办公有限公司</td><td>50000</td></tr>
+    </table>
+    """
+    self_doc = Document(prod_html(self_html, "snp_" + "d" * 26))
+    self_ctx = ExtractionContext(self_doc, f"{ex.id}@{ex.version}")
+    self_res = ex.extract(self_doc, self_ctx)
+    assert self_res.facts and not validate_extraction(self_doc, self_res.facts, self_ctx.evidence)
+    assert self_res.facts[0]["buyer"]["name_raw"] == "某区政府采购中心"
+    assert self_res.facts[0]["published_at"]["value"] == "2026-11-18T16:00:00Z"  # 2026-11-19 00:00+08:00
+
+    # 3) Prior-performance 项目业主 skipped in result notice
+    pp_html = """
+    <h1>某高速公路监控改造中标结果公告</h1>
+    <p>类似业绩：项目业主：旧高速有限公司</p>
+    <p>中标供应商：丙工程有限公司，中标金额：200万元</p>
+    <p>采购人信息</p>
+    <p>名称：真实高速集团有限公司</p>
+    """
+    pp_doc = Document(prod_html(pp_html, "snp_" + "e" * 26))
+    pp_ctx = ExtractionContext(pp_doc, f"{ex.id}@{ex.version}")
+    pp_res = ex.extract(pp_doc, pp_ctx)
+    assert pp_res.facts and not validate_extraction(pp_doc, pp_res.facts, pp_ctx.evidence)
+    assert pp_res.facts[0]["buyer"]["name_raw"] == "真实高速集团有限公司"
 
 
 

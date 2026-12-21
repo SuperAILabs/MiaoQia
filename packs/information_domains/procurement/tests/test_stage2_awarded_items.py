@@ -256,3 +256,72 @@ def test_model_code_slashes_never_become_weight_units_and_tax_regime_extracted()
     assert ai2["tax_regime"] == "tax_excluded"
     assert ai2["tax_regime_prov"]["evidence_ref"].startswith("ev_")
 
+
+def test_pre_r33_tax_regime_recall_post_agency_fee_and_delivery_title_guard() -> None:
+    """Full-table scan + 2-row header + inline tax recall; post-positioned agency fee rejected; notice title rejected from delivery_scope."""
+    # 1) Full-table scan + title-block delivery_scope guard
+    doc_tbl = _doc([
+        {"index": 0, "kind": "heading", "text": "某医院检验设备采购（含安装）项目（第一包）中标结果公告"},
+        {
+            "index": 1,
+            "kind": "table",
+            "rows": [
+                [{"text": "中标供应商"}, {"text": "中标金额（元）"}, {"text": "货物名称"}, {"text": "品牌"}, {"text": "型号"}, {"text": "数量"}, {"text": "单价（元）"}],
+                [{"text": "甲器械有限公司"}, {"text": "500000"}, {"text": "生化仪"}, {"text": "贝克曼"}, {"text": "AU5800"}, {"text": "1"}, {"text": "500000"}],
+                [{"text": "注"}, {"text": ""}, {"text": "以上单价均为含税价"}, {"text": ""}, {"text": ""}, {"text": ""}, {"text": ""}],
+            ],
+        },
+        {"index": 2, "kind": "paragraph", "text": "采购人：某市中心医院"},
+    ])
+    ex = ResultNoticeExtractor()
+    ctx = ExtractionContext(doc_tbl, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc_tbl, ctx)
+    assert res.facts
+    _validate(doc_tbl, res.facts, ctx.evidence)
+    ai = res.facts[0]["lots"][0]["bid_results"][0]["awarded_items"][0]
+    assert ai.get("tax_regime") == "tax_included"
+    assert "delivery_scope" not in ai or "公告" not in ai["delivery_scope"]["value"]
+
+    # 2) Post-positioned agency fee: "收取¥3000.00元（含税）。代理服务费..." must NOT emit tax_included
+    doc_ag = _doc([
+        {"index": 0, "kind": "heading", "text": "某医院彩超采购中标结果公告"},
+        {"index": 1, "kind": "paragraph", "text": "五、代理服务收费标准及金额"},
+        {"index": 2, "kind": "paragraph", "text": "收取¥3000.00元（含税）。代理服务费由中标人支付。"},
+        {
+            "index": 3,
+            "kind": "table",
+            "rows": [
+                [{"text": "中标供应商"}, {"text": "中标金额（元）"}, {"text": "货物名称"}, {"text": "品牌"}, {"text": "型号"}, {"text": "单价（元）"}],
+                [{"text": "乙器械有限公司"}, {"text": "300000"}, {"text": "彩超"}, {"text": "迈瑞"}, {"text": "DC-80"}, {"text": "300000"}],
+            ],
+        },
+        {"index": 4, "kind": "paragraph", "text": "采购人：某县人民医院"},
+    ])
+    ctx_ag = ExtractionContext(doc_ag, f"{ex.id}@{ex.version}")
+    res_ag = ex.extract(doc_ag, ctx_ag)
+    assert res_ag.facts
+    _validate(doc_ag, res_ag.facts, ctx_ag.evidence)
+    ai_ag = res_ag.facts[0]["lots"][0]["bid_results"][0]["awarded_items"][0]
+    assert ai_ag.get("tax_regime", "unknown") == "unknown"
+
+    # 3) 2-row header with parent "单价（含税）"
+    doc_2hdr = _doc([
+        {"index": 0, "kind": "heading", "text": "某医院监测仪中标结果公告"},
+        {
+            "index": 1,
+            "kind": "table",
+            "rows": [
+                [{"text": "中标供应商"}, {"text": "中标金额（元）"}, {"text": "货物名称"}, {"text": "品牌"}, {"text": "型号"}, {"text": "单价（含税）"}],
+                [{"text": "中标供应商"}, {"text": "中标金额（元）"}, {"text": "货物名称"}, {"text": "品牌"}, {"text": "型号"}, {"text": "元"}],
+                [{"text": "丙医疗有限公司"}, {"text": "80000"}, {"text": "监护仪"}, {"text": "迈瑞"}, {"text": "N15"}, {"text": "80000"}],
+            ],
+        },
+        {"index": 2, "kind": "paragraph", "text": "采购人：某市医院"},
+    ])
+    ctx_2h = ExtractionContext(doc_2hdr, f"{ex.id}@{ex.version}")
+    res_2h = ex.extract(doc_2hdr, ctx_2h)
+    assert res_2h.facts
+    _validate(doc_2hdr, res_2h.facts, ctx_2h.evidence)
+    ai_2h = res_2h.facts[0]["lots"][0]["bid_results"][0]["awarded_items"][0]
+    assert ai_2h.get("tax_regime") == "tax_included"
+

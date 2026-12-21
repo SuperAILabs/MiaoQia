@@ -51,8 +51,12 @@ from ._common import (
     UNIT_RATE_SUFFIX_RE,
     UNIT_RATE_PREFIX_RE,
     _HEADER_CODE_NOISE_RE,
+    _PUBLICITY_RANGE_RE,
+    _eligible_buyer_block_indices,
+    _is_center_self_procurement_title,
     block_clause_prefix_before_span,
     extract_emall_method,
+    is_trading_center_or_gov_proc_center,
     extract_lot_key_from_title_single,
     extract_single_lot_allocation_span,
     find_approval_code_span,
@@ -1175,7 +1179,7 @@ def _verify_awarded_items(
                 treg = "tax_excluded"
             elif "%" in tv or "％" in tv or "税率" in tv:
                 treg = "vat_rate_stated"
-            elif "含税" in tv:
+            elif re.search(r"(?<!不)(?:含\s*税(?:总价|单价|金额|报价|价)?|含(?:一切|全部|所有|相关|各项)?(?:增值)?税费?|包含(?:一切|全部|所有|相关|各项)?(?:增值)?税费?|价税合计|包税)", tv):
                 treg = "tax_included"
             else:
                 treg = "unknown"
@@ -1549,7 +1553,33 @@ def verify_model_extraction(
 
     target_lot_key = extract_lot_key_from_title_single((fact.get("title") or {}).get("value") or "")
 
+    title_val_for_org = (fact.get("title") or {}).get("value") or ((base_fact or {}).get("title") or {}).get("value") or ""
+    eligible_buyer_blocks = _eligible_buyer_block_indices(doc)
     for field_name in ("buyer", "agency", "project_owner", "single_source_supplier"):
+        if field_name == "buyer":
+            b_scratch = _scratch_ctx(staged)
+            org = _verify_org(
+                doc, b_scratch,
+                candidate.get("buyer_quote"), _hint_block(candidate, "buyer"),
+                candidate.get("buyer_uscc_quote"), _hint_block(candidate, "buyer_uscc"),
+                "/buyer", confidence, warnings,
+            )
+            if org is not None:
+                b_q, b_hint = _unwrap_quote(candidate.get("buyer_quote"), _hint_block(candidate, "buyer"))
+                b_sp = verify_quote_span(doc, b_q, hint_block=b_hint) if b_q else None
+                if b_sp is not None and b_sp.block not in eligible_buyer_blocks:
+                    _warn(warnings, "UNVERIFIED_MODEL_PERF_BUYER", "/buyer", "模型候选采购人位于过往业绩区块/表格，已忽略")
+                    continue
+                if is_trading_center_or_gov_proc_center(org.get("name_raw")) and not _is_center_self_procurement_title(title_val_for_org, org.get("name_raw") or ""):
+                    if "agency" not in fact:
+                        used_b = {ref for _, ref in evidence_links([org])}
+                        staged.evidence.update({k: v for k, v in b_scratch.evidence.items() if k in used_b})
+                        fact["agency"] = org
+                    continue
+                used_b = {ref for _, ref in evidence_links([org])}
+                staged.evidence.update({k: v for k, v in b_scratch.evidence.items() if k in used_b})
+                fact["buyer"] = org
+            continue
         if (org := _verify_org(
             doc, staged,
             candidate.get(f"{field_name}_quote"), _hint_block(candidate, field_name),
@@ -1594,13 +1624,31 @@ def verify_model_extraction(
         _warn(warnings, "UNVERIFIED_MODEL_TOTAL_INVESTMENT", "/budget",
               "候选预算显著高于最高限价或属于宏观概算/总投资，已忽略")
 
+    pub_scratch = _scratch_ctx(staged)
     if (parsed_pub := _verify_instant(
-        doc, staged, candidate.get("published_at_quote"), _hint_block(candidate, "published_at"),
+        doc, pub_scratch, candidate.get("published_at_quote"), _hint_block(candidate, "published_at"),
         "/published_at", confidence, warnings,
     )) is not None:
+        pub_q, pub_hint = _unwrap_quote(candidate.get("published_at_quote"), _hint_block(candidate, "published_at"))
+        pub_sp = verify_quote_span(doc, pub_q, hint_block=pub_hint) if pub_q else None
+        is_pub_range = False
+        if pub_sp is not None and 0 <= pub_sp.block < len(doc.blocks):
+            blk_txt = (doc.blocks[pub_sp.block].get("text") or "")
+            prefix_24 = blk_txt[max(0, pub_sp.char_start - 24) : pub_sp.char_start]
+            if re.search(r"公示时间\s*[：:]\s*自?$", prefix_24):
+                tail_40 = blk_txt[pub_sp.char_start : min(len(blk_txt), pub_sp.char_end + 32)]
+                if _PUBLICITY_RANGE_RE.search(tail_40):
+                    is_pub_range = True
         pub_dt = _parse_iso_dt(parsed_pub.get("value"))
         anchor_dt = _parse_iso_dt((base_fact or {}).get("observed_at")) or datetime.now(timezone.utc)
-        if pub_dt is not None and pub_dt.tzinfo is not None and pub_dt > anchor_dt + timedelta(hours=24):
+        if is_pub_range:
+            _warn(
+                warnings,
+                "UNVERIFIED_MODEL_FUTURE_DATE",
+                "/published_at",
+                "模型候选发布时间来自公示期起止区间，已忽略",
+            )
+        elif pub_dt is not None and pub_dt.tzinfo is not None and pub_dt > anchor_dt + timedelta(hours=24):
             _warn(
                 warnings,
                 "UNVERIFIED_MODEL_FUTURE_DATE",
@@ -1608,6 +1656,8 @@ def verify_model_extraction(
                 f"模型候选发布时间 {parsed_pub.get('value')} 晚于观察锚点超过 24 小时，疑似未来年份幻觉已忽略",
             )
         else:
+            used_pub = {ref for _, ref in evidence_links([parsed_pub])}
+            staged.evidence.update({k: v for k, v in pub_scratch.evidence.items() if k in used_pub})
             fact["published_at"] = parsed_pub
 
     loc_quote, loc_hint = _unwrap_quote(candidate.get("location_quote"), _hint_block(candidate, "location"))

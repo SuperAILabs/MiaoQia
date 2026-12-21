@@ -723,6 +723,42 @@ def derive_province_code(region_code: str | None) -> str | None:
     return None
 
 
+_DELIVERY_SCOPE_NOISE_RE = re.compile(r"(?:公告|公示|中标结果|成交结果|项目[（(]第)")
+_DELIVERY_SCOPE_EQUIP_ONLY_RE = re.compile(r"裸机|不含安装|不包安装|不含运[输费]|不包运[输费]|仅供货")
+_DELIVERY_SCOPE_INSTALLED_RE = re.compile(r"安装调试|上门安装|含安装|包安装|免费安装|负责安装|交钥匙|安装及调试|含运输.{0,12}安装")
+_DELIVERY_SCOPE_WARRANTY_RE = re.compile(r"免费质保|质保期|免费保修|保修期|原厂质保|含培训|维保")
+_DELIVERY_SCOPE_DELIVERED_RE = re.compile(r"送货上门|含运输|含运费|到货验收")
+
+
+def canonicalize_delivery_scope(
+    raw_scope: str | None,
+    *,
+    spec_raw: str | None = None,
+    item_name: str | None = None,
+) -> str | None:
+    """Normalize raw delivery/service text strictly into a closed 4-value canonical enum (or None)."""
+    candidates: list[str] = []
+    if isinstance(raw_scope, str) and raw_scope.strip():
+        rs = raw_scope.strip()
+        if not _DELIVERY_SCOPE_NOISE_RE.search(rs) and not (rs.count("）") > rs.count("（") and "项目" in rs):
+            if rs in ("delivered_and_installed", "delivered_with_warranty", "delivered_only", "equipment_only"):
+                return rs
+            candidates.append(rs)
+    fallback = " ".join(x.strip() for x in (spec_raw, item_name) if isinstance(x, str) and x.strip())
+    if fallback:
+        candidates.append(fallback)
+    for txt in candidates:
+        if _DELIVERY_SCOPE_EQUIP_ONLY_RE.search(txt):
+            return "equipment_only"
+        if _DELIVERY_SCOPE_INSTALLED_RE.search(txt):
+            return "delivered_and_installed"
+        if _DELIVERY_SCOPE_WARRANTY_RE.search(txt):
+            return "delivered_with_warranty"
+        if _DELIVERY_SCOPE_DELIVERED_RE.search(txt):
+            return "delivered_only"
+    return None
+
+
 def build_item_quote_row(
     *,
     fact_id: str,
@@ -834,15 +870,11 @@ def build_item_quote_row(
     tax_reg = str(item_dict.get("tax_regime") or "unknown").strip()
     if tax_reg not in ("tax_included", "tax_excluded", "vat_rate_stated", "unknown"):
         tax_reg = "unknown"
-    delivery_scope = _text_value(item_dict.get("delivery_scope"))
-    if delivery_scope:
-        delivery_scope = delivery_scope[:80]
-    else:
-        scope_text = " ".join(x for x in (spec_raw, item_name) if isinstance(x, str) and x)
-        if re.search(r"安装调试|免费质保|质保期|交货期|送货上门|上门安装|含安装|包安装|交钥匙|含运输|含培训", scope_text):
-            delivery_scope = "delivered_and_installed"
-        elif re.search(r"裸机|不含安装|不含运", scope_text):
-            delivery_scope = "equipment_only"
+    delivery_scope = canonicalize_delivery_scope(
+        _text_value(item_dict.get("delivery_scope")),
+        spec_raw=spec_raw,
+        item_name=item_name,
+    )
 
     return {
         "quote_id": deterministic_quote_id(

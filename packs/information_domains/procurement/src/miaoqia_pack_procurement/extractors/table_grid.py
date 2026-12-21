@@ -35,9 +35,10 @@ BUYER_HEADER_NOISE = frozenset({
     "合同签订时间", "合同签署时间", "签订时间", "签约时间",
     "合同金额", "履约期限", "合同名称", "项目名称", "业绩名称",
     "人员类别", "主要人员", "招标人名称", "采购人名称",
+    "项目业主", "业主单位", "建设单位", "发包人",
 })
 _HORIZONTAL_TABLE_HEADER_RE = re.compile(
-    r"^(?:序号|项目名称|招标人|采购人|合同签订时间|合同签署时间|签订时间|签约时间|合同金额|履约期限|合同名称|业绩名称|人员类别|开工日期|竣工日期|中标价|投标报价|报价|名称)$"
+    r"^(?:序号|项目名称|招标人|采购人|项目业主|业主单位|建设单位|发包人|合同签订时间|合同签署时间|签订时间|签约时间|合同金额|履约期限|合同名称|业绩名称|人员类别|开工日期|竣工日期|中标价|投标报价|报价|名称)$"
 )
 _CELL_META_LINE_RE = re.compile(
     r"^\s*(?:(?:统一社会)?信用代码|法定代表人|项目负责人|项目经理|联系人|联系?电话|手机|地址|邮编|邮箱|账号|开户行|投标报价|中标价|报价|金额|工期|质量)\s*[：:]"
@@ -1405,14 +1406,16 @@ class KvTableReader:
         skip_horizontal_headers: bool = False,
     ) -> Iterator[tuple[int, int, GridCell, GridCell]]:
         for r, row in enumerate(grid.rows):
-            row_header_hits = (
-                sum(
-                    1
-                    for cell in row
-                    if cell is not None and _HORIZONTAL_TABLE_HEADER_RE.match(cell.compact)
+            has_adjacent_headers = (
+                any(
+                    row[i] is not None
+                    and row[i + 1] is not None
+                    and _HORIZONTAL_TABLE_HEADER_RE.match(row[i].compact)
+                    and _HORIZONTAL_TABLE_HEADER_RE.match(row[i + 1].compact)
+                    for i in range(len(row) - 1)
                 )
                 if skip_horizontal_headers and len(row) >= 3
-                else 0
+                else False
             )
             for c, cell in enumerate(row):
                 if cell is None or cell.col != c:
@@ -1423,7 +1426,7 @@ class KvTableReader:
                 if c2 < len(row) and row[c2] is not None:
                     val_cell = row[c2]
                     if skip_horizontal_headers and len(row) >= 3 and (
-                        row_header_hits >= 2 or _HORIZONTAL_TABLE_HEADER_RE.match(val_cell.compact)
+                        has_adjacent_headers or _HORIZONTAL_TABLE_HEADER_RE.match(val_cell.compact)
                     ):
                         continue
                     yield r, c, cell, val_cell

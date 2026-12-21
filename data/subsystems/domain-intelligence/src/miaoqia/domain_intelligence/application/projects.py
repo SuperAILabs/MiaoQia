@@ -639,7 +639,10 @@ def _lot_award_amount(
     notice_award: dict | None,
     *,
     contract_award: dict | None = None,
+    has_multi_distinct_contracts: bool = False,
 ) -> dict | None:
+    if has_multi_distinct_contracts and isinstance(contract_award, dict):
+        return contract_award
     if winners:
         currencies = {(w.get("price") or {}).get("currency") for w in winners if isinstance(w.get("price"), dict)}
         if (
@@ -1236,6 +1239,43 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
             )
             if has_award_winner and not has_explicit_id:
                 cand_ckey = _canonical_lot_key(norm_key)
+                is_flat_def_s = (
+                    norm_key in _UNPARTITIONED_LOT_KEYS
+                    and disc is None
+                    and sum(
+                        1 for br in (l.get("bid_results") or ())
+                        if isinstance(br, dict) and br.get("stage") == "award"
+                        and br.get("result_kind") != "framework_shortlist" and br.get("is_winner", True)
+                    ) >= 2
+                )
+                # Do NOT mint a brand-new k:1 lot when this single-lot unnumbered award's winner
+                # uniquely matches an existing candidate/winner in a named sibling lot (Pass 2b handles it).
+                def _unnumbered_award_matches_sibling() -> bool:
+                    if norm_key not in _UNPARTITIONED_LOT_KEYS or len(grouped) < 2:
+                        return False
+                    aw_keys = {
+                        _normalize_buyer_key_name(((br.get("bidder") or {}).get("name_raw") or "").strip())
+                        for br in (l.get("bid_results") or ())
+                        if isinstance(br, dict) and br.get("is_winner", True)
+                    }
+                    aw_keys.discard("")
+                    if not aw_keys:
+                        return False
+                    matched_cnt = 0
+                    for ge in grouped.values():
+                        sib_keys = {
+                            _normalize_buyer_key_name(((br.get("bidder") or {}).get("name_raw") or "").strip())
+                            for br in (*ge.get("_candidates", ()), *ge.get("_winners", ()))
+                            if isinstance(br, dict)
+                        }
+                        sib_keys.discard("")
+                        if aw_keys & sib_keys:
+                            matched_cnt += 1
+                    return matched_cnt == 1
+
+                if _unnumbered_award_matches_sibling():
+                    unconfirmed_single_lots.append((m, l))
+                    continue
                 if f"k:{cand_ckey}" not in grouped and LotKeyCanonicalizer.should_preserve_lot1_award(
                     cand_ckey, [ge.get("lot_key") for ge in grouped.values()] + round_confirmed_lot_keys
                 ):
@@ -1246,6 +1286,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                         entry, touching[gkey], m, l,
                         shared_member_budgets=shared_member_budgets,
                         member_disc=disc,
+                        is_flattened_default_award=is_flat_def_s,
                     )
                     continue
                 if cand_ckey == "1" and "k:1" in grouped and disc is None:
@@ -1274,6 +1315,7 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                             grouped["k:1"], touching["k:1"], m, l,
                             shared_member_budgets=shared_member_budgets,
                             member_disc=disc,
+                            is_flattened_default_award=is_flat_def_s,
                         )
                         continue
             if not _is_confirmed_notice_lot(l, 1):
@@ -1800,7 +1842,13 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
             entry["shortlisted_suppliers"] = shorts
         if not is_ended_lot:
             lot_contract_award = None if (gkey == "k:all" and has_named_award_or_contract) else contract_award
-            award_amt = _lot_award_amount(wins, total_active, notice_award, contract_award=lot_contract_award)
+            award_amt = _lot_award_amount(
+                wins,
+                total_active,
+                notice_award,
+                contract_award=lot_contract_award,
+                has_multi_distinct_contracts=(len(contract_amts) >= 2 and lot_contract_award is not None),
+            )
             if award_amt is not None:
                 entry["award_amount"] = award_amt
         if all(m.get("notice_type") in ("amendment", "clarification") for m in touching[gkey]):
@@ -3212,7 +3260,18 @@ def _is_project_compatible_for_stitch(
         )
         if not same_coherent_he:
             return False
-    if not ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+    orig_ref_val = (
+        (((notice.get("amendment") or {}).get("original_reference") or {}).get("value") or "")
+        if notice.get("notice_type") in ("amendment", "clarification")
+        else ""
+    )
+    prev_code_norm = normalize_project_code(prev_code)[0] if prev_code else ""
+    explicit_amend_ref = bool(
+        prev_code_norm
+        and orig_ref_val
+        and prev_code_norm.upper() in re.sub(r"\s+", "", orig_ref_val).upper()
+    )
+    if not explicit_amend_ref and not ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
         prev_title,
         new_title_val,
         buyer_a=prev_buyer_for_subj.get("name_raw") or "",
@@ -4434,7 +4493,7 @@ def aggregate_notice(
                 resolved_pid = _resolve_active_consolidated_project_id(conn, r.project_id)
                 if not resolved_pid or not _no_conflicting_uscc(conn, resolved_pid, notice):
                     continue
-                if not code.startswith("title:"):
+                if not code.startswith("title:") and (is_bs_code or not normalize_project_code(base_code_only)[3]):
                     prev_p = fact_version(conn, resolved_pid)
                     if prev_p is not None and not ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
                         ((prev_p.get("title") or {}).get("value") or "").strip(),

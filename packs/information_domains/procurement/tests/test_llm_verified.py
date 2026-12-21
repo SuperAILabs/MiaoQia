@@ -2660,3 +2660,45 @@ def test_llm_merge_and_overlay_drop_implausible_cny_money():
     assert "max_price" not in merged["lots"][0]
     assert "price" not in merged["lots"][0]["bid_results"][0]
 
+
+def test_pre_r33_llm_verified_guards_perf_buyer_trading_center_and_publicity_range():
+    """LLM-verified buyer rejects prior-perf blocks, routes non-self-proc trading centers to agency, and rejects 公示时间 ranges."""
+    doc = Document({
+        "snapshot_ref": "snp_" + "z" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某省公共资源交易中心关于2026年大型医疗设备集中采购中标结果公告"},
+            {"index": 1, "kind": "paragraph", "text": "公示时间：自2026年12月22日至2026年12月24日"},
+            {"index": 2, "kind": "paragraph", "text": "类似业绩：项目业主：旧业绩业主有限公司"},
+            {"index": 3, "kind": "paragraph", "text": "集中采购机构：某省公共资源交易中心"},
+            {"index": 4, "kind": "paragraph", "text": "中标供应商：甲医疗有限公司，中标金额：100万元"},
+        ],
+    })
+    ctx = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    res = verify_model_extraction(doc, ctx, {
+        "notice_type": "award",
+        "title_quote": "某省公共资源交易中心关于2026年大型医疗设备集中采购中标结果公告",
+        "buyer_quote": "旧业绩业主有限公司",
+        "buyer_block_index": 2,
+        "published_at_quote": "2026年12月22日",
+        "published_at_block_index": 1,
+        "lots": [{"lot_key": "1", "bid_results": [{"stage": "award", "is_winner": True, "bidder_quote": "甲医疗有限公司", "price_quote": "100万元"}]}],
+    }, default_confidence=0.85)
+    assert res.facts
+    assert "buyer" not in res.facts[0]
+    assert "published_at" not in res.facts[0]
+
+    # Non-self-procurement trading center proposed as buyer routes to agency.
+    ctx2 = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    res2 = verify_model_extraction(doc, ctx2, {
+        "notice_type": "award",
+        "title_quote": "某省公共资源交易中心关于2026年大型医疗设备集中采购中标结果公告",
+        "buyer_quote": "某省公共资源交易中心",
+        "buyer_block_index": 3,
+        "lots": [{"lot_key": "1", "bid_results": [{"stage": "award", "is_winner": True, "bidder_quote": "甲医疗有限公司", "price_quote": "100万元"}]}],
+    }, default_confidence=0.85)
+    assert res2.facts
+    assert "buyer" not in res2.facts[0]
+    assert res2.facts[0]["agency"]["name_raw"] == "某省公共资源交易中心"
+

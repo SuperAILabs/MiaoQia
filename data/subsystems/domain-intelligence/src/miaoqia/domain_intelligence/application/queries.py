@@ -960,7 +960,7 @@ class Queries:
         rows = conn.execute(
             text("""SELECT f.id, v.version, v.content
                     FROM unnest(CAST(:ids AS text[]), CAST(:vers AS integer[])) AS req(fact_id, version)
-                    JOIN dom_facts f ON f.id = req.fact_id
+                    JOIN dom_facts f ON f.id = req.fact_id AND f.current_version = req.version
                     JOIN dom_fact_versions v ON v.fact_id = req.fact_id AND v.version = req.version
                     WHERE NOT EXISTS (
                         SELECT 1 FROM dom_fact_retractions fr

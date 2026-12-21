@@ -1079,7 +1079,7 @@ def test_wave20_tender_footnote_lot_rejection_no_orphan_evidence():
     from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
 
     ex = TenderNoticeExtractor()
-    assert ex.version == "0.5.27"
+    assert ex.version == "0.5.28"
     doc = _doc(
         "<h1>某医院医疗设备采购招标公告</h1>"
         "<p>采购人：某医院</p>"
@@ -1099,7 +1099,7 @@ def test_wave20_tender_disqualification_reason_dropped():
     from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
 
     ex = TenderNoticeExtractor()
-    assert ex.version == "0.5.27"
+    assert ex.version == "0.5.28"
     doc = _doc(
         "<h1>某医院医疗设备采购招标公告</h1>"
         "<p>采购人：某医院</p>"
@@ -1344,4 +1344,45 @@ def test_m42_double_escaped_envelope_single_lot_budget_and_template_var_extend()
     aitem = aw_res.facts[0]["lots"][0]["bid_results"][0]["awarded_items"][0]
     assert aitem["brand"]["value"] == "天津 索维"
     assert aitem["model"]["value"] == "SW-2100"
+
+
+def test_pre_r33_multilot_budgets_and_prior_perf_buyer_guard():
+    """All 5 multi-lot budget formats yield 1390000 with lot budgets 1190000 + 200000 (no money-as-lot-name); prior-perf 项目业主 ignored."""
+    from miaoqia.sdk.validation import evidence_links
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    ex = TenderNoticeExtractor()
+    variants = [
+        "<p>四、采购预算金额：第一包：119万元。第二包：20万元。</p>",
+        "<p>四、采购预算金额： 第一包：119万元。第二包：20万元。</p>",
+        "<p>四、采购预算金额：</p><p>第一包：119万元。第二包：20万元。</p>",
+        "<p>四、采购预算金额：\n第一包：119万元。第二包：20万元。</p>",
+        "<p>四、采购预算金额：</p><p>第一包：119万元。</p><p>第二包：20万元。</p>",
+    ]
+    for idx, body in enumerate(variants):
+        doc = _doc(f"<h1>某市医疗设备采购项目招标公告</h1><p>采购人：某市人民医院</p>{body}")
+        res, ctx = _run_and_validate(ex, doc)
+        fact = res.facts[0]
+        assert fact["budget"]["value"] == "1390000", f"variant {idx}: {fact.get('budget')}"
+        by_lot = {lt["lot_key"]: lt for lt in fact["lots"]}
+        assert set(by_lot) == {"1", "2"}, f"variant {idx}: {by_lot}"
+        for lt in by_lot.values():
+            if "name" in lt:
+                assert "万元" not in lt["name"]["value"], f"variant {idx} stored money as lot name: {lt}"
+        assert set(ctx.evidence) == {ref for _, ref in evidence_links(res.facts)}
+
+    # Prior-performance table/paragraph 项目业主 must never hijack buyer.
+    perf_doc = _doc(
+        "<h1>某机场航站楼机电工程招标公告</h1>"
+        "<p>投标人资格要求：须具备类似业绩。</p>"
+        "<table>"
+        "  <tr><th>项目名称</th><th>项目业主</th><th>合同金额</th></tr>"
+        "  <tr><td>旧机场项目</td><td>旧机场建设有限公司</td><td>5000万元</td></tr>"
+        "</table>"
+        "<p>业绩明细：项目业主：某过往业主有限公司</p>"
+        "<p>五、联系方式</p>"
+        "<p>招标人：真实机场投资集团有限公司</p>"
+    )
+    perf_res, _ = _run_and_validate(ex, perf_doc)
+    assert perf_res.facts[0]["buyer"]["name_raw"] == "真实机场投资集团有限公司"
 

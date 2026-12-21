@@ -1418,5 +1418,17 @@ def test_ws_r32_6_collapsed_count_and_sku_hygiene():
     assert row is not None and row["delivery_scope"] == "delivered_and_installed"
 
 
+def test_canonicalize_delivery_scope_closed_enum_and_noise_rejection() -> None:
+    from miaoqia.domain_intelligence.domain.award_item_quotes import canonicalize_delivery_scope
+
+    assert canonicalize_delivery_scope("含安装）项目（第一包）中标结果公告") is None
+    assert canonicalize_delivery_scope("裸机不含安装") == "equipment_only"
+    assert canonicalize_delivery_scope("安装调试及培训") == "delivered_and_installed"
+    assert canonicalize_delivery_scope("免费质保5年") == "delivered_with_warranty"
+    assert canonicalize_delivery_scope("送货上门") == "delivered_only"
+    assert canonicalize_delivery_scope("交货期：30天") is None
+    assert canonicalize_delivery_scope("含安装）项目（第一包）中标结果公告", spec_raw="含安装调试") == "delivered_and_installed"
+
+
 
 

@@ -555,7 +555,7 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
                             b = _cny_dec(m.get("budget"))
                             if b is not None and b > tender_budget:
                                 tender_budget = b
-                    if tender_budget > Decimal("0") and eff_award >= tender_budget * Decimal("0.9"):
+                    if len(real_lots) >= 2 and tender_budget > Decimal("0") and eff_award >= tender_budget * Decimal("0.9"):
                         return "awarded"
                     return "amended" if (types & {"amendment", "clarification"}) else "announced"
         return "awarded"
@@ -580,7 +580,7 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
                 is_rebid_m = bool(REBID_TITLE_RE.search(((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else ""))
                 mdt = valid_pub_dt(m)
                 if mdt is None:
-                    if not any_valid_term_pub and is_rebid_m:
+                    if is_rebid_m and not t_end_is_rebid:
                         m_ord = member_order_dt(m)
                         if m_ord is not None and m_ord > t_end:
                             reopened_types.add(nt)
@@ -718,6 +718,7 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
     last_term_dt: datetime | None = None
     last_term_pub_dt: datetime | None = None
     last_term_obs: datetime | None = None
+    last_term_is_rebid = False
     last_award_dt: datetime | None = None
     last_tender_dt: datetime | None = None
     last_tender_title = ""
@@ -749,6 +750,7 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                 last_term_dt = None
                 last_term_pub_dt = None
                 last_term_obs = None
+                last_term_is_rebid = False
                 last_tender_dt = None
                 last_tender_title = ""
                 last_tender_is_rebid = False
@@ -764,12 +766,13 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                 last_term_dt = mdt
                 last_term_pub_dt = pub_dt
                 last_term_obs = _instant_dt(m.get("observed_at"))
+                last_term_is_rebid = is_rebid
         elif last_term_idx >= 0 and last_term_dt is not None and nt in ACTIVE_REOPEN_TYPES and (
-            pub_dt is not None or (last_term_pub_dt is None and is_rebid and mdt is not None and mdt > last_term_dt)
+            pub_dt is not None or (is_rebid and not last_term_is_rebid and mdt is not None and mdt > last_term_dt)
         ):
             m_obs = _instant_dt(m.get("observed_at"))
             reopen_disc = _disc(m)
-            undated_rebid_reopen = bool(last_term_pub_dt is None and pub_dt is None and is_rebid and mdt is not None and mdt > last_term_dt)
+            undated_rebid_reopen = bool(pub_dt is None and is_rebid and not last_term_is_rebid and mdt is not None and mdt > last_term_dt)
             same_day_rebid = bool(
                 pub_dt is not None
                 and pub_dt.date() == last_term_dt.date()
@@ -785,6 +788,7 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                 last_term_dt = None
                 last_term_pub_dt = None
                 last_term_obs = None
+                last_term_is_rebid = False
                 last_award_dt = None
                 last_tender_dt = None
                 last_tender_title = ""

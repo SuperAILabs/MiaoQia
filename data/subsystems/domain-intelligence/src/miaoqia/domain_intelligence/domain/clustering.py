@@ -14,6 +14,7 @@ from miaoqia.sdk.fingerprint import (
     classify_project_scope,
     dice_3gram,
     extract_subproject_or_lot_token,
+    is_batch_serial_project_code,
     normalize_buyer_equiv_name,
     normalize_core_title,
     normalize_project_code,
@@ -368,15 +369,17 @@ def has_hard_cluster_conflict(target: dict, candidate: dict) -> bool:
 def _has_conflicting_he_codes(target: dict, candidate: dict) -> bool:
     t_code = target.get("code_norm")
     c_code = candidate.get("code_norm")
-    if not (t_code and c_code and target.get("code_high_entropy") and candidate.get("code_high_entropy")):
-        return False
-    if t_code == c_code:
+    if not (t_code and c_code) or t_code == c_code:
         return False
     t_base = target.get("code_base_norm")
     c_base = candidate.get("code_base_norm")
     if t_base and c_base and t_base == c_base:
         return False
-    return True
+    if target.get("code_high_entropy") and candidate.get("code_high_entropy"):
+        return True
+    if is_batch_serial_project_code(t_code) and is_batch_serial_project_code(c_code):
+        return True
+    return False
 
 
 def _strip_buyer_and_code_from_core(rec: dict) -> str:

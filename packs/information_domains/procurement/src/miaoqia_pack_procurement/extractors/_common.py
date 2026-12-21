@@ -94,15 +94,36 @@ PROJECT_CODE_LABELS = [
 BRACKETED_CODE = re.compile(
     r"[（(]\s*(?:采购项目编号|项目编号|招标编号|采购编号|工程编号|交易编号)\s*[：:]\s*([A-Za-z0-9][A-Za-z0-9_./-]*)\s*[）)]"
 )
-PUBLISHED_LABELS = [
-    "公告时间",
+PRIMARY_PUBLISHED_LABELS = [
+    "公告发布时间",
     "发布时间",
     "发布日期",
-    "公示时间",
-    "公告日期",
-    "公告发布时间",
     "信息时间",
+    "公告时间",
+    "公告日期",
 ]
+SECONDARY_PUBLISHED_LABELS = [
+    "公示时间",
+]
+PUBLISHED_LABELS = [*PRIMARY_PUBLISHED_LABELS, *SECONDARY_PUBLISHED_LABELS]
+_PUBLICITY_RANGE_RE = re.compile(
+    r"^\s*自|(?:至|到|~|～|—|–|\s+-\s+)\s*(?:\d{4}|\d{1,2}\s*[月/.])|起\s*\d+\s*(?:日|天|个工作日)"
+)
+_PERF_CUE_RE = re.compile(
+    r"类似业绩|投标人资格门槛业绩|资格门槛业绩|投标人业绩|供应商业绩|候选人业绩|"
+    r"项目负责人业绩|项目经理业绩|企业业绩|过往业绩|历史业绩|资审业绩|评分业绩|"
+    r"主要业绩|业绩情况|业绩表|类似项目业绩|工程业绩|业绩名称|业绩明细|合同业绩|业绩公示"
+)
+_PERF_TABLE_EXTRA_RE = re.compile(r"获奖情况|获奖名称|竣工时间|竣工日期|开工时间|开工日期|资格预审得分")
+_PERF_SECTION_RESET_RE = re.compile(
+    r"^\s*(?:[一二三四五六七八九十]+|\d+)[、.．]|^[（(][一二三四五六七八九十\d]+[）)]|^【[^】]{2,30}】|"
+    r"(?:采购人信息|招标人信息|采购单位信息|招标单位信息|代理机构信息|项目联系方式|联系方法|异议|监督)"
+)
+_TRADING_CENTER_RE = re.compile(
+    r"(?:公共资源交易(?:服务)?中心|政府采购(?:服务|交易)?中心|集中采购(?:实施)?中心|"
+    r"招投标交易中心|招标投标交易中心|产权交易中心)(?:[（(][^）)]{1,24}[）)])?(?:分中心|有限公司)?$"
+)
+_AGENCY_SUFFIX_TITLE_CUE_RE = re.compile(r"关于|受.{1,40}委托|集中采购")
 BUYER_LABELS = [
     "采购人（甲方）",
     "采购人(甲方)",
@@ -130,6 +151,9 @@ AGENCY_LABELS = [
     "采购代理机构",
     "招标代理机构名称",
     "招标代理机构",
+    "集中采购机构名称",
+    "集中采购实施机构",
+    "集中采购机构",
     "招标组织单位",
     "代理机构名称",
     "代理机构",
@@ -216,19 +240,116 @@ _JUNK_LOT_NAME_CLAUSE_RE = re.compile(
 )
 
 
+def _eligible_buyer_block_indices(doc: Document) -> set[int]:
+    """Return block indices eligible for buyer extraction, excluding prior-performance sections/tables."""
+    eligible: set[int] = set()
+    in_perf = False
+    recent_non_empty: list[str] = []
+    for b in doc.blocks:
+        bi = b["index"]
+        if b.get("kind") == "table":
+            rows = b.get("rows") or ()
+            hdr_txt = " ".join(
+                ((c or {}).get("text") or "")
+                for r in rows[:2]
+                for c in (r or ())
+            )
+            joined_txt = " ".join(
+                ((c or {}).get("text") or "")
+                for r in rows
+                for c in (r or ())
+            )
+            prev_has_perf = any(_PERF_CUE_RE.search(pt) for pt in recent_non_empty[-2:])
+            if (
+                in_perf
+                or prev_has_perf
+                or _PERF_CUE_RE.search(hdr_txt)
+                or _PERF_TABLE_EXTRA_RE.search(hdr_txt)
+                or (_PERF_CUE_RE.search(joined_txt) and _PERF_TABLE_EXTRA_RE.search(joined_txt))
+            ):
+                continue
+            eligible.add(bi)
+            continue
+        txt = (b.get("text") or "").strip()
+        if not txt:
+            continue
+        if _PERF_CUE_RE.search(txt):
+            in_perf = True
+        elif in_perf and _PERF_SECTION_RESET_RE.search(txt):
+            in_perf = False
+        if not in_perf:
+            eligible.add(bi)
+        recent_non_empty.append(txt)
+    return eligible
+
+
+def is_trading_center_or_gov_proc_center(name: str | None) -> bool:
+    """Return True if org name is a public-resource trading center or government/central procurement center."""
+    if not name or not isinstance(name, str):
+        return False
+    cleaned = clean_org_name(name) or name.strip()
+    if _TRADING_CENTER_RE.search(cleaned):
+        return True
+    # Check outer prefix and parenthetical core for dual-plaque names.
+    outer = re.sub(r"[（(][^）)]{1,30}[）)]\s*$", "", cleaned).strip()
+    if outer and _TRADING_CENTER_RE.search(outer):
+        return True
+    for pm in re.finditer(r"[（(]([^）)]{2,30})[）)]", cleaned):
+        inner = pm.group(1).strip()
+        if _TRADING_CENTER_RE.search(inner):
+            return True
+    return False
+
+
+def _is_center_self_procurement_title(title_text: str, center_name: str) -> bool:
+    """Return True only when the trading/gov-procurement center is genuinely buying for itself."""
+    if not title_text or not center_name:
+        return False
+    from miaoqia.sdk.canon import strip_agency_about_prefix
+    body = strip_agency_about_prefix(title_text).strip()
+    if not body:
+        return False
+    cands = [center_name.strip()]
+    cleaned = clean_org_name(center_name)
+    if cleaned and cleaned not in cands:
+        cands.append(cleaned)
+    outer = re.sub(r"[（(][^）)]{1,30}[）)]\s*$", "", cleaned or center_name).strip()
+    if outer and outer not in cands:
+        cands.append(outer)
+    for pm in re.finditer(r"[（(]([^）)]{2,30})[）)]", cleaned or center_name):
+        inner = pm.group(1).strip()
+        if inner and inner not in cands:
+            cands.append(inner)
+    for cand in cands:
+        pos = body.find(cand)
+        if pos >= 0:
+            after = body[pos + len(cand) : pos + len(cand) + 24]
+            if not _AGENCY_SUFFIX_TITLE_CUE_RE.search(after):
+                return True
+    return False
+
+
 def iter_labeled(
     doc: Document,
     labels: list[str],
     *,
     skip_horizontal_table_headers: bool = False,
     unwrap_org: bool = False,
+    exclude_perf: bool = False,
 ):
     """Yield candidate labeled Span objects in document order (inline -> KV tables -> block pairs)."""
+    eligible_blocks = _eligible_buyer_block_indices(doc) if exclude_perf else None
     alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
     sep = r"\s*[：:]\s*"
     inline = re.compile(rf"(?:^|[\s　，,；;。）)】\].、0-9\u2460-\u2473])(?:{alt}){sep}")
     for u in doc.units():
+        if eligible_blocks is not None and u.block not in eligible_blocks:
+            continue
         for m in inline.finditer(u.text):
+            if exclude_perf:
+                prefix_ctx = u.text[max(0, m.start() - 60) : m.start()]
+                if _PERF_CUE_RE.search(prefix_ctx):
+                    continue
             start = m.end()
             end = len(u.text)
             nxt = re.search(r"[\s　，,；;。]\s*[一-龥（）()A-Za-z]{2,12}" + sep, u.text[start:])
@@ -268,13 +389,21 @@ def iter_labeled(
     for b in doc.blocks:
         if b["kind"] != "table":
             continue
+        if eligible_blocks is not None and b["index"] not in eligible_blocks:
+            continue
         pgrid = DOMTableGridParser.parse_block(doc, b["index"])
-        for _, _, lcell, vcell in KvTableReader.iter_kv_pairs(pgrid, skip_horizontal_headers=skip_horizontal_table_headers):
+        for r_idx, _, lcell, vcell in KvTableReader.iter_kv_pairs(pgrid, skip_horizontal_headers=skip_horizontal_table_headers):
+            if exclude_perf:
+                row_txt = " ".join((c.text if hasattr(c, "text") else str(c or "")) for c in pgrid.rows[r_idx]) if r_idx < len(pgrid.rows) else ""
+                if _PERF_CUE_RE.search(row_txt):
+                    continue
             if exact.match(re.sub(r"[\s\u3000]+", "", lcell.text)):
                 yield vcell.span
     for idx in range(len(doc.blocks) - 1):
         cur = doc.blocks[idx]
         if cur["kind"] == "table":
+            continue
+        if eligible_blocks is not None and cur["index"] not in eligible_blocks:
             continue
         if not exact_colon.match(re.sub(r"[\s\u3000]+", "", cur.get("text", ""))):
             continue
@@ -671,37 +800,65 @@ def extract_objection_dept_corporate_buyer(
     return None
 
 
-def extract_buyer(doc: Document) -> Span | None:
+def _strip_arrow_prefix(doc: Document, s: Span | None) -> Span | None:
+    if s is not None and "->" in s.text and s.block_end is None:
+        prefix = next((seg.strip() for seg in s.text.split("->") if seg.strip()), "")
+        if not prefix:
+            return None
+        start = s.text.find(prefix)
+        sub = Span(
+            text=prefix,
+            block=s.block,
+            char_start=s.char_start + start,
+            char_end=s.char_start + start + len(prefix),
+            row=s.row,
+            col=s.col,
+        )
+        if doc.quote(sub.locator()) == sub.text:
+            return sub
+    return s
+
+
+def extract_buyer_and_agency(doc: Document, *, title_text: str = "") -> tuple[Span | None, Span | None]:
+    """Extract (buyer, agency), guarding prior-performance blocks and routing non-self-procurement centers to agency."""
+    explicit_agency = extract_agency(doc)
+    deferred_center: Span | None = None
     weak_fallback: Span | None = None
-    for raw_cand in iter_labeled(doc, BUYER_LABELS, skip_horizontal_table_headers=True, unwrap_org=True):
-        found = clean_org_span(raw_cand)
-        if found is not None and not is_buyer_header_noise(found.text) and len(found.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES:
-            if has_real_org_suffix(found.text):
-                return found
-            if weak_fallback is None:
-                weak_fallback = found
-    sec = section_org(doc, r"采购人信息|招标人信息|采购单位信息|招标单位信息|集中采购(?:实施)?机构信息", r"代理机构信息|项目联系方式|联系方法")
-    if sec is not None and not is_buyer_header_noise(sec.text):
-        if has_real_org_suffix(sec.text):
-            return sec
+
+    def _consider(raw: Span | None) -> Span | None:
+        nonlocal deferred_center, weak_fallback
+        found = clean_org_span(_strip_arrow_prefix(doc, raw))
+        if found is None or is_buyer_header_noise(found.text) or len(found.text.strip().encode("utf-8")) > MAX_ORG_NAME_BYTES:
+            return None
+        if is_trading_center_or_gov_proc_center(found.text) and not _is_center_self_procurement_title(title_text, found.text):
+            if deferred_center is None:
+                deferred_center = found
+            return None
+        if has_real_org_suffix(found.text):
+            return found
         if weak_fallback is None:
-            weak_fallback = sec
-    if (hdr_buyer := _extract_heading_next_line_buyer(doc)) is not None:
-        if has_real_org_suffix(hdr_buyer.text):
-            return hdr_buyer
-        if weak_fallback is None:
-            weak_fallback = hdr_buyer
-    narr = extract_narrative_buyer(doc)
-    if narr is not None and (has_real_org_suffix(narr.text) or weak_fallback is None):
-        return narr
-    for raw_cand in iter_labeled(doc, ["需求单位"], skip_horizontal_table_headers=True, unwrap_org=True):
-        found = clean_org_span(raw_cand)
-        if found is not None and not is_buyer_header_noise(found.text) and len(found.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES:
-            if has_real_org_suffix(found.text):
-                return found
-            if weak_fallback is None:
-                weak_fallback = found
-    return weak_fallback
+            weak_fallback = found
+        return None
+
+    for raw_cand in iter_labeled(doc, BUYER_LABELS, skip_horizontal_table_headers=True, unwrap_org=True, exclude_perf=True):
+        if (hit := _consider(raw_cand)) is not None:
+            return hit, explicit_agency or deferred_center
+    sec = section_org(doc, r"采购人信息|招标人信息|采购单位信息|招标单位信息", r"代理机构信息|集中采购(?:实施)?机构信息|项目联系方式|联系方法")
+    if (hit := _consider(sec)) is not None:
+        return hit, explicit_agency or deferred_center
+    if (hit := _consider(_extract_heading_next_line_buyer(doc))) is not None:
+        return hit, explicit_agency or deferred_center
+    if (hit := _consider(extract_narrative_buyer(doc))) is not None:
+        return hit, explicit_agency or deferred_center
+    for raw_cand in iter_labeled(doc, ["需求单位"], skip_horizontal_table_headers=True, unwrap_org=True, exclude_perf=True):
+        if (hit := _consider(raw_cand)) is not None:
+            return hit, explicit_agency or deferred_center
+    return weak_fallback, explicit_agency or deferred_center
+
+
+def extract_buyer(doc: Document, *, title_text: str = "") -> Span | None:
+    buyer, _ = extract_buyer_and_agency(doc, title_text=title_text)
+    return buyer
 
 
 _NARRATIVE_BUYER_RE = re.compile(
@@ -718,9 +875,15 @@ _ENTRUSTED_BUYER_RE = re.compile(
 
 def extract_narrative_buyer(doc: Document) -> Span | None:
     """从叙述性正文（如“招标人为XXX公司”或“受XXX公司委托”）兜底提取采购/招标主体，经过严格机构清洗。"""
+    eligible = _eligible_buyer_block_indices(doc)
     for pat in (_NARRATIVE_BUYER_RE, _ENTRUSTED_BUYER_RE):
         for unit in doc.units():
+            if unit.block not in eligible:
+                continue
             for m in pat.finditer(unit.text):
+                prefix_ctx = unit.text[max(0, m.start() - 60) : m.start()]
+                if _PERF_CUE_RE.search(prefix_ctx):
+                    continue
                 raw_start, raw_end = m.start(1), m.end(1)
                 while raw_start < raw_end and unit.text[raw_start] in " \t\u3000：:":
                     raw_start += 1
@@ -792,8 +955,9 @@ _MULTI_LOT_MARKER_RE = re.compile(
 )
 _MULTI_LOT_LEAD_STRIP_RE = re.compile(r"^(?:(?:预算金额|最高限价|招标控制价|控制价|采购预算)\s*[：:]\s*)?(?:人民币|RMB|约)?\s*")
 _NEXT_LABELED_FIELD_RE = re.compile(
-    r"[\s\u3000，,；;。]\s*(?:阅读次数|浏览次数|[一-龥（）()A-Za-z]{2,12})\s*[：:]"
+    r"[\s\u3000，,；;。]\s*(阅读次数|浏览次数|[一-龥（）()A-Za-z0-9]{2,12})\s*[：:]"
 )
+_NEXT_SECTION_HEADING_RE = re.compile(r"[。；;]\s*[一二三四五六七八九十]+[、.．]")
 _EXPLICIT_MONEY_MATCH_RE = re.compile(
     r"(?:人民币|￥|¥|RMB)?\s*(?<![0-9.])([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*"
     r"(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))"
@@ -805,7 +969,7 @@ _PLAIN_NUMBER_MATCH_RE = re.compile(
 _EXPLICIT_UNIT_RE = re.compile(r"(?:亿元|万元|元)")
 _AFTER_NUM_EXPLICIT_UNIT_RE = re.compile(r"^\s*(?:\(\s*(?:人民币)?\s*(?:亿元|万元|元)\s*\)|亿元|万元|元)")
 _INLINE_LOT_ALLOC_RE = re.compile(
-    r"(?:^|[\s(（，,;；:：其中各包分包及、])\s*"
+    r"(?:^|[\s(（，,;；。.:：其中各包分包及、])\s*"
     r"(?:第?\s*([一二三四五六七八九十0-9]+|[A-Za-z])\s*[包标]段?|包\s*([一二三四五六七八九十0-9]+|[A-Za-z]))"
     r"\s*(?:预算(?:金额)?|最高限价|控制价)?\s*[：:为—\-]?\s*"
 )
@@ -820,25 +984,22 @@ def _norm_alloc_lot_key(raw: str) -> str:
     return s.upper()
 
 
-def extract_single_lot_allocation_span(
+def extract_multi_lot_allocations(
     unit: TextUnit,
     tail_start: int,
     tail_end: int,
-    header_unit: str | None,
-    target_lot_key: str | None,
-) -> tuple[Span | None, str | None]:
-    """Slice exact sub-lot money Span when a single-lot title sees >=2 explicit lot allocations."""
-    if not target_lot_key:
-        return None, None
-    want = _norm_alloc_lot_key(target_lot_key)
+    header_unit: str | None = None,
+) -> list[tuple[str, Span, str | None]]:
+    """Extract verbatim per-lot money spans when a line contains >= 2 explicit lot allocations."""
     raw_tail = unit.text[tail_start:tail_end]
     if not raw_tail:
-        return None, None
+        return []
     norm_tail = raw_tail.replace("，", ",").replace("（", "(").replace("）", ")")
     matches = list(_INLINE_LOT_ALLOC_RE.finditer(norm_tail))
     if len(matches) < 2:
-        return None, None
-    allocs: dict[str, tuple[Span, str | None]] = {}
+        return []
+    allocs: list[tuple[str, Span, str | None]] = []
+    seen_keys: set[str] = set()
     for idx, lm in enumerate(matches):
         tok = lm.group(1) or lm.group(2) or ""
         lk = _norm_alloc_lot_key(tok)
@@ -852,17 +1013,34 @@ def extract_single_lot_allocation_span(
             me_rel = seg_s + lstrip_len + mm.end()
             if not is_unit_rate_price(raw_tail, me_rel):
                 sp = unit.span(tail_start + ms_rel, tail_start + me_rel)
-                if parse_money(sp.text) is not None:
-                    allocs.setdefault(lk, (sp, None))
+                if parse_money(sp.text) is not None and lk not in seen_keys:
+                    seen_keys.add(lk)
+                    allocs.append((lk, sp, None))
         elif header_unit is not None and (pm := _PLAIN_NUMBER_MATCH_RE.match(seg_clean)):
             ms_rel = seg_s + lstrip_len + pm.start(1)
             me_rel = seg_s + lstrip_len + pm.end(1)
             if not is_unit_rate_price(raw_tail, me_rel):
                 sp = unit.span(tail_start + ms_rel, tail_start + me_rel)
-                if parse_money(sp.text, default_unit=header_unit) is not None:
-                    allocs.setdefault(lk, (sp, header_unit))
-    if len(allocs) >= 2 and want in allocs:
-        return allocs[want]
+                if parse_money(sp.text, default_unit=header_unit) is not None and lk not in seen_keys:
+                    seen_keys.add(lk)
+                    allocs.append((lk, sp, header_unit))
+    return allocs if len(allocs) >= 2 else []
+
+
+def extract_single_lot_allocation_span(
+    unit: TextUnit,
+    tail_start: int,
+    tail_end: int,
+    header_unit: str | None,
+    target_lot_key: str | None,
+) -> tuple[Span | None, str | None]:
+    """Slice exact sub-lot money Span when a single-lot title sees >=2 explicit lot allocations."""
+    if not target_lot_key:
+        return None, None
+    want = _norm_alloc_lot_key(target_lot_key)
+    for lk, sp, u in extract_multi_lot_allocations(unit, tail_start, tail_end, header_unit):
+        if lk == want:
+            return sp, u
     return None, None
 
 
@@ -1019,12 +1197,26 @@ def find_labeled_money(
             if _QUAL_THRESHOLD_BACK_RE.search(back_ctx):
                 continue
             start = m.end()
+            while start < len(unit.text) and unit.text[start] in " \t\u3000":
+                start += 1
+            if start < len(unit.text) and unit.text[start] == "\n":
+                # Advance past empty rest-of-line to next non-empty line within same block when it starts with a lot marker.
+                nl_pos = start
+                while nl_pos < len(unit.text) and unit.text[nl_pos] in " \t\u3000\r\n":
+                    nl_pos += 1
+                if nl_pos < len(unit.text) and (allow_multi_lot or target_lot_key) and _MULTI_LOT_MARKER_RE.match(unit.text[nl_pos:]):
+                    start = nl_pos
             end = len(unit.text)
             for nxt in _NEXT_LABELED_FIELD_RE.finditer(unit.text, start):
+                lbl_tok = (nxt.group(1) or "").strip()
+                if (allow_multi_lot or target_lot_key) and _MULTI_LOT_MARKER_RE.match(lbl_tok):
+                    continue
                 seg = unit.text[start : nxt.start()]
                 if (seg.count("（") + seg.count("(")) <= (seg.count("）") + seg.count(")")):
                     end = nxt.start()
                     break
+            if (sec_m := _NEXT_SECTION_HEADING_RE.search(unit.text, start, end)) is not None:
+                end = sec_m.start()
             if 0 <= (nl := unit.text.find("\n", start)) < end:
                 end = nl
             while start < end and unit.text[start] in " \t\u3000":
@@ -1057,11 +1249,40 @@ def find_labeled_money(
                             break
                         continue
                     line_sp = _first_nonempty_line_span(ntext, nxt_blk["index"])
-                    if line_sp is None or _CROSS_BLOCK_LABEL_REJECT_RE.match(line_sp.text):
+                    if line_sp is None:
                         break
+                    is_lot_line = bool(_MULTI_LOT_MARKER_RE.match(line_sp.text.strip()))
+                    if not is_lot_line and _CROSS_BLOCK_LABEL_REJECT_RE.match(line_sp.text):
+                        break
+                    if is_lot_line and allow_multi_lot and not target_lot_key:
+                        # If a subsequent non-empty block also starts with a lot marker, let lot-sum
+                        # derive the full multi-lot total instead of returning only Lot 1's money.
+                        nunit_chk = TextUnit(ntext, nxt_blk["index"])
+                        if len(extract_multi_lot_allocations(nunit_chk, line_sp.char_start, line_sp.char_end, header_unit)) < 2:
+                            has_sibling_lot = False
+                            for sib_off in range(1, 4):
+                                si = unit.block + off + sib_off
+                                if si >= len(doc.blocks):
+                                    break
+                                sblk = doc.blocks[si]
+                                if sblk.get("kind") == "table":
+                                    break
+                                stxt = (sblk.get("text") or "").strip()
+                                if not stxt:
+                                    continue
+                                if _MULTI_LOT_MARKER_RE.match(stxt):
+                                    has_sibling_lot = True
+                                break
+                            if has_sibling_lot:
+                                break
                     nunit = TextUnit(ntext, nxt_blk["index"])
                     found, eff_unit = _narrow_money_span(
-                        nunit, line_sp.char_start, line_sp.char_end, header_unit, allow_multi_lot=False,
+                        nunit,
+                        line_sp.char_start,
+                        line_sp.char_end,
+                        header_unit,
+                        allow_multi_lot=allow_multi_lot,
+                        target_lot_key=target_lot_key,
                     )
                     if found is not None:
                         fwd_ctx = ntext[found.char_end : min(len(ntext), found.char_end + 12)]
@@ -1097,7 +1318,7 @@ def extract_agency(doc: Document) -> Span | None:
     found = clean_org_span(doc.find_labeled(AGENCY_LABELS))
     if found is not None:
         return found
-    return section_org(doc, r"(?:采购|招标)?代理机构信息", r"项目联系方式|联系方法|采购人信息|招标人信息")
+    return section_org(doc, r"(?:采购|招标)?代理机构信息|集中采购(?:实施)?机构信息", r"项目联系方式|联系方法|采购人信息|招标人信息")
 
 
 def signature_date(doc: Document) -> Span | None:
@@ -1112,40 +1333,54 @@ def signature_date(doc: Document) -> Span | None:
     return last
 
 
+def _iter_labeled_published_spans(doc: Document, labels: list[str]):
+    if not labels:
+        return
+    primary = doc.find_labeled(labels)
+    if primary is not None:
+        yield primary
+    alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
+    pat = re.compile(
+        rf"(?:^|[\s\u3000，,；;。）)】\].、0-9(（【\[])(?:{alt})\s*[：:]\s*([^\n\]】]{{4,60}})"
+    )
+    for u in doc.units():
+        for m in pat.finditer(u.text):
+            s, e = m.start(1), m.end(1)
+            sub = u.text[s:e]
+            for cutter in ("阅读次数", "浏览次数", "来源", "【", "】"):
+                pos = sub.find(cutter)
+                if pos >= 0:
+                    e = s + pos
+                    sub = u.text[s:e]
+            while s < e and u.text[s] in " \t\u3000":
+                s += 1
+            while e > s and u.text[e - 1] in " \t\u3000。；;，,":
+                e -= 1
+            if e > s:
+                yield u.span(s, e)
+
+
 def extract_published_at(
     doc: Document,
     ctx: ExtractionContext,
     *,
     extra_labels: list[str] | None = None,
 ) -> dict | None:
-    labels = list(extra_labels or []) + PUBLISHED_LABELS
-    publication = doc.find_labeled(labels)
-    if publication is None:
-        alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
-        pat = re.compile(
-            rf"(?:^|[\s\u3000，,；;。）)】\].、0-9(（【\[])(?:{alt})\s*[：:]\s*([^\n\]】]{{4,60}})"
-        )
-        for u in doc.units():
-            if m := pat.search(u.text):
-                s, e = m.start(1), m.end(1)
-                sub = u.text[s:e]
-                for cutter in ("阅读次数", "浏览次数", "来源", "【", "】"):
-                    pos = sub.find(cutter)
-                    if pos >= 0:
-                        e = s + pos
-                        sub = u.text[s:e]
-                while s < e and u.text[s] in " \t\u3000":
-                    s += 1
-                while e > s and u.text[e - 1] in " \t\u3000。；;，,":
-                    e -= 1
-                if e > s:
-                    cand = u.span(s, e)
-                    if (inst := ctx.instant(cand)) is not None:
-                        return inst
-    published = ctx.instant(publication) if publication is not None else None
-    if published is None and (sig := signature_date(doc)) is not None:
-        published = ctx.instant(sig)
-    return published
+    tier1_labels = list(extra_labels or []) + PRIMARY_PUBLISHED_LABELS
+    for cand in _iter_labeled_published_spans(doc, tier1_labels):
+        if (inst := ctx.instant(cand)) is not None:
+            return inst
+
+    sig_span = signature_date(doc)
+    sig_inst = ctx.instant(sig_span) if sig_span is not None else None
+    for cand in _iter_labeled_published_spans(doc, SECONDARY_PUBLISHED_LABELS):
+        if _PUBLICITY_RANGE_RE.search(cand.text):
+            continue
+        if (inst := ctx.instant(cand)) is not None:
+            if sig_inst is not None and str(inst.get("value") or "") > str(sig_inst.get("value") or ""):
+                return sig_inst
+            return inst
+    return sig_inst
 
 
 _USCC_EXACT_PAT = r"[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}"
@@ -1427,11 +1662,11 @@ def attach_common_metadata(
     attach_procurement_category(doc, fact, title_span)
     if (code := extract_project_code(doc)) is not None:
         fact["project_code"] = ctx.text(code)
-    buyer_span = extract_buyer(doc)
+    buyer_span, agency_span = extract_buyer_and_agency(doc, title_text=(title_span.text if title_span is not None else ""))
     if buyer_span is not None:
         fact["buyer"] = ctx.org(buyer_span)
         attach_org_uscc(doc, ctx, fact["buyer"], span=buyer_span)
-    if (agency_span := extract_agency(doc)) is not None:
+    if agency_span is not None:
         fact["agency"] = ctx.org(agency_span)
         attach_org_uscc(doc, ctx, fact["agency"], span=agency_span)
     loc_span = find_region_span(doc, buyer_span=buyer_span)

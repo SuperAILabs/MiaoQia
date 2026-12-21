@@ -42,14 +42,18 @@ from ._common import (
     CN_NUM,
     MAX_ORG_NAME_BYTES,
     PLACEHOLDER_TEXT,
+    _PERF_CUE_RE,
+    _eligible_buyer_block_indices,
     _iter_lines_with_offsets,
     attach_org_uscc,
     attach_procurement_category,
     attach_title_subject_categories,
     block_clause_prefix_before_span,
     clean_org_span,
+    extract_buyer_and_agency,
     extract_emall_method,
     extract_lot_key_from_title_single,
+    extract_multi_lot_allocations,
     extract_narrative_buyer,
     extract_published_at,
     extract_title_bracket_project_code,
@@ -190,7 +194,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.27"
+    version = "0.5.28"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -227,56 +231,13 @@ class TenderNoticeExtractor:
             code_span = narrow_code_span(extract_title_bracket_project_code(doc))
         if self._valid_code(code_span):
             fact["project_code"] = ctx.text(code_span)
-        buyer_span: Span | None = None
-        for key, labels, summary_label, sec_start, sec_stop in (
-            (
-                "buyer",
-                ["招标人", "招标人名称", "招标单位", "采购人", "采购人名称", "发包人", "需求单位"],
-                "采购单位",
-                r"采购人信息|招标人信息|采购单位信息|招标单位信息|集中采购(?:实施)?机构信息",
-                r"代理机构信息|项目联系方式|联系方法",
-            ),
-            (
-                "agency",
-                ["招标组织单位", "招标代理机构", "采购代理机构", "代理机构"],
-                "代理机构名称",
-                r"(?:采购|招标)?代理机构信息",
-                r"项目联系方式|联系方法|采购人信息|招标人信息",
-            ),
-        ):
-            chosen: Span | None = None
-            for raw_cand in (
-                doc.find_labeled(labels),
-                doc.find_labeled([summary_label]),
-                self._section_org(doc, sec_start, sec_stop),
-                extract_narrative_buyer(doc) if key == "buyer" else None,
-            ):
-                s = raw_cand
-                if s is not None and "->" in s.text and s.block_end is None:
-                    prefix = next((seg.strip() for seg in s.text.split("->") if seg.strip()), "")
-                    if prefix:
-                        start = s.text.find(prefix)
-                        sub = Span(
-                            text=prefix,
-                            block=s.block,
-                            char_start=s.char_start + start,
-                            char_end=s.char_start + start + len(prefix),
-                            row=s.row,
-                            col=s.col,
-                        )
-                        if doc.quote(sub.locator()) == sub.text:
-                            s = sub
-                    else:
-                        s = None
-                s = clean_org_span(s)
-                if s is not None and len(s.text.strip().encode("utf-8")) <= MAX_ORG_NAME_BYTES:
-                    chosen = s
-                    break
-            if chosen is not None:
-                fact[key] = ctx.org(chosen)
-                attach_org_uscc(doc, ctx, fact[key], span=chosen)
-                if key == "buyer":
-                    buyer_span = chosen
+        buyer_span, agency_span = extract_buyer_and_agency(doc, title_text=title.text)
+        if buyer_span is not None:
+            fact["buyer"] = ctx.org(buyer_span)
+            attach_org_uscc(doc, ctx, fact["buyer"], span=buyer_span)
+        if agency_span is not None:
+            fact["agency"] = ctx.org(agency_span)
+            attach_org_uscc(doc, ctx, fact["agency"], span=agency_span)
         if (s := self._owner(doc)):
             fact["project_owner"] = ctx.org(s, confidence=0.9)
             attach_org_uscc(doc, ctx, fact["project_owner"], span=s, confidence=0.9)
@@ -304,17 +265,17 @@ class TenderNoticeExtractor:
                 attach_org_uscc(doc, ctx, fact["single_source_supplier"], span=cleaned_sup, confidence=0.9)
                 break
         max_price_obj = None
-        mp_span, mp_unit = find_labeled_money(doc, MAX_PRICE_LABELS, allow_multi_lot=True, target_lot_key=target_lot_key)
+        mp_span, mp_unit = find_labeled_money(doc, MAX_PRICE_LABELS, allow_multi_lot=True, allow_next_block=True, target_lot_key=target_lot_key)
         if mp_span is not None and not is_unit_rate_price(mp_span.text, block_prefix=block_clause_prefix_before_span(doc, mp_span)) and (mp := _extract_money_or_multi_lot(ctx, mp_span, mp_unit)) is not None:
             fact["max_price"] = mp
             max_price_obj = mp
-        bgt_span, bgt_unit = find_labeled_money(doc, TIER1_BUDGET_LABELS, allow_multi_lot=True, target_lot_key=target_lot_key)
+        bgt_span, bgt_unit = find_labeled_money(doc, TIER1_BUDGET_LABELS, allow_multi_lot=True, allow_next_block=True, target_lot_key=target_lot_key)
         bgt_is_macro = False
         if bgt_span is None:
-            bgt_span, bgt_unit = find_labeled_money(doc, TIER2_BUDGET_LABELS, allow_multi_lot=True, target_lot_key=target_lot_key)
+            bgt_span, bgt_unit = find_labeled_money(doc, TIER2_BUDGET_LABELS, allow_multi_lot=True, allow_next_block=True, target_lot_key=target_lot_key)
             bgt_is_macro = bgt_span is not None
         if bgt_span is None and TIER3_BUDGET_LABELS:
-            bgt_span, bgt_unit = find_labeled_money(doc, TIER3_BUDGET_LABELS, allow_multi_lot=True, target_lot_key=target_lot_key)
+            bgt_span, bgt_unit = find_labeled_money(doc, TIER3_BUDGET_LABELS, allow_multi_lot=True, allow_next_block=True, target_lot_key=target_lot_key)
             bgt_is_macro = bgt_span is not None
         if bgt_span is not None and not is_unit_rate_price(bgt_span.text, block_prefix=block_clause_prefix_before_span(doc, bgt_span)) and (m := _extract_money_or_multi_lot(ctx, bgt_span, bgt_unit)) is not None:
             label_txt = ""
@@ -442,9 +403,13 @@ class TenderNoticeExtractor:
         return doc.join_blocks(mark + 1, end) if end > mark else None
 
     def _owner(self, doc: Document) -> Span | None:
+        eligible = _eligible_buyer_block_indices(doc)
         for u in doc.units():
-            m = re.search(r"建设单位(?:为|：|:)\s*([^，,。；;（(]{4,40})", u.text)
-            if m:
+            if u.block not in eligible:
+                continue
+            for m in re.finditer(r"建设单位(?:为|：|:)\s*([^，,。；;（(]{4,40})", u.text):
+                if _PERF_CUE_RE.search(u.text[max(0, m.start() - 60) : m.start()]):
+                    continue
                 cand = clean_org_span(u.span(m.start(1), m.end(1)))
                 if cand is not None:
                     return cand
@@ -1497,10 +1462,15 @@ class TenderNoticeExtractor:
                     got = sum(v for v in got_vals if v is not None)
                     if abs(got - total_qty_val) > 1e-6:
                         res.warnings.append({"code": "QUANTITY_TOTAL_MISMATCH", "message": f"数量合计 {got} 与表中合计 {total_raw} 不一致"})
-        if not lots:
-            para_lots = self._paragraph_multi_lots(doc, ctx)
-            if para_lots:
-                lots = para_lots
+        para_lots = self._paragraph_multi_lots(doc, ctx)
+        if not lots and para_lots:
+            lots = para_lots
+        elif lots and para_lots:
+            for lk, p_lot in para_lots.items():
+                if lk in lots:
+                    for mf in ("budget", "max_price"):
+                        if mf not in lots[lk] and mf in p_lot:
+                            lots[lk][mf] = p_lot[mf]
         if not lots:
             title_sp = self._title(doc)
             fallback_lk = extract_lot_key_from_title_single(title_sp.text if title_sp is not None else "") or "1"
@@ -1516,15 +1486,50 @@ class TenderNoticeExtractor:
 
     @staticmethod
     def _paragraph_multi_lots(doc: Document, ctx: ExtractionContext) -> dict[str, dict]:
-        """Extract explicit paragraph-form multi-lots (e.g. '第一包：超声设备，预算金额：200万元') only when >= 2 distinct lots exist."""
+        """Extract explicit paragraph-form multi-lots (e.g. '第一包：超声设备，预算金额：200万元' or '四、采购预算金额：第一包：119万元。第二包：20万元。') only when >= 2 distinct lots exist."""
         parsed: dict[str, dict] = {}
         current_key: str | None = None
+        section_money_field: str | None = None
+        _hdr_budget_re = re.compile(r"(?:采购预算金额|预算金额|采购预算|项目预算|招标预算|总预算)\s*(?:[（(][^）)]{1,16}[）)])?\s*[：:]\s*")
+        _hdr_max_re = re.compile(r"(?:最高限价|招标控制价|控制价|最高投标限价)\s*(?:[（(][^）)]{1,16}[）)])?\s*[：:]\s*")
+        _bare_money_re = re.compile(r"^\s*(?:人民币|￥|¥|RMB)?\s*(?<![0-9.])([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))\s*[。；;，,]?\s*$")
         for b in doc.blocks:
             if b["kind"] == "table":
                 continue
             text = b.get("text", "")
             unit = TextUnit(text, b["index"])
             for offset_base, line in _iter_lines_with_offsets(text):
+                # Check inline section money heading with >= 2 lot allocations (e.g. "四、采购预算金额：第一包：119万元。第二包：20万元。").
+                hdr_m = _hdr_budget_re.search(line)
+                hdr_field = "budget"
+                if hdr_m is None:
+                    hdr_m = _hdr_max_re.search(line)
+                    hdr_field = "max_price"
+                if hdr_m is not None:
+                    section_money_field = hdr_field
+                    tail_s = offset_base + hdr_m.end()
+                    tail_e = offset_base + len(line)
+                    # Only split inline multi-lot allocations when the value starts with a lot marker
+                    # (never hijack single-lot parenthetical totals like "4850万元（其中一包：2200万元；二包：2650万元）").
+                    if re.match(r"^\s*(?:第\s*(?:[一二三四五六七八九十百]+|[A-Za-z]+[0-9]{0,2}|[0-9]{1,2})\s*(?:标段|分包|标包|包件|标项|包)|(?:标段|分包|标包|包件|标项|包)\s*(?:[一二三四五六七八九十]+|[A-Za-z]+[0-9]{0,2}|[0-9]{1,2}))", line[hdr_m.end():]):
+                        allocs = extract_multi_lot_allocations(unit, tail_s, tail_e)
+                        if len(allocs) >= 2:
+                            for lk, sp, u_hint in allocs:
+                                lot_entry = parsed.setdefault(lk, {"lot_key": lk})
+                                if (money := _extract_money_or_multi_lot(ctx, sp, u_hint)) is not None:
+                                    lot_entry.setdefault(hdr_field, money)
+                            continue
+                if (
+                    section_money_field is not None
+                    and re.match(r"^\s*(?:第\s*(?:[一二三四五六七八九十百]+|[A-Za-z]+[0-9]{0,2}|[0-9]{1,2})\s*(?:标段|分包|标包|包件|标项|包)|(?:标段|分包|标包|包件|标项|包)\s*(?:[一二三四五六七八九十]+|[A-Za-z]+[0-9]{0,2}|[0-9]{1,2}))", line)
+                ):
+                    allocs = extract_multi_lot_allocations(unit, offset_base, offset_base + len(line))
+                    if len(allocs) >= 2:
+                        for lk, sp, u_hint in allocs:
+                            lot_entry = parsed.setdefault(lk, {"lot_key": lk})
+                            if (money := _extract_money_or_multi_lot(ctx, sp, u_hint)) is not None:
+                                lot_entry.setdefault(section_money_field, money)
+                        continue
                 if (m := _PARA_LOT_BLOCK_RE.match(line)):
                     tok = next((g for g in m.groups()[:2] if g), "")
                     key = _normalize_tender_lot_key(tok)
@@ -1534,7 +1539,20 @@ class TenderNoticeExtractor:
                     current_key = key
                     name_part = re.split(r"[，,；;。]\s*(?:预算|采购预算|最高限价|控制价|概算|数量|简要技术要求)", tail, maxsplit=1)[0].strip()
                     lot_entry = parsed.setdefault(key, {"lot_key": key})
-                    if sanitize_lot_name(name_part) and 2 <= len(name_part) <= 64 and not name_part.isdigit():
+                    # Never store a pure money string as lot["name"].
+                    if (bm_pure := _bare_money_re.match(name_part)) is not None:
+                        target_field = section_money_field or "budget"
+                        ns = line.find(bm_pure.group(1), m.start(3))
+                        if ns >= 0:
+                            m_sp = unit.span(offset_base + ns, offset_base + ns + len(bm_pure.group(1)))
+                            if (money := _extract_money_or_multi_lot(ctx, m_sp)) is not None:
+                                lot_entry.setdefault(target_field, money)
+                    elif (
+                        parse_money(name_part) is None
+                        and sanitize_lot_name(name_part)
+                        and 2 <= len(name_part) <= 64
+                        and not name_part.isdigit()
+                    ):
                         ns = line.find(name_part, m.start(3))
                         if ns >= 0:
                             lot_entry.setdefault("name", ctx.text(unit.span(offset_base + ns, offset_base + ns + len(name_part))))
@@ -1547,6 +1565,8 @@ class TenderNoticeExtractor:
                 elif current_key is not None and current_key in parsed:
                     if re.search(r"^\s*(?:第[一二三四五六七八九十\d]+|[一二三四五六七八九十]+)[、.．]", line):
                         current_key = None
+                        if hdr_m is None:
+                            section_money_field = None
                         continue
                     lot_entry = parsed[current_key]
                     if "budget" not in lot_entry and (bm := re.search(r"(?:预算金额|采购预算|预算)\s*[：:]\s*(?:人民币)?\s*(?<![0-9.])([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
@@ -1555,6 +1575,8 @@ class TenderNoticeExtractor:
                     if "max_price" not in lot_entry and (mm := re.search(r"(?:最高限价|招标控制价|控制价|最高投标限价)\s*[：:]\s*(?:人民币)?\s*(?<![0-9.])([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
                         if (money := _extract_money_or_multi_lot(ctx, unit.span(offset_base + mm.start(1), offset_base + mm.end(1)))) is not None:
                             lot_entry["max_price"] = money
+                elif re.search(r"^\s*(?:第[一二三四五六七八九十\d]+|[一二三四五六七八九十]+)[、.．]", line) and hdr_m is None:
+                    section_money_field = None
         if len(parsed) < 2:
             return {}
         # Ensure at least two lots carry substantive lot names or amounts.
