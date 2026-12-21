@@ -35,7 +35,7 @@ from miaoqia.sdk.document import (
     _first_nonempty_line_span,
 )
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE, is_footnote_or_junk_lot_key
-from miaoqia.sdk.zh import parse_money, parse_multi_lot_money
+from miaoqia.sdk.zh import parse_money, parse_multi_lot_money, parse_strict_grouped_decimal
 
 from .spec_filter import is_valid_model_or_spec
 from ._common import (
@@ -344,6 +344,9 @@ class TenderNoticeExtractor:
             derived_mp = self._sum_cny_lot_money(fact["lots"], "max_price")
             if derived_mp is not None and not is_implausible_service_budget(derived_mp, title.text):
                 fact["max_price"] = derived_mp
+        from ..invariants import NoticeInvariantSpec
+
+        NoticeInvariantSpec.enforce_notice_money_invariants(fact)
         contacts = self._contacts(doc, ctx)
         if contacts:
             fact["contacts"] = contacts
@@ -1175,10 +1178,8 @@ class TenderNoticeExtractor:
         m = cls._SUMMARY_NUMERIC_QTY_RE.match(raw.strip())
         if not m:
             return None
-        try:
-            return float(m.group(1).replace(",", ""))
-        except ValueError:
-            return None
+        dec = parse_strict_grouped_decimal(m.group(1))
+        return float(dec) if dec is not None else None
 
     @staticmethod
     def _format_cny_money_sum(vals: list[dict], *, prov_override: dict | None = None) -> dict | None:

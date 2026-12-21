@@ -20,6 +20,7 @@ from miaoqia.sdk.canon import (
 )
 from miaoqia.sdk.document import Span
 from miaoqia.sdk.fingerprint import ALPHANUM_LOT_CODE_RE, is_footnote_or_junk_lot_key
+from miaoqia.sdk.zh import parse_strict_grouped_decimal
 
 _ORG_PATTERNS = load_bundle()["orgs"]["patterns"]
 _ESEAL_PLACEHOLDER_RE = re.compile(_ORG_PATTERNS["eseal_placeholder_pattern"])
@@ -556,12 +557,10 @@ def _build_item_quantity(ctx: ExtractionContext, qcell: Span, default_unit_span:
     m = _QTY_VAL_UNIT_RE.match(qcell.text or "")
     if not m:
         return None
-    raw_num = m.group(1).replace(",", "")
-    try:
-        if Decimal(raw_num) <= 0:
-            return None
-    except InvalidOperation:
+    dec_num = parse_strict_grouped_decimal(m.group(1))
+    if dec_num is None or dec_num <= 0:
         return None
+    raw_num = format(dec_num, "f")
     out: dict = {"value": raw_num, "prov": ctx.prov(qcell, 0.9)}
     unit_str = (m.group(2) or "").strip()
     if not unit_str and default_unit_span is not None:

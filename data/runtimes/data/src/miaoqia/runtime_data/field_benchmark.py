@@ -54,6 +54,7 @@ from miaoqia.sdk.canon import (
     to_halfwidth_ascii,
 )
 from miaoqia.sdk.extraction import verify_quote_span_lenient
+from miaoqia.sdk.zh import parse_strict_grouped_decimal
 
 from .category_precision_eval import (
     _TRANSIENT_HTTP_CODES,
@@ -567,12 +568,12 @@ def _parse_money_tokens_from_text(
     alt: list[float] = []
     for m in _MONEY_RE.finditer(raw):
         start, end = m.span(1)
-        num_s = m.group(1).replace(",", "").replace("，", "")
-        unit = (m.group(2) or "").lower()
-        try:
-            base = float(num_s)
-        except ValueError:
+        dec_base = parse_strict_grouped_decimal(m.group(1))
+        if dec_base is None:
             continue
+        num_s = format(dec_base, "f")
+        unit = (m.group(2) or "").lower()
+        base = float(dec_base)
         if not math.isfinite(base):
             continue
 

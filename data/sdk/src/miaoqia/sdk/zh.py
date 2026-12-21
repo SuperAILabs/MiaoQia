@@ -8,6 +8,38 @@ from decimal import Decimal, InvalidOperation
 UNITS = {"元": Decimal(1), "万元": Decimal(10_000), "亿元": Decimal(100_000_000)}
 MAX_PLAUSIBLE_CNY = Decimal("50000000000")
 _VALID_GROUPED_NUM_RE = re.compile(r"^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
+
+
+def parse_strict_grouped_decimal(raw: object) -> Decimal | None:
+    """Parse a decimal requiring strict 3-digit grouping whenever commas appear.
+
+    Rejects malformed comma-concatenated strings like ``"100000,60000"`` or
+    ``"111331,68431.9"`` instead of silently concatenating them into 10,000x values.
+    """
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, Decimal):
+        return raw if raw.is_finite() else None
+    if isinstance(raw, int):
+        return Decimal(raw)
+    if isinstance(raw, float):
+        try:
+            d = Decimal(str(raw))
+        except InvalidOperation:
+            return None
+        return d if d.is_finite() else None
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip().replace("，", ",").lstrip("￥¥").strip()
+    if not s:
+        return None
+    if "," in s and not _VALID_GROUPED_NUM_RE.fullmatch(s):
+        return None
+    try:
+        d = Decimal(s.replace(",", ""))
+    except InvalidOperation:
+        return None
+    return d if d.is_finite() else None
 DIGIT = {"零": 0, "〇": 0, "壹": 1, "一": 1, "贰": 2, "二": 2, "两": 2, "叁": 3, "三": 3, "肆": 4, "四": 4,
          "伍": 5, "五": 5, "陆": 6, "六": 6, "柒": 7, "七": 7, "捌": 8, "八": 8, "玖": 9, "九": 9}
 SMALL = {"拾": 10, "十": 10, "佰": 100, "百": 100, "仟": 1000, "千": 1000}
@@ -55,16 +87,14 @@ def parse_money(text: str, default_unit: str | None = None) -> tuple[str, str] |
     norm_text = re.sub(r"(\.[0-9]+)\r?\n[ \t]*(?=[0-9])", r"\1", norm_text)
     norm_text = re.sub(r"(?<=\d)\.00\.00(?=\s*(?:亿元|万元|元|\(|（|$))", ".00", norm_text)
     if default_unit is not None and re.fullmatch(r"\s*(?:[￥¥]\s*)?[0-9][0-9,]*(?:\.[0-9]+)?\s*", norm_text):
-        try:
-            raw_num = norm_text.strip().lstrip("￥¥").strip()
-            if "," in raw_num and not _VALID_GROUPED_NUM_RE.fullmatch(raw_num):
-                return None
-            val = Decimal(raw_num.replace(",", "")) * UNITS[default_unit]
-            if val > MAX_PLAUSIBLE_CNY:
-                return None
-            return _fmt(val), "CNY"
-        except InvalidOperation:
+        raw_num = norm_text.strip().lstrip("￥¥").strip()
+        dec_num = parse_strict_grouped_decimal(raw_num)
+        if dec_num is None:
             return None
+        val = dec_num * UNITS[default_unit]
+        if val > MAX_PLAUSIBLE_CNY:
+            return None
+        return _fmt(val), "CNY"
     t = norm_text.strip().replace("，", ",").replace("（", "(").replace("）", ")")
     m = re.search(
         r"(?:人民币|￥|¥|RMB)?\s*(?<![0-9.])([0-9][0-9,]*(?:\.[0-9]+)?)\s*"
@@ -84,12 +114,10 @@ def parse_money(text: str, default_unit: str | None = None) -> tuple[str, str] |
     else:
         unit = UNITS[m.group(2) or m.group(3)]
     raw_num = m.group(1)
-    if "," in raw_num and not _VALID_GROUPED_NUM_RE.fullmatch(raw_num):
+    dec_num = parse_strict_grouped_decimal(raw_num)
+    if dec_num is None:
         return None
-    try:
-        value = Decimal(raw_num.replace(",", "")) * unit
-    except InvalidOperation:
-        return None
+    value = dec_num * unit
     if unit == UNITS["万元"]:
         upper_m = re.search(
             r"[零〇壹贰叁肆伍陆柒捌玖拾佰仟万亿]{2,}(?:元|圆)(?:[零〇壹贰叁肆伍陆柒捌玖角分]*[整正]?)?",
@@ -162,11 +190,12 @@ def parse_multi_lot_money_cny(text: str) -> Decimal | None:
                 return None
             unit_key = m.group(2) or m.group(3)
             raw_num = re.sub(r"\s+", "", m.group(1))
-            if "," in raw_num and not _VALID_GROUPED_NUM_RE.fullmatch(raw_num):
+            dec_num = parse_strict_grouped_decimal(raw_num)
+            if dec_num is None:
                 return None
             try:
-                val = Decimal(raw_num.replace(",", "")) * UNITS[unit_key]
-            except (InvalidOperation, KeyError):
+                val = dec_num * UNITS[unit_key]
+            except KeyError:
                 return None
             prefix = seg_norm[max(0, m.start() - 12):m.start()]
             has_incl = "含税" in prefix and "不含税" not in prefix

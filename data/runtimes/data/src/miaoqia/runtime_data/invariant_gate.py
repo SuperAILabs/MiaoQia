@@ -50,6 +50,7 @@ from miaoqia.sdk.canon.taxonomy import strip_agency_about_prefix
 from miaoqia.sdk.fingerprint import ProjectCodeEntropyAndCoherencePolicy
 
 from miaoqia.sdk.normalize import STRICT_HTML_TAG_RE
+from miaoqia.sdk.zh import parse_strict_grouped_decimal
 from .quality_common import (
     build_ssl_context,
     check_brand_list_hygiene,
@@ -3317,19 +3318,10 @@ def _parse_cny_float(obj: Any) -> float | None:
         return float(obj)
     if isinstance(obj, dict):
         v = obj.get("value")
-        if isinstance(v, (int, float)) and not isinstance(v, bool):
-            return float(v)
-        if isinstance(v, str) and v.strip():
-            try:
-                return float(v.strip().replace(",", ""))
-            except ValueError:
-                return None
-    if isinstance(obj, str) and obj.strip():
-        try:
-            return float(obj.strip().replace(",", ""))
-        except ValueError:
-            return None
-    return None
+        d = parse_strict_grouped_decimal(v)
+        return float(d) if d is not None else None
+    d = parse_strict_grouped_decimal(obj)
+    return float(d) if d is not None else None
 
 
 def _text_of(obj: Any) -> str:
@@ -3349,7 +3341,10 @@ def _multi_lot_clause_sum(raw_text: str) -> tuple[int, float | None]:
     default_unit = "万元" if "万元" in raw_text else ("亿元" if "亿元" in raw_text else "元")
     total = 0.0
     for m in matches:
-        num = float(m.group(1).replace(",", ""))
+        d = parse_strict_grouped_decimal(m.group(1))
+        if d is None:
+            continue
+        num = float(d)
         unit = m.group(2) or default_unit
         mult = 1e8 if unit == "亿元" else (1e4 if unit == "万元" else 1.0)
         total += num * mult
@@ -3890,6 +3885,41 @@ def check_inv09_extreme_values(
                     "notice_ref_cny": str(ref_cny),
                     "sum_active_cny": str(sum_cny),
                     "active_rows": int(active_rows),
+                },
+            )
+
+        mp_bgt_rows = conn.execute(
+            text(f"""
+                SELECT al.fact_id,
+                       al.budget_cny,
+                       al.max_price_cny,
+                       ROUND((al.max_price_cny / al.budget_cny)::numeric, 2) AS ratio
+                FROM dom_award_lines al
+                JOIN dom_facts df ON df.id = al.fact_id
+                JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                WHERE al.budget_cny > 0
+                  AND al.max_price_cny > al.budget_cny * 1.2
+                  AND NOT al.is_content_dup
+                  AND (al.is_project_active OR al.is_budget_active OR al.is_stage_active)
+                  {al_excl_clause}
+                  AND NOT (
+                      COALESCE(dv.content->'_invariants'->'origin_typo_fields', '[]'::jsonb) ? 'max_price'
+                  )
+                ORDER BY (al.max_price_cny / al.budget_cny) DESC
+                LIMIT 25
+            """),
+            cons_params,
+        ).all()
+        for fid, bgt_cny, mp_cny, ratio in mp_bgt_rows:
+            _add_violation(
+                "max_price_exceeds_budget_1_2x",
+                str(fid),
+                f"max_price_cny ({mp_cny}) > budget_cny ({bgt_cny}) * 1.2 (ratio={ratio})",
+                {
+                    "fact_id": str(fid),
+                    "budget_cny": str(bgt_cny),
+                    "max_price_cny": str(mp_cny),
+                    "ratio": str(ratio),
                 },
             )
 

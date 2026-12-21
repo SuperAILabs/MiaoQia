@@ -269,7 +269,56 @@ def recompute_cluster_quote_state(conn: Connection, cluster_id: str) -> int:
         """),
         {"cid": cluster_id},
     )
-    return int((lk_res.rowcount or 0) + (act_res.rowcount or 0))
+    dedup_res = conn.execute(
+        text("""
+            WITH ranked AS (
+                SELECT quote_id,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY
+                               item_name_norm,
+                               COALESCE(brand_canonical, ''),
+                               COALESCE(model_norm, ''),
+                               COALESCE(unit_price_cny, total_price_cny, -1),
+                               COALESCE(winner_org_id, winner_name, '')
+                           ORDER BY
+                               (CASE WHEN notice_type = 'contract' THEN 0 ELSE 1 END) ASC,
+                               (CASE WHEN is_comparable_unit_price THEN 0 ELSE 1 END) ASC,
+                               published_at ASC NULLS LAST,
+                               quote_id ASC
+                       ) AS rn,
+                       MIN(fact_id) OVER (
+                           PARTITION BY
+                               item_name_norm,
+                               COALESCE(brand_canonical, ''),
+                               COALESCE(model_norm, ''),
+                               COALESCE(unit_price_cny, total_price_cny, -1),
+                               COALESCE(winner_org_id, winner_name, '')
+                       ) AS min_fid,
+                       MAX(fact_id) OVER (
+                           PARTITION BY
+                               item_name_norm,
+                               COALESCE(brand_canonical, ''),
+                               COALESCE(model_norm, ''),
+                               COALESCE(unit_price_cny, total_price_cny, -1),
+                               COALESCE(winner_org_id, winner_name, '')
+                       ) AS max_fid
+                FROM dom_award_item_quotes
+                WHERE cluster_id = :cid
+                  AND is_project_active = true
+                  AND is_stage_active = true
+                  AND NOT is_content_dup
+            )
+            UPDATE dom_award_item_quotes AS q
+            SET is_project_active = false,
+                updated_at = now()
+            FROM ranked r
+            WHERE q.quote_id = r.quote_id
+              AND r.min_fid <> r.max_fid
+              AND r.rn > 1
+        """),
+        {"cid": cluster_id},
+    )
+    return int((lk_res.rowcount or 0) + (act_res.rowcount or 0) + (dedup_res.rowcount or 0))
 
 
 def backfill_body_item_quotes(

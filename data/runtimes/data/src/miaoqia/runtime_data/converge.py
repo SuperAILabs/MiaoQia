@@ -24,7 +24,11 @@ from miaoqia.domain_intelligence.application.backfill import (
     relink_pending_notices,
     retract_orphan_projects,
 )
-from miaoqia.domain_intelligence.application.clusters import backfill_clusters
+from miaoqia.domain_intelligence.application.clusters import (
+    backfill_clusters,
+    split_conflicting_clusters,
+    split_multi_project_clusters,
+)
 from miaoqia.evidence.application.cleaning import reextract_rule_upgrades
 from miaoqia.evidence.application.pipeline import Pipeline
 from miaoqia.evidence.extensions import packs as evd_packs
@@ -332,15 +336,23 @@ class CascadeReconciler:
                 dry_run=dry_run,
             )
 
-        # 4. Consolidate splits & relink pending
+        # 4. Split conflicting clusters -> consolidate splits -> split remaining multi-project clusters
         if full or consolidate_splits:
             if self._evd_reader is None:
                 raise RuntimeError("consolidate_split_projects requires evidence extractions reader")
+            report["stages"]["split_conflicting_clusters"] = split_conflicting_clusters(
+                self._dom_db,
+                dry_run=dry_run,
+            )
             report["stages"]["consolidate_split_projects"] = consolidate_split_projects(
                 self._dom_db,
                 self._evd_reader,
                 batch_size=min(max(batch_size, 1), 500),
                 limit=limit,
+                dry_run=dry_run,
+            )
+            report["stages"]["split_multi_project_clusters"] = split_multi_project_clusters(
+                self._dom_db,
                 dry_run=dry_run,
             )
         if (full or relink_pending) and not dry_run:

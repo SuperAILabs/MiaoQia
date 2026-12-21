@@ -8,6 +8,7 @@ from typing import Callable
 from miaoqia.sdk import Document, ExtractionContext
 from miaoqia.sdk.canon import is_junk_brand
 from miaoqia.sdk.document import Span, TextUnit
+from miaoqia.sdk.zh import parse_strict_grouped_decimal
 
 from .spec_filter import is_valid_model_or_spec
 from .table_grid import (
@@ -492,22 +493,16 @@ def _infer_verified_winner_money_unit(
         up_s = (up_cell.text or "").strip()
         if not up_s or not _BARE_NUM_RE.fullmatch(up_s):
             continue
-        try:
-            bare_num = Decimal(up_s.replace(",", ""))
-        except InvalidOperation:
-            continue
-        if bare_num <= 0:
+        bare_num = parse_strict_grouped_decimal(up_s)
+        if bare_num is None or bare_num <= 0:
             continue
         qty_val = Decimal(1)
         if qty_col is not None and qty_col < len(row) and (q_cell := row[qty_col]) is not None:
             qm = _FIRST_POS_DEC_RE.search(q_cell.text or "")
             if qm:
-                try:
-                    q_dec = Decimal(qm.group(1).replace(",", ""))
-                    if q_dec > 0:
-                        qty_val = q_dec
-                except InvalidOperation:
-                    pass
+                q_dec = parse_strict_grouped_decimal(qm.group(1))
+                if q_dec is not None and q_dec > 0:
+                    qty_val = q_dec
         est_sum += bare_num * qty_val
         matched_any = True
     if not matched_any or est_sum <= 0:

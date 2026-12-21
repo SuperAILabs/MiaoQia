@@ -12,6 +12,8 @@ import unicodedata
 from typing import Any
 
 from miaoqia.sdk import canon as _canon
+from miaoqia.sdk.sku_hygiene import clean_sku_item_name_with_flags
+from miaoqia.sdk.zh import parse_strict_grouped_decimal
 
 from .award_lines import (
     _CROCKFORD32,
@@ -288,11 +290,8 @@ def _qty_decimal(raw: object) -> tuple[Decimal | None, str | None]:
     v_str = raw.get("value")
     if v_str is None:
         return None, None
-    try:
-        d = Decimal(str(v_str).replace(",", "").strip())
-    except InvalidOperation:
-        return None, None
-    if not d.is_finite() or d <= 0:
+    d = parse_strict_grouped_decimal(v_str)
+    if d is None or not d.is_finite() or d <= 0:
         return None, None
     unit_raw = str(raw.get("unit_raw") or raw.get("unit") or "").strip() or None
     return d.quantize(Decimal("0.0001")), unit_raw
@@ -314,6 +313,7 @@ def evaluate_comparability(
     is_multi_brand: bool = False,
     is_multi_model: bool = False,
     is_placeholder_model: bool = False,
+    force_bundled: bool = False,
     categories: tuple[str, ...] | list[str] = (),
 ) -> dict[str, Any]:
     """Enforce zero-fabrication comparability rules (AGENTS.md Section 6).
@@ -321,7 +321,7 @@ def evaluate_comparability(
     Never divides total_price by quantity when quantity != 1 or unit is bundled/unknown.
     """
     scope_blob = " ".join(x for x in (item_name, spec_raw or "") if x)
-    is_bundled_text = bool(_BUNDLED_OR_SERVICE_RE.search(scope_blob))
+    is_bundled_text = bool(force_bundled or _BUNDLED_OR_SERVICE_RE.search(scope_blob))
     is_equip_cat = bool(set(categories) & _EQUIPMENT_CATEGORIES)
     is_mass_vol_consumable = bool(_MASS_VOLUME_CONSUMABLE_ITEM_RE.search(item_name))
 
@@ -805,8 +805,9 @@ def build_item_quote_row(
     attachment_name: str | None = None,
     parser_version: str | None = None,
 ) -> dict[str, Any] | None:
-    item_name = _text_value(item_dict.get("name"))
-    if not item_name or _is_invalid_item_name(item_name):
+    raw_item_name = _text_value(item_dict.get("name"))
+    item_name, had_trailing_etc, reject_reason = clean_sku_item_name_with_flags(raw_item_name)
+    if reject_reason is not None or not item_name or _is_invalid_item_name(item_name):
         return None
     brand_raw = _text_value(item_dict.get("brand"))
     model_raw = _text_value(item_dict.get("model"))
@@ -857,6 +858,7 @@ def build_item_quote_row(
         total_price_evidence_ref=tp_ev,
         is_multi_brand=is_multi_brand,
         is_multi_model=is_multi_model,
+        force_bundled=had_trailing_etc,
         is_placeholder_model=bool(
             any(
                 isinstance(raw_v, str)

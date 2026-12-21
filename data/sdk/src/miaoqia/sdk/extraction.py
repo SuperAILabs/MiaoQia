@@ -191,9 +191,17 @@ class ExtractionContext:
         _validate_method(method)
         raw = span.text
         stripped = raw.strip()
-        compact = stripped.replace(",", "")
-        if _NON_NEG_DECIMAL_RE.fullmatch(compact):
-            out = {"value": compact, "prov": self.prov(span, confidence, method=method)}
+        if "," in stripped:
+            dec_compact = zh.parse_strict_grouped_decimal(stripped)
+            if dec_compact is not None and dec_compact >= 0:
+                compact = format(dec_compact, "f")
+                if _NON_NEG_DECIMAL_RE.fullmatch(compact):
+                    out = {"value": compact, "prov": self.prov(span, confidence, method=method)}
+                    if unit_span is not None:
+                        out["unit_raw"] = unit_span.text
+                    return out
+        elif _NON_NEG_DECIMAL_RE.fullmatch(stripped):
+            out = {"value": stripped, "prov": self.prov(span, confidence, method=method)}
             if unit_span is not None:
                 out["unit_raw"] = unit_span.text
             return out
@@ -202,7 +210,10 @@ class ExtractionContext:
         m = _QTY_UNIT_INLINE_RE.fullmatch(raw)
         if not m:
             return None
-        num_str = m.group(1).replace(",", "")
+        dec_num = zh.parse_strict_grouped_decimal(m.group(1))
+        if dec_num is None or dec_num < 0:
+            return None
+        num_str = format(dec_num, "f")
         unit_str = unit_span.text if unit_span is not None else (m.group(2) or "").strip()
         if not _NON_NEG_DECIMAL_RE.fullmatch(num_str) or not unit_str or _QTY_NON_UNIT_RE.fullmatch(unit_str):
             return None

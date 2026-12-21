@@ -33,7 +33,7 @@ from miaoqia.sdk.normalize import (
     parse_pdf_to_document,
     parse_xlsx_to_document,
 )
-from miaoqia.sdk.zh import parse_money
+from miaoqia.sdk.zh import parse_money, parse_strict_grouped_decimal
 
 from ..domain.snapshot import normalized_hash, raw_hash
 
@@ -242,9 +242,10 @@ def _extract_deterministic_tables(doc: Document, ctx: ExtractionContext) -> list
             if (qc := cols.get("qty")) is not None and qc < len(row):
                 qty_sp = _span_for_cell(bidx, r, qc, str((row[qc] or {}).get("text") or ""))
                 if qty_sp and (qm := _QTY_RE.match(qty_sp.text)) is not None:
-                    qnum = qm.group(1).replace(",", "")
-                    try:
-                        if Decimal(qnum) > 0:
+                    q_dec = parse_strict_grouped_decimal(qm.group(1))
+                    if q_dec is not None and q_dec > 0:
+                        qnum = format(q_dec, "f")
+                        if True:
                             q_obj: dict[str, Any] = {"value": qnum, "prov": ctx.prov(qty_sp, 0.9)}
                             q_unit = (qm.group(2) or "").strip() or (unit_sp.text if unit_sp else "")
                             if q_unit and q_unit not in _STRICT_CNY:
@@ -260,8 +261,6 @@ def _extract_deterministic_tables(doc: Document, ctx: ExtractionContext) -> list
                                     col=qty_sp.col,
                                 )
                             entry["quantity"] = q_obj
-                    except InvalidOperation:
-                        pass
 
             if (upc := cols.get("unit_price")) is not None and upc < len(row):
                 up_sp = _span_for_cell(bidx, r, upc, str((row[upc] or {}).get("text") or ""))

@@ -3803,15 +3803,14 @@ class Queries:
         if isinstance(query, str) and query.strip():
             q_clean = query.strip()
             if re.fullmatch(r"[A-Za-z0-9]{1,3}", q_clean):
-                params["q_re"] = f"(^|[^A-Za-z0-9]){re.escape(q_clean)}([^A-Za-z0-9]|$)"
+                # Strict non-hyphen boundary on product-name and brand columns only so
+                # hyphenated model prefixes like CT-3Y04 (folding cot) never pollute CT.
+                params["q_re"] = f"(^|[^A-Za-z0-9_-]){re.escape(q_clean)}([^A-Za-z0-9_-]|$)"
                 clauses.append(
                     "(q.item_name_norm ~* :q_re "
                     "OR q.item_name ~* :q_re "
                     "OR q.brand_canonical ~* :q_re "
-                    "OR q.brand_raw ~* :q_re "
-                    "OR q.model_norm ~* :q_re "
-                    "OR q.model_raw ~* :q_re "
-                    "OR q.spec_raw ~* :q_re)"
+                    "OR q.brand_raw ~* :q_re)"
                 )
             else:
                 q_pat = f"%{cls._escape_like_pattern(q_clean)}%"
