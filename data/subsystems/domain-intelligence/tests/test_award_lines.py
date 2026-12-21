@@ -2752,5 +2752,26 @@ def test_batch6_real_lot1_preservation_and_content_dup_newer_round():
     act_df = [r for r in rows_df if r["is_project_active"]]
     assert [(r["fact_id"], r["notice_type"]) for r in act_df] == [("ntc_b6_c2f", "failure")]
 
+    # 5) Same-CST-day 第二次 rebid tender (lot '1') vs non-rebid 流标 failure (lot 'CECOM-2026-BD02') reopens (pp_01M9KB4M)
+    f_kb_t = {
+        "id": "ntc_b6_kb_t", "version": 1, "notice_type": "tender",
+        "published_at": None, "observed_at": "2026-12-11T20:01:31Z", "recorded_at": "2026-12-11T20:01:31Z",
+        "title": {"value": "多功能室桌椅采购项目（第二次）公开询比公告"},
+        "lots": [{"lot_key": "1"}],
+    }
+    f_kb_f = {
+        "id": "ntc_b6_kb_f", "version": 1, "notice_type": "failure",
+        "published_at": {"value": "2026-12-09T02:52:00Z"}, "observed_at": "2026-12-09T06:41:20Z", "recorded_at": "2026-12-09T06:41:20Z",
+        "title": {"value": "多功能室桌椅采购项目流标公告"},
+        "lots": [{"lot_key": "CECOM-2026-BD02"}],
+    }
+    rows_kb = resolve_cluster_line_activity(
+        [{**r, "title": f_kb_t["title"]["value"]} for r in extract_award_lines(f_kb_t, source_id="s1", cluster_id="pcl_b6_kb", portal_published_on="2026-12-09")]
+        + [{**r, "title": f_kb_f["title"]["value"]} for r in extract_award_lines(f_kb_f, source_id="s1", cluster_id="pcl_b6_kb")]
+    )
+    act_kb = [r for r in rows_kb if r["is_project_active"]]
+    assert [(r["fact_id"], r["stage"]) for r in act_kb] == [("ntc_b6_kb_t", "tender")]
+
+
 
 

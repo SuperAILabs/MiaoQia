@@ -483,7 +483,12 @@ def _post_outcome_terminal_stage(
     return "terminated" if any(m.get("notice_type") == "termination" for m in term_at_end) else "failed"
 
 
-def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> str:
+def compute_project_stage(
+    members,
+    *,
+    merged_lots: list[dict] | None = None,
+    has_prior_round: bool = False,
+) -> str:
     """Compute order-independent canonical project stage across all linked notices."""
     main = [
         m for m in members if not _canon.is_ancillary_engineering_split_title(((m.get("title") or {}).get("value") or ""))
@@ -643,6 +648,7 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
                         and m_obs < t_end_obs
                         and not t_end_is_explicit_r1
                         and not has_prior_non_term
+                        and not has_prior_round
                     ):
                         continue
                     reopened_types.add(nt)

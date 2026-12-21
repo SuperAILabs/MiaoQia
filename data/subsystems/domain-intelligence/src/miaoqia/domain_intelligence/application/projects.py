@@ -2223,7 +2223,7 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
     selected = _selected_title_member(round_members)
     merged_lots, amend_only_all, amended_lot_budget = _collect_group_project_lots(round_main, project_id, round_idx)
     amend_only_lot_ids = amend_only_all if len(merged_lots) >= 2 else set()
-    stage = compute_project_stage(round_main, merged_lots=merged_lots)
+    stage = compute_project_stage(round_main, merged_lots=merged_lots, has_prior_round=(round_idx > 0))
 
     chron = sorted(
         ordered,

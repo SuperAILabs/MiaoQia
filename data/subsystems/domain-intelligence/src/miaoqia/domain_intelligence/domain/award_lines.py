@@ -2134,12 +2134,27 @@ def resolve_cluster_line_activity(
             if term_dated:
                 max_tdt, rep_term = max(term_dated, key=lambda x: (x[0], str(x[1]["line_id"])))
                 term_lid = str(rep_term["line_id"])
+                _cst_tz = timezone(timedelta(hours=8))
+                term_is_rebid = bool(REBID_TITLE_RE.search(str(rep_term.get("title") or "")))
+                reopened_by_tender_lid: str | None = None
                 for r in active_tenders_post:
                     t_dt = _row_valid_pub_dt(r)
-                    if t_dt is not None and max_tdt > t_dt:
+                    if t_dt is None:
+                        continue
+                    r_is_rebid = bool(REBID_TITLE_RE.search(str(r.get("title") or "")))
+                    same_cst_day = t_dt.astimezone(_cst_tz).date() == max_tdt.astimezone(_cst_tz).date()
+                    if same_cst_day and r_is_rebid and not term_is_rebid:
+                        reopened_by_tender_lid = str(r["line_id"])
+                        continue
+                    if max_tdt > t_dt:
                         r["is_project_active"] = False
                         r["superseded_reason"] = "terminated_or_failed"
                         r["superseded_by_line_id"] = term_lid
+                if reopened_by_tender_lid is not None:
+                    for tr in active_terms_post:
+                        tr["is_project_active"] = False
+                        tr["superseded_reason"] = "reopened_next_round"
+                        tr["superseded_by_line_id"] = reopened_by_tender_lid
 
     # Post-Step-2 guard: never leave >1 normal (non-terminal) stage='other' row project-active in one cluster.
     active_other_normal = [

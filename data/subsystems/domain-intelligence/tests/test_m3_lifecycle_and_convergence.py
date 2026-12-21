@@ -441,4 +441,12 @@ def test_batch6_lifecycle_amend_portal_date_and_cst_parity():
     ]
     assert compute_project_stage(x23z, merged_lots=[{"lot_key": "2", "status": "candidate_published"}]) == "candidate_published"
 
+    # 8) has_prior_round=True (split_active_round advanced round_idx=1) reopens same-day 二次 tender (pp_01M91CM1)
+    cm1_r2 = [
+        {"id": "t2", "notice_type": "tender", "title": {"value": "灌溉水渠项目二次竞争性磋商公告"}, "published_at": None, "_portal_published_at": "2026-11-29T16:00:00Z", "observed_at": "2026-11-30T11:13:18Z"},
+        {"id": "f1", "notice_type": "failure", "title": {"value": "灌溉水渠项目废标公告"}, "published_at": None, "_portal_published_at": "2026-11-29T16:00:00Z", "observed_at": "2026-11-30T11:23:08Z"},
+    ]
+    assert compute_project_stage(cm1_r2, has_prior_round=True) == "announced"
+
+
 
