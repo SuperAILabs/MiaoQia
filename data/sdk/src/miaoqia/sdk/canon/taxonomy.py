@@ -605,7 +605,7 @@ def strip_agency_about_prefix(title: str | None) -> str:
     for sep_pos in _iter_positions(t, "关于"):
         if sep_pos < 4 or sep_pos > 110:
             continue
-        left = t[:sep_pos]
+        left = t[:sep_pos].rstrip()
         if any(ch in left for ch in "。；;\n"):
             continue
         if left.endswith("委托"):
@@ -615,7 +615,7 @@ def strip_agency_about_prefix(title: str | None) -> str:
             mid = left[entrust_idx + 1 : -2]
             if not (1 <= len(mid) <= 30):
                 continue
-            company_part = left[:entrust_idx]
+            company_part = left[:entrust_idx].rstrip()
         else:
             company_part = left
         if any(ch in company_part for ch in "，,"):
@@ -1253,10 +1253,37 @@ def is_service_budget_title(title: str | None) -> bool:
     return not _has_works_construction_exempt(stripped, rules) or _has_epc_tail_service(stripped, rules)
 
 
+def _strip_leading_agency_prefix(t: str, rules) -> str:
+    """Strip a leading '<agency company>' prefix even when the title omits '关于'."""
+    if not t:
+        return t
+    for co_suf in ("有限责任公司", "有限公司"):
+        idx = t.find(co_suf)
+        if idx < 4 or idx > 48:
+            continue
+        head = t[:idx]
+        if any(ch in head for ch in "，,。；;\n"):
+            continue
+        matched_role = False
+        for role in rules.agency_suffix_roles:
+            if head.endswith(role) and 2 <= len(head) - len(role) <= 32:
+                matched_role = True
+                break
+        if not matched_role:
+            continue
+        rest = t[idx + len(co_suf) :].lstrip()
+        if len(rest) >= 6 and not rest.startswith(("招标代理", "采购代理", "代理机构")):
+            return rest
+    return t
+
+
 def classify_project_scope_from_title(title: str | None) -> str:
     """Partition ancillary procurement (supervision, design, audit, agency, testing) from main works/goods."""
     rules = _compiled().pcat
-    t = _strip_institutional_suffixes(_classification_subject_title(title or ""), rules)
+    t = _strip_leading_agency_prefix(
+        _strip_institutional_suffixes(_classification_subject_title(title or ""), rules),
+        rules,
+    )
     if not _contains_any(t, rules.subproject_ancillary_prefixes):
         return "main"
     epc_tail_svc = _has_epc_tail_service(
@@ -1277,7 +1304,7 @@ def classify_project_scope_from_title(title: str | None) -> str:
         is_hw_only = _contains_any(
             t, ("检测设备", "检测系统", "检测仪", "监测设备", "监测系统", "监测仪")
         ) and not _contains_any(
-            t, ("检测服务", "监测服务", "工程检测", "质量检测", "环境监测", "第三方检测", "测绘", "图审", "施工图审查")
+            t, ("检测服务", "监测服务", "工程检测", "工程质量检测", "外委质量检测", "质量检测服务", "环境监测", "第三方检测", "测绘", "图审", "施工图审查")
         )
         if not is_hw_only:
             return "ancillary:testing"

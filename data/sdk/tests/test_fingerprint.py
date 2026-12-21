@@ -102,6 +102,9 @@ def test_scope_classification_isolates_ancillary_from_main_works():
     assert classify_project_scope("XX项目施工监理服务招标公告") == "ancillary:supervision"
     assert classify_project_scope("XX项目招标代理机构比选公告") == "ancillary:agency"
     assert classify_project_scope("XX大桥解危维修工程业主外委质量检测项目") == "ancillary:testing"
+    assert classify_project_scope("广西拓万工程咨询有限公司 关于广西北流经济技术开发区控制性详细规划编制服务的更正公告") == "main"
+    assert classify_project_scope("广西盛元华工程咨询有限公司马山县文物修缮保护工程项目") == "main"
+    assert classify_project_scope("烟台幼儿师范高等专科学校高水平专业群人才培养质量检测系统项目中标公告") == "main"
 
 
 def test_project_code_normalization_preserves_subprojects_and_strips_lots():
