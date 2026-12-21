@@ -168,7 +168,7 @@ RANKED_LINE = re.compile(r"^(\d{1,3})\s+(\S.{1,60})$")
 PDF_WINNER = re.compile(
     r"中标人\d+[：:]\s*([^，,\n]{2,60})[，,]\s*投标报价[：:]\s*"
     r"((?:年|综合|固定|控制)?单价(?:合计|汇总|总计|小计)?(?:报价)?)?\s*"
-    r"([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))"
+    r"(?<![0-9.])([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))"
 )
 SUPPLIER = re.compile(
     r"^(?:(?:中标|成交)?供应商(?:名称)?|中标人名称|中标单位名称|中标企业名称|中标人|中标单位|中标企业|中标方|成交方|"
@@ -205,10 +205,10 @@ _CANDIDATE_INLINE_RE = re.compile(
     r"(?:^|[\s\u3000，,；;。：:])第\s*([一二三四五六七八九十\d]+)\s*(?:名)?\s*(?:中标|成交)?(?:候选人|候选供应商)(?:名称)?\s*[：:]\s*([^\n，,；;。]{3,80}?)(?=[，,；;。\n]|$)"
 )
 _CANDIDATE_INLINE_PRICE_RE = re.compile(
-    r"^\s*[，,]?\s*(?:投标报价|响应报价|投标价格|报价)\s*[：:]\s*(?:人民币)?\s*([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))"
+    r"^\s*[，,]?\s*(?:投标报价|响应报价|投标价格|报价)\s*[：:]\s*(?:人民币)?\s*(?<![0-9.])([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))"
 )
 _EXPLICIT_CNY_TAX_TAIL_RE = re.compile(
-    r"([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))(?=\s*(?:[，,;；]?\s*(?:增值税)?税率|$))"
+    r"(?<![0-9.])([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))(?=\s*(?:[，,;；]?\s*(?:增值税)?税率|$))"
 )
 _CONSORTIUM_LINE_RE = re.compile(r"")
 VOIDED = re.compile(r"第([一二三四五六七八九十\d]+)包[^。]*?废标")
@@ -275,7 +275,7 @@ def _has_positive_consortium_doc_cue(doc: Document) -> bool:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.32"
+    version = "0.2.33"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。
@@ -2252,7 +2252,7 @@ class ResultNoticeExtractor:
                             offset_base + sm.end(1),
                             require_org_or_uscc=True,
                         )
-                        if res is not None and (pm := re.search(r"(?:投标报价|响应报价|投标价格|报价)\s*[：:]\s*(?:人民币)?\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
+                        if res is not None and (pm := re.search(r"(?:投标报价|响应报价|投标价格|报价)\s*[：:]\s*(?:人民币)?\s*(?<![0-9.])([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
                             p_sp = unit.span(offset_base + pm.start(1), offset_base + pm.end(1))
                             self._attach_candidate_price(ctx, res, p_sp, header=line)
 

@@ -1442,7 +1442,7 @@ var (
 	lotPhaseRe                 = regexp.MustCompile(`(?:第\s*)?([一二三四五六七八九十0-9]+)期`)
 	subLotExplicitTitleRe      = regexp.MustCompile(`第.{1,4}[标包段]|(?:标段|分包|标包)[一二三四五六七八九十0-9A-Za-z]+|[一二三四五六七八九十0-9]+标段`)
 	unitRateInlineRe           = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\p{Han}])`)
-	totalInvestRawRe           = regexp.MustCompile(`总投资|概算总投资`)
+	totalInvestRawRe           = regexp.MustCompile(`项目总投资|工程总投资|计划总投资|批复总投资|概算总投资|总投资估算|估算总投资|投资总额|总投资|工程概算|项目概算|概算投资|投资估算`)
 	resultAmendTitleRe         = regexp.MustCompile(`(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告`)
 	lot1OrUnitRawRe            = regexp.MustCompile(`^\s*(?:标包|包|标段|分包|第)\s*[1一]|单价`)
 	multiLotLeadStripRe        = regexp.MustCompile(`^(?:(?:预算金额|最高限价|招标控制价|控制价|采购预算)\s*[：:]\s*)?(?:人民币|RMB|约)?\s*`)
@@ -1489,6 +1489,10 @@ func parseMultiLotRawCNYRat(rawText string) (*big.Rat, bool) {
 		}
 		var chosen *big.Rat
 		for _, m := range amtMatches {
+			// Go RE2 lacks lookbehind: reject matches that slice mid-number (e.g. "225亿元" inside "1.8225亿元").
+			if m[2] > 0 && (segNorm[m[2]-1] == '.' || (segNorm[m[2]-1] >= '0' && segNorm[m[2]-1] <= '9')) {
+				continue
+			}
 			after := segNorm[m[1]:]
 			if multiLotUnitRateAfterRe.MatchString(after) {
 				return nil, false
@@ -1556,10 +1560,16 @@ func parseSingleSpacedCNYRaw(raw string) (*big.Rat, bool) {
 	cleaned := spacedMoneyNormalizer.Replace(strings.TrimSpace(raw))
 	numRaw := ""
 	unit := ""
-	if m := spacedMoneyRe.FindStringSubmatch(cleaned); len(m) == 3 {
-		numRaw, unit = m[1], m[2]
-	} else if m := spacedCurrencySymbolRe.FindStringSubmatch(cleaned); len(m) == 2 {
-		numRaw, unit = m[1], "元"
+	if idx := spacedMoneyRe.FindStringSubmatchIndex(cleaned); len(idx) == 6 {
+		if idx[2] > 0 && (cleaned[idx[2]-1] == '.' || (cleaned[idx[2]-1] >= '0' && cleaned[idx[2]-1] <= '9')) {
+			return nil, false
+		}
+		numRaw, unit = cleaned[idx[2]:idx[3]], cleaned[idx[4]:idx[5]]
+	} else if idx := spacedCurrencySymbolRe.FindStringSubmatchIndex(cleaned); len(idx) == 4 {
+		if idx[2] > 0 && (cleaned[idx[2]-1] == '.' || (cleaned[idx[2]-1] >= '0' && cleaned[idx[2]-1] <= '9')) {
+			return nil, false
+		}
+		numRaw, unit = cleaned[idx[2]:idx[3]], "元"
 	} else {
 		return nil, false
 	}
@@ -1652,7 +1662,7 @@ func isImplausibleServiceBudgetRat(r *big.Rat, title string, maxPrice *big.Rat) 
 	if r == nil || r.Cmp(serviceBudgetOutlierRat) < 0 {
 		return false
 	}
-	if !canon.IsPureAncillaryTitle(title) {
+	if !(canon.IsPureAncillaryTitle(title) || canon.IsServiceBudgetTitle(title)) {
 		return false
 	}
 	if maxPrice != nil && maxPrice.Sign() > 0 {

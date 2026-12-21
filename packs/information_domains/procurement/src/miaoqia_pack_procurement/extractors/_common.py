@@ -794,12 +794,12 @@ _NEXT_LABELED_FIELD_RE = re.compile(
     r"[\s\u3000，,；;。]\s*(?:阅读次数|浏览次数|[一-龥（）()A-Za-z]{2,12})\s*[：:]"
 )
 _EXPLICIT_MONEY_MATCH_RE = re.compile(
-    r"(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*"
+    r"(?:人民币|￥|¥|RMB)?\s*(?<![0-9.])([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*"
     r"(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))"
 )
 _PLAIN_NUMBER_MATCH_RE = re.compile(
     r"^(?:共|约|人民币|￥|¥|RMB|包\s*[0-9一二三四五六七八九十A-Za-z]+\s*[-—:：]\s*|第\s*[0-9一二三四五六七八九十]+\s*[包标段]\s*[-—:：]\s*)*"
-    r"([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)(?=$|[\s(（，,。；;/]|亿元|万元|元|人民币|%)"
+    r"(?<![0-9.])([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)(?=$|[\s(（，,。；;/]|亿元|万元|元|人民币|%)"
 )
 _EXPLICIT_UNIT_RE = re.compile(r"(?:亿元|万元|元)")
 _AFTER_NUM_EXPLICIT_UNIT_RE = re.compile(r"^\s*(?:\(\s*(?:人民币)?\s*(?:亿元|万元|元)\s*\)|亿元|万元|元)")
@@ -891,7 +891,7 @@ def parse_multi_lot_money_cny_with_unit(text: str, default_unit: str | None = No
         if parsed is not None:
             val = Decimal(parsed[0])
         else:
-            m_plain = re.match(r"^\s*[-—:：]?\s*(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*(?=$|[,;；。\s(])", seg_norm)
+            m_plain = re.match(r"^\s*[-—:：]?\s*(?:人民币|￥|¥|RMB)?\s*(?<![0-9.])([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*(?=$|[,;；。\s(])", seg_norm)
             if not m_plain:
                 return None
             after = seg_norm[m_plain.end():].lstrip()
@@ -999,6 +999,8 @@ def find_labeled_money(
     target_lot_key: str | None = None,
 ) -> tuple[Span | None, str | None]:
     """查找带可选括号单位（如“预算金额（元）：”）的金额字段；仅当取值无显式单位时返回 default_unit。"""
+    if not labels:
+        return None, None
     alt = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
     inline = re.compile(
         rf"(?:^|[\s\u3000，,；;。）)】\].、0-9\u2460-\u2473(（【\[]|其中|(?:本项目|本标段|本包|相应)(?:的)?)"
@@ -1006,7 +1008,7 @@ def find_labeled_money(
         rf"[（(]\s*(?:最高限额|暂估价|控制价|不含税|含税|人民币\s*[/／]?\s*|单位\s*[：:]\s*)?(亿元|万元|元|人民币)?\s*(?:[/／]\s*人民币)?\s*[)）]"
         rf"|[（(][^（）()\n]{{1,24}}[)）]"
         rf")?"
-        rf"(?:\s*[：:]|\s*(?:约为?|共计|共|为)\s*(?=(?:人民币|￥|¥|RMB)?\s*[0-9])|\s*(?=(?:人民币|￥|¥|RMB)?\s*[0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元)))"
+        rf"(?:\s*[：:]|\s*(?:约为?|共计|共|为)\s*(?=(?:人民币|￥|¥|RMB)?\s*[0-9])|\s*(?=(?:人民币|￥|¥|RMB)?\s*(?<![0-9.])[0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元)))"
     )
     for unit in doc.units():
         for m in inline.finditer(unit.text):

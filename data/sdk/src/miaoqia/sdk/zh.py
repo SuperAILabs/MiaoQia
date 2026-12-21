@@ -52,7 +52,7 @@ def parse_money(text: str, default_unit: str | None = None) -> tuple[str, str] |
     原文未写单位时不猜测，返回 None；除非调用方给出 default_unit（例如表头“投标保证金（万元）”）。
     """
     norm_text = re.sub(r"(?<=\d)\s*\.\s*(?=\d)", ".", text)
-    norm_text = re.sub(r"(?<=\.\d)\r?\n[ \t]*(?=\d)", "", norm_text)
+    norm_text = re.sub(r"(\.[0-9]+)\r?\n[ \t]*(?=[0-9])", r"\1", norm_text)
     norm_text = re.sub(r"(?<=\d)\.00\.00(?=\s*(?:亿元|万元|元|\(|（|$))", ".00", norm_text)
     if default_unit is not None and re.fullmatch(r"\s*(?:[￥¥]\s*)?[0-9][0-9,]*(?:\.[0-9]+)?\s*", norm_text):
         try:
@@ -67,7 +67,7 @@ def parse_money(text: str, default_unit: str | None = None) -> tuple[str, str] |
             return None
     t = norm_text.strip().replace("，", ",").replace("（", "(").replace("）", ")")
     m = re.search(
-        r"(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*"
+        r"(?:人民币|￥|¥|RMB)?\s*(?<![0-9.])([0-9][0-9,]*(?:\.[0-9]+)?)\s*"
         r"(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))",
         t,
     )
@@ -121,7 +121,7 @@ _MULTI_LOT_MARKER_RE = re.compile(
     r")"
 )
 _MULTI_LOT_AMOUNT_RE = re.compile(
-    r"(?:人民币|￥|¥|RMB)?\s*([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*"
+    r"(?:人民币|￥|¥|RMB)?\s*(?<![0-9.])([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*"
     r"(?:\(\s*(?:人民币)?\s*(亿元|万元|元)\s*\)|(亿元|万元|元))"
 )
 _MULTI_LOT_UNIT_RATE_AFTER_RE = re.compile(

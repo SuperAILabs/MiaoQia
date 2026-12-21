@@ -250,6 +250,12 @@ type ProcurementCategoryRules struct {
 	ServicesInferTerms           []string          `json:"services_infer_terms"`
 	GoodsInferTerms              []string          `json:"goods_infer_terms"`
 	GoodsExcludeTerms            []string          `json:"goods_exclude_terms"`
+	RawLabelCues                 RawLabelCues      `json:"raw_label_cues"`
+}
+
+// RawLabelCues holds raw metadata cues mirrored from taxonomy.yaml.
+type RawLabelCues struct {
+	ServiceBudgetCues []string `json:"service_budget_cues"`
 }
 
 // TradingSystemDerivationRules holds declarative rules for deterministic trading_system derivation.

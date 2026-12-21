@@ -911,6 +911,31 @@ func TestBatchF3AndF6CanonHelpers(t *testing.T) {
 		t.Fatalf("irrigation epc filter = %v, want [water_conservancy_agriculture]", got)
 	}
 	if got := ClassifyTitleSubjectCategories("某医院骨科植入类耗材及体外诊断试剂采购项目"); !slices.Equal(got, []string{"medical_consumables"}) {
-		t.Fatalf("medical_consumables classify = %v, want [medical_consumables]", got)
+		t.Errorf("medical_consumables classify = %v, want [medical_consumables]", got)
+	}
+	// WS-R32-4 & WS-R32-5 parity
+	if !IsServiceBudgetTitle("某高速公路扩容工程技术服务招标公告") {
+		t.Fatalf("expected IsServiceBudgetTitle true for pure technical service title")
+	}
+	if IsServiceBudgetTitle("某高速公路设计施工总承包（EPC）招标公告") {
+		t.Fatalf("expected IsServiceBudgetTitle false for EPC works title")
+	}
+	if got := ClassifyTitleSubjectCategories("某医院数字化医用X射线摄影系统(DR)采购项目"); slices.Contains(got, "it_software") {
+		t.Fatalf("DR X-ray must not classify as it_software, got %v", got)
+	}
+	if got := ClassifyTitleSubjectCategories("某公安信息化警服及被装采购项目"); slices.Contains(got, "it_software") {
+		t.Fatalf("uniforms must not classify as it_software, got %v", got)
+	}
+	if got := ClassifyTitleSubjectCategories("某水电站边坡监测系统改造项目"); slices.Contains(got, "it_software") {
+		t.Fatalf("slope monitoring must not classify as it_software, got %v", got)
+	}
+	if got := ClassifyTitleSubjectCategories("某市IVD产业园建设项目"); slices.Contains(got, "medical_consumables") {
+		t.Fatalf("IVD industrial park must not classify as medical_consumables, got %v", got)
+	}
+	if got := ClassifyTitleSubjectCategories("某检验检测中心液相色谱进样瓶及隔垫耗材采购项目"); slices.Contains(got, "medical_consumables") {
+		t.Fatalf("chromatography septa must not classify as medical_consumables, got %v", got)
+	}
+	if got := ClassifyTitleSubjectCategories("某县森林防火视频监控设备采购项目"); slices.Contains(got, "water_conservancy_agriculture") {
+		t.Fatalf("forest fire video monitoring must not classify as water_conservancy_agriculture, got %v", got)
 	}
 }

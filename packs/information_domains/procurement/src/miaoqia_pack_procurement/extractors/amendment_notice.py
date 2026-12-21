@@ -112,7 +112,7 @@ _AMENDED_MONEY_RE = re.compile(
     r"(?:[、/／与和及\s]*(?:预算金额|采购预算|招标控制价|最高(?:投标)?限价|拦标价))*)"
     r"[^。\n]{0,80}?(?:更正为|变更为|更改为|修改为|调整为)\s*[：:“\"「『]?\s*"
     r"(?:(?:预算金额|采购预算|招标控制价|最高(?:投标)?限价|拦标价|人民币)[、/／与和及：:\s]*)*"
-    r"(?P<amount>[0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))"
+    r"(?P<amount>(?<![0-9.])[0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))"
 )
 _BUDGET_LABEL_RE = re.compile(r"预算金额|采购预算")
 _MAX_PRICE_LABEL_RE = re.compile(r"最高(?:投标)?限价|招标控制价|拦标价")
@@ -147,7 +147,7 @@ def _is_substantive_amendment_text(raw: str | None) -> bool:
 
 class AmendmentNoticeExtractor:
     id = "proc.amendment-notice"
-    version = "0.1.10"
+    version = "0.1.11"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -484,14 +484,14 @@ class AmendmentNoticeExtractor:
                 text = b.get("text", "")
                 if ATTACHMENT_LINE.match(text.strip()) or STOP_SECTION.match(text.strip()):
                     break
-                if (cm := re.search(r"(?:招标控制价|最高(?:投标)?限价)为[^\n。]{0,40}?([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", text)):
+                if (cm := re.search(r"(?:招标控制价|最高(?:投标)?限价)为[^\n。]{0,40}?(?<![0-9.])([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", text)):
                     sp = TextUnit(text, b["index"]).span(cm.start(1), cm.end(1))
                     if parse_money(sp.text) is not None:
                         max_price_span = sp
                         break
                 if re.search(r"(?:招标控制价|最高(?:投标)?限价)为[^\n]*$", text.strip()) and idx + 1 < len(blocks) and blocks[idx + 1]["kind"] != "table":
                     nxt = blocks[idx + 1].get("text", "")
-                    if (nm := re.search(r"^\s*[（(]?[¥￥]?\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", nxt)):
+                    if (nm := re.search(r"^\s*[（(]?[¥￥]?\s*(?<![0-9.])([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", nxt)):
                         sp = TextUnit(nxt, blocks[idx + 1]["index"]).span(nm.start(1), nm.end(1))
                         if parse_money(sp.text) is not None:
                             max_price_span = sp

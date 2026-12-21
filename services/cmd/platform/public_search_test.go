@@ -158,6 +158,13 @@ func searchRouteFixture(t *testing.T, refs []searchapi.PublicRef, queries *atomi
 			_, _ = io.WriteString(w, `{"mq-public-test-`+testGeneration+`":{"aliases":{"mq-public-test-current":{"filter":{"match_all":{"_name":"`+testGeneration+`:1795068000000"}}}}}}`)
 		case "/mq-public-test-" + testGeneration + "/_search/point_in_time":
 			replySearchJSON(w, map[string]string{"pit_id": "search-pit"})
+		case "/_search/point_in_time":
+			if r.Method != http.MethodDelete {
+				t.Errorf("unexpected method %s on /_search/point_in_time", r.Method)
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			replySearchJSON(w, map[string]any{"succeeded": true, "num_freed": 1})
 		case "/_search":
 			queries.Add(1)
 			var body struct {

@@ -222,7 +222,7 @@ _ELIG_ORG_ROSTER_RE = re.compile(
     r"|(?:有限公司|有限责任公司|股份有限公司|研究院|设计院|研究所|事务所)"
 )
 _MONEY_MENTION_RE = re.compile(
-    r"([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*(亿元|万元|元|(?:亿|万)(?![人次平立吨千克米公里条份台套辆户家亩]))"
+    r"(?<![0-9.])([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*(亿元|万元|元|(?:亿|万)(?![人次平立吨千克米公里条份台套辆户家亩]))"
 )
 _BRIEF_MONEY_UNITS = {**MONEY_UNITS, "亿": Decimal("100000000"), "万": Decimal("10000")}
 _LEVEL2_WARN_CODES = frozenset({"UNVERIFIED_MODEL_FLEX_ATTR"})
@@ -615,9 +615,14 @@ def _is_implausible_unit_max_price(max_price: dict, budget: dict | None) -> bool
 
 
 def _is_inflated_total_investment_budget(budget: dict | None, max_price: dict | None, title_val: str) -> bool:
-    from miaoqia.sdk.canon.amount_policy import is_inflated_macro_budget_vs_max_price
+    from miaoqia.sdk.canon.amount_policy import (
+        is_implausible_service_budget,
+        is_inflated_macro_budget_vs_max_price,
+    )
 
-    return is_inflated_macro_budget_vs_max_price(budget, max_price, title_val)
+    return is_inflated_macro_budget_vs_max_price(budget, max_price, title_val) or is_implausible_service_budget(
+        budget, title_val, max_price
+    )
 
 
 def _collect_text_and_fact_amounts(texts: list[str], facts: list[dict | None]) -> list[Decimal]:

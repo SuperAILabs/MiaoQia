@@ -2565,7 +2565,7 @@ class Queries:
                         ) r
                     ),
                     top_cat AS (
-                        SELECT array_agg(cat ORDER BY cnt DESC, cat ASC) AS cats
+                        SELECT jsonb_agg(jsonb_build_object('cat', cat, 'cnt', cnt) ORDER BY cnt DESC, cat ASC) AS cats
                         FROM (
                             SELECT cat, count(*) AS cnt
                             FROM cluster_cats
@@ -2588,7 +2588,7 @@ class Queries:
                         b.total_procured_award_cny,
                         ca.candidate_count,
                         COALESCE(tr.regions, '{{}}'::text[]) AS top_regions,
-                        COALESCE(tc.cats, '{{}}'::text[]) AS top_categories,
+                        COALESCE(tc.cats, '[]'::jsonb) AS top_categories,
                         ARRAY(SELECT DISTINCT fact_id FROM all_facts ORDER BY fact_id) AS fact_ids
                     FROM won_agg w, buyer_agg b, cand_agg ca, top_reg tr, top_cat tc
                 """),
@@ -2629,7 +2629,15 @@ class Queries:
             "total_procured_award_cny": round(float(row["total_procured_award_cny"] or 0.0), 2),
             "roles_breakdown": roles_breakdown,
             "top_regions": [str(x) for x in (row["top_regions"] or ()) if x][:10],
-            "top_categories": [str(x) for x in (row["top_categories"] or ()) if x][:10],
+            "top_categories": self._rank_and_filter_categories(
+                {
+                    str(it["cat"]): int(it["cnt"])
+                    for it in (row["top_categories"] or ())
+                    if isinstance(it, dict) and it.get("cat")
+                },
+                int(row["distinct_notice_count"] or 0),
+                limit=10,
+            ),
             "fact_ids": [str(x) for x in (row["fact_ids"] or ()) if x],
         }
 

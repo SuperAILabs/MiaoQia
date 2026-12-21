@@ -104,6 +104,7 @@ type compiledPCatRules struct {
 	servicesInferLow           []string
 	goodsInferLow              []string
 	goodsExcludeTerms          []string
+	serviceBudgetCues          []string
 }
 
 func sortByRuneLenDesc(in []string) []string {
@@ -282,6 +283,7 @@ func initTaxonomy(b *contractcanon.Bundle) {
 		servicesInferLow:            toLowerSlice(pr.ServicesInferTerms),
 		goodsInferLow:               toLowerSlice(pr.GoodsInferTerms),
 		goodsExcludeTerms:           append([]string(nil), pr.GoodsExcludeTerms...),
+		serviceBudgetCues:           append([]string(nil), pr.RawLabelCues.ServiceBudgetCues...),
 	}
 	tsd := t.TradingSystemDerivation
 	soeMap := make(map[string]bool, len(tsd.SOESourceIDs))
@@ -1177,6 +1179,9 @@ func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat stri
 				continue
 			}
 		case "water_conservancy_agriculture", "municipal_infrastructure":
+			if spec, ok := taxSpecByCode[c]; ok && hasRegexMatch(spec.uncondNegRes, title) {
+				continue
+			}
 			if hostIsolatedNonWorks && !MatchesPositiveSubject(c, stripped) {
 				continue
 			}
@@ -1263,6 +1268,9 @@ func ClassifyTitleSubjectCategories(title string) []string {
 		if spec.code == "office_supplies" && IsBlockedOfficeSuppliesTitle(text) {
 			continue
 		}
+		if spec.code == "water_conservancy_agriculture" && hasRegexMatch(spec.uncondNegRes, text) {
+			continue
+		}
 		if spec.code == "construction_engineering" && (IsPureAncillaryTitle(tWork) || IsEPCMaterialGoodsTitle(tWork)) {
 			continue
 		}
@@ -1272,6 +1280,15 @@ func ClassifyTitleSubjectCategories(title string) []string {
 		}
 	}
 	return codes
+}
+
+func hasRegexMatch(res []*regexp.Regexp, s string) bool {
+	for _, r := range res {
+		if r.MatchString(s) {
+			return true
+		}
+	}
+	return false
 }
 
 // MatchesPositiveSubject reports whether text matches the positive patterns/tokens of the given subject category code.
@@ -1688,6 +1705,17 @@ func IsPureAncillaryTitle(title string) bool {
 	_, _, coreTitle, _ := classificationSubjectTitleWithMeta(title)
 	stripped := cleanWorkTitleCore(coreTitle)
 	return hasPureEngServiceTitle(stripped) && (!hasWorksConstructionExempt(stripped) || hasEPCTailService(stripped))
+}
+
+// IsServiceBudgetTitle mirrors Python is_service_budget_title with works/EPC exemption.
+func IsServiceBudgetTitle(title string) bool {
+	ensureInit()
+	if !containsAnyCanonSubstr(title, taxPCat.serviceBudgetCues) {
+		return false
+	}
+	_, _, coreTitle, _ := classificationSubjectTitleWithMeta(title)
+	stripped := cleanWorkTitleCore(coreTitle)
+	return !hasWorksConstructionExempt(stripped) || hasEPCTailService(stripped)
 }
 
 // NormalizeProcurementCategory normalizes explicit procurement_category and infers unambiguous missing categories symmetrically.

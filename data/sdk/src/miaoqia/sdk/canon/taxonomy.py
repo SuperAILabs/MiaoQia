@@ -824,9 +824,11 @@ def filter_blocked_categories(
         elif c == "construction_engineering":
             if is_pure_ancillary_title(t_work) or is_epc_material_goods_title(t_work) or host_isolated_non_works:
                 continue
-        elif c in ("water_conservancy_agriculture", "municipal_infrastructure") and host_isolated_non_works:
+        elif c in ("water_conservancy_agriculture", "municipal_infrastructure"):
             spec = _compiled().spec_by_code.get(c)
-            if spec is None or not _matches_positive(spec, t_work):
+            if spec is not None and any(p.search(t) for p in spec.uncond_neg_res):
+                continue
+            if host_isolated_non_works and (spec is None or not _matches_positive(spec, t_work)):
                 continue
         elif c == "security_weak_current":
             if not _is_allowed_security_category(t, t_work, procurement_category):
@@ -880,6 +882,8 @@ def classify_title_subject_categories(title: str | None) -> list[str]:
         if spec.code == "security_weak_current" and is_blocked_security_weak_current_title(text):
             continue
         if spec.code == "office_supplies" and is_blocked_office_supplies_title(text):
+            continue
+        if spec.code == "water_conservancy_agriculture" and any(p.search(text) for p in spec.uncond_neg_res):
             continue
         if spec.code == "construction_engineering" and (is_pure_ancillary_title(t_work) or is_epc_material_goods_title(t_work)):
             continue
@@ -1240,8 +1244,13 @@ def detect_body_procurement_category(hay: str | None) -> str | None:
 
 
 def is_service_budget_title(title: str | None) -> bool:
-    """Return True if title indicates an ancillary consulting/design/supervision service fee rather than total construction capex."""
-    return _contains_any(title or "", _compiled().pcat.service_budget_cues)
+    """Return True if title indicates an ancillary consulting/design/supervision/technical service fee rather than construction works."""
+    raw = title or ""
+    rules = _compiled().pcat
+    if not _contains_any(raw, rules.service_budget_cues):
+        return False
+    stripped = _strip_institutional_suffixes(_classification_subject_title(raw), rules)
+    return not _has_works_construction_exempt(stripped, rules) or _has_epc_tail_service(stripped, rules)
 
 
 def classify_project_scope_from_title(title: str | None) -> str:

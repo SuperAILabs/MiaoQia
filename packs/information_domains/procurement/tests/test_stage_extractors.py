@@ -1079,7 +1079,7 @@ def test_wave20_tender_footnote_lot_rejection_no_orphan_evidence():
     from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
 
     ex = TenderNoticeExtractor()
-    assert ex.version == "0.5.26"
+    assert ex.version == "0.5.27"
     doc = _doc(
         "<h1>某医院医疗设备采购招标公告</h1>"
         "<p>采购人：某医院</p>"
@@ -1099,7 +1099,7 @@ def test_wave20_tender_disqualification_reason_dropped():
     from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
 
     ex = TenderNoticeExtractor()
-    assert ex.version == "0.5.26"
+    assert ex.version == "0.5.27"
     doc = _doc(
         "<h1>某医院医疗设备采购招标公告</h1>"
         "<p>采购人：某医院</p>"
@@ -1155,7 +1155,7 @@ def test_batch_e4_e5_compound_lots_macro_budget_tiering_and_reagent_unit_price()
     from miaoqia_pack_procurement.extractors.result_notice import ResultNoticeExtractor
     from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
 
-    # 1. Compound lot cell 采购包1、3 -> 2 lots without duplicating combined price per lot
+    # 1. Compound lot cell 采购包1、3 -> folded into single "all" lot without fabricating per-lot prices
     res_doc = _doc(
         "<h1>某医院诊疗设备采购中标结果公告</h1>"
         "<p>采购人：某医院</p>"
@@ -1166,7 +1166,7 @@ def test_batch_e4_e5_compound_lots_macro_budget_tiering_and_reagent_unit_price()
     )
     r_res, _ = _run_and_validate(ResultNoticeExtractor(), res_doc)
     r_fact = r_res.facts[0]
-    assert [l["lot_key"] for l in r_fact["lots"]] == ["1", "3"]
+    assert [l["lot_key"] for l in r_fact["lots"]] == ["all"]
     assert all("price" not in br for l in r_fact["lots"] for br in (l.get("bid_results") or ()))
     assert r_fact["award_amount"]["value"] == "1200000"
 
@@ -1179,6 +1179,8 @@ def test_batch_e4_e5_compound_lots_macro_budget_tiering_and_reagent_unit_price()
     )
     m_res, _ = _run_and_validate(TenderNoticeExtractor(), macro_doc)
     assert "budget" not in m_res.facts[0]
+    from miaoqia_pack_procurement.extractors._common import find_labeled_money
+    assert find_labeled_money(macro_doc, []) == (None, None)
 
     tiered_doc = _doc(
         "<h1>某院区弱电智能化工程招标公告</h1>"

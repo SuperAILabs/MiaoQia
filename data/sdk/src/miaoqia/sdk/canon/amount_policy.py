@@ -79,7 +79,7 @@ def is_implausible_service_budget(
     bval = _to_pos_cny_decimal(budget)
     if bval is None or bval < SERVICE_BUDGET_OUTLIER_CNY:
         return False
-    if not is_pure_ancillary_title(title or ""):
+    if not (is_pure_ancillary_title(title or "") or is_service_budget_title(title or "")):
         return False
     mp = _to_pos_cny_decimal(max_price)
     if mp is not None and bval <= mp * Decimal("5"):

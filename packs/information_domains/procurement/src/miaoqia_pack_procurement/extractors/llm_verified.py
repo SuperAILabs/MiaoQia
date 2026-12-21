@@ -354,12 +354,12 @@ def _span_prefix_text(doc: Document, span) -> str:
             if 0 <= col < len(rows[row]):
                 cell_t = rows[row][col].get("text")
                 if isinstance(cell_t, str):
-                    parts.append(cell_t[max(0, span.char_start - 32) : span.char_start])
+                    parts.append(cell_t[max(0, span.char_start - 80) : span.char_start])
         return " ".join(parts)
     text = block.get("text")
     if not isinstance(text, str):
         return ""
-    return text[max(0, span.char_start - 32) : span.char_start]
+    return text[max(0, span.char_start - 80) : span.char_start]
 
 
 def _span_is_parent_total_investment(doc: Document, span) -> bool:
@@ -534,6 +534,19 @@ def _verify_money(
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选金额未在原文逐字命中：{quote!r}")
         return None
+    if 0 <= span.block < len(doc.blocks) and span.text:
+        blk = doc.blocks[span.block]
+        src_txt = ""
+        if blk.get("kind") == "table":
+            rows = blk.get("rows") or []
+            r_i, c_i = getattr(span, "row", None), getattr(span, "col", None)
+            if r_i is not None and c_i is not None and 0 <= r_i < len(rows) and 0 <= c_i < len(rows[r_i]):
+                src_txt = rows[r_i][c_i].get("text") or ""
+        else:
+            src_txt = blk.get("text") or ""
+        if src_txt and span.text[0].isdigit() and span.char_start > 0 and src_txt[span.char_start - 1] in "0123456789.":
+            _warn(warnings, "UNVERIFIED_MODEL_MONEY", field_path, f"模型候选金额截断了前置数字/小数点：{span.text!r}")
+            return None
     if target_lot_key:
         span = _narrow_span_for_single_lot_budget(doc, span, target_lot_key)
     if "%" in span.text or "％" in span.text or _span_followed_by_rate_marker(doc, span):
@@ -1576,7 +1589,7 @@ def verify_model_extraction(
         or ((base_fact or {}).get("title") or {}).get("value")
         or ""
     )
-    if _is_inflated_macro_budget(fact.get("budget"), fact.get("max_price"), title_str_for_budget):
+    if _is_inflated_total_investment_budget(fact.get("budget"), fact.get("max_price"), title_str_for_budget):
         fact.pop("budget", None)
         _warn(warnings, "UNVERIFIED_MODEL_TOTAL_INVESTMENT", "/budget",
               "候选预算显著高于最高限价或属于宏观概算/总投资，已忽略")
@@ -1926,7 +1939,7 @@ def verify_model_extraction(
                 or ((base_fact or {}).get("title") or {}).get("value")
                 or ""
             )
-            if _is_inflated_macro_budget(
+            if _is_inflated_total_investment_budget(
                 lot_obj.get("budget"), lot_obj.get("max_price") or fact.get("max_price"), title_str_lot
             ):
                 lot_obj.pop("budget", None)

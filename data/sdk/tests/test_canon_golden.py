@@ -851,3 +851,22 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
         title="中国移动某省分公司设备单一来源采购公告",
         buyer_name="中国移动通信集团有限公司",
     ) == "soe_procurement"
+
+    # WS-R32-4 & WS-R32-5: decimal boundary, service macro-budget isolation (EPC exempt), contextual taxonomy
+    from miaoqia.sdk import zh as _zh
+    from miaoqia.sdk.canon.amount_policy import is_implausible_service_budget
+
+    assert _zh.parse_money("1.8225亿元") == ("182250000", "CNY")
+    assert _zh.parse_money("1.\n8225亿元") == ("182250000", "CNY")
+    assert _zh.parse_money("1.82\n25亿元") == ("182250000", "CNY")
+    assert is_implausible_service_budget("11962000000", "某高速公路扩容工程技术服务招标公告") is True
+    assert is_implausible_service_budget("2000000000", "某高速公路设计施工总承包（EPC）招标公告") is False
+    assert "it_software" not in canon.classify_title_subject_categories("某医院数字化医用X射线摄影系统(DR)采购项目")
+    assert "IT-系统集成与机房" not in canon.derive_it_subcategory_tags(
+        "某医院数字化医用X射线摄影系统(DR)采购项目", [], ["medical_equipment"], "goods"
+    )
+    assert "it_software" not in canon.classify_title_subject_categories("某公安信息化警服及被装采购项目")
+    assert "it_software" not in canon.classify_title_subject_categories("某水电站边坡监测系统改造项目")
+    assert "medical_consumables" not in canon.classify_title_subject_categories("某市IVD产业园建设项目")
+    assert "medical_consumables" not in canon.classify_title_subject_categories("某检验检测中心液相色谱进样瓶及隔垫耗材采购项目")
+    assert "water_conservancy_agriculture" not in canon.classify_title_subject_categories("某县森林防火视频监控设备采购项目")

@@ -190,7 +190,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.26"
+    version = "0.5.27"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -313,7 +313,7 @@ class TenderNoticeExtractor:
         if bgt_span is None:
             bgt_span, bgt_unit = find_labeled_money(doc, TIER2_BUDGET_LABELS, allow_multi_lot=True, target_lot_key=target_lot_key)
             bgt_is_macro = bgt_span is not None
-        if bgt_span is None:
+        if bgt_span is None and TIER3_BUDGET_LABELS:
             bgt_span, bgt_unit = find_labeled_money(doc, TIER3_BUDGET_LABELS, allow_multi_lot=True, target_lot_key=target_lot_key)
             bgt_is_macro = bgt_span is not None
         if bgt_span is not None and not is_unit_rate_price(bgt_span.text, block_prefix=block_clause_prefix_before_span(doc, bgt_span)) and (m := _extract_money_or_multi_lot(ctx, bgt_span, bgt_unit)) is not None:
@@ -333,7 +333,7 @@ class TenderNoticeExtractor:
                         blk_txt = rows[r_i][c_i].get("text") or ""
                 else:
                     blk_txt = blk.get("text") or ""
-            pre = blk_txt[max(0, bgt_span.char_start - 32) : bgt_span.char_start]
+            pre = blk_txt[max(0, bgt_span.char_start - 80) : bgt_span.char_start]
             post = blk_txt[bgt_span.char_end : bgt_span.char_end + 24]
             reject_macro = is_macro_total_investment_context(label_txt, pre, post)
             if not reject_macro and bgt_is_macro and max_price_obj is not None:
@@ -1538,10 +1538,10 @@ class TenderNoticeExtractor:
                         ns = line.find(name_part, m.start(3))
                         if ns >= 0:
                             lot_entry.setdefault("name", ctx.text(unit.span(offset_base + ns, offset_base + ns + len(name_part))))
-                    if (bm := re.search(r"(?:预算金额|采购预算|预算)\s*[：:]\s*(?:人民币)?\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
+                    if (bm := re.search(r"(?:预算金额|采购预算|预算)\s*[：:]\s*(?:人民币)?\s*(?<![0-9.])([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
                         if (money := _extract_money_or_multi_lot(ctx, unit.span(offset_base + bm.start(1), offset_base + bm.end(1)))) is not None:
                             lot_entry.setdefault("budget", money)
-                    if (mm := re.search(r"(?:最高限价|招标控制价|控制价|最高投标限价)\s*[：:]\s*(?:人民币)?\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
+                    if (mm := re.search(r"(?:最高限价|招标控制价|控制价|最高投标限价)\s*[：:]\s*(?:人民币)?\s*(?<![0-9.])([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
                         if (money := _extract_money_or_multi_lot(ctx, unit.span(offset_base + mm.start(1), offset_base + mm.end(1)))) is not None:
                             lot_entry.setdefault("max_price", money)
                 elif current_key is not None and current_key in parsed:
@@ -1549,10 +1549,10 @@ class TenderNoticeExtractor:
                         current_key = None
                         continue
                     lot_entry = parsed[current_key]
-                    if "budget" not in lot_entry and (bm := re.search(r"(?:预算金额|采购预算|预算)\s*[：:]\s*(?:人民币)?\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
+                    if "budget" not in lot_entry and (bm := re.search(r"(?:预算金额|采购预算|预算)\s*[：:]\s*(?:人民币)?\s*(?<![0-9.])([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
                         if (money := _extract_money_or_multi_lot(ctx, unit.span(offset_base + bm.start(1), offset_base + bm.end(1)))) is not None:
                             lot_entry["budget"] = money
-                    if "max_price" not in lot_entry and (mm := re.search(r"(?:最高限价|招标控制价|控制价|最高投标限价)\s*[：:]\s*(?:人民币)?\s*([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
+                    if "max_price" not in lot_entry and (mm := re.search(r"(?:最高限价|招标控制价|控制价|最高投标限价)\s*[：:]\s*(?:人民币)?\s*(?<![0-9.])([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿元|万元|元))", line)):
                         if (money := _extract_money_or_multi_lot(ctx, unit.span(offset_base + mm.start(1), offset_base + mm.end(1)))) is not None:
                             lot_entry["max_price"] = money
         if len(parsed) < 2:
