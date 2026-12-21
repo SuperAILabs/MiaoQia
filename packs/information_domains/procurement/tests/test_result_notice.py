@@ -2764,6 +2764,30 @@ def test_pre_r32_candidate_amendment_and_tax_delivery_guards():
     assert isinstance(aitems[0].get("tax_regime_prov"), dict)
     assert "安装调试" in ((aitems[0].get("delivery_scope") or {}).get("value") or "")
 
+    # Multi-line consortium cell inside candidate amendment KV table emits clean lead org only
+    doc_cons = Document({
+        "snapshot_ref": "snp_" + "0" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某工程项目中标候选人更正公告"},
+            {
+                "index": 1,
+                "kind": "table",
+                "rows": [
+                    [{"text": "第一中标候选人"}, {"text": "单位名称"}, {"text": "济南市市政工程设计研究院(集团)有限责任公司;\n联合体成员一：安徽卓曼生态环境科技有限公司"}],
+                    [{"text": ""}, {"text": "投标总价"}, {"text": "5000000元"}],
+                ],
+            },
+        ],
+    })
+    cons_ctx = ExtractionContext(doc_cons, f"{am_ex.id}@{am_ex.version}")
+    cons_res = am_ex.extract(doc_cons, cons_ctx)
+    assert cons_res.facts and not validate_extraction(doc_cons, cons_res.facts, cons_ctx.evidence)
+    c_brs = cons_res.facts[0]["lots"][0]["bid_results"]
+    assert len(c_brs) == 1
+    assert c_brs[0]["bidder"]["name_raw"] == "济南市市政工程设计研究院(集团)有限责任公司"
+
 
 
 

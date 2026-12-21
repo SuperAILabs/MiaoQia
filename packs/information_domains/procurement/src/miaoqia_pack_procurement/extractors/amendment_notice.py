@@ -823,9 +823,18 @@ class AmendmentNoticeExtractor:
                         cur_price_sp = None
                     elif compact in ("单位名称", "投标人名称", "中标候选人名称") and idx_pos + 1 < len(cells):
                         nc_idx, n_val = cells[idx_pos + 1]
-                        if len(n_val) >= 4:
-                            cur_name = n_val
-                            cur_name_sp = Span(text=n_val, block=b["index"], char_start=0, char_end=len(n_val), row=r_idx, col=nc_idx)
+                        lead_val = re.split(r"[\n;；]|联合体成员", n_val)[0].strip()
+                        if len(lead_val) >= 4:
+                            lead_start = n_val.find(lead_val)
+                            cur_name = lead_val
+                            cur_name_sp = Span(
+                                text=lead_val,
+                                block=b["index"],
+                                char_start=lead_start,
+                                char_end=lead_start + len(lead_val),
+                                row=r_idx,
+                                col=nc_idx,
+                            )
                     elif compact in ("投标总价", "投标报价", "报价") and idx_pos + 1 < len(cells):
                         pc_idx, p_val = cells[idx_pos + 1]
                         if parse_money(p_val) is not None:
