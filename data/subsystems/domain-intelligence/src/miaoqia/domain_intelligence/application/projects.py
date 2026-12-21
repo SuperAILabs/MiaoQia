@@ -1072,6 +1072,24 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     single_lot_discs[mid] = stem_disc if shared_single_prefix else f"{prev_disc}|{stem_disc}"
                 elif prev_disc is None:
                     single_lot_discs[mid] = stem_disc
+    if not any_multi_lot and len(set(single_lot_discs.values())) == 1:
+        sole_mid, sole_disc = next(iter(single_lot_discs.items()))
+        sole_m = next((m for m in round_members if m["id"] == sole_mid), None)
+        sole_lots = [l for l in ((sole_m or {}).get("lots") or ()) if isinstance(l, dict)]
+        sole_lot_key = str(sole_lots[0].get("lot_key") or "1").strip() if sole_lots else "1"
+        if not sole_disc.startswith(("phase:", "zone:")) and sole_lot_key in _UNPARTITIONED_LOT_KEYS:
+            suf = sole_disc.split(":", 1)[1] if ":" in sole_disc else sole_disc
+            norm_suf = suf.strip().lstrip("0") or "0"
+            if norm_suf != "1":
+                untagged_single = [
+                    m for m in round_members
+                    if len([l for l in (m.get("lots") or ()) if isinstance(l, dict)]) == 1
+                    and m["id"] not in single_lot_discs
+                    and m.get("notice_type") in ("tender", "award", "contract", "candidate")
+                ]
+                if untagged_single:
+                    for m in untagged_single:
+                        single_lot_discs[m["id"]] = "lot:1"
     split_by_title = len(set(single_lot_discs.values())) >= 2
 
     shared_member_budgets: set[str] = set()

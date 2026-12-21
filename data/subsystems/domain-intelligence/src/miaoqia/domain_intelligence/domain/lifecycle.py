@@ -251,6 +251,8 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
             m_lk = _notice_explicit_lot_key_norm(m)
             if m_lk and m_lk not in awarded_keys:
                 continue
+            if m_lk is None and any(l.get("status") not in ("awarded", "contracted") for l in real_lots):
+                continue
         title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
         if REBID_TITLE_RE.search(title) or member_has_future_bid_deadline(m, t_res):
             reopen_dts.append(mdt)
@@ -833,11 +835,17 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
     last_tender_title = ""
     last_tender_is_rebid = False
     seen_tender_discs: set[str] = set()
+    has_multi_lot_award = False
+    round_max_lots = 0
     _disc = extract_lot_disc or (lambda _m: None)
     for idx, m in enumerate(ordered):
         nt = effective_member_type(m)
         mdt = member_order_dt(m)
         pub_dt = valid_pub_dt(m)
+        m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+        if nt in (TENDER_STAGE_TYPES | {"award", "contract", "acceptance"}):
+            if len(m_lots) > round_max_lots:
+                round_max_lots = len(m_lots)
         title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
         is_rebid = bool(REBID_TITLE_RE.search(title))
         if nt in ("award", "contract", "acceptance") and mdt is not None:
@@ -864,10 +872,19 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                 last_tender_title = ""
                 last_tender_is_rebid = False
                 seen_tender_discs = set()
+                has_multi_lot_award = False
+                round_max_lots = len(m_lots)
             if last_award_dt is None or mdt > last_award_dt:
                 last_award_dt = mdt
             if a_disc:
                 seen_tender_discs.add(a_disc)
+            if (
+                len(m_lots) >= 2
+                or any(str(l.get("lot_key") or "").strip().lower() not in ("", "1", "01", "all") for l in m_lots)
+                or len(seen_tender_discs) >= 2
+                or (round_max_lots >= 2 and len(m_lots) < round_max_lots)
+            ):
+                has_multi_lot_award = True
         elif nt in ("termination", "failure") and mdt is not None:
             t_disc = _disc(m)
             if t_disc is None or not seen_tender_discs or t_disc in seen_tender_discs:
@@ -913,6 +930,8 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                 last_tender_title = ""
                 last_tender_is_rebid = False
                 seen_tender_discs = set()
+                has_multi_lot_award = False
+                round_max_lots = len(m_lots) if nt in TENDER_STAGE_TYPES else 0
                 if nt in TENDER_STAGE_TYPES:
                     last_tender_dt = pub_dt
                     last_tender_title = title
@@ -925,6 +944,7 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
             other_lot_partial = _is_other_lot_partial_rebid(
                 disc, seen_tender_discs, has_prior_award=(last_award_dt is not None)
             )
+            is_untagged_multi_lot_partial = bool(has_multi_lot_award and disc is None)
             reopened_after_tender = (
                 nt in TENDER_STAGE_TYPES
                 and last_tender_dt is not None
@@ -932,12 +952,14 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                 and pub_dt > last_tender_dt
                 and (disc is None or disc in seen_tender_discs)
                 and (not last_tender_is_rebid or title != last_tender_title)
+                and not is_untagged_multi_lot_partial
             )
             reopened_after_award = (
                 last_award_dt is not None
                 and pub_dt > last_award_dt
                 and (is_rebid or member_has_future_bid_deadline(m, last_award_dt))
                 and not other_lot_partial
+                and not is_untagged_multi_lot_partial
                 and (disc is None or not seen_tender_discs or disc in seen_tender_discs)
             )
             if reopened_after_tender or reopened_after_award:
@@ -947,6 +969,8 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                 last_term_dt = None
                 last_award_dt = None
                 seen_tender_discs = set()
+                has_multi_lot_award = False
+                round_max_lots = len(m_lots) if nt in TENDER_STAGE_TYPES else 0
             if nt in TENDER_STAGE_TYPES:
                 last_tender_dt = pub_dt
                 last_tender_title = title

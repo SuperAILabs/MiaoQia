@@ -1688,3 +1688,67 @@ def test_selective_vertical_backfill_filters_channels_title_category_and_caps_re
     with pytest.raises(SystemExit):
         fetch_cli.main(["--source", "zhejiang-government-procurement", "--title-category", "medical_equipmnt"])
 
+
+def test_batch_f_p11_classify_and_recompute_source_health(env):
+    """Batch F [P1-1]: benign incremental gaps classify healthy; genuine gaps stay degraded; recompute emits outbox."""
+    from miaoqia.acquisition.application.fetch import classify_run_health, recompute_source_health
+
+    assert classify_run_health(
+        {"pages": 5, "archived": 10, "unchanged": 2, "skipped": 0, "failed": 0, "truncated": False,
+         "gaps": [{"reason": "page_limit"}, {"reason": "overlapping_page"}]},
+        mode="incremental",
+    ) == ("healthy", "ok_page_capped")
+    assert classify_run_health(
+        {"pages": 2, "archived": 5, "unchanged": 0, "skipped": 0, "failed": 0, "truncated": False,
+         "gaps": [{"reason": "homepage_current_window"}]},
+        mode="incremental",
+    ) == ("healthy", "ok_page_capped")
+    assert classify_run_health(
+        {"pages": 2, "archived": 5, "unchanged": 0, "skipped": 0, "failed": 0, "truncated": False,
+         "gaps": [{"reason": "network_error"}]},
+        mode="incremental",
+    ) == ("degraded", "incomplete_window")
+    assert classify_run_health(
+        {"pages": 2, "archived": 5, "unchanged": 0, "skipped": 0, "failed": 0, "truncated": False,
+         "gaps": [{"reason": "pagination_requires_captcha"}]},
+        mode="backfill",
+    ) == ("degraded", "incomplete_window")
+    assert classify_run_health(
+        {"pages": 2, "archived": 5, "unchanged": 0, "skipped": 0, "failed": 0, "truncated": True,
+         "gaps": [{"reason": "deadline"}, {"reason": "overlapping_page"}]},
+        mode="incremental",
+    ) == ("degraded", "incomplete_window")
+
+    database = env[0]
+    with reqctx.use(reqctx.service("test")):
+        with database.tx() as conn:
+            conn.execute(text("""
+                INSERT INTO acq_sources (source_id, handler, access, state, updated_at)
+                VALUES ('recomp-ok', 'test', '{}'::jsonb, 'active', now()),
+                       ('recomp-bad', 'test', '{}'::jsonb, 'active', now())
+                ON CONFLICT (source_id) DO NOTHING
+            """))
+            conn.execute(text("""
+                INSERT INTO acq_source_health (source_id, state, reason_code, checked_at, last_run)
+                VALUES ('recomp-ok', 'degraded', 'incomplete_window', now(),
+                        CAST(:ok_run AS jsonb)),
+                       ('recomp-bad', 'degraded', 'incomplete_window', now(),
+                        CAST(:bad_run AS jsonb))
+            """), {
+                "ok_run": json.dumps({"pages": 5, "archived": 3, "unchanged": 1, "skipped": 0, "failed": 0,
+                                      "truncated": False, "gaps": [{"reason": "overlapping_page"}]}),
+                "bad_run": json.dumps({"pages": 5, "archived": 3, "unchanged": 0, "skipped": 0, "failed": 0,
+                                       "truncated": False, "gaps": [{"reason": "network_error"}]}),
+            })
+        summary = recompute_source_health(database, source_ids=["recomp-ok", "recomp-bad"])
+    assert summary["evaluated"] == 2
+    assert summary["updated"] == 1
+    assert summary["transitions"][0]["source_id"] == "recomp-ok"
+    assert summary["transitions"][0]["after_state"] == "healthy"
+    assert rows(database, "SELECT source_id, state, reason_code FROM acq_source_health WHERE source_id LIKE 'recomp-%' ORDER BY source_id") == [
+        ("recomp-bad", "degraded", "incomplete_window"),
+        ("recomp-ok", "healthy", "ok_page_capped"),
+    ]
+    hc_events = [e for e in events(database, "acquisition.source.health_changed.v1") if e.get("subject") == "recomp-ok"]
+    assert len(hc_events) == 1 and hc_events[0]["data"]["after"] == "healthy"
+

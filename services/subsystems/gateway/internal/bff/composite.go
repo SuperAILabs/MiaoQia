@@ -226,7 +226,6 @@ func (s *Service) BatchObjects(ctx context.Context, input BatchObjectsInput, raw
 		sectionLimit = pageLimit
 	}
 
-	var batchReplayFP string
 	if explicitKey {
 		canonicalReq := map[string]any{
 			"object_ids":    input.ObjectIDs,
@@ -238,13 +237,6 @@ func (s *Service) BatchObjects(ctx context.Context, input BatchObjectsInput, raw
 		}
 		if err := s.checkBatchParentAttempt(ctx, v.rc, "objects_batch", parentKey, canonicalReq); err != nil {
 			return nil, err
-		}
-		if cached, fp, ok := s.getBatchReplay(v.rc, "objects_batch", parentKey, canonicalReq); ok {
-			if resp, okCast := cached.(*BatchObjectsResponse); okCast {
-				return resp, nil
-			}
-		} else {
-			batchReplayFP = fp
 		}
 	}
 	if preparer, ok := s.Public.(interface {
@@ -419,15 +411,11 @@ func (s *Service) BatchObjects(ctx context.Context, input BatchObjectsInput, raw
 		}
 	}
 
-	outResp := &BatchObjectsResponse{
+	return &BatchObjectsResponse{
 		Basis:              basisOut(v.basis),
 		SignalContext:      v.signal,
 		ContextUnavailable: v.unavailable,
 		Watermark:          Watermark{TenantID: v.rc.Tenant, Member: v.rc.Principal.ID, IssuedAt: s.now()},
 		Items:              items,
-	}
-	if explicitKey && batchReplayFP != "" {
-		s.putBatchReplay(v.rc, "objects_batch", parentKey, batchReplayFP, outResp)
-	}
-	return outResp, nil
+	}, nil
 }

@@ -15,12 +15,12 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
 from sqlalchemy import Connection, text
@@ -1520,27 +1520,21 @@ class Fetcher:
         A change of state is published as source.health_changed in the same transaction."""
         report = run.report
         succeeded = report.pages + report.archived + report.unchanged + report.skipped
-        only_page_limit_gaps = bool(report.gaps) and all(g.get("reason") == "page_limit" for g in report.gaps)
-        if report.blocked:
-            state, reason = "unavailable", report.blocked
-        elif report.deferred:
-            state, reason = ("degraded" if succeeded else "unavailable"), report.deferred
-        elif (report.truncated and not run.limit_reached) or (report.gaps and report.failed == 0):
-            if run.lease.mode == "incremental" and not report.truncated and only_page_limit_gaps and succeeded:
-                state, reason = "healthy", "ok_page_capped"
-            elif run.lease.mode == "backfill" and succeeded and not report.truncated:
-                state, reason = "healthy", "ok_backfill_window"
-            else:
-                state, reason = ("degraded" if succeeded else "unavailable"), "incomplete_window"
-        elif report.failed == 0:
-            state, reason = "healthy", "ok"
-        elif succeeded:
-            if report.failed * 20 < (succeeded + report.failed):
-                state, reason = "healthy", "ok_minor_noise"
-            else:
-                state, reason = "degraded", "partial_failures"
-        else:
-            state, reason = "unavailable", "all_failed"
+        state, reason = classify_run_health(
+            {
+                "pages": report.pages,
+                "archived": report.archived,
+                "unchanged": report.unchanged,
+                "skipped": report.skipped,
+                "failed": report.failed,
+                "truncated": report.truncated,
+                "gaps": report.gaps,
+                "blocked": report.blocked,
+                "deferred": report.deferred,
+            },
+            mode=run.lease.mode,
+            limit_reached=bool(run.limit_reached),
+        )
         now = self.clock.now()
         recoverable = self.spool is not None or callable(getattr(src.handler, "group_request", None))
         awaiting_recovery = report.deferred or (recoverable and report.truncated and not run.limit_reached)
@@ -1612,6 +1606,134 @@ class Fetcher:
             type=FAILED, subject=src.source_id, partition_key=src.source_id,
             data={"source_id": src.source_id, "source_url": url, "failed_at": _instant(self.clock.now()),
                   "error_code": failure.code, "retryable": failure.retryable}))
+
+
+_BENIGN_INCREMENTAL_GAP_REASONS = frozenset({"page_limit", "overlapping_page", "homepage_current_window"})
+_DEGRADING_BACKFILL_GAP_REASONS = frozenset({
+    "coverage_unverified",
+    "network_error",
+    "invalid_list",
+    "pagination_requires_captcha",
+    "deadline",
+})
+
+
+def classify_run_health(
+    summary: dict[str, Any],
+    *,
+    mode: str,
+    limit_reached: bool = False,
+) -> tuple[str, str]:
+    """Classify (state, reason_code) from a persisted run summary dict and run mode."""
+    pages = int(summary.get("pages") or 0)
+    archived = int(summary.get("archived") or 0)
+    unchanged = int(summary.get("unchanged") or 0)
+    skipped = int(summary.get("skipped") or 0)
+    failed = int(summary.get("failed") or 0)
+    truncated = bool(summary.get("truncated"))
+    blocked = summary.get("blocked")
+    deferred = summary.get("deferred")
+    gaps = summary.get("gaps") or []
+    succeeded = pages + archived + unchanged + skipped
+    only_benign_incremental_gaps = bool(gaps) and all(
+        isinstance(g, dict) and g.get("reason") in _BENIGN_INCREMENTAL_GAP_REASONS for g in gaps
+    )
+    if blocked:
+        return "unavailable", str(blocked)
+    if deferred:
+        return ("degraded" if succeeded else "unavailable"), str(deferred)
+    if (truncated and not limit_reached) or (gaps and failed == 0):
+        if mode == "incremental" and not truncated and only_benign_incremental_gaps and succeeded:
+            return "healthy", "ok_page_capped"
+        if (
+            mode == "backfill"
+            and succeeded
+            and not truncated
+            and not any(isinstance(g, dict) and g.get("reason") in _DEGRADING_BACKFILL_GAP_REASONS for g in gaps)
+        ):
+            return "healthy", "ok_backfill_window"
+        return ("degraded" if succeeded else "unavailable"), "incomplete_window"
+    if failed == 0:
+        return "healthy", "ok"
+    if succeeded:
+        if failed * 20 < (succeeded + failed):
+            return "healthy", "ok_minor_noise"
+        return "degraded", "partial_failures"
+    return "unavailable", "all_failed"
+
+
+def recompute_source_health(
+    database: db.Database,
+    *,
+    source_ids: Sequence[str] | None = None,
+    clock: Clock | None = None,
+) -> dict[str, Any]:
+    """Recompute acq_source_health rows from last_run using classify_run_health and emit outbox transitions."""
+    now = (clock or SystemClock()).now()
+    filter_ids = [str(s).strip() for s in (source_ids or ()) if str(s).strip()]
+    where_clause = "AND s.source_id = ANY(:sids)" if filter_ids else ""
+    params: dict[str, Any] = {"sids": filter_ids} if filter_ids else {}
+    transitions: list[dict[str, str]] = []
+    evaluated = 0
+    updated = 0
+    with database.tx() as conn:
+        rows = conn.execute(
+            text(f"""
+                SELECT h.source_id, h.state, h.reason_code, h.last_run,
+                       COALESCE(lr.mode, 'incremental') AS run_mode
+                FROM acq_source_health h
+                JOIN acq_sources s ON s.source_id = h.source_id
+                LEFT JOIN LATERAL (
+                    SELECT r.mode
+                    FROM acq_collection_runs r
+                    WHERE r.source_id = h.source_id
+                      AND r.finished_at IS NOT NULL
+                    ORDER BY r.finished_at DESC, r.id DESC
+                    LIMIT 1
+                ) lr ON TRUE
+                WHERE s.state = 'active'
+                  {where_clause}
+                ORDER BY h.source_id
+                FOR UPDATE OF h
+            """),
+            params,
+        ).all()
+        for source_id, old_state, old_reason, last_run, run_mode in rows:
+            evaluated += 1
+            summary = last_run if isinstance(last_run, dict) else {}
+            new_state, new_reason = classify_run_health(summary, mode=str(run_mode or "incremental"))
+            if (new_state, new_reason) == (old_state, old_reason):
+                continue
+            updated += 1
+            conn.execute(
+                text("""
+                    UPDATE acq_source_health
+                    SET state = :st, reason_code = :r, checked_at = :t
+                    WHERE source_id = :s
+                """),
+                {"s": source_id, "st": new_state, "r": new_reason, "t": now},
+            )
+            if old_state != new_state:
+                writer.append(conn, outbox.Event(
+                    type=HEALTH_CHANGED,
+                    subject=source_id,
+                    partition_key=source_id,
+                    data={
+                        "source_id": source_id,
+                        "before": old_state or "unknown",
+                        "after": new_state,
+                        "reason_code": new_reason,
+                    },
+                ))
+            transitions.append({
+                "source_id": str(source_id),
+                "before_state": str(old_state or ""),
+                "after_state": new_state,
+                "before_reason": str(old_reason or ""),
+                "after_reason": new_reason,
+                "mode": str(run_mode or "incremental"),
+            })
+    return {"evaluated": evaluated, "updated": updated, "transitions": transitions}
 
 
 def _target_digest(target: tuple[tuple[str, str, int], str, str]) -> str:

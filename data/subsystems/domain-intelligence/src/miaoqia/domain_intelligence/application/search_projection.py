@@ -1117,9 +1117,11 @@ class Projection:
                            al.consortium_size, al.is_lead, al.project_stage,
                            al.budget_cny, al.max_price_cny, al.lot_amount_cny, al.full_lot_award_cny,
                            al.pro_rata_amount_cny, al.effective_amount_cny, al.candidate_rank1_amount_cny,
-                           al.published_at
+                           al.published_at, al.amount_evidence_ref, al.item_name, al.model_spec,
+                           n.title, n.first_observed_at AS observed_at, n.bid_submission_at
                     FROM dom_award_lines al
                     JOIN seed_clusters sc ON sc.cluster_id = al.cluster_id
+                    LEFT JOIN dom_proc_notices_current n ON n.fact_id = al.fact_id
                 """),
                 {"fids": notice_ids},
             ).mappings().all()

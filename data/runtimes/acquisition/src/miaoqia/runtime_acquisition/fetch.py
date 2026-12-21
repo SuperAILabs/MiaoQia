@@ -22,10 +22,10 @@ from datetime import date
 
 from miaoqia.acquisition.api.handlers import Window
 from miaoqia.acquisition.application import coverage, source_validation, sources
-from miaoqia.acquisition.application.fetch import Fetcher, SourceStopped, SystemClock, china_today
+from miaoqia.acquisition.application.fetch import Fetcher, SourceStopped, SystemClock, china_today, recompute_source_health
 from miaoqia.acquisition.infrastructure.archive_spool import ArchiveSpool
 from miaoqia.acquisition.infrastructure.transport import UrllibTransport
-from miaoqia.kernel import db
+from miaoqia.kernel import db, reqctx
 from miaoqia.kernel.objectstore import open_object_store
 from miaoqia.sdk.canon import load_bundle
 
@@ -44,6 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--source", help="collect one active HTTP source")
     mode.add_argument("--list-sources", action="store_true", help="report source admission and current acquisition coverage")
     mode.add_argument("--validate-source", metavar="SOURCE_ID", help="validate one declared public HTTP source")
+    mode.add_argument("--recompute-health", action="store_true", help="recompute acq_source_health from last_run summaries")
+    ap.add_argument("--source-ids", help="optional comma-separated source_ids for --recompute-health")
     ap.add_argument("--require-runtime", action="store_true", help="require the dedicated coverage reader for --list-sources")
     ap.add_argument("--channel", help="declared channel for --validate-source or comma-separated channels for --source")
     ap.add_argument("--since", type=date.fromisoformat)
@@ -58,6 +60,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--unblock", action="store_true", help="resume a source an operator has reviewed")
     ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", "packs"))
     a = ap.parse_args(argv)
+    if a.source_ids is not None and not a.recompute_health:
+        ap.error("--source-ids requires --recompute-health")
+    if a.recompute_health:
+        dsn_h = os.environ.get("MIAOQIA_ACQUISITION_DB_DSN")
+        if not dsn_h:
+            ap.error("MIAOQIA_ACQUISITION_DB_DSN is required for --recompute-health")
+        sids = [s.strip() for s in (a.source_ids or "").split(",") if s.strip()] or None
+        database = db.Database(dsn_h, pool_size=1)
+        try:
+            with reqctx.use(reqctx.service("source-health-recompute")):
+                res = recompute_source_health(database, source_ids=sids)
+        finally:
+            database.close()
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
     if a.require_runtime and not a.list_sources:
         ap.error("--require-runtime requires --list-sources")
     if a.validate_source is not None:

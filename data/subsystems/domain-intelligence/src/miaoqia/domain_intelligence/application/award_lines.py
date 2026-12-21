@@ -99,7 +99,8 @@ def recompute_cluster_award_lines(
                    a.superseded_by_line_id, a.superseded_reason,
                    a.winner_name, a.is_lead, a.budget_cny, a.max_price_cny,
                    a.lot_amount_cny, a.pro_rata_amount_cny, a.effective_amount_cny, a.published_at,
-                   n.title, n.first_observed_at AS observed_at
+                   a.amount_evidence_ref, a.item_name, a.model_spec,
+                   n.title, n.first_observed_at AS observed_at, n.bid_submission_at
             FROM dom_award_lines a
             LEFT JOIN dom_proc_notices_current n ON n.fact_id = a.fact_id
             WHERE a.cluster_id = :cid

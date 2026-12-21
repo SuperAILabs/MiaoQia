@@ -3706,6 +3706,72 @@ def check_inv09_extreme_values(
                 {"project_id": pid, "all_val": str(all_val), "named_sum": str(named_sum)},
             )
 
+        cons_excl = sorted(excluded_sources) if excluded_sources else []
+        al_excl_clause = "AND al.source_id <> ALL(:excl)" if cons_excl else ""
+        cons_params: dict[str, Any] = {"excl": cons_excl} if cons_excl else {}
+        cons_rows = conn.execute(
+            text(f"""
+                WITH ref AS (
+                    SELECT f.id AS fact_id,
+                           v.content->>'notice_type' AS notice_type,
+                           CASE
+                               WHEN v.content->>'notice_type' = 'contract'
+                                    AND COALESCE(v.content->'contract'->>'amount_kind', '') NOT IN ('ceiling', 'estimated')
+                                    AND COALESCE(v.content->'contract'->'amount'->>'currency', 'CNY') IN ('', 'CNY')
+                                    AND (v.content->'contract'->'amount'->>'value') ~ '^[0-9]+(\\.[0-9]+)?$'
+                               THEN (v.content->'contract'->'amount'->>'value')::numeric
+                               WHEN COALESCE(v.content->'award_amount'->>'currency', 'CNY') IN ('', 'CNY')
+                                    AND (v.content->'award_amount'->>'value') ~ '^[0-9]+(\\.[0-9]+)?$'
+                               THEN (v.content->'award_amount'->>'value')::numeric
+                               ELSE NULL
+                           END AS notice_ref_cny
+                    FROM dom_facts f
+                    JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                    WHERE f.info_domain = 'INF-PROC'
+                      AND f.object_type = 'tendering.notice'
+                      AND v.content->>'notice_type' IN ('award', 'contract')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                      )
+                ),
+                al_sum AS (
+                    SELECT al.fact_id,
+                           SUM(al.effective_amount_cny) AS sum_active_cny,
+                           COUNT(*) AS active_rows
+                    FROM dom_award_lines al
+                    WHERE al.is_project_active = true
+                      AND al.stage IN ('award', 'contract')
+                      AND al.allocation_method <> 'unallocated'
+                      AND al.effective_amount_cny IS NOT NULL
+                      {al_excl_clause}
+                    GROUP BY al.fact_id
+                )
+                SELECT r.fact_id, r.notice_type, r.notice_ref_cny, a.sum_active_cny, a.active_rows
+                FROM ref r
+                JOIN al_sum a ON a.fact_id = r.fact_id
+                WHERE r.notice_ref_cny IS NOT NULL
+                  AND r.notice_ref_cny > 0
+                  AND a.sum_active_cny > r.notice_ref_cny * 1.05 + 1.00
+                ORDER BY (a.sum_active_cny - r.notice_ref_cny) DESC
+                LIMIT 50
+            """),
+            cons_params,
+        ).all()
+        for fid, ntype, ref_cny, sum_cny, active_rows in cons_rows:
+            _add_violation(
+                "same_notice_award_conservation",
+                str(fid),
+                f"{ntype} sum(active effective_amount_cny)={sum_cny} > ref={ref_cny}*1.05+1 ({active_rows} rows)",
+                {
+                    "fact_id": str(fid),
+                    "notice_type": str(ntype),
+                    "notice_ref_cny": str(ref_cny),
+                    "sum_active_cny": str(sum_cny),
+                    "active_rows": int(active_rows),
+                },
+            )
+
     passed = not gw_errors and not violations
     return {
         "id": "INV-09",

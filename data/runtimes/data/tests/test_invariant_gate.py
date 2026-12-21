@@ -3370,5 +3370,143 @@ def test_find_project_stage_award_line_conflicts_refined_clauses(gate_dbs):
         assert pp_intent in hits
         assert pp_stuck in hits
         assert pp_partial not in hits
+
+        # Batch F [P0-1]: lots=[] with stage='announced' and active award/contract is ALWAYS a conflict even if tc_cnt > 0.
+        pp_empty_lots = ids.new("pp")
+        pp_empty_lots_with_tc = ids.new("pp")
+        with psycopg.connect(gate_dbs["dom"]) as dc:
+            for pid, sk, al_rows in [
+                (pp_empty_lots, "sk_empty_no_tc", [("award", "award", "1", 2)]),
+                (pp_empty_lots_with_tc, "sk_empty_with_tc", [("award", "award", "1", 2), ("tender", "tender", "2", 0)]),
+            ]:
+                doc = {"stage": "announced", "title": {"value": "空标段测试项目"}, "lots": []}
+                dc.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.procurement_project', 'shenzhen-ggzy', %s, 0, 1)",
+                    (pid, sk),
+                )
+                dc.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.4.0', %s, %s, '[\"/stage\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (pid, json.dumps(doc), "sha256:" + "c" * 64, ids.new("snp"), ids.new("exr"), now, now),
+                )
+                for stg, nt, lk, srk in al_rows:
+                    fid = ids.new("ntc")
+                    cid = ids.new("pcl")
+                    lid = award_line_id_for(fid, lk, 0, 0, 0)
+                    dc.execute(
+                        "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                        "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', %s, 0, 1)",
+                        (fid, f"ntc_{sk}_{lk}_{nt}"),
+                    )
+                    dc.execute(
+                        "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                        "VALUES (%s, %s, 'goods', '44', false, 1, %s)",
+                        (cid, f"44|goods|{fid}", fid),
+                    )
+                    dc.execute(
+                        "INSERT INTO dom_award_lines("
+                        "line_id, fact_id, fact_version, source_id, notice_type, project_id, cluster_id, "
+                        "lot_key_norm, stage, stage_rank, is_stage_active, is_project_active, allocation_method, rights_tags, published_at, observed_at"
+                        ") VALUES (%s, %s, 1, 'shenzhen-ggzy', %s, %s, %s, %s, %s, %s, true, true, 'unallocated', ARRAY['public:shenzhen-ggzy'], %s, %s)",
+                        (lid, fid, nt, pid, cid, lk, stg, srk, now, now),
+                    )
+            dc.commit()
+        with reqctx.use(reqctx.service("test")), dom_db.tx() as conn:
+            hits2 = {r["project_id"] for r in find_project_stage_award_line_conflicts(conn, limit=50)}
+        assert pp_empty_lots in hits2
+        assert pp_empty_lots_with_tc in hits2
+    finally:
+        dom_db.close()
+
+
+def test_inv09_same_notice_award_conservation(gate_dbs):
+    """Batch F [P0-2]: INV-09 must catch any active award notice whose summed effective_amount_cny exceeds notice_award * 1.05."""
+    from miaoqia.runtime_data.invariant_gate import check_inv09_extreme_values
+
+    dom_db = db.Database(gate_dbs["dom"], pool_size=2)
+    try:
+        now = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+        bad_fid = ids.new("ntc")
+        ok_fid = ids.new("ntc")
+        with psycopg.connect(gate_dbs["dom"]) as dc:
+            for fid, sk, aw_val, line_vals in [
+                (bad_fid, "cons_bad", "800000", [("1", "800000", 0), ("2", "800000", 1)]),
+                (ok_fid, "cons_ok", "800000", [("1", "800000", 0)]),
+            ]:
+                cid = ids.new("pcl")
+                doc = {
+                    "notice_type": "award",
+                    "classification": "public",
+                    "title": {"value": "守恒测试公告"},
+                    "award_amount": {"value": aw_val, "currency": "CNY"},
+                    "published_at": {"value": now.isoformat().replace("+00:00", "Z")},
+                    "observed_at": now.isoformat().replace("+00:00", "Z"),
+                    "recorded_at": now.isoformat().replace("+00:00", "Z"),
+                }
+                dc.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', %s, 0, 1)",
+                    (fid, sk),
+                )
+                dc.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.4.0', %s, %s, '[\"/award_amount\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (fid, json.dumps(doc), "sha256:" + "d" * 64, ids.new("snp"), ids.new("exr"), now, now),
+                )
+                dc.execute(
+                    "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                    "VALUES (%s, %s, 'goods', '44', false, 1, %s)",
+                    (cid, f"44|goods|{fid}", fid),
+                )
+                for lk, val, br_i in line_vals:
+                    lid = award_line_id_for(fid, lk, br_i, 0, 0)
+                    dc.execute(
+                        "INSERT INTO dom_award_lines("
+                        "line_id, fact_id, fact_version, source_id, notice_type, cluster_id, "
+                        "lot_key_norm, stage, stage_rank, is_stage_active, is_project_active, "
+                        "effective_amount_cny, allocation_method, rights_tags, published_at, observed_at"
+                        ") VALUES (%s, %s, 1, 'shenzhen-ggzy', 'award', %s, %s, 'award', 2, true, true, %s, 'lot_total', ARRAY['public:shenzhen-ggzy'], %s, %s)",
+                        (lid, fid, cid, lk, val, now, now),
+                    )
+            dc.commit()
+
+        class _NoOpGW(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = b'{"items": [], "total": 0}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                body = b'{}'
+                self.send_response(404)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _NoOpGW)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with reqctx.use(reqctx.service("test")):
+                res = check_inv09_extreme_values(
+                    dom_db,
+                    excluded_sources=set(),
+                    gateway_url=f"http://127.0.0.1:{srv.server_address[1]}",
+                    bearer="test",
+                )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=5)
+        assert res["status"] == "FAIL"
+        bad_hits = [v for v in res["samples"]["violations"] if v["kind"] == "same_notice_award_conservation"]
+        assert [v["fact_id"] for v in bad_hits] == [bad_fid]
     finally:
         dom_db.close()

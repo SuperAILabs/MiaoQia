@@ -774,6 +774,172 @@ def test_r34_batch_e1_structural_closures():
     assert {r["line_id"] for r in res_iso if r["is_project_active"]} == {"al_l1", "al_l2_term"}
 
 
+def test_batch_f_p01_partial_rebid_and_p02_award_conservation():
+    """Batch F regressions: multi-lot partial rebid preservation, implicit lot 1 split, single-lot reopen parity, and award conservation."""
+    from decimal import Decimal
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+    from miaoqia.domain_intelligence.domain.award_lines import extract_award_lines, resolve_cluster_line_activity
+
+    # 1) Multi-lot partial rebid (pp_01M91C06349S9SVYVX0N2XBJP8 shape): untagged (二次) tender MUST NOT wipe awarded lots 2/3/4
+    m_tender = {
+        "id": "ntc_01BF0000000000000000000001",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某研究院2026年专用仪器设备采购（第一批）公开招标公告"},
+        "published_at": {"value": "2026-11-10T00:00:00Z"},
+        "observed_at": "2026-11-10T01:00:00Z",
+        "lots": [{"lot_key": str(i)} for i in (1, 2, 3, 4)],
+    }
+    m_award = {
+        "id": "ntc_01BF0000000000000000000002",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某研究院2026年专用仪器设备采购（第一批）结果公告（采购包2、3、4）"},
+        "published_at": {"value": "2026-12-03T00:00:00Z"},
+        "observed_at": "2026-12-03T01:00:00Z",
+        "lots": [
+            {"lot_key": "2", "award_amount": {"value": "1590000", "currency": "CNY"}, "winners": [{"bidder": {"name_raw": "甲公司"}, "price": {"value": "1590000", "currency": "CNY"}}]},
+            {"lot_key": "3", "award_amount": {"value": "1399960", "currency": "CNY"}, "winners": [{"bidder": {"name_raw": "乙公司"}, "price": {"value": "1399960", "currency": "CNY"}}]},
+            {"lot_key": "4", "award_amount": {"value": "1749000", "currency": "CNY"}, "winners": [{"bidder": {"name_raw": "丙公司"}, "price": {"value": "1749000", "currency": "CNY"}}]},
+        ],
+    }
+    m_rebid = {
+        "id": "ntc_01BF0000000000000000000003",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某研究院2026年专用仪器设备采购（第一批）(二次)公开招标公告"},
+        "published_at": {"value": "2026-12-16T00:00:00Z"},
+        "observed_at": "2026-12-16T01:00:00Z",
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2027-01-10T01:00:00Z"}}]}],
+    }
+    body_multi = _build_project_body([m_tender, m_award, m_rebid], "pp_01BF0000000000000000000001")
+    assert body_multi["lots"], "untagged partial rebid must never wipe awarded lots into lots=[]"
+    lot_statuses = {l["lot_key"]: l["status"] for l in body_multi["lots"]}
+    assert lot_statuses.get("2") == "awarded"
+    assert lot_statuses.get("3") == "awarded"
+    assert lot_statuses.get("4") == "awarded"
+    assert lot_statuses.get("1") == "open"
+
+    # 2) Implicit lot 1 award + explicit 标项二重新采购 (pp_01M98R9X6S1EEENNGQ30KMCGB1 shape)
+    p_t1 = {
+        "id": "ntc_01BF0000000000000000000011",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某区人民政府复议应诉法律服务项目竞争性磋商公告"},
+        "published_at": {"value": "2026-11-20T00:00:00Z"},
+        "observed_at": "2026-11-20T01:00:00Z",
+        "lots": [{"lot_key": "1"}],
+    }
+    p_a1 = {
+        "id": "ntc_01BF0000000000000000000012",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某区人民政府复议应诉法律服务项目中标(成交)结果公告"},
+        "published_at": {"value": "2026-12-04T00:00:00Z"},
+        "observed_at": "2026-12-04T01:00:00Z",
+        "lots": [{"lot_key": "1", "winners": [{"bidder": {"name_raw": "丁律所"}}]}],
+    }
+    p_t2 = {
+        "id": "ntc_01BF0000000000000000000013",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某区人民政府复议应诉法律服务项目（标项二重新采购）竞争性磋商公告"},
+        "published_at": {"value": "2026-12-07T00:00:00Z"},
+        "observed_at": "2026-12-07T01:00:00Z",
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2026-12-18T01:30:00Z"}}]}],
+    }
+    body_imp = _build_project_body([p_t1, p_a1, p_t2], "pp_01BF0000000000000000000002")
+    assert len(body_imp["lots"]) == 2
+    assert {l["status"] for l in body_imp["lots"]} == {"awarded", "open"}
+
+    # 3) Single-lot retender after award supersedes Round-1 award in award_lines
+    d_t1 = datetime(2026, 11, 9, 0, 0, tzinfo=timezone.utc)
+    d_a1 = datetime(2026, 12, 17, 9, 46, tzinfo=timezone.utc)
+    d_t2 = datetime(2026, 12, 21, 2, 27, tzinfo=timezone.utc)
+    reopen_lines = [
+        {
+            "line_id": "al_t1", "fact_id": "ntc_t1", "source_id": "s1", "notice_type": "tender",
+            "stage": "tender", "stage_rank": 0, "lot_key_norm": "1",
+            "title": "某监管数据服务公开招标公告", "published_at": d_t1, "observed_at": d_t1,
+            "budget_cny": Decimal("2725000"),
+        },
+        {
+            "line_id": "al_a1", "fact_id": "ntc_a1", "source_id": "s1", "notice_type": "award",
+            "stage": "award", "stage_rank": 2, "lot_key_norm": "1",
+            "title": "某监管数据服务结果公告（采购包1）", "published_at": d_a1, "observed_at": d_a1,
+        },
+        {
+            "line_id": "al_t2", "fact_id": "ntc_t2", "source_id": "s1", "notice_type": "tender",
+            "stage": "tender", "stage_rank": 0, "lot_key_norm": "1",
+            "title": "某监管数据服务(二次)公开招标公告", "published_at": d_t2, "observed_at": d_t2,
+            "bid_submission_at": datetime(2027, 1, 18, 1, 0, tzinfo=timezone.utc),
+        },
+    ]
+    res_reopen = resolve_cluster_line_activity(reopen_lines)
+    active_ids = [r["line_id"] for r in res_reopen if r["is_project_active"]]
+    assert active_ids == ["al_t2"]
+    by_id = {r["line_id"]: r for r in res_reopen}
+    assert by_id["al_a1"]["superseded_reason"] == "reopened_next_round"
+
+    # 4) [P0-2] Cross-lot clone with DIFFERENT amount_evidence_ref collapses to 1 row
+    clone_fact = {
+        "id": "ntc_01BF0000000000000000000021",
+        "version": 1,
+        "notice_type": "award",
+        "observed_at": "2026-12-10T01:00:00Z",
+        "recorded_at": "2026-12-10T01:00:00Z",
+        "title": {"value": "祝桥开办-便携式彩色多普勒超声诊断仪中标结果公告"},
+        "award_amount": {"value": "797000", "currency": "CNY", "prov": {"evidence_ref": "ev_V3DPN3A69T6CA5K6B213CY1WDH"}},
+        "lots": [
+            {
+                "lot_key": "祝桥开办-便携式彩色多普勒超声诊断仪1",
+                "bid_results": [{
+                    "stage": "award", "is_winner": True, "price_kind": "total",
+                    "bidder": {"name_raw": "上海乐辰医疗器械有限公司"},
+                    "price": {"value": "797000", "currency": "CNY", "prov": {"evidence_ref": "ev_V3DPN3A69T6CA5K6B213CY1WDH"}},
+                }],
+            },
+            {
+                "lot_key": "祝桥开办-便携式彩色多普勒超声诊断仪2",
+                "bid_results": [{
+                    "stage": "award", "is_winner": True, "price_kind": "total",
+                    "bidder": {"name_raw": "上海乐辰医疗器械有限公司"},
+                    "price": {"value": "797000", "currency": "CNY", "prov": {"evidence_ref": "ev_AQKPCJH5RYA721CBB3YBWRQQ5S"}},
+                }],
+            },
+        ],
+    }
+    clone_rows = extract_award_lines(clone_fact, source_id="shanghai-government-procurement", cluster_id="pcl_01BF0000000000000000000021")
+    assert len(clone_rows) == 1
+    assert clone_rows[0]["effective_amount_cny"] == Decimal("797000")
+
+    # 5) [P0-2] Single-lot multi-bidder quote leak keeps only the unique winner matching notice_award
+    leak_fact = {
+        "id": "ntc_01BF0000000000000000000022",
+        "version": 1,
+        "notice_type": "award",
+        "observed_at": "2026-12-10T01:00:00Z",
+        "recorded_at": "2026-12-10T01:00:00Z",
+        "title": {"value": "某医院试点建设项目采购结果公告"},
+        "award_amount": {"value": "836138.54", "currency": "CNY"},
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {"stage": "award", "is_winner": True, "price_kind": "total", "bidder": {"name_raw": "侨城建安"}, "price": {"value": "797755.76", "currency": "CNY"}},
+                    {"stage": "award", "is_winner": True, "price_kind": "total", "bidder": {"name_raw": "华昇路桥"}, "price": {"value": "896130.75", "currency": "CNY"}},
+                    {"stage": "award", "is_winner": True, "price_kind": "total", "bidder": {"name_raw": "卓航装饰"}, "price": {"value": "836138.54", "currency": "CNY"}},
+                    {"stage": "award", "is_winner": True, "price_kind": "total", "bidder": {"name_raw": "汉京建设"}, "price": {"value": "750536.16", "currency": "CNY"}},
+                ],
+            }
+        ],
+    }
+    leak_rows = extract_award_lines(leak_fact, source_id="shenzhen-ggzy", cluster_id="pcl_01BF0000000000000000000022")
+    assert len(leak_rows) == 1
+    assert leak_rows[0]["winner_name"] == "卓航装饰"
+    assert leak_rows[0]["effective_amount_cny"] == Decimal("836138.54")
+
+
 
 
 

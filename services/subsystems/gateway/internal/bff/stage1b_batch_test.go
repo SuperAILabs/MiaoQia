@@ -630,3 +630,164 @@ func TestBatchParallelOrderQuotaAndEvidence403(t *testing.T) {
 		t.Fatalf("expected GetEvidence source_rights_denied error, got %v", err)
 	}
 }
+
+func TestBatchIdempotencyReplayEnforcesLiveSourceRightsRevocation(t *testing.T) {
+	user := reqctx.With(context.Background(), reqctx.Context{
+		Tenant:    "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA",
+		Cell:      "cell-01",
+		Principal: reqctx.Principal{ID: "usr_01JAAAAAAAAAAAAAAAAAAAAAAA", Kind: "user"},
+	})
+	allow := decider(func(authz.Request) (bool, error) { return true, nil })
+	asOf := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+
+	var mu sync.RWMutex
+	revoked := map[string]bool{}
+	ev1 := "ev_01JAAAAAAAAAAAAAAAAAAAAAA1"
+	ev2 := "ev_01JAAAAAAAAAAAAAAAAAAAAAA2"
+	pp1 := "pp_01JAAAAAAAAAAAAAAAAAAAAAA1"
+	pp2 := "pp_01JAAAAAAAAAAAAAAAAAAAAAA2"
+
+	evData := map[string]*api.Evidence{
+		ev1: {
+			ID: ev1, Kind: "document", InfoDomain: "INF-PROC", Region: "330100",
+			DisplayLevel: api.FullText, Snippet: "snip-1",
+			Source: api.EvidenceSource{Name: "S1", Title: "T1", URL: "https://example.invalid/1", Reachable: true},
+		},
+		ev2: {
+			ID: ev2, Kind: "document", InfoDomain: "INF-PROC", Region: "330100",
+			DisplayLevel: api.FullText, Snippet: "secret-snip-2",
+			Source: api.EvidenceSource{Name: "S2", Title: "T2", URL: "https://example.invalid/2", Reachable: true},
+		},
+	}
+
+	evResolver := revocableEvidenceResolver{mu: &mu, revoked: revoked, data: evData}
+	pub := stubStage1Public{
+		resolveFn: func(_ context.Context, id string, _ api.Basis) (*api.Object, error) {
+			mu.RLock()
+			isRev := revoked[id]
+			mu.RUnlock()
+			if isRev {
+				return nil, api.ErrSourceRightsDenied
+			}
+			return &api.Object{ID: id, Type: "procurement_project", Name: "Project " + id[len(id)-1:], InfoDomain: "INF-PROC", Region: "330100"}, nil
+		},
+		sectionFn: func(_ context.Context, req api.SectionRequest) (*api.SectionData, error) {
+			return &api.SectionData{Status: "ok", Basis: req.Basis, Items: []map[string]any{{"id": req.Object.ID}}}, nil
+		},
+	}
+
+	meter := newRecordingQuotaMeter(100, 0)
+	svc := &Service{
+		Authz:        allow,
+		Public:       pub,
+		Evidence:     evResolver,
+		Entitlements: &stubEntitlements{covered: true},
+		Meter:        meter,
+		CursorKey:    []byte(strings.Repeat("e", MinCursorKey)),
+		Now:          func() time.Time { return asOf },
+	}
+
+	// 1) ResolveEvidenceBatch: 200 OK -> revoke ev2 -> immediate replay same Idempotency-Key -> ev2 forbidden, zero extra quota.
+	evKey := "batch-ev-revoke-0123456789"
+	r1, err := svc.ResolveEvidenceBatch(user, []string{ev1, ev2}, evKey)
+	if err != nil {
+		t.Fatalf("initial ResolveEvidenceBatch failed: %v", err)
+	}
+	if r1.Items[0].Status != "ok" || r1.Items[1].Status != "ok" || r1.Items[1].Evidence == nil || meter.used != 2 {
+		t.Fatalf("unexpected initial evidence batch: %+v used=%d", r1.Items, meter.used)
+	}
+
+	mu.Lock()
+	revoked[ev2] = true
+	mu.Unlock()
+
+	r2, err := svc.ResolveEvidenceBatch(user, []string{ev1, ev2}, evKey)
+	if err != nil {
+		t.Fatalf("replay ResolveEvidenceBatch failed: %v", err)
+	}
+	if r2 == r1 {
+		t.Fatal("replay returned shared response pointer")
+	}
+	if r2.Items[0].Status != "ok" || r2.Items[1].Status != "forbidden" || r2.Items[1].ReasonCode != "source_rights_denied" || r2.Items[1].Evidence != nil {
+		t.Fatalf("expected ev2 revoked on replay with zero leak, got %+v", r2.Items)
+	}
+	if meter.used != 2 {
+		t.Fatalf("expected zero extra quota on replay, used=%d", meter.used)
+	}
+
+	// 2) BatchObjects: 200 OK -> revoke pp2 -> immediate replay same Idempotency-Key -> pp2 forbidden, zero extra quota.
+	objKey := "batch-obj-revoke-012345678"
+	in := BatchObjectsInput{ObjectIDs: []string{pp1, pp2}, Sections: []string{"summary"}}
+	b1, err := svc.BatchObjects(user, in, objKey)
+	if err != nil {
+		t.Fatalf("initial BatchObjects failed: %v", err)
+	}
+	if b1.Items[0].Status != "ok" || b1.Items[1].Status != "ok" || meter.used != 4 {
+		t.Fatalf("unexpected initial BatchObjects: %+v used=%d", b1.Items, meter.used)
+	}
+
+	mu.Lock()
+	revoked[pp2] = true
+	mu.Unlock()
+
+	b2, err := svc.BatchObjects(user, in, objKey)
+	if err != nil {
+		t.Fatalf("replay BatchObjects failed: %v", err)
+	}
+	if b2 == b1 {
+		t.Fatal("BatchObjects replay returned shared response pointer")
+	}
+	if b2.Items[0].Status != "ok" || b2.Items[1].Status != "forbidden" || b2.Items[1].ReasonCode != "source_rights_denied" || b2.Items[1].Object != nil {
+		t.Fatalf("expected pp2 revoked on replay with zero leak, got %+v", b2.Items)
+	}
+	if meter.used != 4 {
+		t.Fatalf("expected zero extra quota on BatchObjects replay, used=%d", meter.used)
+	}
+
+	// 3) Concurrent replay under -race yields distinct response pointers and preserves revocation.
+	const conc = 4
+	results := make([]*BatchObjectsResponse, conc)
+	errs := make([]error, conc)
+	var wg sync.WaitGroup
+	for i := 0; i < conc; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = svc.BatchObjects(user, in, objKey)
+		}(i)
+	}
+	wg.Wait()
+	for i := 0; i < conc; i++ {
+		if errs[i] != nil {
+			t.Fatalf("concurrent replay %d failed: %v", i, errs[i])
+		}
+		if results[i].Items[1].Status != "forbidden" || results[i].Items[1].Object != nil {
+			t.Fatalf("concurrent replay %d leaked revoked object: %+v", i, results[i].Items[1])
+		}
+		for j := i + 1; j < conc; j++ {
+			if results[i] == results[j] {
+				t.Fatalf("concurrent replays %d and %d returned identical pointer", i, j)
+			}
+		}
+	}
+}
+
+type revocableEvidenceResolver struct {
+	mu      *sync.RWMutex
+	revoked map[string]bool
+	data    map[string]*api.Evidence
+}
+
+func (r revocableEvidenceResolver) Resolve(_ context.Context, id, _ string) (*api.Evidence, error) {
+	r.mu.RLock()
+	isRev := r.revoked[id]
+	r.mu.RUnlock()
+	if isRev {
+		return nil, api.ErrSourceRightsDenied
+	}
+	ev, ok := r.data[id]
+	if !ok {
+		return nil, api.ErrNotFound
+	}
+	return ev, nil
+}

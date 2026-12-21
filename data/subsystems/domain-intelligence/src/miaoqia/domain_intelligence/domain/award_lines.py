@@ -615,6 +615,49 @@ def extract_award_lines(
             ))
             return rows
 
+        if notice_award_cny is not None and notice_award_cny > 0 and len(winning_entries) >= 2:
+            def _norm_lead(entry: tuple) -> str:
+                nm = entry[5][0][0]
+                return (_canon.clean_org_name(nm) or nm).strip().lower()
+
+            priced_sum = sum((e[6] for e in winning_entries if e[6] is not None), Decimal(0))
+            if priced_sum > notice_award_cny * Decimal("1.05"):
+                # Pass 1: Collapse cross-lot identical (winner, price) clones regardless of amount_evidence_ref.
+                deduped_entries: list[tuple] = []
+                clone_pos: dict[tuple[str, Decimal], int] = {}
+                for e in winning_entries:
+                    if e[6] is not None:
+                        ck = (_norm_lead(e), e[6].quantize(Decimal("0.01")))
+                        if ck in clone_pos:
+                            kpos = clone_pos[ck]
+                            kept = deduped_entries[kpos]
+                            new_items = [it for it in (e[4].get("awarded_items") or ()) if isinstance(it, dict)]
+                            if new_items:
+                                old_items = [it for it in (kept[4].get("awarded_items") or ()) if isinstance(it, dict)]
+                                seen_sigs = {_item_sig(it) for it in old_items}
+                                extra = [it for it in new_items if _item_sig(it) not in seen_sigs]
+                                if extra:
+                                    merged_br = dict(kept[4])
+                                    merged_br["awarded_items"] = old_items + extra
+                                    deduped_entries[kpos] = (*kept[:4], merged_br, *kept[5:])
+                            continue
+                        clone_pos[ck] = len(deduped_entries)
+                    deduped_entries.append(e)
+                winning_entries = deduped_entries
+                priced_sum = sum((e[6] for e in winning_entries if e[6] is not None), Decimal(0))
+
+                # Pass 2: Single-lot multi-bidder/shortlist quote leak filter or equal-split conservation.
+                if priced_sum > notice_award_cny * Decimal("1.05") and len({e[0] for e in winning_entries}) == 1:
+                    tol = max(Decimal("1.00"), notice_award_cny * Decimal("0.01"))
+                    exact_matches = [
+                        e for e in winning_entries
+                        if e[6] is not None and abs(e[6] - notice_award_cny) <= tol
+                    ]
+                    if len(exact_matches) == 1:
+                        winning_entries = exact_matches
+                    else:
+                        winning_entries = [(*e[:6], None, None) for e in winning_entries]
+
         unpriced_entries = [e for e in winning_entries if e[6] is None]
         priced_sum = sum((e[6] for e in winning_entries if e[6] is not None), Decimal(0))
         equal_entry_shares: list[Decimal] | None = None
@@ -1701,6 +1744,28 @@ def resolve_cluster_line_activity(
     if not non_dup:
         return out
 
+    def _row_bid_deadline_dt(r: dict) -> datetime | None:
+        raw = r.get("bid_submission_at")
+        dt = raw if isinstance(raw, datetime) else _instant_dt(raw)
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+
+    def _is_post_award_reopen_row(r: dict, max_ac_dt: datetime) -> bool:
+        if r.get("stage") not in ("tender", "candidate") and not (
+            r.get("stage") == "other" and str(r.get("notice_type") or "") in ("amendment", "clarification")
+        ):
+            return False
+        rdt = _row_valid_pub_dt(r)
+        if rdt is None or rdt <= max_ac_dt:
+            return False
+        if REBID_TITLE_RE.search(str(r.get("title") or "")):
+            return True
+        bddt = _row_bid_deadline_dt(r)
+        return bddt is not None and bddt > max_ac_dt
+
     lot_max_term_dt: dict[str, datetime] = {}
     for _r in non_dup:
         if str(_r.get("notice_type") or "") in ("termination", "failure"):
@@ -1709,6 +1774,39 @@ def resolve_cluster_line_activity(
                 _bk = str(_r.get("lot_key_norm") or "1")
                 if _bk not in lot_max_term_dt or _tdt > lot_max_term_dt[_bk]:
                     lot_max_term_dt[_bk] = _tdt
+
+    ac_lots_distinct = {str(r.get("lot_key_norm") or "1") for r in non_dup if r["stage"] in ("award", "contract")}
+    has_multi_lot_ac = len(ac_lots_distinct) >= 2 or any(lk != "1" and not lk.startswith("1::") for lk in ac_lots_distinct)
+    lot_reopen_dt_after_award: dict[str, datetime] = {}
+    for _lk in ac_lots_distinct:
+        _ac_dts = [
+            dt
+            for r in non_dup
+            if str(r.get("lot_key_norm") or "1") == _lk
+            and r["stage"] in ("award", "contract")
+            and (dt := _row_valid_pub_dt(r)) is not None
+        ]
+        if not _ac_dts:
+            continue
+        _max_ac_dt = max(_ac_dts)
+        _reopen_dts = []
+        for r in non_dup:
+            if str(r.get("lot_key_norm") or "1") != _lk:
+                continue
+            if _lk == "1" and has_multi_lot_ac and extract_explicit_lot_key(str(r.get("title") or ""), None, None) is None:
+                continue
+            if _is_post_award_reopen_row(r, _max_ac_dt):
+                _reopen_dts.append(_row_valid_pub_dt(r))
+        if _reopen_dts:
+            _max_reopen_dt = max(d for d in _reopen_dts if d is not None)
+            if not any(
+                str(r.get("lot_key_norm") or "1") == _lk
+                and r["stage"] in ("award", "contract")
+                and (dt := _row_valid_pub_dt(r)) is not None
+                and dt >= _max_reopen_dt
+                for r in non_dup
+            ):
+                lot_reopen_dt_after_award[_lk] = _max_ac_dt
 
     # Step 1: Intra-stage deduplication across same (stage_group, effective_lot_bucket) and multi-lot vs whole-project '1' summary.
     by_stage: dict[tuple[str, str], list[dict]] = {}
@@ -1749,6 +1847,16 @@ def resolve_cluster_line_activity(
                     }
                     if post_term_f and len(post_term_f) < len(by_f):
                         win_candidates = post_term_f
+            if stg_kind == "normal" and stg in ("tender", "candidate", "other"):
+                _ac_cut = lot_reopen_dt_after_award.get(bkey)
+                if _ac_cut is not None:
+                    post_ac_f = {
+                        fid: frows
+                        for fid, frows in win_candidates.items()
+                        if any((dt := _row_valid_pub_dt(x)) is not None and dt > _ac_cut for x in frows)
+                    }
+                    if post_ac_f and len(post_ac_f) < len(win_candidates):
+                        win_candidates = post_ac_f
             win_fid = _best_fact_id(win_candidates)
             win_rep_lid = str(sorted(by_f[win_fid], key=lambda x: str(x["line_id"]))[0]["line_id"])
             stage_winners_by_bucket[bkey] = (win_fid, by_f[win_fid])
@@ -1808,15 +1916,14 @@ def resolve_cluster_line_activity(
             def _row_amt(r: dict) -> Decimal:
                 return _to_dec(r.get("pro_rata_amount_cny") or r.get("effective_amount_cny")).quantize(Decimal("0.01"))
 
-            # Pass A0: Same-notice cloned single-winner rows across distinct lot keys sharing identical (winner, amount, evidence_ref).
-            clone_groups: dict[tuple[str, str, Decimal, str], list[tuple[str, list[dict]]]] = {}
+            # Pass A0: Same-notice cloned single-winner rows across distinct lot keys sharing identical (winner, amount).
+            clone_groups: dict[tuple[str, str, Decimal], list[tuple[str, list[dict]]]] = {}
             for bkey, (wfid, wrows) in list(stage_winners_by_bucket.items()):
                 lead_rows = [
                     r for r in wrows
                     if r.get("is_lead", True)
                     and r.get("winner_name")
                     and _row_amt(r) > 0
-                    and r.get("amount_evidence_ref")
                 ]
                 if len(lead_rows) == 1:
                     lr = lead_rows[0]
@@ -1824,11 +1931,27 @@ def resolve_cluster_line_activity(
                         wfid,
                         _norm_w(lr.get("winner_name")),
                         _row_amt(lr),
-                        str(lr.get("amount_evidence_ref")),
                     )
                     clone_groups.setdefault(csig, []).append((bkey, wrows))
             for grp in clone_groups.values():
                 if len(grp) < 2:
+                    continue
+                def _bucket_item_sig(rows_list: list[dict]) -> tuple[str, str]:
+                    lrs = [x for x in rows_list if x.get("is_lead", True)]
+                    if not lrs:
+                        return ("", "")
+                    return (str(lrs[0].get("item_name") or "").strip(), str(lrs[0].get("model_spec") or "").strip())
+
+                ev_refs = {
+                    str(x.get("amount_evidence_ref") or "")
+                    for _, rows_list in grp
+                    for x in rows_list
+                    if x.get("is_lead", True)
+                }
+                item_sigs = {_bucket_item_sig(rows_list) for _, rows_list in grp}
+                has_shared_ev = len(ev_refs) == 1 and next(iter(ev_refs)) != ""
+                no_distinct_items = len(item_sigs) == 1
+                if not (has_shared_ev or no_distinct_items):
                     continue
                 grp_sorted = sorted(grp, key=lambda x: (0 if x[0] != "1" else 1, x[0]))
                 win_bk, win_rows = grp_sorted[0]
@@ -2132,6 +2255,38 @@ def resolve_cluster_line_activity(
                     r["is_project_active"] = False
                     r["superseded_reason"] = "undated_terminal"
                 active_eval_rows = non_term_rows
+
+        _ac_cut = lot_reopen_dt_after_award.get(lk)
+        if _ac_cut is not None and not (lk == "1" and len(qualifying_higher_multi_lots) >= 2):
+            has_newer_ac = any(
+                r["stage"] in ("award", "contract")
+                and (dt := _row_valid_pub_dt(r)) is not None
+                and dt > _ac_cut
+                for r in active_eval_rows
+            )
+            if not has_newer_ac:
+                reopen_rows = [
+                    r for r in active_eval_rows
+                    if (dt := _row_valid_pub_dt(r)) is not None
+                    and dt > _ac_cut
+                    and r["stage"] not in ("award", "contract")
+                ]
+                stale_ac_rows = [
+                    r for r in active_eval_rows
+                    if r["stage"] in ("award", "contract")
+                    and ((dt := _row_valid_pub_dt(r)) is None or dt <= _ac_cut)
+                ]
+                if reopen_rows and stale_ac_rows and any(_is_post_award_reopen_row(r, _ac_cut) for r in reopen_rows):
+                    reopen_rep_lid = str(
+                        sorted(reopen_rows, key=lambda x: (-int(x["stage_rank"]), str(x["line_id"])))[0]["line_id"]
+                    )
+                    reopen_ids = {str(r["line_id"]) for r in reopen_rows}
+                    for r in active_eval_rows:
+                        if str(r["line_id"]) not in reopen_ids:
+                            r["is_project_active"] = False
+                            r["superseded_reason"] = "reopened_next_round"
+                            r["superseded_by_line_id"] = reopen_rep_lid
+                    active_eval_rows = reopen_rows
 
         has_award_in_lot = any(r["stage"] == "award" for r in active_eval_rows)
         has_substantive_contract_in_lot = any(

@@ -695,12 +695,16 @@ def find_project_stage_award_line_conflicts(
                   OR (
                       v.content->>'stage' IN ('announced', 'amended', 'candidate_published')
                       AND a.ac_cnt > 0
-                      AND a.tc_cnt = 0
-                      AND jsonb_array_length(COALESCE(v.content->'lots', '[]'::jsonb)) > 0
-                      AND NOT EXISTS (
-                          SELECT 1
-                          FROM jsonb_array_elements(COALESCE(v.content->'lots', '[]'::jsonb)) l
-                          WHERE l->>'status' IN ('open', 'candidate_published')
+                      AND (
+                          jsonb_array_length(COALESCE(v.content->'lots', '[]'::jsonb)) = 0
+                          OR (
+                              a.tc_cnt = 0
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                  FROM jsonb_array_elements(COALESCE(v.content->'lots', '[]'::jsonb)) l
+                                  WHERE l->>'status' IN ('open', 'candidate_published')
+                              )
+                          )
                       )
                   )
                   OR (v.content->>'stage' IN ('announced', 'amended', 'intent', 'candidate_published') AND a.term_cnt > 0 AND a.ac_cnt = 0 AND a.tc_cnt = 0 AND a.non_term_other = 0)

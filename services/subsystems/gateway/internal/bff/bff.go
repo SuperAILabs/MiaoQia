@@ -94,9 +94,6 @@ type Service struct {
 
 	batchAttemptMu  sync.Mutex
 	batchAttemptMem map[batchAttemptMemKey]string
-
-	batchReplayMu    sync.Mutex
-	batchReplayCache map[batchReplayCacheKey]batchReplayEntry
 }
 
 // Error 是可在传输边界暴露的错误。
