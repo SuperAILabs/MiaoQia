@@ -835,9 +835,11 @@ def build_item_quote_row(
     if tax_reg not in ("tax_included", "tax_excluded", "vat_rate_stated", "unknown"):
         tax_reg = "unknown"
     delivery_scope = _text_value(item_dict.get("delivery_scope"))
-    if not delivery_scope:
+    if delivery_scope:
+        delivery_scope = delivery_scope[:80]
+    else:
         scope_text = " ".join(x for x in (spec_raw, item_name) if isinstance(x, str) and x)
-        if re.search(r"含安装|包安装|交钥匙|含运输|含培训|送货上门|上门安装", scope_text):
+        if re.search(r"安装调试|免费质保|质保期|交货期|送货上门|上门安装|含安装|包安装|交钥匙|含运输|含培训", scope_text):
             delivery_scope = "delivered_and_installed"
         elif re.search(r"裸机|不含安装|不含运", scope_text):
             delivery_scope = "equipment_only"

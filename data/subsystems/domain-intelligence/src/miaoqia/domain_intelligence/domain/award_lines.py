@@ -304,6 +304,13 @@ def extract_award_lines(
     fact_version = int(fact["version"])
     notice_type = str(fact.get("notice_type") or "tender")
     stage, stage_rank = stage_for_notice_type(notice_type)
+    if notice_type == "amendment" and any(
+        isinstance(br, dict) and br.get("stage") == "candidate"
+        for lot in (fact.get("lots") or ())
+        if isinstance(lot, dict)
+        for br in (lot.get("bid_results") or ())
+    ):
+        stage, stage_rank = stage_for_notice_type("candidate")
     title = str(proj.get("title") or "")
     project_code = proj.get("project_code")
     region_code, province_code, city_code = _region_hierarchy(proj.get("region_code"))
@@ -1186,6 +1193,13 @@ def extract_award_brand_lines(
     fact_version = int(fact["version"])
     notice_type = str(fact.get("notice_type") or "tender")
     stage, stage_rank = stage_for_notice_type(notice_type)
+    if notice_type == "amendment" and any(
+        isinstance(br, dict) and br.get("stage") == "candidate"
+        for lot in (fact.get("lots") or ())
+        if isinstance(lot, dict)
+        for br in (lot.get("bid_results") or ())
+    ):
+        stage, stage_rank = stage_for_notice_type("candidate")
     title = str(proj.get("title") or "")
     project_code = proj.get("project_code")
     lots = [l for l in (fact.get("lots") or ()) if isinstance(l, dict)]
@@ -1458,6 +1472,29 @@ def _fact_group_score(grp: list[dict]) -> tuple:
 
 
 def _best_fact_id(fact_groups: dict[str, list[dict]]) -> str:
+    # A newer candidate amendment legally supersedes earlier candidate notices even without rank-1 price.
+    cand_amends = [
+        fid for fid, grp in fact_groups.items()
+        if str(grp[0].get("stage") or "") == "candidate"
+        and str(grp[0].get("notice_type") or "") == "amendment"
+        and any(r.get("winner_name") for r in grp)
+    ]
+    if cand_amends:
+        max_non_amend_ts = max(
+            (
+                max(_pub_epoch(r.get("published_at")) for r in grp)
+                for fid, grp in fact_groups.items()
+                if fid not in cand_amends
+            ),
+            default=0.0,
+        )
+        newer_amends = {
+            fid: fact_groups[fid]
+            for fid in cand_amends
+            if max(_pub_epoch(r.get("published_at")) for r in fact_groups[fid]) >= max_non_amend_ts
+        }
+        if newer_amends:
+            fact_groups = newer_amends
     return max(
         fact_groups.keys(),
         key=lambda fid: (
@@ -1759,17 +1796,33 @@ def resolve_cluster_line_activity(
                     and any(REBID_TITLE_RE.search(str(r.get("title") or "")) for dt, r in valid_non_terms if dt == term_dt)
                     and not any(REBID_TITLE_RE.search(str(t.get("title") or "")) for t in latest_terms)
                 )
+                other_lot_has_later_rebid = lk == "1" and any(
+                    other_lk != "1"
+                    and REBID_TITLE_RE.search(str(orow.get("title") or ""))
+                    and (odt := _row_valid_pub_dt(orow)) is not None
+                    and odt >= term_dt
+                    for other_lk, other_rows in by_lot.items()
+                    for orow in other_rows
+                )
                 same_day_untagged_guard = (
                     term_dt == max_non_term_dt
                     and lk == "1"
                     and any(
                         str(r.get("stage") or "") in ("award", "contract")
-                        and (
-                            _is_explicit_lot1_name(r.get("lot_name"))
-                            or extract_explicit_lot_key(str(r.get("title") or ""), None, None) == "1"
-                        )
                         for dt, r in valid_non_terms
                         if dt == term_dt
+                    )
+                    and (
+                        other_lot_has_later_rebid
+                        or any(
+                            str(r.get("stage") or "") in ("award", "contract")
+                            and (
+                                _is_explicit_lot1_name(r.get("lot_name"))
+                                or extract_explicit_lot_key(str(r.get("title") or ""), None, None) == "1"
+                            )
+                            for dt, r in valid_non_terms
+                            if dt == term_dt
+                        )
                     )
                     and not any(
                         _is_explicit_lot1_name(t.get("lot_name"))
@@ -1801,28 +1854,37 @@ def resolve_cluster_line_activity(
                         r["superseded_by_line_id"] = term_win_lid
                     continue
 
-                # Newer active Round-2 notice(s) follow the termination/failure.
-                round2_rows = [
-                    r for r in non_term_rows
-                    if (dt := _row_valid_pub_dt(r)) is not None and dt > term_dt
-                ]
-                if not round2_rows:
-                    round2_rows = [r for dt, r in valid_non_terms if dt == max_non_term_dt]
-                round2_ids = {str(r["line_id"]) for r in round2_rows}
-                round2_has_other = any(r["stage"] == "other" for r in round2_rows)
-                for r in non_term_rows:
-                    if str(r["line_id"]) not in round2_ids:
-                        if r["stage"] == "other":
+                if same_day_untagged_guard:
+                    for r in term_rows:
+                        r["is_stage_active"] = False
+                        r["is_project_active"] = False
+                        r["superseded_reason"] = "other_lot_rebid_or_untagged_same_day"
+                        r["superseded_by_line_id"] = None
+                    active_eval_rows = non_term_rows
+                    term_rows = []
+                else:
+                    # Newer active Round-2 notice(s) follow the termination/failure.
+                    round2_rows = [
+                        r for r in non_term_rows
+                        if (dt := _row_valid_pub_dt(r)) is not None and dt > term_dt
+                    ]
+                    if not round2_rows:
+                        round2_rows = [r for dt, r in valid_non_terms if dt == max_non_term_dt]
+                    round2_ids = {str(r["line_id"]) for r in round2_rows}
+                    round2_has_other = any(r["stage"] == "other" for r in round2_rows)
+                    for r in non_term_rows:
+                        if str(r["line_id"]) not in round2_ids:
+                            if r["stage"] == "other":
+                                r["is_stage_active"] = False
+                            r["is_project_active"] = False
+                            r["superseded_reason"] = "terminated_or_failed"
+                            r["superseded_by_line_id"] = term_win_lid
+                    for r in term_rows:
+                        if round2_has_other:
                             r["is_stage_active"] = False
                         r["is_project_active"] = False
-                        r["superseded_reason"] = "terminated_or_failed"
-                        r["superseded_by_line_id"] = term_win_lid
-                for r in term_rows:
-                    if round2_has_other:
-                        r["is_stage_active"] = False
-                    r["is_project_active"] = False
-                    r["superseded_reason"] = "reopened_next_round"
-                active_eval_rows = round2_rows
+                        r["superseded_reason"] = "reopened_next_round"
+                    active_eval_rows = round2_rows
             elif non_term_rows:
                 # Undated termination never suppresses a validly-dated award/tender.
                 non_term_has_other = any(r["stage"] == "other" for r in non_term_rows)

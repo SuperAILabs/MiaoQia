@@ -745,7 +745,7 @@ def test_wave7a_henan_unit_column_pct_guard_and_continuation_tables():
     """
     doc = Document(prod_html(html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.33"
+    assert ex.version == "0.2.34"
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
     assert not validate_extraction(doc, res.facts, ctx.evidence)
@@ -784,7 +784,7 @@ def test_wave7a_henan_titleless_body_result_matching_and_negative_guards():
     """
     doc = Document(prod_html(h600102_html, "snp_" + "0" * 26))
     ex = ResultNoticeExtractor()
-    assert ex.version == "0.2.33"
+    assert ex.version == "0.2.34"
     assert ex.applies(doc, {"source_id": "henan-government-procurement-home"}) is True
     ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
     res = ex.extract(doc, ctx)
@@ -2652,6 +2652,117 @@ def test_batch_f3_approval_code_region_priority_over_source_area():
 
     from miaoqia_pack_procurement.extractors._common import is_unit_rate_price
     assert is_unit_rate_price("200元", block_prefix="单价 总价：") is True
+
+
+def test_pre_r32_candidate_amendment_and_tax_delivery_guards():
+    from miaoqia_pack_procurement.extractors.amendment_notice import AmendmentNoticeExtractor
+    from miaoqia_pack_procurement.extractors.awarded_items import _attach_delivery_scope, _attach_tax_regime
+
+    doc_am = Document({
+        "snapshot_ref": "snp_" + "0" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某技改工程项目中标候选人更正公告"},
+            {"index": 1, "kind": "paragraph", "text": "经核实，原第二中标候选人广西柳地建设有限公司项目经理：廖春莉存在在建项目，依招标文件规定取消其第二中标候选人资格。"},
+            {"index": 2, "kind": "paragraph", "text": "第二中标候选人资格取消后，本项目中标候选人依次为：第一中标候选人广西建港建设集团有限公司，第二中标候选人广西瑞宏建设集团有限公司，第三中标候选人广西市政工程集团有限公司。"},
+            {"index": 3, "kind": "paragraph", "text": "2026年12月16日"},
+            {
+                "index": 4,
+                "kind": "table",
+                "rows": [
+                    [{"text": "第三中标\n候选人"}, {"text": "单位名称"}, {"text": "广西市政工程集团有限公司"}],
+                    [{"text": ""}, {"text": "投标总价"}, {"text": "11199172.22元"}],
+                ],
+            },
+        ],
+    })
+    am_ex = AmendmentNoticeExtractor()
+    am_ctx = ExtractionContext(doc_am, f"{am_ex.id}@{am_ex.version}")
+    am_res = am_ex.extract(doc_am, am_ctx)
+    assert am_res.facts
+    assert not validate_extraction(doc_am, am_res.facts, am_ctx.evidence)
+    am_fact = am_res.facts[0]
+    brs = am_fact["lots"][0]["bid_results"]
+    assert all("is_disqualified" not in b and "is_winner" not in b for b in brs)
+    assert all(b["id"].startswith("bdr_") and b["stage"] == "candidate" for b in brs)
+    kept = [(b.get("rank"), b["bidder"]["name_raw"]) for b in brs]
+    assert (1, "广西建港建设集团有限公司") in kept
+    assert (2, "广西瑞宏建设集团有限公司") in kept
+    assert (3, "广西市政工程集团有限公司") in kept
+    mun = next(b for b in brs if b["bidder"]["name_raw"] == "广西市政工程集团有限公司")
+    assert (mun.get("price") or {}).get("value") == "11199172.22"
+    assert mun.get("price_kind") == "total"
+    assert isinstance(mun.get("price_kind_prov"), dict)
+    disq_changes = [
+        ch for ch in am_fact["amendment"]["changes"]
+        if ch.get("field_path") == "/lots/0/bid_results"
+        and isinstance(ch.get("before"), dict)
+        and ch["before"].get("status") == "disqualified"
+    ]
+    assert [ch["before"]["bidder"]["name_raw"] for ch in disq_changes] == ["广西柳地建设有限公司"]
+    disq_ev = am_ctx.evidence[disq_changes[0]["before"]["bidder"]["prov"]["evidence_ref"]]
+    assert doc_am.quote(disq_ev["locator"]) == "广西柳地建设有限公司"
+
+    # Agency fee tax mention must NOT pollute SKU tax_regime
+    doc_ag = Document({
+        "snapshot_ref": "snp_" + "0" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "代理服务费按收费标准（含税，不含评审专家劳务报酬）收取。"},
+            {"index": 1, "kind": "paragraph", "text": "交货期：六个月 质保期：一年"},
+        ],
+    })
+    ctx_ag = ExtractionContext(doc_ag, "test@1")
+    e_ag: dict = {}
+    _attach_tax_regime(ctx_ag, e_ag, [], doc=doc_ag)
+    _attach_delivery_scope(ctx_ag, e_ag, [], doc=doc_ag)
+    assert "tax_regime" not in e_ag
+    assert "交货期" in (e_ag.get("delivery_scope", {}).get("value") or "")
+
+    # Real tax-included price wording & header tax-excluded wording MUST be extracted
+    doc_tx = Document({
+        "snapshot_ref": "snp_" + "0" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "数据库金额(含税价）：人民币219780.00元"},
+        ],
+    })
+    ctx_tx = ExtractionContext(doc_tx, "test@1")
+    e_tx: dict = {}
+    _attach_tax_regime(ctx_tx, e_tx, [], doc=doc_tx)
+    assert e_tx.get("tax_regime") == "tax_included"
+
+    doc_ex = Document({
+        "snapshot_ref": "snp_" + "0" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某医疗监护仪采购项目中标结果公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：某市人民医院"},
+            {"index": 2, "kind": "paragraph", "text": "中标供应商名称：甲医疗器械有限公司\n中标金额：100000元"},
+            {"index": 3, "kind": "paragraph", "text": "四、主要标的信息"},
+            {
+                "index": 4,
+                "kind": "table",
+                "rows": [
+                    [{"text": "名称"}, {"text": "品牌"}, {"text": "规格型号"}, {"text": "数量"}, {"text": "单价（不含税）"}, {"text": "备注"}],
+                    [{"text": "多参数监护仪"}, {"text": "迈瑞"}, {"text": "ePM 12"}, {"text": "5台"}, {"text": "20000元"}, {"text": "含安装调试及一年免费质保"}],
+                ],
+            },
+        ],
+    })
+    rn_ex = ResultNoticeExtractor()
+    rn_ctx = ExtractionContext(doc_ex, f"{rn_ex.id}@{rn_ex.version}")
+    rn_res = rn_ex.extract(doc_ex, rn_ctx)
+    assert rn_res.facts
+    assert not validate_extraction(doc_ex, rn_res.facts, rn_ctx.evidence)
+    aitems = rn_res.facts[0]["lots"][0]["bid_results"][0].get("awarded_items") or []
+    assert aitems and aitems[0].get("tax_regime") == "tax_excluded"
+    assert isinstance(aitems[0].get("tax_regime_prov"), dict)
+    assert "安装调试" in ((aitems[0].get("delivery_scope") or {}).get("value") or "")
 
 
 

@@ -762,10 +762,81 @@ def _merge_lot_member_fields(
     )
     if isinstance(l.get("ending"), dict):
         return
+    if m.get("notice_type") == "amendment":
+        disq_names: set[str] = set()
+        for ch in ((m.get("amendment") or {}).get("changes") or ()):
+            if (
+                isinstance(ch, dict)
+                and ch.get("field_path") == "/lots/0/bid_results"
+                and isinstance(ch.get("before"), dict)
+                and ch["before"].get("status") == "disqualified"
+            ):
+                b_nm = ((ch["before"].get("bidder") or {}).get("name_raw") or "").strip()
+                if b_nm:
+                    disq_names.add(_normalize_buyer_key_name(b_nm))
+        repl_cands: list[dict] = []
+        for raw_br in l.get("bid_results") or ():
+            if not isinstance(raw_br, dict):
+                continue
+            b_nm = ((raw_br.get("bidder") or {}).get("name_raw") or "").strip()
+            norm_b = _normalize_buyer_key_name(b_nm) if b_nm else ""
+            if raw_br.get("stage") == "candidate" and norm_b and norm_b not in disq_names:
+                repl_cands.append(_scrub_bid_result_entry(raw_br, is_medical=is_med_member))
+        if len(repl_cands) >= 2:
+            prev_by_norm: dict[str, dict] = {}
+            for old_c in entry["_candidates"]:
+                old_nm = ((old_c.get("bidder") or {}).get("name_raw") or "").strip()
+                if old_nm:
+                    prev_by_norm.setdefault(_normalize_buyer_key_name(old_nm), old_c)
+            entry["_candidates"] = []
+            entry["_cand_by_name"] = {}
+            for br in l.get("bid_results") or ():
+                if not isinstance(br, dict) or br.get("stage") != "candidate":
+                    continue
+                b_nm = ((br.get("bidder") or {}).get("name_raw") or "").strip()
+                norm_b = _normalize_buyer_key_name(b_nm) if b_nm else ""
+                if not norm_b or norm_b in disq_names:
+                    continue
+                merged_br = dict(br)
+                prev_c = prev_by_norm.get(norm_b)
+                if prev_c is not None:
+                    if merged_br.get("price") is None and isinstance(prev_c.get("price"), dict):
+                        merged_br["price"] = prev_c["price"]
+                        for pk in ("price_kind", "price_kind_prov"):
+                            if pk in prev_c and pk not in merged_br:
+                                merged_br[pk] = prev_c[pk]
+                    prev_b = prev_c.get("bidder") if isinstance(prev_c.get("bidder"), dict) else None
+                    cur_b = merged_br.get("bidder") if isinstance(merged_br.get("bidder"), dict) else None
+                    if prev_b and cur_b and not cur_b.get("uscc") and prev_b.get("uscc"):
+                        b_copy = dict(cur_b)
+                        b_copy["uscc"] = prev_b["uscc"]
+                        merged_br["bidder"] = b_copy
+                merged_br = _scrub_bid_result_entry(merged_br, is_medical=is_med_member)
+                orig_lk = str(l.get("lot_key") or "1").strip() or "1"
+                BidderMergePolicy.merge_candidate_row(
+                    entry["_candidates"],
+                    entry["_cand_by_name"],
+                    merged_br,
+                    source_notice_id=m["id"],
+                    orig_lot_key=orig_lk,
+                )
+            return
+        if disq_names:
+            kept: list[dict] = []
+            for old_c in entry["_candidates"]:
+                old_nm = ((old_c.get("bidder") or {}).get("name_raw") or "").strip()
+                old_norm = _normalize_buyer_key_name(old_nm) if old_nm else ""
+                if old_norm in disq_names:
+                    continue
+                kept.append(old_c)
+            entry["_candidates"] = kept
+            entry["_cand_by_name"] = {
+                _normalize_buyer_key_name(((c.get("bidder") or {}).get("name_raw") or "").strip()): idx
+                for idx, c in enumerate(kept)
+                if ((c.get("bidder") or {}).get("name_raw") or "").strip()
+            }
     for br in l.get("bid_results") or ():
         if not isinstance(br, dict):
-            continue
-        if br.get("is_disqualified") is True or br.get("disqualification_reason"):
             continue
         br = _scrub_bid_result_entry(br, is_medical=is_med_member)
         bidder_name = ((br.get("bidder") or {}).get("name_raw") or "").strip()
@@ -1167,6 +1238,34 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                         member_disc=disc,
                     )
                     continue
+                if cand_ckey == "1" and "k:1" in grouped and disc is None:
+                    m_dt = _valid_pub_dt(m)
+                    term_blocks = False
+                    for tm in touching["k:1"]:
+                        if tm.get("notice_type") not in ("termination", "failure"):
+                            continue
+                        tm_dt = _valid_pub_dt(tm)
+                        if tm_dt is None or m_dt is None:
+                            continue
+                        if tm_dt > m_dt:
+                            term_blocks = True
+                            break
+                        if tm_dt == m_dt:
+                            tm_title = (((tm.get("title") or {}).get("value") or "") if isinstance(tm.get("title"), dict) else "")
+                            tm_lots = [tl for tl in (tm.get("lots") or ()) if isinstance(tl, dict)]
+                            if (
+                                bool(re.search(r"(?:第?\s*0*[1-9]\s*(?:标段|标包|采购包|包件|分包|包)|(?:标段|标包|采购包|包件|分包|包)\s*0*[1-9])", tm_title))
+                                or any(str(tl.get("lot_key") or "1").strip() not in ("", "1", "all") for tl in tm_lots)
+                            ):
+                                term_blocks = True
+                                break
+                    if not term_blocks:
+                        _merge_lot_member_fields(
+                            grouped["k:1"], touching["k:1"], m, l,
+                            shared_member_budgets=shared_member_budgets,
+                            member_disc=disc,
+                        )
+                        continue
             if not _is_confirmed_notice_lot(l, 1):
                 unconfirmed_single_lots.append((m, l))
                 continue
@@ -1263,26 +1362,52 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     keys.add(_normalize_buyer_key_name(sn))
             return keys
 
+        def _is_cand_amend(m_item: dict, l_item: dict) -> bool:
+            if m_item.get("notice_type") != "amendment":
+                return False
+            if any(isinstance(br, dict) and br.get("stage") == "candidate" for br in (l_item.get("bid_results") or ())):
+                return True
+            return any(
+                isinstance(ch, dict)
+                and ch.get("field_path") == "/lots/0/bid_results"
+                and isinstance(ch.get("before"), dict)
+                and ch["before"].get("status") == "disqualified"
+                for ch in ((m_item.get("amendment") or {}).get("changes") or ())
+            )
+
         def _lot_blocks_result_merge(gentry: dict, gtouch: list[dict], notice_m: dict) -> bool:
             if notice_m.get("notice_type") not in ("candidate", "award", "contract"):
                 return False
             lstatus = _derive_lot_status(gtouch, gentry.get("ending"))
             if lstatus not in ("terminated", "failed"):
                 return False
-            term_dts = [
-                dt
+            term_pairs = [
+                (dt, tm)
                 for tm in gtouch
                 if tm.get("notice_type") in ("termination", "failure")
                 and (dt := _valid_pub_dt(tm)) is not None
             ]
             m_dt = _valid_pub_dt(notice_m)
-            if term_dts and m_dt is not None and m_dt > max(term_dts):
-                return False
+            if term_pairs and m_dt is not None:
+                max_t = max(dt for dt, _ in term_pairs)
+                if m_dt > max_t:
+                    return False
+                if m_dt == max_t and notice_m.get("notice_type") in ("award", "contract"):
+                    latest_tms = [tm for dt, tm in term_pairs if dt == max_t]
+                    if all(
+                        not bool(re.search(
+                            r"(?:第?\s*0*[1-9]\s*(?:标段|标包|采购包|包件|分包|包)|(?:标段|标包|采购包|包件|分包|包)\s*0*[1-9])",
+                            (((tm.get("title") or {}).get("value") or "") if isinstance(tm.get("title"), dict) else ""),
+                        ))
+                        and not any(str(tl.get("lot_key") or "1").strip() not in ("", "1", "all") for tl in (tm.get("lots") or ()) if isinstance(tl, dict))
+                        for tm in latest_tms
+                    ):
+                        return False
             return True
 
         matched_unconfirmed_ids: set[str] = set()
         for m, l in list(unconfirmed_single_lots):
-            if m.get("notice_type") not in ("candidate", "award", "contract"):
+            if m.get("notice_type") not in ("candidate", "award", "contract") and not _is_cand_amend(m, l):
                 continue
             wkeys = _notice_win_keys(m, l)
             if not wkeys:
@@ -1315,9 +1440,9 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
             if m["id"] in matched_unconfirmed_ids:
                 continue
             m_nt = m.get("notice_type")
-            if m_nt not in ("candidate", "award", "contract"):
+            if m_nt not in ("candidate", "award", "contract") and not _is_cand_amend(m, l):
                 continue
-            has_results = bool(l.get("bid_results")) or (
+            has_results = bool(l.get("bid_results")) or _is_cand_amend(m, l) or (
                 m_nt == "contract" and isinstance(m.get("contract"), dict)
             )
             if not has_results:

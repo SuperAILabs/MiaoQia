@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 import re
 
 from miaoqia.sdk import canon as _canon
+from miaoqia.sdk.fingerprint import extract_explicit_lot_key
 from miaoqia.sdk.title_parser import is_ancillary_utility_sublot_title
 
 from .project_lots import LotKeyCanonicalizer
@@ -195,7 +196,30 @@ def member_has_future_bid_deadline(m: dict, ref_dt: datetime) -> bool:
     return False
 
 
-def active_retender_after_award_stage(members: list[dict]) -> str | None:
+def _notice_has_explicit_lot(n: dict) -> bool:
+    t_title = (((n.get("title") or {}).get("value") or "") if isinstance(n.get("title"), dict) else "")
+    t_lots = [l for l in (n.get("lots") or ()) if isinstance(l, dict)]
+    return (
+        bool(re.search(r"(?:第?\s*0*[1-9]\s*(?:标段|标包|采购包|包件|分包|包)|(?:标段|标包|采购包|包件|分包|包)\s*0*[1-9])", t_title))
+        or any(str(l.get("lot_key") or "1").strip() not in ("", "1", "all") for l in t_lots)
+    )
+
+
+def _notice_explicit_lot_key_norm(n: dict) -> str | None:
+    t_title = (((n.get("title") or {}).get("value") or "") if isinstance(n.get("title"), dict) else "")
+    t_lots = [l for l in (n.get("lots") or ()) if isinstance(l, dict)]
+    k = extract_explicit_lot_key(t_title, None, None)
+    if not k and len(t_lots) == 1:
+        raw_lk = str(t_lots[0].get("lot_key") or "").strip()
+        if raw_lk and raw_lk.lower() not in ("1", "0", "all", "default", "unpartitioned"):
+            k = raw_lk
+    if not k:
+        return None
+    norm = LotKeyCanonicalizer.canonical_lot_key(k)
+    return norm if norm else None
+
+
+def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[dict] | None = None) -> str | None:
     """Return reopened stage ('announced'/'amended'/'candidate_published') when a strictly newer active re-tender follows an award."""
     res_dts = [
         dt
@@ -206,6 +230,12 @@ def active_retender_after_award_stage(members: list[dict]) -> str | None:
     if not res_dts:
         return None
     t_res = max(res_dts)
+    awarded_keys: set[str] = set()
+    real_lots = [l for l in (merged_lots or ()) if isinstance(l, dict) and l.get("lot_key") != "all"]
+    if len(real_lots) >= 2:
+        for l in real_lots:
+            if l.get("status") in ("awarded", "contracted"):
+                awarded_keys.add(LotKeyCanonicalizer.canonical_lot_key(str(l.get("lot_key") or "1")))
     reopen_dts: list[datetime] = []
     for m in members:
         nt = effective_member_type(m)
@@ -214,6 +244,10 @@ def active_retender_after_award_stage(members: list[dict]) -> str | None:
         mdt = valid_pub_dt(m)
         if mdt is None or mdt <= t_res:
             continue
+        if awarded_keys:
+            m_lk = _notice_explicit_lot_key_norm(m)
+            if m_lk and m_lk not in awarded_keys:
+                continue
         title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
         if REBID_TITLE_RE.search(title) or member_has_future_bid_deadline(m, t_res):
             reopen_dts.append(mdt)
@@ -268,6 +302,8 @@ def derive_lot_status(touching_notices: list[dict], lot_ending: dict | None) -> 
         term_valid = [(dt, n) for n in term_notices if (dt := valid_pub_dt(n)) is not None]
         if term_valid:
             t_end, t_end_notice = max(term_valid, key=lambda item: (item[0], str(item[1].get("id") or "")))
+            t_end_title = (((t_end_notice.get("title") or {}).get("value") or "") if isinstance(t_end_notice.get("title"), dict) else "")
+            t_end_is_rebid = bool(REBID_TITLE_RE.search(t_end_title))
             res_valid = [
                 dt
                 for n in touching_notices
@@ -279,12 +315,38 @@ def derive_lot_status(touching_notices: list[dict], lot_ending: dict | None) -> 
                 for n in touching_notices
                 if effective_member_type(n) in ACTIVE_REOPEN_TYPES
                 and (dt := valid_pub_dt(n)) is not None
-                and dt > t_end
+                and (
+                    dt > t_end
+                    or (
+                        dt == t_end
+                        and not t_end_is_rebid
+                        and bool(REBID_TITLE_RE.search(((n.get("title") or {}).get("value") or "") if isinstance(n.get("title"), dict) else ""))
+                    )
+                )
             ]
             if reopen_valid or (res_valid and max(res_valid) > t_end):
                 post_term_reopened = True
-            elif not res_valid or t_end >= max(res_valid):
+            elif not res_valid or t_end > max(res_valid):
                 return "terminated" if t_end_notice.get("notice_type") == "termination" else "failed"
+            elif res_valid and t_end == max(res_valid):
+                # Same-day untagged failure must not erase a same-day award on an explicit lot;
+                # only mark terminated/failed when the termination explicitly names a lot or is later.
+                if _notice_has_explicit_lot(t_end_notice):
+                    return "terminated" if t_end_notice.get("notice_type") == "termination" else "failed"
+                post_term_reopened = True
+        else:
+            term_obs_max = max((dt for n in term_notices if (dt := member_order_dt(n)) is not None), default=None)
+            if term_obs_max is not None:
+                if any(
+                    (
+                        (effective_member_type(n) in ACTIVE_REOPEN_TYPES and bool(REBID_TITLE_RE.search(((n.get("title") or {}).get("value") or "") if isinstance(n.get("title"), dict) else "")))
+                        or effective_member_type(n) in ("award", "contract", "acceptance")
+                    )
+                    and (dt := member_order_dt(n)) is not None
+                    and dt > term_obs_max
+                    for n in touching_notices
+                ):
+                    post_term_reopened = True
     if "acceptance" in types:
         results = {((n.get("acceptance") or {}).get("result") or "") for n in touching_notices if n.get("notice_type") == "acceptance"}
         if "failed" in results:
@@ -315,9 +377,9 @@ def derive_lot_status(touching_notices: list[dict], lot_ending: dict | None) -> 
         if award_brs and all(br.get("result_kind") == "framework_shortlist" for br in award_brs):
             return "shortlisted"
         return "awarded"
-    if "termination" in types:
+    if "termination" in types and not post_term_reopened:
         return "terminated"
-    if "failure" in types:
+    if "failure" in types and not post_term_reopened:
         return "failed"
     if "candidate" in types:
         return "candidate_published"
@@ -344,11 +406,11 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
             return "partially_accepted"
         return "accepted"
     if "contract" in types:
-        if (reopened := active_retender_after_award_stage(eff_members)) is not None:
+        if (reopened := active_retender_after_award_stage(eff_members, merged_lots=merged_lots)) is not None:
             return reopened
         return "contracted"
     if "award" in types:
-        if (reopened := active_retender_after_award_stage(eff_members)) is not None:
+        if (reopened := active_retender_after_award_stage(eff_members, merged_lots=merged_lots)) is not None:
             return reopened
         award_brs = [
             br
@@ -383,6 +445,32 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
                     for l in real_lots
                 )
                 all_real_open = all(l.get("status") == "open" for l in real_lots)
+                has_awarded_real_lot = any(
+                    l.get("status") in ("awarded", "contracted")
+                    for l in real_lots
+                )
+                open_real_lots = [l for l in real_lots if l.get("status") == "open"]
+                all_open_are_rebid = False
+                if has_awarded_real_lot and open_real_lots:
+                    all_open_are_rebid = True
+                    for ol in open_real_lots:
+                        ol_name = str(((ol.get("name") or {}).get("value") or "") if isinstance(ol.get("name"), dict) else "")
+                        if REBID_TITLE_RE.search(ol_name):
+                            continue
+                        ol_ckey = LotKeyCanonicalizer.canonical_lot_key(str(ol.get("lot_key") or ""))
+                        ol_tenders = [
+                            m for m in eff_members
+                            if effective_member_type(m) in TENDER_STAGE_TYPES
+                            and _notice_explicit_lot_key_norm(m) == ol_ckey
+                        ]
+                        if not ol_tenders or not all(
+                            REBID_TITLE_RE.search(str(((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else ""))
+                            for m in ol_tenders
+                        ):
+                            all_open_are_rebid = False
+                            break
+                if all_open_are_rebid:
+                    return "awarded"
                 if not (has_all_awarded or (all_open_echo and has_terminal_real_lot) or all_real_open):
                     award_total = Decimal("0")
                     for m in eff_members:
@@ -414,6 +502,8 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
             if m.get("notice_type") in ("termination", "failure")
             and (dt := member_order_dt(m)) is not None
         ]
+        term_notices_all = [m for m in eff_members if m.get("notice_type") in ("termination", "failure")]
+        any_valid_term_pub = any(valid_pub_dt(m) is not None for m in term_notices_all)
         if term_pairs:
             t_end = max(dt for dt, _ in term_pairs)
             t_end_obs_cands = [obs for dt, obs in term_pairs if dt == t_end and obs is not None]
@@ -423,12 +513,17 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
                 nt = effective_member_type(m)
                 if nt not in ACTIVE_REOPEN_TYPES:
                     continue
+                is_rebid_m = bool(REBID_TITLE_RE.search(((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else ""))
                 mdt = valid_pub_dt(m)
                 if mdt is None:
+                    if not any_valid_term_pub and is_rebid_m:
+                        m_ord = member_order_dt(m)
+                        if m_ord is not None and m_ord > t_end:
+                            reopened_types.add(nt)
                     continue
                 if mdt > t_end:
                     reopened_types.add(nt)
-                elif mdt.date() == t_end.date() and REBID_TITLE_RE.search(((m.get("title") or {}).get("value") or "")):
+                elif mdt.date() == t_end.date() and is_rebid_m:
                     m_obs = _instant_dt(m.get("observed_at"))
                     if mdt == t_end and m_obs is not None and t_end_obs is not None and m_obs < t_end_obs:
                         continue
@@ -539,12 +634,21 @@ def resolve_reopened_cluster_stage(
     return best_stage
 
 
+def _is_other_lot_partial_rebid(reopen_disc: str | None, seen_tender_discs: set[str], *, has_prior_award: bool) -> bool:
+    if not has_prior_award or not reopen_disc or reopen_disc in seen_tender_discs:
+        return False
+    norm = reopen_disc.split(":", 1)[1] if ":" in reopen_disc else reopen_disc
+    norm = norm.strip().lstrip("0") or "0"
+    return norm != "1"
+
+
 def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[int, list[dict]]:
     """Split chronologically sorted members at reopened termination/failure or re-tender boundaries."""
     round_start = 0
     round_idx = 0
     last_term_idx = -1
     last_term_dt: datetime | None = None
+    last_term_pub_dt: datetime | None = None
     last_term_obs: datetime | None = None
     last_award_dt: datetime | None = None
     last_tender_dt: datetime | None = None
@@ -568,19 +672,28 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
             if t_disc is None or not seen_tender_discs or t_disc in seen_tender_discs:
                 last_term_idx = idx
                 last_term_dt = mdt
+                last_term_pub_dt = pub_dt
                 last_term_obs = _instant_dt(m.get("observed_at"))
-        elif last_term_idx >= 0 and last_term_dt is not None and nt in ACTIVE_REOPEN_TYPES and pub_dt is not None:
+        elif last_term_idx >= 0 and last_term_dt is not None and nt in ACTIVE_REOPEN_TYPES and (
+            pub_dt is not None or (last_term_pub_dt is None and is_rebid and mdt is not None and mdt > last_term_dt)
+        ):
             m_obs = _instant_dt(m.get("observed_at"))
+            reopen_disc = _disc(m)
+            undated_rebid_reopen = bool(last_term_pub_dt is None and pub_dt is None and is_rebid and mdt is not None and mdt > last_term_dt)
             same_day_rebid = bool(
-                pub_dt.date() == last_term_dt.date()
+                pub_dt is not None
+                and pub_dt.date() == last_term_dt.date()
                 and is_rebid
                 and not (pub_dt == last_term_dt and m_obs is not None and last_term_obs is not None and m_obs < last_term_obs)
             )
-            if pub_dt > last_term_dt or same_day_rebid:
+            if (undated_rebid_reopen or (pub_dt is not None and pub_dt > last_term_dt) or same_day_rebid) and not _is_other_lot_partial_rebid(
+                reopen_disc, seen_tender_discs, has_prior_award=(last_award_dt is not None)
+            ):
                 round_start = last_term_idx + 1
                 round_idx += 1
                 last_term_idx = -1
                 last_term_dt = None
+                last_term_pub_dt = None
                 last_term_obs = None
                 last_award_dt = None
                 last_tender_dt = None
@@ -591,11 +704,14 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                     last_tender_dt = pub_dt
                     last_tender_title = title
                     last_tender_is_rebid = is_rebid
-                    if disc := _disc(m):
+                    if disc := reopen_disc:
                         seen_tender_discs.add(disc)
                 continue
         if nt in (TENDER_STAGE_TYPES | {"amendment", "clarification"}) and pub_dt is not None:
             disc = _disc(m)
+            other_lot_partial = _is_other_lot_partial_rebid(
+                disc, seen_tender_discs, has_prior_award=(last_award_dt is not None)
+            )
             reopened_after_tender = (
                 nt in TENDER_STAGE_TYPES
                 and last_tender_dt is not None
@@ -608,6 +724,7 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                 last_award_dt is not None
                 and pub_dt > last_award_dt
                 and (is_rebid or member_has_future_bid_deadline(m, last_award_dt))
+                and not other_lot_partial
                 and (disc is None or not seen_tender_discs or disc in seen_tender_discs)
             )
             if reopened_after_tender or reopened_after_award:

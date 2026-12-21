@@ -213,7 +213,7 @@ def test_soe_and_north_html_list_detail_and_adapter(
     cls, adapter, channel, list_html, expected_key, expected_url, detail_html,
 ):
     entry = sources.catalog(PACKS)[cls.source_id]
-    assert entry.admission == "active"
+    assert entry.admission == ("staged" if cls.source_id == "chnenergy-bidding" else "active")
     handler = entry.declaration.handler
     assert isinstance(handler, cls)
 

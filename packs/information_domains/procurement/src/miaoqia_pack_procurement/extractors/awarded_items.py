@@ -181,15 +181,29 @@ def _default_money_fn(ctx: ExtractionContext, span: Span, default_unit: str | No
 
 _TAX_EXCLUDED_RE = re.compile(r"(?:不含税|未税|除税|税前)")
 _TAX_VAT_RATE_RE = re.compile(r"(?:含\s*\d+(?:\.\d+)?\s*[%％]\s*(?:增值税|税)|(?:增值税)?税率\s*[:：]?\s*\d+(?:\.\d+)?\s*[%％])")
-_TAX_INCLUDED_RE = re.compile(r"(?:以上报价均?为?含税|报价含税|含税价?|含增值税|包税)")
+_TAX_INCLUDED_RE = re.compile(r"(?:以上报价均?为?含税|报价含税|含税总价|含税单价|含税价?|含增值税|包税)")
+_AGENCY_FEE_CTX_RE = re.compile(r"(?:代理服务费|收费标准|代理费|专家劳务报酬|服务费)")
+_PRICE_CTX_RE = re.compile(r"(?:报价|单价|总价|中标金额|成交金额|投标报价|合同金额|数据库金额)")
+_DELIVERY_SCOPE_RE = re.compile(
+    r"(?:交货期|工期[（(]交货期[)）]|质保期|免费质保|免费保修|安装调试|送货上门|上门安装|含安装|包安装|不含安装|裸机|交钥匙)[^。\n；;]{0,36}"
+)
 _BANNER_DISCRETE_UNIT_RE = re.compile(r"(?:单位|计量单位)\s*[:：]?\s*(台|套|件|个|批|盒|支|瓶|包|片|米|千克|吨|升)")
 
 
+def _is_agency_fee_tax_match(txt: str, start: int) -> bool:
+    before = txt[max(0, start - 45) : start]
+    ag_pos = max((m.end() for m in _AGENCY_FEE_CTX_RE.finditer(before)), default=-1)
+    if ag_pos < 0:
+        return False
+    pr_pos = max((m.end() for m in _PRICE_CTX_RE.finditer(before)), default=-1)
+    return ag_pos > pr_pos
+
+
 def _extract_doc_tax_regime_span(doc: Document, table_block_idx: int | None = None) -> tuple[str, Span] | None:
-    """Scan adjacent table banner/footnote blocks and general document pricing clauses for verbatim tax regime."""
+    """Scan table headers, adjacent banner/footnote blocks, and pricing clauses for verbatim tax regime."""
     if table_block_idx is not None:
         neighbor_idxs = [
-            i for i in (table_block_idx - 1, table_block_idx + 1, table_block_idx - 2)
+            i for i in (table_block_idx - 1, table_block_idx + 1, table_block_idx - 2, table_block_idx)
             if 0 <= i < len(doc.blocks)
         ]
     else:
@@ -197,7 +211,23 @@ def _extract_doc_tax_regime_span(doc: Document, table_block_idx: int | None = No
     scan_idxs = neighbor_idxs + [i for i in range(len(doc.blocks)) if i not in neighbor_idxs]
     for bi in scan_idxs:
         blk = doc.blocks[bi]
-        if not isinstance(blk, dict) or blk.get("kind") == "table":
+        if not isinstance(blk, dict):
+            continue
+        if blk.get("kind") == "table":
+            # Scan top 2 header rows only (skipping agency-fee text).
+            for r_idx, row in enumerate((blk.get("rows") or ())[:2]):
+                for c_idx, cell in enumerate(row or ()):
+                    ctxt = (cell or {}).get("text") or ""
+                    if not ctxt.strip():
+                        continue
+                    for pat, regime in (
+                        (_TAX_EXCLUDED_RE, "tax_excluded"),
+                        (_TAX_VAT_RATE_RE, "vat_rate_stated"),
+                        (_TAX_INCLUDED_RE, "tax_included"),
+                    ):
+                        if (m := pat.search(ctxt)) is not None and not _is_agency_fee_tax_match(ctxt, m.start()):
+                            sp = Span(text=m.group(0), block=bi, char_start=m.start(), char_end=m.end(), row=r_idx, col=c_idx)
+                            return regime, sp
             continue
         txt = blk.get("text") or ""
         if not txt.strip():
@@ -207,7 +237,9 @@ def _extract_doc_tax_regime_span(doc: Document, table_block_idx: int | None = No
             (_TAX_VAT_RATE_RE, "vat_rate_stated"),
             (_TAX_INCLUDED_RE, "tax_included"),
         ):
-            if m := pat.search(txt):
+            for m in pat.finditer(txt):
+                if _is_agency_fee_tax_match(txt, m.start()):
+                    continue
                 sp = Span(
                     text=m.group(0),
                     block=bi,
@@ -216,6 +248,49 @@ def _extract_doc_tax_regime_span(doc: Document, table_block_idx: int | None = No
                 )
                 return regime, sp
     return None
+
+
+def _attach_delivery_scope(
+    ctx: ExtractionContext,
+    entry: dict,
+    spans: list[Span | None],
+    *,
+    doc: Document | None = None,
+    table_block_idx: int | None = None,
+) -> None:
+    """Attach verbatim-grounded `delivery_scope` from item cells, headers, or nearby service/delivery blocks."""
+    if "delivery_scope" in entry:
+        return
+    for sp in spans:
+        if sp is None or not (sp.text or "").strip():
+            continue
+        txt = sp.text
+        if (m := _DELIVERY_SCOPE_RE.search(txt)) is not None:
+            matched = m.group(0).strip()
+            if len(matched) >= 2:
+                ds_sp = _subspan(sp, m.start(), m.end())
+                entry["delivery_scope"] = ctx.text(ds_sp, 0.9)
+                return
+    if doc is None:
+        return
+    cand_idxs = (
+        [i for i in (table_block_idx - 1, table_block_idx + 1, table_block_idx - 2, table_block_idx + 2) if 0 <= i < len(doc.blocks)]
+        if table_block_idx is not None
+        else list(range(len(doc.blocks)))
+    )
+    for bi in cand_idxs:
+        blk = doc.blocks[bi]
+        if not isinstance(blk, dict) or blk.get("kind") == "table":
+            continue
+        txt = blk.get("text") or ""
+        if not txt.strip():
+            continue
+        if (m := _DELIVERY_SCOPE_RE.search(txt)) is not None:
+            val = m.group(0).strip()
+            if 2 <= len(val) <= 60:
+                sp = Span(text=val, block=bi, char_start=m.start(), char_end=m.end())
+                entry["delivery_scope"] = ctx.text(sp, 0.85)
+                return
 
 
 def _attach_tax_regime(
@@ -401,6 +476,7 @@ def extract_table_awarded_item(
         if ci < len(row) and any(k in (htxt or "") for k in ("税", "备注", "说明")):
             tax_candidate_spans.append(row[ci])
     _attach_tax_regime(ctx, entry, tax_candidate_spans, doc=doc_for_tax, table_block_idx=table_block_idx)
+    _attach_delivery_scope(ctx, entry, tax_candidate_spans + [item_cell, raw_model_cell], doc=doc_for_tax, table_block_idx=table_block_idx)
     return entry
 
 
@@ -750,6 +826,7 @@ def _assemble_kv_item(
         if (pair := fields.get(k)) is not None:
             tax_spans.extend([pair[0], pair[1]])
     _attach_tax_regime(ctx, entry, tax_spans, doc=doc)
+    _attach_delivery_scope(ctx, entry, tax_spans + [name_sp, spec_for_unit_span], doc=doc)
     return entry
 
 

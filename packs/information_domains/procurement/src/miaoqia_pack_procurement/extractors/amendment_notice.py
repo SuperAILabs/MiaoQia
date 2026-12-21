@@ -147,7 +147,7 @@ def _is_substantive_amendment_text(raw: str | None) -> bool:
 
 class AmendmentNoticeExtractor:
     id = "proc.amendment-notice"
-    version = "0.1.11"
+    version = "0.1.12"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
@@ -206,6 +206,17 @@ class AmendmentNoticeExtractor:
                 "field_path": "/max_price",
                 "after": copy.deepcopy(amended_max_price),
                 "prov": copy.deepcopy(amended_max_price["prov"]),
+            })
+        repl_brs, disq_changes = self._candidate_amendment_bid_results(doc, ctx, title_span.text, lot_key=lot_key)
+        if disq_changes:
+            changes.extend(disq_changes)
+        if repl_brs:
+            lot_entry["bid_results"] = repl_brs
+            changes.append({
+                "id": ctx.new_id("amd", lot_key, "bid_results"),
+                "field_path": "/lots/0/bid_results",
+                "after": copy.deepcopy(repl_brs),
+                "prov": copy.deepcopy(repl_brs[0]["bidder"]["prov"]),
             })
         if not changes:
             self._section_body_changes(doc, ctx, lot_key, changes, summary_span)
@@ -664,3 +675,160 @@ class AmendmentNoticeExtractor:
                 "after": after_txt,
                 "prov": copy.deepcopy(after_txt["prov"]),
             })
+
+    @staticmethod
+    def _candidate_amendment_bid_results(
+        doc: Document,
+        ctx: ExtractionContext,
+        title: str,
+        *,
+        lot_key: str = "1",
+    ) -> tuple[list[dict], list[dict]]:
+        """Extract schema-valid replacement ranked candidates and disqualified-candidate changes."""
+        if not re.search(r"(?:中标候选人|评标结果|中标结果|成交结果).*(?:更正|变更|修正)", title or ""):
+            return [], []
+        _rank_map = {"一": 1, "1": 1, "二": 2, "2": 2, "三": 3, "3": 3, "四": 4, "4": 4, "五": 5, "5": 5}
+        _org_suf = r"(?:有限责任公司|股份有限公司|集团有限公司|有限公司|研究院|设计院|研究所|事务所)"
+        _disq_re = re.compile(
+            rf"(?:原?第[一二三四五1-5]中标候选人[：:\s]*)([\u4e00-\u9fa5A-Za-z0-9()（）]{{4,48}}?{_org_suf})"
+            r"[^。\n；;]{0,60}?(?:取消|废除|撤销|丧失)[^。\n；;]{0,20}?(?:中标候选人|中标)资格"
+            rf"|([\u4e00-\u9fa5A-Za-z0-9()（）]{{4,48}}?{_org_suf})"
+            r"[^。\n；;]{0,60}?(?:取消|废除|撤销|丧失)[^。\n；;]{0,20}?(?:中标候选人|中标)资格"
+        )
+        _lead_noise_re = re.compile(r"^(?:经核实[，,：:\s]*)?(?:原?第[一二三四五1-5]中标候选人[：:\s]*|取消[，,：:\s]*)")
+        _repl_re = re.compile(
+            rf"第([一二三四五1-5])中标候选人[：:\s]*([\u4e00-\u9fa5A-Za-z0-9()（）]{{4,48}}?{_org_suf})"
+        )
+        _disq_seen: set[str] = set()
+        _repl_by_name: dict[str, dict] = {}
+        repl_out: list[dict] = []
+        disq_changes: list[dict] = []
+
+        for b in doc.blocks:
+            if b["kind"] == "table":
+                continue
+            txt = b.get("text") or ""
+            if not txt.strip():
+                continue
+            unit = TextUnit(txt, b["index"])
+            for dm in _disq_re.finditer(txt):
+                grp = 1 if dm.group(1) is not None else 2
+                raw_nm = dm.group(grp)
+                s_idx = dm.start(grp)
+                e_idx = dm.end(grp)
+                while (lm := _lead_noise_re.match(raw_nm)) is not None and lm.end() > 0:
+                    s_idx += lm.end()
+                    raw_nm = raw_nm[lm.end():]
+                nm = raw_nm.strip()
+                if nm != raw_nm:
+                    lead_ws = len(raw_nm) - len(raw_nm.lstrip())
+                    s_idx += lead_ws
+                    e_idx = s_idx + len(nm)
+                if nm in _disq_seen or len(nm) < 4:
+                    continue
+                _disq_seen.add(nm)
+                sp = unit.span(s_idx, e_idx)
+                bidder_org = ctx.org(sp)
+                disq_changes.append({
+                    "id": ctx.new_id("amd", lot_key, "disq", nm),
+                    "field_path": "/lots/0/bid_results",
+                    "before": {
+                        "bidder": bidder_org,
+                        "status": "disqualified",
+                    },
+                    "prov": copy.deepcopy(bidder_org["prov"]),
+                })
+            # Extract replacement rankings from sentences announcing the updated order (skip '原第...').
+            if "取消" in txt and ("依次为" in txt or "现为" in txt or "变更为" in txt or "调整为" in txt or "更正为" in txt):
+                tail_idx = max(txt.find("依次为"), txt.find("现为"), txt.find("变更为"), txt.find("调整为"), txt.find("更正为"))
+                sub_txt = txt[tail_idx:]
+                for rm in _repl_re.finditer(sub_txt):
+                    rk = _rank_map.get(rm.group(1))
+                    nm = rm.group(2).strip()
+                    if rk is None or nm in _disq_seen or nm in _repl_by_name:
+                        continue
+                    sp = unit.span(tail_idx + rm.start(2), tail_idx + rm.end(2))
+                    entry = {
+                        "id": ctx.new_id("bdr", lot_key, "cand", str(rk), nm),
+                        "stage": "candidate",
+                        "rank": rk,
+                        "bidder": ctx.org(sp),
+                    }
+                    _repl_by_name[nm] = entry
+                    repl_out.append(entry)
+            elif "依次为" in txt or ("更正后" in txt and "中标候选人" in txt) or ("现更正为" in txt and "中标候选人" in txt):
+                for rm in _repl_re.finditer(txt):
+                    if rm.start() > 0 and txt[rm.start() - 1] == "原":
+                        continue
+                    rk = _rank_map.get(rm.group(1))
+                    nm = rm.group(2).strip()
+                    if rk is None or nm in _disq_seen or nm in _repl_by_name:
+                        continue
+                    sp = unit.span(rm.start(2), rm.end(2))
+                    entry = {
+                        "id": ctx.new_id("bdr", lot_key, "cand", str(rk), nm),
+                        "stage": "candidate",
+                        "rank": rk,
+                        "bidder": ctx.org(sp),
+                    }
+                    _repl_by_name[nm] = entry
+                    repl_out.append(entry)
+
+        # Attach prices (or new candidates) from accompanying KV candidate tables.
+        for b in doc.blocks:
+            if b["kind"] != "table":
+                continue
+            rows = b.get("rows") or []
+            cur_rank: int | None = None
+            cur_name: str | None = None
+            cur_name_sp: Span | None = None
+            cur_price_sp: Span | None = None
+
+            def _flush_kv() -> None:
+                if not cur_name or cur_name in _disq_seen or cur_name_sp is None:
+                    return
+                if cur_name in _repl_by_name:
+                    if cur_price_sp is not None and "price" not in _repl_by_name[cur_name]:
+                        if (pm := ctx.money(cur_price_sp)) is not None:
+                            _repl_by_name[cur_name]["price"] = pm
+                            _repl_by_name[cur_name]["price_kind"] = "total"
+                            _repl_by_name[cur_name]["price_kind_prov"] = copy.deepcopy(pm["prov"])
+                elif cur_rank is not None:
+                    entry: dict = {
+                        "id": ctx.new_id("bdr", lot_key, "cand", str(cur_rank), cur_name),
+                        "stage": "candidate",
+                        "rank": cur_rank,
+                        "bidder": ctx.org(cur_name_sp),
+                    }
+                    if cur_price_sp is not None and (pm := ctx.money(cur_price_sp)) is not None:
+                        entry["price"] = pm
+                        entry["price_kind"] = "total"
+                        entry["price_kind_prov"] = copy.deepcopy(pm["prov"])
+                    _repl_by_name[cur_name] = entry
+                    repl_out.append(entry)
+
+            for r_idx, row in enumerate(rows):
+                cells = [
+                    (c_idx, (c or {}).get("text", "").strip())
+                    for c_idx, c in enumerate(row)
+                    if (c or {}).get("text", "").strip()
+                ]
+                for idx_pos, (c_idx, ctxt) in enumerate(cells):
+                    compact = re.sub(r"\s+", "", ctxt)
+                    if (rm_h := re.fullmatch(r"第([一二三四五1-5])中标候选人", compact)) is not None:
+                        _flush_kv()
+                        cur_rank = _rank_map.get(rm_h.group(1))
+                        cur_name = None
+                        cur_name_sp = None
+                        cur_price_sp = None
+                    elif compact in ("单位名称", "投标人名称", "中标候选人名称") and idx_pos + 1 < len(cells):
+                        nc_idx, n_val = cells[idx_pos + 1]
+                        if len(n_val) >= 4:
+                            cur_name = n_val
+                            cur_name_sp = Span(text=n_val, block=b["index"], char_start=0, char_end=len(n_val), row=r_idx, col=nc_idx)
+                    elif compact in ("投标总价", "投标报价", "报价") and idx_pos + 1 < len(cells):
+                        pc_idx, p_val = cells[idx_pos + 1]
+                        if parse_money(p_val) is not None:
+                            cur_price_sp = Span(text=p_val, block=b["index"], char_start=0, char_end=len(p_val), row=r_idx, col=pc_idx)
+            _flush_kv()
+        return repl_out, disq_changes

@@ -2210,3 +2210,183 @@ def test_ws_r32_3_lifecycle_rebid_lot_overlap_and_sku_cartesian():
     )
     c_rows = extract_award_lines(f_disq, source_id="zhejiang-ggzy", cluster_id="pcl_disq")
     assert [r["winner_name"] for r in c_rows] == ["合格公司"]
+
+
+def test_pre_r32_same_day_other_lot_rebid_and_candidate_amendment():
+    from miaoqia.domain_intelligence.application.projects import _collect_group_project_lots
+    from miaoqia.domain_intelligence.domain.lifecycle import split_active_round_for
+
+    ev_w = ids.new("ev")
+    day1 = datetime(2026, 12, 11, 0, 0, tzinfo=timezone.utc)
+    day2 = datetime(2026, 12, 17, 0, 0, tzinfo=timezone.utc)
+
+    # 1A) Same-day untagged failure + lot 1 award + later (二次)02包 tender:
+    #     lot 1 award stays active & awarded; failure suppressed; lot 2 stays open in same round.
+    f_fail = _base_fact(notice_type="failure", title="某公园保安服务废标公告")
+    f_aw1 = _base_fact(
+        notice_type="award",
+        title="某公园保安服务公开招标中标公告",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "兴保特卫保安有限公司", "prov": {"evidence_ref": ev_w}},
+                "price": {"value": "1437230", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+            }],
+        }],
+    )
+    f_r2_l2 = _base_fact(
+        notice_type="tender",
+        title="某公园保安服务(二次)02包公开招标公告",
+        lots=[{"lot_key": "2", "name": {"value": "02包", "prov": {"evidence_ref": ev_w}}}],
+    )
+    rows = (
+        [{**r, "published_at": day1, "observed_at": day1, "title": f_fail["title"]["value"]} for r in extract_award_lines(f_fail, source_id="hebei-ccgp", cluster_id="pcl_hb")]
+        + [{**r, "published_at": day1, "observed_at": day1, "title": f_aw1["title"]["value"]} for r in extract_award_lines(f_aw1, source_id="hebei-ccgp", cluster_id="pcl_hb")]
+        + [{**r, "published_at": day2, "observed_at": day2, "title": f_r2_l2["title"]["value"]} for r in extract_award_lines(f_r2_l2, source_id="hebei-ccgp", cluster_id="pcl_hb")]
+    )
+    resolved = {r["fact_id"]: r for r in resolve_cluster_line_activity(rows)}
+    assert resolved[f_aw1["id"]]["is_project_active"] is True
+    assert resolved[f_fail["id"]]["is_project_active"] is False
+    assert resolved[f_fail["id"]]["superseded_reason"] == "other_lot_rebid_or_untagged_same_day"
+
+    _, active_round = split_active_round_for(
+        [
+            {**f_fail, "published_at": day1.isoformat(), "observed_at": day1.isoformat()},
+            {**f_aw1, "published_at": day1.isoformat(), "observed_at": day1.isoformat()},
+            {**f_r2_l2, "published_at": day2.isoformat(), "observed_at": day2.isoformat()},
+        ],
+        extract_lot_disc=lambda m: "lot:2" if "02包" in (m.get("title") or {}).get("value", "") else None,
+    )
+    assert any(m["id"] == f_aw1["id"] for m in active_round)
+    assert any(m["id"] == f_r2_l2["id"] for m in active_round)
+
+    # 1B) Schema-valid candidate amendment supersedes stale candidate list & drops disqualified bidder
+    f_cand = _base_fact(
+        notice_type="candidate",
+        title="某技改工程中标候选人公示",
+        lots=[{
+            "lot_key": "1",
+            "name": {"value": "技改工程施工标段", "prov": {"evidence_ref": ev_w}},
+            "bid_results": [
+                {
+                    "stage": "candidate",
+                    "rank": 1,
+                    "bidder": {"name_raw": "广西建港建设集团有限公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "11226643.67", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "price_kind": "total",
+                    "price_kind_prov": {"evidence_ref": ev_w},
+                },
+                {"stage": "candidate", "rank": 2, "bidder": {"name_raw": "广西柳地建设有限公司", "prov": {"evidence_ref": ev_w}}},
+                {"stage": "candidate", "rank": 3, "bidder": {"name_raw": "广西瑞宏建设集团有限公司", "prov": {"evidence_ref": ev_w}}},
+            ],
+        }],
+    )
+    f_amd = _base_fact(
+        notice_type="amendment",
+        title="某技改工程中标候选人更正公告",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [
+                {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "广西建港建设集团有限公司", "prov": {"evidence_ref": ev_w}}},
+                {"stage": "candidate", "rank": 2, "bidder": {"name_raw": "广西瑞宏建设集团有限公司", "prov": {"evidence_ref": ev_w}}},
+                {
+                    "stage": "candidate",
+                    "rank": 3,
+                    "bidder": {"name_raw": "广西市政工程集团有限公司", "prov": {"evidence_ref": ev_w}},
+                    "price": {"value": "11199172.22", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+                    "price_kind": "total",
+                    "price_kind_prov": {"evidence_ref": ev_w},
+                },
+            ],
+        }],
+    )
+    f_amd["amendment"] = {
+        "changes": [
+            {
+                "id": ids.new("amd"),
+                "field_path": "/lots/0/bid_results",
+                "before": {
+                    "bidder": {"name_raw": "广西柳地建设有限公司", "prov": {"evidence_ref": ev_w}},
+                    "status": "disqualified",
+                },
+                "prov": {"evidence_ref": ev_w},
+            }
+        ],
+    }
+    c_rows = (
+        [{**r, "published_at": day1, "observed_at": day1, "title": f_cand["title"]["value"]} for r in extract_award_lines(f_cand, source_id="guangxi-ggzy", cluster_id="pcl_lz")]
+        + [{**r, "published_at": day2, "observed_at": day2, "title": f_amd["title"]["value"]} for r in extract_award_lines(f_amd, source_id="guangxi-ggzy", cluster_id="pcl_lz")]
+    )
+    c_res = resolve_cluster_line_activity(c_rows)
+    active_cands = {r["winner_name"] for r in c_res if r["is_project_active"]}
+    assert active_cands == {"广西建港建设集团有限公司", "广西市政工程集团有限公司", "广西瑞宏建设集团有限公司"}
+    assert all(r["winner_name"] != "广西柳地建设有限公司" for r in c_res if r["is_project_active"])
+
+    lots_out, _, _ = _collect_group_project_lots(
+        [
+            {**f_cand, "published_at": day1.isoformat(), "observed_at": day1.isoformat()},
+            {**f_amd, "published_at": day2.isoformat(), "observed_at": day2.isoformat()},
+        ],
+        "pp_test_lz",
+        0,
+    )
+    assert lots_out
+    lot_cands = lots_out[0].get("candidates") or []
+    by_name = {c["bidder"]["name_raw"]: c for c in lot_cands}
+    assert "广西柳地建设有限公司" not in by_name
+    assert set(by_name) == {"广西建港建设集团有限公司", "广西瑞宏建设集团有限公司", "广西市政工程集团有限公司"}
+    assert by_name["广西建港建设集团有限公司"]["rank"] == 1
+    assert by_name["广西建港建设集团有限公司"]["price"]["value"] == "11226643.67"
+    assert by_name["广西瑞宏建设集团有限公司"]["rank"] == 2
+    assert by_name["广西市政工程集团有限公司"]["rank"] == 3
+    assert by_name["广西市政工程集团有限公司"]["price"]["value"] == "11199172.22"
+
+    # 1C) Exact pp_01M9HGP... scenario: failure with non-empty lot.name precedes same-day lot-1 award + later 02包 rebid
+    from miaoqia.domain_intelligence.domain.lifecycle import compute_project_stage, derive_lot_status, split_active_round
+
+    f_fail_named = _base_fact(
+        notice_type="failure",
+        title="石家庄市中央绿色体育公园2027年保安社会化服务废标公告",
+        lots=[{"lot_key": "1", "name": {"value": "石家庄市中央绿色体育公园2027年保安社会化服务", "prov": {"evidence_ref": ev_w}}}],
+    )
+    hgp_members = [
+        {**f_fail_named, "published_at": day1.isoformat(), "observed_at": day1.isoformat()},
+        {**f_aw1, "published_at": day1.isoformat(), "observed_at": day1.isoformat()},
+        {**f_r2_l2, "published_at": day2.isoformat(), "observed_at": day2.isoformat()},
+    ]
+    hgp_lots, _, _ = _collect_group_project_lots(hgp_members, "pp_test_hgp", 0)
+    hgp_by_key = {str(l["lot_key"]): l for l in hgp_lots}
+    assert hgp_by_key["1"]["status"] == "awarded"
+    assert hgp_by_key["1"]["winners"][0]["bidder"]["name_raw"] == "兴保特卫保安有限公司"
+    assert hgp_by_key["2"]["status"] == "open"
+    assert compute_project_stage(hgp_members, merged_lots=hgp_lots) == "awarded"
+
+    # 1D) Exact pp_01M9EVW... scenario: undated failure + later undated （二次） tender
+    obs1 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    obs2 = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
+    f_evw_fail = _base_fact(notice_type="failure", title="某单位软硬件维保项目终止公告")
+    f_evw_r2 = _base_fact(notice_type="tender", title="某单位软硬件维保项目（二次）竞争性磋商公告")
+    f_evw_fail.pop("published_at", None)
+    f_evw_r2.pop("published_at", None)
+    evw_members = [
+        {**f_evw_fail, "observed_at": obs1.isoformat()},
+        {**f_evw_r2, "observed_at": obs2.isoformat()},
+    ]
+    _, evw_active = split_active_round(evw_members)
+    assert [m["id"] for m in evw_active] == [f_evw_r2["id"]]
+    assert derive_lot_status(evw_members, {"ending_type": "failed_bid"}) == "open"
+    assert compute_project_stage(evw_members) == "announced"
+
+    # 1E) Exact pp_01M9CXQ... scenario: same-day failure + same-day （二次） tender
+    f_cxq_fail = _base_fact(notice_type="failure", title="某政府机关食堂服务项目废标公告")
+    f_cxq_r2 = _base_fact(notice_type="tender", title="某政府机关食堂服务项目（二次）公开招标公告")
+    cxq_members = [
+        {**f_cxq_fail, "published_at": day1.isoformat(), "observed_at": obs1.isoformat()},
+        {**f_cxq_r2, "published_at": day1.isoformat(), "observed_at": obs2.isoformat()},
+    ]
+    assert derive_lot_status(cxq_members, {"ending_type": "failed_bid"}) == "open"
+    assert compute_project_stage(cxq_members) == "announced"
+
