@@ -3222,6 +3222,52 @@ func TestEnrichSummaryFromLotsAnnotatesExistingDerivedSumWithoutMutation(t *test
 	}
 }
 
+func TestTimelineCollapseKeepsDistinctAwardsSeparate(t *testing.T) {
+	t.Parallel()
+
+	ts1 := time.Date(2026, 12, 21, 11, 7, 0, 0, time.UTC)
+	ts2 := time.Date(2026, 12, 21, 11, 43, 0, 0, time.UTC)
+	n1 := &fact{
+		raw: map[string]any{
+			"notice_type":  "award",
+			"title":        map[string]any{"value": "深圳市司法局智慧法治软件开发服务项目（2026年）中标（成交）结果公告"},
+			"published_at": map[string]any{"value": ts1.Format(time.RFC3339)},
+			"award_amount": map[string]any{"value": "2600000", "currency": "CNY"},
+			"lots": []any{
+				map[string]any{
+					"lot_key": "1",
+					"bid_results": []any{
+						map[string]any{"is_winner": true, "bidder": map[string]any{"name_raw": "中国联合网络通信有限公司深圳市分公司"}},
+					},
+				},
+			},
+		},
+	}
+	n2 := &fact{
+		raw: map[string]any{
+			"notice_type":  "award",
+			"title":        map[string]any{"value": "深圳市司法局智慧法治软件开发服务项目（2026年）中标（成交）结果公告"},
+			"published_at": map[string]any{"value": ts2.Format(time.RFC3339)},
+			"award_amount": map[string]any{"value": "4686600", "currency": "CNY"},
+			"lots": []any{
+				map[string]any{
+					"lot_key": "1",
+					"bid_results": []any{
+						map[string]any{"is_winner": true, "bidder": map[string]any{"name_raw": "广东亿迅科技有限公司"}},
+					},
+				},
+			},
+		},
+	}
+	tc := newTimelineCollapseIndex()
+	if idx1, _, _ := tc.accept("ntc_1", n1); idx1 >= 0 {
+		t.Fatalf("expected first award not collapsed, got %d", idx1)
+	}
+	if idx2, _, _ := tc.accept("ntc_2", n2); idx2 >= 0 {
+		t.Fatalf("expected distinct-winner/amount award not collapsed into first, got %d", idx2)
+	}
+}
+
 func TestM3GatewayMirrorWinnersContractSynthAndTimelineParity(t *testing.T) {
 	t.Parallel()
 

@@ -1482,6 +1482,84 @@ type timelineGroupMeta struct {
 	effTime       time.Time
 	hasEffTime    bool
 	authDup       bool
+	winnerKeys    map[string]bool
+	awardAmt      *big.Rat
+}
+
+func extractTimelineWinnerKeys(raw map[string]any) map[string]bool {
+	out := map[string]bool{}
+	if raw == nil {
+		return out
+	}
+	if lots, ok := raw["lots"].([]any); ok {
+		for _, li := range lots {
+			lot, ok := li.(map[string]any)
+			if !ok {
+				continue
+			}
+			brs, _ := lot["bid_results"].([]any)
+			for _, bi := range brs {
+				br, ok := bi.(map[string]any)
+				if !ok {
+					continue
+				}
+				if iw, okIW := br["is_winner"].(bool); okIW && !iw {
+					continue
+				}
+				if b, okB := br["bidder"].(map[string]any); okB {
+					if nm, _ := b["name_raw"].(string); strings.TrimSpace(nm) != "" {
+						out[strings.TrimSpace(nm)] = true
+					}
+				}
+			}
+		}
+	}
+	if ctr, ok := raw["contract"].(map[string]any); ok {
+		if s, okS := ctr["supplier"].(map[string]any); okS {
+			if nm, _ := s["name_raw"].(string); strings.TrimSpace(nm) != "" {
+				out[strings.TrimSpace(nm)] = true
+			}
+		}
+	}
+	return out
+}
+
+func timelineAwardNoticesConflict(g *timelineGroupMeta, nt string, curWinners map[string]bool, curAmt *big.Rat) bool {
+	if nt != "award" && nt != "contract" {
+		return false
+	}
+	if len(g.winnerKeys) > 0 && len(curWinners) > 0 {
+		shared := false
+		for k := range curWinners {
+			if g.winnerKeys[k] {
+				shared = true
+				break
+			}
+		}
+		if !shared {
+			return true
+		}
+	}
+	if g.awardAmt != nil && curAmt != nil && g.awardAmt.Sign() > 0 && curAmt.Sign() > 0 {
+		diff := new(big.Rat).Sub(g.awardAmt, curAmt)
+		if diff.Sign() < 0 {
+			diff.Neg(diff)
+		}
+		maxVal := g.awardAmt
+		if curAmt.Cmp(maxVal) > 0 {
+			maxVal = curAmt
+		}
+		// Tol: max(1 CNY, 0.5%)
+		tol := new(big.Rat).Mul(maxVal, big.NewRat(5, 1000))
+		one := big.NewRat(1, 1)
+		if tol.Cmp(one) < 0 {
+			tol = one
+		}
+		if diff.Cmp(tol) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 type timelineCollapseIndex struct {
@@ -1515,11 +1593,28 @@ func (tc *timelineCollapseIndex) accept(noticeID string, n *fact) (int, bool, st
 		lotSig = timelineExplicitLotSig(n.raw)
 	}
 	ts, hasTs := factEffectiveTime(n)
+	curWinners := extractTimelineWinnerKeys(n.raw)
+	var curAwardAmt *big.Rat
+	if nt == "award" || nt == "contract" {
+		if awMap, ok := extractNoticeMoney(n.raw, "award_amount"); ok {
+			if r, _, okR := moneyRatAndCurrency(awMap); okR {
+				curAwardAmt = r
+			}
+		} else if ctr, ok := n.raw["contract"].(map[string]any); ok {
+			if am, okA := ctr["amount"].(map[string]any); okA {
+				if r, _, okR := moneyRatAndCurrency(am); okR {
+					curAwardAmt = r
+				}
+			}
+		}
+	}
 
 	matchedIdx := -1
 	if hasDK {
 		if idx, seen := tc.keyToIdx[dk]; seen {
-			matchedIdx = idx
+			if !timelineAwardNoticesConflict(&tc.groups[idx], nt, curWinners, curAwardAmt) {
+				matchedIdx = idx
+			}
 		}
 	}
 	if matchedIdx < 0 && nt != "" {
@@ -1529,7 +1624,7 @@ func (tc *timelineCollapseIndex) accept(noticeID string, n *fact) (int, bool, st
 				continue
 			}
 			sameNormTitle := normTitle != "" && g.normTitle != "" && utf8.RuneCountInString(normTitle) >= 6 && g.normTitle == normTitle
-			nearWindow := sameNormTitle && hasTs && g.hasEffTime && math.Abs(ts.Sub(g.effTime).Hours()) <= 72.0
+			nearWindow := sameNormTitle && hasTs && g.hasEffTime && math.Abs(ts.Sub(g.effTime).Hours()) <= 72.0 && !timelineAwardNoticesConflict(g, nt, curWinners, curAwardAmt)
 			authDupMatch := (isAuthDup || g.authDup) && (sameNormTitle || (clusterID != "" && g.clusterID == clusterID))
 			if nearWindow || authDupMatch {
 				matchedIdx = g.idx
@@ -1567,6 +1662,8 @@ func (tc *timelineCollapseIndex) accept(noticeID string, n *fact) (int, bool, st
 		effTime:       ts,
 		hasEffTime:    hasTs,
 		authDup:       isAuthDup,
+		winnerKeys:    curWinners,
+		awardAmt:      curAwardAmt,
 	})
 	return -1, false, ""
 }
@@ -2536,7 +2633,7 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 	for i := len(members) - 1; i >= 0; i-- {
 		n := members[i]
 		nTitle := dpTextVal(n.raw["title"])
-		if _, hasMP := item["max_price"]; !hasMP {
+		if _, hasMP := item["max_price"]; !hasMP && len(ppLotsSlice) < 2 {
 			if mp, ok := n.raw["max_price"].(map[string]any); ok {
 				item["max_price"] = mp
 			} else if rawLots, _ := n.raw["lots"].([]any); len(rawLots) == 1 {

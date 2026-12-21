@@ -543,6 +543,11 @@ func winnerActiveFilters(mode api.PublicDedupMode, query api.PublicQuery) []any 
 	if query.ConsortiumRole != "" {
 		filters = append(filters, term("winner_entries.consortium_role", query.ConsortiumRole))
 	}
+	if query.Brand != "" {
+		if aliases := ExpandBrandAliases(query.Brand, false); len(aliases) > 0 {
+			filters = append(filters, map[string]any{"terms": map[string]any{"winner_entries.brands": aliases}})
+		}
+	}
 	return filters
 }
 
@@ -588,6 +593,11 @@ func analyticsPrimaryDedupRole(mode api.PublicDedupMode, _ api.PublicAmountField
 		if q.NoticeType != "" || len(q.NoticeTypes) > 0 || q.ProjectStage != "" || len(q.ProjectStages) > 0 ||
 			q.AuthorizationRequired != nil || q.ConsortiumAllowed != nil || q.SMEReserved != nil ||
 			q.From != nil || q.Before != nil ||
+			q.MinBudgetCNY != nil || q.MaxBudgetCNY != nil ||
+			q.MinMaxPriceCNY != nil || q.MaxMaxPriceCNY != nil ||
+			q.MinAwardCNY != nil || q.MaxAwardCNY != nil ||
+			q.MinAmountCNY != nil || q.MaxAmountCNY != nil ||
+			q.Text != "" || len(q.KeywordsAny) > 0 || len(q.KeywordsAll) > 0 || len(q.TitleKeywords) > 0 ||
 			len(q.ExcludeCategories) > 0 || len(q.ExcludeMethods) > 0 || len(q.ExcludeProjectStages) > 0 ||
 			len(q.ExcludeKeywords) > 0 || (q.ExcludeSMEReserved != nil && *q.ExcludeSMEReserved) {
 			return "stage_rep"

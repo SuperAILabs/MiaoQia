@@ -291,6 +291,7 @@ type PublicWinnerEntry struct {
 	ProRataAmountCNY *float64 `json:"pro_rata_amount_cny,omitempty"`
 	BudgetCNY        *float64 `json:"budget_cny,omitempty"`
 	MaxPriceCNY      *float64 `json:"max_price_cny,omitempty"`
+	Brands           []string `json:"brands,omitempty"`
 }
 
 // PublicBuyerEntity represents a normalized split joint buyer row indexed in OpenSearch.

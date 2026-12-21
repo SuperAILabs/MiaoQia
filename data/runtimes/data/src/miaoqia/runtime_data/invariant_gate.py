@@ -815,6 +815,66 @@ def check_inv02_clustering_hygiene(
         stage_al_conflicts = find_project_stage_award_line_conflicts(
             conn, excluded_sources=excluded_sources, limit=25,
         )
+        excl_arr = sorted(excluded_sources)
+        active_cluster_multi_project_rows = conn.execute(
+            text("""
+                SELECT m.cluster_id, COUNT(DISTINCT c.project_id) AS pp_cnt
+                FROM dom_project_cluster_members m
+                JOIN dom_proc_notices_current c ON c.fact_id = m.fact_id
+                WHERE c.project_id IS NOT NULL
+                  AND NOT (c.source_id = ANY(:excl))
+                GROUP BY m.cluster_id
+                HAVING COUNT(DISTINCT c.project_id) > 1
+                ORDER BY pp_cnt DESC, m.cluster_id ASC
+                LIMIT 25
+            """),
+            {"excl": excl_arr},
+        ).all()
+        active_cluster_multi_project_count = int(
+            conn.execute(
+                text("""
+                    SELECT COUNT(*) FROM (
+                        SELECT m.cluster_id
+                        FROM dom_project_cluster_members m
+                        JOIN dom_proc_notices_current c ON c.fact_id = m.fact_id
+                        WHERE c.project_id IS NOT NULL
+                          AND NOT (c.source_id = ANY(:excl))
+                        GROUP BY m.cluster_id
+                        HAVING COUNT(DISTINCT c.project_id) > 1
+                    ) t
+                """),
+                {"excl": excl_arr},
+            ).scalar_one()
+        )
+        cluster_stage_desync_notices = int(
+            conn.execute(
+                text("""
+                    SELECT COUNT(*)
+                    FROM dom_project_cluster_members m
+                    JOIN dom_project_clusters pcl ON pcl.cluster_id = m.cluster_id
+                    JOIN dom_proc_notices_current c ON c.fact_id = m.fact_id
+                    WHERE pcl.cluster_stage IS NOT NULL
+                      AND NOT (c.source_id = ANY(:excl))
+                      AND c.project_stage IS DISTINCT FROM pcl.cluster_stage
+                """),
+                {"excl": excl_arr},
+            ).scalar_one()
+        )
+        cluster_stage_desync_lines = int(
+            conn.execute(
+                text("""
+                    SELECT COUNT(*)
+                    FROM dom_award_lines al
+                    JOIN dom_project_clusters pcl ON pcl.cluster_id = al.cluster_id
+                    WHERE pcl.cluster_stage IS NOT NULL
+                      AND (al.is_project_active OR al.is_stage_active)
+                      AND NOT (al.source_id = ANY(:excl))
+                      AND al.project_stage IS DISTINCT FROM pcl.cluster_stage
+                """),
+                {"excl": excl_arr},
+            ).scalar_one()
+        )
+        cluster_stage_desync_count = cluster_stage_desync_notices + cluster_stage_desync_lines
 
     passed = (
         unclustered == 0
@@ -825,6 +885,8 @@ def check_inv02_clustering_hygiene(
         and not stuck_award_announced
         and not winner_leaks
         and not stage_al_conflicts
+        and active_cluster_multi_project_count == 0
+        and cluster_stage_desync_count == 0
     )
     return {
         "id": "INV-02",
@@ -845,12 +907,20 @@ def check_inv02_clustering_hygiene(
             "multi_member_clusters": multi_stage_clusters,
             "orphan_active_projects": orphan_active_projects,
             "stuck_award_announced_projects": len(stuck_award_announced),
+            "active_cluster_multi_project_count": active_cluster_multi_project_count,
+            "cluster_stage_desync_notices": cluster_stage_desync_notices,
+            "cluster_stage_desync_lines": cluster_stage_desync_lines,
+            "cluster_stage_desync_count": cluster_stage_desync_count,
         },
         "samples": {
             "cross_scope_merges": cross_scope_merges,
             "high_entropy_code_splits": high_entropy_splits,
             "high_entropy_code_project_splits": high_entropy_project_splits,
             "stuck_award_announced_projects": stuck_award_announced[:20],
+            "active_cluster_multi_projects": [
+                {"cluster_id": str(r[0]), "pp_count": int(r[1])}
+                for r in active_cluster_multi_project_rows
+            ],
         },
     }
 

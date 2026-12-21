@@ -87,7 +87,12 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str) -> dict | No
         conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :cid"), {"cid": cluster_id})
         return None
     all_sources = frozenset(m["source_id"] for m in members)
-    elected = elect_cluster_representatives(members, all_sources)
+    from .source_catalog import load_default_excluded_sources
+
+    excluded = load_default_excluded_sources()
+    admitted_sources = frozenset(s for s in all_sources if s not in excluded)
+    eff_sources = admitted_sources if admitted_sources else all_sources
+    elected = elect_cluster_representatives(members, eff_sources)
     member_cnt = len(members)
     has_he = any(bool(m["code_high_entropy"]) for m in members)
     scopes = {m["scope"] for m in members if m.get("scope")}

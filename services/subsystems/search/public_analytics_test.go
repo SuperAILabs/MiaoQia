@@ -1370,3 +1370,18 @@ func TestAnalyticsPrimaryDedupRoleProjectStagesPlural(t *testing.T) {
 		t.Fatalf("expected unfiltered project mode to select cluster_rep, got %q", gotUnfiltered)
 	}
 }
+
+func TestW1BrandWinnerFilterAndProjectAmountDedupRole(t *testing.T) {
+	filters := winnerActiveFilters(api.PublicDedupModeProject, api.PublicQuery{Brand: "迈瑞"})
+	raw, _ := json.Marshal(filters)
+	if !strings.Contains(string(raw), `"winner_entries.brands"`) || !strings.Contains(string(raw), `"迈瑞"`) {
+		t.Fatalf("expected winner_entries.brands filter for brand query, got %s", raw)
+	}
+	minBudget := 500000000.0
+	if got := analyticsPrimaryDedupRole(api.PublicDedupModeProject, api.PublicAmountBudget, api.PublicQuery{MinBudgetCNY: &minBudget}); got != "stage_rep" {
+		t.Fatalf("expected MinBudgetCNY filter to select stage_rep, got %q", got)
+	}
+	if got := analyticsPrimaryDedupRole(api.PublicDedupModeProject, api.PublicAmountEffective, api.PublicQuery{KeywordsAny: []string{"EPC"}}); got != "stage_rep" {
+		t.Fatalf("expected KeywordsAny filter to select stage_rep, got %q", got)
+	}
+}

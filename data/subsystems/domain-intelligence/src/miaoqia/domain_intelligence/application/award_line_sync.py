@@ -159,11 +159,25 @@ class AwardLineProjectSyncService:
         """Pull canonical project_id, project_stage, and finer region from dom_proc_notices_current for one cluster."""
         if not cluster_id:
             return 0, 0
+        # Keep dom_proc_notices_current.project_stage aligned with cluster_stage (W1 single truth).
+        conn.execute(
+            text("""
+                UPDATE dom_proc_notices_current AS c
+                SET project_stage = pcl.cluster_stage
+                FROM dom_project_cluster_members AS m
+                JOIN dom_project_clusters AS pcl ON pcl.cluster_id = m.cluster_id
+                WHERE m.cluster_id = :cid
+                  AND c.fact_id = m.fact_id
+                  AND pcl.cluster_stage IS NOT NULL
+                  AND c.project_stage IS DISTINCT FROM pcl.cluster_stage
+            """),
+            {"cid": cluster_id},
+        )
         al_res = conn.execute(
             text("""
                 UPDATE dom_award_lines AS al
                 SET project_id = c.project_id,
-                    project_stage = COALESCE(pv.content->>'stage', c.project_stage, al.project_stage),
+                    project_stage = COALESCE(pcl.cluster_stage, pv.content->>'stage', c.project_stage, al.project_stage),
                     region_code = CASE
                         WHEN c.region_code IS NOT NULL
                              AND char_length(c.region_code) = 6
@@ -190,6 +204,8 @@ class AwardLineProjectSyncService:
                     END,
                     updated_at = now()
                 FROM dom_proc_notices_current AS c
+                LEFT JOIN dom_project_clusters AS pcl
+                  ON pcl.cluster_id = :cid
                 LEFT JOIN dom_facts AS pf
                   ON pf.id = c.project_id
                  AND pf.info_domain = 'INF-PROC'
@@ -206,8 +222,8 @@ class AwardLineProjectSyncService:
                   AND (
                       al.project_id IS DISTINCT FROM c.project_id
                       OR (
-                          COALESCE(pv.content->>'stage', c.project_stage) IS NOT NULL
-                          AND al.project_stage IS DISTINCT FROM COALESCE(pv.content->>'stage', c.project_stage)
+                          COALESCE(pcl.cluster_stage, pv.content->>'stage', c.project_stage) IS NOT NULL
+                          AND al.project_stage IS DISTINCT FROM COALESCE(pcl.cluster_stage, pv.content->>'stage', c.project_stage)
                       )
                       OR (
                           c.region_code IS NOT NULL

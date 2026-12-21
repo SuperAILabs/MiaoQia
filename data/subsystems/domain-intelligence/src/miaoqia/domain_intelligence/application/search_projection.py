@@ -23,6 +23,7 @@ from ..domain.award_lines import (
     extract_award_lines,
     resolve_cluster_line_activity,
 )
+from ..domain.brand_attribution import resolve_exact_brands_for_winner
 from ..domain.clustering import project_stage_rank
 from ..domain.notice_projection import (
     TERMINAL_DEADLINE_NOTICE_TYPES,
@@ -410,6 +411,9 @@ def _build_two_grain_search_entries(fact_lines: list[dict], fact_brand_lines: li
         if lk in lot_max_shares and idx_in_lot < len(lot_max_shares[lk]):
             if (fv := _safe_float_cny(lot_max_shares[lk][idx_in_lot])) is not None:
                 entry["max_price_cny"] = fv
+        exact_brands = resolve_exact_brands_for_winner(r, fact_brand_lines)
+        if exact_brands:
+            entry["brands"] = exact_brands[:8]
         winner_entries.append(entry)
     if winner_entries:
         out["winner_entries"] = winner_entries
@@ -1114,7 +1118,7 @@ class Projection:
                            al.superseded_by_line_id, al.superseded_reason,
                            al.buyer_name, al.buyer_org_id, al.buyer_names, al.buyer_org_ids,
                            al.winner_name, al.winner_org_id, al.winner_role, al.candidate_rank,
-                           al.consortium_size, al.is_lead, al.project_stage,
+                           al.consortium_size, al.is_lead, al.project_stage, al.brands,
                            al.budget_cny, al.max_price_cny, al.lot_amount_cny, al.full_lot_award_cny,
                            al.pro_rata_amount_cny, al.effective_amount_cny, al.candidate_rank1_amount_cny,
                            al.published_at, al.amount_evidence_ref, al.item_name, al.model_spec,
@@ -1147,7 +1151,7 @@ class Projection:
                     SELECT line_id, fact_id, fact_version, source_id, notice_type, cluster_id,
                            is_content_dup, lot_key_norm, stage, stage_rank,
                            is_stage_active, is_project_active, is_budget_active,
-                           brand, attribution_basis,
+                           brand, attribution_basis, winner_org_ids, attribution_scope,
                            budget_cny, max_price_cny, award_amount_cny, effective_amount_cny, candidate_rank1_amount_cny
                     FROM dom_award_brand_lines
                     WHERE fact_id = ANY(:fids)

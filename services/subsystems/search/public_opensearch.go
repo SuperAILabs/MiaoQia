@@ -487,7 +487,8 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	          "full_lot_award_cny": {"type": "scaled_float", "scaling_factor": 100},
 	          "pro_rata_amount_cny": {"type": "scaled_float", "scaling_factor": 100},
 	          "budget_cny": {"type": "scaled_float", "scaling_factor": 100},
-	          "max_price_cny": {"type": "scaled_float", "scaling_factor": 100}
+	          "max_price_cny": {"type": "scaled_float", "scaling_factor": 100},
+	          "brands": {"type": "keyword"}
 	        }
 	      },
 	      "buyer_entities": {

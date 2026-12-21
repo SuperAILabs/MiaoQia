@@ -58,6 +58,7 @@ from ..domain.lifecycle import (
     valid_pub_dt as _valid_pub_dt,
 )
 from ..domain.project_lots import PLACEHOLDER_LOT_NAME_RE as _PLACEHOLDER_LOT_NAME_RE, LotKeyCanonicalizer
+from ..domain.project_lot_ledger import ProjectLotLedger
 from ..domain.notice_projection import (
     _EMALL_SMALL_ORDER_RE,
     _LOT1_OR_UNIT_RAW_RE,
@@ -1296,8 +1297,9 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                         and br.get("result_kind") != "framework_shortlist" and br.get("is_winner", True)
                     ) >= 2
                 )
-                # Do NOT mint a brand-new k:1 lot when this single-lot unnumbered award's winner
-                # uniquely matches an existing candidate/winner in a named sibling lot (Pass 2b handles it).
+                # Do NOT mint a brand-new k:1 lot when this single-lot unnumbered award/contract's winner
+                # matches 1 sibling lot OR matches >=2 sibling lots whose amounts sum (full/unique subset)
+                # to the notice amount (Pass 2b absorbs it; closes R34-P0 1.5x-2.0x double-count).
                 def _unnumbered_award_matches_sibling() -> bool:
                     if norm_key not in _UNPARTITIONED_LOT_KEYS or len(grouped) < 2:
                         return False
@@ -1313,8 +1315,9 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     aw_keys.discard("")
                     if not aw_keys:
                         return False
-                    matched_cnt = 0
-                    for ge in grouped.values():
+                    matched_gkeys: list[str] = []
+                    lot_award_map: dict[str, object] = {}
+                    for gk, ge in grouped.items():
                         sib_keys = {
                             _normalize_buyer_key_name(((br.get("bidder") or {}).get("name_raw") or "").strip())
                             for br in (*ge.get("_candidates", ()), *ge.get("_winners", ()))
@@ -1322,8 +1325,36 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                         }
                         sib_keys.discard("")
                         if aw_keys & sib_keys:
-                            matched_cnt += 1
-                    return matched_cnt == 1
+                            matched_gkeys.append(gk)
+                            win_sum = Decimal(0)
+                            win_hit = False
+                            for wb in (ge.get("_winners") or ()):
+                                if isinstance(wb, dict) and isinstance(wb.get("price"), dict) and wb["price"].get("value") is not None:
+                                    try:
+                                        wd = Decimal(str(wb["price"]["value"]).strip())
+                                        if wd > 0:
+                                            win_sum += wd
+                                            win_hit = True
+                                    except (InvalidOperation, ValueError):
+                                        pass
+                            if win_hit:
+                                lot_award_map[gk] = win_sum
+                            elif isinstance(ge.get("_notice_award"), dict):
+                                lot_award_map[gk] = ge["_notice_award"]
+                            elif ge.get("_contract_amts"):
+                                lot_award_map[gk] = ge["_contract_amts"][0][1]
+                    if len(matched_gkeys) == 1:
+                        return True
+                    if len(matched_gkeys) >= 2:
+                        n_amt = ProjectLotLedger.extract_notice_money_amount(m, l)
+                        absorbed = ProjectLotLedger.match_unnumbered_contract_to_lots(
+                            notice_type=str(m_type or ""),
+                            notice_amount=n_amt,
+                            candidate_lot_keys=matched_gkeys,
+                            lot_award_amounts=lot_award_map,
+                        )
+                        return bool(absorbed)
+                    return False
 
                 if _unnumbered_award_matches_sibling():
                     unconfirmed_single_lots.append((m, l))
@@ -1529,6 +1560,40 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     member_disc=single_lot_discs.get(m["id"]),
                 )
                 matched_unconfirmed_ids.add(m["id"])
+            elif len(matched_gkeys) >= 2 and m.get("notice_type") in ("contract", "award"):
+                lot_award_map: dict[str, object] = {}
+                for gk in matched_gkeys:
+                    ge = grouped[gk]
+                    win_sum = Decimal(0)
+                    win_hit = False
+                    for wb in (ge.get("_winners") or ()):
+                        if isinstance(wb, dict) and isinstance(wb.get("price"), dict) and wb["price"].get("value") is not None:
+                            try:
+                                wd = Decimal(str(wb["price"]["value"]).strip())
+                                if wd > 0:
+                                    win_sum += wd
+                                    win_hit = True
+                            except (InvalidOperation, ValueError):
+                                pass
+                    if win_hit:
+                        lot_award_map[gk] = win_sum
+                    elif isinstance(ge.get("_notice_award"), dict):
+                        lot_award_map[gk] = ge["_notice_award"]
+                    elif ge.get("_contract_amts"):
+                        lot_award_map[gk] = ge["_contract_amts"][0][1]
+                n_amt = ProjectLotLedger.extract_notice_money_amount(m, l)
+                absorbed_gkeys = ProjectLotLedger.match_unnumbered_contract_to_lots(
+                    notice_type=str(m.get("notice_type") or ""),
+                    notice_amount=n_amt,
+                    candidate_lot_keys=matched_gkeys,
+                    lot_award_amounts=lot_award_map,
+                )
+                if absorbed_gkeys:
+                    for tgkey in absorbed_gkeys:
+                        t_list = touching[tgkey]
+                        if not any(tm.get("id") == m.get("id") for tm in t_list):
+                            t_list.append(m)
+                    matched_unconfirmed_ids.add(m["id"])
 
         # Pass 2c: retain consolidated single-lot candidate/award/contract results when multi-lot tender
         # lacks matching bidder names in tender lots (e.g., 12-lot tender + 1 consolidated candidate notice).
@@ -1932,6 +1997,14 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     continue
             deduped_out.append(entry)
         out = deduped_out
+    redundant_idxs = set(
+        ProjectLotLedger.find_redundant_unpartitioned_contract_keys(
+            out,
+            unpartitioned_keys=LotKeyCanonicalizer.UNPARTITIONED_LOT_KEYS,
+        )
+    )
+    if redundant_idxs:
+        out = [entry for idx, entry in enumerate(out) if idx not in redundant_idxs]
     return out, amend_only_ids, amended_lot_budget
 
 
@@ -2120,10 +2193,18 @@ def _is_duplicate_all_lot(lots: list[dict]) -> bool:
 
 def _pick_project_award_amount(round_main: list[dict], merged_lots: list[dict]) -> dict | None:
     if merged_lots:
+        redundant_idxs = set(
+            ProjectLotLedger.find_redundant_unpartitioned_contract_keys(
+                merged_lots,
+                unpartitioned_keys=LotKeyCanonicalizer.UNPARTITIONED_LOT_KEYS,
+            )
+        )
         dup_all = _is_duplicate_all_lot(merged_lots)
         lot_awards: list[dict] = []
         seen_multi_winner_sigs: set[frozenset[tuple[str, str]]] = set()
-        for l in merged_lots:
+        for idx, l in enumerate(merged_lots):
+            if idx in redundant_idxs:
+                continue
             aw = l.get("award_amount")
             if not isinstance(aw, dict):
                 continue

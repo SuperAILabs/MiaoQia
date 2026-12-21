@@ -1329,6 +1329,9 @@ def consolidate_split_projects(
     moved_notices = 0
     cursor = after
     has_res = True
+    from .source_catalog import load_default_excluded_sources
+
+    excluded_list = sorted(load_default_excluded_sources())
 
     if not dry_run:
         while True:
@@ -1456,6 +1459,7 @@ def consolidate_split_projects(
                           AND cur.project_id IS NOT NULL
                           AND mv.content->>'classification' = 'public'
                           AND mv.rights_tags = jsonb_build_array('public:' || k.source_id)
+                          AND NOT (k.source_id = ANY(:excluded_sources))
                           AND NOT EXISTS (
                               SELECT 1 FROM dom_fact_retractions fr
                               WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
@@ -1474,7 +1478,7 @@ def consolidate_split_projects(
                     ORDER BY cluster_id COLLATE "C"
                     LIMIT :lim
                 """),
-                {"after": p1b_cursor, "lim": fetch},
+                {"after": p1b_cursor, "lim": fetch, "excluded_sources": excluded_list},
             ).scalars().all()
             if not p1b_clusters:
                 break
@@ -1497,6 +1501,7 @@ def consolidate_split_projects(
                       AND cur.project_id IS NOT NULL
                       AND mv.content->>'classification' = 'public'
                       AND mv.rights_tags = jsonb_build_array('public:' || k.source_id)
+                      AND NOT (k.source_id = ANY(:excluded_sources))
                       AND NOT EXISTS (
                           SELECT 1 FROM dom_fact_retractions fr
                           WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
@@ -1506,7 +1511,7 @@ def consolidate_split_projects(
                           WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
                       )
                 """),
-                {"cids": list(p1b_clusters)},
+                {"cids": list(p1b_clusters), "excluded_sources": excluded_list},
             ).mappings().all()
 
         p1b_groups: dict[tuple[str, str], list] = {}
@@ -1547,6 +1552,7 @@ def consolidate_split_projects(
                           AND cur.project_id IS NOT NULL
                           AND k.code_high_entropy IS TRUE
                           AND length(k.code_norm) >= 8
+                          AND NOT (k.source_id = ANY(:excluded_sources))
                           AND NOT EXISTS (
                               SELECT 1 FROM dom_fact_retractions fr
                               WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
@@ -1565,7 +1571,7 @@ def consolidate_split_projects(
                     ORDER BY cluster_id COLLATE "C"
                     LIMIT :lim
                 """),
-                {"after": cross_cursor, "lim": fetch},
+                {"after": cross_cursor, "lim": fetch, "excluded_sources": excluded_list},
             ).scalars().all()
             if not cross_split_clusters:
                 break
