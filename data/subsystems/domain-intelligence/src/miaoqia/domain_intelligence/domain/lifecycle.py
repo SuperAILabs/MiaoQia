@@ -15,7 +15,7 @@ from miaoqia.sdk.title_parser import is_ancillary_utility_sublot_title
 from .project_lots import LotKeyCanonicalizer
 
 RESULT_AMEND_TITLE_RE = re.compile(r"(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告")
-REBID_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重新采购|重招|重发|再次")
+REBID_TITLE_RE = re.compile(r"二次|三次|四次|五次|第[二三四五2-9]次|重新招标|重新采购|重招|重发|再次")
 MIN_VALID_PUBLISHED_AT = datetime(2010, 1, 1, tzinfo=timezone.utc)
 
 ACTIVE_REOPEN_TYPES = frozenset({
@@ -395,14 +395,8 @@ def _post_outcome_terminal_stage(
     is_contract: bool,
 ) -> str | None:
     """Return 'terminated'/'failed' when a valid post-outcome termination/failure supersedes award/contract."""
-    real_lots = [l for l in (merged_lots or ()) if isinstance(l, dict) and l.get("lot_key") != "all"]
-    if real_lots and all(l.get("status") in ("terminated", "failed") for l in real_lots):
-        return "terminated" if any(l.get("status") == "terminated" for l in real_lots) else "failed"
     term_members = [m for m in eff_members if m.get("notice_type") in ("termination", "failure")]
     if not term_members:
-        return None
-    # If any non-terminal real lot remains active, do not flip whole project to terminal.
-    if real_lots and any(l.get("status") in ("awarded", "contracted", "shortlisted", "open", "candidate_published") for l in real_lots):
         return None
     outcome_type = "contract" if is_contract else "award"
     res_members = [m for m in eff_members if m.get("notice_type") == outcome_type]
@@ -412,15 +406,50 @@ def _post_outcome_terminal_stage(
     term_valid_pairs = [
         (dt, m) for m in term_members if (dt := valid_pub_dt(m)) is not None
     ]
+    used_obs_fallback = False
+    if not term_valid_pairs and res_valid_dts:
+        t_res_probe = max(res_valid_dts)
+        res_lots_probe = {
+            (str(l.get("lot_key") or "").strip() if isinstance(l, dict) else "")
+            for m in res_members
+            for l in (m.get("lots") or ())
+            if str(l.get("lot_key") or "").strip()
+        }
+        term_valid_pairs = [
+            (obs, m)
+            for m in term_members
+            if (obs := member_order_dt(m)) is not None
+            and obs > t_res_probe + timedelta(days=2)
+            and (
+                (tl := _notice_explicit_lot_key_norm(m)) is None
+                or (res_lots_probe and tl in {LotKeyCanonicalizer.canonical_lot_key(x) for x in res_lots_probe})
+            )
+        ]
+        used_obs_fallback = bool(term_valid_pairs)
     if not res_valid_dts or not term_valid_pairs:
         return None
     t_res = max(res_valid_dts)
     t_end = max(dt for dt, _ in term_valid_pairs)
     if t_end <= t_res:
         return None
+    term_at_end = [m for dt, m in term_valid_pairs if dt == t_end]
+    has_project_wide_term = any(
+        _notice_explicit_lot_key_norm(tm) is None and not _notice_has_explicit_lot(tm)
+        for tm in term_at_end
+    )
+    real_lots = [l for l in (merged_lots or ()) if isinstance(l, dict) and l.get("lot_key") != "all"]
+    if real_lots and all(l.get("status") in ("terminated", "failed") for l in real_lots):
+        return "terminated" if any(l.get("status") == "terminated" for l in real_lots) else "failed"
+    # If any non-terminal real lot remains active on a multi-lot project with lot-scoped termination,
+    # do not flip whole project to terminal (unless a post-fallback-term rebid reopened it).
+    if len(real_lots) >= 2 and not has_project_wide_term and not used_obs_fallback and any(
+        l.get("status") in ("awarded", "contracted", "shortlisted", "open", "candidate_published")
+        for l in real_lots
+    ):
+        return None
     # If an intermediate rebid tender exists between contract and termination with merged_lots=None,
     # preserve existing direct compute_project_stage contract-retention tests.
-    if is_contract and merged_lots is None:
+    if is_contract and merged_lots is None and not used_obs_fallback:
         has_mid_rebid = any(
             effective_member_type(m) in ACTIVE_REOPEN_TYPES
             and (dt := valid_pub_dt(m)) is not None
@@ -430,7 +459,6 @@ def _post_outcome_terminal_stage(
         if has_mid_rebid:
             return None
         res_lots = {_notice_explicit_lot_key_norm(m) for m in res_members}
-        term_at_end = [m for dt, m in term_valid_pairs if dt == t_end]
         if res_lots and all(
             (tl := _notice_explicit_lot_key_norm(tm)) is not None and tl not in res_lots
             for tm in term_at_end
@@ -444,7 +472,11 @@ def _post_outcome_terminal_stage(
         mdt = valid_pub_dt(m)
         if mdt is not None and mdt > t_end:
             return None
-    term_at_end = [m for dt, m in term_valid_pairs if dt == t_end]
+        if used_obs_fallback and mdt is None and nt in ACTIVE_REOPEN_TYPES:
+            m_title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "")
+            m_obs = member_order_dt(m)
+            if REBID_TITLE_RE.search(m_title) and m_obs is not None and m_obs >= t_end:
+                return "candidate_published" if nt == "candidate" else "announced"
     return "terminated" if any(m.get("notice_type") == "termination" for m in term_at_end) else "failed"
 
 
@@ -563,15 +595,17 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
         term_notices_all = [m for m in eff_members if m.get("notice_type") in ("termination", "failure")]
         any_valid_term_pub = any(valid_pub_dt(m) is not None for m in term_notices_all)
         term_pairs = [
-            (dt, _instant_dt(m.get("observed_at")), bool(REBID_TITLE_RE.search(((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "")))
+            (dt, _instant_dt(m.get("observed_at")), bool(REBID_TITLE_RE.search(((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "")), m)
             for m in term_notices_all
             if (dt := (valid_pub_dt(m) if any_valid_term_pub else member_order_dt(m))) is not None
         ]
+        term_at_end = term_notices_all
+        t_end_val: datetime | None = None
         if term_pairs:
-            t_end = max(dt for dt, _, _ in term_pairs)
-            t_end_obs_cands = [obs for dt, obs, _ in term_pairs if dt == t_end and obs is not None]
-            t_end_obs = max(t_end_obs_cands) if t_end_obs_cands else None
-            t_end_is_rebid = any(is_rb for dt, _, is_rb in term_pairs if dt == t_end)
+            t_end = max(dt for dt, _, _, _ in term_pairs)
+            t_end_val = t_end
+            term_at_end = [m for dt, _, _, m in term_pairs if dt == t_end]
+            t_end_is_rebid = any(is_rb for dt, _, is_rb, _ in term_pairs if dt == t_end)
             reopened_types: set[str] = set()
             for m in eff_members:
                 nt = effective_member_type(m)
@@ -580,7 +614,7 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
                 is_rebid_m = bool(REBID_TITLE_RE.search(((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else ""))
                 mdt = valid_pub_dt(m)
                 if mdt is None:
-                    if is_rebid_m and not t_end_is_rebid:
+                    if is_rebid_m and (not t_end_is_rebid or not any_valid_term_pub):
                         m_ord = member_order_dt(m)
                         if m_ord is not None and m_ord > t_end:
                             reopened_types.add(nt)
@@ -588,9 +622,6 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
                 if mdt > t_end:
                     reopened_types.add(nt)
                 elif mdt == t_end and is_rebid_m and not t_end_is_rebid:
-                    m_obs = _instant_dt(m.get("observed_at"))
-                    if m_obs is not None and t_end_obs is not None and m_obs < t_end_obs:
-                        continue
                     reopened_types.add(nt)
             if reopened_types:
                 if "contract" in reopened_types:
@@ -602,13 +633,36 @@ def compute_project_stage(members, *, merged_lots: list[dict] | None = None) -> 
                 if reopened_types & {"amendment", "clarification"}:
                     return "amended"
                 return "announced"
+        has_project_wide_term = any(
+            _notice_explicit_lot_key_norm(tm) is None and not _notice_has_explicit_lot(tm)
+            for tm in term_at_end
+        )
         real_lots = [l for l in (merged_lots or ()) if isinstance(l, dict) and l.get("lot_key") != "all"]
         if len(real_lots) >= 2:
             lot_statuses = {l.get("status") for l in real_lots}
             if "candidate_published" in lot_statuses:
                 return "candidate_published"
-            if "open" in lot_statuses:
+            if "open" in lot_statuses and not has_project_wide_term:
                 return "amended" if (types & {"amendment", "clarification"}) else "announced"
+        if not has_project_wide_term and t_end_val is not None:
+            term_lot_keys = {_notice_explicit_lot_key_norm(tm) for tm in term_at_end}
+            term_lot_keys.discard(None)
+            if term_lot_keys:
+                other_lot_active_types: set[str] = set()
+                for m in eff_members:
+                    nt = effective_member_type(m)
+                    if nt not in ("candidate", *TENDER_STAGE_TYPES):
+                        continue
+                    m_lk = _notice_explicit_lot_key_norm(m) or "1"
+                    if m_lk in term_lot_keys:
+                        continue
+                    m_dt = valid_pub_dt(m) if any_valid_term_pub else member_order_dt(m)
+                    if m_dt is not None and m_dt.date() >= t_end_val.date():
+                        other_lot_active_types.add(nt)
+                if "candidate" in other_lot_active_types:
+                    return "candidate_published"
+                if other_lot_active_types:
+                    return "announced"
         if "termination" in types:
             return "terminated"
         return "failed"

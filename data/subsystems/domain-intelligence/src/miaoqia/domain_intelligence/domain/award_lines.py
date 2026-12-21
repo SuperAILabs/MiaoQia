@@ -15,7 +15,7 @@ from miaoqia.sdk.fingerprint import extract_explicit_lot_key
 
 from .bidder_merge import BidderMergePolicy
 from .clustering import _FRAMEWORK_SHORTLIST_RE, _norm_lot_name
-from .lifecycle import MIN_VALID_PUBLISHED_AT, REBID_TITLE_RE
+from .lifecycle import MIN_VALID_PUBLISHED_AT, REBID_TITLE_RE, RESULT_AMEND_TITLE_RE
 from .notice_projection import (
     MAX_CNY_AMOUNT,
     _bid_entry_total_cny,
@@ -304,13 +304,17 @@ def extract_award_lines(
     fact_version = int(fact["version"])
     notice_type = str(fact.get("notice_type") or "tender")
     stage, stage_rank = stage_for_notice_type(notice_type)
-    if notice_type == "amendment" and any(
-        isinstance(br, dict) and br.get("stage") == "candidate"
-        for lot in (fact.get("lots") or ())
-        if isinstance(lot, dict)
-        for br in (lot.get("bid_results") or ())
-    ):
-        stage, stage_rank = stage_for_notice_type("candidate")
+    if notice_type == "amendment":
+        raw_title = str((fact.get("title") or {}).get("value") or "") if isinstance(fact.get("title"), dict) else ""
+        if RESULT_AMEND_TITLE_RE.search(raw_title):
+            stage, stage_rank = stage_for_notice_type("award")
+        elif any(
+            isinstance(br, dict) and br.get("stage") == "candidate"
+            for lot in (fact.get("lots") or ())
+            if isinstance(lot, dict)
+            for br in (lot.get("bid_results") or ())
+        ):
+            stage, stage_rank = stage_for_notice_type("candidate")
     title = str(proj.get("title") or "")
     project_code = proj.get("project_code")
     region_code, province_code, city_code = _region_hierarchy(proj.get("region_code"))
@@ -1197,13 +1201,17 @@ def extract_award_brand_lines(
     fact_version = int(fact["version"])
     notice_type = str(fact.get("notice_type") or "tender")
     stage, stage_rank = stage_for_notice_type(notice_type)
-    if notice_type == "amendment" and any(
-        isinstance(br, dict) and br.get("stage") == "candidate"
-        for lot in (fact.get("lots") or ())
-        if isinstance(lot, dict)
-        for br in (lot.get("bid_results") or ())
-    ):
-        stage, stage_rank = stage_for_notice_type("candidate")
+    if notice_type == "amendment":
+        raw_title = str((fact.get("title") or {}).get("value") or "") if isinstance(fact.get("title"), dict) else ""
+        if RESULT_AMEND_TITLE_RE.search(raw_title):
+            stage, stage_rank = stage_for_notice_type("award")
+        elif any(
+            isinstance(br, dict) and br.get("stage") == "candidate"
+            for lot in (fact.get("lots") or ())
+            if isinstance(lot, dict)
+            for br in (lot.get("bid_results") or ())
+        ):
+            stage, stage_rank = stage_for_notice_type("candidate")
     title = str(proj.get("title") or "")
     project_code = proj.get("project_code")
     lots = [l for l in (fact.get("lots") or ()) if isinstance(l, dict)]
@@ -1634,6 +1642,30 @@ def resolve_cluster_line_activity(
     if not non_dup:
         return out
 
+    def _row_valid_pub_dt(r: dict) -> datetime | None:
+        pub_raw = r.get("published_at")
+        pub_dt = pub_raw if isinstance(pub_raw, datetime) else _instant_dt(pub_raw)
+        if pub_dt is None:
+            return None
+        if pub_dt.tzinfo is None:
+            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+        obs_raw = r.get("observed_at")
+        obs_dt = obs_raw if isinstance(obs_raw, datetime) else _instant_dt(obs_raw)
+        if obs_dt is not None and obs_dt.tzinfo is None:
+            obs_dt = obs_dt.replace(tzinfo=timezone.utc)
+        if pub_dt >= MIN_VALID_PUBLISHED_AT and (obs_dt is None or pub_dt <= obs_dt + timedelta(hours=24)):
+            return pub_dt
+        return None
+
+    lot_max_term_dt: dict[str, datetime] = {}
+    for _r in non_dup:
+        if str(_r.get("notice_type") or "") in ("termination", "failure"):
+            _tdt = _row_valid_pub_dt(_r)
+            if _tdt is not None:
+                _bk = str(_r.get("lot_key_norm") or "1")
+                if _bk not in lot_max_term_dt or _tdt > lot_max_term_dt[_bk]:
+                    lot_max_term_dt[_bk] = _tdt
+
     # Step 1: Intra-stage deduplication across same (stage_group, effective_lot_bucket) and multi-lot vs whole-project '1' summary.
     by_stage: dict[tuple[str, str], list[dict]] = {}
     for r in non_dup:
@@ -1649,7 +1681,18 @@ def resolve_cluster_line_activity(
             by_f: dict[str, list[dict]] = {}
             for r in blines:
                 by_f.setdefault(str(r["fact_id"]), []).append(r)
-            win_fid = _best_fact_id(by_f)
+            win_candidates = by_f
+            if stg_kind == "normal" and stg in ("award", "contract", "candidate", "tender"):
+                _tdt = lot_max_term_dt.get(bkey)
+                if _tdt is not None:
+                    post_term_f = {
+                        fid: frows
+                        for fid, frows in by_f.items()
+                        if any((dt := _row_valid_pub_dt(x)) is not None and dt > _tdt for x in frows)
+                    }
+                    if post_term_f and len(post_term_f) < len(by_f):
+                        win_candidates = post_term_f
+            win_fid = _best_fact_id(win_candidates)
             win_rep_lid = str(sorted(by_f[win_fid], key=lambda x: str(x["line_id"]))[0]["line_id"])
             stage_winners_by_bucket[bkey] = (win_fid, by_f[win_fid])
             for fid, frows in by_f.items():
@@ -1869,21 +1912,6 @@ def resolve_cluster_line_activity(
         and bool(_ALNUM_LOT_KEY_RE.fullmatch(next(iter(qualifying_higher_multi_lots)).upper()))
     )
 
-    def _row_valid_pub_dt(r: dict) -> datetime | None:
-        pub_raw = r.get("published_at")
-        pub_dt = pub_raw if isinstance(pub_raw, datetime) else _instant_dt(pub_raw)
-        if pub_dt is None:
-            return None
-        if pub_dt.tzinfo is None:
-            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
-        obs_raw = r.get("observed_at")
-        obs_dt = obs_raw if isinstance(obs_raw, datetime) else _instant_dt(obs_raw)
-        if obs_dt is not None and obs_dt.tzinfo is None:
-            obs_dt = obs_dt.replace(tzinfo=timezone.utc)
-        if pub_dt >= MIN_VALID_PUBLISHED_AT and (obs_dt is None or pub_dt <= obs_dt + timedelta(hours=24)):
-            return pub_dt
-        return None
-
     for lk, lrows in by_lot.items():
         term_rows = [r for r in lrows if str(r.get("notice_type") or "") in ("termination", "failure")]
         non_term_rows = [r for r in lrows if str(r.get("notice_type") or "") not in ("termination", "failure")]
@@ -1918,28 +1946,10 @@ def resolve_cluster_line_activity(
                 )
                 same_day_untagged_guard = (
                     term_dt == max_non_term_dt
-                    and lk == "1"
                     and any(
                         str(r.get("stage") or "") in ("award", "contract")
                         for dt, r in valid_non_terms
                         if dt == term_dt
-                    )
-                    and (
-                        other_lot_has_later_rebid
-                        or any(
-                            str(r.get("stage") or "") in ("award", "contract")
-                            and (
-                                _is_explicit_lot1_name(r.get("lot_name"))
-                                or extract_explicit_lot_key(str(r.get("title") or ""), None, None) == "1"
-                            )
-                            for dt, r in valid_non_terms
-                            if dt == term_dt
-                        )
-                    )
-                    and not any(
-                        _is_explicit_lot1_name(t.get("lot_name"))
-                        or extract_explicit_lot_key(str(t.get("title") or ""), None, None) == "1"
-                        for t in latest_terms
                     )
                 )
                 if max_non_term_dt is None or (
@@ -2054,6 +2064,35 @@ def resolve_cluster_line_activity(
         for r in term_rows:
             if r.get("superseded_reason") == "reopened_next_round" and not r.get("superseded_by_line_id"):
                 r["superseded_by_line_id"] = rep_win_lid
+
+    # Cross-lot project-wide terminal cleanup: single-lot tender under non-'1' key (e.g. 不划分 / 1-1 / A07060199)
+    # superseded by a strictly later active termination/failure.
+    active_non_term_ac = [
+        r for r in non_dup
+        if r["is_project_active"] and r["stage"] in ("award", "contract", "candidate")
+    ]
+    active_terms_post = [
+        r for r in non_dup
+        if r["is_project_active"]
+        and r["stage"] == "other"
+        and str(r.get("notice_type") or "") in ("termination", "failure")
+    ]
+    active_tenders_post = [
+        r for r in non_dup
+        if r["is_project_active"] and r["stage"] == "tender"
+    ]
+    if not active_non_term_ac and active_terms_post and active_tenders_post:
+        if len({str(r.get("lot_key_norm") or "1") for r in active_tenders_post}) == 1:
+            term_dated = [(dt, r) for r in active_terms_post if (dt := _row_valid_pub_dt(r)) is not None]
+            if term_dated:
+                max_tdt, rep_term = max(term_dated, key=lambda x: (x[0], str(x[1]["line_id"])))
+                term_lid = str(rep_term["line_id"])
+                for r in active_tenders_post:
+                    t_dt = _row_valid_pub_dt(r)
+                    if t_dt is not None and max_tdt > t_dt:
+                        r["is_project_active"] = False
+                        r["superseded_reason"] = "terminated_or_failed"
+                        r["superseded_by_line_id"] = term_lid
 
     # Post-Step-2 guard: never leave >1 normal (non-terminal) stage='other' row project-active in one cluster.
     active_other_normal = [

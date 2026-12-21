@@ -339,3 +339,51 @@ def test_contract_with_earlier_observed_tender_termination_and_retender_reopens_
         },
     ]
     assert compute_project_stage(members_reclosed) == "contracted"
+
+
+def test_batch5_lifecycle_terminal_and_reopen_parity():
+    from miaoqia.domain_intelligence.domain.lifecycle import compute_project_stage
+
+    # 1) Project-wide termination/failure closes multi-lot open tender
+    proj_term_members = [
+        {"id": "ntc_t1", "notice_type": "tender", "title": {"value": "某医院宣传项目竞争性磋商公告"}, "published_at": {"value": "2026-11-20T00:00:00Z"}, "lots": [{"lot_key": "1"}, {"lot_key": "2"}]},
+        {"id": "ntc_f1", "notice_type": "failure", "title": {"value": "某医院宣传项目终止公告"}, "published_at": {"value": "2026-12-18T00:00:00Z"}, "lots": [{"lot_key": "1"}]},
+    ]
+    merged_open = [{"lot_key": "1", "status": "open"}, {"lot_key": "2", "status": "open"}]
+    assert compute_project_stage(proj_term_members, merged_lots=merged_open) == "failed"
+
+    # Lot-scoped termination on multi-lot project preserves other open lot
+    lot_term_members = [
+        {"id": "ntc_t2", "notice_type": "tender", "title": {"value": "某多包项目公告"}, "published_at": {"value": "2026-11-20T00:00:00Z"}, "lots": [{"lot_key": "1"}, {"lot_key": "2"}]},
+        {"id": "ntc_f2", "notice_type": "failure", "title": {"value": "某多包项目（第二包）废标公告"}, "published_at": {"value": "2026-12-18T00:00:00Z"}, "lots": [{"lot_key": "2"}]},
+    ]
+    assert compute_project_stage(lot_term_members, merged_lots=merged_open) == "announced"
+
+    # 2) Single-lot post-award failure with lots=[] -> failed
+    aw_fail = [
+        {"id": "ntc_aw", "notice_type": "award", "title": {"value": "某暖气改造项目中标结果公告"}, "published_at": {"value": "2026-12-01T00:00:00Z"}, "lots": [{"lot_key": "1"}]},
+        {"id": "ntc_fl", "notice_type": "failure", "title": {"value": "某暖气改造项目废标公告"}, "published_at": {"value": "2026-12-10T00:00:00Z"}, "lots": []},
+    ]
+    assert compute_project_stage(aw_fail, merged_lots=[{"lot_key": "1", "status": "awarded"}]) == "failed"
+
+    # 3) Same-day Round-2 rebid tender observed BEFORE Round-1 failure still reopens to announced
+    same_day_reopen = [
+        {"id": "ntc_r2", "notice_type": "tender", "title": {"value": "某质谱系统项目第2次公开招标公告"}, "published_at": {"value": "2026-12-04T00:00:00Z"}, "observed_at": "2026-12-05T00:59:16Z"},
+        {"id": "ntc_r1_fail", "notice_type": "failure", "title": {"value": "某质谱系统项目第1次终止公告"}, "published_at": {"value": "2026-12-04T00:00:00Z"}, "observed_at": "2026-12-06T11:07:18Z"},
+    ]
+    assert compute_project_stage(same_day_reopen) == "announced"
+
+    # 4) Undated 四次 tender observed after undated 三次 termination reopens to announced
+    undated_reopen = [
+        {"id": "ntc_u_term", "notice_type": "termination", "title": {"value": "某设备采购项目五包（三次）终止公告"}, "observed_at": "2026-11-30T17:44:26Z", "lots": [{"lot_key": "5"}]},
+        {"id": "ntc_u_t4", "notice_type": "tender", "title": {"value": "某设备采购项目五包（四次）公开招标公告"}, "observed_at": "2026-12-07T12:05:00Z", "lots": [{"lot_key": "5"}]},
+    ]
+    assert compute_project_stage(undated_reopen) == "announced"
+
+    # 5) Lot-scoped failure (lot=2) with same-day candidate on lot=1 -> candidate_published
+    cand_lot_fail = [
+        {"id": "ntc_c1", "notice_type": "candidate", "title": {"value": "某配送服务项目标段1中标候选人公示"}, "published_at": {"value": "2026-11-18T16:30:00Z"}, "lots": [{"lot_key": "1"}]},
+        {"id": "ntc_f2", "notice_type": "failure", "title": {"value": "某配送服务项目标段2废标公告"}, "published_at": {"value": "2026-11-18T16:34:00Z"}, "lots": [{"lot_key": "2"}]},
+    ]
+    assert compute_project_stage(cand_lot_fail, merged_lots=[{"lot_key": "2", "status": "failed"}]) == "candidate_published"
+

@@ -2548,3 +2548,88 @@ def test_prer33_explicit_lot_total_beats_partial_item_sum_and_mirror_award_dedup
         ("广西数字校园科技有限公司", Decimal("646000.00")),
     ])
 
+
+def test_batch5_award_lines_parity_guards():
+    # 1) Same-day award (A包) + failure (B包) preserves award active
+    f_aw_a = {
+        "id": "ntc_b5_aw_a", "version": 1, "notice_type": "award",
+        "published_at": {"value": "2026-12-14T00:00:00Z"}, "observed_at": "2026-12-14T08:00:00Z", "recorded_at": "2026-12-14T08:00:00Z",
+        "title": {"value": "某教学资源采购项目A包中标公告"},
+        "lots": [{"lot_key": "1", "bid_results": [{"is_winner": True, "bidder": {"name_raw": "甲科技有限公司"}, "price": {"value": "500000", "currency": "CNY"}, "price_kind": "total"}]}],
+    }
+    f_fl_b = {
+        "id": "ntc_b5_fl_b", "version": 1, "notice_type": "failure",
+        "published_at": {"value": "2026-12-14T00:00:00Z"}, "observed_at": "2026-12-14T09:00:00Z", "recorded_at": "2026-12-14T09:00:00Z",
+        "title": {"value": "某教学资源采购项目B包废标公告"},
+        "lots": [{"lot_key": "1"}],
+    }
+    rows_sd = resolve_cluster_line_activity(
+        extract_award_lines(f_aw_a, source_id="s1", cluster_id="pcl_sd")
+        + extract_award_lines(f_fl_b, source_id="s1", cluster_id="pcl_sd")
+    )
+    assert any(r["stage"] == "award" and r["is_project_active"] for r in rows_sd)
+
+    # 2) Cross-lot single-lot tender ('不划分') + strictly later failure ('1') supersedes tender
+    f_td_np = {
+        "id": "ntc_b5_td_np", "version": 1, "notice_type": "tender",
+        "published_at": {"value": "2026-11-24T00:00:00Z"}, "observed_at": "2026-11-24T08:00:00Z", "recorded_at": "2026-11-24T08:00:00Z",
+        "title": {"value": "某保护修复服务项目公开询比公告"},
+        "lots": [{"lot_key": "不划分"}],
+    }
+    f_fl_1 = {
+        "id": "ntc_b5_fl_1", "version": 1, "notice_type": "failure",
+        "published_at": {"value": "2026-12-03T00:00:00Z"}, "observed_at": "2026-12-03T08:00:00Z", "recorded_at": "2026-12-03T08:00:00Z",
+        "title": {"value": "某保护修复服务项目终止公告"},
+        "lots": [{"lot_key": "1"}],
+    }
+    rows_xl = resolve_cluster_line_activity(
+        extract_award_lines(f_td_np, source_id="s1", cluster_id="pcl_xl")
+        + extract_award_lines(f_fl_1, source_id="s1", cluster_id="pcl_xl")
+    )
+    assert all(not r["is_project_active"] for r in rows_xl if r["stage"] == "tender")
+    assert any(r["notice_type"] == "failure" and r["is_project_active"] for r in rows_xl)
+
+    # 3) Round-1 award (3 winners) -> failure -> Round-2 award (1 winner) keeps Round-2 active
+    f_r1_aw = {
+        "id": "ntc_b5_r1_aw", "version": 1, "notice_type": "award",
+        "published_at": {"value": "2026-09-23T00:00:00Z"}, "observed_at": "2026-09-23T08:00:00Z", "recorded_at": "2026-09-23T08:00:00Z",
+        "title": {"value": "某医院设备采购中标公告"},
+        "lots": [{"lot_key": "1", "bid_results": [
+            {"is_winner": True, "bidder": {"name_raw": "甲公司"}, "price": {"value": "100000", "currency": "CNY"}, "price_kind": "total"},
+            {"is_winner": True, "bidder": {"name_raw": "乙公司"}, "price": {"value": "200000", "currency": "CNY"}, "price_kind": "total"},
+            {"is_winner": True, "bidder": {"name_raw": "丙公司"}, "price": {"value": "300000", "currency": "CNY"}, "price_kind": "total"},
+        ]}],
+    }
+    f_r1_fl = {
+        "id": "ntc_b5_r1_fl", "version": 1, "notice_type": "failure",
+        "published_at": {"value": "2026-11-12T00:00:00Z"}, "observed_at": "2026-11-12T08:00:00Z", "recorded_at": "2026-11-12T08:00:00Z",
+        "title": {"value": "某医院设备采购废标公告"},
+        "lots": [{"lot_key": "1"}],
+    }
+    f_r2_aw = {
+        "id": "ntc_b5_r2_aw", "version": 1, "notice_type": "award",
+        "published_at": {"value": "2026-12-07T00:00:00Z"}, "observed_at": "2026-12-07T08:00:00Z", "recorded_at": "2026-12-07T08:00:00Z",
+        "title": {"value": "某医院设备采购中标公告"},
+        "lots": [{"lot_key": "1", "bid_results": [
+            {"is_winner": True, "bidder": {"name_raw": "丁公司"}, "price": {"value": "150000", "currency": "CNY"}, "price_kind": "total"},
+        ]}],
+    }
+    rows_r2 = resolve_cluster_line_activity(
+        extract_award_lines(f_r1_aw, source_id="s1", cluster_id="pcl_r2")
+        + extract_award_lines(f_r1_fl, source_id="s1", cluster_id="pcl_r2")
+        + extract_award_lines(f_r2_aw, source_id="s1", cluster_id="pcl_r2")
+    )
+    act_r2 = [r for r in rows_r2 if r["is_project_active"]]
+    assert [(r["fact_id"], r["winner_name"]) for r in act_r2] == [("ntc_b5_r2_aw", "丁公司")]
+
+    # 4) 中标结果更正公告 (notice_type='amendment') maps to stage='award'
+    f_res_am = {
+        "id": "ntc_b5_res_am", "version": 1, "notice_type": "amendment",
+        "published_at": {"value": "2026-12-03T00:00:00Z"}, "observed_at": "2026-12-03T08:00:00Z", "recorded_at": "2026-12-03T08:00:00Z",
+        "title": {"value": "裕安区平桥乡生活垃圾分类设备采购及安装项目中标结果更正公告"},
+        "lots": [{"lot_key": "1", "bid_results": [{"stage": "candidate", "is_winner": True, "bidder": {"name_raw": "戊公司"}, "price": {"value": "800000", "currency": "CNY"}, "price_kind": "total"}]}],
+    }
+    rows_am = extract_award_lines(f_res_am, source_id="s1", cluster_id="pcl_am")
+    assert rows_am and rows_am[0]["stage"] == "award"
+
+
