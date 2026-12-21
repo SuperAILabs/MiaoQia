@@ -701,6 +701,83 @@ def check_inv02_clustering_hygiene(
                     })
             else:
                 incoherent_batch_code_splits += 1
+        he_proj_split_rows = conn.execute(
+            text("""
+                SELECT ck.code_norm, ck.scope, ck.buyer_equiv_key, COALESCE(ck.subproject_token, '') AS sub_tok,
+                       cur.project_id, COALESCE(cur.title, '') AS title,
+                       COALESCE(ck.buyer_name_norm, '') AS buyer_name_norm,
+                       COALESCE(cur.procurement_category, '') AS procurement_category
+                FROM dom_notice_canonical_keys ck
+                JOIN dom_proc_notices_current cur ON cur.fact_id = ck.fact_id
+                JOIN dom_facts df ON df.id = ck.fact_id
+                JOIN dom_fact_versions mv ON mv.fact_id = df.id AND mv.version = df.current_version
+                JOIN (
+                    SELECT ck2.code_norm, ck2.scope, ck2.buyer_equiv_key, COALESCE(ck2.subproject_token, '') AS sub_tok
+                    FROM dom_notice_canonical_keys ck2
+                    JOIN dom_proc_notices_current cur2 ON cur2.fact_id = ck2.fact_id
+                    JOIN dom_facts df2 ON df2.id = ck2.fact_id
+                    JOIN dom_fact_versions mv2 ON mv2.fact_id = df2.id AND mv2.version = df2.current_version
+                    WHERE ck2.code_high_entropy = true
+                      AND ck2.code_norm IS NOT NULL
+                      AND length(ck2.code_norm) >= 8
+                      AND ck2.buyer_equiv_key IS NOT NULL
+                      AND ck2.is_content_dup = false
+                      AND cur2.project_id IS NOT NULL
+                      AND mv2.content->>'classification' = 'public'
+                      AND mv2.rights_tags = jsonb_build_array('public:' || ck2.source_id)
+                      AND cur2.source_id <> ALL(CAST(:excl AS text[]))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = df2.id AND fr.fact_version >= df2.current_version
+                      )
+                    GROUP BY ck2.code_norm, ck2.scope, ck2.buyer_equiv_key, COALESCE(ck2.subproject_token, '')
+                    HAVING count(DISTINCT cur2.project_id) > 1
+                ) g
+                  ON g.code_norm = ck.code_norm
+                 AND g.scope = ck.scope
+                 AND g.buyer_equiv_key = ck.buyer_equiv_key
+                 AND g.sub_tok = COALESCE(ck.subproject_token, '')
+                WHERE ck.code_high_entropy = true
+                  AND ck.is_content_dup = false
+                  AND cur.project_id IS NOT NULL
+                  AND mv.content->>'classification' = 'public'
+                  AND mv.rights_tags = jsonb_build_array('public:' || ck.source_id)
+                  AND cur.source_id <> ALL(CAST(:excl AS text[]))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                  )
+            """),
+            {"excl": sorted(excluded_sources)},
+        ).all()
+        he_proj_groups: dict[tuple[str, str, str, str], list[tuple[str, str, str, str]]] = {}
+        for r in he_proj_split_rows:
+            he_proj_groups.setdefault((str(r[0]), str(r[1]), str(r[2]), str(r[3])), []).append(
+                (str(r[4]), str(r[5]), str(r[6]), str(r[7]))
+            )
+        high_entropy_project_splits: list[dict[str, Any]] = []
+        for (code_n, scope_n, _buyer_k, _sub_t), g_members in sorted(he_proj_groups.items()):
+            has_coherent = False
+            for i in range(len(g_members)):
+                pid_a, ta, ba, ca = g_members[i]
+                for j in range(i + 1, len(g_members)):
+                    pid_b, tb, bb, cb = g_members[j]
+                    if pid_a == pid_b:
+                        continue
+                    if ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+                        ta, tb, buyer_a=ba, buyer_b=bb,
+                        code_a=code_n, code_b=code_n, cat_a=ca, cat_b=cb,
+                    ):
+                        has_coherent = True
+                        break
+                if has_coherent:
+                    break
+            if has_coherent and len(high_entropy_project_splits) < 20:
+                high_entropy_project_splits.append({
+                    "code_norm": code_n,
+                    "scope": scope_n,
+                    "project_ids": sorted({m[0] for m in g_members}),
+                })
         content_dups = int(
             conn.execute(text("SELECT count(*) FROM dom_project_cluster_members WHERE is_content_dup = true")).scalar_one()
         )
@@ -739,6 +816,7 @@ def check_inv02_clustering_hygiene(
         unclustered == 0
         and not cross_scope_merges
         and not high_entropy_splits
+        and not high_entropy_project_splits
         and orphan_active_projects == 0
         and not stuck_award_announced
         and not winner_leaks
@@ -755,6 +833,7 @@ def check_inv02_clustering_hygiene(
             "unclustered_active_notices": unclustered,
             "cross_scope_merges": len(cross_scope_merges),
             "high_entropy_code_splits": len(high_entropy_splits),
+            "high_entropy_code_project_splits": len(high_entropy_project_splits),
             "incoherent_batch_code_splits": incoherent_batch_code_splits,
             "reopened_or_terminated_winner_leaks": len(winner_leaks),
             "project_stage_award_line_conflicts": len(stage_al_conflicts),
@@ -766,6 +845,7 @@ def check_inv02_clustering_hygiene(
         "samples": {
             "cross_scope_merges": cross_scope_merges,
             "high_entropy_code_splits": high_entropy_splits,
+            "high_entropy_code_project_splits": high_entropy_project_splits,
             "stuck_award_announced_projects": stuck_award_announced[:20],
         },
     }

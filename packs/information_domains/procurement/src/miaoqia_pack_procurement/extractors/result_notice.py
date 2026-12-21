@@ -218,7 +218,11 @@ _EXPLICIT_CNY_TAX_TAIL_RE = re.compile(
     r"(?<![0-9.])([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*(?:亿元|万元|元))(?=\s*(?:[，,;；]?\s*(?:增值税)?税率|$))"
 )
 _CONSORTIUM_LINE_RE = re.compile(r"")
-VOIDED = re.compile(r"第([一二三四五六七八九十\d]+)包[^。]*?废标")
+VOIDED = re.compile(
+    r"(?:第\s*([一二三四五六七八九十\d]+)\s*(?:包|标段|标包|分包|包件)"
+    r"|(?:分包|标段|标包|包件|包)\s*([一二三四五六七八九十\d]+))"
+    r"[^。；;\n]{0,40}?(?<![未不无])(?:废标|流标|终止采购|招标失败|采购失败)"
+)
 CONSORTIUM = re.compile(r"中标供应商([^，,。]{4,60})[，,]\s*联合体成员(?:单位)?为[：:]\s*([^。]{4,200})")
 MONEY_PAREN = re.compile(r"^([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*[（(](亿元|万元|元)[）)]$")
 UNITS = {"元": Decimal(1), "万元": Decimal(10000), "亿元": Decimal(100000000)}
@@ -1590,10 +1594,13 @@ class ResultNoticeExtractor:
 
 
     def _voided(self, doc, ctx, lots) -> None:
-        """“第N包……废标”：仅该标包废标，不传播到其他标包。"""
+        """“第N包/分包N/标段N……废标/流标”：仅该标包标记为 voided，不传播到其他标包。"""
         for u in doc.units():
             for m in VOIDED.finditer(u.text):
-                key = _lot_key(m.group(1))
+                raw_tok = m.group(1) or m.group(2)
+                if not raw_tok:
+                    continue
+                key = _lot_key(raw_tok)
                 lot = lots.get(key)
                 if lot is None:
                     lot = lots.setdefault(key, {"lot_key": key})

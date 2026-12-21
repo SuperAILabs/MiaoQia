@@ -363,7 +363,7 @@ def derive_lot_status(touching_notices: list[dict], lot_ending: dict | None) -> 
         et = lot_ending.get("ending_type")
         if et in ("cancelled", "terminated"):
             return "terminated"
-        if et in ("failed_bid", "abandoned", "failed"):
+        if et in ("failed_bid", "abandoned", "failed", "voided"):
             return "failed"
     if "award" in types:
         if (reopened := active_retender_after_award_stage(touching_notices)) is not None:

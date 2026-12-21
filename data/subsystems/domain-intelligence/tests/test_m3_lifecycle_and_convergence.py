@@ -470,4 +470,123 @@ def test_batch6_lifecycle_amend_portal_date_and_cst_parity():
     assert compute_project_stage(k324, merged_lots=[{"lot_key": "5", "status": "failed"}]) == "candidate_published"
 
 
+def test_batch_a_lot_suffix_and_voided_status():
+    from miaoqia.sdk.title_parser import normalize_subproject_stem
+    from miaoqia.domain_intelligence.domain.lifecycle import derive_lot_status
+    from miaoqia.domain_intelligence.domain.award_lines import (
+        extract_award_lines,
+        resolve_cluster_line_activity,
+    )
+    from miaoqia.domain_intelligence.domain.notice_projection import _derive_award_amount_cny
+
+    # 1) Trailing /标段 suffix strips cleanly so open/awarded sub-lots merge
+    assert normalize_subproject_stem("西侧生态工程施工/标段") == "西侧生态工程施工"
+    assert normalize_subproject_stem("东侧管网改造／标包") == "东侧管网改造"
+
+    # 2) ending_type="voided" resolves lot status to "failed"
+    assert derive_lot_status([], lot_ending={"ending_type": "voided"}) == "failed"
+
+    # 3) Voided lot never emits award lines and never inherits notice_award_cny
+    award_fact = {
+        "id": "ntc_01TESTVOID0000000000000001",
+        "version": 1,
+        "notice_type": "award",
+        "observed_at": "2026-12-10T01:00:00Z",
+        "recorded_at": "2026-12-10T01:05:00Z",
+        "title": {"value": "测试多标包设备采购中标公告", "prov": {"evidence_ref": "ev_01"}},
+        "award_amount": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": "ev_02"}},
+        "lots": [
+            {
+                "lot_key": "1",
+                "name": {"value": "第1包"},
+                "ending": {"ending_type": "voided", "lot_keys": ["1"]},
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "测试中标公司A"},
+                        "price": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": "ev_03"}},
+                        "price_kind": "total",
+                    }
+                ],
+            },
+            {
+                "lot_key": "2",
+                "name": {"value": "第2包"},
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "测试中标公司A"},
+                        "price": {"value": "1000000", "currency": "CNY", "prov": {"evidence_ref": "ev_03"}},
+                        "price_kind": "total",
+                    }
+                ],
+            },
+        ],
+    }
+    rows = extract_award_lines(award_fact, source_id="ccgp", cluster_id="pcl_01", project_id="pp_01")
+    assert [r["lot_key_norm"] for r in rows] == ["2"]
+    assert _derive_award_amount_cny(award_fact) == Decimal("1000000")
+
+    # 4) Same-notice single-winner clone across distinct lot keys collapses to 1 active row
+    from datetime import datetime, timezone
+    pub = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    cloned = [
+        {
+            "line_id": "al_1", "fact_id": "ntc_c", "source_id": "ccgp", "stage": "award", "stage_rank": 2,
+            "lot_key_norm": "1", "lot_name": "分包1", "is_lead": True, "winner_name": "克隆供应商有限公司",
+            "lot_amount_cny": Decimal("500000"), "effective_amount_cny": Decimal("500000"),
+            "amount_evidence_ref": "ev_same", "published_at": pub,
+        },
+        {
+            "line_id": "al_2", "fact_id": "ntc_c", "source_id": "ccgp", "stage": "award", "stage_rank": 2,
+            "lot_key_norm": "2", "lot_name": "分包2", "is_lead": True, "winner_name": "克隆供应商有限公司",
+            "lot_amount_cny": Decimal("500000"), "effective_amount_cny": Decimal("500000"),
+            "amount_evidence_ref": "ev_same", "published_at": pub,
+        },
+    ]
+    res = resolve_cluster_line_activity(cloned)
+    active = [r for r in res if r["is_project_active"]]
+    assert len(active) == 1
+    assert active[0]["lot_key_norm"] == "2"
+    inactive = [r for r in res if not r["is_project_active"]]
+    assert inactive[0]["superseded_reason"] == "same_stage_duplicate"
+
+    # 5) Same-province exact high-entropy code (>=8 chars) stitches across cities (e.g. 340100 vs 340700)
+    from miaoqia.domain_intelligence.application.projects import _is_project_compatible_for_stitch
+    prev_p = {
+        "classification": "public",
+        "rights_tags": ["public:anhui-ggzy-construction"],
+        "project_code": {"value": "2026BFAGZ51397"},
+        "title": {"value": "铜陵至商城高速公路房建工程施工招标公告"},
+        "buyer": {"name_raw": "合肥交投合桐高速公路有限公司"},
+        "location": {"code": "340100"},
+        "published_at": {"value": "2026-11-20T08:00:00Z"},
+    }
+    next_n = {
+        "classification": "public",
+        "rights_tags": ["public:hefei-ggzy-engineer"],
+        "project_code": {"value": "2026BFAGZ51397"},
+        "title": {"value": "铜陵至商城高速公路房建工程施工中标结果公示"},
+        "buyer": {"name_raw": "合肥交投合桐高速公路有限公司"},
+        "location": {"code": "340700"},
+        "published_at": {"value": "2026-12-05T08:00:00Z"},
+    }
+    assert _is_project_compatible_for_stitch(
+        prev_p, next_n, notice_scope="main", notice_sub=None, max_days=365.0, allow_cross_source_public=True,
+    ) is True
+    # Cross-province with same HE code remains rejected
+    other_prov_n = {
+        **next_n,
+        "rights_tags": ["public:zhejiang-ggzy"],
+        "location": {"code": "330100", "name_raw": "杭州市"},
+    }
+    assert _is_project_compatible_for_stitch(
+        prev_p, other_prov_n, notice_scope="main", notice_sub=None, max_days=365.0, allow_cross_source_public=True,
+    ) is False
+
+
+
+
 

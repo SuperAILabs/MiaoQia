@@ -771,3 +771,54 @@ def test_p0_2_cross_lot_bid_result_and_lot_budget_item_locality():
     assert "items" not in res2.facts[0]["lots"][1]
     assert len([w for w in res2.warnings if w["code"] == "TABLE_ROW_LOCALITY_CONFLICT"]) >= 2
     assert set(ctx2.evidence) == {ref for _, ref in evidence_links(res2.facts)}
+
+
+def test_cross_lot_anti_cloning_prefers_non_voided_lot():
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia_pack_procurement.extractors.llm_verification_rules import (
+        TableRowLocalityRule,
+        VerificationState,
+    )
+
+    doc = Document(html_to_document("<p>分包1废标。分包2中标供应商：甲公司，中标金额：50万元。</p>", "snp_" + "z" * 26))
+    ev_prov = {"locator": {"block": 0, "char_start": 20, "char_end": 24}}
+    fact = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "ending": {"ending_type": "voided", "lot_keys": ["1"]},
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "甲公司"},
+                        "price": {"value": "500000", "raw": "50万元", "prov": ev_prov},
+                    }
+                ],
+            },
+            {
+                "lot_key": "2",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "甲公司"},
+                        "price": {"value": "500000", "raw": "50万元", "prov": ev_prov},
+                    }
+                ],
+            },
+        ],
+    }
+    state = VerificationState(
+        doc=doc,
+        ctx=ExtractionContext(doc, "test"),
+        fact=fact,
+        warnings=[],
+        base_fact=None,
+    )
+    TableRowLocalityRule().apply(state)
+    assert "bid_results" not in state.fact["lots"][0]
+    assert len(state.fact["lots"][1]["bid_results"]) == 1
+    assert any(w["code"] == "TABLE_ROW_LOCALITY_CONFLICT" for w in state.warnings)
+

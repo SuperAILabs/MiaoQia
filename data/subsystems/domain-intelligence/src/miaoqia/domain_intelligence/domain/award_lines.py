@@ -473,7 +473,11 @@ def extract_award_lines(
         winning_entries: list[tuple[int, str, str | None, int, dict, list[tuple[str, str | None, str | None, bool]], Decimal | None, str | None]] = []
         seen_lot_winners: dict[tuple[str, str, str], int] = {}
         seen_lot_entry_pos: dict[tuple[str, str, str], tuple[list, int]] = {}
+        _VOIDED_ENDINGS = frozenset({"voided", "failed_bid", "abandoned", "failed", "cancelled", "terminated"})
         for lot_idx, lot in enumerate(lots):
+            lot_ending = lot.get("ending")
+            if isinstance(lot_ending, dict) and lot_ending.get("ending_type") in _VOIDED_ENDINGS:
+                continue
             lot_name = _text_value(lot.get("name"))
             lkey = _effective_lot_key_for_notice(
                 lot.get("lot_key"),
@@ -577,7 +581,13 @@ def extract_award_lines(
                 winning_entries.append((lot_idx, lkey, lot_name, b_idx, br, members, br_price, br_price_ev))
 
         if not winning_entries:
-            first_lot = lots[0] if lots else {}
+            non_voided_lots = [
+                (i, l) for i, l in enumerate(lots)
+                if not (isinstance(l.get("ending"), dict) and l["ending"].get("ending_type") in _VOIDED_ENDINGS)
+            ]
+            if lots and not non_voided_lots:
+                return rows
+            first_lot_idx, first_lot = non_voided_lots[0] if non_voided_lots else (0, {})
             first_name = _text_value(first_lot.get("name"))
             lkey = _effective_lot_key_for_notice(
                 first_lot.get("lot_key"),
@@ -590,7 +600,7 @@ def extract_award_lines(
             rows.append(_make_row(
                 lot_key_norm=lkey,
                 lot_name=first_name,
-                lot_idx=0,
+                lot_idx=first_lot_idx,
                 br_idx=0,
                 member_idx=0,
                 item_idx=0,
@@ -1797,6 +1807,39 @@ def resolve_cluster_line_activity(
 
             def _row_amt(r: dict) -> Decimal:
                 return _to_dec(r.get("pro_rata_amount_cny") or r.get("effective_amount_cny")).quantize(Decimal("0.01"))
+
+            # Pass A0: Same-notice cloned single-winner rows across distinct lot keys sharing identical (winner, amount, evidence_ref).
+            clone_groups: dict[tuple[str, str, Decimal, str], list[tuple[str, list[dict]]]] = {}
+            for bkey, (wfid, wrows) in list(stage_winners_by_bucket.items()):
+                lead_rows = [
+                    r for r in wrows
+                    if r.get("is_lead", True)
+                    and r.get("winner_name")
+                    and _row_amt(r) > 0
+                    and r.get("amount_evidence_ref")
+                ]
+                if len(lead_rows) == 1:
+                    lr = lead_rows[0]
+                    csig = (
+                        wfid,
+                        _norm_w(lr.get("winner_name")),
+                        _row_amt(lr),
+                        str(lr.get("amount_evidence_ref")),
+                    )
+                    clone_groups.setdefault(csig, []).append((bkey, wrows))
+            for grp in clone_groups.values():
+                if len(grp) < 2:
+                    continue
+                grp_sorted = sorted(grp, key=lambda x: (0 if x[0] != "1" else 1, x[0]))
+                win_bk, win_rows = grp_sorted[0]
+                win_rep_lid = str(sorted(win_rows, key=lambda x: str(x["line_id"]))[0]["line_id"])
+                for bk, frows in grp_sorted[1:]:
+                    for r in frows:
+                        r["is_stage_active"] = False
+                        r["superseded_reason"] = "same_stage_duplicate"
+                        r["superseded_by_line_id"] = win_rep_lid
+                        stage_rep_bucket_by_row.pop(str(r["line_id"]), None)
+                    stage_winners_by_bucket.pop(bk, None)
 
             # Pass A: Exact multi-row bucket mirrors across distinct fact_ids (e.g. lot='1' vs lot='2').
             sig_groups: dict[tuple, list[tuple[str, str, list[dict]]]] = {}

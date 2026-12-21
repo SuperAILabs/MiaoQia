@@ -6,6 +6,7 @@ import copy
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+import json
 import math
 import re
 
@@ -1585,6 +1586,7 @@ class TableRowLocalityRule(VerificationRule):
         bindings: dict[int, object] = {}
         lots_list = [l for l in (state.fact.get("lots") or ()) if isinstance(l, dict)]
         total_lots = len(lots_list)
+        explicit_slot_by_lot: dict[int, bool] = {}
         for lot_idx, lot in enumerate(state.fact.get("lots") or ()):
             if not isinstance(lot, dict):
                 continue
@@ -1601,9 +1603,11 @@ class TableRowLocalityRule(VerificationRule):
                 loc_a = self._resolve_locator(state, bidder.get("prov"))
                 br_path = f"{lot_path}/bid_results/{br_idx}"
                 if loc_a is not None:
-                    lot_ok, _ = self._locator_compatible_with_lot(
+                    lot_ok, has_slot = self._locator_compatible_with_lot(
                         state, grids, bindings, loc_a, lot_key, total_lots=total_lots,
                     )
+                    if lot_ok and has_slot:
+                        explicit_slot_by_lot[lot_idx] = True
                     if not lot_ok:
                         re_span = self._find_quote_in_matching_lot(
                             state, grids, bindings, loc_a, lot_key, str(bidder.get("name_raw") or state.doc.quote(loc_a) or ""),
@@ -1863,6 +1867,79 @@ class TableRowLocalityRule(VerificationRule):
                     lot["items"] = kept_items
                 else:
                     lot.pop("items", None)
+
+        # Cross-lot anti-cloning guard: reject identical (bidder, price, evidence_ref) cloned across distinct lots.
+        if total_lots >= 2:
+            _void_endings = frozenset({"voided", "failed_bid", "abandoned", "failed", "cancelled", "terminated"})
+            _doc_void_re = re.compile(
+                r"(?:第\s*([一二三四五六七八九十\d]+)\s*(?:包|标段|标包|分包|包件)"
+                r"|(?:分包|标段|标包|包件|包)\s*([一二三四五六七八九十\d]+))"
+                r"[^。；;\n]{0,40}?(?<![未不无])(?:废标|流标|终止采购|招标失败|采购失败)"
+            )
+            doc_voided_keys: set[str] = set()
+            for u in state.doc.units():
+                for m in _doc_void_re.finditer(u.text):
+                    tok = m.group(1) or m.group(2)
+                    if tok:
+                        doc_voided_keys.add(normalize_lot_key(tok))
+            all_lots = list(state.fact.get("lots") or ())
+            lot_meta: dict[int, tuple[bool, bool]] = {}
+            for li, lot in enumerate(all_lots):
+                if not isinstance(lot, dict):
+                    continue
+                lot_end = lot.get("ending")
+                has_ending_void = isinstance(lot_end, dict) and lot_end.get("ending_type") in _void_endings
+                is_doc_void = normalize_lot_key(str(lot.get("lot_key") or "1")) in doc_voided_keys
+                lot_meta[li] = (has_ending_void, is_doc_void)
+            priority_order = sorted(
+                lot_meta.keys(),
+                key=lambda li: (
+                    lot_meta[li][0] or lot_meta[li][1],
+                    not explicit_slot_by_lot.get(li, False),
+                    li,
+                ),
+            )
+            seen_cross_lot_sigs: set[tuple[str, str, str]] = set()
+            for lot_idx in priority_order:
+                lot = all_lots[lot_idx]
+                if not isinstance(lot.get("bid_results"), list):
+                    continue
+                has_ending_void, is_doc_void = lot_meta[lot_idx]
+                kept_brs: list[dict] = []
+                for br_idx, br in enumerate(lot["bid_results"]):
+                    if not isinstance(br, dict):
+                        continue
+                    if has_ending_void:
+                        _warn(
+                            state.warnings,
+                            "TABLE_ROW_LOCALITY_CONFLICT",
+                            f"/lots/{lot_idx}/bid_results/{br_idx}",
+                            "标段已废标/流标，已拦截克隆中标行",
+                        )
+                        continue
+                    bidder_obj = br.get("bidder") if isinstance(br.get("bidder"), dict) else {}
+                    price_obj = br.get("price") if isinstance(br.get("price"), dict) else {}
+                    b_name = str(bidder_obj.get("name_raw") or "").strip().lower()
+                    p_val = str(price_obj.get("value") or price_obj.get("raw") or "").strip()
+                    p_ev = price_obj.get("prov")
+                    ev_key = json.dumps(p_ev.get("locator") or p_ev, sort_keys=True, ensure_ascii=False) if isinstance(p_ev, dict) else ""
+                    if b_name and p_val and ev_key:
+                        csig = (b_name, p_val, ev_key)
+                        if csig in seen_cross_lot_sigs:
+                            _warn(
+                                state.warnings,
+                                "TABLE_ROW_LOCALITY_CONFLICT",
+                                f"/lots/{lot_idx}/bid_results/{br_idx}",
+                                f"跨标段重复引用同一报价证据 ({b_name}, {p_val})，已拦截克隆行",
+                            )
+                            continue
+                        if not is_doc_void:
+                            seen_cross_lot_sigs.add(csig)
+                    kept_brs.append(br)
+                if kept_brs:
+                    lot["bid_results"] = kept_brs
+                else:
+                    lot.pop("bid_results", None)
 
 
 class StageCompatibilityRule(VerificationRule):

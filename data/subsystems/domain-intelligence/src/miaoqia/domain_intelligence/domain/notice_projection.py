@@ -1669,8 +1669,12 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
     if fact.get("result_details_pending") is True:
         return None
     winners: list[dict] = []
+    _voided_endings = frozenset({"voided", "failed_bid", "abandoned", "failed", "cancelled", "terminated"})
     for lot in fact.get("lots") or []:
         if not isinstance(lot, dict):
+            continue
+        lot_ending = lot.get("ending")
+        if isinstance(lot_ending, dict) and lot_ending.get("ending_type") in _voided_endings:
             continue
         seen_lot_w: set[tuple[str, str]] = set()
         for br in lot.get("bid_results") or []:

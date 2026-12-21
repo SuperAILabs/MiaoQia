@@ -1061,10 +1061,15 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
     if not any_multi_lot:
         sub_stems = _extract_subproject_stems(round_members)
         if sub_stems:
+            shared_single_prefix = len(phase_discs) == 1 and not non_phase_discs and all(
+                mid in sub_stems
+                for mid, d in single_lot_discs.items()
+                if d.startswith(("phase:", "zone:"))
+            )
             for mid, stem_disc in sub_stems.items():
                 prev_disc = single_lot_discs.get(mid)
                 if prev_disc and prev_disc.startswith(("phase:", "zone:")):
-                    single_lot_discs[mid] = f"{prev_disc}|{stem_disc}"
+                    single_lot_discs[mid] = stem_disc if shared_single_prefix else f"{prev_disc}|{stem_disc}"
                 elif prev_disc is None:
                     single_lot_discs[mid] = stem_disc
     split_by_title = len(set(single_lot_discs.values())) >= 2
@@ -3022,6 +3027,12 @@ def lock_identities(conn, *revisions):
                 keys.add(json.dumps(title_id, ensure_ascii=False))
                 for alt_bk in _candidate_buyer_keys(buyer, bk_t):
                     keys.add(json.dumps((ns_t, alt_bk, code_t), ensure_ascii=False))
+            raw_code_lk = ((fact.get("project_code") or {}).get("value") or (fact.get("notice_code") or {}).get("value") or "").strip()
+            if raw_code_lk:
+                code_norm_lk, _, _, is_he_lk = normalize_project_code(raw_code_lk)
+                if is_he_lk and code_norm_lk and len(code_norm_lk) >= 8:
+                    scope_lk = classify_project_scope(((fact.get("title") or {}).get("value") or "").strip())
+                    keys.add(f"he:{scope_lk}:{code_norm_lk}")
     if keys:
         conn.execute(
             text("""
@@ -3310,8 +3321,30 @@ def _is_project_compatible_for_stitch(
                 n_bn = normalize_buyer_equiv_name(n_raw)
                 if p_bn and n_bn and p_bn != n_bn and p_bn not in n_bn and n_bn not in p_bn and dice_3gram(p_bn, n_bn) < 0.55:
                     return False
-    if not region_compatible(effective_region_code(prev), effective_region_code(notice)):
-        return False
+    p_reg = effective_region_code(prev)
+    n_reg = effective_region_code(notice)
+    if not region_compatible(
+        p_reg,
+        n_reg,
+        allow_central_cross_province=allow_cross_source_public,
+    ):
+        p_cn, _, _, p_he = normalize_project_code(prev_code)
+        n_raw_c = ((notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value") or "").strip()
+        n_cn, _, _, n_he = normalize_project_code(n_raw_c)
+        same_prov_exact_he = bool(
+            p_he
+            and n_he
+            and p_cn
+            and len(p_cn) >= 8
+            and p_cn == n_cn
+            and p_reg
+            and n_reg
+            and len(p_reg) >= 2
+            and len(n_reg) >= 2
+            and p_reg[:2] == n_reg[:2]
+        )
+        if not same_prov_exact_he:
+            return False
     d_prev = _member_or_project_dt(prev)
     d_new = _member_order_dt(notice)
     if d_prev is not None and d_new is not None:
@@ -4551,6 +4584,8 @@ def aggregate_notice(
             if use_ck:
                 for same_pid in resolve_same_source_cluster_siblings(conn, revision.source_id, notice, same_source=True):
                     adopt_candidates.append((same_pid, "tier2_same_source_cluster_sibling"))
+                for cross_pid in resolve_same_source_cluster_siblings(conn, revision.source_id, notice, same_source=False):
+                    adopt_candidates.append((cross_pid, "tier2_cross_source_cluster_sibling"))
             if is_he_n and code_norm_n:
                 if use_ck:
                     he_rows = conn.execute(
@@ -4569,6 +4604,32 @@ def aggregate_notice(
                     ).scalars().all()
                     for hp in he_rows:
                         adopt_candidates.append((hp, "tier2_same_source_he_code_norm"))
+                    if len(code_norm_n) >= 8:
+                        he_cross_rows = conn.execute(
+                            text("""
+                                SELECT DISTINCT COALESCE(k.project_id, cur.project_id) AS project_id
+                                FROM dom_notice_canonical_keys k
+                                JOIN dom_facts df ON df.id = k.fact_id
+                                JOIN dom_fact_versions mv ON mv.fact_id = df.id AND mv.version = df.current_version
+                                LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                                WHERE k.source_id <> :sid
+                                  AND COALESCE(k.project_id, cur.project_id) IS NOT NULL
+                                  AND k.fact_id <> :fid
+                                  AND k.scope = :scope
+                                  AND k.code_high_entropy IS TRUE
+                                  AND k.code_norm = :cn
+                                  AND mv.content->>'classification' = 'public'
+                                  AND mv.rights_tags = jsonb_build_array('public:' || k.source_id)
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM dom_fact_retractions fr
+                                      WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                                  )
+                                LIMIT 16
+                            """),
+                            {"sid": revision.source_id, "fid": notice["id"], "scope": notice_scope, "cn": code_norm_n},
+                        ).scalars().all()
+                        for hp in he_cross_rows:
+                            adopt_candidates.append((hp, "tier2_cross_source_he_code_norm"))
                     if code_base_norm_n and len(code_base_norm_n) >= 8:
                         hb_rows = conn.execute(
                             text("""
@@ -4597,10 +4658,22 @@ def aggregate_notice(
                 prev_cand = fact_version(conn, cand_pid)
                 if prev_cand is None or not _no_conflicting_uscc(conn, cand_pid, notice):
                     continue
+                is_cross_cand = cand_rule in (
+                    "tier2_cross_source_cluster_sibling",
+                    "tier2_cross_source_he_code_norm",
+                )
+                if is_cross_cand:
+                    p_tags = [t for t in (prev_cand.get("rights_tags") or ()) if isinstance(t, str)]
+                    if prev_cand.get("classification") != "public" or not p_tags or any(
+                        not t.startswith(("public:", "corpus:")) for t in p_tags
+                    ):
+                        continue
                 max_days = 365.0 if cand_rule in (
                     "tier2_same_source_cluster_sibling",
                     "tier2_same_source_he_code_norm",
                     "tier2_same_source_he_code_base",
+                    "tier2_cross_source_cluster_sibling",
+                    "tier2_cross_source_he_code_norm",
                 ) else 180.0
                 if not _is_project_compatible_for_stitch(
                     prev_cand,
@@ -4608,6 +4681,7 @@ def aggregate_notice(
                     notice_scope=notice_scope,
                     notice_sub=notice_sub,
                     max_days=max_days,
+                    allow_cross_source_public=is_cross_cand,
                 ):
                     continue
                 _compact_code = lambda s: re.sub(r"[-_—–\s/]+", "", s).upper()
@@ -4766,7 +4840,12 @@ def aggregate_notice(
                     and days_diff <= 365.0
                     and (
                         (
-                            cand_rule in ("tier2_same_source_he_code_norm", "tier2_same_source_cluster_sibling")
+                            cand_rule in (
+                                "tier2_same_source_he_code_norm",
+                                "tier2_same_source_cluster_sibling",
+                                "tier2_cross_source_he_code_norm",
+                                "tier2_cross_source_cluster_sibling",
+                            )
                             and prev_cn
                             and prev_cn == code_norm_n
                             and (b_dice >= 0.55 or prev_b_norm in cur_b_norm or cur_b_norm in prev_b_norm or t_dice_he >= 0.50 or t_cont_he)

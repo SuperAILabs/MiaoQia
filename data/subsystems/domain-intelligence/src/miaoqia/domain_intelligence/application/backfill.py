@@ -712,7 +712,7 @@ def refresh_projects(
             pids = [r.id for r in proj_rows]
             dep_rows = conn.execute(
                 text("""
-                    SELECT cur.project_id, mv.content AS member_content,
+                    SELECT cur.project_id, cur.project_stage, mv.content AS member_content,
                            cur.published_at_source, cur.published_at AS cur_published_at
                     FROM dom_proc_notices_current cur
                     JOIN dom_facts mf ON mf.id = cur.fact_id
@@ -730,7 +730,9 @@ def refresh_projects(
         cursor = proj_rows[-1].id
 
         members_by_pid: dict[str, list[dict]] = {}
+        cur_stages_by_pid: dict[str, set[str | None]] = {}
         for dep in dep_rows:
+            cur_stages_by_pid.setdefault(dep.project_id, set()).add(dep.project_stage)
             mc = dep.member_content
             if (
                 dep.published_at_source == "portal_list"
@@ -744,12 +746,22 @@ def refresh_projects(
             members_by_pid.setdefault(dep.project_id, []).append(mc)
 
         candidates = []
+        stage_drift_only = []
         ref_ids: set[str] = set()
         for row in proj_rows:
             changed, selected = _project_needs_refresh(row.content, members_by_pid.get(row.id, []), row.id)
             if changed and selected is not None:
                 candidates.append(row)
                 ref_ids.add(selected["revision_ref"])
+            elif isinstance(row.content, dict) and row.content.get("stage"):
+                c_stages = cur_stages_by_pid.get(row.id, set())
+                if c_stages and c_stages != {row.content.get("stage")}:
+                    stage_drift_only.append(row)
+        if stage_drift_only:
+            with database.tx() as conn:
+                for drow in sorted(stage_drift_only, key=lambda r: r.id):
+                    conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "pp-id:" + drow.id})
+                    _sync_notices_current_project(conn, drow.id, drow.content, members=members_by_pid.get(drow.id, []))
         if not candidates:
             continue
 
@@ -1488,7 +1500,7 @@ def consolidate_split_projects(
             consolidated_projects += c_cnt
             moved_notices += m_cnt
 
-    # Pass 2: cross-source high-entropy code_norm unification inside the same cluster/province/scope (public only).
+    # Pass 2: cross-source high-entropy code_norm unification inside the same cluster/scope (public only, incl. central 100000/empty province_prefix).
     cross_cursor = after
     while limit == 0 or scanned_clusters < limit:
         fetch = batch_size if limit == 0 else min(batch_size, limit - scanned_clusters)
@@ -1496,7 +1508,7 @@ def consolidate_split_projects(
             cross_split_clusters = conn.execute(
                 text("""
                     WITH cross_split_cids AS (
-                        SELECT m.cluster_id, k.scope, k.province_prefix, k.code_norm
+                        SELECT m.cluster_id, k.scope, k.code_norm
                         FROM dom_project_cluster_members m
                         JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
                         JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
@@ -1506,7 +1518,6 @@ def consolidate_split_projects(
                           AND cur.project_id IS NOT NULL
                           AND k.code_high_entropy IS TRUE
                           AND length(k.code_norm) >= 8
-                          AND k.province_prefix <> ''
                           AND NOT EXISTS (
                               SELECT 1 FROM dom_fact_retractions fr
                               WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
@@ -1515,7 +1526,7 @@ def consolidate_split_projects(
                               SELECT 1 FROM dom_fact_retractions fr
                               WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
                           )
-                        GROUP BY m.cluster_id, k.scope, k.province_prefix, k.code_norm
+                        GROUP BY m.cluster_id, k.scope, k.code_norm
                         HAVING count(DISTINCT cur.project_id) >= 2
                            AND count(DISTINCT k.source_id) >= 2
                     )
@@ -1548,7 +1559,6 @@ def consolidate_split_projects(
                       AND cur.project_id IS NOT NULL
                       AND k.code_high_entropy IS TRUE
                       AND length(k.code_norm) >= 8
-                      AND k.province_prefix <> ''
                       AND NOT EXISTS (
                           SELECT 1 FROM dom_fact_retractions fr
                           WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
@@ -1561,11 +1571,11 @@ def consolidate_split_projects(
                 {"cids": list(cross_split_clusters)},
             ).mappings().all()
 
-        cross_groups: dict[tuple[str, str, str, str], list] = {}
+        cross_groups: dict[tuple[str, str, str], list] = {}
         for mr in cross_rows:
-            cross_groups.setdefault((mr["cluster_id"], mr["scope"], mr["province_prefix"], mr["code_norm"]), []).append(mr)
+            cross_groups.setdefault((mr["cluster_id"], mr["scope"], mr["code_norm"]), []).append(mr)
 
-        for (cid, scope, _prov, _cn), rows in sorted(cross_groups.items()):
+        for (cid, scope, _cn), rows in sorted(cross_groups.items()):
             elig, c_cnt, m_cnt = _consolidate_group(
                 database,
                 extractions,

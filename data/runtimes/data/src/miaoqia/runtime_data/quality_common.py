@@ -682,6 +682,7 @@ def find_project_stage_award_line_conflicts(
               AND (
                   (v.content->>'stage' IN ('awarded', 'contracted') AND a.ac_cnt = 0 AND (a.term_cnt > 0 OR a.amend_cnt = 0))
                   OR (v.content->>'stage' IN ('terminated', 'failed') AND (a.ac_cnt > 0 OR a.tc_cnt > 0))
+                  OR (v.content->>'stage' IN ('announced', 'amended', 'intent', 'candidate_published') AND a.ac_cnt > 0)
                   OR (v.content->>'stage' IN ('announced', 'amended', 'intent', 'candidate_published') AND a.term_cnt > 0 AND a.ac_cnt = 0 AND a.tc_cnt = 0 AND a.non_term_other = 0)
               )
             ORDER BY f.id

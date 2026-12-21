@@ -136,6 +136,7 @@ def normalize_subproject_stem(raw_tail: str, prefix: str = "") -> str | None:
         work = re.sub(r"(?:--+|—+|-)\s*" + re.escape(prefix) + r"$", "", work).strip()
     work = _SUBPROJECT_BRACKET_TAG_RE.sub("", work).strip()
     work = _REBID_STEM_TAG_RE.sub("", work).strip()
+    work = re.sub(r"\s*[/／]\s*(?:标段|标包|包件|分包|包)$", "", work).strip()
     for _ in range(4):
         nxt = _SUBPROJECT_SUFFIX_RE.sub("", work).strip()
         if not nxt:
@@ -143,6 +144,7 @@ def normalize_subproject_stem(raw_tail: str, prefix: str = "") -> str | None:
         if nxt == work:
             break
         work = _SUBPROJECT_BRACKET_TAG_RE.sub("", nxt).strip()
+    work = re.sub(r"\s*[/／]\s*(?:标段|标包|包件|分包|包)$", "", work).strip()
     stem = _REBID_STEM_TAG_RE.sub("", _SUBPROJECT_BRACKET_TAG_RE.sub("", work).strip()).strip()
     if (
         len(stem) < 2

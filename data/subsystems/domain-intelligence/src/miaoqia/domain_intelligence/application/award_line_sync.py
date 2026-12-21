@@ -163,7 +163,7 @@ class AwardLineProjectSyncService:
             text("""
                 UPDATE dom_award_lines AS al
                 SET project_id = c.project_id,
-                    project_stage = COALESCE(c.project_stage, al.project_stage),
+                    project_stage = COALESCE(pv.content->>'stage', c.project_stage, al.project_stage),
                     region_code = CASE
                         WHEN c.region_code IS NOT NULL
                              AND char_length(c.region_code) = 6
@@ -190,11 +190,25 @@ class AwardLineProjectSyncService:
                     END,
                     updated_at = now()
                 FROM dom_proc_notices_current AS c
+                LEFT JOIN dom_facts AS pf
+                  ON pf.id = c.project_id
+                 AND pf.info_domain = 'INF-PROC'
+                 AND pf.object_type = 'tendering.procurement_project'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM dom_fact_retractions fr
+                     WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                 )
+                LEFT JOIN dom_fact_versions AS pv
+                  ON pv.fact_id = pf.id
+                 AND pv.version = pf.current_version
                 WHERE al.cluster_id = :cid
                   AND c.fact_id = al.fact_id
                   AND (
                       al.project_id IS DISTINCT FROM c.project_id
-                      OR (c.project_stage IS NOT NULL AND al.project_stage IS DISTINCT FROM c.project_stage)
+                      OR (
+                          COALESCE(pv.content->>'stage', c.project_stage) IS NOT NULL
+                          AND al.project_stage IS DISTINCT FROM COALESCE(pv.content->>'stage', c.project_stage)
+                      )
                       OR (
                           c.region_code IS NOT NULL
                           AND char_length(c.region_code) = 6

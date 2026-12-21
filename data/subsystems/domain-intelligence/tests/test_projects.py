@@ -2258,8 +2258,8 @@ def test_wave17e_cross_portal_linking_and_multilot_candidate_retention_real_pg(p
         sample_revs["prov"] = prov
         return _materialize(plane, rev)[0]
 
-    # 1. Origin tender creates pp_*; build canonical keys; buyerless aggregator award adopts immediately,
-    #    while drifted-buyer mirror creates a second pp_* on ingest until consolidate_split_projects unifies them.
+    # 1. Origin tender creates pp_*; build canonical keys; both buyerless aggregator and drifted-buyer
+    #    cross-source HE mirrors adopt immediately on ingest (and stay unified across consolidate_split_projects).
     n_t = _mk("tender", src_origin, "w17e-orig-t", ntype="tender", code="2026BFFAZ51573", buyer="合肥城建投资控股有限公司", title="某公园绿地提升工程招标公告")
     prov = sample_revs["prov"]
     with reqctx.use(reqctx.service("domain-intelligence")):
@@ -2276,7 +2276,7 @@ def test_wave17e_cross_portal_linking_and_multilot_candidate_retention_real_pg(p
         pid_orig = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :id"), {"id": n_t["id"]}).scalar_one()
         pid_agg = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :id"), {"id": n_agg_no_buyer["id"]}).scalar_one()
         pid_hf = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :id"), {"id": n_agg_drift["id"]}).scalar_one()
-    assert pid_orig is not None and pid_agg == pid_orig and pid_hf is not None and pid_hf != pid_orig
+    assert pid_orig is not None and pid_agg == pid_orig and pid_hf == pid_orig
     from miaoqia.domain_intelligence.application import backfill
     with reqctx.use(reqctx.service("domain-intelligence")):
         backfill_clusters(plane[1], batch_size=50)
