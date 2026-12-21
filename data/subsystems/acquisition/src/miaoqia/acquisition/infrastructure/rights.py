@@ -224,13 +224,25 @@ class Snapshot:
                     ORDER BY 1
                 """),
             ).mappings().all()
+        healthy = int(row["currently_healthy"] or 0)
+        degraded = int(row["degraded"] or 0)
+        unavailable = int(row["unavailable"] or 0)
+        fleet_total = healthy + degraded + unavailable
+        if fleet_total == 0:
+            derived_status = "ok"
+        elif healthy == 0:
+            derived_status = "unavailable"
+        elif unavailable * 2 >= fleet_total or (degraded + unavailable) * 3 >= fleet_total:
+            derived_status = "degraded"
+        else:
+            derived_status = "ok"
         out = {
             "revoked": int(row["revoked"] or 0),
             "fetch_succeeded_7d": int(row["fetch_succeeded_7d"] or 0),
-            "currently_healthy": int(row["currently_healthy"] or 0),
-            "degraded": int(row["degraded"] or 0),
-            "unavailable": int(row["unavailable"] or 0),
-            "health_status": "ok",
+            "currently_healthy": healthy,
+            "degraded": degraded,
+            "unavailable": unavailable,
+            "health_status": derived_status,
             "approved_source_ids": [str(x) for x in (row["approved_source_ids"] or ())],
         }
         degraded_reasons = {str(r["reason_code"]): int(r["cnt"]) for r in reason_rows if int(r["cnt"] or 0) > 0}

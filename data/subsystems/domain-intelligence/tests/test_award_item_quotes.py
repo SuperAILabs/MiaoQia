@@ -1253,7 +1253,7 @@ def test_ws5_glued_brands_custom_placeholder_oxygen_fertilizer_and_project_suffi
 
 def test_price_groups_equal_weight_per_project_and_deduped_comparable_quotes(plane) -> None:
     """5-lot VBP project at 793,700 + 1 standalone project at 180,000 yields p50=486,850 (1 project = 1 weight)."""
-    from miaoqia.domain_intelligence.api import routes
+    from miaoqia.domain_intelligence.application.read_transport import routes
     from miaoqia.domain_intelligence.application.queries import Queries
     from miaoqia.kernel import ids, reqctx
 
@@ -1285,12 +1285,33 @@ def test_price_groups_equal_weight_per_project_and_deduped_comparable_quotes(pla
             '甲公司', 'org_W1', '乙医院', '330100', '330000',
             ARRAY['medical_equipment']::text[], :now, :now,
             :up, '台', '台',
-            'unknown', 'unknown', 'award_item_unit', true, 'comparable',
+            'unknown', 'unknown', 'explicit_unit_price', true, 'explicit_discrete_unit_price',
             :ev, :ev, :ev
         )
     """)
     with reqctx.use(reqctx.service("test-eq-weight")):
         with dom_db.tx() as conn:
+            for ord_idx, fid in enumerate((fid_vbp, fid_std, fid_dup), start=1):
+                conn.execute(
+                    text("""
+                        INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version)
+                        VALUES (:fid, 'INF-PROC', 'tendering.proc_notice', 'src-eq', :sk, :ord, 1)
+                    """),
+                    {"fid": fid, "sk": f"sk-{fid}", "ord": ord_idx},
+                )
+                conn.execute(
+                    text("""
+                        INSERT INTO dom_fact_versions (
+                            fact_id, version, content, value_hash, schema_version,
+                            snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at
+                        )
+                        VALUES (
+                            :fid, 1, '{"classification":"public"}'::jsonb, :vh, '1.0.0',
+                            :snp, :exr, '["/title"]'::jsonb, '["public:src-eq"]'::jsonb, :now
+                        )
+                    """),
+                    {"fid": fid, "vh": f"sha256:{ord_idx:064x}", "snp": snp, "exr": exr, "now": now},
+                )
             for lot_idx in range(1, 6):
                 conn.execute(insert_sql, {
                     "qid": ids.new("aiq"), "fid": fid_vbp, "snp": snp, "exr": exr,
@@ -1322,6 +1343,7 @@ def test_price_groups_equal_weight_per_project_and_deduped_comparable_quotes(pla
     with reqctx.use(reqctx.Context(reqctx.Principal("usr_eq", "user"), "tnt_eq", "cn", "interactive")):
         res = handler({"brand": "贝克曼", "model": "DXC700AU"}, deadline=None).payload
         assert res["comparable_quotes"] == 6
+        assert len(res["items"]) == 6
         assert res["distinct_project_count"] == 2
         assert len(res["price_groups"]) == 1
         pg = res["price_groups"][0]

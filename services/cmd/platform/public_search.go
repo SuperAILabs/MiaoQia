@@ -231,10 +231,10 @@ func publicSearchIndex(config func(string) string) (*search.PublicOpenSearch, er
 		Transport: &http.Transport{
 			TLSClientConfig:     tlsConfig,
 			MaxIdleConns:        32,
-			MaxIdleConnsPerHost: 16,
+			MaxIdleConnsPerHost: 32,
 			IdleConnTimeout:     90 * time.Second,
 		},
-		Timeout: 5 * time.Second,
+		Timeout: 12 * time.Second,
 	}
 	return search.NewPublicOpenSearch(endpoint, config("NAMESPACE"), client)
 }

@@ -1727,8 +1727,12 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 for eb in extract_brands_from_text(raw_term, is_medical=is_med):
                     if eb not in b_cands:
                         b_cands.append(eb)
+            raw_term_norm = strip_cjk_inner_spaces(raw_term).lower()
             for cb in b_cands:
-                for src_org in (*brand_owner_orgs(cb), cb):
+                owners = brand_owner_orgs(cb)
+                cb_norm = strip_cjk_inner_spaces(cb).lower()
+                expand_list = list(owners) if (owners and len(cb_norm) < len(raw_term_norm)) else [*owners, cb]
+                for src_org in expand_list:
                     for exp in [src_org, *expand_org_aliases(src_org)]:
                         low = strip_cjk_inner_spaces(exp).lower()
                         if low and low not in direct_exact_lower:

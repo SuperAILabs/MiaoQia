@@ -483,10 +483,17 @@ class OrganizationProfileReader:
             for eb in extract_brands_from_text(surface, is_medical=is_med):
                 if eb not in canon_brands:
                     canon_brands.append(eb)
+        surf_norm = normalize_org_name(surface)
         for cb in canon_brands:
-            for owner in brand_owner_orgs(cb):
+            owners = brand_owner_orgs(cb)
+            for owner in owners:
                 _add(owner, as_prefix=True)
                 _add_with_org_aliases(owner)
+            cb_norm = normalize_org_name(cb)
+            # Avoid expanding generic short brand canonicals (e.g. "新产业" from "新产业生物")
+            # into broad substring LIKE scans when owner_orgs exist or the query is more specific.
+            if cb_norm and len(cb_norm) < len(surf_norm) and owners:
+                continue
             _add_with_org_aliases(cb, expand_sub_contains=False)
 
         seen_alias_keys: set[str] = set()

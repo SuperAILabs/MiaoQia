@@ -66,6 +66,10 @@ func (a EvidenceAdapter) Resolve(ctx context.Context, id, _ string) (*api.Eviden
 	}
 	res, err := a.Data.ReadEvidence(ctx, dataapi.EvidenceRequest{EvidenceRef: id})
 	if err != nil {
+		var de *dataread.Error
+		if errors.As(err, &de) && de.Status == 403 {
+			return nil, fmt.Errorf("%w: %w", api.ErrSourceRightsDenied, err)
+		}
 		return nil, err
 	}
 	if res == nil {
@@ -3925,6 +3929,10 @@ func (p PublicData) resolveOrganization(ctx context.Context, id string, b api.Ba
 	if err != nil {
 		if isRouteNotWired(err) {
 			return nil, api.ErrNotWired
+		}
+		var de *dataread.Error
+		if errors.As(err, &de) && de.Status == 403 {
+			return nil, fmt.Errorf("%w: %w", api.ErrSourceRightsDenied, err)
 		}
 		return nil, err
 	}

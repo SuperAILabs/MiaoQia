@@ -516,3 +516,117 @@ func TestUnkeyedBatchRequestsSkipParentAttemptPersistence(t *testing.T) {
 		t.Fatalf("expected 0 parent batch attempts recorded for unkeyed calls, got %d", attemptsCount)
 	}
 }
+
+type stubErrEvidence struct {
+	data map[string]*api.Evidence
+	errs map[string]error
+}
+
+func (s stubErrEvidence) Resolve(_ context.Context, id, _ string) (*api.Evidence, error) {
+	if err, ok := s.errs[id]; ok {
+		return nil, err
+	}
+	ev, ok := s.data[id]
+	if !ok {
+		return nil, api.ErrNotFound
+	}
+	return ev, nil
+}
+
+func TestBatchParallelOrderQuotaAndEvidence403(t *testing.T) {
+	user := reqctx.With(context.Background(), reqctx.Context{
+		Tenant:    "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA",
+		Cell:      "cell-01",
+		Principal: reqctx.Principal{ID: "usr_01JAAAAAAAAAAAAAAAAAAAAAAA", Kind: "user"},
+	})
+	allow := decider(func(authz.Request) (bool, error) { return true, nil })
+	asOf := time.Date(2026, 12, 17, 8, 0, 0, 0, time.UTC)
+
+	ids := []string{
+		"pp_01JAAAAAAAAAAAAAAAAAAAAAA1",
+		"pp_01JAAAAAAAAAAAAAAAAAAAAAA2",
+		"pp_01JAAAAAAAAAAAAAAAAAAAAAA3",
+	}
+	pub := stubStage1Public{
+		resolveFn: func(_ context.Context, id string, _ api.Basis) (*api.Object, error) {
+			// Reverse latency so concurrent workers finish out of order.
+			if id == ids[0] {
+				time.Sleep(25 * time.Millisecond)
+			} else if id == ids[1] {
+				time.Sleep(10 * time.Millisecond)
+			}
+			return &api.Object{ID: id, Type: "procurement_project", Name: "Project " + id[len(id)-1:], InfoDomain: "INF-PROC", Region: "330100"}, nil
+		},
+		sectionFn: func(_ context.Context, req api.SectionRequest) (*api.SectionData, error) {
+			return &api.SectionData{Status: "ok", Basis: req.Basis, Items: []map[string]any{{"id": req.Object.ID}}}, nil
+		},
+	}
+	evMap := map[string]*api.Evidence{
+		"ev_01JAAAAAAAAAAAAAAAAAAAAAA1": {
+			ID: "ev_01JAAAAAAAAAAAAAAAAAAAAAA1", Kind: "document", InfoDomain: "INF-PROC", Region: "330100",
+			DisplayLevel: api.FullText, Snippet: "snip-1",
+			Source: api.EvidenceSource{Name: "S1", Title: "T1", URL: "https://example.invalid/1", Reachable: true},
+		},
+		"ev_01JAAAAAAAAAAAAAAAAAAAAAA3": {
+			ID: "ev_01JAAAAAAAAAAAAAAAAAAAAAA3", Kind: "document", InfoDomain: "INF-PROC", Region: "330100",
+			DisplayLevel: api.FullText, Snippet: "snip-3",
+			Source: api.EvidenceSource{Name: "S3", Title: "T3", URL: "https://example.invalid/3", Reachable: true},
+		},
+	}
+	svc := &Service{
+		Authz:  allow,
+		Public: pub,
+		Evidence: stubErrEvidence{
+			data: evMap,
+			errs: map[string]error{"ev_01JAAAAAAAAAAAAAAAAAAAAAA2": api.ErrSourceRightsDenied},
+		},
+		Entitlements: &stubEntitlements{covered: true},
+		Meter:        newRecordingQuotaMeter(2, 0),
+		CursorKey:    []byte(strings.Repeat("c", MinCursorKey)),
+		Now:          func() time.Time { return asOf },
+	}
+
+	// BatchObjects: input order and quota exhaustion strictly deterministic (items 0 & 1 ok, item 2 quota.exhausted).
+	batchRes, err := svc.BatchObjects(user, BatchObjectsInput{ObjectIDs: ids, Sections: []string{"summary"}}, "key-parallel-obj-0001")
+	if err != nil {
+		t.Fatalf("BatchObjects failed: %v", err)
+	}
+	if len(batchRes.Items) != 3 {
+		t.Fatalf("expected 3 items, got %d", len(batchRes.Items))
+	}
+	if batchRes.Items[0].ObjectID != ids[0] || batchRes.Items[0].Status != "ok" ||
+		batchRes.Items[1].ObjectID != ids[1] || batchRes.Items[1].Status != "ok" ||
+		batchRes.Items[2].ObjectID != ids[2] || batchRes.Items[2].Status != "quota_exhausted" {
+		t.Fatalf("unexpected parallel BatchObjects order/quota result: %+v", batchRes.Items)
+	}
+
+	// ResolveEvidenceBatch: revoked evidence returns forbidden/source_rights_denied, NOT unavailable/500.
+	svc2 := &Service{
+		Authz:  allow,
+		Public: pub,
+		Evidence: stubErrEvidence{
+			data: evMap,
+			errs: map[string]error{"ev_01JAAAAAAAAAAAAAAAAAAAAAA2": api.ErrSourceRightsDenied},
+		},
+		Entitlements: &stubEntitlements{covered: true},
+		Meter:        newRecordingQuotaMeter(10, 0),
+		CursorKey:    []byte(strings.Repeat("d", MinCursorKey)),
+		Now:          func() time.Time { return asOf },
+	}
+	evRes, err := svc2.ResolveEvidenceBatch(user, []string{
+		"ev_01JAAAAAAAAAAAAAAAAAAAAAA1",
+		"ev_01JAAAAAAAAAAAAAAAAAAAAAA2",
+		"ev_01JAAAAAAAAAAAAAAAAAAAAAA3",
+	}, "key-parallel-ev-0001")
+	if err != nil {
+		t.Fatalf("ResolveEvidenceBatch failed: %v", err)
+	}
+	if evRes.Items[0].Status != "ok" ||
+		evRes.Items[1].Status != "forbidden" || evRes.Items[1].ReasonCode != "source_rights_denied" ||
+		evRes.Items[2].Status != "ok" {
+		t.Fatalf("unexpected ResolveEvidenceBatch items: %+v", evRes.Items)
+	}
+	if _, err := svc2.GetEvidence(user, "ev_01JAAAAAAAAAAAAAAAAAAAAAA2", ""); err == nil || !strings.Contains(err.Error(), "source_rights_denied") {
+		t.Fatalf("expected GetEvidence source_rights_denied error, got %v", err)
+	}
+}

@@ -81,7 +81,7 @@ func TestPublicSearchOnlyReturnsCurrentAuthorizedDTOs(t *testing.T) {
 				t.Error("request created an unbounded or partial PIT")
 			}
 			putPublicJSON(t, w, map[string]string{"pit_id": pit})
-		case "/_search":
+		case "/_search", "/" + physical + "/_search":
 			findCalls.Add(1)
 			if expirePIT.Load() {
 				w.WriteHeader(http.StatusNotFound)
@@ -99,7 +99,11 @@ func TestPublicSearchOnlyReturnsCurrentAuthorizedDTOs(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			if r.URL.Query().Get("allow_partial_search_results") != "false" || query.Total != 10000 || query.PIT.ID != pit ||
+			expectedPIT := pit
+			if r.URL.Path == "/"+physical+"/_search" {
+				expectedPIT = ""
+			}
+			if r.URL.Query().Get("allow_partial_search_results") != "false" || query.Total != 10000 || query.PIT.ID != expectedPIT ||
 				len(query.Source) != 1 || query.Source[0] != "ref" {
 				t.Error("search requested unnecessary or incomplete candidate data")
 			}
@@ -277,7 +281,7 @@ func TestPublicSearchAuthorizesProgressively(t *testing.T) {
 			publicAliasFixture(t, w, physical, alias, activation)
 		case "/" + physical + "/_search/point_in_time":
 			putPublicJSON(t, w, map[string]string{"pit_id": "prog-pit"})
-		case "/_search":
+		case "/_search", "/" + physical + "/_search":
 			docs := make([]map[string]any, 0, len(refs))
 			for _, ref := range refs {
 				docs = append(docs, map[string]any{
@@ -384,7 +388,7 @@ func TestPublicSearchRichMetadataQueryAndValidation(t *testing.T) {
 			publicAliasFixture(t, w, physical, alias, activation)
 		case "/" + physical + "/_search/point_in_time":
 			putPublicJSON(t, w, map[string]string{"pit_id": "meta-pit"})
-		case "/_search":
+		case "/_search", "/" + physical + "/_search":
 			buf := new(bytes.Buffer)
 			_, _ = buf.ReadFrom(r.Body)
 			capturedBody = buf.Bytes()
@@ -498,7 +502,7 @@ func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
 			publicAliasFixture(t, w, physical, alias, activation)
 		case "/" + physical + "/_search/point_in_time":
 			putPublicJSON(t, w, map[string]string{"pit_id": "sort-pit"})
-		case "/_search":
+		case "/_search", "/" + physical + "/_search":
 			buf := new(bytes.Buffer)
 			_, _ = buf.ReadFrom(r.Body)
 			reqBytes := buf.Bytes()
@@ -705,7 +709,7 @@ func TestPublicSearchZeroAuthorizedHitsSuppressesTotalHitsAndFacets(t *testing.T
 			putPublicJSON(t, w, map[string]string{"pit_id": "pit-mask-1"})
 		case "/_search/point_in_time":
 			putPublicJSON(t, w, map[string]any{"succeeded": true})
-		case "/_search":
+		case "/_search", "/" + physical + "/_search":
 			hits := []map[string]any{}
 			if returnDocs {
 				hits = append(hits, map[string]any{
@@ -790,7 +794,7 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 			publicAliasFixture(t, w, physical, alias, activation)
 		case "/" + physical + "/_search/point_in_time":
 			putPublicJSON(t, w, map[string]string{"pit_id": "kw-pit-1"})
-		case "/_search":
+		case "/_search", "/" + physical + "/_search":
 			raw, _ := io.ReadAll(r.Body)
 			capturedBodies = append(capturedBodies, raw)
 			putPublicJSON(t, w, map[string]any{
@@ -1096,7 +1100,7 @@ func TestPublicSearchGroupByProjectCollapseAndPagination(t *testing.T) {
 			_, _ = w.Write([]byte(`{"mq-public-t-0123456789abcdef0123456789abcdef":{"aliases":{"mq-public-t-current":{"filter":{"match_all":{"_name":"0123456789abcdef0123456789abcdef:1700000000000"}}}}}}`))
 		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "_search/point_in_time"):
 			_, _ = w.Write([]byte(`{"pit_id":"pit-collapse-1","_shards":{"failed":0}}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/_search":
+		case r.Method == http.MethodPost && (r.URL.Path == "/_search" || strings.HasSuffix(r.URL.Path, "/_search")):
 			var req map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			searchRequests = append(searchRequests, req)
@@ -1270,7 +1274,7 @@ func TestPublicSearchGroupByProjectCollapseAndPagination(t *testing.T) {
 			_, _ = w.Write([]byte(`{"mq-public-t-0123456789abcdef0123456789abcdef":{"aliases":{"mq-public-t-current":{"filter":{"match_all":{"_name":"0123456789abcdef0123456789abcdef:1700000000000"}}}}}}`))
 			return
 		}
-		if r.Method == http.MethodPost && r.URL.Path == "/_search" {
+		if r.Method == http.MethodPost && (r.URL.Path == "/_search" || strings.HasSuffix(r.URL.Path, "/_search")) {
 			var req map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			if int(req["size"].(float64)) != 2 || int(req["from"].(float64)) != 9998 {
@@ -1340,7 +1344,7 @@ func TestPublicSearchSourceScopeAndExcludeProjectStagesDSL(t *testing.T) {
 			_, _ = w.Write([]byte(`{"mq-public-t-0123456789abcdef0123456789abcdef":{"aliases":{"mq-public-t-current":{"filter":{"match_all":{"_name":"0123456789abcdef0123456789abcdef:1700000000000"}}}}}}`))
 		case strings.Contains(r.URL.Path, "_search/point_in_time"):
 			_, _ = w.Write([]byte(`{"pit_id":"pit-scope-1","_shards":{"failed":0}}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/_search":
+		case r.Method == http.MethodPost && (r.URL.Path == "/_search" || strings.HasSuffix(r.URL.Path, "/_search")):
 			raw, _ := io.ReadAll(r.Body)
 			capturedBodies = append(capturedBodies, string(raw))
 			_, _ = w.Write([]byte(`{"_shards":{"failed":0},"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`))
@@ -1418,7 +1422,7 @@ func TestPublicSearchStripsUnverifiedTotalsWhenPartialCandidatesWithheld(t *test
 			_ = json.NewEncoder(w).Encode(map[string]any{physical: map[string]any{"aliases": map[string]any{alias: map[string]any{"filter": map[string]any{"match_all": map[string]any{"_name": activation}}}}}})
 		case strings.Contains(r.URL.Path, "_search/point_in_time"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"pit_id": "pit-part-1", "_shards": map[string]any{"failed": 0}})
-		case r.Method == http.MethodPost && r.URL.Path == "/_search":
+		case r.Method == http.MethodPost && (r.URL.Path == "/_search" || strings.HasSuffix(r.URL.Path, "/_search")):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"_shards": map[string]any{"failed": 0},
 				"hits": map[string]any{
@@ -1670,7 +1674,7 @@ func TestCommit3BGroupByNoneAndCollapsedProjectCountFacets(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{physical: map[string]any{"aliases": map[string]any{alias: map[string]any{"filter": map[string]any{"match_all": map[string]any{"_name": activation}}}}}})
 		case strings.Contains(r.URL.Path, "_search/point_in_time"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"pit_id": "pit-c3b-1", "_shards": map[string]any{"failed": 0}})
-		case r.Method == http.MethodPost && r.URL.Path == "/_search":
+		case r.Method == http.MethodPost && (r.URL.Path == "/_search" || strings.HasSuffix(r.URL.Path, "/_search")):
 			raw, _ := io.ReadAll(r.Body)
 			capturedBodies = append(capturedBodies, string(raw))
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -1773,7 +1777,7 @@ func TestWave16DPITRefreshAndCursorSlide(t *testing.T) {
 			} else {
 				_, _ = w.Write([]byte(`{"pit_id":"pit-fresh-2","_shards":{"failed":0}}`))
 			}
-		case r.Method == http.MethodPost && r.URL.Path == "/_search":
+		case r.Method == http.MethodPost && (r.URL.Path == "/_search" || strings.HasSuffix(r.URL.Path, "/_search")):
 			var req struct {
 				From int `json:"from"`
 				PIT  struct {
@@ -1838,27 +1842,42 @@ func TestWave16DPITRefreshAndCursorSlide(t *testing.T) {
 		t.Fatalf("page1 failed: %+v err=%v", page1, err)
 	}
 	tok1, err := ps.decode(page1.NextCursor)
-	if err != nil || tok1.PIT != "pit-old-1" {
-		t.Fatalf("expected pit-old-1 in page1 token, got %+v err=%v", tok1, err)
+	if err != nil || tok1.PIT != "" {
+		t.Fatalf("expected empty PIT in cursorless page1 token (lazy PIT), got %+v err=%v", tok1, err)
 	}
 
 	time.Sleep(15 * time.Millisecond)
-	expireOldPIT.Store(true)
 	req2 := req1
 	req2.Cursor = page1.NextCursor
 	page2, err := searcherIface.Search(ctx, req2)
 	if err != nil || len(page2.Hits) != 1 || page2.Hits[0].Ref.ID != "ntc_2" || page2.NextCursor == "" {
-		t.Fatalf("page2 PIT transparent refresh failed: %+v err=%v", page2, err)
-	}
-	if page2.TotalHits == nil || *page2.TotalHits != 4 || page2.TotalRelation != "eq" {
-		t.Fatalf("expected preserved page2 TotalHits=4 eq, got %v %q", page2.TotalHits, page2.TotalRelation)
+		t.Fatalf("page2 lazy PIT open failed: %+v err=%v", page2, err)
 	}
 	tok2, err := ps.decode(page2.NextCursor)
-	if err != nil || tok2.PIT != "pit-fresh-2" {
-		t.Fatalf("expected refreshed pit-fresh-2 in page2 token, got %+v err=%v", tok2, err)
+	if err != nil || tok2.PIT != "pit-old-1" {
+		t.Fatalf("expected pit-old-1 in page2 token, got %+v err=%v", tok2, err)
 	}
 	if !tok2.Expires.After(tok1.Expires) {
 		t.Fatalf("expected sliding cursor expiry (%v > %v)", tok2.Expires, tok1.Expires)
+	}
+
+	time.Sleep(15 * time.Millisecond)
+	expireOldPIT.Store(true)
+	req3 := req1
+	req3.Cursor = page2.NextCursor
+	page3, err := searcherIface.Search(ctx, req3)
+	if err != nil || len(page3.Hits) != 1 || page3.Hits[0].Ref.ID != "ntc_3" || page3.NextCursor == "" {
+		t.Fatalf("page3 PIT transparent refresh failed: %+v err=%v", page3, err)
+	}
+	if page3.TotalHits == nil || *page3.TotalHits != 4 || page3.TotalRelation != "eq" {
+		t.Fatalf("expected preserved page3 TotalHits=4 eq, got %v %q", page3.TotalHits, page3.TotalRelation)
+	}
+	tok3, err := ps.decode(page3.NextCursor)
+	if err != nil || tok3.PIT != "pit-fresh-2" {
+		t.Fatalf("expected refreshed pit-fresh-2 in page3 token, got %+v err=%v", tok3, err)
+	}
+	if !tok3.Expires.After(tok2.Expires) {
+		t.Fatalf("expected sliding cursor expiry (%v > %v)", tok3.Expires, tok2.Expires)
 	}
 }
 
@@ -1912,7 +1931,7 @@ func TestWave18A6cTotalHitsPreservedOnFilterDriftAndWipedOnRightsDenial(t *testi
 			publicAliasFixture(t, w, physical, alias, activation)
 		case r.Method == http.MethodPost && r.URL.Path == "/"+physical+"/_search/point_in_time":
 			putPublicJSON(t, w, map[string]any{"pit_id": pit, "_shards": map[string]any{"failed": 0}})
-		case r.Method == http.MethodPost && r.URL.Path == "/_search":
+		case r.Method == http.MethodPost && (r.URL.Path == "/_search" || strings.HasSuffix(r.URL.Path, "/_search")):
 			putPublicJSON(t, w, map[string]any{
 				"_shards": map[string]any{"failed": 0},
 				"hits": map[string]any{
@@ -2177,6 +2196,7 @@ func TestPublicSearcherClosesPITOnSinglePageAndError(t *testing.T) {
 	activation := generation + ":1795068000000"
 	ref1 := api.PublicRef{Kind: api.PublicNotice, Domain: "procurement", ID: "ntc_01TEST00000000000000000001", Version: "1"}
 	ref2 := api.PublicRef{Kind: api.PublicNotice, Domain: "procurement", ID: "ntc_01TEST00000000000000000002", Version: "1"}
+	var openCalls atomic.Int64
 	var closeCalls atomic.Int64
 	var failSearch atomic.Bool
 	var returnTwo atomic.Bool
@@ -2186,11 +2206,12 @@ func TestPublicSearcherClosesPITOnSinglePageAndError(t *testing.T) {
 		case r.URL.Path == "/"+alias+"/_alias/"+alias:
 			publicAliasFixture(t, w, physical, alias, activation)
 		case r.Method == http.MethodPost && r.URL.Path == "/"+physical+"/_search/point_in_time":
+			openCalls.Add(1)
 			putPublicJSON(t, w, map[string]string{"pit_id": "pit-close-test"})
 		case r.Method == http.MethodDelete && r.URL.Path == "/_search/point_in_time":
 			closeCalls.Add(1)
 			putPublicJSON(t, w, map[string]any{"succeeded": true, "num_freed": 1})
-		case r.URL.Path == "/_search":
+		case r.URL.Path == "/_search" || r.URL.Path == "/"+physical+"/_search":
 			if failSearch.Load() {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
@@ -2229,33 +2250,43 @@ func TestPublicSearcherClosesPITOnSinglePageAndError(t *testing.T) {
 	}
 
 	ctx := reqctx.With(t.Context(), publicUser())
-	// (a) Single-page result closes PIT.
+	// (a) Cursorless page-1 single-page result skips openPIT and closePIT completely.
 	page1, err := searcher.Search(ctx, api.PublicSearchRequest{Sort: api.PublicSortPublishedDesc, Query: api.PublicQuery{Kind: api.PublicNotice}, PageSize: 10})
 	if err != nil || page1.NextCursor != "" {
 		t.Fatalf("expected single page with empty NextCursor, got err=%v cursor=%q", err, page1.NextCursor)
 	}
-	if closeCalls.Load() != 1 {
-		t.Fatalf("expected 1 closePIT call on single page, got %d", closeCalls.Load())
+	if openCalls.Load() != 0 || closeCalls.Load() != 0 {
+		t.Fatalf("expected 0 openPIT/closePIT calls on cursorless page 1, got open=%d close=%d", openCalls.Load(), closeCalls.Load())
 	}
 
-	// (b) Error after openPIT closes PIT.
-	failSearch.Store(true)
-	if _, err := searcher.Search(ctx, api.PublicSearchRequest{Sort: api.PublicSortPublishedDesc, Query: api.PublicQuery{Kind: api.PublicNotice}, PageSize: 10}); err == nil {
-		t.Fatal("expected error when _search fails")
-	}
-	if closeCalls.Load() != 2 {
-		t.Fatalf("expected 2 closePIT calls after search error, got %d", closeCalls.Load())
-	}
-
-	// (c) Multi-page result (NextCursor != "") keeps PIT open.
-	failSearch.Store(false)
+	// (b) Multi-page cursorless page 1 still skips openPIT; page 2 lazily opens PIT.
 	returnTwo.Store(true)
 	pageMulti, err := searcher.Search(ctx, api.PublicSearchRequest{Sort: api.PublicSortPublishedDesc, Query: api.PublicQuery{Kind: api.PublicNotice}, PageSize: 1})
 	if err != nil || pageMulti.NextCursor == "" {
 		t.Fatalf("expected NextCursor on multi-page result, got err=%v cursor=%q", err, pageMulti.NextCursor)
 	}
-	if closeCalls.Load() != 2 {
-		t.Fatalf("expected PIT kept open when NextCursor != '', got closeCalls=%d", closeCalls.Load())
+	if openCalls.Load() != 0 || closeCalls.Load() != 0 {
+		t.Fatalf("expected 0 openPIT/closePIT calls on page 1 with NextCursor, got open=%d close=%d", openCalls.Load(), closeCalls.Load())
+	}
+
+	// (c) Error after lazy openPIT on cursor page 2 closes PIT.
+	failSearch.Store(true)
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{Sort: api.PublicSortPublishedDesc, Query: api.PublicQuery{Kind: api.PublicNotice}, PageSize: 1, Cursor: pageMulti.NextCursor}); err == nil {
+		t.Fatal("expected error when _search fails on page 2")
+	}
+	if openCalls.Load() != 1 || closeCalls.Load() != 1 {
+		t.Fatalf("expected 1 openPIT and 1 closePIT after page-2 error, got open=%d close=%d", openCalls.Load(), closeCalls.Load())
+	}
+
+	// (d) Terminal page 2 (NextCursor == "") closes the lazily opened PIT.
+	failSearch.Store(false)
+	returnTwo.Store(false)
+	page2Final, err := searcher.Search(ctx, api.PublicSearchRequest{Sort: api.PublicSortPublishedDesc, Query: api.PublicQuery{Kind: api.PublicNotice}, PageSize: 1, Cursor: pageMulti.NextCursor})
+	if err != nil || page2Final.NextCursor != "" {
+		t.Fatalf("expected terminal page 2 with empty NextCursor, got err=%v cursor=%q", err, page2Final.NextCursor)
+	}
+	if openCalls.Load() != 2 || closeCalls.Load() != 2 {
+		t.Fatalf("expected 2 openPIT and 2 closePIT on terminal page 2, got open=%d close=%d", openCalls.Load(), closeCalls.Load())
 	}
 }
 

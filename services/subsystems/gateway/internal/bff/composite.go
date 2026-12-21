@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	commerce "github.com/superailabs/miaoqia/services/subsystems/commerce/api"
+	"github.com/superailabs/miaoqia/services/subsystems/gateway/api"
 )
 
 const maxBatchObjects = 20
@@ -247,30 +249,60 @@ func (s *Service) BatchObjects(ctx context.Context, input BatchObjectsInput, raw
 		ctx = preparer.PrepareSectionCache(ctx, cacheSec)
 	}
 
-	items := make([]BatchObjectItem, 0, len(input.ObjectIDs))
+	const batchConcurrency = 6
+	n := len(input.ObjectIDs)
+	type resolvedSlot struct {
+		obj *api.Object
+		err error
+	}
+	resolved := make([]resolvedSlot, n)
+	sem := make(chan struct{}, batchConcurrency)
+	var wg sync.WaitGroup
+	// Phase 1: Bounded-parallel object resolution.
+	for i, id := range input.ObjectIDs {
+		wg.Add(1)
+		go func(idx int, objID string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			obj, err := s.resolve(ctx, objID, v.basis)
+			resolved[idx] = resolvedSlot{obj: obj, err: err}
+		}(i, id)
+	}
+	wg.Wait()
+
+	// Phase 2: Sequential metering in input order (preserves deterministic quota exhaustion).
+	items := make([]BatchObjectItem, n)
+	type meteredWork struct {
+		idx     int
+		obj     *api.Object
+		allowed []string
+		meter   *Meter
+		secRes  map[string]*CompositeSectionResult
+	}
+	var toLoad []meteredWork
 	okCount := 0
 	exhaustedCount := 0
 	var lastExh *Error
-
-	for _, id := range input.ObjectIDs {
-		obj, err := s.resolve(ctx, id, v.basis)
-		if err != nil {
+	for i, id := range input.ObjectIDs {
+		rs := resolved[i]
+		if rs.err != nil {
 			var safe *Error
-			if errors.As(err, &safe) {
+			if errors.As(rs.err, &safe) {
 				switch safe.Status {
 				case 404:
-					items = append(items, BatchObjectItem{ObjectID: id, Status: "not_found", ReasonCode: safe.Code})
+					items[i] = BatchObjectItem{ObjectID: id, Status: "not_found", ReasonCode: safe.Code}
 				case 403:
-					items = append(items, BatchObjectItem{ObjectID: id, Status: "forbidden", ReasonCode: safe.Code, ObjectName: safe.Object})
+					items[i] = BatchObjectItem{ObjectID: id, Status: "forbidden", ReasonCode: safe.Code, ObjectName: safe.Object}
 				default:
-					items = append(items, BatchObjectItem{ObjectID: id, Status: "unavailable", ReasonCode: safe.Code})
+					items[i] = BatchObjectItem{ObjectID: id, Status: "unavailable", ReasonCode: safe.Code}
 				}
 			} else {
-				items = append(items, BatchObjectItem{ObjectID: id, Status: "unavailable", ReasonCode: "public_data_unavailable"})
+				items[i] = BatchObjectItem{ObjectID: id, Status: "unavailable", ReasonCode: "public_data_unavailable"}
 			}
 			continue
 		}
-
+		obj := rs.obj
 		subKey := deriveSubKey(parentKey, "objects_batch", obj.ID)
 		m, err := s.meter(ctx, v.rc, commerce.ObjectView, obj.ID, subKey)
 		if err != nil {
@@ -279,26 +311,26 @@ func (s *Service) BatchObjects(ctx context.Context, input BatchObjectsInput, raw
 				exhaustedCount++
 				lastExh = safe
 				used, limit, reset := safe.Used, safe.Limit, safe.ResetsAt.UTC()
-				items = append(items, BatchObjectItem{
+				items[i] = BatchObjectItem{
 					ObjectID:   obj.ID,
 					Status:     "quota_exhausted",
 					ReasonCode: "quota.exhausted",
 					Used:       &used,
 					Limit:      &limit,
 					ResetsAt:   &reset,
-				})
+				}
 				continue
 			}
 			code := "metering_unavailable"
 			if errors.As(err, &safe) && safe.Code != "" {
 				code = safe.Code
 			}
-			items = append(items, BatchObjectItem{ObjectID: obj.ID, Status: "unavailable", ReasonCode: code})
+			items[i] = BatchObjectItem{ObjectID: obj.ID, Status: "unavailable", ReasonCode: code}
 			continue
 		}
-
-		secResults := make(map[string]*CompositeSectionResult, len(reqSections))
+		okCount++
 		allowed := sections[obj.Type]
+		secResults := make(map[string]*CompositeSectionResult, len(reqSections))
 		for _, sec := range reqSections {
 			if !slices.Contains(allowed, sec) {
 				secResults[sec] = &CompositeSectionResult{
@@ -308,37 +340,65 @@ func (s *Service) BatchObjects(ctx context.Context, input BatchObjectsInput, raw
 					Items:      []map[string]any{},
 					Truncated:  false,
 				}
-				continue
 			}
-			loaded, err := s.loadSectionData(ctx, v, obj, sec, input.Mine, sectionLimit, "")
+		}
+		toLoad = append(toLoad, meteredWork{idx: i, obj: obj, allowed: allowed, meter: m, secRes: secResults})
+	}
+
+	// Phase 3: Bounded-parallel section loading for metered-OK objects only.
+	type secJob struct {
+		workIdx int
+		sec     string
+	}
+	var jobs []secJob
+	for wi := range toLoad {
+		for _, sec := range reqSections {
+			if _, preset := toLoad[wi].secRes[sec]; !preset {
+				jobs = append(jobs, secJob{workIdx: wi, sec: sec})
+			}
+		}
+	}
+	jobOut := make([]*CompositeSectionResult, len(jobs))
+	for ji, job := range jobs {
+		wg.Add(1)
+		go func(k int, jb secJob) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			w := toLoad[jb.workIdx]
+			loaded, err := s.loadSectionData(ctx, v, w.obj, jb.sec, input.Mine, sectionLimit, "")
 			if err != nil {
 				var safe *Error
 				reason := "public_data_unavailable"
 				if errors.As(err, &safe) && safe.Code != "" {
 					reason = safe.Code
 				}
-				secResults[sec] = &CompositeSectionResult{
-					Section:    sec,
+				jobOut[k] = &CompositeSectionResult{
+					Section:    jb.sec,
 					Status:     "unavailable",
 					ReasonCode: reason,
 					Items:      []map[string]any{},
 					Truncated:  false,
 				}
-				continue
+				return
 			}
-			secResults[sec] = toCompositeSectionResult(loaded)
-		}
-
-		okCount++
-		ref := objectOut(obj)
-		items = append(items, BatchObjectItem{
-			ObjectID:       obj.ID,
+			jobOut[k] = toCompositeSectionResult(loaded)
+		}(ji, job)
+	}
+	wg.Wait()
+	for ji, job := range jobs {
+		toLoad[job.workIdx].secRes[job.sec] = jobOut[ji]
+	}
+	for _, w := range toLoad {
+		ref := objectOut(w.obj)
+		items[w.idx] = BatchObjectItem{
+			ObjectID:       w.obj.ID,
 			Status:         "ok",
 			Object:         &ref,
-			Sections:       allowed,
-			SectionResults: secResults,
-			Meter:          m,
-		})
+			Sections:       w.allowed,
+			SectionResults: w.secRes,
+			Meter:          w.meter,
+		}
 	}
 
 	if okCount == 0 && exhaustedCount > 0 && exhaustedCount == len(items) && lastExh != nil {

@@ -186,12 +186,14 @@ tier_a_brands:
   - canonical: 罗氏
     aliases: [罗氏, Roche]
     strong_text_aliases: [罗氏, Roche]
+    owner_orgs: ["罗氏诊断产品(上海)有限公司", 上海罗氏制药有限公司]
   - canonical: 雅培
     aliases: [雅培, Abbott]
     strong_text_aliases: [雅培, Abbott]
   - canonical: 贝克曼
     aliases: [贝克曼, 贝克曼库尔特, Beckman]
     strong_text_aliases: [贝克曼库尔特]
+    owner_orgs: ["贝克曼库尔特商贸(中国)有限公司", "贝克曼库尔特实验系统(苏州)有限公司"]
   - canonical: 希森美康
     aliases: [希森美康, Sysmex]
     strong_text_aliases: [希森美康, Sysmex]
@@ -429,6 +431,11 @@ tier_a_brands:
   - canonical: 新产业
     aliases: [新产业, 新产业生物, Snibe]
     strong_text_aliases: [新产业生物, Snibe]
+    owner_orgs: [深圳市新产业生物医学工程股份有限公司]
+  - canonical: 迪瑞
+    aliases: [迪瑞, 迪瑞医疗, Dirui]
+    strong_text_aliases: [迪瑞医疗, Dirui]
+    owner_orgs: [迪瑞医疗科技股份有限公司]
   - canonical: 迈克生物
     aliases: [迈克生物, Maccura]
     strong_text_aliases: [迈克生物, Maccura]

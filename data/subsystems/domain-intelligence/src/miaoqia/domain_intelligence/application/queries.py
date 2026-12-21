@@ -4029,7 +4029,7 @@ class Queries:
                         SELECT DISTINCT ON (
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(q.winner_org_id, lower(COALESCE(q.winner_name, '')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), q.winner_org_id, ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm
@@ -4042,7 +4042,7 @@ class Queries:
                         ORDER BY
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(q.winner_org_id, lower(COALESCE(q.winner_name, '')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), q.winner_org_id, ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,
@@ -4125,7 +4125,7 @@ class Queries:
                         SELECT DISTINCT ON (
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(q.winner_org_id, lower(COALESCE(q.winner_name, '')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), q.winner_org_id, ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm
@@ -4154,7 +4154,7 @@ class Queries:
                         ORDER BY
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(q.winner_org_id, lower(COALESCE(q.winner_name, '')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), q.winner_org_id, ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,
@@ -4216,6 +4216,37 @@ class Queries:
 
             raw_items = conn.execute(
                 text(f"""
+                    WITH deduped_items AS (
+                        SELECT DISTINCT ON (
+                            COALESCE(q.project_id, q.cluster_id, q.fact_id),
+                            q.lot_key_norm,
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), q.winner_org_id, ''),
+                            CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
+                            COALESCE(q.model_norm, ''),
+                            q.unit_price_unit_norm
+                        )
+                            q.*
+                        FROM dom_award_item_quotes q
+                        WHERE {where_sql}
+                          AND q.source_id = ANY(CAST(:sources AS text[]))
+                        ORDER BY
+                            COALESCE(q.project_id, q.cluster_id, q.fact_id),
+                            q.lot_key_norm,
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), q.winner_org_id, ''),
+                            CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
+                            COALESCE(q.model_norm, ''),
+                            q.unit_price_unit_norm,
+                            CASE q.quote_source
+                                WHEN 'boq_attachment' THEN 0
+                                WHEN 'contract_item' THEN 1
+                                ELSE 2
+                            END ASC,
+                            CASE WHEN q.is_comparable_unit_price THEN 0 ELSE 1 END ASC,
+                            CASE WHEN q.arithmetic_consistent IS TRUE THEN 0 ELSE 1 END ASC,
+                            CASE WHEN q.tax_regime IS DISTINCT FROM 'unknown' THEN 0 ELSE 1 END ASC,
+                            q.published_at DESC NULLS LAST,
+                            q.quote_id DESC
+                    )
                     SELECT
                         q.quote_id,
                         q.fact_id AS notice_id,
@@ -4261,9 +4292,7 @@ class Queries:
                         q.unit_price_evidence_ref,
                         q.total_price_evidence_ref,
                         q.winner_evidence_ref
-                    FROM dom_award_item_quotes q
-                    WHERE {where_sql}
-                      AND q.source_id = ANY(CAST(:sources AS text[]))
+                    FROM deduped_items q
                     ORDER BY {order_sql}
                     LIMIT :limit_plus_one OFFSET :offset
                 """),

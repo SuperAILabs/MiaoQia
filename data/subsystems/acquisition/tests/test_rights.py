@@ -623,7 +623,7 @@ def test_source_health_summary_aggregates_7d_healthy_degraded_unavailable_and_re
         write.command({"action": "revoke_public", "source_id": "s-rev", "expected_epoch": 0}, "op", "revoke test")
         summary = Decisions(read).health({"source_ids": ["s-ok", "s-deg", "s-down", "s-rev", "s-blk"]})
         empty_summary = Decisions(read).health({"source_ids": []})
-    assert summary["health_status"] == "ok"
+    assert summary["health_status"] == "degraded"
     assert summary["fetch_succeeded_7d"] == 2
     assert summary["currently_healthy"] == 1
     assert summary["degraded"] == 1
@@ -640,3 +640,27 @@ def test_source_health_summary_aggregates_7d_healthy_degraded_unavailable_and_re
         "health_status": "ok",
         "approved_source_ids": [],
     }
+
+
+def test_source_health_status_ok_and_unavailable_transitions(registry):
+    read, _, dsns = registry
+    with psycopg.connect(dsns["owner"]) as c:
+        c.execute(
+            "INSERT INTO acq_sources (source_id, handler, access) VALUES "
+            "('h-1', 'pack:H', '{}'), ('h-2', 'pack:H', '{}'), ('h-3', 'pack:H', '{}'), ('h-4', 'pack:H', '{}'), ('u-1', 'pack:H', '{}')"
+        )
+        c.execute(
+            """
+            INSERT INTO acq_source_health (source_id, state, reason_code, checked_at, last_success_at, last_run) VALUES
+            ('h-1', 'healthy', 'ok', now(), now(), '{}'::jsonb),
+            ('h-2', 'healthy', 'ok', now(), now(), '{}'::jsonb),
+            ('h-3', 'healthy', 'ok', now(), now(), '{}'::jsonb),
+            ('h-4', 'healthy', 'ok', now(), now(), '{}'::jsonb),
+            ('u-1', 'unavailable', 'timeout', now(), now() - interval '5 days', '{}'::jsonb)
+            """
+        )
+    with reqctx.use(CTX):
+        ok_summary = Decisions(read).health({"source_ids": ["h-1", "h-2", "h-3", "h-4", "u-1"]})
+        unavail_summary = Decisions(read).health({"source_ids": ["u-1"]})
+    assert ok_summary["health_status"] == "ok"
+    assert unavail_summary["health_status"] == "unavailable"

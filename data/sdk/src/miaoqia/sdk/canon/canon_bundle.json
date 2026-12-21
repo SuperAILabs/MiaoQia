@@ -703,7 +703,10 @@
         "canonical": "罗氏",
         "context_aliases": {},
         "exclude_patterns": [],
-        "owner_orgs": [],
+        "owner_orgs": [
+          "罗氏诊断产品(上海)有限公司",
+          "上海罗氏制药有限公司"
+        ],
         "strong_text_aliases": [
           "罗氏",
           "Roche"
@@ -732,7 +735,10 @@
         "canonical": "贝克曼",
         "context_aliases": {},
         "exclude_patterns": [],
-        "owner_orgs": [],
+        "owner_orgs": [
+          "贝克曼库尔特商贸(中国)有限公司",
+          "贝克曼库尔特实验系统(苏州)有限公司"
+        ],
         "strong_text_aliases": [
           "贝克曼库尔特"
         ]
@@ -1820,10 +1826,29 @@
         "canonical": "新产业",
         "context_aliases": {},
         "exclude_patterns": [],
-        "owner_orgs": [],
+        "owner_orgs": [
+          "深圳市新产业生物医学工程股份有限公司"
+        ],
         "strong_text_aliases": [
           "新产业生物",
           "Snibe"
+        ]
+      },
+      {
+        "aliases": [
+          "迪瑞",
+          "迪瑞医疗",
+          "Dirui"
+        ],
+        "canonical": "迪瑞",
+        "context_aliases": {},
+        "exclude_patterns": [],
+        "owner_orgs": [
+          "迪瑞医疗科技股份有限公司"
+        ],
+        "strong_text_aliases": [
+          "迪瑞医疗",
+          "Dirui"
         ]
       },
       {
@@ -7136,6 +7161,34 @@
           "Philips"
         ],
         "canonical": "飞利浦(中国)投资有限公司"
+      },
+      {
+        "aliases": [
+          "深圳市新产业生物医学工程股份有限公司",
+          "新产业生物"
+        ],
+        "canonical": "深圳市新产业生物医学工程股份有限公司"
+      },
+      {
+        "aliases": [
+          "迪瑞医疗科技股份有限公司",
+          "迪瑞医疗"
+        ],
+        "canonical": "迪瑞医疗科技股份有限公司"
+      },
+      {
+        "aliases": [
+          "贝克曼库尔特商贸(中国)有限公司",
+          "贝克曼库尔特"
+        ],
+        "canonical": "贝克曼库尔特商贸(中国)有限公司"
+      },
+      {
+        "aliases": [
+          "罗氏诊断产品(上海)有限公司",
+          "罗氏诊断"
+        ],
+        "canonical": "罗氏诊断产品(上海)有限公司"
       },
       {
         "aliases": [

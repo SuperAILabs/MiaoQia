@@ -37,7 +37,6 @@ func TestSearchAndAnalyticsCoverageContextAndFailClosedStripping(t *testing.T) {
 	ref2 := api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JAAAAAAAAAAAAAAAAAAAAAAB", Version: "1"}
 	var withhold bool
 	var capturedSearch map[string]any
-	var capturedAnalytics map[string]any
 
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -45,9 +44,46 @@ func TestSearchAndAnalyticsCoverageContextAndFailClosedStripping(t *testing.T) {
 			publicAliasFixture(t, w, "mq-public-cov-"+gen, "mq-public-cov-current", gen+":1795068000000")
 		case "/mq-public-cov-" + gen + "/_search/point_in_time":
 			putPublicJSON(t, w, map[string]string{"pit_id": "pit-cov"})
-		case "/_search":
-			_ = json.NewDecoder(r.Body).Decode(&capturedSearch)
-			aggs, _ := capturedSearch["aggs"].(map[string]any)
+		case "/_search", "/mq-public-cov-" + gen + "/_search":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			aggs, _ := body["aggs"].(map[string]any)
+			if _, isAnalytics := aggs["total_projects"]; isAnalytics {
+				putPublicJSON(t, w, map[string]any{
+					"hits": map[string]any{
+						"total": map[string]any{"value": 10},
+						"hits":  []any{map[string]any{"_source": map[string]any{"ref": ref1}}},
+					},
+					"aggregations": map[string]any{
+						"total_projects": map[string]any{"value": 8},
+						"cov_min_pub":    map[string]any{"value_as_string": "2026-11-01T00:00:00Z"},
+						"cov_max_pub":    map[string]any{"value_as_string": "2026-12-16T00:00:00Z"},
+						"cov_sources":    map[string]any{"value": 4},
+						"cov_alloc": map[string]any{
+							"active": map[string]any{
+								"buckets": map[string]any{
+									"buckets": map[string]any{
+										"solo_award": map[string]any{
+											"doc_count":  6,
+											"amount_sum": map[string]any{"value": 1200000.0},
+										},
+										"consortium_pro_rata": map[string]any{
+											"doc_count":  2,
+											"amount_sum": map[string]any{"value": 300000.0},
+										},
+										"budget_fallback": map[string]any{
+											"doc_count":  1,
+											"budget_sum": map[string]any{"value": 500000.0},
+										},
+									},
+								},
+							},
+						},
+					},
+				})
+				return
+			}
+			capturedSearch = body
 			var aggResp map[string]any
 			if aggs != nil {
 				aggResp = map[string]any{
@@ -71,40 +107,6 @@ func TestSearchAndAnalyticsCoverageContextAndFailClosedStripping(t *testing.T) {
 					"hits":  hits,
 				},
 				"aggregations": aggResp,
-			})
-		case "/mq-public-cov-" + gen + "/_search":
-			_ = json.NewDecoder(r.Body).Decode(&capturedAnalytics)
-			putPublicJSON(t, w, map[string]any{
-				"hits": map[string]any{
-					"total": map[string]any{"value": 10},
-					"hits":  []any{map[string]any{"_source": map[string]any{"ref": ref1}}},
-				},
-				"aggregations": map[string]any{
-					"total_projects": map[string]any{"value": 8},
-					"cov_min_pub":    map[string]any{"value_as_string": "2026-11-01T00:00:00Z"},
-					"cov_max_pub":    map[string]any{"value_as_string": "2026-12-16T00:00:00Z"},
-					"cov_sources":    map[string]any{"value": 4},
-					"cov_alloc": map[string]any{
-						"active": map[string]any{
-							"buckets": map[string]any{
-								"buckets": map[string]any{
-									"solo_award": map[string]any{
-										"doc_count":  6,
-										"amount_sum": map[string]any{"value": 1200000.0},
-									},
-									"consortium_pro_rata": map[string]any{
-										"doc_count":  2,
-										"amount_sum": map[string]any{"value": 300000.0},
-									},
-									"budget_fallback": map[string]any{
-										"doc_count":  1,
-										"budget_sum": map[string]any{"value": 500000.0},
-									},
-								},
-							},
-						},
-					},
-				},
 			})
 		default:
 			w.WriteHeader(http.StatusNotFound)

@@ -658,3 +658,40 @@ func TestWave14CSearchDefaultPageSizeAndAnalyticsAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchRejectsConsortiumRoleWithoutWinnerButAnalyticsAllows(t *testing.T) {
+	userCtx := reqctx.With(t.Context(), reqctx.Context{
+		Tenant: "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA", Cell: "cell-01", Purpose: "interactive",
+		Principal: reqctx.Principal{ID: "usr_01JAAAAAAAAAAAAAAAAAAAAAAA", Kind: "user"},
+	})
+	searchSrv := publicSearchHandler(stubPublicSearcher(func(_ context.Context, _ searchapi.PublicSearchRequest) (searchapi.PublicSearchPage, error) {
+		return searchapi.PublicSearchPage{}, nil
+	}), &waveADenyAuthorizer{allow: true})
+
+	badReq := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(`{"query":{"kind":"notice","consortium_role":"lead"}}`)).WithContext(userCtx)
+	badReq.Header.Set("Content-Type", "application/json")
+	badRec := httptest.NewRecorder()
+	searchSrv.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest || !strings.Contains(badRec.Body.String(), "consortium_role") || !strings.Contains(badRec.Body.String(), "analytics") {
+		t.Fatalf("expected 400 actionable error on /v1/search consortium_role without winner, got %d: %s", badRec.Code, badRec.Body.String())
+	}
+
+	okReq := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(`{"query":{"kind":"notice","consortium_role":"lead","winner":"某建筑公司"}}`)).WithContext(userCtx)
+	okReq.Header.Set("Content-Type", "application/json")
+	okRec := httptest.NewRecorder()
+	searchSrv.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /v1/search consortium_role with winner, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+
+	anSrv := publicAnalyticsHandler(stubPublicAnalyzer(func(_ context.Context, _ searchapi.PublicAnalyticsRequest) (searchapi.PublicAnalyticsResponse, error) {
+		return searchapi.PublicAnalyticsResponse{}, nil
+	}), &waveADenyAuthorizer{allow: true})
+	anReq := httptest.NewRequest(http.MethodPost, "/v1/search/analytics", strings.NewReader(`{"query":{"kind":"notice","consortium_role":"lead"}}`)).WithContext(userCtx)
+	anReq.Header.Set("Content-Type", "application/json")
+	anRec := httptest.NewRecorder()
+	anSrv.ServeHTTP(anRec, anReq)
+	if anRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /v1/search/analytics consortium_role without winner, got %d: %s", anRec.Code, anRec.Body.String())
+	}
+}

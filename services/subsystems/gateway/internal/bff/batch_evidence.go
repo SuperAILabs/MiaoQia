@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	commerce "github.com/superailabs/miaoqia/services/subsystems/commerce/api"
+	"github.com/superailabs/miaoqia/services/subsystems/gateway/api"
 )
 
 const maxBatchEvidence = 20
@@ -56,13 +58,36 @@ func (s *Service) ResolveEvidenceBatch(ctx context.Context, evidenceIDs []string
 		}
 	}
 
+	const evConcurrency = 6
+	type evResolvedSlot struct {
+		raw       *api.Evidence
+		projected *Evidence
+		err       error
+	}
+	resolvedSlots := make([]evResolvedSlot, len(evidenceIDs))
+	sem := make(chan struct{}, evConcurrency)
+	var wg sync.WaitGroup
+	// Phase 1: Bounded-parallel evidence resolution (unmetered).
+	for i, evID := range evidenceIDs {
+		wg.Add(1)
+		go func(idx int, id string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			e, projected, err := s.resolveEvidenceUnmetered(ctx, id)
+			resolvedSlots[idx] = evResolvedSlot{raw: e, projected: projected, err: err}
+		}(i, evID)
+	}
+	wg.Wait()
+
+	// Phase 2: Sequential metering in input order.
 	items := make([]BatchEvidenceItem, 0, len(evidenceIDs))
 	okCount := 0
 	exhaustedCount := 0
 	var lastQuota *QuotaSnapshot
 
-	for _, evID := range evidenceIDs {
-		e, projected, err := s.resolveEvidenceUnmetered(ctx, evID)
+	for i, evID := range evidenceIDs {
+		e, projected, err := resolvedSlots[i].raw, resolvedSlots[i].projected, resolvedSlots[i].err
 		if err != nil {
 			var safe *Error
 			if errors.As(err, &safe) {

@@ -165,7 +165,7 @@ func searchRouteFixture(t *testing.T, refs []searchapi.PublicRef, queries *atomi
 				return
 			}
 			replySearchJSON(w, map[string]any{"succeeded": true, "num_freed": 1})
-		case "/_search":
+		case "/_search", "/mq-public-test-" + testGeneration + "/_search":
 			queries.Add(1)
 			var body struct {
 				Source []string `json:"_source"`

@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	publicQueryTimeout          = 8 * time.Second
+	publicQueryTimeout          = 12 * time.Second
 	publicCursorTTL             = 15 * time.Minute
 	maxPublicCursor             = 16384
 	minPublicAuthChunk          = 8
@@ -392,6 +392,10 @@ func facetPrecisionThreshold(q api.PublicQuery, field string) int {
 
 // The OpenSearch hit allows only ref to be read from _source.
 func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, groupBy api.PublicGroupBy, anchoredAt time.Time, after []json.RawMessage, from int, pageSize int, allowedSources ...[]string) (publicFindResult, error) {
+	return s.findInGeneration(ctx, "", pit, q, sort, groupBy, anchoredAt, after, from, pageSize, allowedSources...)
+}
+
+func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation string, pit string, q api.PublicQuery, sort api.PublicSort, groupBy api.PublicGroupBy, anchoredAt time.Time, after []json.RawMessage, from int, pageSize int, allowedSources ...[]string) (publicFindResult, error) {
 	if groupBy == api.PublicGroupByProject && (from < 0 || from >= maxCollapseWindow) {
 		return publicFindResult{}, nil
 	}
@@ -408,12 +412,14 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 		size = min(size, maxCollapseWindow-from)
 	}
 	request := map[string]any{
-		"pit":              map[string]string{"id": pit, "keep_alive": publicPITLifetime},
 		"query":            wrapRankingQuery(query, sort, anchoredAt),
 		"size":             size,
 		"_source":          []string{"ref"},
 		"track_total_hits": 10000,
 		"sort":             openSearchSort(sort, groupBy),
+	}
+	if pit != "" {
+		request["pit"] = map[string]string{"id": pit, "keep_alive": publicPITLifetime}
 	}
 	isFirstPage := len(after) == 0 && from == 0
 	if groupBy == api.PublicGroupByProject {
@@ -491,8 +497,12 @@ func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQue
 			rawCoverageAggs
 		} `json:"aggregations"`
 	}
-	status, err := s.call(ctx, http.MethodPost, "/_search", url.Values{"allow_partial_search_results": {"false"}}, request, &result)
-	if status == http.StatusNotFound {
+	searchPath := "/_search"
+	if pit == "" && generation != "" {
+		searchPath = "/" + s.prefix + generation + "/_search"
+	}
+	status, err := s.call(ctx, http.MethodPost, searchPath, url.Values{"allow_partial_search_results": {"false"}}, request, &result)
+	if pit != "" && status == http.StatusNotFound {
 		return publicFindResult{}, errPublicPIT
 	}
 	if err != nil {
@@ -1055,14 +1065,20 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 		anchored := time.Now().UTC().Truncate(time.Second)
 		token.AnchoredAt = &anchored
 		token.Generation, token.Activation = current.Generation, current.Activation
-		token.PIT, err = s.index.openPIT(ctx, current.Generation)
-		if err != nil {
-			return api.PublicSearchPage{}, api.ErrPublicUnavailable
+		// Skip CREATE_PIT / DELETE_PIT on cursorless page-1 queries; page 2+ lazily opens a PIT.
+		token.PIT = ""
+	} else {
+		if token.AnchoredAt == nil {
+			anchored := time.Now().UTC().Truncate(time.Second)
+			token.AnchoredAt = &anchored
 		}
-		openedPIT = token.PIT
-	} else if token.AnchoredAt == nil {
-		anchored := time.Now().UTC().Truncate(time.Second)
-		token.AnchoredAt = &anchored
+		if token.PIT == "" {
+			token.PIT, err = s.index.openPIT(ctx, current.Generation)
+			if err != nil {
+				return api.PublicSearchPage{}, api.ErrPublicUnavailable
+			}
+			openedPIT = token.PIT
+		}
 	}
 	var allowedSources []string
 	if provider, ok := s.authority.(api.PublicSourceScopeProvider); ok {
@@ -1077,14 +1093,14 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 			allowedSources = []string{}
 		}
 	}
-	found, err := s.index.find(ctx, token.PIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, request.PageSize, allowedSources)
+	found, err := s.index.findInGeneration(ctx, current.Generation, token.PIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, request.PageSize, allowedSources)
 	if request.Cursor != "" && errors.Is(err, errPublicPIT) {
 		freshPIT, pitErr := s.index.openPIT(ctx, current.Generation)
 		if pitErr != nil {
 			return api.PublicSearchPage{}, api.ErrPublicCursor
 		}
 		openedPIT = freshPIT
-		found, err = s.index.find(ctx, freshPIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, request.PageSize, allowedSources)
+		found, err = s.index.findInGeneration(ctx, current.Generation, freshPIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, request.PageSize, allowedSources)
 		if errors.Is(err, errPublicPIT) {
 			return api.PublicSearchPage{}, api.ErrPublicCursor
 		}
@@ -1181,7 +1197,8 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 	if request.PageSize < 1 || request.PageSize > 50 || len(request.Cursor) > maxPublicCursor ||
 		!validPublicSortMode(request.Sort) ||
 		!validPublicGroupBy(request.GroupBy) ||
-		(request.GroupBy == api.PublicGroupByProject && q.Kind != "" && q.Kind != api.PublicNotice) {
+		(request.GroupBy == api.PublicGroupByProject && q.Kind != "" && q.Kind != api.PublicNotice) ||
+		(q.ConsortiumRole != "" && q.Winner == "") {
 		return false
 	}
 	return validPublicQueryFilters(q)

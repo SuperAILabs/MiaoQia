@@ -155,7 +155,7 @@ class DomainCapabilitiesReader:
                     derived_status = "ok"
                 elif healthy == 0:
                     derived_status = "unavailable"
-                elif unavailable * 2 >= fleet_total or (degraded + unavailable) > healthy:
+                elif unavailable * 2 >= fleet_total or (degraded + unavailable) * 3 >= fleet_total:
                     derived_status = "degraded"
                 else:
                     derived_status = "ok"

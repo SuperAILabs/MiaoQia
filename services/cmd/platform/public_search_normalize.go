@@ -271,6 +271,9 @@ func validatePublicSearchRequestDetail(req searchapi.PublicSearchRequest) string
 	if req.GroupBy == searchapi.PublicGroupByProject && req.Query.Kind != "" && req.Query.Kind != searchapi.PublicNotice {
 		return "group_by=\"project\" 仅支持 query.kind=\"notice\""
 	}
+	if req.Query.ConsortiumRole != "" && req.Query.Winner == "" {
+		return "POST /v1/search 中 query.consortium_role 需配合 query.winner 使用；如需按角色统计全部联合体中标排行，请使用 POST /v1/search/analytics"
+	}
 	return validatePublicQueryDetail(req.Query)
 }
 

@@ -1765,6 +1765,28 @@ def test_r30_single_owner_brand_manufacturer_fallback_grounded():
     assert non_med_mfrs == []
 
 
+def test_snibe_lookup_does_not_expand_generic_brand_stem():
+    """Specific brand query '新产业生物' expands owner org, NOT generic '新产业' LIKE stem."""
+    from miaoqia.entity_graph.application.procurement_mentions import OrganizationProfileReader
+
+    class _NoAliasStore:
+        @staticmethod
+        def list_org_aliases(_conn, *, name_norm: str):
+            return []
+
+    import miaoqia.entity_graph.application.procurement_mentions as pm
+    orig_store = pm.store
+    pm.store = _NoAliasStore
+    try:
+        exact, prefix, contains, _ = OrganizationProfileReader._expand_lookup_terms(None, "新产业生物")
+    finally:
+        pm.store = orig_store
+
+    assert "深圳市新产业生物医学工程股份有限公司" in exact
+    assert "新产业" not in contains
+    assert "新产业" not in prefix
+
+
 
 
 

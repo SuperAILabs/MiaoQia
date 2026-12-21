@@ -3743,6 +3743,29 @@ func TestCandidateAmendmentOverridesDisqualifiedAndReplacesRanks(t *testing.T) {
 	}
 }
 
+func TestEvidenceAdapterMaps403ToErrSourceRightsDenied(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"title":"request rejected","status":403}`))
+	}))
+	defer srv.Close()
+
+	client, err := dataread.NewWithHTTPClient(srv.URL, &http.Client{Transport: binding.Transport{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := EvidenceAdapter{Data: client}
+	ctx := reqctx.With(t.Context(), reqctx.Context{
+		Tenant: "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA", Cell: "cell-01", Purpose: "interactive",
+		Principal: reqctx.Principal{ID: "usr_01JAAAAAAAAAAAAAAAAAAAAAAA", Kind: "user"},
+	})
+	_, err = adapter.Resolve(ctx, "ev_01JAAAAAAAAAAAAAAAAAAAAAAA", "excerpt")
+	if !errors.Is(err, api.ErrSourceRightsDenied) {
+		t.Fatalf("expected api.ErrSourceRightsDenied on 403, got %v", err)
+	}
+}
+
 
 
 

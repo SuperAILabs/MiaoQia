@@ -570,6 +570,14 @@ canonical_org_aliases:
     aliases: [东软医疗系统股份有限公司, 东软医疗]
   - canonical: "飞利浦(中国)投资有限公司"
     aliases: ["飞利浦(中国)投资有限公司", 飞利浦医疗, 飞利浦, Philips]
+  - canonical: 深圳市新产业生物医学工程股份有限公司
+    aliases: [深圳市新产业生物医学工程股份有限公司, 新产业生物]
+  - canonical: 迪瑞医疗科技股份有限公司
+    aliases: [迪瑞医疗科技股份有限公司, 迪瑞医疗]
+  - canonical: "贝克曼库尔特商贸(中国)有限公司"
+    aliases: ["贝克曼库尔特商贸(中国)有限公司", 贝克曼库尔特]
+  - canonical: "罗氏诊断产品(上海)有限公司"
+    aliases: ["罗氏诊断产品(上海)有限公司", 罗氏诊断]
   - canonical: 新华三技术有限公司
     aliases: [新华三技术有限公司, 新华三, H3C]
   - canonical: 华为技术有限公司

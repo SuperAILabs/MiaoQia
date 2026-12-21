@@ -887,6 +887,8 @@ func (s *Service) resolveEvidenceUnmetered(ctx context.Context, evidenceID strin
 	switch {
 	case errors.Is(err, api.ErrNotFound):
 		return nil, nil, failure(404, "evidence_not_found")
+	case errors.Is(err, api.ErrSourceRightsDenied):
+		return nil, nil, failure(403, "source_rights_denied")
 	case err != nil:
 		if !errors.Is(err, api.ErrNotWired) {
 			s.logger().WarnContext(ctx, "证据解析失败", "error", err)

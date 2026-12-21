@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -200,6 +201,7 @@ func (s stubEvidenceResolver) Resolve(ctx context.Context, id, purpose string) (
 }
 
 type stubEntitlements struct {
+	mu      sync.Mutex
 	covered bool
 	err     error
 	seen    *api.Object
@@ -207,7 +209,9 @@ type stubEntitlements struct {
 
 func (s *stubEntitlements) Covered(_ context.Context, obj api.Object) (bool, error) {
 	copyObj := obj
+	s.mu.Lock()
 	s.seen = &copyObj
+	s.mu.Unlock()
 	return s.covered, s.err
 }
 
