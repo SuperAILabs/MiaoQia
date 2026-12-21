@@ -3422,7 +3422,8 @@ def check_inv09_extreme_values(
 
     # (e) Structural lifecycle & project-level invariants (WS-R32-3)
     al_filter_sql, al_filter_params = _active_source_filter(excluded_sources, alias="al")
-    with dom_db.read() as conn:
+    with dom_db.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
         dup_active_rows = conn.execute(
             text(f"""
                 SELECT al.project_id, al.lot_key_norm, al.winner_name, al.effective_amount_cny,
@@ -3439,13 +3440,13 @@ def check_inv09_extreme_values(
                 LIMIT 20
             """),
             al_filter_params,
-        ).mappings().all()
-        for dr in dup_active_rows:
+        ).all()
+        for pid, lk, wname, amt, fcnt in dup_active_rows:
             _add_violation(
                 "dup_active_winner",
-                str(dr["project_id"]),
-                f"lot={dr['lot_key_norm']} winner={dr['winner_name']} amt={dr['effective_amount_cny']} fids={dr['fid_cnt']}",
-                dict(dr),
+                str(pid),
+                f"lot={lk} winner={wname} amt={amt} fids={fcnt}",
+                {"project_id": pid, "lot_key_norm": lk, "winner_name": wname, "effective_amount_cny": str(amt), "fid_cnt": fcnt},
             )
 
         dual_other_rows = conn.execute(
@@ -3462,13 +3463,13 @@ def check_inv09_extreme_values(
                 LIMIT 20
             """),
             al_filter_params,
-        ).mappings().all()
-        for dr in dual_other_rows:
+        ).all()
+        for pid, fcnt in dual_other_rows:
             _add_violation(
                 "dual_other_stage_active",
-                str(dr["project_id"]),
-                f"project has {dr['fid_cnt']} active non-terminal stage='other' notices",
-                dict(dr),
+                str(pid),
+                f"project has {fcnt} active non-terminal stage='other' notices",
+                {"project_id": pid, "fid_cnt": fcnt},
             )
 
         disq_cand_rows = conn.execute(
@@ -3486,13 +3487,13 @@ def check_inv09_extreme_values(
                   )
                 LIMIT 20
             """),
-        ).mappings().all()
-        for dr in disq_cand_rows:
+        ).all()
+        for (pid,) in disq_cand_rows:
             _add_violation(
                 "active_disqualified_candidate",
-                str(dr["project_id"]),
+                str(pid),
                 "disqualified candidate surfaced in active project lot candidates",
-                dict(dr),
+                {"project_id": pid},
             )
 
         lot_overlap_rows = conn.execute(
@@ -3526,13 +3527,13 @@ def check_inv09_extreme_values(
                   AND abs(all_val - named_sum) <= GREATEST(1.0, named_sum * 0.01)
                 LIMIT 20
             """),
-        ).mappings().all()
-        for dr in lot_overlap_rows:
+        ).all()
+        for pid, all_val, named_sum in lot_overlap_rows:
             _add_violation(
                 "lot1_all_double_count",
-                str(dr["project_id"]),
-                f"lot=all ({dr['all_val']}) overlaps named lot sum ({dr['named_sum']})",
-                dict(dr),
+                str(pid),
+                f"lot=all ({all_val}) overlaps named lot sum ({named_sum})",
+                {"project_id": pid, "all_val": str(all_val), "named_sum": str(named_sum)},
             )
 
     passed = not gw_errors and not violations

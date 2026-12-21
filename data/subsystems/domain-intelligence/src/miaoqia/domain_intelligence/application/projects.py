@@ -972,8 +972,6 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
     single_lot_discs: dict[str, str] = {}
     any_multi_lot = False
     for m in round_members:
-        if m.get("notice_type") in ("amendment", "clarification"):
-            continue
         m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
         if len(m_lots) > 1:
             any_multi_lot = True
@@ -1085,8 +1083,6 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
     unconfirmed_single_lots: list[tuple[dict, dict]] = []
     canon_to_gkey: dict[str, str] = {}
     for m in round_members:
-        if m.get("notice_type") in ("amendment", "clarification"):
-            continue
         m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
         disc = single_lot_discs.get(m["id"])
         seen_ckeys_in_notice: set[str] = set()
