@@ -498,14 +498,15 @@ def test_table_row_locality_4col_double_pair_kv_card():
 
 def test_p0_1_structured_decision_brief_citations_and_hospital_license_guard():
     """P0-1: structured (block_index, row_index, evidence_quote) citations + expanded qual claim guard."""
+    from miaoqia_pack_procurement.extractors.llm_schemas import ProcurementExtractionCandidate
     from miaoqia.evidence.infrastructure.llm_proposer import (
-        ProcurementExtractionCandidate,
         _format_block,
         _truncate_table_block,
+        resolve_strict_pydantic_model,
     )
     from openai.lib._pydantic import to_strict_json_schema
 
-    schema = to_strict_json_schema(ProcurementExtractionCandidate)
+    schema = to_strict_json_schema(resolve_strict_pydantic_model(ProcurementExtractionCandidate))
     assert schema["additionalProperties"] is False
     db_schema = schema["$defs"]["DecisionBriefCandidate"]
     cit_schema = schema["$defs"]["DecisionBriefCitationCandidate"]

@@ -445,6 +445,9 @@ def _populate_evd_keep_temp_table(
         ]
         unions.append("SELECT revision_ref AS revision_id FROM public.evd_enrichments WHERE revision_ref IS NOT NULL")
         unions.append("SELECT revision_id FROM public.evd_boq_parse_runs WHERE revision_id IS NOT NULL")
+        unions.append("SELECT rule_revision_id AS revision_id FROM public.evd_snapshot_heads WHERE rule_revision_id IS NOT NULL")
+        unions.append("SELECT effective_revision_id AS revision_id FROM public.evd_snapshot_heads WHERE effective_revision_id IS NOT NULL")
+        unions.append("SELECT base_rule_revision_id AS revision_id FROM public.evd_enrichment_overlays WHERE base_rule_revision_id IS NOT NULL")
 
         if active_extractor_refs:
             cur.execute("DROP TABLE IF EXISTS pg_temp._c1_active_ext")
@@ -539,6 +542,20 @@ def _populate_ev_ref_keep_table_streaming(
             SELECT m[1]
             FROM public.evd_boq_parse_runs b
             CROSS JOIN LATERAL regexp_matches(COALESCE(b.extracted_rows::text, ''), %s, 'g') AS m
+            """,
+            (ev_pat,),
+        )
+        cur.execute(
+            """
+            INSERT INTO pg_temp._c1_ev_ref_keep_stage (ev_id)
+            SELECT m[1]
+            FROM public.evd_enrichment_overlays o
+            CROSS JOIN LATERAL regexp_matches(
+                COALESCE(o.overlay_facts::text, '') || ' ' || COALESCE(o.evidence_refs::text, ''),
+                %s,
+                'g'
+            ) AS m
+            WHERE o.status = 'active'
             """,
             (ev_pat,),
         )

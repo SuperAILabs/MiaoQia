@@ -528,6 +528,140 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
         ).one()
     source_url_ratio = round((with_url / total_live), 4) if total_live else 1.0
 
+    overlays_scanned = 0
+    heads_scanned = 0
+    orphan_overlay_evs: list[str] = []
+    orphan_head_refs: list[str] = []
+    ovl_cursor = ""
+    while True:
+        with evd_db.tx() as evd_conn:
+            evd_conn.execute(text("SET TRANSACTION READ ONLY"))
+            ovl_rows = evd_conn.execute(
+                text("""
+                    SELECT overlay_id, snapshot_id, base_rule_revision_id, overlay_facts, evidence_refs
+                    FROM evd_enrichment_overlays
+                    WHERE status = 'active'
+                      AND overlay_id > :after
+                    ORDER BY overlay_id ASC
+                    LIMIT :limit
+                """),
+                {"after": ovl_cursor, "limit": batch_size},
+            ).all()
+            if not ovl_rows:
+                break
+            batch_snps = set()
+            batch_revs = set()
+            batch_evs = set()
+            for oid, sid, base_rev, ov_facts, ev_ref_arr in ovl_rows:
+                ovl_cursor = str(oid)
+                overlays_scanned += 1
+                if isinstance(sid, str) and sid:
+                    batch_snps.add(sid)
+                if isinstance(base_rev, str) and base_rev:
+                    batch_revs.add(base_rev)
+                if isinstance(ov_facts, (dict, list)):
+                    batch_evs.update(collect_ev_refs(ov_facts))
+                if isinstance(ev_ref_arr, list):
+                    for ev in ev_ref_arr:
+                        if isinstance(ev, str) and ev.startswith("ev_"):
+                            batch_evs.add(ev)
+            ev_refs_checked += len(batch_evs)
+            if batch_snps:
+                found_snps = {
+                    r[0] for r in evd_conn.execute(
+                        text("SELECT id FROM evd_snapshots WHERE id = ANY(:ids)"),
+                        {"ids": sorted(batch_snps)},
+                    ).all()
+                }
+                for m in sorted(batch_snps - found_snps):
+                    if len(orphan_overlay_evs) < 20:
+                        orphan_overlay_evs.append(f"snapshot:{m}")
+            if batch_revs:
+                found_revs = {
+                    r[0] for r in evd_conn.execute(
+                        text("SELECT id FROM evd_extraction_revisions WHERE id = ANY(:ids)"),
+                        {"ids": sorted(batch_revs)},
+                    ).all()
+                }
+                for m in sorted(batch_revs - found_revs):
+                    if len(orphan_overlay_evs) < 20:
+                        orphan_overlay_evs.append(f"revision:{m}")
+            if batch_evs:
+                found_evs = {
+                    r[0] for r in evd_conn.execute(
+                        text("SELECT id FROM evd_evidence_refs WHERE id = ANY(:ids)"),
+                        {"ids": sorted(batch_evs)},
+                    ).all()
+                }
+                for m in sorted(batch_evs - found_evs):
+                    if len(orphan_overlay_evs) < 20:
+                        orphan_overlay_evs.append(m)
+
+    head_cursor = ""
+    while True:
+        with evd_db.tx() as evd_conn:
+            evd_conn.execute(text("SET TRANSACTION READ ONLY"))
+            head_rows = evd_conn.execute(
+                text("""
+                    SELECT snapshot_id, rule_revision_id, overlay_id, active_overlay_ids, effective_revision_id
+                    FROM evd_snapshot_heads
+                    WHERE snapshot_id > :after
+                    ORDER BY snapshot_id ASC
+                    LIMIT :limit
+                """),
+                {"after": head_cursor, "limit": batch_size},
+            ).all()
+            if not head_rows:
+                break
+            batch_snps = set()
+            batch_revs = set()
+            batch_ovls = set()
+            for sid, r_rev, oid, active_oids, eff_rev in head_rows:
+                head_cursor = str(sid)
+                heads_scanned += 1
+                if isinstance(sid, str) and sid:
+                    batch_snps.add(sid)
+                if isinstance(r_rev, str) and r_rev:
+                    batch_revs.add(r_rev)
+                if isinstance(eff_rev, str) and eff_rev:
+                    batch_revs.add(eff_rev)
+                if isinstance(oid, str) and oid:
+                    batch_ovls.add(oid)
+                if isinstance(active_oids, list):
+                    for ao in active_oids:
+                        if isinstance(ao, str) and ao:
+                            batch_ovls.add(ao)
+            if batch_snps:
+                found_snps = {
+                    r[0] for r in evd_conn.execute(
+                        text("SELECT id FROM evd_snapshots WHERE id = ANY(:ids)"),
+                        {"ids": sorted(batch_snps)},
+                    ).all()
+                }
+                for m in sorted(batch_snps - found_snps):
+                    if len(orphan_head_refs) < 20:
+                        orphan_head_refs.append(f"snapshot:{m}")
+            if batch_revs:
+                found_revs = {
+                    r[0] for r in evd_conn.execute(
+                        text("SELECT id FROM evd_extraction_revisions WHERE id = ANY(:ids)"),
+                        {"ids": sorted(batch_revs)},
+                    ).all()
+                }
+                for m in sorted(batch_revs - found_revs):
+                    if len(orphan_head_refs) < 20:
+                        orphan_head_refs.append(f"revision:{m}")
+            if batch_ovls:
+                found_ovls = {
+                    r[0] for r in evd_conn.execute(
+                        text("SELECT overlay_id FROM evd_enrichment_overlays WHERE overlay_id = ANY(:ids)"),
+                        {"ids": sorted(batch_ovls)},
+                    ).all()
+                }
+                for m in sorted(batch_ovls - found_ovls):
+                    if len(orphan_head_refs) < 20:
+                        orphan_head_refs.append(f"overlay:{m}")
+
     passed = (
         not orphan_ev_refs
         and not orphan_snapshots
@@ -541,6 +675,8 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
         and not orphan_award_item_quote_evs
         and not orphan_award_item_quote_revs
         and not orphan_award_item_quote_snps
+        and not orphan_overlay_evs
+        and not orphan_head_refs
     )
     return {
         "id": "INV-01",
@@ -554,6 +690,10 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
             "search_enrichments_scanned": search_enrichments_scanned,
             "fact_retractions_scanned": fact_retractions_scanned,
             "evd_revisions_scanned": rev_scanned,
+            "overlays_scanned": overlays_scanned,
+            "heads_scanned": heads_scanned,
+            "orphan_overlay_ev_count": len(orphan_overlay_evs),
+            "orphan_head_ref_count": len(orphan_head_refs),
             "ev_refs_checked": ev_refs_checked,
             "orphan_dom_ev_count": len(orphan_ev_refs),
             "orphan_award_line_ev_count": len(orphan_award_line_evs),
@@ -583,6 +723,8 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
             "orphan_snapshots": orphan_snapshots,
             "orphan_revisions": orphan_revisions,
             "orphan_evd_rev_evs": orphan_rev_evs,
+            "orphan_overlay_evs": orphan_overlay_evs,
+            "orphan_head_refs": orphan_head_refs,
         },
     }
 

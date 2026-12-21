@@ -26,4 +26,5 @@ pack:
     relationships: relationships.yaml  # 关系类型定义（mqc P8）
     sources: sources.yaml              # 来源处理器与访问契约（acquisition SourceHandler SPI）
     documents: documents.yaml          # 公告正文适配与自动解析准入（evidence）
+    enrichment_cleaner: miaoqia_pack_procurement.extractors.micro_arbiters:ProcurementEnrichmentCleaner
     # 待补：更正/合同/验收/失败公告的解析器、聚合规则、质量规则、检索映射、统计与查询模板、研究工具

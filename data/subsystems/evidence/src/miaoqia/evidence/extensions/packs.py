@@ -5,17 +5,91 @@
 """
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Any, Callable, Protocol, TypeVar
 
 import yaml
 
 from miaoqia.acquisition.api.handlers import GroupSelector
-from miaoqia.sdk import Extractor
+from miaoqia.sdk import Document, Extractor
 from miaoqia.sdk.entrypoints import (ENTRY_PATTERN, load_pack_module, resolve_semantic_validator,
                                      validate_loaded_semantic_validator)
+
+_TSchema = TypeVar("_TSchema")
+
+
+class StructuredLLMProposerPort(Protocol):
+    """Domain-agnostic streaming structured-output LLM port (POST /v1/responses)."""
+
+    model: str
+
+    def stream_structured(
+        self,
+        *,
+        instructions: str,
+        input_text: str,
+        text_format: type[_TSchema],
+        reasoning_effort: str | None = None,
+    ) -> tuple[_TSchema | None, dict[str, int], int, str | None]:
+        ...
+
+
+class PackEnrichmentCleanerPort(Protocol):
+    """Domain-agnostic SPI registered via pack.yaml `provides.enrichment_cleaner`."""
+
+    pack_id: str
+    default_full_schema: type[Any]
+    default_full_instructions: str
+    semantic_validator: Callable
+
+    def diagnose_ambiguities(self, doc: Document, rule_fact: Mapping[str, Any]) -> list[str]:
+        ...
+
+    def select_micro_arbiters(self, ambiguities: Sequence[str]) -> list[str]:
+        ...
+
+    def field_tier(self, field_name: str, field_value: object) -> str:
+        ...
+
+    def apply_overlay(
+        self,
+        composed: dict[str, Any],
+        overlay_facts: Mapping[str, Any],
+    ) -> tuple[list[str], list[str]]:
+        ...
+
+    def arbitrate_micro(
+        self,
+        kind: str,
+        doc: Document,
+        rule_fact: Mapping[str, Any],
+        proposer: StructuredLLMProposerPort,
+    ) -> dict[str, Any]:
+        ...
+
+
+def load_enrichment_cleaner(
+    packs_dir: str | Path,
+    *,
+    pack_id: str | None = None,
+) -> PackEnrichmentCleanerPort | None:
+    """Load the registered `provides.enrichment_cleaner` SPI implementation from pack.yaml."""
+    for manifest in sorted(Path(packs_dir).glob("information_domains/*/pack.yaml")):
+        pack = yaml.safe_load(manifest.read_text(encoding="utf-8"))["pack"]
+        if pack_id is not None and pack.get("id") != pack_id:
+            continue
+        provides = pack.get("provides", {})
+        ref = provides.get("enrichment_cleaner")
+        if not ref:
+            continue
+        if not isinstance(ref, str) or not ENTRY_PATTERN.fullmatch(ref):
+            raise ValueError(f"{manifest.parent.name}: enrichment_cleaner 入口格式无效：{ref}")
+        module, cls = ref.split(":")
+        return getattr(load_pack_module(manifest.parent, module), cls)()
+    return None
 
 
 @dataclass(frozen=True)
