@@ -228,7 +228,7 @@ def find_stuck_award_announced_projects(
                 WHERE f.info_domain = 'INF-PROC'
                   AND f.object_type = 'tendering.procurement_project'
                   AND f.id COLLATE "C" > :last_id
-                  AND v.content->>'stage' IN ('announced', 'amended')
+                  AND v.content->>'stage' IN ('announced', 'amended', 'candidate_published')
                   AND NOT EXISTS (
                       SELECT 1 FROM dom_fact_retractions fr
                       WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
@@ -303,7 +303,7 @@ def find_stuck_award_announced_projects(
                 if l.get("lot_key") not in ("1", "all") and l.get("status") in _TERMINAL_LOT_STATUSES
             ]
             cleaned_lots = (
-                [l for l in raw_lots if not (l.get("lot_key") == "1" and l.get("status") == "open")]
+                [l for l in raw_lots if not (l.get("lot_key") == "1" and l.get("status") in ("open", "candidate_published"))]
                 if len(named_terminal) >= 2
                 else raw_lots
             )
@@ -682,7 +682,18 @@ def find_project_stage_award_line_conflicts(
               AND (
                   (v.content->>'stage' IN ('awarded', 'contracted') AND a.ac_cnt = 0 AND (a.term_cnt > 0 OR a.amend_cnt = 0))
                   OR (v.content->>'stage' IN ('terminated', 'failed') AND (a.ac_cnt > 0 OR a.tc_cnt > 0))
-                  OR (v.content->>'stage' IN ('announced', 'amended', 'intent', 'candidate_published') AND a.ac_cnt > 0)
+                  OR (v.content->>'stage' = 'intent' AND a.ac_cnt > 0)
+                  OR (
+                      v.content->>'stage' IN ('announced', 'amended', 'candidate_published')
+                      AND a.ac_cnt > 0
+                      AND a.tc_cnt = 0
+                      AND jsonb_array_length(COALESCE(v.content->'lots', '[]'::jsonb)) > 0
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM jsonb_array_elements(COALESCE(v.content->'lots', '[]'::jsonb)) l
+                          WHERE l->>'status' IN ('open', 'candidate_published')
+                      )
+                  )
                   OR (v.content->>'stage' IN ('announced', 'amended', 'intent', 'candidate_published') AND a.term_cnt > 0 AND a.ac_cnt = 0 AND a.tc_cnt = 0 AND a.non_term_other = 0)
               )
             ORDER BY f.id

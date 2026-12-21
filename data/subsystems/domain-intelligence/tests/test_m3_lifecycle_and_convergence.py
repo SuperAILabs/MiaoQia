@@ -587,6 +587,42 @@ def test_batch_a_lot_suffix_and_voided_status():
     ) is False
 
 
+def test_r34_batch_e0_phantom_candidate_published_lots():
+    """Phantom unpartitioned 1:candidate_published alongside awarded real/all lots resolves to awarded."""
+    base_members = [
+        {"id": "ntc_a1", "notice_type": "award", "title": {"value": "测试多标包设备采购中标公告"}},
+    ]
+    assert compute_project_stage(
+        base_members,
+        merged_lots=[
+            {"lot_key": "1", "status": "candidate_published"},
+            {"lot_key": "标包1", "status": "awarded"},
+            {"lot_key": "标包2", "status": "awarded"},
+        ],
+    ) == "awarded"
+    assert compute_project_stage(
+        base_members,
+        merged_lots=[
+            {"lot_key": "all", "status": "awarded"},
+            {"lot_key": "1", "status": "candidate_published"},
+            {"lot_key": "D4113031303000016001002", "status": "candidate_published"},
+        ],
+    ) == "awarded"
+    # Genuine partial multi-lot remains candidate_published
+    partial_members = [
+        {"id": "ntc_a2", "notice_type": "award", "title": {"value": "测试多标包设备采购中标公告"}},
+        {"id": "ntc_c2", "notice_type": "candidate", "title": {"value": "测试多标包设备采购候选人公示"}},
+    ]
+    assert compute_project_stage(
+        partial_members,
+        merged_lots=[
+            {"lot_key": "seg:1", "status": "awarded"},
+            {"lot_key": "phase:1", "status": "candidate_published"},
+        ],
+    ) == "candidate_published"
+
+
+
 
 
 

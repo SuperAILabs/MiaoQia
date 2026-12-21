@@ -530,23 +530,29 @@ def compute_project_stage(
         real_lots = [l for l in (merged_lots or ()) if isinstance(l, dict) and l.get("lot_key") != "all"]
         if len(real_lots) >= 2:
             lot_statuses = {l.get("status") for l in real_lots}
+            has_all_awarded = any(
+                l.get("lot_key") == "all" and l.get("status") in ("awarded", "contracted")
+                for l in (merged_lots or ())
+                if isinstance(l, dict)
+            )
+            proj_title = ((selected_title_member(eff_members).get("title") or {}).get("value") or "") if eff_members else ""
+            has_terminal_real_lot = any(
+                l.get("status") in ("awarded", "contracted", "shortlisted", "failed", "terminated")
+                for l in real_lots
+            )
             if "candidate_published" in lot_statuses:
-                return "candidate_published"
-            if "open" in lot_statuses:
-                has_all_awarded = any(
-                    l.get("lot_key") == "all" and l.get("status") in ("awarded", "contracted")
-                    for l in (merged_lots or ())
-                    if isinstance(l, dict)
+                all_cand_echo = all(
+                    LotKeyCanonicalizer.is_unpartitioned_or_title_echo_lot_key(l.get("lot_key"), project_title=proj_title, total_lots=1)
+                    for l in real_lots
+                    if l.get("status") == "candidate_published"
                 )
-                proj_title = ((selected_title_member(eff_members).get("title") or {}).get("value") or "") if eff_members else ""
+                if not (has_all_awarded or (all_cand_echo and has_terminal_real_lot)):
+                    return "candidate_published"
+            if "open" in lot_statuses:
                 all_open_echo = all(
                     LotKeyCanonicalizer.is_unpartitioned_or_title_echo_lot_key(l.get("lot_key"), project_title=proj_title, total_lots=1)
                     for l in real_lots
                     if l.get("status") == "open"
-                )
-                has_terminal_real_lot = any(
-                    l.get("status") in ("awarded", "contracted", "shortlisted", "failed", "terminated")
-                    for l in real_lots
                 )
                 all_real_open = all(l.get("status") == "open" for l in real_lots)
                 has_awarded_real_lot = any(

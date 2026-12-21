@@ -3294,3 +3294,81 @@ def test_inv10_notice_eligibility_skips_lot_items_but_checks_requirements():
     assert leaks == ["交安护栏"]
     assert "中厚钢板" not in texts
     assert "蝶阀" not in texts
+
+
+def test_find_project_stage_award_line_conflicts_refined_clauses(gate_dbs):
+    from miaoqia.domain_intelligence.domain.award_lines import award_line_id_for
+    from miaoqia.runtime_data.quality_common import find_project_stage_award_line_conflicts
+
+    dom_db = db.Database(gate_dbs["dom"])
+    try:
+        now = datetime.now(timezone.utc)
+        pp_intent = ids.new("pp")
+        pp_stuck = ids.new("pp")
+        pp_partial = ids.new("pp")
+        with psycopg.connect(gate_dbs["dom"]) as dc:
+            for pid, sk, stage, lots, al_rows in [
+                (
+                    pp_intent,
+                    "sk_intent",
+                    "intent",
+                    [{"lot_key": "1", "status": "open"}],
+                    [("award", "award", "1", 2)],
+                ),
+                (
+                    pp_stuck,
+                    "sk_stuck",
+                    "announced",
+                    [{"lot_key": "1", "status": "awarded"}],
+                    [("award", "award", "1", 2)],
+                ),
+                (
+                    pp_partial,
+                    "sk_partial",
+                    "announced",
+                    [{"lot_key": "seg:1", "status": "awarded"}, {"lot_key": "seg:2", "status": "open"}],
+                    [("award", "award", "seg:1", 2), ("tender", "tender", "seg:2", 0)],
+                ),
+            ]:
+                doc = {"stage": stage, "title": {"value": "测试项目"}, "lots": lots}
+                snp = ids.new("snp")
+                exr = ids.new("exr")
+                dc.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.procurement_project', 'shenzhen-ggzy', %s, 0, 1)",
+                    (pid, sk),
+                )
+                dc.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.4.0', %s, %s, '[\"/stage\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (pid, json.dumps(doc), "sha256:" + "b" * 64, snp, exr, now, now),
+                )
+                for stg, nt, lk, srk in al_rows:
+                    fid = ids.new("ntc")
+                    cid = ids.new("pcl")
+                    lid = award_line_id_for(fid, lk, 0, 0, 0)
+                    dc.execute(
+                        "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                        "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', %s, 0, 1)",
+                        (fid, f"ntc_{sk}_{lk}_{nt}"),
+                    )
+                    dc.execute(
+                        "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                        "VALUES (%s, %s, 'goods', '44', false, 1, %s)",
+                        (cid, f"44|goods|{fid}", fid),
+                    )
+                    dc.execute(
+                        "INSERT INTO dom_award_lines("
+                        "line_id, fact_id, fact_version, source_id, notice_type, project_id, cluster_id, "
+                        "lot_key_norm, stage, stage_rank, is_stage_active, is_project_active, allocation_method, rights_tags, published_at, observed_at"
+                        ") VALUES (%s, %s, 1, 'shenzhen-ggzy', %s, %s, %s, %s, %s, %s, true, true, 'unallocated', ARRAY['public:shenzhen-ggzy'], %s, %s)",
+                        (lid, fid, nt, pid, cid, lk, stg, srk, now, now),
+                    )
+            dc.commit()
+        with reqctx.use(reqctx.service("test")), dom_db.tx() as conn:
+            hits = {r["project_id"] for r in find_project_stage_award_line_conflicts(conn, limit=50)}
+        assert pp_intent in hits
+        assert pp_stuck in hits
+        assert pp_partial not in hits
+    finally:
+        dom_db.close()
