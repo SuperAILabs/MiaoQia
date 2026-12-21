@@ -48,8 +48,10 @@ from ._common import (
     UNIT_RATE_PREFIX_RE,
     _PERF_CUE_RE,
     _eligible_buyer_block_indices,
+    _has_prior_perf_before,
     _is_center_self_procurement_title,
     _iter_lines_with_offsets,
+    _table_cell_in_perf_column,
     block_clause_prefix_before_span,
     extract_buyer_and_agency,
     extract_emall_method,
@@ -495,7 +497,7 @@ class ResultNoticeExtractor:
             if u.block not in eligible:
                 continue
             for m in label.finditer(u.text):
-                if _PERF_CUE_RE.search(u.text[max(0, m.start() - 60) : m.start()]):
+                if _has_prior_perf_before(u, m.start()) or _table_cell_in_perf_column(doc, u):
                     continue
                 bs, be = m.start(1), m.end(1)
                 seg = u.text[bs:be]

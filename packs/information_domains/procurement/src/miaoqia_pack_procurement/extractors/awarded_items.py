@@ -459,6 +459,69 @@ def _attach_clean_model_or_spec(
     return None
 
 
+_BARE_NUM_RE = re.compile(r"^[0-9][0-9,]*(?:\.[0-9]+)?$")
+_FIRST_POS_DEC_RE = re.compile(r"([0-9][0-9,]*(?:\.[0-9]+)?)")
+
+
+def _infer_verified_winner_money_unit(
+    target_br: dict,
+    group_rows: list[list[Span | None]],
+    qty_col: int | None,
+    unit_price_col: int,
+) -> str | None:
+    """Infer verified currency unit for a bare '单价' column from winner total price arithmetic."""
+    price_obj = target_br.get("price") or {}
+    raw_val = price_obj.get("value")
+    winner_raw = price_obj.get("raw") or ""
+    if raw_val is None or not isinstance(winner_raw, str):
+        return None
+    try:
+        winner_price_dec = Decimal(str(raw_val))
+    except InvalidOperation:
+        return None
+    if not winner_price_dec.is_finite() or winner_price_dec <= 0:
+        return None
+    cand_unit = _money_unit_from_label(winner_raw)
+    if cand_unit not in ("元", "万元"):
+        return None
+    est_sum = Decimal(0)
+    matched_any = False
+    for row in group_rows:
+        if unit_price_col >= len(row) or (up_cell := row[unit_price_col]) is None:
+            continue
+        up_s = (up_cell.text or "").strip()
+        if not up_s or not _BARE_NUM_RE.fullmatch(up_s):
+            continue
+        try:
+            bare_num = Decimal(up_s.replace(",", ""))
+        except InvalidOperation:
+            continue
+        if bare_num <= 0:
+            continue
+        qty_val = Decimal(1)
+        if qty_col is not None and qty_col < len(row) and (q_cell := row[qty_col]) is not None:
+            qm = _FIRST_POS_DEC_RE.search(q_cell.text or "")
+            if qm:
+                try:
+                    q_dec = Decimal(qm.group(1).replace(",", ""))
+                    if q_dec > 0:
+                        qty_val = q_dec
+                except InvalidOperation:
+                    pass
+        est_sum += bare_num * qty_val
+        matched_any = True
+    if not matched_any or est_sum <= 0:
+        return None
+    scale = Decimal("10000") if cand_unit == "万元" else Decimal("1")
+    if est_sum * scale > winner_price_dec * Decimal("1.05"):
+        return None
+    if cand_unit == "元":
+        wan_ratio = (est_sum * Decimal("10000")) / winner_price_dec
+        if Decimal("0.90") <= wan_ratio <= Decimal("1.10"):
+            return None
+    return cand_unit
+
+
 def extract_table_awarded_item(
     ctx: ExtractionContext,
     row: list[Span | None],
@@ -478,6 +541,7 @@ def extract_table_awarded_item(
     banner_unit_span: Span | None = None,
     doc_for_tax: Document | None = None,
     table_block_idx: int | None = None,
+    fallback_money_unit: str | None = None,
 ) -> dict | None:
     """Extract one structured awarded-item dict (name, brand, model/spec, manufacturer, quantity, unit_price, total_price)."""
     if item_col is None or item_col >= len(row):
@@ -532,7 +596,7 @@ def extract_table_awarded_item(
                 if prefix:
                     p_off = up_cell.text.find(prefix)
                     up_money_span = _subspan(up_cell, p_off, p_off + len(prefix))
-            default_unit = _money_unit_from_label(up_hdr_txt)
+            default_unit = _money_unit_from_label(up_hdr_txt) or fallback_money_unit
             if (up_money := _parse_money_with_optional_deng(ctx, up_money_span, money_fn=money_fn, default_unit=default_unit)) is not None:
                 entry["unit_price"] = up_money
                 entry["unit_price_unit"] = ctx.text(up_unit_span)
@@ -764,6 +828,8 @@ def attach_awarded_items_by_lot(
                 ]
                 lot_is_1_to_n = lot_vals == expected_seq
 
+        resolved_rows: list[tuple[int, list[Span | None], Span, dict]] = []
+        rows_by_winner: dict[int, list[list[Span | None]]] = {}
         for idx, (r, row, item_cell) in enumerate(valid_rows):
             lot_cell = row[lot_col] if (lot_col is not None and lot_col < len(row)) else None
             target_br = None
@@ -801,6 +867,24 @@ def attach_awarded_items_by_lot(
 
             if target_br is None:
                 continue
+            resolved_rows.append((r, row, item_cell, target_br))
+            rows_by_winner.setdefault(id(target_br), []).append(row)
+
+        hdr_money_unit = (
+            _money_unit_from_label(header[unit_price_col])
+            if (unit_price_col is not None and unit_price_col < len(header))
+            else None
+        )
+        inferred_unit_by_winner: dict[int, str | None] = {}
+        if unit_price_col is not None and hdr_money_unit is None:
+            for r, row, item_cell, target_br in resolved_rows:
+                wid = id(target_br)
+                if wid not in inferred_unit_by_winner:
+                    inferred_unit_by_winner[wid] = _infer_verified_winner_money_unit(
+                        target_br, rows_by_winner[wid], qty_col, unit_price_col,
+                    )
+
+        for r, row, item_cell, target_br in resolved_rows:
             entry = extract_table_awarded_item(
                 ctx,
                 row,
@@ -819,6 +903,7 @@ def attach_awarded_items_by_lot(
                 banner_unit_span=table_banner_unit_span,
                 doc_for_tax=doc,
                 table_block_idx=b["index"],
+                fallback_money_unit=inferred_unit_by_winner.get(id(target_br)),
             )
             if entry is None or not any(
                 k in entry for k in ("brand", "model", "spec", "manufacturer", "quantity", "unit_price", "total_price")

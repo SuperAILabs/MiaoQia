@@ -2849,5 +2849,48 @@ def test_pre_r33_trading_center_routing_prior_perf_and_tiered_published_at():
     assert pp_res.facts[0]["buyer"]["name_raw"] == "真实高速集团有限公司"
 
 
+def test_batch4_intracell_prior_perf_buyer_guards_and_kv_org_card_unwrap():
+    """Batch 4: unwrap Zhejiang KV org card ('名称:X\\n地址:...') and reject intra-cell 打分业绩 / >60-char 项目负责人业绩."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+
+    ex = ResultNoticeExtractor()
+
+    # 1) Zhejiang GGZY KV card + intra-table 打分业绩 & 投标人资格门槛业绩
+    zj_html = """
+    <h1>浙江省立同德医院医疗综合楼改扩建工程医技专项工程(含配套工程）中标候选人公示[A3300000090007622001001]</h1>
+    <table>
+      <tr><td>项目名称:</td><td colspan="2">浙江省立同德医院医疗综合楼改扩建工程</td><td>项目代码:</td><td>2210-330000-04-01-495543</td></tr>
+      <tr><td>招标人:</td><td colspan="2">名称:浙江省立同德医院（浙江省精神卫生研究院）;中国建筑第五工程局有限公司<br>地址:浙江省/杭州市/西湖区古翠路234号<br>联系人:项科</td><td>代理机构:</td><td>名称:浙江省成套工程有限公司<br>地址:浙江省/杭州市/西湖区古墩路701号</td></tr>
+      <tr><td>中标候选人排序</td><td>投标人</td><td>投标报价</td><td>工期</td><td>质量承诺</td></tr>
+      <tr><td>1</td><td>深圳市华剑建设集团股份有限公司</td><td>29,173,328.00元</td><td>300天</td><td>合格</td></tr>
+      <tr><td>其他招标文件约定应公示的内容:</td><td colspan="4">一、深圳市华剑建设集团股份有限公司：（1）投标人资格门槛业绩：宿迁市市民活动中心，项目业主：宿迁市城市建设投资(集团)有限公司。（4）投标人拟派项目负责人王刚玉打分业绩：龙华区综合医院项目，项目业主：华润(深圳)有限公司、深圳市龙华区建筑工务署</td></tr>
+    </table>
+    """
+    zj_doc = Document(prod_html(zj_html, "snp_" + "f" * 26))
+    zj_ctx = ExtractionContext(zj_doc, f"{ex.id}@{ex.version}")
+    zj_res = ex.extract(zj_doc, zj_ctx)
+    assert zj_res.facts and not validate_extraction(zj_doc, zj_res.facts, zj_ctx.evidence)
+    zj_fact = zj_res.facts[0]
+    assert zj_fact["buyer"]["name_raw"] == "浙江省立同德医院（浙江省精神卫生研究院）;中国建筑第五工程局有限公司"
+    assert zj_fact["agency"]["name_raw"] == "浙江省成套工程有限公司"
+
+    # 2) Qidong hospital merged KV row + 82+ char 项目负责人业绩 inside table column
+    qd_html = """
+    <h1>启东市人民医院改扩建项目中标候选人公示</h1>
+    <table>
+      <tr><td colspan="5">一、项目概况</td></tr>
+      <tr><td>招标人名称</td><td colspan="2">启东市人民医院,江苏大雅置业有限公司</td><td>招标方式</td><td>公开招标</td></tr>
+      <tr><td>序号</td><td>投标人名称</td><td>投标报价</td><td>工期（天）</td><td>企业及项目负责人\n基本概况及业绩荣誉等</td></tr>
+      <tr><td>1</td><td>南通四建集团有限公司</td><td>387341698元</td><td>1200</td><td>项目负责人业绩：文景路北地块学校DK20190081地块（1#小学部及食堂体育馆，2#综合楼，3#中学教学楼，4#活动中心，5#门卫及开闭所，6#地库）含人防施工总承包工程，招标人：苏州工业园区教育局，合同价：327529363.97元</td></tr>
+    </table>
+    """
+    qd_doc = Document(prod_html(qd_html, "snp_" + "g" * 26))
+    qd_ctx = ExtractionContext(qd_doc, f"{ex.id}@{ex.version}")
+    qd_res = ex.extract(qd_doc, qd_ctx)
+    assert qd_res.facts and not validate_extraction(qd_doc, qd_res.facts, qd_ctx.evidence)
+    assert qd_res.facts[0]["buyer"]["name_raw"] == "启东市人民医院,江苏大雅置业有限公司"
+
+
+
 
 

@@ -112,6 +112,7 @@ _PUBLICITY_RANGE_RE = re.compile(
 _PERF_CUE_RE = re.compile(
     r"类似业绩|投标人资格门槛业绩|资格门槛业绩|投标人业绩|供应商业绩|候选人业绩|"
     r"项目负责人业绩|项目经理业绩|企业业绩|过往业绩|历史业绩|资审业绩|评分业绩|"
+    r"打分业绩|加分业绩|业绩荣誉|业绩证明|业绩材料|业绩信息|同类业绩|相关业绩|"
     r"主要业绩|业绩情况|业绩表|类似项目业绩|工程业绩|业绩名称|业绩明细|合同业绩|业绩公示"
 )
 _PERF_TABLE_EXTRA_RE = re.compile(r"获奖情况|获奖名称|竣工时间|竣工日期|开工时间|开工日期|资格预审得分")
@@ -329,6 +330,68 @@ def _is_center_self_procurement_title(title_text: str, center_name: str) -> bool
     return False
 
 
+def _has_prior_perf_before(u: TextUnit, pos: int) -> bool:
+    """Return True if a prior-performance cue precedes pos without an intervening section reset."""
+    prefix = u.text[:pos] if u.row is not None else u.text[max(0, pos - 400) : pos]
+    last_end = -1
+    for pm in _PERF_CUE_RE.finditer(prefix):
+        last_end = pm.end()
+    if last_end < 0:
+        return False
+    return not bool(_PERF_SECTION_RESET_RE.search(prefix[last_end:]))
+
+
+def _table_cell_in_perf_column(doc: Document, u: TextUnit) -> bool:
+    """Return True if a table cell sits beneath a prior-performance column header or row label."""
+    if u.row is None or u.col is None or not (0 <= u.block < len(doc.blocks)):
+        return False
+    blk = doc.blocks[u.block]
+    if blk.get("kind") != "table":
+        return False
+    rows = blk.get("rows") or ()
+    for r_idx in range(min(u.row, 13)):
+        if r_idx >= len(rows):
+            break
+        row = rows[r_idx] or ()
+        if u.col < len(row):
+            cell = row[u.col]
+            txt = (cell.get("text") if isinstance(cell, dict) else str(cell or "")) or ""
+            if txt and _PERF_CUE_RE.search(re.sub(r"\s+", "", txt)):
+                return True
+    if u.row < len(rows) and rows[u.row]:
+        cell0 = rows[u.row][0]
+        txt0 = (cell0.get("text") if isinstance(cell0, dict) else str(cell0 or "")) or ""
+        if txt0 and _PERF_CUE_RE.search(re.sub(r"\s+", "", txt0)):
+            return True
+    return False
+
+
+_KV_ORG_CARD_NAME_RE = re.compile(r"^\s*(?:单位)?名\s*称\s*[：:]\s*([^\n]+)")
+
+
+def _unwrap_kv_org_card_span(span: Span) -> Span:
+    """Slice verbatim org name from multi-line KV card cell ('名称:XXX\\n地址:...')."""
+    if span.block_end is not None or not span.text:
+        return span
+    m = _KV_ORG_CARD_NAME_RE.match(span.text)
+    if not m:
+        return span
+    raw_val = m.group(1)
+    val = raw_val.strip()
+    if not val:
+        return span
+    lead = len(raw_val) - len(raw_val.lstrip())
+    s_off = m.start(1) + lead
+    return Span(
+        text=val,
+        block=span.block,
+        char_start=span.char_start + s_off,
+        char_end=span.char_start + s_off + len(val),
+        row=span.row,
+        col=span.col,
+    )
+
+
 def iter_labeled(
     doc: Document,
     labels: list[str],
@@ -346,10 +409,8 @@ def iter_labeled(
         if eligible_blocks is not None and u.block not in eligible_blocks:
             continue
         for m in inline.finditer(u.text):
-            if exclude_perf:
-                prefix_ctx = u.text[max(0, m.start() - 60) : m.start()]
-                if _PERF_CUE_RE.search(prefix_ctx):
-                    continue
+            if exclude_perf and (_has_prior_perf_before(u, m.start()) or _table_cell_in_perf_column(doc, u)):
+                continue
             start = m.end()
             end = len(u.text)
             nxt = re.search(r"[\s　，,；;。]\s*[一-龥（）()A-Za-z]{2,12}" + sep, u.text[start:])
@@ -398,7 +459,7 @@ def iter_labeled(
                 if _PERF_CUE_RE.search(row_txt):
                     continue
             if exact.match(re.sub(r"[\s\u3000]+", "", lcell.text)):
-                yield vcell.span
+                yield _unwrap_kv_org_card_span(vcell.span)
     for idx in range(len(doc.blocks) - 1):
         cur = doc.blocks[idx]
         if cur["kind"] == "table":
@@ -881,8 +942,7 @@ def extract_narrative_buyer(doc: Document) -> Span | None:
             if unit.block not in eligible:
                 continue
             for m in pat.finditer(unit.text):
-                prefix_ctx = unit.text[max(0, m.start() - 60) : m.start()]
-                if _PERF_CUE_RE.search(prefix_ctx):
+                if _has_prior_perf_before(unit, m.start()) or _table_cell_in_perf_column(doc, unit):
                     continue
                 raw_start, raw_end = m.start(1), m.end(1)
                 while raw_start < raw_end and unit.text[raw_start] in " \t\u3000：:":
@@ -1315,9 +1375,11 @@ def find_labeled_money(
 
 
 def extract_agency(doc: Document) -> Span | None:
-    found = clean_org_span(doc.find_labeled(AGENCY_LABELS))
-    if found is not None:
-        return found
+    raw = doc.find_labeled(AGENCY_LABELS)
+    if raw is not None:
+        found = clean_org_span(_unwrap_kv_org_card_span(raw))
+        if found is not None:
+            return found
     return section_org(doc, r"(?:采购|招标)?代理机构信息|集中采购(?:实施)?机构信息", r"项目联系方式|联系方法|采购人信息|招标人信息")
 
 

@@ -325,3 +325,72 @@ def test_pre_r33_tax_regime_recall_post_agency_fee_and_delivery_title_guard() ->
     ai_2h = res_2h.facts[0]["lots"][0]["bid_results"][0]["awarded_items"][0]
     assert ai_2h.get("tax_regime") == "tax_included"
 
+
+def test_batch4_bare_unit_price_column_verified_from_winner_total_and_wan_guard() -> None:
+    """Batch 4: infer verified '元' unit for bare '单价' header from winner total arithmetic; reject probable '万元' scale."""
+    ex = ResultNoticeExtractor()
+
+    # 1) Shanxi/ZCY positive case: bare '单价' with '总报价（含税价）：2074000（元）'
+    doc_sx = _doc([
+        {"index": 0, "kind": "heading", "text": "山西大学科研设备采购中标结果公告"},
+        {
+            "index": 1,
+            "kind": "table",
+            "rows": [
+                [{"text": "序号"}, {"text": "供应商名称"}, {"text": "中标（成交）金额"}],
+                [{"text": "1"}, {"text": "中生医疗生物科技（山西）有限公司"}, {"text": "总报价（含税价）：2074000（元）"}],
+            ],
+        },
+        {
+            "index": 2,
+            "kind": "table",
+            "rows": [
+                [{"text": "序号"}, {"text": "标项名称"}, {"text": "标的名称"}, {"text": "品牌"}, {"text": "规格型号"}, {"text": "数量"}, {"text": "单价"}],
+                [{"text": "1"}, {"text": "包1"}, {"text": "EPR电子自旋共振谱仪"}, {"text": "国仪量子"}, {"text": "EPR200-Plus"}, {"text": "1套"}, {"text": "1974000"}],
+                [{"text": "2"}, {"text": "包1"}, {"text": "小动物超声治疗仪"}, {"text": "欢影"}, {"text": "UPG-100"}, {"text": "1套"}, {"text": "100000"}],
+            ],
+        },
+        {"index": 3, "kind": "paragraph", "text": "采购人：山西大学"},
+    ])
+    ctx_sx = ExtractionContext(doc_sx, f"{ex.id}@{ex.version}")
+    res_sx = ex.extract(doc_sx, ctx_sx)
+    assert res_sx.facts
+    _validate(doc_sx, res_sx.facts, ctx_sx.evidence)
+    aitems = res_sx.facts[0]["lots"][0]["bid_results"][0]["awarded_items"]
+    assert len(aitems) == 2
+    assert [(a["unit_price"]["value"], a["unit_price_unit"]["value"], a.get("tax_regime")) for a in aitems] == [
+        ("1974000", "套", "tax_included"),
+        ("100000", "套", "tax_included"),
+    ]
+
+    # 2) Negative guard: bare '单价' in 万元 (197.4 + 10.0) against 2074000元 winner price must NOT be misread as 元
+    doc_neg = _doc([
+        {"index": 0, "kind": "heading", "text": "山西大学科研设备采购中标结果公告"},
+        {
+            "index": 1,
+            "kind": "table",
+            "rows": [
+                [{"text": "序号"}, {"text": "供应商名称"}, {"text": "中标（成交）金额"}],
+                [{"text": "1"}, {"text": "中生医疗生物科技（山西）有限公司"}, {"text": "总报价（含税价）：2074000（元）"}],
+            ],
+        },
+        {
+            "index": 2,
+            "kind": "table",
+            "rows": [
+                [{"text": "序号"}, {"text": "标项名称"}, {"text": "标的名称"}, {"text": "品牌"}, {"text": "规格型号"}, {"text": "数量"}, {"text": "单价"}],
+                [{"text": "1"}, {"text": "包1"}, {"text": "EPR电子自旋共振谱仪"}, {"text": "国仪量子"}, {"text": "EPR200-Plus"}, {"text": "1套"}, {"text": "197.4"}],
+                [{"text": "2"}, {"text": "包1"}, {"text": "小动物超声治疗仪"}, {"text": "欢影"}, {"text": "UPG-100"}, {"text": "1套"}, {"text": "10.0"}],
+            ],
+        },
+        {"index": 3, "kind": "paragraph", "text": "采购人：山西大学"},
+    ])
+    ctx_neg = ExtractionContext(doc_neg, f"{ex.id}@{ex.version}")
+    res_neg = ex.extract(doc_neg, ctx_neg)
+    assert res_neg.facts
+    _validate(doc_neg, res_neg.facts, ctx_neg.evidence)
+    aitems_neg = res_neg.facts[0]["lots"][0]["bid_results"][0]["awarded_items"]
+    assert aitems_neg
+    assert all("unit_price" not in a for a in aitems_neg)
+
+
