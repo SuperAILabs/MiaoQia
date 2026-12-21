@@ -1492,7 +1492,7 @@ def test_wave6_money_epc_brand_result_amendment_and_anhui_hefei_mirror(plane, pg
         assert mut_h["project_stage"] == "awarded"
         assert mut_a["is_cluster_rep"] is True
         assert mut_h["is_cluster_rep"] is False
-        assert mut_h["project_notice_count"] == 1
+        assert mut_h["project_notice_count"] == 2
 
         # When ONLY hefei is approved -> keeps its own opaque pcl_ key WITHOUT unapproved anhui stage/count leak!
         only_hefei_handle = route(owner(plane[1], RegistryDiscoveryPolicy(reader, ["hefei-ggzy-engineer"])))

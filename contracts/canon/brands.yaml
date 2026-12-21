@@ -221,6 +221,7 @@ tier_a_brands:
   - canonical: 美敦力
     aliases: [美敦力, Medtronic]
     strong_text_aliases: [美敦力, Medtronic]
+    owner_orgs: ["美敦力(上海)管理有限公司"]
   - canonical: 史赛克
     aliases: [史赛克, Stryker]
     strong_text_aliases: [史赛克, Stryker]
@@ -362,6 +363,7 @@ tier_a_brands:
   - canonical: 用友
     aliases: [用友, 用友网络, Yonyou]
     strong_text_aliases: [用友网络, Yonyou]
+    owner_orgs: [用友网络科技股份有限公司]
   - canonical: 金山办公
     aliases: [金山办公, WPS]
     strong_text_aliases: [金山办公]
@@ -439,6 +441,7 @@ tier_a_brands:
   - canonical: 迈克生物
     aliases: [迈克生物, Maccura]
     strong_text_aliases: [迈克生物, Maccura]
+    owner_orgs: [迈克生物股份有限公司]
   - canonical: 华大基因
     aliases: [华大基因, BGI]
     strong_text_aliases: [华大基因]

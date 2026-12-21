@@ -555,9 +555,10 @@ canonical_org_aliases:
   - canonical: 通用电气医疗系统贸易发展(上海)有限公司
     aliases:
       - 通用电气医疗系统贸易发展(上海)有限公司
-      - 通用电气医疗系统(中国)有限公司
-      - GE医疗
       - GE Healthcare
+  - canonical: 通用电气医疗系统(中国)有限公司
+    aliases:
+      - 通用电气医疗系统(中国)有限公司
   - canonical: 深圳迈瑞生物医疗电子股份有限公司
     aliases: [深圳迈瑞生物医疗电子股份有限公司, 迈瑞医疗, 深圳迈瑞, 迈瑞生物, 迈瑞, Mindray]
   - canonical: 上海联影医疗科技股份有限公司
@@ -573,7 +574,7 @@ canonical_org_aliases:
   - canonical: 深圳市新产业生物医学工程股份有限公司
     aliases: [深圳市新产业生物医学工程股份有限公司, 新产业生物]
   - canonical: 迪瑞医疗科技股份有限公司
-    aliases: [迪瑞医疗科技股份有限公司, 迪瑞医疗]
+    aliases: [迪瑞医疗科技股份有限公司, 迪瑞医疗, 迪瑞]
   - canonical: "贝克曼库尔特商贸(中国)有限公司"
     aliases: ["贝克曼库尔特商贸(中国)有限公司", 贝克曼库尔特]
   - canonical: "罗氏诊断产品(上海)有限公司"
@@ -860,3 +861,14 @@ umbrella_org_query_aliases:
       - 中国葛洲坝集团股份有限公司
       - 葛洲坝
     excludes: []
+  - triggers: [GE医疗, GE, GE Healthcare]
+    expands_to:
+      - 通用电气医疗系统贸易发展(上海)有限公司
+      - 通用电气医疗系统(中国)有限公司
+      - GE医疗
+    excludes: []
+  - triggers: [新产业]
+    expands_to:
+      - 深圳市新产业生物医学工程股份有限公司
+      - 新产业生物
+    excludes: [新产业投资, 新产业集团, 新产业基金, 新产业发展, 新产业园区, 新产业科技园, 新产业控股, 新产业能源]

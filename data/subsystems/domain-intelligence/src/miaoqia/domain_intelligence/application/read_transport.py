@@ -1629,6 +1629,30 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     payload["rights_tags"] = sorted(
                         {*payload["rights_tags"], *(f"public:{s}" for s in admitted_channel_sources)}
                     )
+                    ch_award_total = 0.0
+                    ch_cat_counts: dict[str, int] = {}
+                    ch_reg_counts: dict[str, int] = {}
+                    for r in ch_rows:
+                        sid = r.get("source_id")
+                        if not isinstance(sid, str) or sid not in admitted_channel_sources:
+                            continue
+                        ch_award_total += float(r.get("channel_award_cny") or 0.0)
+                        for ck, cv in (r.get("category_counts") or {}).items():
+                            if isinstance(ck, str) and ck:
+                                ch_cat_counts[ck] = ch_cat_counts.get(ck, 0) + int(cv or 0)
+                        for rk, rv in (r.get("region_counts") or {}).items():
+                            if isinstance(rk, str) and rk:
+                                ch_reg_counts[rk] = ch_reg_counts.get(rk, 0) + int(rv or 0)
+                    if ch_award_total > 0.0:
+                        stats_obj["oem_channel_award_cny"] = round(ch_award_total, 2)
+                    if not stats_obj["top_categories"] and ch_cat_counts:
+                        stats_obj["top_categories"] = [
+                            k for k, _ in sorted(ch_cat_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+                        ]
+                    if not stats_obj["top_regions"] and ch_reg_counts:
+                        stats_obj["top_regions"] = [
+                            k for k, _ in sorted(ch_reg_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+                        ]
             if oem_ch_cnt > 0:
                 stats_obj["oem_channel_notice_count"] = int(oem_ch_cnt)
             if f_iso := _isoformat_utc(min_obs):

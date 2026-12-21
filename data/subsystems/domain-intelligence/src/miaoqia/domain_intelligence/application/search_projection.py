@@ -1020,6 +1020,28 @@ class Projection:
                             if (fid_r, ver_r) in mv_map:
                                 member_contents_by_pid.setdefault(pid, []).append(mv_map[(fid_r, ver_r)])
 
+                    proj_cur_meta: dict[str, dict] = {}
+                    if pp_by_pid:
+                        for cr in conn.execute(
+                            text("""
+                                SELECT project_id, categories, procurement_category, region_code
+                                FROM dom_proc_notices_current
+                                WHERE project_id = ANY(:pids)
+                            """),
+                            {"pids": sorted(pp_by_pid.keys())},
+                        ).all():
+                            cpid, ccats, cpc, creg = str(cr[0]), cr[1], cr[2], cr[3]
+                            bucket = proj_cur_meta.setdefault(cpid, {"cats": [], "seen_cats": set(), "pcs": set(), "regs": []})
+                            if isinstance(ccats, list):
+                                for cc in ccats:
+                                    if isinstance(cc, str) and cc and cc not in bucket["seen_cats"]:
+                                        bucket["seen_cats"].add(cc)
+                                        bucket["cats"].append(cc)
+                            if isinstance(cpc, str) and cpc.strip():
+                                bucket["pcs"].add(cpc.strip())
+                            if isinstance(creg, str) and len(creg) == 6 and creg.isdigit() and creg not in ("000000", "100000"):
+                                bucket["regs"].append(creg)
+
                     for pid, (doc, p_srcs) in pp_by_pid.items():
                         meta = {"project_id": pid, "project_group_key": pid, "_proj_sources": p_srcs}
                         stage_val = doc.get("stage")
@@ -1054,6 +1076,17 @@ class Projection:
                         p_eff = derive_project_effective_amount_cny(doc, m_contents)
                         if p_eff is not None:
                             meta["_project_effective_amount_cny"] = p_eff
+                        cur_agg = proj_cur_meta.get(pid)
+                        if cur_agg:
+                            if cur_agg["cats"]:
+                                meta["_project_categories"] = cur_agg["cats"][:64]
+                            if len(cur_agg["pcs"]) == 1:
+                                meta["_project_procurement_category"] = next(iter(cur_agg["pcs"]))
+                            if "_project_region" not in meta and cur_agg["regs"]:
+                                finer_regs = [r for r in cur_agg["regs"] if not r.endswith("0000")]
+                                if finer_regs and len({r[:4] for r in finer_regs}) == 1:
+                                    districts = [r for r in finer_regs if not r.endswith("00")]
+                                    meta["_project_region"] = districts[0] if districts else finer_regs[0]
                         if isinstance(stage_val, str) and stage_val not in TERMINAL_PROJECT_STAGES:
                             if m_contents:
                                 for ts_key, ts_val in derive_project_effective_deadlines(stage_val, m_contents).items():
@@ -1430,10 +1463,16 @@ class Projection:
                     eff_doc = proj_meta.pop("_effective_doc_obtain_end_at", None)
                     proj_region = proj_meta.pop("_project_region", None)
                     proj_eff_amt = proj_meta.pop("_project_effective_amount_cny", None)
+                    proj_union_cats = proj_meta.pop("_project_categories", None)
+                    proj_union_pc = proj_meta.pop("_project_procurement_category", None)
                     stage_reopened = bool(proj_meta.pop("_stage_reopened", False))
                     mutation.update(proj_meta)
                     if isinstance(proj_eff_amt, (int, float)) and not isinstance(proj_eff_amt, bool) and proj_eff_amt > 0:
                         mutation["project_effective_amount_cny"] = float(proj_eff_amt)
+                    if proj_union_cats and not mutation.get("categories"):
+                        mutation["categories"] = proj_union_cats
+                    if proj_union_pc and not mutation.get("procurement_category"):
+                        mutation["procurement_category"] = proj_union_pc
                     cur_reg = mutation.get("region")
                     if (
                         isinstance(proj_region, str)
@@ -1460,6 +1499,7 @@ class Projection:
                     fallback_stage = derive_fallback_project_stage(fact)
                     if fallback_stage:
                         mutation["project_stage"] = fallback_stage
+                    mutation.setdefault("project_notice_count", 1)
                 if mutation.get("effective_amount_cny") is not None:
                     mutation.setdefault("project_effective_amount_cny", mutation["effective_amount_cny"])
                 if (

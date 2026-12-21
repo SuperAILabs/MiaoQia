@@ -60,7 +60,8 @@ class Resolver:
                                                s.normalized_hash,
                                                COALESCE(
                                                    lo.source_url,
-                                                   CASE WHEN g.snapshot_id IS NULL THEN b.event->>'source_url' ELSE NULL END
+                                                   CASE WHEN g.snapshot_id IS NULL THEN b.event->>'source_url' ELSE NULL END,
+                                                   boq_parent.source_url
                                                ) AS obs_source_url,
                                                (g.snapshot_id IS NOT NULL) AS is_grouped
                                         FROM evd_evidence_refs r
@@ -68,6 +69,21 @@ class Resolver:
                                         LEFT JOIN evd_live_observations lo ON lo.source_id = s.source_id AND lo.stream_key = s.source_key
                                         LEFT JOIN evd_browser_observations b ON b.snapshot_id = s.id AND b.is_anchor
                                         LEFT JOIN evd_grouped_observations g ON g.snapshot_id = s.id AND g.is_anchor
+                                        LEFT JOIN LATERAL (
+                                            SELECT plo.source_url
+                                            FROM evd_snapshot_attachments esa
+                                            JOIN evd_snapshots ps ON ps.id = esa.snapshot_id
+                                            JOIN evd_live_observations plo ON plo.source_id = ps.source_id AND plo.stream_key = ps.source_key
+                                            WHERE s.source_key LIKE 'boq:%'
+                                              AND EXISTS (
+                                                  SELECT 1 FROM jsonb_array_elements(esa.receipts) AS rc(elem)
+                                                  WHERE rc.elem->>'sha256' = substring(s.source_key FROM 5)
+                                              )
+                                              AND plo.source_url IS NOT NULL
+                                              AND plo.source_url <> ''
+                                            ORDER BY ps.observed_at DESC
+                                            LIMIT 1
+                                        ) boq_parent ON (s.source_key LIKE 'boq:%')
                                         WHERE r.id = :id"""), {"id": evidence_ref}).mappings().one_or_none()
         if row is None:
             return self.enrichments.resolve(evidence_ref) if self.enrichments else None

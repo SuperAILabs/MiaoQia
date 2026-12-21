@@ -8654,6 +8654,7 @@ type OrganizationStatistics struct {
 	ConsortiumAwardProRataCny OptFloat64                                         `json:"consortium_award_pro_rata_cny"`
 	ConsortiumAttributionMode OptOrganizationStatisticsConsortiumAttributionMode `json:"consortium_attribution_mode"`
 	OemChannelNoticeCount     OptInt64                                           `json:"oem_channel_notice_count"`
+	OemChannelAwardCny        OptFloat64                                         `json:"oem_channel_award_cny"`
 	TotalBudgetCny            float64                                            `json:"total_budget_cny"`
 	TotalProcuredAwardCny     OptFloat64                                         `json:"total_procured_award_cny"`
 	FirstSeenAt               OptDateTime                                        `json:"first_seen_at"`
@@ -8726,6 +8727,11 @@ func (s *OrganizationStatistics) GetConsortiumAttributionMode() OptOrganizationS
 // GetOemChannelNoticeCount returns the value of OemChannelNoticeCount.
 func (s *OrganizationStatistics) GetOemChannelNoticeCount() OptInt64 {
 	return s.OemChannelNoticeCount
+}
+
+// GetOemChannelAwardCny returns the value of OemChannelAwardCny.
+func (s *OrganizationStatistics) GetOemChannelAwardCny() OptFloat64 {
+	return s.OemChannelAwardCny
 }
 
 // GetTotalBudgetCny returns the value of TotalBudgetCny.
@@ -8826,6 +8832,11 @@ func (s *OrganizationStatistics) SetConsortiumAttributionMode(val OptOrganizatio
 // SetOemChannelNoticeCount sets the value of OemChannelNoticeCount.
 func (s *OrganizationStatistics) SetOemChannelNoticeCount(val OptInt64) {
 	s.OemChannelNoticeCount = val
+}
+
+// SetOemChannelAwardCny sets the value of OemChannelAwardCny.
+func (s *OrganizationStatistics) SetOemChannelAwardCny(val OptFloat64) {
+	s.OemChannelAwardCny = val
 }
 
 // SetTotalBudgetCny sets the value of TotalBudgetCny.

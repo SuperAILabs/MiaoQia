@@ -2938,13 +2938,15 @@ class Queries:
                             abl.brand,
                             abl.source_id,
                             count(DISTINCT abl.fact_id)::bigint AS notice_count,
+                            COALESCE(sum(COALESCE(abl.award_amount_cny, abl.effective_amount_cny)), 0)::numeric(18, 2) AS channel_award_cny,
                             max(abl.published_at) AS latest_at,
                             (array_agg(abl.fact_id ORDER BY abl.published_at DESC, abl.fact_id DESC))[1] AS sample_notice_id,
                             (array_agg(abl.brand_evidence_ref ORDER BY abl.published_at DESC, abl.fact_id DESC) FILTER (WHERE abl.brand_evidence_ref IS NOT NULL))[1] AS sample_evidence_ref,
-                            jsonb_agg(COALESCE(al_cats.cats, '{{}}'::text[])) AS cat_lists
+                            jsonb_agg(COALESCE(al_cats.cats, '{{}}'::text[])) AS cat_lists,
+                            jsonb_agg(al_cats.reg) FILTER (WHERE al_cats.reg IS NOT NULL AND al_cats.reg <> '') AS region_list
                         FROM dom_award_brand_lines abl
                         LEFT JOIN LATERAL (
-                            SELECT al.categories AS cats FROM dom_award_lines al WHERE al.fact_id = abl.fact_id LIMIT 1
+                            SELECT al.categories AS cats, al.province_code AS reg FROM dom_award_lines al WHERE al.fact_id = abl.fact_id LIMIT 1
                         ) al_cats ON true
                         WHERE abl.brand = ANY(CAST(:brands AS text[]))
                           AND abl.is_project_active = true
@@ -2996,15 +2998,22 @@ class Queries:
                                     cat_counts[ck] = cat_counts.get(ck, 0) + 1
                     ch_notice_cnt = int(row["notice_count"] or 0)
                     cats = self._rank_and_filter_categories(cat_counts, ch_notice_cnt)
+                    reg_counts: dict[str, int] = {}
+                    for r_code in row.get("region_list") or ():
+                        if isinstance(r_code, str) and r_code.strip():
+                            rk = r_code.strip()
+                            reg_counts[rk] = reg_counts.get(rk, 0) + 1
                     channel_rows.append({
                         "brand": b_str[:128],
                         "source_id": str(row["source_id"]),
                         "notice_count": ch_notice_cnt,
+                        "channel_award_cny": float(row.get("channel_award_cny") or 0.0),
                         "latest_at": row["latest_at"],
                         "sample_notice_id": s_nid,
                         "sample_evidence_ref": s_ev,
                         "categories": cats,
                         "category_counts": cat_counts,
+                        "region_counts": reg_counts,
                     })
 
                 if channel_rows:
@@ -3437,6 +3446,24 @@ class Queries:
                 """),
                 {"source_id": source_id, "source_key": source_key},
             ).mappings().first()
+            if row is None and isinstance(source_key, str) and source_key.startswith("boq:"):
+                att_sha = source_key[4:].strip().lower()
+                if len(att_sha) == 64:
+                    row = conn.execute(
+                        text("""
+                            SELECT q.fact_id AS notice_id,
+                                   COALESCE(q.project_id, c.project_id) AS project_id,
+                                   COALESCE(c.title, q.item_name) AS title,
+                                   COALESCE(q.region_code, c.region_code) AS region_code
+                            FROM dom_award_item_quotes q
+                            LEFT JOIN dom_proc_notices_current c ON c.fact_id = q.fact_id
+                            WHERE q.source_id = :source_id
+                              AND q.attachment_sha256 = :sha
+                            ORDER BY q.published_at DESC NULLS LAST, q.quote_id DESC
+                            LIMIT 1
+                        """),
+                        {"source_id": source_id, "sha": att_sha},
+                    ).mappings().first()
             if row is None:
                 return None
             out: dict = {}

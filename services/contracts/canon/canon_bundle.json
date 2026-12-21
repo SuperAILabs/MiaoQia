@@ -858,7 +858,9 @@
         "canonical": "美敦力",
         "context_aliases": {},
         "exclude_patterns": [],
-        "owner_orgs": [],
+        "owner_orgs": [
+          "美敦力(上海)管理有限公司"
+        ],
         "strong_text_aliases": [
           "美敦力",
           "Medtronic"
@@ -1502,7 +1504,9 @@
         "canonical": "用友",
         "context_aliases": {},
         "exclude_patterns": [],
-        "owner_orgs": [],
+        "owner_orgs": [
+          "用友网络科技股份有限公司"
+        ],
         "strong_text_aliases": [
           "用友网络",
           "Yonyou"
@@ -1859,7 +1863,9 @@
         "canonical": "迈克生物",
         "context_aliases": {},
         "exclude_patterns": [],
-        "owner_orgs": [],
+        "owner_orgs": [
+          "迈克生物股份有限公司"
+        ],
         "strong_text_aliases": [
           "迈克生物",
           "Maccura"
@@ -7103,11 +7109,15 @@
       {
         "aliases": [
           "通用电气医疗系统贸易发展(上海)有限公司",
-          "通用电气医疗系统(中国)有限公司",
-          "GE医疗",
           "GE Healthcare"
         ],
         "canonical": "通用电气医疗系统贸易发展(上海)有限公司"
+      },
+      {
+        "aliases": [
+          "通用电气医疗系统(中国)有限公司"
+        ],
+        "canonical": "通用电气医疗系统(中国)有限公司"
       },
       {
         "aliases": [
@@ -7172,7 +7182,8 @@
       {
         "aliases": [
           "迪瑞医疗科技股份有限公司",
-          "迪瑞医疗"
+          "迪瑞医疗",
+          "迪瑞"
         ],
         "canonical": "迪瑞医疗科技股份有限公司"
       },
@@ -8500,6 +8511,38 @@
           "中国能源建设集团有限公司",
           "中国能建",
           "中能建"
+        ]
+      },
+      {
+        "excludes": [],
+        "expands_to": [
+          "通用电气医疗系统贸易发展(上海)有限公司",
+          "通用电气医疗系统(中国)有限公司",
+          "GE医疗"
+        ],
+        "triggers": [
+          "GE医疗",
+          "GE",
+          "GE Healthcare"
+        ]
+      },
+      {
+        "excludes": [
+          "新产业投资",
+          "新产业集团",
+          "新产业基金",
+          "新产业发展",
+          "新产业园区",
+          "新产业科技园",
+          "新产业控股",
+          "新产业能源"
+        ],
+        "expands_to": [
+          "深圳市新产业生物医学工程股份有限公司",
+          "新产业生物"
+        ],
+        "triggers": [
+          "新产业"
         ]
       }
     ]
