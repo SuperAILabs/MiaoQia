@@ -3154,6 +3154,74 @@ func TestBatchEFixDataplaneDocObtainEndCausalClamp(t *testing.T) {
 	}
 }
 
+func TestEnrichSummaryFromLotsAnnotatesExistingDerivedSumWithoutMutation(t *testing.T) {
+	t.Parallel()
+
+	origProv := map[string]any{"method": "rule", "evidence_ref": "ev_LOT1"}
+	origAw := map[string]any{"value": "300.50", "currency": "CNY", "prov": origProv}
+	item := map[string]any{"award_amount": origAw}
+	lots := []any{
+		map[string]any{
+			"lot_key":      "1",
+			"award_amount": map[string]any{"value": "100.25", "currency": "CNY", "prov": map[string]any{"method": "rule", "evidence_ref": "ev_LOT1"}},
+		},
+		map[string]any{
+			"lot_key":      "2",
+			"award_amount": map[string]any{"value": "200.25", "currency": "CNY", "prov": map[string]any{"method": "rule", "evidence_ref": "ev_LOT2"}},
+		},
+	}
+	enrichSummaryFromLots(item, lots)
+
+	got := item["award_amount"].(map[string]any)
+	if got["derived_sum"] != true {
+		t.Fatalf("expected derived_sum=true, got %+v", got)
+	}
+	if got["contributing_lot_count"] != 2 {
+		t.Fatalf("expected contributing_lot_count=2, got %+v", got)
+	}
+	refs, _ := got["contributing_evidence_refs"].([]string)
+	if len(refs) != 2 || refs[0] != "ev_LOT1" || refs[1] != "ev_LOT2" {
+		t.Fatalf("expected contributing_evidence_refs=[ev_LOT1 ev_LOT2], got %+v", got["contributing_evidence_refs"])
+	}
+	if got["prov"].(map[string]any)["method"] != "derived" {
+		t.Fatalf("expected prov.method=derived, got %+v", got["prov"])
+	}
+	if origAw["derived_sum"] != nil || origProv["method"] != "rule" {
+		t.Fatalf("expected original award_amount/prov untouched, got origAw=%+v origProv=%+v", origAw, origProv)
+	}
+
+	// Non-matching existing award_amount must stay untouched.
+	mismatchItem := map[string]any{
+		"award_amount": map[string]any{"value": "500.00", "currency": "CNY", "prov": map[string]any{"method": "rule", "evidence_ref": "ev_X"}},
+	}
+	enrichSummaryFromLots(mismatchItem, lots)
+	mAw := mismatchItem["award_amount"].(map[string]any)
+	if mAw["derived_sum"] != nil || mAw["prov"].(map[string]any)["method"] != "rule" {
+		t.Fatalf("expected non-matching award_amount untouched, got %+v", mAw)
+	}
+
+	// Single-lot existing award_amount must stay untouched.
+	singleItem := map[string]any{
+		"award_amount": map[string]any{"value": "100.25", "currency": "CNY", "prov": map[string]any{"method": "rule", "evidence_ref": "ev_LOT1"}},
+	}
+	enrichSummaryFromLots(singleItem, lots[:1])
+	sAw := singleItem["award_amount"].(map[string]any)
+	if sAw["derived_sum"] != nil || sAw["prov"].(map[string]any)["method"] != "rule" {
+		t.Fatalf("expected single-lot award_amount untouched, got %+v", sAw)
+	}
+
+	// Absent top-level award_amount summed across >=2 lots sets derived_sum without attaching a synthetic prov map.
+	absentItem := map[string]any{}
+	enrichSummaryFromLots(absentItem, lots)
+	aAw := absentItem["award_amount"].(map[string]any)
+	if aAw["value"] != "300.5" || aAw["derived_sum"] != true || aAw["contributing_lot_count"] != 2 {
+		t.Fatalf("expected summed absent award_amount with derived_sum, got %+v", aAw)
+	}
+	if _, hasProv := aAw["prov"]; hasProv {
+		t.Fatalf("expected absent synthetic multi-lot sum not to attach prov, got %+v", aAw)
+	}
+}
+
 func TestM3GatewayMirrorWinnersContractSynthAndTimelineParity(t *testing.T) {
 	t.Parallel()
 

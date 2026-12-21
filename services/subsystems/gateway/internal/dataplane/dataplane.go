@@ -2215,6 +2215,51 @@ func stampLotMetadataOnBidRows(rows []any, lotKey, lotName string) []any {
 	return out
 }
 
+func collectLotAwardEvidenceRefs(lotAwards []map[string]any) []string {
+	refs := make([]string, 0, len(lotAwards))
+	seenRef := map[string]bool{}
+	for _, la := range lotAwards {
+		if pm, ok := la["prov"].(map[string]any); ok {
+			if ev, _ := pm["evidence_ref"].(string); ev != "" && !seenRef[ev] {
+				seenRef[ev] = true
+				refs = append(refs, ev)
+			}
+		}
+	}
+	return refs
+}
+
+func cloneMoneyWithDerivedProv(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m)+4)
+	for k, v := range m {
+		out[k] = v
+	}
+	if pm, ok := m["prov"].(map[string]any); ok {
+		provClone := make(map[string]any, len(pm))
+		for pk, pv := range pm {
+			provClone[pk] = pv
+		}
+		provClone["method"] = "derived"
+		out["prov"] = provClone
+	} else {
+		out["prov"] = map[string]any{"method": "derived"}
+	}
+	return out
+}
+
+func moneyRatAndCurrency(m map[string]any) (*big.Rat, string, bool) {
+	if !isPositiveMoneyMap(m) {
+		return nil, "", false
+	}
+	rawVal, _ := m["value"].(string)
+	r, ok := new(big.Rat).SetString(strings.TrimSpace(rawVal))
+	if !ok {
+		return nil, "", false
+	}
+	cur, _ := m["currency"].(string)
+	return r, strings.TrimSpace(cur), true
+}
+
 func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	lots, _ := rawLots.([]any)
 	if len(lots) == 0 {
@@ -2280,23 +2325,37 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	if _, exists := item["award_amount"]; !exists && len(lotAwards) > 0 {
 		if summed, ok := sumSameCurrencyMoney(lotAwards); ok {
 			if len(lotAwards) >= 2 {
-				refs := make([]string, 0, len(lotAwards))
-				seenRef := map[string]bool{}
-				for _, la := range lotAwards {
-					if pm, ok := la["prov"].(map[string]any); ok {
-						if ev, _ := pm["evidence_ref"].(string); ev != "" && !seenRef[ev] {
-							seenRef[ev] = true
-							refs = append(refs, ev)
-						}
-					}
-				}
 				summed["derived_sum"] = true
 				summed["contributing_lot_count"] = len(lotAwards)
-				if len(refs) > 0 {
+				if refs := collectLotAwardEvidenceRefs(lotAwards); len(refs) > 0 {
 					summed["contributing_evidence_refs"] = refs
 				}
 			}
 			item["award_amount"] = summed
+		}
+	} else if existingAw, ok := item["award_amount"].(map[string]any); ok && len(lotAwards) >= 2 {
+		if summed, okSum := sumSameCurrencyMoney(lotAwards); okSum {
+			existRat, existCur, existOK := moneyRatAndCurrency(existingAw)
+			sumRat, sumCur, sumOK := moneyRatAndCurrency(summed)
+			if existOK && sumOK && existCur == sumCur && existRat.Cmp(sumRat) == 0 {
+				exceedsAllLots := true
+				for _, la := range lotAwards {
+					lotRat, _, lotOK := moneyRatAndCurrency(la)
+					if !lotOK || existRat.Cmp(lotRat) <= 0 {
+						exceedsAllLots = false
+						break
+					}
+				}
+				if exceedsAllLots {
+					if refs := collectLotAwardEvidenceRefs(lotAwards); len(refs) > 0 {
+						annotated := cloneMoneyWithDerivedProv(existingAw)
+						annotated["derived_sum"] = true
+						annotated["contributing_lot_count"] = len(lotAwards)
+						annotated["contributing_evidence_refs"] = refs
+						item["award_amount"] = annotated
+					}
+				}
+			}
 		}
 	}
 	if _, exists := item["max_price"]; !exists && allLotsHaveMaxPrice && len(lotMaxPrices) > 0 {

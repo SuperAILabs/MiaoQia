@@ -738,7 +738,7 @@ def test_relink_pending_notices_reverse_link_earlier_ulid_and_multibatch_real_pg
     )
 
 
-def test_wave17e_consolidate_cross_portal_split_projects_real_pg(plane):
+def test_wave17e_consolidate_cross_portal_split_projects_real_pg(plane, monkeypatch):
     """Wave 17E: Pass 2 consolidates cross-portal HE splits in same cluster & province and respects partial source revocation."""
     from miaoqia import domain_intelligence
     from miaoqia.domain_intelligence.api import Basis
@@ -764,7 +764,17 @@ def test_wave17e_consolidate_cross_portal_split_projects_real_pg(plane):
 
     # Materialize two separate pp_* across different portals BEFORE canonical keys exist (simulating historical split)
     n1 = _mk(tender, "anhui-ggzy-construction", "w17e-cp-1", ntype="tender", code="TLGC20260231", buyer="铜陵金启新能源科技发展有限公司", title="铜陵某光伏园区工程招标公告", pub_at="2026-10-01T08:00:00Z")
-    n2 = _mk(award, "national-public-resources", "w17e-cp-2", ntype="award", code="TLGC20260231", buyer="铜陵金启新能源科技发展有限公司(联合)", title="铜陵某光伏园区工程中标结果公告", pub_at="2026-10-20T08:00:00Z")
+    orig_compat = projects._is_project_compatible_for_stitch
+    with monkeypatch.context() as mp:
+        mp.setattr(projects, "_lookup_project_keys", lambda *a, **k: [])
+        mp.setattr(
+            projects,
+            "_is_project_compatible_for_stitch",
+            lambda *a, allow_cross_source_public=False, **k: (
+                False if allow_cross_source_public else orig_compat(*a, allow_cross_source_public=False, **k)
+            ),
+        )
+        n2 = _mk(award, "national-public-resources", "w17e-cp-2", ntype="award", code="TLGC20260231", buyer="铜陵金启新能源科技发展有限公司(联合)", title="铜陵某光伏园区工程中标结果公告", pub_at="2026-10-20T08:00:00Z")
 
     before_pids = {p["id"] for p in _projects(plane)}
     assert len(before_pids) == 2
@@ -1258,9 +1268,26 @@ def test_r27_consolidate_no_zombie_resurrection_and_total_size_rank_real_pg(plan
     _ingest_clone("tender", "anhui-ggzy-construction", "r27-a2", title="合肥市政道桥维保一期更正公告", code="R27ZOMBIE001", pub_at="2026-11-12T08:00:00Z")
     n_a3 = _ingest_clone("award", "anhui-ggzy-construction", "r27-a3", title="合肥市政道桥维保一期中标结果公示", code="R27ZOMBIE001", pub_at="2026-11-20T08:00:00Z")
 
-    # Project B (2 notices in national-public-resources with same code, blocked at ingest from cross-portal fallback)
+    # Project B (2 notices in national-public-resources with same code, blocked at ingest from cross-portal adoption)
+    orig_lookup_keys = projects._lookup_project_keys
+    orig_compat = projects._is_project_compatible_for_stitch
+    seed_pid_a = _projects(plane)[0]["id"]
     with monkeypatch.context() as mp:
         mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
+        mp.setattr(
+            projects,
+            "_lookup_project_keys",
+            lambda conn, ns, bks, code: [
+                row for row in orig_lookup_keys(conn, ns, bks, code) if row.project_id != seed_pid_a
+            ],
+        )
+        mp.setattr(
+            projects,
+            "_is_project_compatible_for_stitch",
+            lambda *a, allow_cross_source_public=False, **k: (
+                False if allow_cross_source_public else orig_compat(*a, allow_cross_source_public=False, **k)
+            ),
+        )
         _ingest_clone("tender", "national-public-resources", "r27-b1", title="合肥市政道桥维保一期招标公告", code="R27ZOMBIE001", pub_at="2026-11-11T08:00:00Z")
         _ingest_clone("award", "national-public-resources", "r27-b2", title="合肥市政道桥维保一期中标结果公示", code="R27ZOMBIE001", pub_at="2026-11-21T08:00:00Z")
 
