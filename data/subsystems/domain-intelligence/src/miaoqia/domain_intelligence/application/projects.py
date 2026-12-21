@@ -5316,7 +5316,11 @@ def _write_project(
         from . import requirements
         from miaoqia.evidence.api import Unbound
         try:
-            closure = requirements.members(conn, synth_members)
+            closure_members = [
+                ({k: v for k, v in m.items() if k != "_portal_published_at"} if "_portal_published_at" in m else m)
+                for m in synth_members
+            ]
+            closure = requirements.members(conn, closure_members)
         except Unbound:
             pass  # Legacy members stay local-only until explicit, proven backfill.
         else:
