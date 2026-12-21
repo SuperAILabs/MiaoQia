@@ -91,7 +91,7 @@ _NON_COMPARABLE_SERVICE_UNITS: frozenset[str] = frozenset({
 })
 _BUNDLED_OR_SERVICE_RE = re.compile(
     r"一批|打包|整体|总承包|总价包干|配套设施|按实结算|暂估|预算|均摊|按比例|分摊"
-    r"|集中采购|集中配送|配送及相关|设备租赁|租赁项目|托管服务"
+    r"|集中采购|集中配送|配送及相关|设备租赁|租赁项目|托管服务|检测车|体检车|救护车|采血车|巡逻车|移动.{0,4}车"
 )
 _SMALL_PACK_UNITS: frozenset[str] = frozenset({"盒", "支", "瓶", "包", "片"})
 _SMALL_PACK_UNVERIFIED_MAX_CNY = Decimal("100000")
@@ -585,7 +585,7 @@ def _strip_brand_prefix_from_model(
             elif (
                 len(pref) >= 2
                 and pref.isascii()
-                and pref.isalpha()
+                and pref.isalnum()
                 and len(rem) >= 2
                 and re.search(r"[0-9]", rem)
                 and not _canon.is_junk_brand(pref, is_medical=is_medical)
@@ -808,13 +808,20 @@ def build_item_quote_row(
         is_multi_brand=is_multi_brand,
         is_multi_model=is_multi_model,
         is_placeholder_model=bool(
-            isinstance(model_raw, str)
-            and model_raw.strip()
-            and model_norm is None
-            and (
-                unicodedata.normalize("NFKC", model_raw).strip().upper() in _MODEL_PLACEHOLDERS
-                or bool(_MODEL_PLACEHOLDER_RE.fullmatch(unicodedata.normalize("NFKC", model_raw).strip()))
+            any(
+                isinstance(raw_v, str)
+                and raw_v.strip()
+                and (
+                    unicodedata.normalize("NFKC", raw_v).strip().upper() in _MODEL_PLACEHOLDERS
+                    or bool(_MODEL_PLACEHOLDER_RE.fullmatch(unicodedata.normalize("NFKC", raw_v).strip()))
+                )
+                for raw_v in (
+                    (_clean_model_surface(model_raw) or model_raw) if isinstance(model_raw, str) else None,
+                    spec_raw if not model_norm else None,
+                    brand_raw if not brand_canonical else None,
+                )
             )
+            and model_norm is None
         ),
         categories=categories,
     )
@@ -828,6 +835,12 @@ def build_item_quote_row(
     if tax_reg not in ("tax_included", "tax_excluded", "vat_rate_stated", "unknown"):
         tax_reg = "unknown"
     delivery_scope = _text_value(item_dict.get("delivery_scope"))
+    if not delivery_scope:
+        scope_text = " ".join(x for x in (spec_raw, item_name) if isinstance(x, str) and x)
+        if re.search(r"含安装|包安装|交钥匙|含运输|含培训|送货上门|上门安装", scope_text):
+            delivery_scope = "delivered_and_installed"
+        elif re.search(r"裸机|不含安装|不含运", scope_text):
+            delivery_scope = "equipment_only"
 
     return {
         "quote_id": deterministic_quote_id(

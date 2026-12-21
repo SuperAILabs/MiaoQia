@@ -462,6 +462,9 @@ components:
         degraded: {type: integer, minimum: 0}
         unavailable: {type: integer, minimum: 0}
         health_status: {type: string, minLength: 1, maxLength: 64}
+        degraded_reasons:
+          type: object
+          additionalProperties: {type: integer}
     PublicCoverageContext:
       type: object
       additionalProperties: false

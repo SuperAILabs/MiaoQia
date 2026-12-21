@@ -1175,6 +1175,7 @@ class ResultNoticeExtractor:
                     if (aitem := _extract_table_awarded_item_impl(
                         ctx, row, cur_header, item_col, brand_col, model_col, mfr_col, qty_col, unit_price_col, item_unit_col,
                         money_fn=self._money, total_price_col=total_price_col, header_spans=cur_header_spans,
+                        doc_for_tax=doc,
                     )) is not None and any(k in aitem for k in ("brand", "model", "spec", "manufacturer", "quantity", "unit_price", "total_price")):
                         aitems = first_res.setdefault("awarded_items", [])
                         if not any(_item_dedup_key(ai) == _item_dedup_key(aitem) for ai in aitems):

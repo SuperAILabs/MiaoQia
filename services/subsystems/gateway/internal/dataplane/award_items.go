@@ -217,6 +217,8 @@ func (a AwardItemSearcherAdapter) SearchAwardItems(ctx context.Context, q api.Aw
 	return &api.AwardItemSearchPage{
 		TotalQuotes:          res.TotalQuotes,
 		ComparableQuotes:     res.ComparableQuotes,
+		ComparableQuoteRows:  res.ComparableQuoteRows.Or(0),
+		ComparableProjects:   res.ComparableProjects.Or(0),
 		DistinctProjectCount: res.DistinctProjectCount,
 		MatchedSourceCount:   res.MatchedSourceCount,
 		QuoteSourceBreakdown: qsBreakdown,

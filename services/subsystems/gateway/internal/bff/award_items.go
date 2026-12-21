@@ -57,6 +57,8 @@ type AwardItemCoverageContext struct {
 type AwardItemSearchView struct {
 	TotalQuotes          int64                    `json:"total_quotes"`
 	ComparableQuotes     int64                    `json:"comparable_quotes"`
+	ComparableQuoteRows  int64                    `json:"comparable_quote_rows,omitempty"`
+	ComparableProjects   int64                    `json:"comparable_projects,omitempty"`
 	DistinctProjectCount int64                    `json:"distinct_project_count"`
 	QuoteSourceBreakdown map[string]int64         `json:"quote_source_breakdown"`
 	UnitDistribution     map[string]int64         `json:"unit_distribution"`
@@ -444,6 +446,8 @@ func (s *Service) SearchAwardItems(ctx context.Context, req AwardItemSearchInput
 	return &AwardItemSearchView{
 		TotalQuotes:          totalQuotes,
 		ComparableQuotes:     comparableQuotes,
+		ComparableQuoteRows:  page.ComparableQuoteRows,
+		ComparableProjects:   page.ComparableProjects,
 		DistinctProjectCount: distinctProjects,
 		QuoteSourceBreakdown: qsBreakdown,
 		UnitDistribution:     unitDist,

@@ -749,7 +749,7 @@ def _assemble_kv_item(
     for k in ("unit_price", "total_price"):
         if (pair := fields.get(k)) is not None:
             tax_spans.extend([pair[0], pair[1]])
-    _attach_tax_regime(ctx, entry, tax_spans)
+    _attach_tax_regime(ctx, entry, tax_spans, doc=doc)
     return entry
 
 
@@ -972,6 +972,7 @@ def extract_contract_items(
                 _add(extract_table_awarded_item(
                     ctx, row, header, item_col, brand_col, model_col, mfr_col, qty_col, unit_price_col, item_unit_col,
                     money_fn=money_fn, total_price_col=total_price_col, header_spans=header_spans,
+                    doc_for_tax=doc, table_block_idx=b["index"],
                 ))
             for r, cell_row in enumerate(pgrid.raw_spans):
                 for cell in cell_row:

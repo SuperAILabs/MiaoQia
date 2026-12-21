@@ -1433,6 +1433,10 @@ components:
           type: object
           additionalProperties:
             type: integer
+        degraded_reasons:
+          type: object
+          additionalProperties:
+            type: integer
     TrackCoverageItem:
       type: object
       additionalProperties: false
@@ -2018,6 +2022,14 @@ components:
           format: int64
           minimum: 0
         comparable_quotes:
+          type: integer
+          format: int64
+          minimum: 0
+        comparable_quote_rows:
+          type: integer
+          format: int64
+          minimum: 0
+        comparable_projects:
           type: integer
           format: int64
           minimum: 0

@@ -15,7 +15,10 @@ from miaoqia.acquisition.domain.attachment_policy import (
     COMMON_TEMPLATE_NOTICE_THRESHOLD,
     attachment_skip_reason,
 )
-from miaoqia.domain_intelligence.application.award_item_quotes import upsert_boq_item_quotes
+from miaoqia.domain_intelligence.application.award_item_quotes import (
+    recompute_cluster_quote_state,
+    upsert_boq_item_quotes,
+)
 from miaoqia.domain_intelligence.application.source_catalog import load_default_excluded_sources
 from miaoqia.domain_intelligence.domain.award_item_quotes import build_item_quote_row
 from miaoqia.domain_intelligence.domain.award_lines import _valid_ev_ref, canonical_lot_key
@@ -295,6 +298,8 @@ def run_boq_parse_batch(
                         stats["quotes_written"] += upsert_boq_item_quotes(
                             dconn, fact_id=fid, attachment_sha256=att_sha, quote_rows=quote_rows,
                         )
+                        if ntc.get("cluster_id"):
+                            recompute_cluster_quote_state(dconn, str(ntc["cluster_id"]))
     return stats
 
 

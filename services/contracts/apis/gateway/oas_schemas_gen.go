@@ -1362,6 +1362,8 @@ func (s *AwardItemSearchRequestTaxRegime) UnmarshalText(data []byte) error {
 type AwardItemSearchResponse struct {
 	TotalQuotes          int64                                       `json:"total_quotes"`
 	ComparableQuotes     int64                                       `json:"comparable_quotes"`
+	ComparableQuoteRows  OptInt64                                    `json:"comparable_quote_rows"`
+	ComparableProjects   OptInt64                                    `json:"comparable_projects"`
 	DistinctProjectCount int64                                       `json:"distinct_project_count"`
 	QuoteSourceBreakdown AwardItemSearchResponseQuoteSourceBreakdown `json:"quote_source_breakdown"`
 	UnitDistribution     AwardItemSearchResponseUnitDistribution     `json:"unit_distribution"`
@@ -1382,6 +1384,16 @@ func (s *AwardItemSearchResponse) GetTotalQuotes() int64 {
 // GetComparableQuotes returns the value of ComparableQuotes.
 func (s *AwardItemSearchResponse) GetComparableQuotes() int64 {
 	return s.ComparableQuotes
+}
+
+// GetComparableQuoteRows returns the value of ComparableQuoteRows.
+func (s *AwardItemSearchResponse) GetComparableQuoteRows() OptInt64 {
+	return s.ComparableQuoteRows
+}
+
+// GetComparableProjects returns the value of ComparableProjects.
+func (s *AwardItemSearchResponse) GetComparableProjects() OptInt64 {
+	return s.ComparableProjects
 }
 
 // GetDistinctProjectCount returns the value of DistinctProjectCount.
@@ -1442,6 +1454,16 @@ func (s *AwardItemSearchResponse) SetTotalQuotes(val int64) {
 // SetComparableQuotes sets the value of ComparableQuotes.
 func (s *AwardItemSearchResponse) SetComparableQuotes(val int64) {
 	s.ComparableQuotes = val
+}
+
+// SetComparableQuoteRows sets the value of ComparableQuoteRows.
+func (s *AwardItemSearchResponse) SetComparableQuoteRows(val OptInt64) {
+	s.ComparableQuoteRows = val
+}
+
+// SetComparableProjects sets the value of ComparableProjects.
+func (s *AwardItemSearchResponse) SetComparableProjects(val OptInt64) {
+	s.ComparableProjects = val
 }
 
 // SetDistinctProjectCount sets the value of DistinctProjectCount.
@@ -2423,6 +2445,7 @@ type CapabilitiesSourcesSummary struct {
 	Revoked                int                                                 `json:"revoked"`
 	HealthStatus           OptString                                           `json:"health_status"`
 	DeferredBlockerReasons OptCapabilitiesSourcesSummaryDeferredBlockerReasons `json:"deferred_blocker_reasons"`
+	DegradedReasons        OptCapabilitiesSourcesSummaryDegradedReasons        `json:"degraded_reasons"`
 }
 
 // GetConfiguredActive returns the value of ConfiguredActive.
@@ -2485,6 +2508,11 @@ func (s *CapabilitiesSourcesSummary) GetDeferredBlockerReasons() OptCapabilities
 	return s.DeferredBlockerReasons
 }
 
+// GetDegradedReasons returns the value of DegradedReasons.
+func (s *CapabilitiesSourcesSummary) GetDegradedReasons() OptCapabilitiesSourcesSummaryDegradedReasons {
+	return s.DegradedReasons
+}
+
 // SetConfiguredActive sets the value of ConfiguredActive.
 func (s *CapabilitiesSourcesSummary) SetConfiguredActive(val int) {
 	s.ConfiguredActive = val
@@ -2545,9 +2573,25 @@ func (s *CapabilitiesSourcesSummary) SetDeferredBlockerReasons(val OptCapabiliti
 	s.DeferredBlockerReasons = val
 }
 
+// SetDegradedReasons sets the value of DegradedReasons.
+func (s *CapabilitiesSourcesSummary) SetDegradedReasons(val OptCapabilitiesSourcesSummaryDegradedReasons) {
+	s.DegradedReasons = val
+}
+
 type CapabilitiesSourcesSummaryDeferredBlockerReasons map[string]int
 
 func (s *CapabilitiesSourcesSummaryDeferredBlockerReasons) init() CapabilitiesSourcesSummaryDeferredBlockerReasons {
+	m := *s
+	if m == nil {
+		m = map[string]int{}
+		*s = m
+	}
+	return m
+}
+
+type CapabilitiesSourcesSummaryDegradedReasons map[string]int
+
+func (s *CapabilitiesSourcesSummaryDegradedReasons) init() CapabilitiesSourcesSummaryDegradedReasons {
 	m := *s
 	if m == nil {
 		m = map[string]int{}
@@ -4523,6 +4567,52 @@ func (o OptCapabilitiesSourcesSummaryDeferredBlockerReasons) Get() (v Capabiliti
 
 // Or returns value if set, or given parameter if does not.
 func (o OptCapabilitiesSourcesSummaryDeferredBlockerReasons) Or(d CapabilitiesSourcesSummaryDeferredBlockerReasons) CapabilitiesSourcesSummaryDeferredBlockerReasons {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptCapabilitiesSourcesSummaryDegradedReasons returns new OptCapabilitiesSourcesSummaryDegradedReasons with value set to v.
+func NewOptCapabilitiesSourcesSummaryDegradedReasons(v CapabilitiesSourcesSummaryDegradedReasons) OptCapabilitiesSourcesSummaryDegradedReasons {
+	return OptCapabilitiesSourcesSummaryDegradedReasons{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptCapabilitiesSourcesSummaryDegradedReasons is optional CapabilitiesSourcesSummaryDegradedReasons.
+type OptCapabilitiesSourcesSummaryDegradedReasons struct {
+	Value CapabilitiesSourcesSummaryDegradedReasons
+	Set   bool
+}
+
+// IsSet returns true if OptCapabilitiesSourcesSummaryDegradedReasons was set.
+func (o OptCapabilitiesSourcesSummaryDegradedReasons) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptCapabilitiesSourcesSummaryDegradedReasons) Reset() {
+	var v CapabilitiesSourcesSummaryDegradedReasons
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptCapabilitiesSourcesSummaryDegradedReasons) SetTo(v CapabilitiesSourcesSummaryDegradedReasons) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptCapabilitiesSourcesSummaryDegradedReasons) Get() (v CapabilitiesSourcesSummaryDegradedReasons, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptCapabilitiesSourcesSummaryDegradedReasons) Or(d CapabilitiesSourcesSummaryDegradedReasons) CapabilitiesSourcesSummaryDegradedReasons {
 	if v, ok := o.Get(); ok {
 		return v
 	}

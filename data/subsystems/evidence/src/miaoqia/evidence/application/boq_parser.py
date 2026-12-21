@@ -37,7 +37,7 @@ from miaoqia.sdk.zh import parse_money
 
 from ..domain.snapshot import normalized_hash, raw_hash
 
-BOQ_PARSER_VERSION = "boq.v1.0"
+BOQ_PARSER_VERSION = "boq.v1.1"
 BOQ_PIPELINE_VERSION = "boq.att@1.0.0"
 _MAX_ATT_BYTES = 20 * 1024 * 1024
 _MAX_LLM_DOC_CHARS = 16_000

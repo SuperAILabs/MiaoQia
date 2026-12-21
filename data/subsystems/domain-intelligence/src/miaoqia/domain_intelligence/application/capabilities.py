@@ -442,6 +442,8 @@ class DomainCapabilitiesReader:
         }
         if catalog["deferred_blocker_reasons"]:
             sources["deferred_blocker_reasons"] = catalog["deferred_blocker_reasons"]
+        if isinstance(health.get("degraded_reasons"), dict) and health["degraded_reasons"]:
+            sources["degraded_reasons"] = dict(sorted(health["degraded_reasons"].items()))
 
         payload = {
             "generated_at": _isoformat_utc(datetime.now(timezone.utc)),

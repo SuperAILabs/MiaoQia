@@ -1084,6 +1084,52 @@ func (o OptPublicCoverageSourceHealth) Or(d PublicCoverageSourceHealth) PublicCo
 	return d
 }
 
+// NewOptPublicCoverageSourceHealthDegradedReasons returns new OptPublicCoverageSourceHealthDegradedReasons with value set to v.
+func NewOptPublicCoverageSourceHealthDegradedReasons(v PublicCoverageSourceHealthDegradedReasons) OptPublicCoverageSourceHealthDegradedReasons {
+	return OptPublicCoverageSourceHealthDegradedReasons{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicCoverageSourceHealthDegradedReasons is optional PublicCoverageSourceHealthDegradedReasons.
+type OptPublicCoverageSourceHealthDegradedReasons struct {
+	Value PublicCoverageSourceHealthDegradedReasons
+	Set   bool
+}
+
+// IsSet returns true if OptPublicCoverageSourceHealthDegradedReasons was set.
+func (o OptPublicCoverageSourceHealthDegradedReasons) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicCoverageSourceHealthDegradedReasons) Reset() {
+	var v PublicCoverageSourceHealthDegradedReasons
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicCoverageSourceHealthDegradedReasons) SetTo(v PublicCoverageSourceHealthDegradedReasons) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicCoverageSourceHealthDegradedReasons) Get() (v PublicCoverageSourceHealthDegradedReasons, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicCoverageSourceHealthDegradedReasons) Or(d PublicCoverageSourceHealthDegradedReasons) PublicCoverageSourceHealthDegradedReasons {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptPublicHitSummary returns new OptPublicHitSummary with value set to v.
 func NewOptPublicHitSummary(v PublicHitSummary) OptPublicHitSummary {
 	return OptPublicHitSummary{
@@ -3804,11 +3850,12 @@ func (s *PublicCoverageContextAllocationMethodMix) init() PublicCoverageContextA
 
 // Ref: #/components/schemas/PublicCoverageSourceHealth
 type PublicCoverageSourceHealth struct {
-	ConfiguredActive int       `json:"configured_active"`
-	CurrentlyHealthy int       `json:"currently_healthy"`
-	Degraded         int       `json:"degraded"`
-	Unavailable      int       `json:"unavailable"`
-	HealthStatus     OptString `json:"health_status"`
+	ConfiguredActive int                                          `json:"configured_active"`
+	CurrentlyHealthy int                                          `json:"currently_healthy"`
+	Degraded         int                                          `json:"degraded"`
+	Unavailable      int                                          `json:"unavailable"`
+	HealthStatus     OptString                                    `json:"health_status"`
+	DegradedReasons  OptPublicCoverageSourceHealthDegradedReasons `json:"degraded_reasons"`
 }
 
 // GetConfiguredActive returns the value of ConfiguredActive.
@@ -3836,6 +3883,11 @@ func (s *PublicCoverageSourceHealth) GetHealthStatus() OptString {
 	return s.HealthStatus
 }
 
+// GetDegradedReasons returns the value of DegradedReasons.
+func (s *PublicCoverageSourceHealth) GetDegradedReasons() OptPublicCoverageSourceHealthDegradedReasons {
+	return s.DegradedReasons
+}
+
 // SetConfiguredActive sets the value of ConfiguredActive.
 func (s *PublicCoverageSourceHealth) SetConfiguredActive(val int) {
 	s.ConfiguredActive = val
@@ -3859,6 +3911,22 @@ func (s *PublicCoverageSourceHealth) SetUnavailable(val int) {
 // SetHealthStatus sets the value of HealthStatus.
 func (s *PublicCoverageSourceHealth) SetHealthStatus(val OptString) {
 	s.HealthStatus = val
+}
+
+// SetDegradedReasons sets the value of DegradedReasons.
+func (s *PublicCoverageSourceHealth) SetDegradedReasons(val OptPublicCoverageSourceHealthDegradedReasons) {
+	s.DegradedReasons = val
+}
+
+type PublicCoverageSourceHealthDegradedReasons map[string]int
+
+func (s *PublicCoverageSourceHealthDegradedReasons) init() PublicCoverageSourceHealthDegradedReasons {
+	m := *s
+	if m == nil {
+		m = map[string]int{}
+		*s = m
+	}
+	return m
 }
 
 // Ref: #/components/schemas/PublicFacetBucket

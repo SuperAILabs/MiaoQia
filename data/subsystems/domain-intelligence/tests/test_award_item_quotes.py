@@ -1332,5 +1332,69 @@ def test_price_groups_equal_weight_per_project_and_deduped_comparable_quotes(pla
         assert pg["p50_unit_price_cny"] == 486850.0
 
 
+def test_ws_r32_6_collapsed_count_and_sku_hygiene():
+    from miaoqia.domain_intelligence.domain.award_item_quotes import (
+        _BUNDLED_OR_SERVICE_RE,
+        _strip_brand_prefix_from_model,
+        build_item_quote_row,
+    )
+    from miaoqia.domain_intelligence.domain.notice_projection import collapsed_project_notice_count
+
+    # 1) collapsed_project_notice_count collapses 72h near-dup mirrors & is_content_dup
+    assert collapsed_project_notice_count([
+        {"notice_type": "award", "title": {"value": "某医院彩超采购中标结果公告"}, "published_at": "2026-12-10T08:00:00Z"},
+        {"notice_type": "award", "title": {"value": "某医院彩超采购中标结果公告"}, "published_at": "2026-12-11T08:00:00Z"},
+        {"notice_type": "tender", "title": {"value": "某医院彩超采购招标公告"}, "published_at": "2026-12-01T08:00:00Z"},
+    ]) == 2
+    assert collapsed_project_notice_count([
+        {"notice_type": "award", "title": {"value": "某医院彩超采购中标结果公告"}, "cluster_id": "pcl_1"},
+        {"notice_type": "award", "title": {"value": "某医院彩超采购中标结果公告（转载）"}, "cluster_id": "pcl_1", "is_content_dup": True},
+    ]) == 1
+
+    # 2) H3C alphanumeric brand prefix stripped from model
+    assert _strip_brand_prefix_from_model("H3CS5560X-30C-EI", brand_raw="H3C", brand_canonical="H3C", is_medical=False) == "S5560X-30C-EI"
+
+    # 3) Vehicle bundle rejected from unit-price benchmarking
+    assert _BUNDLED_OR_SERVICE_RE.search("移动体检车") is not None
+    assert _BUNDLED_OR_SERVICE_RE.search("核酸检测车") is not None
+
+    # 4) delivery_scope deterministic fallback
+    ev = "ev_" + "0" * 26
+    row = build_item_quote_row(
+        fact_id="ntc_" + "0" * 26,
+        fact_version=1,
+        snapshot_ref="snp_" + "0" * 26,
+        revision_ref="exr_" + "0" * 26,
+        source_id="zhejiang-ggzy",
+        notice_type="award",
+        project_id="pp_" + "0" * 26,
+        cluster_id="pcl_" + "0" * 26,
+        lot_key_norm="1",
+        quote_source="body_item",
+        row_ordinal=0,
+        item_dict={
+            "name": {"value": "数字化彩超", "prov": {"evidence_ref": ev}},
+            "spec": {"value": "含安装调试及培训", "prov": {"evidence_ref": ev}},
+            "brand": {"value": "迈瑞", "prov": {"evidence_ref": ev}},
+            "model": {"value": "Resona 7", "prov": {"evidence_ref": ev}},
+            "quantity": 1,
+            "unit_price": {"value": "500000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+        },
+        winner_name="甲公司",
+        winner_org_id=None,
+        winner_evidence_ref=ev,
+        buyer_name="某医院",
+        buyer_org_id=None,
+        region_code="330100",
+        province_code="330000",
+        categories=["medical_equipment"],
+        published_at=None,
+        observed_at=datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc),
+        is_medical=True,
+        is_content_dup=False,
+    )
+    assert row is not None and row["delivery_scope"] == "delivered_and_installed"
+
+
 
 

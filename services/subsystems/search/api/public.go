@@ -203,11 +203,12 @@ type PublicSearchFacets struct {
 
 // PublicCoverageSourceHealth summarizes acquisition source health for search coverage transparency.
 type PublicCoverageSourceHealth struct {
-	ConfiguredActive int    `json:"configured_active"`
-	CurrentlyHealthy int    `json:"currently_healthy"`
-	Degraded         int    `json:"degraded"`
-	Unavailable      int    `json:"unavailable"`
-	HealthStatus     string `json:"health_status,omitempty"`
+	ConfiguredActive int            `json:"configured_active"`
+	CurrentlyHealthy int            `json:"currently_healthy"`
+	Degraded         int            `json:"degraded"`
+	Unavailable      int            `json:"unavailable"`
+	HealthStatus     string         `json:"health_status,omitempty"`
+	DegradedReasons  map[string]int `json:"degraded_reasons,omitempty"`
 }
 
 // PublicCoverageContext describes the runtime index and source scope behind search/analytics results.

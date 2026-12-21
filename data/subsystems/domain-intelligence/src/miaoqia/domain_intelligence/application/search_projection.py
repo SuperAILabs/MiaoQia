@@ -1037,7 +1037,12 @@ class Projection:
                                 if has_prior_result:
                                     meta["_stage_reopened"] = True
                         p_nids = doc.get("notice_ids")
-                        meta["project_notice_count"] = max(1, len(p_nids) if isinstance(p_nids, list) else 1)
+                        raw_cnt = max(1, len(p_nids) if isinstance(p_nids, list) else 1)
+                        if m_contents:
+                            from ..domain.notice_projection import collapsed_project_notice_count
+                            meta["project_notice_count"] = collapsed_project_notice_count(m_contents)
+                        else:
+                            meta["project_notice_count"] = raw_cnt
                         finer_reg = resolve_cluster_finer_region(doc, m_contents)
                         if (
                             isinstance(finer_reg, str)

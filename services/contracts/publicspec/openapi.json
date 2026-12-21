@@ -502,6 +502,16 @@
           "capped": {
             "type": "boolean"
           },
+          "comparable_projects": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "comparable_quote_rows": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "comparable_quotes": {
             "format": "int64",
             "minimum": 0,
@@ -1065,6 +1075,12 @@
           "degraded": {
             "minimum": 0,
             "type": "integer"
+          },
+          "degraded_reasons": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
           },
           "fetch_succeeded_7d": {
             "minimum": 0,
@@ -2691,6 +2707,12 @@
           "degraded": {
             "minimum": 0,
             "type": "integer"
+          },
+          "degraded_reasons": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
           },
           "health_status": {
             "maxLength": 64,

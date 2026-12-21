@@ -132,12 +132,20 @@ func (a publicSearchAuthority) refreshSourceHealth(ctx context.Context, fetchTim
 		if err != nil || snap == nil {
 			return nil, 0, err
 		}
+		var degradedReasons map[string]int
+		if m, ok := snap.Sources.DegradedReasons.Get(); ok && len(m) > 0 {
+			degradedReasons = make(map[string]int, len(m))
+			for k, v := range m {
+				degradedReasons[k] = v
+			}
+		}
 		return &searchapi.PublicCoverageSourceHealth{
 			ConfiguredActive: snap.Sources.ConfiguredActive,
 			CurrentlyHealthy: snap.Sources.CurrentlyHealthy,
 			Degraded:         snap.Sources.Degraded,
 			Unavailable:      snap.Sources.Unavailable,
 			HealthStatus:     snap.Sources.HealthStatus.Or(""),
+			DegradedReasons:  degradedReasons,
 		}, snap.Sources.ConfiguredActive, nil
 	}
 	if a.healthCache == nil {

@@ -288,6 +288,7 @@ type CapabilitiesSources struct {
 	Revoked                int            `json:"revoked"`
 	HealthStatus           string         `json:"health_status,omitempty"`
 	DeferredBlockerReasons map[string]int `json:"deferred_blocker_reasons,omitempty"`
+	DegradedReasons        map[string]int `json:"degraded_reasons,omitempty"`
 }
 
 // TrackCoverage 描述单条采购赛道的公告覆盖范围。
@@ -458,6 +459,8 @@ type AwardItemQuoteItem struct {
 type AwardItemSearchPage struct {
 	TotalQuotes          int64
 	ComparableQuotes     int64
+	ComparableQuoteRows  int64
+	ComparableProjects   int64
 	DistinctProjectCount int64
 	MatchedSourceCount   int64
 	QuoteSourceBreakdown map[string]int64

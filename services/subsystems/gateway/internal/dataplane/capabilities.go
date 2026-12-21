@@ -31,6 +31,10 @@ func (a CapabilitiesAdapter) ReadCapabilities(ctx context.Context) (*api.Capabil
 	if m, ok := res.Sources.DeferredBlockerReasons.Get(); ok && len(m) > 0 {
 		reasons = maps.Clone(m)
 	}
+	var degradedReasons map[string]int
+	if m, ok := res.Sources.DegradedReasons.Get(); ok && len(m) > 0 {
+		degradedReasons = maps.Clone(m)
+	}
 	sources := api.CapabilitiesSources{
 		ConfiguredActive:       res.Sources.ConfiguredActive,
 		Staged:                 res.Sources.Staged,
@@ -44,6 +48,7 @@ func (a CapabilitiesAdapter) ReadCapabilities(ctx context.Context) (*api.Capabil
 		Revoked:                res.Sources.Revoked,
 		HealthStatus:           res.Sources.HealthStatus.Or(""),
 		DeferredBlockerReasons: reasons,
+		DegradedReasons:        degradedReasons,
 	}
 
 	byTrack := make([]api.TrackCoverage, 0, len(res.Coverage.ByTrack))

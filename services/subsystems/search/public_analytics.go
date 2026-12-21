@@ -586,7 +586,10 @@ func analyticsPrimaryDedupRole(mode api.PublicDedupMode, _ api.PublicAmountField
 	switch mode {
 	case api.PublicDedupModeProject:
 		if q.NoticeType != "" || len(q.NoticeTypes) > 0 || q.ProjectStage != "" || len(q.ProjectStages) > 0 ||
-			q.AuthorizationRequired != nil || q.ConsortiumAllowed != nil || q.SMEReserved != nil {
+			q.AuthorizationRequired != nil || q.ConsortiumAllowed != nil || q.SMEReserved != nil ||
+			q.From != nil || q.Before != nil ||
+			len(q.ExcludeCategories) > 0 || len(q.ExcludeMethods) > 0 || len(q.ExcludeProjectStages) > 0 ||
+			len(q.ExcludeKeywords) > 0 || (q.ExcludeSMEReserved != nil && *q.ExcludeSMEReserved) {
 			return "stage_rep"
 		}
 		return "cluster_rep"

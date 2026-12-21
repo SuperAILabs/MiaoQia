@@ -1299,13 +1299,15 @@ class Queries:
         eligible_projects: dict[str, tuple[str, dict]],
         member_contents: dict[tuple[str, int], dict],
     ) -> dict[str, dict]:
+        from ..domain.notice_projection import collapsed_project_notice_count
+
         links: dict[str, dict] = {}
         project_deadlines_cache: dict[str, dict[str, str]] = {}
+        project_cnt_cache: dict[str, int] = {}
         for notice_id, (project_id, content) in eligible_projects.items():
             stage = content["stage"]
             member_ids = content.get("notice_ids")
-            cnt = max(1, len(member_ids) if isinstance(member_ids, list) else 1)
-            link_entry: dict = {"project_id": project_id, "stage": stage, "notice_count": cnt}
+            raw_cnt = max(1, len(member_ids) if isinstance(member_ids, list) else 1)
             if project_id not in project_deadlines_cache:
                 members = [
                     member_contents[(ref["id"], ref["version"])]
@@ -1315,6 +1317,7 @@ class Queries:
                     and isinstance(ref.get("version"), int)
                     and (ref["id"], ref["version"]) in member_contents
                 ]
+                project_cnt_cache[project_id] = collapsed_project_notice_count(members) if members else raw_cnt
                 extra: dict = dict(derive_project_effective_deadlines(stage, members))
                 finer_reg = resolve_cluster_finer_region(content, members)
                 if (
@@ -1328,6 +1331,7 @@ class Queries:
                 if p_eff is not None:
                     extra["project_effective_amount_cny"] = p_eff
                 project_deadlines_cache[project_id] = extra
+            link_entry = {"project_id": project_id, "stage": stage, "notice_count": project_cnt_cache.get(project_id, raw_cnt)}
             link_entry.update(project_deadlines_cache[project_id])
             links[notice_id] = link_entry
         return links
@@ -3984,6 +3988,8 @@ class Queries:
             return {
                 "total_quotes": 0,
                 "comparable_quotes": 0,
+                "comparable_quote_rows": 0,
+                "comparable_projects": 0,
                 "distinct_project_count": 0,
                 "matched_source_count": 0,
                 "quote_source_breakdown": {},
@@ -4024,7 +4030,7 @@ class Queries:
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
                             COALESCE(q.winner_org_id, lower(COALESCE(q.winner_name, '')), ''),
-                            q.item_name_norm,
+                            CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm
                         )
@@ -4037,7 +4043,7 @@ class Queries:
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
                             COALESCE(q.winner_org_id, lower(COALESCE(q.winner_name, '')), ''),
-                            q.item_name_norm,
+                            CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,
                             CASE q.quote_source
@@ -4053,6 +4059,8 @@ class Queries:
                     SELECT
                         COUNT(*)::bigint AS total_quotes,
                         (SELECT COUNT(*)::bigint FROM deduped_comp) AS comparable_quotes,
+                        COUNT(*) FILTER (WHERE q.is_comparable_unit_price = true)::bigint AS comparable_quote_rows,
+                        COUNT(DISTINCT COALESCE(q.project_id, q.cluster_id, q.fact_id)) FILTER (WHERE q.is_comparable_unit_price = true)::bigint AS comparable_projects,
                         COUNT(DISTINCT COALESCE(q.project_id, q.cluster_id, q.fact_id))::bigint AS distinct_project_count,
                         COUNT(DISTINCT q.source_id)::bigint AS matched_source_count,
                         MIN(COALESCE(q.published_at, q.observed_at)) AS earliest_published_at,
@@ -4118,7 +4126,7 @@ class Queries:
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
                             COALESCE(q.winner_org_id, lower(COALESCE(q.winner_name, '')), ''),
-                            q.item_name_norm,
+                            CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm
                         )
@@ -4147,7 +4155,7 @@ class Queries:
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
                             COALESCE(q.winner_org_id, lower(COALESCE(q.winner_name, '')), ''),
-                            q.item_name_norm,
+                            CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,
                             CASE q.quote_source
@@ -4374,6 +4382,8 @@ class Queries:
         return {
             "total_quotes": int(ov["total_quotes"] or 0),
             "comparable_quotes": int(ov["comparable_quotes"] or 0),
+            "comparable_quote_rows": int(ov["comparable_quote_rows"] or 0),
+            "comparable_projects": int(ov["comparable_projects"] or 0),
             "distinct_project_count": int(ov["distinct_project_count"] or 0),
             "matched_source_count": int(ov["matched_source_count"] or 0),
             "quote_source_breakdown": {

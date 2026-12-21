@@ -1471,6 +1471,56 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
     return out
 
 
+_COLLAPSE_TITLE_STRIP_RE = re.compile(r"[\s\-—–_（）()【】\[\]、，,。.：:;；/／·•\"'“”‘’《》]+")
+
+
+def collapsed_project_notice_count(members: Sequence[dict]) -> int:
+    """Mirror Go dataplane.go timelineCollapseIndex: collapse exact/72h-near/is_content_dup mirrors."""
+    if not members:
+        return 1
+    groups: list[tuple[str, str, str, datetime | None, bool]] = []
+    for m in members:
+        if not isinstance(m, dict):
+            continue
+        nt = str(m.get("notice_type") or "").strip()
+        tv = m.get("title")
+        if isinstance(tv, dict):
+            tv = tv.get("value")
+        norm_title = _COLLAPSE_TITLE_STRIP_RE.sub("", str(tv or "")).lower()
+        lot_sig = ""
+        m_lots = m.get("lots")
+        if isinstance(m_lots, list) and len(m_lots) == 1 and isinstance(m_lots[0], dict):
+            lk = str(m_lots[0].get("lot_key") or "").strip().lower()
+            if lk and lk not in ("1", "all"):
+                lot_sig = lk
+        pub_raw = m.get("published_at")
+        if isinstance(pub_raw, dict):
+            pub_raw = pub_raw.get("value")
+        ts = pub_raw if isinstance(pub_raw, datetime) else _instant_dt(pub_raw)
+        if ts is not None and ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        is_dup = bool(m.get("is_content_dup"))
+        cid = str(m.get("cluster_id") or "").strip()
+        matched = False
+        for g_nt, g_lot, g_title, g_ts, g_dup in groups:
+            if not nt or g_nt != nt or g_lot != lot_sig:
+                continue
+            same_title = len(norm_title) >= 6 and norm_title == g_title
+            near_72h = (
+                same_title
+                and ts is not None
+                and g_ts is not None
+                and abs((ts - g_ts).total_seconds()) <= 72 * 3600
+            )
+            auth_dup = (is_dup or g_dup) and (same_title or bool(cid))
+            if near_72h or auth_dup:
+                matched = True
+                break
+        if not matched:
+            groups.append((nt, lot_sig, norm_title, ts, is_dup))
+    return max(1, len(groups))
+
+
 def _raw_money_text(obj: object) -> str:
     return str(obj.get("raw") or "") if isinstance(obj, dict) else ""
 

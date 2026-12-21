@@ -1021,6 +1021,9 @@ components:
             deferred_blocker_reasons:
               type: object
               additionalProperties: {type: integer}
+            degraded_reasons:
+              type: object
+              additionalProperties: {type: integer}
         coverage:
           type: object
           additionalProperties: false
@@ -1223,6 +1226,8 @@ components:
       properties:
         total_quotes: {type: integer, format: int64, minimum: 0}
         comparable_quotes: {type: integer, format: int64, minimum: 0}
+        comparable_quote_rows: {type: integer, format: int64, minimum: 0}
+        comparable_projects: {type: integer, format: int64, minimum: 0}
         distinct_project_count: {type: integer, format: int64, minimum: 0}
         matched_source_count: {type: integer, format: int64, minimum: 0}
         quote_source_breakdown:
