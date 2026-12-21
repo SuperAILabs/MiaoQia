@@ -891,13 +891,19 @@ def _is_same_project_for_consolidation(
         and not (len(t_lots) == 1 and len(n_lots) == 1 and t_lots != n_lots)
     )
     short_contained = bool(t_ct and n_ct and min(len(t_ct), len(n_ct)) >= 4 and (t_ct in n_ct or n_ct in t_ct))
+    t_raw_buyer = ((target_prev.get("buyer") or {}).get("name_raw") or "") if isinstance(target_prev.get("buyer"), dict) else ""
+    n_raw_buyer = ((nc.get("buyer") or {}).get("name_raw") or "") if isinstance(nc.get("buyer"), dict) else ""
+    t_clean_buyer = _canon.clean_org_name(t_raw_buyer) or t_raw_buyer
+    n_clean_buyer = _canon.clean_org_name(n_raw_buyer) or n_raw_buyer
     exact_he_coherent = bool(
         same_code
         and t_he
         and n_he
         and len(t_cn) >= 8
         and ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
-            t_title, n_title, code_a=t_raw_code, code_b=n_raw_code,
+            t_title, n_title,
+            buyer_a=t_clean_buyer, buyer_b=n_clean_buyer,
+            code_a=t_raw_code, code_b=n_raw_code,
         )
     )
     if (same_code or same_he_base_whole_vs_lot) and (
@@ -1119,7 +1125,12 @@ def _consolidate_group(
                 allow_cross_source_public=cross_source,
             ):
                 return False
-            if isinstance(anchor_bgt, (int, float)) and isinstance(n_bgt, (int, float)) and anchor_bgt > 0 and n_bgt > 0:
+            a_raw_code = ((anchor.get("project_code") or {}).get("value") or (anchor.get("notice_code") or {}).get("value") or "").strip()
+            n_raw_code = ((nc.get("project_code") or {}).get("value") or (nc.get("notice_code") or {}).get("value") or "").strip()
+            a_cn, _, _, a_he = normalize_project_code(a_raw_code)
+            n_cn, _, _, n_he = normalize_project_code(n_raw_code)
+            same_exact_he = bool(a_he and n_he and a_cn and len(a_cn) >= 8 and a_cn == n_cn)
+            if not same_exact_he and isinstance(anchor_bgt, (int, float)) and isinstance(n_bgt, (int, float)) and anchor_bgt > 0 and n_bgt > 0:
                 if max(anchor_bgt, n_bgt) / min(anchor_bgt, n_bgt) > 2.5:
                     return False
             return _is_same_project_for_consolidation(

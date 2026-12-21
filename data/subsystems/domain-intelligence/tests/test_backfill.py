@@ -1404,6 +1404,71 @@ def test_refresh_projects_drops_junk_project_code_real_pg(plane):
     assert "project_code" not in cleaned
 
 
+def test_batch_f4_consolidate_exact_he_cross_province_dirty_buyer_and_multilot_budget_real_pg(plane, monkeypatch):
+    """Batch F4: exact len>=8 HE code + same cleaned buyer consolidates across provinces, dirty buyer phone suffix, and >2.5x multi-lot budgets."""
+    from miaoqia.domain_intelligence.application import backfill, clusters
+    from miaoqia.evidence.replay import corpus_artifact
+    from miaoqia.kernel import reqctx
+    from test_projects import CORPUS, _materialize, _revisions
+
+    _revisions(plane)  # ensure baseline schema/sources exist
+
+    def _mk(kind, src_id, key, *, ntype, code, buyer, title, loc_code, pub_at, budget=None):
+        art = dataclasses.replace(
+            corpus_artifact(CORPUS / f"official-building-{kind}-20261026"),
+            source_id=src_id,
+            source_key=key,
+            rights_tags=[f"public:{src_id}"],
+        )
+        with reqctx.use(reqctx.service("evidence")), plane[0].tx() as conn:
+            rev_id = plane[2].ingest(conn, art).revisions[0]
+        base_rev = plane[3].extractions.revision(rev_id)
+        f = copy.deepcopy(list(base_rev.facts))
+        prov = copy.deepcopy(f[0]["title"]["prov"])
+        f[0]["notice_type"] = ntype
+        f[0]["classification"] = "public"
+        f[0]["rights_tags"] = [f"public:{src_id}"]
+        f[0]["project_code"] = {"value": code, "prov": prov}
+        f[0]["buyer"] = {"name_raw": buyer, "prov": prov}
+        f[0]["title"] = {"value": title, "prov": prov}
+        f[0]["location"] = {"code": loc_code, "name_raw": "测试市", "prov": prov}
+        f[0]["published_at"] = {"value": pub_at, "precision": "second", "prov": prov}
+        if budget is not None:
+            f[0]["budget"] = {"value": budget, "currency": "CNY", "prov": prov}
+        else:
+            f[0].pop("budget", None)
+        rev = dataclasses.replace(base_rev, source_id=src_id, source_key=key, rights_tags=(f"public:{src_id}",), facts=tuple(f))
+        return _materialize(plane, rev)[0]
+
+    # Case 1: cross-province buyer HQ vs site + identical HE code
+    n1 = _mk("tender", "national-public-resources", "f4-xp-1", ntype="tender", code="0747-2660SCCZE505", buyer="吉林航空维修有限责任公司", title="收放式受油装置试验台招标公告", loc_code="460000", pub_at="2026-11-03T12:34:00Z")
+    n2 = _mk("award", "national-public-resources", "f4-xp-2", ntype="candidate", code="0747-2660SCCZE505", buyer="吉林航空维修有限责任公司", title="收放式受油装置试验台变更公告", loc_code="220000", pub_at="2026-11-18T08:14:00Z")
+
+    # Case 2: dirty buyer phone/address suffix + identical HE code
+    n3 = _mk("tender", "national-public-resources", "f4-db-1", ntype="tender", code="91420100MA4KLRL98U202611001", buyer="中国邮政集团有限公司湖北省分公司电话：027-83568609详细地址：武汉市江汉区江兴路10号", title="中国邮政集团有限公司湖北省分公司【恩施咸丰县大路坝邮政支局生产楼重建工程施工项目】公开招标公告", loc_code="422826", pub_at="2026-11-04T09:22:00Z")
+    n4 = _mk("award", "national-public-resources", "f4-db-2", ntype="candidate", code="91420100MA4KLRL98U202611001", buyer="中国邮政集团有限公司湖北省分公司", title="【中国邮政集团有限公司湖北省分公司】恩施咸丰县大路坝邮政支局生产楼重建工程施工项目中标候选人公示", loc_code="422826", pub_at="2026-11-25T08:32:00Z")
+
+    # Case 3: multi-lot tenders with >2.5x budget ratio (8M vs 1M) under identical HE code (force split on ingest to exercise consolidation)
+    n5 = _mk("tender", "national-public-resources", "f4-mb-1", ntype="tender", code="ZKX(ZZQ)20261019-093", buyer="宁夏回族自治区农业勘查设计院", title="宁夏回族自治区农业勘查设计院宁夏农药田间风险监测点建设项目（一标段、二标段）项目招标公告", loc_code="640100", pub_at="2026-12-08T08:00:00Z", budget="8000000")
+    with monkeypatch.context() as mp:
+        mp.setattr(projects, "_lookup_project_keys", lambda *a, **k: [])
+        mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: (None, None, None, None))
+        n6 = _mk("tender", "national-public-resources", "f4-mb-2", ntype="tender", code="ZKX(ZZQ)20261019-093", buyer="宁夏回族自治区农业勘查设计院", title="宁夏回族自治区农业勘查设计院宁夏农药田间风险监测点建设项目（三标段、四标段、五标段）项目招标公告", loc_code="640100", pub_at="2026-12-09T08:00:00Z", budget="1000000")
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        clusters.backfill_clusters(plane[1], batch_size=50)
+        backfill.consolidate_split_projects(plane[1], plane[3].extractions, batch_size=50, dry_run=False)
+
+    with reqctx.use(reqctx.service("test")), plane[1].tx() as conn:
+        for pair in ((n1["id"], n2["id"]), (n3["id"], n4["id"]), (n5["id"], n6["id"])):
+            pids = conn.execute(
+                text("SELECT DISTINCT project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+                {"fids": list(pair)},
+            ).scalars().all()
+            assert len(pids) == 1 and pids[0] is not None, f"expected single project for {pair}, got {pids}"
+
+
+
 
 
 

@@ -670,5 +670,86 @@ def test_contract_amount_over_50b_cny_not_promoted_to_project():
     assert good_body["lots"][0]["winners"][0]["price"]["value"] == "16989284.15"
 
 
+def test_batch_f4_lot_award_amount_and_unnumbered_contract_routing():
+    from miaoqia.domain_intelligence.application.projects import _collect_group_project_lots, _lot_award_amount
+
+    ev = {"evidence_ref": "ev_" + "A" * 26, "confidence": 0.95, "method": "rule", "extractor": "proc.test@0.1.0"}
+    winners = [
+        {"bidder": {"name_raw": "甲公司"}, "price": {"value": "1000000", "currency": "CNY", "prov": ev}},
+        {"bidder": {"name_raw": "乙公司"}, "price": {"value": "2000000", "currency": "CNY", "prov": ev}},
+        {"bidder": {"name_raw": "丙公司"}, "price": {"value": "3000000", "currency": "CNY", "prov": ev}},
+    ]
+    # Partial contracts (1M + 2M = 3M) < sum(winners) (6M): must NOT truncate lot.award_amount below winner sum.
+    partial_ctr = {"value": "3000000", "currency": "CNY", "prov": ev}
+    got_partial = _lot_award_amount(winners, 1, None, contract_award=partial_ctr, has_multi_distinct_contracts=True)
+    assert got_partial is not None and got_partial["value"] == "6000000"
+
+    # Full contracts (7M) >= sum(winners) (6M): returns contract_award.
+    full_ctr = {"value": "7000000", "currency": "CNY", "prov": ev}
+    got_full = _lot_award_amount(winners, 1, None, contract_award=full_ctr, has_multi_distinct_contracts=True)
+    assert got_full is not None and got_full["value"] == "7000000"
+
+    # Multi-lot project: unnumbered contract notices route to matching named sibling lots via contract.supplier.
+    award_notice = {
+        "id": "ntc_" + "1" * 26,
+        "version": 1,
+        "notice_type": "award",
+        "published_at": {"value": "2026-11-16T00:00:00Z", "precision": "day", "prov": ev},
+        "observed_at": "2026-11-16T01:00:00Z",
+        "title": {"value": "某卫健局设备采购项目中标公告", "prov": ev},
+        "lots": [
+            {
+                "lot_key": "1",
+                "name": {"value": "标项一", "prov": ev},
+                "bid_results": [{"id": "bdr_1", "stage": "award", "is_winner": True, "bidder": {"name_raw": "甲医疗有限公司", "prov": ev}, "price": {"value": "2480000", "currency": "CNY", "prov": ev}}],
+            },
+            {
+                "lot_key": "2",
+                "name": {"value": "标项二", "prov": ev},
+                "bid_results": [{"id": "bdr_2", "stage": "award", "is_winner": True, "bidder": {"name_raw": "乙医疗有限公司", "prov": ev}, "price": {"value": "1199700", "currency": "CNY", "prov": ev}}],
+            },
+            {
+                "lot_key": "3",
+                "name": {"value": "标项三", "prov": ev},
+                "bid_results": [{"id": "bdr_3", "stage": "award", "is_winner": True, "bidder": {"name_raw": "丙医疗有限公司", "prov": ev}, "price": {"value": "2398000", "currency": "CNY", "prov": ev}}],
+            },
+        ],
+    }
+    ctr_lot2 = {
+        "id": "ntc_" + "2" * 26,
+        "version": 1,
+        "notice_type": "contract",
+        "published_at": {"value": "2026-12-09T00:00:00Z", "precision": "day", "prov": ev},
+        "observed_at": "2026-12-09T01:00:00Z",
+        "title": {"value": "某卫健局设备采购合同公告", "prov": ev},
+        "contract": {
+            "id": "ctr_" + "2" * 26,
+            "supplier": {"name_raw": "乙医疗有限公司", "prov": ev},
+            "amount": {"value": "1199700", "currency": "CNY", "prov": ev},
+        },
+        "lots": [{"lot_key": "1"}],
+    }
+    ctr_lot3 = {
+        "id": "ntc_" + "3" * 26,
+        "version": 1,
+        "notice_type": "contract",
+        "published_at": {"value": "2026-12-09T00:00:00Z", "precision": "day", "prov": ev},
+        "observed_at": "2026-12-09T01:00:00Z",
+        "title": {"value": "某卫健局设备采购合同公告", "prov": ev},
+        "contract": {
+            "id": "ctr_" + "3" * 26,
+            "supplier": {"name_raw": "丙医疗有限公司", "prov": ev},
+            "amount": {"value": "2398000", "currency": "CNY", "prov": ev},
+        },
+        "lots": [{"lot_key": "1"}],
+    }
+    lots, _, _ = _collect_group_project_lots([award_notice, ctr_lot2, ctr_lot3], "pp_" + "F" * 26, 1)
+    by_lk = {l["lot_key"]: l for l in lots}
+    assert len(by_lk["1"]["winners"]) == 1 and by_lk["1"]["award_amount"]["value"] == "2480000"
+    assert len(by_lk["2"]["winners"]) == 1 and by_lk["2"]["award_amount"]["value"] == "1199700"
+    assert len(by_lk["3"]["winners"]) == 1 and by_lk["3"]["award_amount"]["value"] == "2398000"
+
+
+
 
 

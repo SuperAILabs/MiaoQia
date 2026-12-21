@@ -641,8 +641,9 @@ def _lot_award_amount(
     contract_award: dict | None = None,
     has_multi_distinct_contracts: bool = False,
 ) -> dict | None:
-    if has_multi_distinct_contracts and isinstance(contract_award, dict):
-        return contract_award
+    winners_award: dict | None = None
+    winners_total: Decimal | None = None
+    win_cur: str | None = None
     if winners:
         currencies = {(w.get("price") or {}).get("currency") for w in winners if isinstance(w.get("price"), dict)}
         if (
@@ -651,18 +652,39 @@ def _lot_award_amount(
             and len(winners) == sum(1 for w in winners if isinstance(w.get("price"), dict))
             and all(BidderMergePolicy.has_usable_total_price(w) for w in winners)
         ):
-            if len(winners) == 1:
-                return winners[0]["price"]
             cur = next(iter(currencies))
-            try:
-                total = sum(Decimal(str(w["price"]["value"])) for w in winners)
-            except (InvalidOperation, KeyError, TypeError):
-                total = None
-            if total is not None and total >= 0:
-                val_str = format(total.normalize(), "f")
-                if "." in val_str:
-                    val_str = val_str.rstrip("0").rstrip(".") or "0"
-                return {"value": val_str, "currency": cur, "prov": winners[0]["price"]["prov"]}
+            if len(winners) == 1:
+                winners_award = winners[0]["price"]
+                win_cur = cur
+                try:
+                    winners_total = Decimal(str(winners[0]["price"]["value"]))
+                except (InvalidOperation, KeyError, TypeError):
+                    winners_total = None
+            else:
+                try:
+                    total = sum(Decimal(str(w["price"]["value"])) for w in winners)
+                except (InvalidOperation, KeyError, TypeError):
+                    total = None
+                if total is not None and total >= 0:
+                    val_str = format(total.normalize(), "f")
+                    if "." in val_str:
+                        val_str = val_str.rstrip("0").rstrip(".") or "0"
+                    winners_award = {"value": val_str, "currency": cur, "prov": winners[0]["price"]["prov"]}
+                    winners_total = total
+                    win_cur = cur
+    if has_multi_distinct_contracts and isinstance(contract_award, dict):
+        if winners_award is None:
+            return contract_award
+        try:
+            c_val = Decimal(str(contract_award["value"]))
+        except (InvalidOperation, KeyError, TypeError):
+            c_val = None
+        c_cur = contract_award.get("currency")
+        if c_val is not None and winners_total is not None and c_cur == win_cur and c_val >= winners_total:
+            return contract_award
+        return winners_award
+    if winners_award is not None:
+        return winners_award
     if isinstance(contract_award, dict):
         return contract_award
     if active_lot_count == 1 and isinstance(notice_award, dict):
@@ -1284,6 +1306,10 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                         for br in (l.get("bid_results") or ())
                         if isinstance(br, dict) and br.get("is_winner", True)
                     }
+                    if m_type == "contract" and isinstance(m.get("contract"), dict):
+                        sn = ((m["contract"].get("supplier") or {}).get("name_raw") or "").strip()
+                        if sn:
+                            aw_keys.add(_normalize_buyer_key_name(sn))
                     aw_keys.discard("")
                     if not aw_keys:
                         return False
@@ -3273,6 +3299,8 @@ def _is_project_compatible_for_stitch(
     new_seq = _extract_sequence_batch_token(normalize_core_title(new_title_val))
     prev_buyer_for_subj = _effective_buyer(prev)
     new_buyer_for_subj = _effective_buyer(notice)
+    p_subj_buyer = _canon.clean_org_name(prev_buyer_for_subj.get("name_raw") or "") or (prev_buyer_for_subj.get("name_raw") or "")
+    n_subj_buyer = _canon.clean_org_name(new_buyer_for_subj.get("name_raw") or "") or (new_buyer_for_subj.get("name_raw") or "")
     if prev_seq and new_seq and prev_seq != new_seq:
         p_norm, _, _, p_he = normalize_project_code(prev_code)
         n_raw = ((notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value") or "").strip()
@@ -3285,8 +3313,8 @@ def _is_project_compatible_for_stitch(
             and ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
                 prev_title,
                 new_title_val,
-                buyer_a=prev_buyer_for_subj.get("name_raw") or "",
-                buyer_b=new_buyer_for_subj.get("name_raw") or "",
+                buyer_a=p_subj_buyer,
+                buyer_b=n_subj_buyer,
                 code_a=prev_code,
                 code_b=n_raw,
                 cat_a=prev.get("procurement_category"),
@@ -3309,8 +3337,8 @@ def _is_project_compatible_for_stitch(
     if not explicit_amend_ref and not ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
         prev_title,
         new_title_val,
-        buyer_a=prev_buyer_for_subj.get("name_raw") or "",
-        buyer_b=new_buyer_for_subj.get("name_raw") or "",
+        buyer_a=p_subj_buyer,
+        buyer_b=n_subj_buyer,
         code_a=prev_code,
         code_b=((notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value") or "").strip(),
         cat_a=prev.get("procurement_category"),
@@ -3362,7 +3390,18 @@ def _is_project_compatible_for_stitch(
         prev_raw_loc = str((prev.get("location") or {}).get("code") or "").strip()
         new_raw_loc = str((notice.get("location") or {}).get("code") or "").strip()
         same_raw_loc = bool(allow_cross_source_public and prev_raw_loc and prev_raw_loc == new_raw_loc)
-        if not (exact_he_match and (same_prov or same_raw_loc)):
+        p_raw_name = prev_buyer.get("name_raw")
+        n_raw_name = new_buyer.get("name_raw")
+        p_pk_reg = _canon.org_profile_key(p_raw_name)
+        n_pk_reg = _canon.org_profile_key(n_raw_name)
+        p_bn_reg = normalize_buyer_equiv_name(p_raw_name)
+        n_bn_reg = normalize_buyer_equiv_name(n_raw_name)
+        same_exact_buyer = bool(
+            (prev_uscc and new_uscc and prev_uscc == new_uscc)
+            or (p_pk_reg and n_pk_reg and p_pk_reg == n_pk_reg)
+            or (p_bn_reg and n_bn_reg and p_bn_reg == n_bn_reg)
+        )
+        if not (exact_he_match and (same_prov or same_raw_loc or same_exact_buyer)):
             return False
     d_prev = _member_or_project_dt(prev)
     d_new = _member_order_dt(notice)
