@@ -643,9 +643,15 @@ def find_project_stage_award_line_conflicts(
     """Return active pp_ projects whose stage contradicts active dom_award_lines rows."""
     excl = sorted(str(s) for s in excluded_sources if str(s).strip())
     al_excl = "AND al.source_id <> ALL(:excl)" if excl else ""
+    pp_rights_excl = """AND NOT EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements_text(v.rights_tags) AS rt(tag)
+                  WHERE rt.tag = ANY(CAST(:excl_tags AS text[]))
+              )""" if excl else ""
     params: dict[str, Any] = {"lim": max(1, int(limit))}
     if excl:
         params["excl"] = excl
+        params["excl_tags"] = [f"public:{s}" for s in excl]
     rows = conn.execute(
         text(f"""
             WITH al_agg AS (
@@ -668,6 +674,7 @@ def find_project_stage_award_line_conflicts(
             JOIN al_agg a ON a.project_id = f.id
             WHERE f.info_domain = 'INF-PROC'
               AND f.object_type = 'tendering.procurement_project'
+              {pp_rights_excl}
               AND NOT EXISTS (
                   SELECT 1 FROM dom_fact_retractions fr
                   WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version

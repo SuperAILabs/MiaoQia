@@ -704,7 +704,9 @@ def compute_project_stage(
                     if m_lk in term_lot_keys:
                         continue
                     m_dt = valid_pub_dt(m) if any_valid_term_pub else member_order_dt(m)
-                    if m_dt is not None and m_dt.astimezone(_CST_TZ).date() >= t_end_val.astimezone(_CST_TZ).date():
+                    if nt == "candidate" or (
+                        m_dt is not None and m_dt.astimezone(_CST_TZ).date() >= t_end_val.astimezone(_CST_TZ).date()
+                    ):
                         other_lot_active_types.add(nt)
                 if "candidate" in other_lot_active_types:
                     return "candidate_published"

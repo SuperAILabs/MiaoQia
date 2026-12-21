@@ -2157,6 +2157,45 @@ def resolve_cluster_line_activity(
                         tr["superseded_reason"] = "reopened_next_round"
                         tr["superseded_by_line_id"] = reopened_by_tender_lid
 
+    # Companion cross-lot cleanup: single-lot candidate superseded by a same-day-or-later project-wide termination/failure.
+    active_award_contract_post = [
+        r for r in non_dup
+        if r["is_project_active"] and r["stage"] in ("award", "contract")
+    ]
+    active_terms_cand_post = [
+        r for r in non_dup
+        if r["is_project_active"]
+        and r["stage"] == "other"
+        and str(r.get("notice_type") or "") in ("termination", "failure")
+    ]
+    active_cands_post = [
+        r for r in non_dup
+        if r["is_project_active"] and r["stage"] == "candidate"
+    ]
+    if not active_award_contract_post and active_terms_cand_post and active_cands_post:
+        if len({str(r.get("lot_key_norm") or "1") for r in active_cands_post}) == 1:
+            term_dated = [(dt, r) for r in active_terms_cand_post if (dt := _row_valid_pub_dt(r)) is not None]
+            if term_dated:
+                max_tdt, rep_term = max(term_dated, key=lambda x: (x[0], str(x[1]["line_id"])))
+                rep_term_is_proj_wide = (
+                    str(rep_term.get("lot_key_norm") or "1") == "1"
+                    and extract_explicit_lot_key(str(rep_term.get("title") or ""), None, None) is None
+                )
+                if rep_term_is_proj_wide:
+                    term_lid = str(rep_term["line_id"])
+                    _cst_tz = timezone(timedelta(hours=8))
+                    term_is_rebid = bool(REBID_TITLE_RE.search(str(rep_term.get("title") or "")))
+                    for r in active_cands_post:
+                        c_dt = _row_valid_pub_dt(r)
+                        if c_dt is None:
+                            continue
+                        r_is_rebid = bool(REBID_TITLE_RE.search(str(r.get("title") or "")))
+                        same_cst_day = c_dt.astimezone(_cst_tz).date() == max_tdt.astimezone(_cst_tz).date()
+                        if max_tdt >= c_dt and not (same_cst_day and r_is_rebid and not term_is_rebid):
+                            r["is_project_active"] = False
+                            r["superseded_reason"] = "terminated_or_failed"
+                            r["superseded_by_line_id"] = term_lid
+
     # Post-Step-2 guard: never leave >1 normal (non-terminal) stage='other' row project-active in one cluster.
     active_other_normal = [
         r for r in non_dup

@@ -462,5 +462,12 @@ def test_batch6_lifecycle_amend_portal_date_and_cst_parity():
     assert r_idx == 0
     assert compute_project_stage(active_m) == "awarded"
 
+    # 10) Earlier lot-1 candidate stays active despite later lot-scoped 005标段 failure (pp_01M9K324)
+    k324 = [
+        {"id": "ntc_c1", "notice_type": "candidate", "title": {"value": "财务中介机构备选库招标项目-中标候选人公示"}, "published_at": {"value": "2026-12-11T09:50:00Z"}, "lots": [{"lot_key": "1"}]},
+        {"id": "ntc_f5", "notice_type": "failure", "title": {"value": "财务中介机构备选库招标项目【重新招标】005标段 产权交易机构-流标公告"}, "published_at": {"value": "2026-12-21T07:54:00Z"}, "lots": [{"lot_key": "5"}]},
+    ]
+    assert compute_project_stage(k324, merged_lots=[{"lot_key": "5", "status": "failed"}]) == "candidate_published"
+
 
 

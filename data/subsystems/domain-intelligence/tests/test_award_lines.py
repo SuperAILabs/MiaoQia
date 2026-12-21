@@ -2775,6 +2775,46 @@ def test_batch6_real_lot1_preservation_and_content_dup_newer_round():
     act_kb = [r for r in rows_kb if r["is_project_active"]]
     assert [(r["fact_id"], r["stage"]) for r in act_kb] == [("ntc_b6_kb_t", "tender")]
 
+    # 6) Same-day whole-project termination supersedes single-lot candidate (pp_01MAC52S);
+    #    lot-scoped 005标段 failure leaves lot '1' candidate active (pp_01M9K324).
+    f_52s_c = {
+        "id": "ntc_b6_52sc", "version": 1, "notice_type": "candidate",
+        "published_at": {"value": "2026-12-20T16:00:00Z"}, "observed_at": "2026-12-21T01:00:00Z", "recorded_at": "2026-12-21T01:00:00Z",
+        "title": {"value": "南方区域电力辅助服务市场技术支持系统18项功能加装项目中标公示"},
+        "lots": [{"lot_key": "申报发布相关功能加装"}],
+    }
+    f_52s_t = {
+        "id": "ntc_b6_52st", "version": 1, "notice_type": "termination",
+        "published_at": {"value": "2026-12-20T16:00:00Z"}, "observed_at": "2026-12-21T02:00:00Z", "recorded_at": "2026-12-21T02:00:00Z",
+        "title": {"value": "南方区域电力辅助服务市场技术支持系统18项功能加装项目中止公告"},
+        "lots": [{"lot_key": "1"}],
+    }
+    rows_52s = resolve_cluster_line_activity(
+        [{**r, "title": f_52s_c["title"]["value"]} for r in extract_award_lines(f_52s_c, source_id="s1", cluster_id="pcl_b6_52s")]
+        + [{**r, "title": f_52s_t["title"]["value"]} for r in extract_award_lines(f_52s_t, source_id="s1", cluster_id="pcl_b6_52s")]
+    )
+    assert [(r["fact_id"], r["notice_type"]) for r in rows_52s if r["is_project_active"]] == [("ntc_b6_52st", "termination")]
+    cand_52s = [r for r in rows_52s if r["fact_id"] == "ntc_b6_52sc"][0]
+    assert cand_52s["superseded_reason"] == "terminated_or_failed"
+
+    f_k324_c = {
+        "id": "ntc_b6_k324c", "version": 1, "notice_type": "candidate",
+        "published_at": {"value": "2026-12-11T09:50:00Z"}, "observed_at": "2026-12-11T10:00:00Z", "recorded_at": "2026-12-11T10:00:00Z",
+        "title": {"value": "财务中介机构备选库招标项目-中标候选人公示"},
+        "lots": [{"lot_key": "1"}],
+    }
+    f_k324_f = {
+        "id": "ntc_b6_k324f", "version": 1, "notice_type": "failure",
+        "published_at": {"value": "2026-12-21T07:54:00Z"}, "observed_at": "2026-12-21T08:00:00Z", "recorded_at": "2026-12-21T08:00:00Z",
+        "title": {"value": "财务中介机构备选库招标项目【重新招标】005标段 产权交易机构-流标公告"},
+        "lots": [{"lot_key": "5"}],
+    }
+    rows_k324 = resolve_cluster_line_activity(
+        [{**r, "title": f_k324_c["title"]["value"]} for r in extract_award_lines(f_k324_c, source_id="s1", cluster_id="pcl_b6_k324")]
+        + [{**r, "title": f_k324_f["title"]["value"]} for r in extract_award_lines(f_k324_f, source_id="s1", cluster_id="pcl_b6_k324")]
+    )
+    assert any(r["fact_id"] == "ntc_b6_k324c" and r["is_project_active"] for r in rows_k324)
+
 
 def test_recompute_cluster_award_lines_clears_promoted_content_dup_in_pg(pg_factory):
     """Real PG: Round-2 tender promoted from content_dup clears is_content_dup across award_lines, members, and canonical_keys."""
