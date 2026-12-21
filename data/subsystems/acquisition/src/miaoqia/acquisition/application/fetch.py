@@ -1528,12 +1528,17 @@ class Fetcher:
         elif (report.truncated and not run.limit_reached) or (report.gaps and report.failed == 0):
             if run.lease.mode == "incremental" and not report.truncated and only_page_limit_gaps and succeeded:
                 state, reason = "healthy", "ok_page_capped"
+            elif run.lease.mode == "backfill" and succeeded and not report.truncated:
+                state, reason = "healthy", "ok_backfill_window"
             else:
                 state, reason = ("degraded" if succeeded else "unavailable"), "incomplete_window"
         elif report.failed == 0:
             state, reason = "healthy", "ok"
         elif succeeded:
-            state, reason = "degraded", "partial_failures"
+            if report.failed * 20 < (succeeded + report.failed):
+                state, reason = "healthy", "ok_minor_noise"
+            else:
+                state, reason = "degraded", "partial_failures"
         else:
             state, reason = "unavailable", "all_failed"
         now = self.clock.now()
@@ -1586,6 +1591,8 @@ class Fetcher:
                 plans.settle(conn, run.id, pending=bool(awaiting_recovery))
             before = conn.execute(text("SELECT state FROM acq_source_health WHERE source_id = :s FOR UPDATE"),
                                   {"s": src.source_id}).scalar_one_or_none()
+            if run.lease.mode == "backfill" and before == "healthy" and not report.blocked and state == "degraded":
+                state, reason = "healthy", "ok_backfill_preserved"
             conn.execute(text("""
                 INSERT INTO acq_source_health (source_id, state, reason_code, checked_at, last_success_at, last_run)
                 VALUES (:s, :st, :r, :t, CASE WHEN :ok THEN CAST(:t AS timestamptz) END, CAST(:run AS jsonb))

@@ -1543,6 +1543,35 @@ func hasPureEngServiceTitle(text string) bool {
 	return false
 }
 
+func hasLeadingParenSpec(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasPrefix(trimmed, "（") && !strings.HasPrefix(trimmed, "(") {
+		return false
+	}
+	return trimLeadingParenSpec(trimmed) != trimmed
+}
+
+func trimLeadingParenSpec(s string) string {
+	trimmed := strings.TrimSpace(s)
+	var closeCh rune
+	var startLen int
+	if strings.HasPrefix(trimmed, "（") {
+		closeCh = '）'
+		startLen = len("（")
+	} else if strings.HasPrefix(trimmed, "(") {
+		closeCh = ')'
+		startLen = 1
+	} else {
+		return s
+	}
+	rest := trimmed[startLen:]
+	endIdx := strings.IndexRune(rest, closeCh)
+	if endIdx < 0 || utf8.RuneCountInString(rest[:endIdx]) > 20 || strings.ContainsRune(rest[:endIdx], '\n') {
+		return s
+	}
+	return strings.TrimSpace(rest[endIdx+utf8.RuneLen(closeCh):])
+}
+
 // IsEPCMaterialGoodsTitle reports whether title describes material/equipment procurement under a construction/EPC envelope.
 func IsEPCMaterialGoodsTitle(title string) bool {
 	ensureInit()
@@ -1565,8 +1594,15 @@ func IsEPCMaterialGoodsTitle(title string) bool {
 			if nl := strings.IndexByte(after, '\n'); nl >= 0 {
 				after = after[:nl]
 			}
+			afterNoParen := trimLeadingParenSpec(after)
+			if (mat == "物资" || mat == "材料") && hasLeadingParenSpec(after) {
+				tail := tWork[absEnd:]
+				if !containsAnyCanonSubstr(tail, taxPCat.epcMaterialDisqualifyTails) && !containsAnyCanonSubstr(afterNoParen, []string{"施工", "安装", "工程", "维保", "维修"}) {
+					return true
+				}
+			}
 			for _, act := range taxPCat.materialPurchaseActionTerms {
-				if aIdx := strings.Index(after, act); aIdx >= 0 && utf8.RuneCountInString(after[:aIdx]) <= 16 {
+				if aIdx := strings.Index(afterNoParen, act); aIdx >= 0 && utf8.RuneCountInString(afterNoParen[:aIdx]) <= 16 {
 					tail := tWork[absEnd:]
 					if !containsAnyCanonSubstr(tail, taxPCat.epcMaterialDisqualifyTails) {
 						return true
@@ -1574,9 +1610,9 @@ func IsEPCMaterialGoodsTitle(title string) bool {
 				}
 			}
 			for _, rtail := range epcMaterialResultTails {
-				if rIdx := strings.Index(after, rtail); rIdx >= 0 && utf8.RuneCountInString(after[:rIdx]) <= 4 {
+				if rIdx := strings.Index(afterNoParen, rtail); rIdx >= 0 && utf8.RuneCountInString(afterNoParen[:rIdx]) <= 4 {
 					tail := tWork[absEnd:]
-					if !containsAnyCanonSubstr(tail, taxPCat.epcMaterialDisqualifyTails) && !containsAnyCanonSubstr(after[:rIdx], []string{"施工", "安装", "工程", "维保", "维修"}) {
+					if !containsAnyCanonSubstr(tail, taxPCat.epcMaterialDisqualifyTails) && !containsAnyCanonSubstr(afterNoParen[:rIdx], []string{"施工", "安装", "工程", "维保", "维修"}) {
 						return true
 					}
 				}
@@ -1634,7 +1670,7 @@ var (
 	servicesFallbackCats       = map[string]bool{"it_software": true, "property_service": true, "financial_legal_admin": true}
 	servicesFallbackBlockCues  = []string{"用具", "装备", "器材", "修缮", "工作餐", "蓄电池"}
 	worksFallbackBlockCues     = []string{"采购项目", "招标采购", "波纹管", "涂料"}
-	civilProjectNonWorksCues   = []string{"信息化", "信息系统", "软件", "平台", "数据", "能力建设", "品牌", "文化", "课程", "学科", "物资", "材料", "设备", "备件", "耗材", "联合采购"}
+	civilProjectNonWorksCues   = []string{"信息化", "信息系统", "软件", "平台", "数据", "能力建设", "品牌", "文化", "课程", "学科", "物资", "材料", "设备", "装备", "仪器", "器械", "备件", "耗材", "联合采购"}
 )
 
 func matchesWorksInferCore(tWork string) bool {

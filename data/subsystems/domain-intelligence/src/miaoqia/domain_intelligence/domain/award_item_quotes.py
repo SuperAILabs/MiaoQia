@@ -80,6 +80,18 @@ _DISCRETE_UNIT_ALIASES: dict[str, str] = {
     "kg": "千克",
     "吨": "吨",
     "t": "吨",
+    "袋": "袋",
+    "桶": "桶",
+    "罐": "罐",
+    "卷": "卷",
+    "本": "本",
+    "册": "册",
+    "枚": "枚",
+    "粒": "粒",
+    "人份": "人份",
+    "测试": "测试",
+    "管": "管",
+    "板": "板",
 }
 
 _DISCRETE_UNIT_CANONICAL: frozenset[str] = frozenset(_DISCRETE_UNIT_ALIASES.values())
@@ -339,22 +351,24 @@ def evaluate_comparability(
                 "arithmetic_consistent": False,
             }
         if is_multi_brand or is_multi_model or is_bundled_text:
+            is_lump_sum = unit_price_unit_norm in _NON_COMPARABLE_SERVICE_UNITS
             return {
                 "unit_price_cny": raw_unit_price_cny,
                 "unit_price_unit_norm": unit_price_unit_norm,
                 "unit_price_evidence_ref": unit_price_evidence_ref,
-                "price_basis": "explicit_unit_price",
+                "price_basis": "line_total_only" if is_lump_sum else "explicit_unit_price",
                 "is_comparable_unit_price": False,
                 "comparability_reason": "bundled_or_pro_rata_scope",
                 "arithmetic_checked": arithmetic_checked,
                 "arithmetic_consistent": arithmetic_consistent,
             }
         if not is_discrete_unit(unit_price_unit_norm):
+            is_lump_sum = unit_price_unit_norm in _NON_COMPARABLE_SERVICE_UNITS
             return {
                 "unit_price_cny": raw_unit_price_cny,
                 "unit_price_unit_norm": unit_price_unit_norm,
                 "unit_price_evidence_ref": unit_price_evidence_ref,
-                "price_basis": "explicit_unit_price",
+                "price_basis": "line_total_only" if is_lump_sum else "explicit_unit_price",
                 "is_comparable_unit_price": False,
                 "comparability_reason": "non_discrete_or_unknown_unit",
                 "arithmetic_checked": arithmetic_checked,
@@ -1035,7 +1049,7 @@ def extract_body_item_quotes(
                         if row is not None:
                             q_sig = (
                                 str(row.get("item_name_norm") or ""),
-                                str(row.get("brand_norm") or ""),
+                                str(row.get("brand_canonical") or ""),
                                 str(row.get("model_norm") or ""),
                                 str(row.get("unit_price_cny") or row.get("total_price_cny") or ""),
                                 str(w_name or ""),

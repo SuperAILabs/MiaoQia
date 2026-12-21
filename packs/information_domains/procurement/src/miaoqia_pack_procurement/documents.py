@@ -80,6 +80,11 @@ def extract_json_envelope_rows(payload: dict) -> list[tuple[str, str]]:
                     rows.append(("统一社会信用代码", raw_u.strip().upper()))
                     break
             break
+    for pub_key in ("publishTime", "publishDate", "releaseTime", "pubTime", "pubDate"):
+        raw_pub = payload.get(pub_key)
+        if isinstance(raw_pub, str) and len(raw_pub.strip()) >= 8 and not _JUNK_ENV_VAL_RE.fullmatch(raw_pub.strip()):
+            rows.append(("发布时间", raw_pub.strip()))
+            break
     return rows
 
 

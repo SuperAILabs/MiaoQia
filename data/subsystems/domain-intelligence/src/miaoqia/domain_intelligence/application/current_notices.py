@@ -85,6 +85,10 @@ def upsert_proc_notice_current(
                     WHEN EXCLUDED.published_at_source IN ('notice_body', 'portal_list')
                          AND EXCLUDED.published_at >= '2010-01-01T00:00:00Z'::timestamptz
                          AND EXCLUDED.published_at <= COALESCE(EXCLUDED.observed_at, LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)) + interval '24 hours'
+                         AND (
+                             EXCLUDED.published_at_source <> 'notice_body'
+                             OR (EXCLUDED.published_at AT TIME ZONE 'Asia/Shanghai')::date <= (COALESCE(EXCLUDED.observed_at, LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)) AT TIME ZONE 'Asia/Shanghai')::date
+                         )
                     THEN EXCLUDED.published_at_source
                     WHEN dom_proc_notices_current.published_at_source = 'portal_list'
                          AND dom_proc_notices_current.published_at IS NOT NULL
@@ -97,6 +101,10 @@ def upsert_proc_notice_current(
                     WHEN EXCLUDED.published_at_source IN ('notice_body', 'portal_list')
                          AND EXCLUDED.published_at >= '2010-01-01T00:00:00Z'::timestamptz
                          AND EXCLUDED.published_at <= COALESCE(EXCLUDED.observed_at, LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)) + interval '24 hours'
+                         AND (
+                             EXCLUDED.published_at_source <> 'notice_body'
+                             OR (EXCLUDED.published_at AT TIME ZONE 'Asia/Shanghai')::date <= (COALESCE(EXCLUDED.observed_at, LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)) AT TIME ZONE 'Asia/Shanghai')::date
+                         )
                     THEN false
                     WHEN dom_proc_notices_current.published_at_source = 'portal_list'
                          AND dom_proc_notices_current.published_at IS NOT NULL
@@ -109,6 +117,10 @@ def upsert_proc_notice_current(
                     WHEN EXCLUDED.published_at_source IN ('notice_body', 'portal_list')
                          AND EXCLUDED.published_at >= '2010-01-01T00:00:00Z'::timestamptz
                          AND EXCLUDED.published_at <= COALESCE(EXCLUDED.observed_at, LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)) + interval '24 hours'
+                         AND (
+                             EXCLUDED.published_at_source <> 'notice_body'
+                             OR (EXCLUDED.published_at AT TIME ZONE 'Asia/Shanghai')::date <= (COALESCE(EXCLUDED.observed_at, LEAST(dom_proc_notices_current.first_observed_at, EXCLUDED.first_observed_at)) AT TIME ZONE 'Asia/Shanghai')::date
+                         )
                     THEN EXCLUDED.published_at
                     WHEN dom_proc_notices_current.published_at_source = 'portal_list'
                          AND dom_proc_notices_current.published_at IS NOT NULL

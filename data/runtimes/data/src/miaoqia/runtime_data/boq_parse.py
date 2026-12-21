@@ -83,7 +83,7 @@ def _load_notice_meta_batch(
         if source_id:
             sql += " AND c.source_id = :src"
             params["src"] = source_id
-        sql += " ORDER BY c.published_at DESC NULLS LAST, c.fact_id DESC LIMIT :lim"
+        sql += " ORDER BY CASE WHEN 'medical_equipment' = ANY(c.categories) OR 'medical_consumables' = ANY(c.categories) THEN 0 ELSE 1 END, c.published_at DESC NULLS LAST, c.fact_id DESC LIMIT :lim"
         for r in dconn.execute(text(sql), params).mappings().all():
             rows_out.append(dict(r))
     return rows_out

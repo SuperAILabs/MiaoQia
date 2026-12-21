@@ -1430,5 +1430,81 @@ def test_canonicalize_delivery_scope_closed_enum_and_noise_rejection() -> None:
     assert canonicalize_delivery_scope("含安装）项目（第一包）中标结果公告", spec_raw="含安装调试") == "delivered_and_installed"
 
 
+def test_batch_b_macro_taxonomy_future_date_and_sku_units() -> None:
+    from datetime import datetime, timezone
+    from decimal import Decimal
+    from miaoqia.sdk import canon as _canon
+    from miaoqia.sdk.canon.amount_policy import (
+        is_macro_total_investment_context,
+        is_specialty_subpackage_title,
+    )
+    from miaoqia.domain_intelligence.domain.award_item_quotes import (
+        _DISCRETE_UNIT_ALIASES,
+        evaluate_comparability,
+    )
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        extract_search_metadata_fields,
+        resolve_effective_published_at,
+    )
+
+    # 1) Macro capex last-match offset & specialty subpackage guard
+    assert is_macro_total_investment_context("", "本次招标控制价1000万元，项目总投资", "9.11亿元") is True
+    assert is_macro_total_investment_context("", "项目总投资9.11亿元，其中本次招标预算", "1000万元") is False
+    assert is_specialty_subpackage_title("某某大厦幕墙专业分包施工招标公告") is True
+    assert is_specialty_subpackage_title("某某医疗中心电梯采购标段") is True
+
+    # 2) Taxonomy FPs & EPC material parenthetical spec
+    assert "it_software" not in _canon.classify_title_subject_categories("安徽省应急管理系统制式服装采购项目")
+    assert "security_weak_current" not in _canon.classify_title_subject_categories("某医院卡尔史托斯4K摄像头采购")
+    assert _canon.is_epc_material_goods_title("某某铁路物资（铸钢件）采购中标结果") is True
+    assert "medical_equipment" in _canon.classify_title_subject_categories("某县医院医学装备提升建设项目")
+
+    # 3) Empty categories fallback via medical Tier-A brand (Mindray)
+    meta = extract_search_metadata_fields({
+        "id": "ntc_01TESTMINDRAY0000000000001",
+        "notice_type": "award",
+        "title": {"value": "某院采购结果公告"},
+        "observed_at": "2026-12-20T01:00:00Z",
+        "recorded_at": "2026-12-20T01:00:00Z",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "某医疗科技公司"},
+                "awarded_items": [{"name": {"value": "设备"}, "brand": {"value": "迈瑞"}}],
+            }],
+        }],
+    })
+    assert "medical_equipment" in (meta.get("categories") or [])
+
+    # 4) CST calendar-day future rejection for notice_body
+    obs = datetime(2026, 12, 21, 9, 8, 24, tzinfo=timezone.utc)  # 2026-12-21 17:08:24 CST
+    fut_body = datetime(2026, 12, 21, 16, 0, 0, tzinfo=timezone.utc)  # 2026-12-22 00:00:00 CST (next CST day!)
+    eff_dt, eff_src, eff_est = resolve_effective_published_at(fut_body, None, obs, obs)
+    assert eff_dt == obs and eff_src == "observed_fallback" and eff_est is True
+
+    # 5) Expanded discrete units & lump-sum '批' -> line_total_only
+    assert _DISCRETE_UNIT_ALIASES.get("人份") == "人份"
+    assert _DISCRETE_UNIT_ALIASES.get("测试") == "测试"
+    res = evaluate_comparability(
+        item_name="检验设备一批",
+        brand_canonical=None,
+        model_norm=None,
+        spec_raw=None,
+        raw_unit_price_cny=Decimal("50000"),
+        unit_price_unit_norm="批",
+        unit_price_evidence_ref="ev_1",
+        total_price_cny=Decimal("50000"),
+        total_price_evidence_ref="ev_1",
+        quantity_value=Decimal("1"),
+        quantity_unit_norm="批",
+        categories=[],
+    )
+    assert res["price_basis"] == "line_total_only"
+    assert res["is_comparable_unit_price"] is False
+
+
+
 
 

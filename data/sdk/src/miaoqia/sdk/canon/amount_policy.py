@@ -63,11 +63,30 @@ def is_macro_total_investment_context(
 ) -> bool:
     """Return True when surrounding KV label/prefix/suffix marks parent macro capex rather than tender budget."""
     combined_pre = f"{label_text or ''} {prefix_text or ''}".strip()
-    if MACRO_TOTAL_INVESTMENT_RE.search(combined_pre) and not SELF_BUDGET_SCOPE_RE.search(combined_pre):
+    macro_matches = list(MACRO_TOTAL_INVESTMENT_RE.finditer(combined_pre))
+    if not macro_matches:
+        return False
+    last_macro = macro_matches[-1].end()
+    self_matches = list(SELF_BUDGET_SCOPE_RE.finditer(combined_pre))
+    last_self = self_matches[-1].end() if self_matches else -1
+    if last_macro > last_self:
         return True
-    if suffix_text and "其中" in suffix_text and MACRO_TOTAL_INVESTMENT_RE.search(combined_pre):
+    if suffix_text and "其中" in suffix_text:
         return True
     return False
+
+
+_SPECIALTY_SUBPACKAGE_RE = re.compile(
+    r"(?:电梯|幕墙|智能化|消防|景观|绿化|装饰|装修|精装|暖通|机电|智能化|亮化|弱电|门窗|钢结构|防水|桩基|土石方|监理|造价|检测|勘察|设计)"
+    r"(?:分包|专业分包|专业工程|工程|施工|采购|标段|标包|包)"
+)
+
+
+def is_specialty_subpackage_title(title: str | None) -> bool:
+    """Return True when title describes a specialty subpackage whose notice should not inherit parent total capex."""
+    if not isinstance(title, str) or not title.strip():
+        return False
+    return bool(_SPECIALTY_SUBPACKAGE_RE.search(title))
 
 
 def is_implausible_service_budget(
@@ -146,6 +165,7 @@ class NoticeAmountSlotPolicy:
     SELF_BUDGET_SCOPE_RE = SELF_BUDGET_SCOPE_RE
     LOT1_OR_UNIT_RAW_RE = LOT1_OR_UNIT_RAW_RE
     is_macro_total_investment_context = staticmethod(is_macro_total_investment_context)
+    is_specialty_subpackage_title = staticmethod(is_specialty_subpackage_title)
     is_implausible_service_budget = staticmethod(is_implausible_service_budget)
     is_inflated_macro_budget_vs_max_price = staticmethod(is_inflated_macro_budget_vs_max_price)
     should_prefer_max_price = staticmethod(should_prefer_max_price)

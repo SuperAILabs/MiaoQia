@@ -196,7 +196,7 @@ _PRICE_CTX_RE = re.compile(
     r"(?:报价|单价|总价|中标金额|成交金额|中标（成交）金额|中标\(成交\)金额|投标报价|响应报价|合同金额|合同总价|合同价款?|签约合同价|中标价|成交价|价税合计|数据库金额)"
 )
 _DELIVERY_SCOPE_RE = re.compile(
-    r"(?:不含安装|不包安装|不含运[输费]|不包运[输费]|裸机|仅供货|安装调试|交货期|工期[（(]交货期[)）]|质保期|免费质保|免费保修|保修期|原厂质保|送货上门|上门安装|含安装|包安装|免费安装|负责安装|交钥匙|含运输|含运费|含培训)[^。\n；;）)]{0,36}"
+    r"(?:不含安装|不包安装|不含运[输费]|不包运[输费]|裸机|仅供货|安装调试|交货地点|工期[（(]交货期[)）]|质保期|免费质保|免费保修|保修期|原厂质保|送货上门|上门安装|含安装|包安装|免费安装|负责安装|交钥匙|含运输|含运费|含培训)[^。\n；;）)]{0,36}"
 )
 _DELIVERY_SCOPE_TITLE_NOISE_RE = re.compile(r"(?:公告|公示|中标结果|成交结果|招标项目|采购项目)")
 _NOTICE_TITLE_BLOCK_RE = re.compile(r"(?:中标|成交|结果|招标|采购|合同)(?:结果)?(?:公告|公示)\s*$")
@@ -231,7 +231,7 @@ def _is_agency_fee_tax_match(txt: str, start: int, end: int | None = None, prev_
             pr_after = min((m.start() for m in _PRICE_CTX_RE.finditer(same_clause)), default=-1)
             if ag_after >= 0 and (pr_after < 0 or ag_after < pr_after):
                 return True
-    if prev_block_text and _AGENCY_FEE_CTX_RE.search(prev_block_text) and pr_pos < 0:
+    if prev_block_text and _AGENCY_FEE_CTX_RE.search(prev_block_text) and not _PRICE_CTX_RE.search(prev_block_text) and pr_pos < 0:
         return True
     return False
 

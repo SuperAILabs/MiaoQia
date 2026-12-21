@@ -68,7 +68,7 @@ from ._common import (
     sanitize_lot_name,
     valid_code,
 )
-from miaoqia.sdk.canon.amount_policy import is_macro_total_investment_context
+from miaoqia.sdk.canon.amount_policy import is_macro_total_investment_context, is_specialty_subpackage_title
 from .table_grid import DOMTableGridParser, KvTableReader, _clean_kv_label
 from .notice_title import FULL_TENDER_TITLE, NOT_TENDER, TENDER_MARK, primary_title
 
@@ -297,6 +297,12 @@ class TenderNoticeExtractor:
             pre = blk_txt[max(0, bgt_span.char_start - 80) : bgt_span.char_start]
             post = blk_txt[bgt_span.char_end : bgt_span.char_end + 24]
             reject_macro = is_macro_total_investment_context(label_txt, pre, post)
+            if not reject_macro and bgt_is_macro and is_specialty_subpackage_title(title.text):
+                try:
+                    if Decimal(str(m["value"])) >= Decimal("50000000"):
+                        reject_macro = True
+                except Exception:
+                    pass
             if not reject_macro and bgt_is_macro and max_price_obj is not None:
                 try:
                     mp_val = Decimal(str(max_price_obj["value"]))

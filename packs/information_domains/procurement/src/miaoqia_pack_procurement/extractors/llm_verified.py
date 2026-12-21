@@ -368,7 +368,7 @@ def _span_prefix_text(doc: Document, span) -> str:
 
 def _span_is_parent_total_investment(doc: Document, span) -> bool:
     prefix = _span_prefix_text(doc, span)
-    return _is_macro_total_inv_ctx("", prefix)
+    return _is_macro_total_inv_ctx("", prefix, getattr(span, "text", "") or "")
 
 
 
@@ -1641,6 +1641,9 @@ def verify_model_extraction(
                     is_pub_range = True
         pub_dt = _parse_iso_dt(parsed_pub.get("value"))
         anchor_dt = _parse_iso_dt((base_fact or {}).get("observed_at")) or datetime.now(timezone.utc)
+        cst_tz = timezone(timedelta(hours=8))
+        pub_cst_day = pub_dt.astimezone(cst_tz).date() if (pub_dt is not None and pub_dt.tzinfo is not None) else None
+        anchor_cst_day = anchor_dt.astimezone(cst_tz).date()
         if is_pub_range:
             _warn(
                 warnings,
@@ -1648,7 +1651,9 @@ def verify_model_extraction(
                 "/published_at",
                 "模型候选发布时间来自公示期起止区间，已忽略",
             )
-        elif pub_dt is not None and pub_dt.tzinfo is not None and pub_dt > anchor_dt + timedelta(hours=24):
+        elif pub_dt is not None and pub_dt.tzinfo is not None and (
+            pub_dt > anchor_dt + timedelta(hours=24) or (pub_cst_day is not None and pub_cst_day > anchor_cst_day)
+        ):
             _warn(
                 warnings,
                 "UNVERIFIED_MODEL_FUTURE_DATE",

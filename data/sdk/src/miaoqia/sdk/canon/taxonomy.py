@@ -777,7 +777,7 @@ _SERVICES_FALLBACK_BLOCK_CUES: tuple[str, ...] = ("用具", "装备", "器材", 
 _WORKS_FALLBACK_BLOCK_CUES: tuple[str, ...] = ("采购项目", "招标采购", "波纹管", "涂料")
 _CIVIL_PROJECT_NON_WORKS_CUES: tuple[str, ...] = (
     "信息化", "信息系统", "软件", "平台", "数据", "能力建设", "品牌", "文化",
-    "课程", "学科", "物资", "材料", "设备", "备件", "耗材", "联合采购",
+    "课程", "学科", "物资", "材料", "设备", "装备", "仪器", "器械", "备件", "耗材", "联合采购",
 )
 
 
@@ -1001,17 +1001,22 @@ def is_epc_material_goods_title(title: str | None) -> bool:
             nl = after.find("\n")
             if nl >= 0:
                 after = after[:nl]
+            after_stripped = re.sub(r"^\s*[（(][^）)\n]{1,20}[）)]\s*", "", after)
+            if mat in ("物资", "材料") and re.match(r"^\s*[（(][^）)\n]{1,20}[）)]\s*(?:采购|招标|供应|供货|集采|中标|成交|结果|$)", after):
+                tail = t[idx + len(mat) :]
+                if not any(dt in tail for dt in rules.epc_material_disqualify_tails):
+                    return True
             for act in rules.material_purchase_action_terms:
-                a_idx = after.find(act)
+                a_idx = after_stripped.find(act)
                 if 0 <= a_idx <= 16:
                     tail = t[idx + len(mat) :]
                     if not any(dt in tail for dt in rules.epc_material_disqualify_tails):
                         return True
             for rtail in _EPC_MATERIAL_RESULT_TAILS:
-                r_idx = after.find(rtail)
+                r_idx = after_stripped.find(rtail)
                 if 0 <= r_idx <= 4:
                     tail = t[idx + len(mat) :]
-                    if not any(dt in tail for dt in rules.epc_material_disqualify_tails) and not _contains_any(after[:r_idx], ("施工", "安装", "工程", "维保", "维修")):
+                    if not any(dt in tail for dt in rules.epc_material_disqualify_tails) and not _contains_any(after_stripped[:r_idx], ("施工", "安装", "工程", "维保", "维修")):
                         return True
             pos = idx + len(mat)
     for verb in rules.epc_material_verb_prefixes:

@@ -14,6 +14,7 @@ import math
 import re
 
 from miaoqia.sdk import canon as _canon
+from miaoqia.sdk.canon.amount_policy import is_specialty_subpackage_title
 from miaoqia.sdk.fingerprint import extract_subproject_or_lot_token, is_junk_project_code
 from miaoqia.sdk.normalize import STRICT_HTML_TAG_RE, clean_project_code_surface, strip_html_tags
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
@@ -475,6 +476,9 @@ def resolve_effective_published_at(
         obs_fallback = observed_at
 
     body_dt = sanitize_published_at(published_at_dt, obs_upper)
+    if body_dt is not None and obs_upper is not None:
+        if body_dt.astimezone(_CHINA_TZ).date() > obs_upper.astimezone(_CHINA_TZ).date():
+            body_dt = None
     if body_dt is not None:
         return body_dt, "notice_body", False
 
@@ -691,13 +695,13 @@ def _derive_budget_cny(fact: dict) -> Decimal | None:
                 and val > max_price * Decimal("2")
             ):
                 return None
-            if _is_pure_ancillary_title(title) and val >= max_price * Decimal("2"):
+            if (_is_pure_ancillary_title(title) or is_specialty_subpackage_title(title)) and val >= max_price * Decimal("2"):
                 return None
             if (not isinstance(lots, list) or len(lots) <= 1) and val >= max_price * Decimal("10"):
                 return None
-    elif is_sub_lot_notice and _TOTAL_INVEST_RAW_RE.search(raw_b_text):
+    elif (is_sub_lot_notice or is_specialty_subpackage_title(title)) and _TOTAL_INVEST_RAW_RE.search(raw_b_text):
         return None
-    elif is_sub_lot_notice and val >= Decimal("500000000"):
+    elif (is_sub_lot_notice or is_specialty_subpackage_title(title)) and val >= Decimal("500000000"):
         raw_pc = fact.get("procurement_category") or (
             lots[0].get("procurement_category") if isinstance(lots, list) and len(lots) == 1 and isinstance(lots[0], dict) else None
         )
@@ -1239,6 +1243,38 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
         out["method"] = "e_mall"
 
     categories = _filter_blocked_categories(categories, title_str, procurement_category=norm_proc_cat)
+    if not categories and norm_proc_cat != "works":
+        fallback_texts: list[str] = [title_str]
+        for lot in fact.get("lots") or ():
+            if not isinstance(lot, dict):
+                continue
+            for it in lot.get("items") or ():
+                if isinstance(it, dict) and (nm := _text_value(it.get("name"))):
+                    fallback_texts.append(nm)
+            for br in lot.get("bid_results") or ():
+                if isinstance(br, dict):
+                    for ai in br.get("awarded_items") or ():
+                        if isinstance(ai, dict) and (nm := _text_value(ai.get("name"))):
+                            fallback_texts.append(nm)
+        fb_cats: list[str] = []
+        seen_fb: set[str] = set()
+        for ft in fallback_texts:
+            for code in _canon.classify_title_subject_categories(ft):
+                if code not in seen_fb:
+                    seen_fb.add(code)
+                    fb_cats.append(code)
+        if not fb_cats:
+            _MED_BRANDS = frozenset({"迈瑞", "联影", "GE医疗", "西门子医疗", "飞利浦医疗", "美敦力", "迈克生物", "新产业", "迪瑞", "卡尔史托斯"})
+            probe_brands, _ = collect_canonical_brands_from_parts(
+                raw_brand_parts=raw_brand_parts,
+                item_names=item_names,
+                raw_model_parts=raw_model_parts,
+                is_medical=True,
+            )
+            if any(b in _MED_BRANDS for b in probe_brands):
+                fb_cats.append("medical_equipment")
+        if fb_cats:
+            categories = _filter_blocked_categories(fb_cats, title_str, procurement_category=norm_proc_cat)
     if categories:
         out["categories"] = categories[:64]
 

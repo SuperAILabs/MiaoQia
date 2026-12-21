@@ -185,10 +185,10 @@ def _extract_deterministic_tables(doc: Document, ctx: ExtractionContext) -> list
         if len(rows) < 2:
             continue
         bidx = int(blk["index"])
-        # Find header row within top 3 rows.
+        # Find header row within top 10 rows.
         hdr_idx = None
         cols: dict[str, int] = {}
-        for r_cand in range(min(3, len(rows) - 1)):
+        for r_cand in range(min(10, len(rows) - 1)):
             hdr_texts = [str((c or {}).get("text") or "") for c in rows[r_cand]]
             cand_cols = _detect_boq_columns(hdr_texts)
             if "name" in cand_cols and any(k in cand_cols for k in ("unit_price", "total_price", "model", "brand", "qty")):
