@@ -20,7 +20,8 @@ from miaoqia.sdk.fingerprint import (
 )
 
 from .source import validate_source
-from ..domain.notice_projection import extract_search_metadata_fields
+from ..domain.clustering import region_compatible
+from ..domain.notice_projection import effective_region_code, extract_search_metadata_fields
 from ..domain.versions import META
 from .award_line_sync import AwardLineProjectSyncService
 from .clusters import _emit_fact_upserted_outbox
@@ -1116,6 +1117,11 @@ def _consolidate_group(
         member_budgets = [extract_search_metadata_fields(m).get("budget_cny") for m in orig_target_members]
 
         def _matches_anchor(anchor: dict, anchor_bgt: object, r: dict, nc: dict, n_sub: str | None, n_bgt: object) -> bool:
+            a_raw_code = ((anchor.get("project_code") or {}).get("value") or (anchor.get("notice_code") or {}).get("value") or "").strip()
+            n_raw_code = ((nc.get("project_code") or {}).get("value") or (nc.get("notice_code") or {}).get("value") or "").strip()
+            a_cn, _, _, a_he = normalize_project_code(a_raw_code)
+            n_cn, _, _, n_he = normalize_project_code(n_raw_code)
+            same_exact_he = bool(a_he and n_he and a_cn and len(a_cn) >= 8 and a_cn == n_cn)
             if not _is_project_compatible_for_stitch(
                 anchor,
                 nc,
@@ -1124,12 +1130,42 @@ def _consolidate_group(
                 max_days=365.0,
                 allow_cross_source_public=cross_source,
             ):
-                return False
-            a_raw_code = ((anchor.get("project_code") or {}).get("value") or (anchor.get("notice_code") or {}).get("value") or "").strip()
-            n_raw_code = ((nc.get("project_code") or {}).get("value") or (nc.get("notice_code") or {}).get("value") or "").strip()
-            a_cn, _, _, a_he = normalize_project_code(a_raw_code)
-            n_cn, _, _, n_he = normalize_project_code(n_raw_code)
-            same_exact_he = bool(a_he and n_he and a_cn and len(a_cn) >= 8 and a_cn == n_cn)
+                # Allow cross-source exact HE code unification for SOE operating unit <-> supply-chain arm
+                # (e.g. 贺州供电局 <-> 南方电网供应链(广西)有限公司) when USCC does not conflict,
+                # keeping scope/subproject/region/subject-coherence safety invariants intact.
+                if not (cross_source and same_exact_he and _no_conflicting_uscc(conn, target_pid, nc)):
+                    return False
+                a_pub_tags = {t for t in (anchor.get("rights_tags") or ()) if isinstance(t, str) and t.startswith("public:")}
+                n_pub_tags = {t for t in (nc.get("rights_tags") or ()) if isinstance(t, str) and t.startswith("public:")}
+                if a_pub_tags and n_pub_tags and a_pub_tags == n_pub_tags:
+                    return False
+                if not (a_pub_tags and n_pub_tags) and r.get("source_id") == target_proj_row.source_id:
+                    return False
+                a_title = ((anchor.get("title") or {}).get("value") or "").strip()
+                n_title = ((nc.get("title") or {}).get("value") or "").strip()
+                if classify_project_scope(a_title) != scope:
+                    return False
+                a_sub = extract_subproject_or_lot_token(a_cn, a_title)
+                if a_sub and n_sub and a_sub != n_sub:
+                    return False
+                if not region_compatible(
+                    effective_region_code(anchor),
+                    effective_region_code(nc),
+                    allow_central_cross_province=True,
+                ):
+                    return False
+                a_buyer_raw = ((anchor.get("buyer") or {}).get("name_raw") or "") if isinstance(anchor.get("buyer"), dict) else ""
+                n_buyer_raw = ((nc.get("buyer") or {}).get("name_raw") or "") if isinstance(nc.get("buyer"), dict) else ""
+                if not ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+                    a_title,
+                    n_title,
+                    buyer_a=_canon.clean_org_name(a_buyer_raw) or a_buyer_raw,
+                    buyer_b=_canon.clean_org_name(n_buyer_raw) or n_buyer_raw,
+                    code_a=a_raw_code,
+                    code_b=n_raw_code,
+                ):
+                    return False
+                return True
             if not same_exact_he and isinstance(anchor_bgt, (int, float)) and isinstance(n_bgt, (int, float)) and anchor_bgt > 0 and n_bgt > 0:
                 if max(anchor_bgt, n_bgt) / min(anchor_bgt, n_bgt) > 2.5:
                     return False

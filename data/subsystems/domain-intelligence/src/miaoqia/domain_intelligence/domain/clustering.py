@@ -379,6 +379,8 @@ def _has_conflicting_he_codes(target: dict, candidate: dict) -> bool:
         return True
     if is_batch_serial_project_code(t_code) and is_batch_serial_project_code(c_code):
         return True
+    if len(t_code) >= 6 and len(c_code) >= 6 and t_code.isdigit() and c_code.isdigit():
+        return True
     return False
 
 
@@ -547,7 +549,7 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
         )
         if t_code and c_code and t_code == c_code and codes_coherent:
             return (2, "buyer_code_exact", 0.96)
-        if t_base and c_base and t_base == c_base and len(t_base) >= 8:
+        if t_base and c_base and t_base == c_base and len(t_base) >= 8 and (t_code == t_base or c_code == c_base):
             if not (t_sub and c_sub and t_sub != c_sub):
                 if codes_coherent and _subject_title_dice(target, candidate) >= 0.55:
                     return (2, "buyer_code_base", 0.94)

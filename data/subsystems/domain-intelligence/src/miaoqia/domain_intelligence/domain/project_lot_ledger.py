@@ -33,16 +33,16 @@ def _find_unique_subset_match(
     *,
     max_items: int = 12,
 ) -> list[str] | None:
-    """Find a unique subset of size >= 2 whose amounts sum to target within tolerance."""
+    """Find a unique subset of size >= 1 whose amounts sum to target within tolerance."""
     n = len(lot_amounts)
-    if n < 2 or n > max_items:
+    if n < 1 or n > max_items:
         return None
     matches: list[list[str]] = []
 
     def _dfs(idx: int, chosen: list[str], acc: Decimal) -> None:
         if len(matches) >= 2:
             return
-        if len(chosen) >= 2 and _within_tolerance(acc, target):
+        if len(chosen) >= 1 and _within_tolerance(acc, target):
             matches.append(list(chosen))
             return
         if idx >= n or acc > target + max(Decimal("1"), target * Decimal("0.005")):

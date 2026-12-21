@@ -2166,6 +2166,45 @@ def _expected_summary_effective_amount_cny(sum_item: dict[str, Any], dos_stage: 
     return None
 
 
+def _check_three_way_amount_parity(
+    dom_db,
+    *,
+    project_id: str,
+    search_eff_cny: float,
+    summary_eff_cny: float,
+    excluded_sources: set[str],
+) -> str | None:
+    """Verify search == summary == sum(active dom_award_lines) for award/contract projects."""
+    if not project_id.startswith("pp_") or max(search_eff_cny, summary_eff_cny) <= 0:
+        return None
+    excl_arr = sorted(excluded_sources)
+    with dom_db.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        al_sum_raw = conn.execute(
+            text("""
+                SELECT COALESCE(SUM(pro_rata_amount_cny), 0)
+                FROM dom_award_lines
+                WHERE project_id = :pid
+                  AND is_project_active
+                  AND NOT is_content_dup
+                  AND stage IN ('award', 'contract')
+                  AND NOT (source_id = ANY(:excl))
+            """),
+            {"pid": project_id, "excl": excl_arr},
+        ).scalar_one()
+    al_sum_f = float(al_sum_raw or 0)
+    if al_sum_f <= 0:
+        return None
+    base = max(search_eff_cny, summary_eff_cny, al_sum_f)
+    tol = max(1.0, 0.01 * base)
+    if abs(al_sum_f - search_eff_cny) > tol or abs(al_sum_f - summary_eff_cny) > tol:
+        return (
+            f"3-way amount parity mismatch for {project_id}: "
+            f"search={search_eff_cny} summary={summary_eff_cny} award_lines={al_sum_f}"
+        )
+    return None
+
+
 def check_inv07_parity_replay_and_smoke(
     dom_db,
     *,
@@ -3038,6 +3077,18 @@ def check_inv07_parity_replay_and_smoke(
                     if abs(hit_eff_f - dos_eff_f) > tol:
                         failures.append(f"cross-surface amount mismatch for {pp_id}: search={hit_eff_f} summary={dos_eff_f}")
                         break
+                    eff_stage = dos_stage or hit_stage
+                    if eff_stage in {"awarded", "contracted"} and isinstance(pp_id, str):
+                        parity_err = _check_three_way_amount_parity(
+                            dom_db,
+                            project_id=pp_id,
+                            search_eff_cny=hit_eff_f,
+                            summary_eff_cny=dos_eff_f,
+                            excluded_sources=excluded_sources,
+                        )
+                        if parity_err:
+                            failures.append(parity_err)
+                            break
                 eff_stage = dos_stage or hit_stage
                 if (
                     eff_stage in {"awarded", "contracted"}

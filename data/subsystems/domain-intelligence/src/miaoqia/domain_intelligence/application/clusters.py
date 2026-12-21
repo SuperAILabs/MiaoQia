@@ -979,14 +979,13 @@ def cluster_notice(
                 if new_max is not None:
                     max_locked_hash = new_max if max_locked_hash is None else max(max_locked_hash, new_max)
             else:
-                # Non-blocking try-lock avoids AB-BA hash order inversion across concurrent cluster merges
+                # Bounded ordered blocking lock acquisition (W1b-2: never silently pop/drop clusters)
+                ordered_retry = sorted(set(new_cids))
                 for r in hash_rows:
-                    acquired = bool(conn.execute(text("SELECT pg_try_advisory_xact_lock(:h)"), {"h": r.h}).scalar_one())
-                    if acquired:
+                    if r.k in ordered_retry:
+                        conn.execute(text("SELECT pg_advisory_xact_lock(:h)"), {"h": r.h})
                         locked_cids.add(r.k)
                         max_locked_hash = max(max_locked_hash, r.h)
-                    elif r.k in by_cluster:
-                        by_cluster.pop(r.k, None)
 
             # Re-query current cluster_ids under held advisory locks to reflect concurrent merges
             fresh_cluster_by_fid = {

@@ -2498,6 +2498,54 @@ def resolve_cluster_line_activity(
                     r["superseded_reason"] = "same_stage_duplicate"
                     r["superseded_by_line_id"] = keep_lid
 
+    # Step 2b (W1b-1): Absorb active unpartitioned contract|1 lines whose same-winner amount matches
+    # the full sum or a unique subset (size >= 1) of active named award lots in the same cluster.
+    from .project_lot_ledger import ProjectLotLedger
+    from .project_lots import UNPARTITIONED_LOT_KEYS
+
+    active_named_awards = [
+        r for r in non_dup
+        if r["is_project_active"]
+        and r["stage"] == "award"
+        and str(r.get("lot_key_norm") or "1").strip().lower() not in UNPARTITIONED_LOT_KEYS
+        and _to_dec(r.get("pro_rata_amount_cny")) > 0
+    ]
+    if active_named_awards:
+        for cr in non_dup:
+            if not (cr["is_project_active"] and cr["stage"] == "contract"):
+                continue
+            cr_lk = str(cr.get("lot_key_norm") or "1").strip().lower()
+            if cr_lk not in UNPARTITIONED_LOT_KEYS:
+                continue
+            cr_win = str(cr.get("winner_name") or "").strip()
+            cr_amt = _to_dec(cr.get("pro_rata_amount_cny"))
+            if not cr_win or cr_amt <= 0:
+                continue
+            same_win_awards = [
+                ar for ar in active_named_awards
+                if str(ar.get("winner_name") or "").strip() == cr_win
+            ]
+            if not same_win_awards:
+                continue
+            cand_lids = [str(ar["line_id"]) for ar in same_win_awards]
+            amt_map = {str(ar["line_id"]): _to_dec(ar.get("pro_rata_amount_cny")) for ar in same_win_awards}
+            if len(same_win_awards) == 1:
+                from .project_lot_ledger import _within_tolerance
+                if not _within_tolerance(cr_amt, amt_map[cand_lids[0]]):
+                    continue
+                absorbed = cand_lids
+            else:
+                absorbed = ProjectLotLedger.match_unnumbered_contract_to_lots(
+                    notice_type="contract",
+                    notice_amount=cr_amt,
+                    candidate_lot_keys=cand_lids,
+                    lot_award_amounts=amt_map,
+                )
+            if absorbed:
+                cr["is_project_active"] = False
+                cr["superseded_reason"] = "absorbed_by_named_lot"
+                cr["superseded_by_line_id"] = absorbed[0]
+
     if non_dup and not any(r["is_project_active"] for r in non_dup):
         # Defensive safety net: never leave a non-dup cluster with 0 project-active lines.
         for r in active_stage_lines or non_dup:

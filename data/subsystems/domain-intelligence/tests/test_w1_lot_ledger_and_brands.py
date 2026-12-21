@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
+from miaoqia.domain_intelligence.domain.clustering import evaluate_cluster_match
 from miaoqia.domain_intelligence.domain.brand_attribution import (
     classify_brand_attribution_scope,
     resolve_exact_brands_for_winner,
@@ -92,3 +94,254 @@ def test_brand_attribution_blocks_cross_lot_spillover():
     assert resolve_exact_brands_for_winner(w_b, brand_lines) == ["迈瑞"]
     assert classify_brand_attribution_scope(lot_key_norm="1", winner_count_in_lot=1, brand_count_in_lot=1) == "lot_exact"
     assert classify_brand_attribution_scope(lot_key_norm="all", winner_count_in_lot=2, brand_count_in_lot=2) == "notice_unscoped"
+
+
+def test_project_lot_ledger_absorbs_unique_size_one_subset_and_rejects_tie():
+    absorbed = ProjectLotLedger.match_unnumbered_contract_to_lots(
+        notice_type="contract",
+        notice_amount=Decimal("1498000"),
+        candidate_lot_keys=["k:中频治疗仪", "k:超声设备"],
+        lot_award_amounts={"k:中频治疗仪": "1471200", "k:超声设备": "1498000"},
+    )
+    assert absorbed == ["k:超声设备"]
+
+    tie = ProjectLotLedger.match_unnumbered_contract_to_lots(
+        notice_type="contract",
+        notice_amount=Decimal("100"),
+        candidate_lot_keys=["k:1", "k:2"],
+        lot_award_amounts={"k:1": "100", "k:2": "100"},
+    )
+    assert tie == []
+
+
+def test_resolve_cluster_line_activity_absorbs_unnumbered_contract_matching_subset():
+    # Shape 1: pp_01M9S65F (award 1,471,200 + award 1,498,000 + contract|1 1,498,000 -> total 2,969,200)
+    rows_s65f = [
+        {
+            "line_id": "al_1",
+            "fact_id": "f_awd",
+            "stage": "award",
+            "stage_rank": 2,
+            "notice_type": "award",
+            "lot_key_norm": "中频治疗仪",
+            "winner_name": "上海申卫医疗器械有限公司",
+            "pro_rata_amount_cny": Decimal("1471200"),
+            "is_content_dup": False,
+        },
+        {
+            "line_id": "al_2",
+            "fact_id": "f_awd",
+            "stage": "award",
+            "stage_rank": 2,
+            "notice_type": "award",
+            "lot_key_norm": "超声设备",
+            "winner_name": "上海申卫医疗器械有限公司",
+            "pro_rata_amount_cny": Decimal("1498000"),
+            "is_content_dup": False,
+        },
+        {
+            "line_id": "al_3",
+            "fact_id": "f_ctr",
+            "stage": "contract",
+            "stage_rank": 3,
+            "notice_type": "contract",
+            "lot_key_norm": "1",
+            "winner_name": "上海申卫医疗器械有限公司",
+            "pro_rata_amount_cny": Decimal("1498000"),
+            "is_content_dup": False,
+        },
+    ]
+    out_s65f = resolve_cluster_line_activity(rows_s65f)
+    by_id = {r["line_id"]: r for r in out_s65f}
+    assert by_id["al_1"]["is_project_active"] is True
+    assert by_id["al_2"]["is_project_active"] is True
+    assert by_id["al_3"]["is_project_active"] is False
+    assert by_id["al_3"]["superseded_reason"] == "absorbed_by_named_lot"
+    assert by_id["al_3"]["superseded_by_line_id"] == "al_2"
+    active_sum = sum(r["pro_rata_amount_cny"] for r in out_s65f if r["is_project_active"])
+    assert active_sum == Decimal("2969200")
+
+    # Shape 2: pp_01M9DW80 (named lots incl. 包2 2,898,800 + 包4 1,199,000 + contract|1 2,898,800)
+    rows_dw80 = [
+        {
+            "line_id": "al_a",
+            "fact_id": "f_awd",
+            "stage": "award",
+            "stage_rank": 2,
+            "notice_type": "award",
+            "lot_key_norm": "2",
+            "winner_name": "上海海弗",
+            "pro_rata_amount_cny": Decimal("2898800"),
+            "is_content_dup": False,
+        },
+        {
+            "line_id": "al_b",
+            "fact_id": "f_awd",
+            "stage": "award",
+            "stage_rank": 2,
+            "notice_type": "award",
+            "lot_key_norm": "4",
+            "winner_name": "上海海弗",
+            "pro_rata_amount_cny": Decimal("1199000"),
+            "is_content_dup": False,
+        },
+        {
+            "line_id": "al_c",
+            "fact_id": "f_awd",
+            "stage": "award",
+            "stage_rank": 2,
+            "notice_type": "award",
+            "lot_key_norm": "3",
+            "winner_name": "其他供应商",
+            "pro_rata_amount_cny": Decimal("8538900"),
+            "is_content_dup": False,
+        },
+        {
+            "line_id": "al_d",
+            "fact_id": "f_ctr",
+            "stage": "contract",
+            "stage_rank": 3,
+            "notice_type": "contract",
+            "lot_key_norm": "1",
+            "winner_name": "上海海弗",
+            "pro_rata_amount_cny": Decimal("2898800"),
+            "is_content_dup": False,
+        },
+    ]
+    out_dw80 = resolve_cluster_line_activity(rows_dw80)
+    by_id_dw = {r["line_id"]: r for r in out_dw80}
+    assert by_id_dw["al_d"]["is_project_active"] is False
+    assert by_id_dw["al_d"]["superseded_reason"] == "absorbed_by_named_lot"
+    assert by_id_dw["al_d"]["superseded_by_line_id"] == "al_a"
+    assert sum(r["pro_rata_amount_cny"] for r in out_dw80 if r["is_project_active"]) == Decimal("12636700")
+
+    # Single named award with DIFFERENT amount must NOT absorb unpartitioned contract|1
+    rows_diff = [
+        {
+            "line_id": "al_1",
+            "fact_id": "f_awd",
+            "stage": "award",
+            "stage_rank": 2,
+            "notice_type": "award",
+            "lot_key_norm": "2",
+            "winner_name": "某公司",
+            "pro_rata_amount_cny": Decimal("100000"),
+            "is_content_dup": False,
+        },
+        {
+            "line_id": "al_2",
+            "fact_id": "f_ctr",
+            "stage": "contract",
+            "stage_rank": 3,
+            "notice_type": "contract",
+            "lot_key_norm": "1",
+            "winner_name": "某公司",
+            "pro_rata_amount_cny": Decimal("500000"),
+            "is_content_dup": False,
+        },
+    ]
+    out_diff = resolve_cluster_line_activity(rows_diff)
+    assert all(r["is_project_active"] for r in out_diff)
+
+
+def test_evaluate_cluster_match_blocks_distinct_numeric_and_sibling_suffix_codes():
+    base = {
+        "source_id": "national-public-resources",
+        "source_tier": 4,
+        "scope": "main",
+        "region_code": "320200",
+        "province_prefix": "32",
+        "buyer_equiv_key": "name:中国电信股份有限公司无锡分公司",
+        "buyer_name_norm": "中国电信股份有限公司无锡分公司",
+        "stage_bucket": "opportunity",
+        "effective_pub_at": "2026-11-10T00:00:00Z",
+        "body_sha256": "a" * 64,
+        "body_simhash": 0x1111111111111111,
+    }
+    a = {
+        **base,
+        "fact_id": "ntc_01W1B0000000000000000001",
+        "code_norm": "260900200",
+        "code_base_norm": "260900200",
+        "code_high_entropy": False,
+        "core_title_norm": "中国电信股份有限公司无锡分公司梁溪区数字化集成项目260900200",
+        "title_stem_len": 34,
+    }
+    b = {
+        **base,
+        "fact_id": "ntc_01W1B0000000000000000002",
+        "code_norm": "260900201",
+        "code_base_norm": "260900201",
+        "code_high_entropy": False,
+        "core_title_norm": "中国电信股份有限公司无锡分公司梁溪区数字化集成项目260900201",
+        "title_stem_len": 34,
+        "body_sha256": "b" * 64,
+        "body_simhash": 0xF0F0F0F0F0F0F0F0,
+    }
+    assert evaluate_cluster_match(a, b) is None
+
+    c = {
+        **a,
+        "fact_id": "ntc_01W1B0000000000000000003",
+        "region_code": "110000",
+        "province_prefix": "11",
+        "code_norm": "202604",
+        "code_base_norm": "202604",
+        "core_title_norm": "北京市某单位2026年度医疗设备采购项目202604",
+        "title_stem_len": 25,
+    }
+    d = {
+        **b,
+        "fact_id": "ntc_01W1B0000000000000000004",
+        "region_code": "110000",
+        "province_prefix": "11",
+        "code_norm": "202605",
+        "code_base_norm": "202605",
+        "core_title_norm": "北京市某单位2026年度医疗设备采购项目202605",
+        "title_stem_len": 25,
+    }
+    assert evaluate_cluster_match(c, d) is None
+
+    # Sibling suffix codes without a bare parent must NOT fuse via buyer_code_base
+    s1 = {
+        **base,
+        "fact_id": "ntc_01W1B0000000000000000005",
+        "code_norm": "CGRW-2026-003745-02",
+        "code_base_norm": "CGRW-2026-003745",
+        "code_high_entropy": True,
+        "core_title_norm": "新疆三利建筑有限责任公司国省道养护工程土工布采购项目",
+        "title_stem_len": 26,
+    }
+    s2 = {
+        **base,
+        "fact_id": "ntc_01W1B0000000000000000006",
+        "code_norm": "CGRW-2026-003745-03",
+        "code_base_norm": "CGRW-2026-003745",
+        "code_high_entropy": True,
+        "core_title_norm": "新疆三利建筑有限责任公司国省道养护工程玻纤布采购项目",
+        "title_stem_len": 26,
+        "body_sha256": "c" * 64,
+        "body_simhash": 0xF0F0F0F0F0F0F0F0,
+    }
+    assert evaluate_cluster_match(s1, s2) is None
+
+    # Bare parent + child suffix with coherent titles still matches buyer_code_base
+    parent = {
+        **s1,
+        "fact_id": "ntc_01W1B0000000000000000007",
+        "code_norm": "CGRW-2026-003745",
+        "code_base_norm": "CGRW-2026-003745",
+        "stage_bucket": "opportunity",
+    }
+    child = {
+        **s1,
+        "fact_id": "ntc_01W1B0000000000000000008",
+        "stage_bucket": "award",
+        "body_sha256": "d" * 64,
+        "body_simhash": 0xF0F0F0F0F0F0F0F0,
+    }
+    assert evaluate_cluster_match(parent, child) == (1, "high_entropy_code_base", 0.96)
+    # Non-HE bare parent + child suffix matches Tier 2 buyer_code_base
+    parent_non_he = {**parent, "code_high_entropy": False}
+    child_non_he = {**child, "code_high_entropy": False}
+    assert evaluate_cluster_match(parent_non_he, child_non_he) == (2, "buyer_code_base", 0.94)
