@@ -23,8 +23,10 @@ from miaoqia.domain_intelligence.domain.lifecycle import compute_project_stage
 from miaoqia.kernel import db
 from miaoqia.sdk.canon import (
     classify_brand,
+    clean_org_name,
     is_bare_generic_org_suffix,
     is_junk_org,
+    to_halfwidth_ascii,
 )
 
 EV_REF_RE = re.compile(r"^ev_[0-9A-HJKMNP-TV-Z]{26}$")
@@ -432,6 +434,8 @@ def find_multilot_award_conservation_violations(
                 all_key_val = Decimal(0)
                 non_all_priced_cnt = 0
                 priced_cnt = 0
+                all_win_names: set[str] = set()
+                named_win_names: set[str] = set()
                 all_cny = True
                 for l in lots:
                     la = l.get("award_amount")
@@ -447,14 +451,34 @@ def find_multilot_award_conservation_violations(
                     if dv > 0:
                         all_lot_sum += dv
                         priced_cnt += 1
+                        lot_w: set[str] = set()
+                        for w in l.get("winners") or ():
+                            if not isinstance(w, dict) or w.get("is_winner") is False:
+                                continue
+                            b = w.get("bidder") if isinstance(w.get("bidder"), dict) else {}
+                            nm_raw = str(b.get("name_raw") or "").strip()
+                            if nm_raw:
+                                cleaned_nm = clean_org_name(nm_raw) or re.sub(
+                                    r"\s+", " ", to_halfwidth_ascii(nm_raw).strip()
+                                )
+                                if cleaned_nm:
+                                    lot_w.add(cleaned_nm)
                         if str(l.get("lot_key") or "").strip().lower() == "all":
                             all_key_val += dv
+                            all_win_names.update(lot_w)
                         else:
                             non_all_sum += dv
                             non_all_priced_cnt += 1
+                            named_win_names.update(lot_w)
                 if all_cny and non_all_priced_cnt >= 1 and all_key_val > 0 and non_all_sum > 0:
                     dup_tol = max(Decimal("1.0"), non_all_sum * Decimal("0.01"))
-                    if abs(all_key_val - non_all_sum) <= dup_tol:
+                    has_dup_signal = (
+                        non_all_priced_cnt >= 2
+                        or not all_win_names
+                        or not named_win_names
+                        or bool(all_win_names & named_win_names)
+                    )
+                    if has_dup_signal and abs(all_key_val - non_all_sum) <= dup_tol:
                         violations.append({
                             "project_id": str(pid),
                             "kind": "all_lot_duplicates_named_lots",

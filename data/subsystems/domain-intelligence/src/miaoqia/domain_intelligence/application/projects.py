@@ -1671,6 +1671,29 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
         if all(m.get("notice_type") in ("amendment", "clarification") for m in touching[gkey]):
             amend_only_ids.add(entry["id"])
         out.append(entry)
+    if _is_duplicate_all_lot(out):
+        named_winners = {
+            _normalize_buyer_key_name((w.get("bidder") or {}).get("name_raw") or "")
+            for entry in out
+            if str(entry.get("lot_key") or "").strip().lower() != "all"
+            for w in (entry.get("winners") or ())
+            if isinstance(w, dict) and w.get("is_winner") is not False
+        }
+        named_winners.discard("")
+        deduped_out: list[dict] = []
+        for entry in out:
+            if str(entry.get("lot_key") or "").strip().lower() == "all":
+                entry_winners = {
+                    _normalize_buyer_key_name((w.get("bidder") or {}).get("name_raw") or "")
+                    for w in (entry.get("winners") or ())
+                    if isinstance(w, dict) and w.get("is_winner") is not False
+                }
+                entry_winners.discard("")
+                entry.pop("award_amount", None)
+                if not entry_winners or entry_winners <= named_winners:
+                    continue
+            deduped_out.append(entry)
+        out = deduped_out
     return out, amend_only_ids, amended_lot_budget
 
 
@@ -1809,20 +1832,64 @@ def _pick_project_budget(
     return None
 
 
+def _is_duplicate_all_lot(lots: list[dict]) -> bool:
+    """Return True only when priced lot_key='all' duplicates priced named lot(s) rather than holding distinct lots."""
+    all_key_val = Decimal(0)
+    non_all_sum = Decimal(0)
+    non_all_priced_cnt = 0
+    all_winners: set[str] = set()
+    named_winners: set[str] = set()
+    for l in lots:
+        if not isinstance(l, dict):
+            continue
+        la = l.get("award_amount")
+        if not isinstance(la, dict) or la.get("value") is None:
+            continue
+        if la.get("currency", "CNY") != "CNY":
+            return False
+        try:
+            dv = Decimal(str(la["value"]))
+        except (InvalidOperation, ValueError):
+            continue
+        if dv <= 0:
+            continue
+        is_all = str(l.get("lot_key") or "").strip().lower() == "all"
+        lot_w = {
+            _normalize_buyer_key_name((w.get("bidder") or {}).get("name_raw") or "")
+            for w in (l.get("winners") or ())
+            if isinstance(w, dict) and w.get("is_winner") is not False
+        }
+        lot_w.discard("")
+        if is_all:
+            all_key_val += dv
+            all_winners.update(lot_w)
+        else:
+            non_all_sum += dv
+            non_all_priced_cnt += 1
+            named_winners.update(lot_w)
+    if not (all_key_val > 0 and non_all_sum > 0 and non_all_priced_cnt >= 1):
+        return False
+    dup_tol = max(Decimal("1.0"), non_all_sum * Decimal("0.01"))
+    if abs(all_key_val - non_all_sum) > dup_tol:
+        return False
+    return (
+        non_all_priced_cnt >= 2
+        or not all_winners
+        or not named_winners
+        or bool(all_winners & named_winners)
+    )
+
+
 def _pick_project_award_amount(round_main: list[dict], merged_lots: list[dict]) -> dict | None:
     if merged_lots:
-        has_named_priced = any(
-            str(l.get("lot_key") or "").strip().lower() != "all"
-            and isinstance(l.get("award_amount"), dict)
-            for l in merged_lots
-        )
+        dup_all = _is_duplicate_all_lot(merged_lots)
         lot_awards: list[dict] = []
         seen_multi_winner_sigs: set[frozenset[tuple[str, str]]] = set()
         for l in merged_lots:
             aw = l.get("award_amount")
             if not isinstance(aw, dict):
                 continue
-            if has_named_priced and str(l.get("lot_key") or "").strip().lower() == "all":
+            if dup_all and str(l.get("lot_key") or "").strip().lower() == "all":
                 continue
             if len(merged_lots) >= 2:
                 sig = frozenset(

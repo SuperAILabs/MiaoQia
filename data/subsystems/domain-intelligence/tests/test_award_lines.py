@@ -2123,12 +2123,53 @@ def test_ws_r32_3_lifecycle_rebid_lot_overlap_and_sku_cartesian():
     res_lot1 = {r["fact_id"]: r for r in resolve_cluster_line_activity([*l_aw1, *l_untag])}
     assert res_lot1[f_aw1["id"]]["is_project_active"] is True
 
-    # 3) _pick_project_award_amount ignores lot='all' when named priced lot exists (no 2x overlap)
+    # 3) _pick_project_award_amount ignores lot='all' only when it duplicates named priced lot(s)
+    _prov = {"evidence_ref": ev_w, "method": "rule", "confidence": 0.9, "extractor": "test@1"}
     aw_sum = _pick_project_award_amount([], [
-        {"lot_key": "1", "award_amount": {"value": "100000", "currency": "CNY", "prov": {"evidence_ref": ev_w, "method": "rule", "confidence": 0.9, "extractor": "test@1"}}},
-        {"lot_key": "all", "award_amount": {"value": "100000", "currency": "CNY", "prov": {"evidence_ref": ev_w, "method": "rule", "confidence": 0.9, "extractor": "test@1"}}},
+        {"lot_key": "1", "award_amount": {"value": "100000", "currency": "CNY", "prov": _prov}},
+        {"lot_key": "all", "award_amount": {"value": "100000", "currency": "CNY", "prov": _prov}},
     ])
     assert aw_sum is not None and aw_sum["value"] == "100000"
+
+    # 3b) distinct non-overlapping winners with coincidentally close sums keep full sum
+    aw_distinct = _pick_project_award_amount([], [
+        {
+            "lot_key": "1",
+            "award_amount": {"value": "14793582.28", "currency": "CNY", "prov": _prov},
+            "winners": [{"bidder": {"name_raw": "盐城市泽松建设有限公司"}, "is_winner": True}],
+        },
+        {
+            "lot_key": "all",
+            "award_amount": {"value": "14787270.9", "currency": "CNY", "prov": _prov},
+            "winners": [
+                {"bidder": {"name_raw": "江苏悦道建设工程有限公司"}, "is_winner": True},
+                {"bidder": {"name_raw": "安徽协和建设工程有限公司"}, "is_winner": True},
+            ],
+        },
+    ])
+    assert aw_distinct is not None and aw_distinct["value"] == "29580853.18"
+
+    # 3c) genuine multi-lot remaining awards in lot='all' keep full sum
+    aw_multi = _pick_project_award_amount([], [
+        {"lot_key": "1", "award_amount": {"value": "100000", "currency": "CNY", "prov": _prov}},
+        {"lot_key": "all", "award_amount": {"value": "300000", "currency": "CNY", "prov": _prov}},
+    ])
+    assert aw_multi is not None and aw_multi["value"] == "400000"
+
+    # 3d) overlapping winner duplicate between lot='1' and lot='all' deduplicates
+    aw_dup = _pick_project_award_amount([], [
+        {
+            "lot_key": "1",
+            "award_amount": {"value": "100000", "currency": "CNY", "prov": _prov},
+            "winners": [{"bidder": {"name_raw": "甲公司"}, "is_winner": True}],
+        },
+        {
+            "lot_key": "all",
+            "award_amount": {"value": "100000", "currency": "CNY", "prov": _prov},
+            "winners": [{"bidder": {"name_raw": "甲公司"}, "is_winner": True}],
+        },
+    ])
+    assert aw_dup is not None and aw_dup["value"] == "100000"
 
     # 4) Cartesian SKU clone across lots deduplicated within a single award notice
     shared_item = {
