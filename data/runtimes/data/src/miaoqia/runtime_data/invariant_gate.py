@@ -44,6 +44,7 @@ from miaoqia.sdk.canon import (
     resolve_region,
     split_consortium_orgs,
     strip_cjk_inner_spaces,
+    to_halfwidth_ascii,
 )
 from miaoqia.sdk.canon.taxonomy import strip_agency_about_prefix
 from miaoqia.sdk.fingerprint import ProjectCodeEntropyAndCoherencePolicy
@@ -3549,7 +3550,7 @@ def check_inv09_extreme_values(
                     WHERE aw_val > 0
                     GROUP BY project_id
                 )
-                SELECT project_id, all_val, named_sum
+                SELECT project_id, all_val, named_sum, named_cnt
                 FROM agg
                 WHERE all_val > 0
                   AND named_cnt >= 1
@@ -3558,7 +3559,46 @@ def check_inv09_extreme_values(
             """),
             proj_params,
         ).all()
-        for pid, all_val, named_sum in lot_overlap_rows:
+        for pid, all_val, named_sum, named_cnt in lot_overlap_rows:
+            if int(named_cnt) == 1:
+                lots_json = conn.execute(
+                    text("""
+                        SELECT v.content->'lots'
+                        FROM dom_facts f
+                        JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                        WHERE f.id = :pid
+                    """),
+                    {"pid": str(pid)},
+                ).scalar_one_or_none()
+                all_wins: set[str] = set()
+                named_wins: set[str] = set()
+                if isinstance(lots_json, list):
+                    for l in lots_json:
+                        if not isinstance(l, dict):
+                            continue
+                        la = l.get("award_amount")
+                        if not isinstance(la, dict) or la.get("value") is None:
+                            continue
+                        if la.get("currency", "CNY") not in ("", "CNY"):
+                            continue
+                        lot_w: set[str] = set()
+                        for w in l.get("winners") or ():
+                            if not isinstance(w, dict) or w.get("is_winner") is False:
+                                continue
+                            b = w.get("bidder") if isinstance(w.get("bidder"), dict) else {}
+                            nm_raw = str(b.get("name_raw") or "").strip()
+                            if nm_raw:
+                                cleaned_nm = clean_org_name(nm_raw) or re.sub(
+                                    r"\s+", " ", to_halfwidth_ascii(nm_raw).strip()
+                                )
+                                if cleaned_nm:
+                                    lot_w.add(cleaned_nm)
+                        if str(l.get("lot_key") or "").strip().lower() == "all":
+                            all_wins.update(lot_w)
+                        else:
+                            named_wins.update(lot_w)
+                if all_wins and named_wins and not (all_wins & named_wins):
+                    continue
             _add_violation(
                 "lot1_all_double_count",
                 str(pid),
@@ -3590,6 +3630,15 @@ def _analytics_breakdown_sum(buckets: Any) -> int:
     if not isinstance(buckets, list):
         return 0
     return sum(int(b.get("notice_count") or 0) for b in buckets if isinstance(b, dict))
+
+
+def _notice_requirement_items(ntc_lots: Any) -> list[Any]:
+    return [
+        req
+        for lot in (ntc_lots or ())
+        if isinstance(lot, dict)
+        for req in (lot.get("requirements") or ())
+    ]
 
 
 def _iter_eligibility_texts(node: Any) -> list[str]:
@@ -3918,7 +3967,8 @@ def check_inv10_metamorphic_cross_surface(
                 failures.append(f"GET /v1/notices/{ntc_id} HTTP {st_n}")
                 continue
             ntc_lots = ((n_body.get("notice") or {}).get("lots")) or ()
-            for txt in _iter_eligibility_texts(ntc_lots):
+            ntc_reqs = _notice_requirement_items(ntc_lots)
+            for txt in _iter_eligibility_texts(ntc_reqs):
                 if is_non_eligibility_slot_text(txt):
                     eligibility_leaks.append({"notice_id": ntc_id, "text": txt[:120]})
         if eligibility_leaks:

@@ -3276,3 +3276,21 @@ def test_expected_summary_effective_amount_precedence():
         )
         is None
     )
+
+
+def test_inv10_notice_eligibility_skips_lot_items_but_checks_requirements():
+    from miaoqia.runtime_data.invariant_gate import _iter_eligibility_texts, _notice_requirement_items
+    from miaoqia.sdk.canon import is_non_eligibility_slot_text
+
+    lots = [
+        {
+            "lot_key": "1",
+            "items": [{"name": {"value": "中厚钢板"}}, {"name": {"value": "蝶阀"}}],
+            "requirements": [{"text": {"value": "交安护栏"}}],
+        }
+    ]
+    texts = _iter_eligibility_texts(_notice_requirement_items(lots))
+    leaks = [t for t in texts if is_non_eligibility_slot_text(t)]
+    assert leaks == ["交安护栏"]
+    assert "中厚钢板" not in texts
+    assert "蝶阀" not in texts
