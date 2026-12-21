@@ -1060,7 +1060,8 @@ func (p PublicData) Section(ctx context.Context, req api.SectionRequest) (*api.S
 		if memErr != nil {
 			return nil, memErr
 		}
-		enrichSummaryBudgetAndMaxPriceFromMembers(item, members)
+		ppLots, _ := f.raw["lots"].([]any)
+		enrichSummaryBudgetAndMaxPriceFromMembers(item, members, len(ppLots))
 		if shouldEnrichSummaryFromNoticeRefs(f.raw, item) {
 			if err := enrichSummaryFromNoticeRefsWithLotContext(item, members, true, f.raw["lots"]); err != nil {
 				return nil, err
@@ -2526,10 +2527,15 @@ func extractNoticeMoney(raw map[string]any, key string) (map[string]any, bool) {
 
 // enrichSummaryBudgetAndMaxPriceFromMembers fills missing project-level budget and max_price
 // from linked member notices (latest-first) without touching winners/award_amount.
-func enrichSummaryBudgetAndMaxPriceFromMembers(item map[string]any, members []*fact) {
+func enrichSummaryBudgetAndMaxPriceFromMembers(item map[string]any, members []*fact, ppLotCount int) {
 	_, hasBudget := item["budget"]
 	_, hasMaxPrice := item["max_price"]
 	if hasBudget && hasMaxPrice {
+		return
+	}
+	// On multi-lot projects (>=2 confirmed lots), never promote a single sub-package's
+	// budget or max_price to project summary beside a multi-lot total award_amount.
+	if ppLotCount >= 2 {
 		return
 	}
 	for i := len(members) - 1; i >= 0; i-- {

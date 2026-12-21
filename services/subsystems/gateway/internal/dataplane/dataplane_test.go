@@ -3768,7 +3768,7 @@ func TestIsPositiveMoneyMapRejectsImplausibleCNY(t *testing.T) {
 		t.Fatalf("expected extractNoticeMoney to reject 7e29 CNY")
 	}
 	item := map[string]any{}
-	enrichSummaryBudgetAndMaxPriceFromMembers(item, []*fact{{raw: map[string]any{"max_price": bad, "budget": map[string]any{"value": "2068000", "currency": "CNY"}}}})
+	enrichSummaryBudgetAndMaxPriceFromMembers(item, []*fact{{raw: map[string]any{"max_price": bad, "budget": map[string]any{"value": "2068000", "currency": "CNY"}}}}, 1)
 	if _, exists := item["max_price"]; exists {
 		t.Fatalf("expected implausible max_price dropped, got %+v", item["max_price"])
 	}
