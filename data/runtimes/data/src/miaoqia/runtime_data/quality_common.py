@@ -398,30 +398,31 @@ def find_multilot_award_conservation_violations(
                 continue
             lots = [l for l in (content.get("lots") or ()) if isinstance(l, dict)]
             non_all_lots = [l for l in lots if str(l.get("lot_key") or "").strip().lower() != "all"]
-            if len(non_all_lots) < 2:
+            if len(lots) < 2:
                 continue
             # 1. Check identical multi-winner broadcast signature across >=2 distinct lots.
-            sig_to_lots: dict[frozenset[tuple[str, str]], list[str]] = defaultdict(list)
-            for l in non_all_lots:
-                lk = str(l.get("lot_key") or "1").strip()
-                pairs: set[tuple[str, str]] = set()
-                for w in l.get("winners") or ():
-                    if not isinstance(w, dict) or w.get("is_winner") is False:
-                        continue
-                    b = w.get("bidder") if isinstance(w.get("bidder"), dict) else {}
-                    nm = str(b.get("name_raw") or "").strip()
-                    p_obj = w.get("price") if isinstance(w.get("price"), dict) else {}
-                    pv = str(p_obj.get("value") or "").strip()
-                    if nm:
-                        pairs.add((nm, pv))
-                if len(pairs) >= 2:
-                    sig_to_lots[frozenset(pairs)].append(lk)
-            bcast = [lks for lks in sig_to_lots.values() if len(lks) >= 2]
-            if bcast:
-                violations.append({"project_id": str(pid), "kind": "broadcast_multi_lot_winners", "lots": bcast[0]})
-                if len(violations) >= limit:
-                    break
-                continue
+            if len(non_all_lots) >= 2:
+                sig_to_lots: dict[frozenset[tuple[str, str]], list[str]] = defaultdict(list)
+                for l in non_all_lots:
+                    lk = str(l.get("lot_key") or "1").strip()
+                    pairs: set[tuple[str, str]] = set()
+                    for w in l.get("winners") or ():
+                        if not isinstance(w, dict) or w.get("is_winner") is False:
+                            continue
+                        b = w.get("bidder") if isinstance(w.get("bidder"), dict) else {}
+                        nm = str(b.get("name_raw") or "").strip()
+                        p_obj = w.get("price") if isinstance(w.get("price"), dict) else {}
+                        pv = str(p_obj.get("value") or "").strip()
+                        if nm:
+                            pairs.add((nm, pv))
+                    if len(pairs) >= 2:
+                        sig_to_lots[frozenset(pairs)].append(lk)
+                bcast = [lks for lks in sig_to_lots.values() if len(lks) >= 2]
+                if bcast:
+                    violations.append({"project_id": str(pid), "kind": "broadcast_multi_lot_winners", "lots": bcast[0]})
+                    if len(violations) >= limit:
+                        break
+                    continue
             # 2. Check award_amount conservation across ALL priced CNY lots[] (matching projects.py:_pick_project_award_amount),
             #    and verify any priced lot_key='all' does NOT duplicate the sum of >=2 named non_all lots.
             pp_aw = content.get("award_amount") if isinstance(content.get("award_amount"), dict) else None

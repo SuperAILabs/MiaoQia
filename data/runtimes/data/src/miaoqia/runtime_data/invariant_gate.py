@@ -3472,21 +3472,41 @@ def check_inv09_extreme_values(
                 {"project_id": pid, "fid_cnt": fcnt},
             )
 
+        excl_tags = sorted(f"public:{s}" for s in (excluded_sources or ()) if s)
+        proj_excl_sql = (
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM jsonb_array_elements_text("
+            "    CASE WHEN jsonb_typeof(v.content->'rights_tags') = 'array'"
+            "         THEN v.content->'rights_tags' ELSE '[]'::jsonb END"
+            "  ) AS rt(tag)"
+            "  WHERE rt.tag = ANY(CAST(:excl_tags AS text[]))"
+            ")"
+            if excl_tags
+            else ""
+        )
+        proj_params = {"excl_tags": excl_tags} if excl_tags else {}
         disq_cand_rows = conn.execute(
-            text("""
-                SELECT p.id AS project_id
-                FROM dom_proc_projects p
-                WHERE p.lots IS NOT NULL
-                  AND jsonb_typeof(p.lots) = 'array'
+            text(f"""
+                SELECT f.id AS project_id
+                FROM dom_facts f
+                JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                WHERE f.object_type = 'tendering.procurement_project'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                  )
+                  {proj_excl_sql}
+                  AND jsonb_typeof(v.content->'lots') = 'array'
                   AND EXISTS (
                       SELECT 1
-                      FROM jsonb_array_elements(p.lots) AS l,
+                      FROM jsonb_array_elements(v.content->'lots') AS l,
                            jsonb_array_elements(COALESCE(l->'candidates', '[]'::jsonb)) AS c
                       WHERE jsonb_typeof(c) = 'object'
                         AND COALESCE((c->>'is_disqualified')::boolean, false) = true
                   )
                 LIMIT 20
             """),
+            proj_params,
         ).all()
         for (pid,) in disq_cand_rows:
             _add_violation(
@@ -3497,18 +3517,27 @@ def check_inv09_extreme_values(
             )
 
         lot_overlap_rows = conn.execute(
-            text("""
+            text(f"""
                 WITH lot_amts AS (
-                    SELECT p.id AS project_id,
+                    SELECT f.id AS project_id,
                            lower(trim(COALESCE(l->>'lot_key', ''))) AS lk,
                            CASE
                                WHEN (l->'award_amount'->>'value') ~ '^[0-9]+(\\.[0-9]+)?$'
                                THEN (l->'award_amount'->>'value')::numeric
                                ELSE 0::numeric
                            END AS aw_val
-                    FROM dom_proc_projects p,
-                         jsonb_array_elements(COALESCE(p.lots, '[]'::jsonb)) AS l
-                    WHERE jsonb_typeof(p.lots) = 'array'
+                    FROM dom_facts f
+                    JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version,
+                         jsonb_array_elements(
+                             CASE WHEN jsonb_typeof(v.content->'lots') = 'array'
+                                  THEN v.content->'lots' ELSE '[]'::jsonb END
+                         ) AS l
+                    WHERE f.object_type = 'tendering.procurement_project'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = f.id AND fr.fact_version >= f.current_version
+                      )
+                      {proj_excl_sql}
                       AND COALESCE(l->'award_amount'->>'currency', 'CNY') IN ('', 'CNY')
                 ),
                 agg AS (
@@ -3527,6 +3556,7 @@ def check_inv09_extreme_values(
                   AND abs(all_val - named_sum) <= GREATEST(1.0, named_sum * 0.01)
                 LIMIT 20
             """),
+            proj_params,
         ).all()
         for pid, all_val, named_sum in lot_overlap_rows:
             _add_violation(
