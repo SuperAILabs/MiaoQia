@@ -1684,6 +1684,32 @@ def resolve_cluster_line_activity(
             return pub_dt
         return None
 
+    def _row_bid_deadline_dt(r: dict) -> datetime | None:
+        best: datetime | None = None
+        for key in ("bid_submission_at", "doc_obtain_end_at"):
+            raw = r.get(key)
+            dt = raw if isinstance(raw, datetime) else _instant_dt(raw)
+            if dt is None:
+                continue
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if best is None or dt > best:
+                best = dt
+        return best
+
+    def _is_post_award_reopen_row(r: dict, max_ac_dt: datetime) -> bool:
+        if r.get("stage") not in ("tender", "candidate") and not (
+            r.get("stage") == "other" and str(r.get("notice_type") or "") in ("amendment", "clarification")
+        ):
+            return False
+        rdt = _row_valid_pub_dt(r)
+        if rdt is None or rdt <= max_ac_dt:
+            return False
+        if REBID_TITLE_RE.search(str(r.get("title") or "")):
+            return True
+        bddt = _row_bid_deadline_dt(r)
+        return bddt is not None and bddt > max_ac_dt
+
     term_dts = [
         dt
         for r in eligible
@@ -1694,6 +1720,13 @@ def resolve_cluster_line_activity(
         for r in eligible
         if _stage_group_key(r)[1] == "normal"
         and r.get("stage") in ("tender", "candidate", "award", "contract")
+        and (dt := _row_valid_pub_dt(r)) is not None
+    ]
+    ac_dts = [
+        dt
+        for r in eligible
+        if r.get("stage") in ("award", "contract")
+        and not r.get("is_content_dup")
         and (dt := _row_valid_pub_dt(r)) is not None
     ]
 
@@ -1716,6 +1749,13 @@ def resolve_cluster_line_activity(
                             is_newer_round = any(
                                 r_dt > t_term and (max_nondup_dt is None or max_nondup_dt <= t_term)
                                 for t_term in term_dts
+                            )
+                        if not is_newer_round and stg_kind == "normal" and stg in ("tender", "candidate", "other"):
+                            is_newer_round = any(
+                                r_dt > t_ac
+                                and (max_nondup_dt is None or max_nondup_dt <= t_ac)
+                                and _is_post_award_reopen_row(r, t_ac)
+                                for t_ac in ac_dts
                             )
                         elif (stg, stg_kind) == ("other", "terminal"):
                             is_newer_round = any(
@@ -1744,28 +1784,6 @@ def resolve_cluster_line_activity(
     if not non_dup:
         return out
 
-    def _row_bid_deadline_dt(r: dict) -> datetime | None:
-        raw = r.get("bid_submission_at")
-        dt = raw if isinstance(raw, datetime) else _instant_dt(raw)
-        if dt is None:
-            return None
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt
-
-    def _is_post_award_reopen_row(r: dict, max_ac_dt: datetime) -> bool:
-        if r.get("stage") not in ("tender", "candidate") and not (
-            r.get("stage") == "other" and str(r.get("notice_type") or "") in ("amendment", "clarification")
-        ):
-            return False
-        rdt = _row_valid_pub_dt(r)
-        if rdt is None or rdt <= max_ac_dt:
-            return False
-        if REBID_TITLE_RE.search(str(r.get("title") or "")):
-            return True
-        bddt = _row_bid_deadline_dt(r)
-        return bddt is not None and bddt > max_ac_dt
-
     lot_max_term_dt: dict[str, datetime] = {}
     for _r in non_dup:
         if str(_r.get("notice_type") or "") in ("termination", "failure"):
@@ -1776,7 +1794,11 @@ def resolve_cluster_line_activity(
                     lot_max_term_dt[_bk] = _tdt
 
     ac_lots_distinct = {str(r.get("lot_key_norm") or "1") for r in non_dup if r["stage"] in ("award", "contract")}
-    has_multi_lot_ac = len(ac_lots_distinct) >= 2 or any(lk != "1" and not lk.startswith("1::") for lk in ac_lots_distinct)
+    has_multi_lot_ac = (
+        len(ac_lots_distinct) >= 2
+        or any(lk != "1" and not lk.startswith("1::") for lk in ac_lots_distinct)
+        or any(int(r.get("fact_lot_count") or 0) >= 2 for r in non_dup if r["stage"] in ("award", "contract"))
+    )
     lot_reopen_dt_after_award: dict[str, datetime] = {}
     for _lk in ac_lots_distinct:
         _ac_dts = [
@@ -1850,13 +1872,21 @@ def resolve_cluster_line_activity(
             if stg_kind == "normal" and stg in ("tender", "candidate", "other"):
                 _ac_cut = lot_reopen_dt_after_award.get(bkey)
                 if _ac_cut is not None:
-                    post_ac_f = {
+                    reopen_ac_f = {
                         fid: frows
                         for fid, frows in win_candidates.items()
-                        if any((dt := _row_valid_pub_dt(x)) is not None and dt > _ac_cut for x in frows)
+                        if any(_is_post_award_reopen_row(x, _ac_cut) for x in frows)
                     }
-                    if post_ac_f and len(post_ac_f) < len(win_candidates):
-                        win_candidates = post_ac_f
+                    if reopen_ac_f and len(reopen_ac_f) < len(win_candidates):
+                        win_candidates = reopen_ac_f
+                    else:
+                        post_ac_f = {
+                            fid: frows
+                            for fid, frows in win_candidates.items()
+                            if any((dt := _row_valid_pub_dt(x)) is not None and dt > _ac_cut for x in frows)
+                        }
+                        if post_ac_f and len(post_ac_f) < len(win_candidates):
+                            win_candidates = post_ac_f
             win_fid = _best_fact_id(win_candidates)
             win_rep_lid = str(sorted(by_f[win_fid], key=lambda x: str(x["line_id"]))[0]["line_id"])
             stage_winners_by_bucket[bkey] = (win_fid, by_f[win_fid])
@@ -2422,8 +2452,11 @@ def resolve_cluster_line_activity(
                         term_is_rebid = bool(REBID_TITLE_RE.search(str(rep_term.get("title") or "")))
                         reopened_by_tender_lid = None
                         for r in active_tenders_post:
-                            if rep_term_explicit_lot is not None and str(r.get("lot_key_norm") or "1") != rep_term_lk:
-                                continue
+                            if rep_term_explicit_lot is not None:
+                                r_tlk = extract_explicit_lot_key(str(r.get("title") or ""), None, None)
+                                r_tlk_norm = LotKeyCanonicalizer.canonical_lot_key(r_tlk) if r_tlk else None
+                                if str(r.get("lot_key_norm") or "1") != rep_term_lk and r_tlk_norm != rep_term_lk:
+                                    continue
                             t_dt = _row_valid_pub_dt(r)
                             if t_dt is None:
                                 continue

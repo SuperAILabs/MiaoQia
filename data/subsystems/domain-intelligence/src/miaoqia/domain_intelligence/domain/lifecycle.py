@@ -239,6 +239,8 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
         for l in real_lots:
             if l.get("status") in ("awarded", "contracted"):
                 awarded_keys.add(LotKeyCanonicalizer.canonical_lot_key(str(l.get("lot_key") or "1")))
+        if awarded_keys and not any(l.get("status") in ("open", "candidate_published") for l in real_lots):
+            return None
     reopen_dts: list[datetime] = []
     for m in members:
         nt = effective_member_type(m)
@@ -249,9 +251,9 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
             continue
         if awarded_keys:
             m_lk = _notice_explicit_lot_key_norm(m)
-            if m_lk and m_lk not in awarded_keys:
+            if m_lk is None:
                 continue
-            if m_lk is None and any(l.get("status") not in ("awarded", "contracted") for l in real_lots):
+            if m_lk not in awarded_keys:
                 continue
         title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
         if REBID_TITLE_RE.search(title) or member_has_future_bid_deadline(m, t_res):
@@ -887,7 +889,13 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                 has_multi_lot_award = True
         elif nt in ("termination", "failure") and mdt is not None:
             t_disc = _disc(m)
-            if t_disc is None or not seen_tender_discs or t_disc in seen_tender_discs:
+            if (
+                not has_multi_lot_award
+                and not _is_other_lot_partial_rebid(
+                    t_disc, seen_tender_discs, has_prior_award=(last_award_dt is not None)
+                )
+                and (t_disc is None or not seen_tender_discs or t_disc in seen_tender_discs)
+            ):
                 last_term_idx = idx
                 last_term_dt = mdt
                 last_term_pub_dt = pub_dt
@@ -912,7 +920,8 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                 and not member_has_future_bid_deadline(m, last_award_dt)
             )
             if (
-                not non_rebid_post_award_amend
+                not has_multi_lot_award
+                and not non_rebid_post_award_amend
                 and (undated_rebid_reopen or (pub_dt is not None and pub_dt > last_term_dt) or same_day_rebid)
                 and not _is_other_lot_partial_rebid(
                     reopen_disc, seen_tender_discs, has_prior_award=(last_award_dt is not None)
@@ -944,7 +953,7 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
             other_lot_partial = _is_other_lot_partial_rebid(
                 disc, seen_tender_discs, has_prior_award=(last_award_dt is not None)
             )
-            is_untagged_multi_lot_partial = bool(has_multi_lot_award and disc is None)
+            is_multi_lot_partial_rebid = bool(has_multi_lot_award and len(m_lots) <= 1)
             reopened_after_tender = (
                 nt in TENDER_STAGE_TYPES
                 and last_tender_dt is not None
@@ -952,14 +961,14 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                 and pub_dt > last_tender_dt
                 and (disc is None or disc in seen_tender_discs)
                 and (not last_tender_is_rebid or title != last_tender_title)
-                and not is_untagged_multi_lot_partial
+                and not is_multi_lot_partial_rebid
             )
             reopened_after_award = (
                 last_award_dt is not None
                 and pub_dt > last_award_dt
                 and (is_rebid or member_has_future_bid_deadline(m, last_award_dt))
                 and not other_lot_partial
-                and not is_untagged_multi_lot_partial
+                and not is_multi_lot_partial_rebid
                 and (disc is None or not seen_tender_discs or disc in seen_tender_discs)
             )
             if reopened_after_tender or reopened_after_award:

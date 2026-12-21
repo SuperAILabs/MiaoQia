@@ -100,9 +100,18 @@ def recompute_cluster_award_lines(
                    a.winner_name, a.is_lead, a.budget_cny, a.max_price_cny,
                    a.lot_amount_cny, a.pro_rata_amount_cny, a.effective_amount_cny, a.published_at,
                    a.amount_evidence_ref, a.item_name, a.model_spec,
-                   n.title, n.first_observed_at AS observed_at, n.bid_submission_at
+                   n.title, n.first_observed_at AS observed_at, n.bid_submission_at,
+                   (
+                       SELECT MAX(d->'at'->>'value')
+                       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN dv.content->'lots' ELSE '[]'::jsonb END) l,
+                            jsonb_array_elements(CASE WHEN jsonb_typeof(l->'deadlines') = 'array' THEN l->'deadlines' ELSE '[]'::jsonb END) d
+                       WHERE d->>'type' IN ('doc_obtain_end', 'bid_submission', 'bid_opening')
+                   ) AS doc_obtain_end_at,
+                   jsonb_array_length(COALESCE(dv.content->'lots', '[]'::jsonb)) AS fact_lot_count
             FROM dom_award_lines a
             LEFT JOIN dom_proc_notices_current n ON n.fact_id = a.fact_id
+            LEFT JOIN dom_facts df ON df.id = a.fact_id
+            LEFT JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
             WHERE a.cluster_id = :cid
         """),
         {"cid": cluster_id},

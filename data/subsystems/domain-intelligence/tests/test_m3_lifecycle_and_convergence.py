@@ -940,6 +940,108 @@ def test_batch_f_p01_partial_rebid_and_p02_award_conservation():
     assert leak_rows[0]["effective_amount_cny"] == Decimal("836138.54")
 
 
+def test_batch_f2_p01_edge_cases():
+    """Batch F2 regressions: all-awarded multi-lot untagged tender, partial failure+rebid, content_dup reopen, doc_obtain_end_at, fact_lot_count, and title-matched termination."""
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
+
+    # 1) All-awarded multi-lot project + later untagged (第二次招标) tender stays 'awarded' (pp_01M9AK8AKD833K4E4NKZ59W4QV shape)
+    ak_aw = {
+        "id": "ntc_01BF2000000000000000000001", "version": 1, "notice_type": "award",
+        "title": {"value": "新桥镇公益林养护服务中标结果公告"},
+        "published_at": {"value": "2026-12-08T09:10:00Z"}, "observed_at": "2026-12-08T10:00:00Z",
+        "lots": [
+            {"lot_key": "包件二", "winners": [{"bidder": {"name_raw": "甲公司"}}]},
+            {"lot_key": "包件三", "winners": [{"bidder": {"name_raw": "乙公司"}}]},
+        ],
+    }
+    ak_re = {
+        "id": "ntc_01BF2000000000000000000002", "version": 1, "notice_type": "tender",
+        "title": {"value": "新桥镇公益林养护服务（第二次招标）公告"},
+        "published_at": {"value": "2026-12-10T08:19:00Z"}, "observed_at": "2026-12-10T09:00:00Z",
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2026-12-21T05:30:00Z"}}]}],
+    }
+    body_ak = _build_project_body([ak_aw, ak_re], "pp_01BF2000000000000000000001")
+    assert body_ak["stage"] == "awarded"
+    assert len(body_ak["lots"]) == 2
+
+    # 2) Partial-lot failure + rebid after multi-lot award does NOT wipe awarded lots into lots=[] (pp_01M9JAY7SSTC1N4MV2FY9H4AXY shape)
+    jy_aw = {
+        "id": "ntc_01BF2000000000000000000011", "version": 1, "notice_type": "award",
+        "title": {"value": "幼儿园玩教具采购项目（1包、2包、3包）中标公告"},
+        "published_at": {"value": "2026-12-10T16:00:00Z"}, "observed_at": "2026-12-11T00:00:00Z",
+        "lots": [
+            {"lot_key": "1包", "winners": [{"bidder": {"name_raw": "A"}}]},
+            {"lot_key": "2包", "winners": [{"bidder": {"name_raw": "B"}}]},
+            {"lot_key": "3包", "winners": [{"bidder": {"name_raw": "C"}}]},
+        ],
+    }
+    jy_fl = {
+        "id": "ntc_01BF2000000000000000000012", "version": 1, "notice_type": "failure",
+        "title": {"value": "幼儿园玩教具采购项目4包废标公告"},
+        "published_at": {"value": "2026-12-10T16:00:00Z"}, "observed_at": "2026-12-11T01:00:00Z",
+        "lots": [{"lot_key": "4"}],
+    }
+    jy_re = {
+        "id": "ntc_01BF2000000000000000000013", "version": 1, "notice_type": "tender",
+        "title": {"value": "幼儿园玩教具采购项目（4包、5包）二次公开招标公告"},
+        "published_at": {"value": "2026-12-13T16:00:00Z"}, "observed_at": "2026-12-14T00:00:00Z",
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2027-01-05T01:00:00Z"}}]}],
+    }
+    body_jy = _build_project_body([jy_aw, jy_fl, jy_re], "pp_01BF2000000000000000000002")
+    assert body_jy["lots"] and any(l["status"] == "awarded" for l in body_jy["lots"])
+
+    # 3) content_dup tender with future bid_submission_at newer than award promotes & reopens (pp_01M91C1HJSTR0S57EB29M701W8 shape)
+    d1 = datetime(2026, 10, 30, 0, 0, tzinfo=timezone.utc)
+    d_aw = datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc)
+    d_re = datetime(2026, 12, 21, 0, 0, tzinfo=timezone.utc)
+    dup_reopen = [
+        {"line_id": "al_t1", "fact_id": "ntc_t1", "source_id": "s1", "notice_type": "tender", "stage": "tender", "stage_rank": 0,
+         "lot_key_norm": "1", "title": "囚食采购公告", "published_at": d1, "observed_at": d1, "bid_submission_at": datetime(2026, 11, 23, tzinfo=timezone.utc)},
+        {"line_id": "al_aw", "fact_id": "ntc_aw", "source_id": "s1", "notice_type": "award", "stage": "award", "stage_rank": 2,
+         "lot_key_norm": "1", "title": "囚食中标公告", "published_at": d_aw, "observed_at": d_aw},
+        {"line_id": "al_t2", "fact_id": "ntc_t2", "source_id": "s1", "notice_type": "tender", "stage": "tender", "stage_rank": 0,
+         "lot_key_norm": "1", "is_content_dup": True, "title": "囚食采购公告", "published_at": d_re, "observed_at": d_re,
+         "bid_submission_at": datetime(2027, 1, 11, tzinfo=timezone.utc)},
+    ]
+    res_dup = resolve_cluster_line_activity(dup_reopen)
+    assert [r["line_id"] for r in res_dup if r["is_project_active"]] == ["al_t2"]
+
+    # 4) doc_obtain_end_at mirror preferred over deadline-less mirror (pp_01M9NFSPV965WXXDD0P4KXYSVS shape)
+    doc_reopen = [
+        {"line_id": "al_aw", "fact_id": "ntc_aw", "source_id": "s1", "notice_type": "award", "stage": "award", "stage_rank": 2,
+         "lot_key_norm": "1", "title": "大米加工厂中标公告", "published_at": d_aw, "observed_at": d_aw},
+        {"line_id": "al_t_noddl", "fact_id": "ntc_tn", "source_id": "s2", "notice_type": "tender", "stage": "tender", "stage_rank": 0,
+         "lot_key_norm": "1", "title": "大米加工厂招标公告", "published_at": d_re, "observed_at": d_re},
+        {"line_id": "al_t_doc", "fact_id": "ntc_td", "source_id": "s1", "notice_type": "tender", "stage": "tender", "stage_rank": 0,
+         "lot_key_norm": "1", "title": "大米加工厂招标公告", "published_at": d_re, "observed_at": d_re,
+         "doc_obtain_end_at": datetime(2026, 12, 25, tzinfo=timezone.utc)},
+    ]
+    res_doc = resolve_cluster_line_activity(doc_reopen)
+    assert [r["line_id"] for r in res_doc if r["is_project_active"]] == ["al_t_doc"]
+
+    # 5) fact_lot_count >= 2 prevents untagged tender from wiping surviving award (pp_01M9G4056MTNCJ8GJKACE0PYND shape)
+    ml_guard = [
+        {"line_id": "al_aw", "fact_id": "ntc_aw", "source_id": "s1", "notice_type": "award", "stage": "award", "stage_rank": 2,
+         "lot_key_norm": "1", "fact_lot_count": 2, "title": "医疗设备采购项目十三中标公告", "published_at": d_aw, "observed_at": d_aw},
+        {"line_id": "al_t2", "fact_id": "ntc_t2", "source_id": "s1", "notice_type": "tender", "stage": "tender", "stage_rank": 0,
+         "lot_key_norm": "1", "title": "医疗设备采购项目六十（第二次）公告", "published_at": d_re, "observed_at": d_re,
+         "bid_submission_at": datetime(2027, 1, 7, tzinfo=timezone.utc)},
+    ]
+    res_ml = resolve_cluster_line_activity(ml_guard)
+    assert [r["line_id"] for r in res_ml if r["is_project_active"]] == ["al_aw"]
+
+    # 6) Title lot-key match on lot-scoped termination fallback supersedes matching lot tender (pp_01M91CK8BFDS2CFBFEY7ZMV0SP shape)
+    term_title_match = [
+        {"line_id": "al_t", "fact_id": "ntc_t", "source_id": "s1", "notice_type": "tender", "stage": "tender", "stage_rank": 0,
+         "lot_key_norm": "1", "title": "某项目-标包二询比公告", "published_at": d1, "observed_at": d1},
+        {"line_id": "al_tm", "fact_id": "ntc_tm", "source_id": "s1", "notice_type": "termination", "stage": "other", "stage_rank": -1,
+         "lot_key_norm": "2", "title": "某项目-标包二询比终止公告", "published_at": d_aw, "observed_at": d_aw},
+    ]
+    res_tt = resolve_cluster_line_activity(term_title_match)
+    assert [r["line_id"] for r in res_tt if r["is_project_active"]] == ["al_tm"]
+
+
 
 
 

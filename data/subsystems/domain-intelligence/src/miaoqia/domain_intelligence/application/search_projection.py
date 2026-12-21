@@ -1118,10 +1118,19 @@ class Projection:
                            al.budget_cny, al.max_price_cny, al.lot_amount_cny, al.full_lot_award_cny,
                            al.pro_rata_amount_cny, al.effective_amount_cny, al.candidate_rank1_amount_cny,
                            al.published_at, al.amount_evidence_ref, al.item_name, al.model_spec,
-                           n.title, n.first_observed_at AS observed_at, n.bid_submission_at
+                           n.title, n.first_observed_at AS observed_at, n.bid_submission_at,
+                           (
+                               SELECT MAX(d->'at'->>'value')
+                               FROM jsonb_array_elements(CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN dv.content->'lots' ELSE '[]'::jsonb END) l,
+                                    jsonb_array_elements(CASE WHEN jsonb_typeof(l->'deadlines') = 'array' THEN l->'deadlines' ELSE '[]'::jsonb END) d
+                               WHERE d->>'type' IN ('doc_obtain_end', 'bid_submission', 'bid_opening')
+                           ) AS doc_obtain_end_at,
+                           jsonb_array_length(COALESCE(dv.content->'lots', '[]'::jsonb)) AS fact_lot_count
                     FROM dom_award_lines al
                     JOIN seed_clusters sc ON sc.cluster_id = al.cluster_id
                     LEFT JOIN dom_proc_notices_current n ON n.fact_id = al.fact_id
+                    LEFT JOIN dom_facts df ON df.id = al.fact_id
+                    LEFT JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
                 """),
                 {"fids": notice_ids},
             ).mappings().all()
