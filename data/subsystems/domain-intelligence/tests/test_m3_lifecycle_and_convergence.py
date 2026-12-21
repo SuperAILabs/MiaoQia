@@ -1042,6 +1042,69 @@ def test_batch_f2_p01_edge_cases():
     assert [r["line_id"] for r in res_tt if r["is_project_active"]] == ["al_tm"]
 
 
+def test_batch_f3_other_lot_mirror_never_pollutes_seen_discs():
+    """Batch F3: two mirrors of another lot's re-tender never trigger reopened_after_award on the awarded lot."""
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+
+    # Case A: pp_01M9FRKWYT81T2A1Q8SP2QNGVB shape (award seg:1 + failure seg:2 + two mirrors seg:2)
+    fr_aw = {
+        "id": "ntc_01BF3000000000000000000001", "version": 1, "notice_type": "award",
+        "title": {"value": "2026年中小学计算机采购项目（第一包：台式计算机及办公软件）中标公告"},
+        "published_at": {"value": "2026-12-09T16:00:00Z"}, "observed_at": "2026-12-10T00:00:00Z",
+        "lots": [{"lot_key": "1", "winners": [{"bidder": {"name_raw": "甲公司"}}]}],
+    }
+    fr_fl = {
+        "id": "ntc_01BF3000000000000000000002", "version": 1, "notice_type": "failure",
+        "title": {"value": "2026年中小学计算机采购项目（第二包：多媒体设备）废标公告"},
+        "published_at": {"value": "2026-12-09T16:00:00Z"}, "observed_at": "2026-12-10T01:00:00Z",
+        "lots": [{"lot_key": "2"}],
+    }
+    fr_t1 = {
+        "id": "ntc_01BF3000000000000000000003", "version": 1, "notice_type": "tender",
+        "title": {"value": "2026年中小学计算机采购项目（第二包：多媒体设备）公开招标公告"},
+        "published_at": {"value": "2026-12-10T16:00:00Z"}, "observed_at": "2026-12-11T00:00:00Z",
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2027-01-06T01:00:00Z"}}]}],
+    }
+    fr_t2 = {
+        "id": "ntc_01BF3000000000000000000004", "version": 1, "notice_type": "tender",
+        "title": {"value": "[石景山区]2026年中小学计算机采购项目（第二包：多媒体设备）公开招标公告"},
+        "published_at": {"value": "2026-12-10T16:00:00Z"}, "observed_at": "2026-12-11T01:00:00Z",
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2027-01-06T01:00:00Z"}}]}],
+    }
+    body_fr = _build_project_body([fr_aw, fr_fl, fr_t1, fr_t2], "pp_01BF3000000000000000000001")
+    assert len(body_fr["lots"]) == 2
+    assert {l["status"] for l in body_fr["lots"]} == {"awarded", "open"}
+
+    # Case B: pp_01M9W9RH16YFZD3Z0TVEJ5PS7Y shape (award None + failure seg:2 + two mirrors seg:2)
+    wr_fl = {
+        "id": "ntc_01BF3000000000000000000011", "version": 1, "notice_type": "failure",
+        "title": {"value": "某医院污水处理站监测服务采购项目02包废标公告"},
+        "published_at": {"value": "2026-12-09T16:00:00Z"}, "observed_at": "2026-12-10T00:00:00Z",
+        "lots": [{"lot_key": "2"}],
+    }
+    wr_aw = {
+        "id": "ntc_01BF3000000000000000000012", "version": 1, "notice_type": "award",
+        "title": {"value": "Z1306002609532301某医院污水处理站监测服务采购项目结果公告"},
+        "published_at": {"value": "2026-12-10T03:21:00Z"}, "observed_at": "2026-12-10T04:00:00Z",
+        "lots": [{"lot_key": "1", "winners": [{"bidder": {"name_raw": "乙公司"}}]}],
+    }
+    wr_t1 = {
+        "id": "ntc_01BF3000000000000000000013", "version": 1, "notice_type": "tender",
+        "title": {"value": "某医院污水处理站监测服务采购项目02包（二次）竞争性磋商公告"},
+        "published_at": {"value": "2026-12-10T16:00:00Z"}, "observed_at": "2026-12-11T00:00:00Z",
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2026-12-29T01:15:00Z"}}]}],
+    }
+    wr_t2 = {
+        "id": "ntc_01BF3000000000000000000014", "version": 1, "notice_type": "tender",
+        "title": {"value": "某医院污水处理站监测服务采购项目02包（二次）竞争性磋商公告"},
+        "published_at": {"value": "2026-12-11T07:34:00Z"}, "observed_at": "2026-12-11T08:00:00Z",
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2026-12-29T01:15:00Z"}}]}],
+    }
+    body_wr = _build_project_body([wr_fl, wr_aw, wr_t1, wr_t2], "pp_01BF3000000000000000000002")
+    assert len(body_wr["lots"]) == 2
+    assert {l["status"] for l in body_wr["lots"]} == {"awarded", "open"}
+
+
 
 
 

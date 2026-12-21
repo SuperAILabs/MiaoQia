@@ -980,7 +980,7 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                 seen_tender_discs = set()
                 has_multi_lot_award = False
                 round_max_lots = len(m_lots) if nt in TENDER_STAGE_TYPES else 0
-            if nt in TENDER_STAGE_TYPES:
+            if nt in TENDER_STAGE_TYPES and not other_lot_partial and not is_multi_lot_partial_rebid:
                 last_tender_dt = pub_dt
                 last_tender_title = title
                 last_tender_is_rebid = is_rebid

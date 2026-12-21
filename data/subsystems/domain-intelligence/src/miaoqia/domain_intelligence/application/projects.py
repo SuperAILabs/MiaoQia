@@ -1073,11 +1073,13 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 elif prev_disc is None:
                     single_lot_discs[mid] = stem_disc
     if not any_multi_lot and len(set(single_lot_discs.values())) == 1:
-        sole_mid, sole_disc = next(iter(single_lot_discs.items()))
-        sole_m = next((m for m in round_members if m["id"] == sole_mid), None)
-        sole_lots = [l for l in ((sole_m or {}).get("lots") or ()) if isinstance(l, dict)]
-        sole_lot_key = str(sole_lots[0].get("lot_key") or "1").strip() if sole_lots else "1"
-        if not sole_disc.startswith(("phase:", "zone:")) and sole_lot_key in _UNPARTITIONED_LOT_KEYS:
+        sole_disc = next(iter(single_lot_discs.values()))
+        has_unpart_disc_member = any(
+            str(([l for l in (m.get("lots") or ()) if isinstance(l, dict)][0].get("lot_key") or "1")).strip() in _UNPARTITIONED_LOT_KEYS
+            for m in round_members
+            if m["id"] in single_lot_discs and any(isinstance(l, dict) for l in (m.get("lots") or ()))
+        )
+        if not sole_disc.startswith(("phase:", "zone:")) and has_unpart_disc_member:
             suf = sole_disc.split(":", 1)[1] if ":" in sole_disc else sole_disc
             norm_suf = suf.strip().lstrip("0") or "0"
             if norm_suf != "1":
