@@ -2279,6 +2279,23 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	}
 	if _, exists := item["award_amount"]; !exists && len(lotAwards) > 0 {
 		if summed, ok := sumSameCurrencyMoney(lotAwards); ok {
+			if len(lotAwards) >= 2 {
+				refs := make([]string, 0, len(lotAwards))
+				seenRef := map[string]bool{}
+				for _, la := range lotAwards {
+					if pm, ok := la["prov"].(map[string]any); ok {
+						if ev, _ := pm["evidence_ref"].(string); ev != "" && !seenRef[ev] {
+							seenRef[ev] = true
+							refs = append(refs, ev)
+						}
+					}
+				}
+				summed["derived_sum"] = true
+				summed["contributing_lot_count"] = len(lotAwards)
+				if len(refs) > 0 {
+					summed["contributing_evidence_refs"] = refs
+				}
+			}
 			item["award_amount"] = summed
 		}
 	}
@@ -2977,6 +2994,14 @@ func synthesizeUnpartitionedLotFromMembers(ppRaw map[string]any, members []*fact
 	if st, _ := ppRaw["stage"].(string); st == "announced" || st == "amended" || st == "intent" || st == "terminated" || st == "failed" {
 		delete(synth, "winners")
 		delete(synth, "award_amount")
+	}
+	if _, hasStatus := synth["status"]; !hasStatus {
+		switch st, _ := ppRaw["stage"].(string); st {
+		case "awarded", "contracted", "shortlisted", "candidate_published", "terminated", "failed", "accepted", "partially_accepted", "acceptance_failed":
+			synth["status"] = st
+		case "announced", "amended", "intent", "planned":
+			synth["status"] = "open"
+		}
 	}
 	return synth
 }
@@ -4337,6 +4362,9 @@ func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequ
 		}
 		if v, ok := st.OemChannelNoticeCount.Get(); ok {
 			item["oem_channel_notice_count"] = v
+		}
+		if v, ok := st.OemChannelAwardCny.Get(); ok {
+			item["oem_channel_award_cny"] = v
 		}
 		if u, ok := res.Uscc.Get(); ok {
 			item["uscc"] = u

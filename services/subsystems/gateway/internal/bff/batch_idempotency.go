@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -111,4 +112,87 @@ func (s *Service) checkBatchParentAttempt(ctx context.Context, rc reqctx.Context
 	}
 	s.batchAttemptMem[k] = fp
 	return nil
+}
+
+const (
+	batchReplayTTL     = 60 * time.Second
+	batchReplayMaxSize = 512
+)
+
+type batchReplayCacheKey struct {
+	Tenant      string
+	Actor       string
+	Operation   string
+	Key         string
+	Fingerprint string
+}
+
+type batchReplayEntry struct {
+	Value     any
+	ExpiresAt time.Time
+}
+
+func (s *Service) getBatchReplay(rc reqctx.Context, operation, parentKey string, canonicalPayload any) (any, string, bool) {
+	fp, err := payloadFingerprint(canonicalPayload)
+	if err != nil {
+		return nil, "", false
+	}
+	now := s.now()
+	k := batchReplayCacheKey{
+		Tenant:      rc.Tenant,
+		Actor:       rc.Principal.ID,
+		Operation:   operation,
+		Key:         parentKey,
+		Fingerprint: fp,
+	}
+	s.batchReplayMu.Lock()
+	defer s.batchReplayMu.Unlock()
+	if s.batchReplayCache == nil {
+		return nil, fp, false
+	}
+	ent, ok := s.batchReplayCache[k]
+	if !ok {
+		return nil, fp, false
+	}
+	if !now.Before(ent.ExpiresAt) {
+		delete(s.batchReplayCache, k)
+		return nil, fp, false
+	}
+	return ent.Value, fp, true
+}
+
+func (s *Service) putBatchReplay(rc reqctx.Context, operation, parentKey, fp string, val any) {
+	if fp == "" || val == nil {
+		return
+	}
+	now := s.now()
+	k := batchReplayCacheKey{
+		Tenant:      rc.Tenant,
+		Actor:       rc.Principal.ID,
+		Operation:   operation,
+		Key:         parentKey,
+		Fingerprint: fp,
+	}
+	s.batchReplayMu.Lock()
+	defer s.batchReplayMu.Unlock()
+	if s.batchReplayCache == nil {
+		s.batchReplayCache = make(map[batchReplayCacheKey]batchReplayEntry)
+	}
+	if len(s.batchReplayCache) >= batchReplayMaxSize {
+		for ek, ev := range s.batchReplayCache {
+			if !now.Before(ev.ExpiresAt) {
+				delete(s.batchReplayCache, ek)
+			}
+		}
+		if len(s.batchReplayCache) >= batchReplayMaxSize {
+			for ek := range s.batchReplayCache {
+				delete(s.batchReplayCache, ek)
+				break
+			}
+		}
+	}
+	s.batchReplayCache[k] = batchReplayEntry{
+		Value:     val,
+		ExpiresAt: now.Add(batchReplayTTL),
+	}
 }

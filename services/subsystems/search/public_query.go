@@ -111,8 +111,12 @@ func openSearchSort(sort api.PublicSort, groupBy api.PublicGroupBy) []any {
 			map[string]string{"key": "asc"},
 		}
 	case api.PublicSortBudgetDesc:
+		amtField := "effective_amount_cny"
+		if groupBy == api.PublicGroupByProject {
+			amtField = "project_effective_amount_cny"
+		}
 		return []any{
-			map[string]any{"effective_amount_cny": map[string]any{"order": "desc", "missing": "_last"}},
+			map[string]any{amtField: map[string]any{"order": "desc", "missing": "_last"}},
 			map[string]string{"key": "asc"},
 		}
 	case api.PublicSortHighValue:
@@ -423,7 +427,18 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 	}
 	isFirstPage := len(after) == 0 && from == 0
 	if groupBy == api.PublicGroupByProject {
-		request["collapse"] = map[string]any{"field": "project_group_key"}
+		request["collapse"] = map[string]any{
+			"field": "project_group_key",
+			"inner_hits": map[string]any{
+				"name":    "cluster_rep",
+				"size":    1,
+				"_source": []string{"ref"},
+				"sort": []any{
+					map[string]any{"is_cluster_rep": map[string]any{"order": "desc"}},
+					map[string]any{"published_day_cst": map[string]any{"order": "desc", "missing": "_last"}},
+				},
+			},
+		}
 		if from > 0 {
 			request["from"] = from
 		}
@@ -481,6 +496,15 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 				Source struct {
 					Ref api.PublicRef `json:"ref"`
 				} `json:"_source"`
+				InnerHits map[string]struct {
+					Hits struct {
+						Hits []struct {
+							Source struct {
+								Ref api.PublicRef `json:"ref"`
+							} `json:"_source"`
+						} `json:"hits"`
+					} `json:"hits"`
+				} `json:"inner_hits"`
 				Sort []json.RawMessage `json:"sort"`
 			} `json:"hits"`
 		} `json:"hits"`
@@ -514,10 +538,23 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 	candidates := make([]publicCandidate, 0, len(result.Hits.Hits))
 	seen := make(map[string]bool, len(result.Hits.Hits))
 	for _, hit := range result.Hits.Hits {
-		ref := hit.Source.Ref
-		key := publicKey(ref)
-		if !validPublicRef(ref) || !validPublicSort(hit.Sort, sort, key) || seen[key] {
+		outerRef := hit.Source.Ref
+		outerKey := publicKey(outerRef)
+		if !validPublicRef(outerRef) || !validPublicSort(hit.Sort, sort, outerKey) {
 			return publicFindResult{}, errors.New("search: invalid public candidate")
+		}
+		ref := outerRef
+		if groupBy == api.PublicGroupByProject {
+			if ih, ok := hit.InnerHits["cluster_rep"]; ok && len(ih.Hits.Hits) > 0 {
+				repRef := ih.Hits.Hits[0].Source.Ref
+				if validPublicRef(repRef) {
+					ref = repRef
+				}
+			}
+		}
+		key := publicKey(ref)
+		if seen[key] {
+			continue
 		}
 		seen[key] = true
 		candidates = append(candidates, publicCandidate{Ref: ref, Sort: hit.Sort})
@@ -1116,12 +1153,13 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 	if err != nil {
 		return api.PublicSearchPage{}, api.ErrPublicUnavailable
 	}
-	if recheck != current {
+	if recheck.Generation != current.Generation || recheck.Activation != current.Activation {
 		if request.Cursor != "" {
 			return api.PublicSearchPage{}, api.ErrPublicCursor
 		}
 		return api.PublicSearchPage{}, api.ErrPublicUnavailable
 	}
+	current.IndexedAt = s.index.CachedIndexedAt(current)
 	if request.Cursor == "" {
 		token.CovEarliest = found.CovEarliest
 		token.CovLatest = found.CovLatest

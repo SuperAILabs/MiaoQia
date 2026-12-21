@@ -200,6 +200,7 @@ func bindPublicSearchQuery(env *runtime.Env, index *search.PublicOpenSearch) err
 		}
 		if latest, latestErr := index.LatestObservedAt(statusCtx); latestErr == nil && latest != nil && latest.After(pub.IndexedAt) {
 			pub.LastReplayedAt = latest
+			_ = index.EffectiveIndexedAt(statusCtx, pub)
 		} else {
 			t := pub.IndexedAt
 			pub.LastReplayedAt = &t

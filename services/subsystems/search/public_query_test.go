@@ -1175,7 +1175,7 @@ func TestPublicSearchGroupByProjectCollapseAndPagination(t *testing.T) {
 		t.Fatalf("unexpected project_stages facets: %+v", page1.Facets)
 	}
 	dsl1, _ := json.Marshal(searchRequests[0])
-	if !bytes.Contains(dsl1, []byte(`"collapse":{"field":"project_group_key"}`)) ||
+	if !bytes.Contains(dsl1, []byte(`"collapse":{"field":"project_group_key","inner_hits":{"_source":["ref"],"name":"cluster_rep","size":1,"sort":[{"is_cluster_rep":{"order":"desc"}},{"published_day_cst":{"missing":"_last","order":"desc"}}]}}`)) ||
 		bytes.Contains(dsl1, []byte(`"search_after"`)) ||
 		!bytes.Contains(dsl1, []byte(`"project_groups":{"cardinality":{"field":"project_group_key","precision_threshold":40000}}`)) ||
 		!bytes.Contains(dsl1, []byte(`"project_id":"pp_1"`)) ||

@@ -51,10 +51,18 @@ func (s *Service) ResolveEvidenceBatch(ctx context.Context, evidenceIDs []string
 	if err != nil {
 		return nil, err
 	}
+	var evReplayFP string
 	if explicitKey {
 		canonicalReq := map[string]any{"evidence_ids": evidenceIDs}
 		if err := s.checkBatchParentAttempt(ctx, rc, "evidence_resolve", parentKey, canonicalReq); err != nil {
 			return nil, err
+		}
+		if cached, fp, ok := s.getBatchReplay(rc, "evidence_resolve", parentKey, canonicalReq); ok {
+			if resp, okCast := cached.(*BatchEvidenceResolveResponse); okCast {
+				return resp, nil
+			}
+		} else {
+			evReplayFP = fp
 		}
 	}
 
@@ -153,8 +161,12 @@ func (s *Service) ResolveEvidenceBatch(ctx context.Context, evidenceIDs []string
 		}
 	}
 
-	return &BatchEvidenceResolveResponse{
+	outResp := &BatchEvidenceResolveResponse{
 		Items: items,
 		Quota: lastQuota,
-	}, nil
+	}
+	if explicitKey && evReplayFP != "" {
+		s.putBatchReplay(rc, "evidence_resolve", parentKey, evReplayFP, outResp)
+	}
+	return outResp, nil
 }

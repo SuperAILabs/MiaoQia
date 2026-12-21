@@ -1031,9 +1031,10 @@ func (a *publicAnalyzer) Analyze(ctx context.Context, request api.PublicAnalytic
 		return api.PublicAnalyticsResponse{}, api.ErrPublicUnavailable
 	}
 	recheck, err := a.index.Current(ctx)
-	if err != nil || recheck != current {
+	if err != nil || recheck.Generation != current.Generation || recheck.Activation != current.Activation {
 		return api.PublicAnalyticsResponse{}, api.ErrPublicUnavailable
 	}
+	current.IndexedAt = a.index.CachedIndexedAt(current)
 
 	var verified []api.PublicHit
 	detailedAuth := false

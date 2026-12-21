@@ -15,8 +15,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/superailabs/miaoqia/services/kernel/canon"
 	"github.com/superailabs/miaoqia/services/subsystems/search/api"
@@ -44,6 +47,12 @@ type PublicOpenSearch struct {
 	client http.Client
 	prefix string
 	alias  string
+
+	effIdxMu     sync.Mutex
+	effIdxGen    string
+	effIdxVal    time.Time
+	effIdxExpiry time.Time
+	effIdxFlight singleflight.Group
 }
 
 func NewPublicOpenSearch(endpoint, namespace string, client *http.Client) (*PublicOpenSearch, error) {
@@ -712,6 +721,9 @@ func (s *PublicOpenSearch) Warmup(ctx context.Context) error {
 	if _, err := s.Current(ctx); err != nil {
 		return err
 	}
+	if cur, err := s.Current(ctx); err == nil {
+		_ = s.EffectiveIndexedAt(ctx, cur)
+	}
 	var discard struct {
 		Took int `json:"took"`
 	}
@@ -754,6 +766,55 @@ func (s *PublicOpenSearch) Current(ctx context.Context) (PublicPublication, erro
 		return PublicPublication{Generation: generation, Activation: activation, IndexedAt: time.UnixMilli(stamp).UTC()}, nil
 	}
 	return PublicPublication{}, ErrPublicIndexUnpublished
+}
+
+// EffectiveIndexedAt returns max(current.IndexedAt, latestObservedAt) cached for 30s per generation via singleflight.
+func (s *PublicOpenSearch) EffectiveIndexedAt(ctx context.Context, current PublicPublication) time.Time {
+	if s == nil || current.Generation == "" {
+		return current.IndexedAt
+	}
+	now := time.Now()
+	s.effIdxMu.Lock()
+	if s.effIdxGen == current.Generation && now.Before(s.effIdxExpiry) && !s.effIdxVal.IsZero() {
+		val := s.effIdxVal
+		s.effIdxMu.Unlock()
+		if val.After(current.IndexedAt) {
+			return val
+		}
+		return current.IndexedAt
+	}
+	s.effIdxMu.Unlock()
+
+	v, err, _ := s.effIdxFlight.Do(current.Generation, func() (any, error) {
+		qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return s.LatestObservedAt(qctx)
+	})
+	best := current.IndexedAt
+	if err == nil {
+		if obs, ok := v.(*time.Time); ok && obs != nil && obs.After(best) {
+			best = obs.UTC()
+		}
+		s.effIdxMu.Lock()
+		s.effIdxGen = current.Generation
+		s.effIdxVal = best
+		s.effIdxExpiry = time.Now().Add(30 * time.Second)
+		s.effIdxMu.Unlock()
+	}
+	return best
+}
+
+// CachedIndexedAt returns the last cached EffectiveIndexedAt without issuing a network request.
+func (s *PublicOpenSearch) CachedIndexedAt(current PublicPublication) time.Time {
+	if s == nil || current.Generation == "" {
+		return current.IndexedAt
+	}
+	s.effIdxMu.Lock()
+	defer s.effIdxMu.Unlock()
+	if s.effIdxGen == current.Generation && !s.effIdxVal.IsZero() && s.effIdxVal.After(current.IndexedAt) {
+		return s.effIdxVal
+	}
+	return current.IndexedAt
 }
 
 func (s *PublicOpenSearch) switchAlias(ctx context.Context, current, next PublicPublication) error {

@@ -57,8 +57,8 @@ type AwardItemCoverageContext struct {
 type AwardItemSearchView struct {
 	TotalQuotes          int64                    `json:"total_quotes"`
 	ComparableQuotes     int64                    `json:"comparable_quotes"`
-	ComparableQuoteRows  int64                    `json:"comparable_quote_rows,omitempty"`
-	ComparableProjects   int64                    `json:"comparable_projects,omitempty"`
+	ComparableQuoteRows  int64                    `json:"comparable_quote_rows"`
+	ComparableProjects   int64                    `json:"comparable_projects"`
 	DistinctProjectCount int64                    `json:"distinct_project_count"`
 	QuoteSourceBreakdown map[string]int64         `json:"quote_source_breakdown"`
 	UnitDistribution     map[string]int64         `json:"unit_distribution"`

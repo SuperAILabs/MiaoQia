@@ -997,6 +997,11 @@ def is_epc_material_goods_title(title: str | None) -> bool:
     for mat in rules.epc_material_goods_terms:
         pos = 0
         while (idx := t.find(mat, pos)) >= 0:
+            if mat in ("物资", "材料"):
+                prefix = t[max(0, idx - 12) : idx]
+                if any(wk in prefix for wk in ("施工总承包", "工程总承包", "总承包", "EPC", "EPCO")):
+                    pos = idx + len(mat)
+                    continue
             after = t[idx + len(mat) : idx + len(mat) + 24]
             nl = after.find("\n")
             if nl >= 0:

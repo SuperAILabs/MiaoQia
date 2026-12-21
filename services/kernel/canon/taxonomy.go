@@ -1589,7 +1589,18 @@ func IsEPCMaterialGoodsTitle(title string) bool {
 			if idx < 0 {
 				break
 			}
-			absEnd := pos + idx + len(mat)
+			absStart := pos + idx
+			absEnd := absStart + len(mat)
+			if mat == "物资" || mat == "材料" {
+				prefix := tWork[:absStart]
+				if r := []rune(prefix); len(r) > 12 {
+					prefix = string(r[len(r)-12:])
+				}
+				if containsAnyCanonSubstr(prefix, []string{"施工总承包", "工程总承包", "总承包", "EPC", "EPCO"}) {
+					pos = absEnd
+					continue
+				}
+			}
 			after := sliceRunes(tWork[absEnd:], 0, 24)
 			if nl := strings.IndexByte(after, '\n'); nl >= 0 {
 				after = after[:nl]
