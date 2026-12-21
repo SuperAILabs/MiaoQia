@@ -1255,8 +1255,8 @@ def is_service_budget_title(title: str | None) -> bool:
 
 def classify_project_scope_from_title(title: str | None) -> str:
     """Partition ancillary procurement (supervision, design, audit, agency, testing) from main works/goods."""
-    t = title or ""
     rules = _compiled().pcat
+    t = _strip_institutional_suffixes(_classification_subject_title(title or ""), rules)
     if not _contains_any(t, rules.subproject_ancillary_prefixes):
         return "main"
     epc_tail_svc = _has_epc_tail_service(
@@ -1274,7 +1274,13 @@ def classify_project_scope_from_title(title: str | None) -> str:
     if _contains_any(t, ("勘察", "设计")):
         return "ancillary:design"
     if _contains_any(t, ("检测", "监测", "测绘", "图审", "施工图审查")):
-        return "ancillary:testing"
+        is_hw_only = _contains_any(
+            t, ("检测设备", "检测系统", "检测仪", "监测设备", "监测系统", "监测仪")
+        ) and not _contains_any(
+            t, ("检测服务", "监测服务", "工程检测", "质量检测", "环境监测", "第三方检测", "测绘", "图审", "施工图审查")
+        )
+        if not is_hw_only:
+            return "ancillary:testing"
     if _contains_any(t, ("招标代理", "代理服务", "全过程工程咨询", "全过程咨询", "工程咨询", "项目管理服务")):
         return "ancillary:agency"
     return "main"

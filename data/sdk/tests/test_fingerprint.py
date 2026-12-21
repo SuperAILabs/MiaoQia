@@ -95,6 +95,13 @@ def test_scope_classification_isolates_ancillary_from_main_works():
     assert classify_project_scope("某项目初步设计及施工图设计招标公告") == "ancillary:design"
     assert classify_project_scope("某项目设计及施工图审查服务") == "ancillary:design"
     assert classify_project_scope("某市政施工工程监理招标公告") == "ancillary:supervision"
+    assert classify_project_scope("浙江求是招标代理有限公司关于浙江工业大学合成生物人工智能算力平台中标(成交)结果公告") == "main"
+    assert classify_project_scope("嘉兴市建新工程造价咨询事务所有限公司关于2027年创新人才培养计划中标(成交)结果公告") == "main"
+    assert classify_project_scope("常州检验检测标准认证研究院计量检验检测设备更新项目中标公告") == "main"
+    assert classify_project_scope("北京市海淀区妇幼保健院医疗设备采购项目标包3：无创血液动力检测系统") == "main"
+    assert classify_project_scope("XX项目施工监理服务招标公告") == "ancillary:supervision"
+    assert classify_project_scope("XX项目招标代理机构比选公告") == "ancillary:agency"
+    assert classify_project_scope("XX大桥解危维修工程业主外委质量检测项目") == "ancillary:testing"
 
 
 def test_project_code_normalization_preserves_subprojects_and_strips_lots():
