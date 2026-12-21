@@ -147,7 +147,7 @@ def _is_substantive_amendment_text(raw: str | None) -> bool:
 
 class AmendmentNoticeExtractor:
     id = "proc.amendment-notice"
-    version = "0.1.12"
+    version = "0.1.13"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
