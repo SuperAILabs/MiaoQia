@@ -443,10 +443,10 @@ func TestPublicSearchRichMetadataQueryAndValidation(t *testing.T) {
 		`"budget_cny":{"gte":100000,"lte":5000000}`,
 		`"award_amount_cny":{"gte":50000,"lte":4500000}`,
 		`"bid_submission_at":{"gte":"2026-11-26T00:00:00Z","lt":"2026-12-31T00:00:00Z"}`,
-		`"buyer":{"operator":"and","query":"中心医院"}`,
-		`"agency":{"operator":"and","query":"招标代理"}`,
-		`"project_owner":{"operator":"and","query":"建设中心"}`,
-		`"winners":{"operator":"and","query":"科技公司"}`,
+		`"match_phrase":{"buyer":"中心医院"}`,
+		`"match_phrase":{"agency":"招标代理"}`,
+		`"match_phrase":{"project_owner":"建设中心"}`,
+		`"match_phrase":{"winners":"科技公司"}`,
 		`"funding_source":{"operator":"and","query":"财政资金"}`,
 	} {
 		if !bytes.Contains(capturedBody, []byte(needle)) {
@@ -605,7 +605,7 @@ func TestPublicSearchMultiValueFiltersSortAndCursorBinding(t *testing.T) {
 		`"semantic_tags^2"`,
 		`"flexible_attributes^1.5"`,
 		`"decision_brief"`,
-		`"single_source_supplier":{"operator":"and","query":"迈瑞医疗"}`,
+		`"match_phrase":{"single_source_supplier":"迈瑞医疗"}`,
 		`"sort":[{"effective_amount_cny":{"missing":"_last","order":"desc"}},{"key":"asc"}]`,
 	} {
 		if !bytes.Contains(body, []byte(needle)) {
@@ -1032,7 +1032,7 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("winner search failed: %v", err)
 	}
-	if dsl := capturedBodies[beforeLen]; !bytes.Contains(dsl, []byte(`"winners":{"operator":"and","query":"山西一建集团有限公司"}`)) ||
+	if dsl := capturedBodies[beforeLen]; !bytes.Contains(dsl, []byte(`"match_phrase":{"winners":"山西一建集团有限公司"}`)) ||
 		bytes.Contains(dsl, []byte(`"candidates":`)) {
 		t.Fatalf("winner search should match winners only without candidates clause: %s", dsl)
 	}
@@ -1044,9 +1044,27 @@ func TestPublicSearchKeywordListsAndIntentRanking(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("candidate search failed: %v", err)
 	}
-	if dsl := capturedBodies[beforeLen]; !bytes.Contains(dsl, []byte(`"candidates":{"operator":"and","query":"某候选建工集团"}`)) ||
+	if dsl := capturedBodies[beforeLen]; !bytes.Contains(dsl, []byte(`"match_phrase":{"candidates":"某候选建工集团"}`)) ||
 		bytes.Contains(dsl, []byte(`"winners":`)) {
 		t.Fatalf("candidate search should match candidates only without winners clause: %s", dsl)
+	}
+	// WS-R32-1: Hikvision winner filter uses match_phrase and omits ambiguous 2-rune "海康" alias.
+	beforeLen = len(capturedBodies)
+	if _, err := searcher.Search(ctx, api.PublicSearchRequest{
+		PageSize: 2,
+		Sort:     api.PublicSortResearch,
+		Query:    api.PublicQuery{Kind: api.PublicNotice, Winner: "海康威视"},
+	}); err != nil {
+		t.Fatalf("hikvision winner search failed: %v", err)
+	}
+	if dsl := capturedBodies[beforeLen]; !bytes.Contains(dsl, []byte(`"match_phrase":{"winners":"海康威视"}`)) ||
+		bytes.Contains(dsl, []byte(`"match_phrase":{"winners":"海康"}`)) ||
+		!bytes.Contains(dsl, []byte(`"match_phrase":{"winners":"杭州海康"}`)) {
+		t.Fatalf("hikvision winner DSL must use match_phrase without bare 2-rune 海康: %s", dsl)
+	}
+	// Infix overlap in AliasPrefixExcludes (e.g. "海康" inside "上海康", "安恒" inside "西安恒").
+	if got := AliasPrefixExcludes("海康", []string{"上海康厦", "望海康信", "中铁建工"}); !slices.Equal(got, []string{"上海康厦", "望海康信"}) {
+		t.Fatalf("AliasPrefixExcludes infix = %v, want [上海康厦 望海康信]", got)
 	}
 }
 

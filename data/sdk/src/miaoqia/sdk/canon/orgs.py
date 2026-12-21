@@ -852,9 +852,9 @@ def expand_org_aliases(raw: str | None) -> list[str]:
     c = _compiled()
     if key in c.alias_groups_by_key:
         group = c.alias_groups_by_key[key]
-        if group and group[0].endswith("医院"):
-            return [a for a in group if a.isascii() or len(a) > 2 or a.lower() == key]
-        return list(group)
+        # Suppress ambiguous <=2-rune non-ASCII aliases when expanding a longer org name
+        # (e.g. "海康" would hit "上海康厦"), except "国网" (oc_034).
+        return [a for a in group if a.isascii() or len(a) > 2 or a.lower() == key or a == "国网"]
     cleaned = clean_org_name(raw)
     if cleaned:
         out = [cleaned]

@@ -719,6 +719,16 @@ func TestWave18CTaxonomyRegionDisplayAndOrgHygiene(t *testing.T) {
 	if got := ExpandOrgAliases("中铁"); !slices.Equal(got, []string{"中铁"}) {
 		t.Errorf("ExpandOrgAliases(\"中铁\") = %v, want [中铁]", got)
 	}
+	// WS-R32-1: suppress ambiguous <=2-rune non-ASCII aliases across all alias groups (except 国网 / oc_034)
+	if got := ExpandOrgAliases("海康威视"); slices.Contains(got, "海康") || !slices.Contains(got, "杭州海康") {
+		t.Errorf("ExpandOrgAliases(\"海康威视\") = %v, want no bare '海康' and keep '杭州海康'", got)
+	}
+	if got := ExpandOrgAliases("海康"); !slices.Contains(got, "杭州海康威视数字技术股份有限公司") {
+		t.Errorf("ExpandOrgAliases(\"海康\") = %v, want canonical Hikvision", got)
+	}
+	if got := ExpandOrgAliases("国家电网"); !slices.Contains(got, "国网") {
+		t.Errorf("ExpandOrgAliases(\"国家电网\") = %v, want '国网' preserved for oc_034", got)
+	}
 
 	// Verify literal region matchers match the corresponding regexes identically.
 	for _, sample := range []string{

@@ -337,7 +337,8 @@ func PositiveTextAliases(raw string) (aliases []string, isBrand bool) {
 	return aliases, isBrand
 }
 
-// AliasPrefixExcludes returns excluded substrings that have alias as a prefix (e.g. alias="中铁建", exclude="中铁建工").
+// AliasPrefixExcludes returns excluded substrings that contain alias (e.g. prefix "中铁建"/"中铁建工"
+// or infix "海康"/"上海康", "安恒"/"西安恒").
 func AliasPrefixExcludes(alias string, excludes []string) []string {
 	if len(excludes) == 0 {
 		return nil
@@ -349,7 +350,7 @@ func AliasPrefixExcludes(alias string, excludes []string) []string {
 	var out []string
 	for _, ex := range excludes {
 		exLow := strings.ToLower(strings.TrimSpace(canon.ToHalfwidthASCII(ex)))
-		if exLow != "" && exLow != aLow && strings.HasPrefix(exLow, aLow) {
+		if exLow != "" && exLow != aLow && strings.Contains(exLow, aLow) {
 			out = append(out, ex)
 		}
 	}

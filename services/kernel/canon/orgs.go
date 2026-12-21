@@ -932,24 +932,23 @@ func ExpandOrgAliases(raw string) []string {
 	}
 	key := strings.ToLower(surface)
 	if group, ok := orgAliasGroupsByKey[key]; ok {
-		if len(group) > 0 && strings.HasSuffix(group[0], "医院") {
-			out := make([]string, 0, len(group))
-			for _, a := range group {
-				isASCII := true
-				for _, r := range a {
-					if r > 0x7f {
-						isASCII = false
-						break
-					}
+		out := make([]string, 0, len(group))
+		for _, a := range group {
+			isASCII := true
+			for _, r := range a {
+				if r > 0x7f {
+					isASCII = false
+					break
 				}
-				if !isASCII && utf8.RuneCountInString(a) <= 2 && strings.ToLower(a) != key {
-					continue
-				}
-				out = append(out, a)
 			}
-			return out
+			// Suppress ambiguous <=2-rune non-ASCII aliases when expanding a longer org name
+			// (e.g. "海康" would hit "上海康厦" via substring/CJK bigrams), except "国网" (oc_034).
+			if !isASCII && utf8.RuneCountInString(a) <= 2 && strings.ToLower(a) != key && a != "国网" {
+				continue
+			}
+			out = append(out, a)
 		}
-		return append([]string(nil), group...)
+		return out
 	}
 	if cleaned := CleanOrgName(raw); cleaned != "" {
 		out := []string{cleaned}

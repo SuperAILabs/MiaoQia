@@ -727,6 +727,11 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
     assert "中国铁建股份有限公司" not in canon.expand_org_aliases("中国中铁")
     assert "中铁" not in canon.expand_org_aliases("中国中铁股份有限公司")
     assert canon.expand_org_aliases("中铁") == ["中铁"]
+    # WS-R32-1: suppress ambiguous <=2-rune non-ASCII aliases across all alias groups (except 国网 / oc_034)
+    hik_aliases = canon.expand_org_aliases("海康威视")
+    assert "海康" not in hik_aliases and "杭州海康" in hik_aliases
+    assert "杭州海康威视数字技术股份有限公司" in canon.expand_org_aliases("海康")
+    assert "国网" in canon.expand_org_aliases("国家电网")
 
     # Systemic security_weak_current vs it_software decoupling parity
     assert canon.filter_blocked_categories(

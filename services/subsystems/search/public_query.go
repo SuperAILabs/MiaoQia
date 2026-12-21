@@ -284,28 +284,18 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 		}
 	}
 	if q.Buyer != "" {
-		buyerAliases, buyerExcludes := ExpandOrgFilterQuery(q.Buyer)
-		if len(buyerAliases) <= 1 && len(buyerExcludes) == 0 {
-			must = append(must, map[string]any{"match": map[string]any{
-				"buyer": map[string]any{"query": q.Buyer, "operator": "and"},
-			}})
-		} else {
-			should := make([]any, 0, len(buyerAliases))
-			for _, ba := range buyerAliases {
-				clause := map[string]any{"match": map[string]any{
-					"buyer": map[string]any{"query": ba, "operator": "and"},
-				}}
-				should = append(should, wrapAliasWithPrefixExcludes(clause, ba, buyerExcludes, []string{"buyer"}))
-			}
-			must = append(must, map[string]any{"bool": map[string]any{
-				"should":               should,
-				"minimum_should_match": 1,
-			}})
+		must = append(must, buildOrgFilterClause("buyer", q.Buyer))
+	}
+	for _, field := range []struct{ name, value string }{
+		{"agency", q.Agency},
+		{"project_owner", q.ProjectOwner},
+		{"single_source_supplier", q.SingleSourceSupplier},
+	} {
+		if field.value != "" {
+			must = append(must, buildOrgFilterClause(field.name, field.value))
 		}
 	}
 	for _, field := range []struct{ name, value string }{
-		{"agency", q.Agency}, {"project_owner", q.ProjectOwner},
-		{"single_source_supplier", q.SingleSourceSupplier},
 		{"funding_source", q.FundingSource},
 		{"sme_policies", q.SMEPolicy},
 	} {
@@ -329,46 +319,17 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 		nestedFilter := []any{term("winner_entries.consortium_role", q.ConsortiumRole)}
 		nestedBool := map[string]any{"filter": nestedFilter}
 		if q.Winner != "" {
-			winnerAliases, winnerExcludes := ExpandOrgFilterQuery(q.Winner)
-			should := make([]any, 0, len(winnerAliases))
-			for _, wa := range winnerAliases {
-				clause := map[string]any{"match": map[string]any{
-					"winner_entries.winner_name": map[string]any{"query": wa, "operator": "and"},
-				}}
-				should = append(should, wrapAliasWithPrefixExcludes(clause, wa, winnerExcludes, []string{"winner_entries.winner_name"}))
-			}
-			nestedBool["must"] = map[string]any{"bool": map[string]any{
-				"should":               should,
-				"minimum_should_match": 1,
-			}}
+			nestedBool["must"] = buildOrgFilterClause("winner_entries.winner_name", q.Winner)
 		}
 		filters = append(filters, map[string]any{"nested": map[string]any{
 			"path":  "winner_entries",
 			"query": map[string]any{"bool": nestedBool},
 		}})
 	} else if q.Winner != "" {
-		winnerAliases, winnerExcludes := ExpandOrgFilterQuery(q.Winner)
-		should := make([]any, 0, len(winnerAliases))
-		for _, wa := range winnerAliases {
-			clause := map[string]any{"match": map[string]any{"winners": map[string]any{"query": wa, "operator": "and"}}}
-			should = append(should, wrapAliasWithPrefixExcludes(clause, wa, winnerExcludes, []string{"winners"}))
-		}
-		must = append(must, map[string]any{"bool": map[string]any{
-			"should":               should,
-			"minimum_should_match": 1,
-		}})
+		must = append(must, buildOrgFilterClause("winners", q.Winner))
 	}
 	if q.Candidate != "" {
-		candidateAliases, candidateExcludes := ExpandOrgFilterQuery(q.Candidate)
-		should := make([]any, 0, len(candidateAliases))
-		for _, ca := range candidateAliases {
-			clause := map[string]any{"match": map[string]any{"candidates": map[string]any{"query": ca, "operator": "and"}}}
-			should = append(should, wrapAliasWithPrefixExcludes(clause, ca, candidateExcludes, []string{"candidates"}))
-		}
-		must = append(must, map[string]any{"bool": map[string]any{
-			"should":               should,
-			"minimum_should_match": 1,
-		}})
+		must = append(must, buildOrgFilterClause("candidates", q.Candidate))
 	}
 	if len(filters) > 0 {
 		query["filter"] = filters
@@ -693,6 +654,29 @@ var keywordMatchFields = []string{
 	"lot_names^2", "decision_brief^1.8", "semantic_tags^1.8",
 	"requirements^1.5", "flexible_attributes^1.2",
 	"buyer", "winners", "candidates", "scopes", "item_specs", "text",
+}
+
+func orgPhraseClause(field, value string) map[string]any {
+	return map[string]any{"match_phrase": map[string]any{field: value}}
+}
+
+func buildOrgFilterClause(field, raw string) any {
+	aliases, excludes := ExpandOrgFilterQuery(raw)
+	if len(aliases) == 0 {
+		return orgPhraseClause(field, raw)
+	}
+	if len(aliases) == 1 && len(excludes) == 0 {
+		return orgPhraseClause(field, aliases[0])
+	}
+	should := make([]any, 0, len(aliases))
+	for _, a := range aliases {
+		clause := orgPhraseClause(field, a)
+		should = append(should, wrapAliasWithPrefixExcludes(clause, a, excludes, []string{field}))
+	}
+	return map[string]any{"bool": map[string]any{
+		"should":               should,
+		"minimum_should_match": 1,
+	}}
 }
 
 func wrapAliasWithPrefixExcludes(clause map[string]any, alias string, excludes []string, fields []string) any {
