@@ -71,6 +71,18 @@ class TerminationNoticeExtractor:
         if body_term is not None and ending_type == "terminated" and body_term[0] in ("failed_bid", "voided"):
             notice_type, ending_type = "failure", body_term[0]
         explicit_lot = extract_lot_key_from_title(title_span.text)
+        if explicit_lot is None and reason_span is not None:
+            explicit_lot = extract_lot_key_from_title(reason_span.text)
+        if explicit_lot is None:
+            for b in doc.blocks:
+                if b.get("kind") == "table":
+                    continue
+                b_txt = (b.get("text") or "").strip()
+                if b_txt and (found_lot := extract_lot_key_from_title(b_txt)) is not None:
+                    # Only promote body lot hints if the body mentions a single unambiguous lot for this termination.
+                    if not re.search(r"[、,，和及与]\s*(?:第?\s*[一二三四五六七八九十\d]+\s*(?:采购包|合同包|品目包|子包|标段|标包|分包|包)|(?:采购包|合同包|品目包|子包|标段|标包|分包|包)\s*[一二三四五六七八九十\d]+)", b_txt):
+                        explicit_lot = found_lot
+                        break
         lot_key = explicit_lot or "1"
 
         ending: dict = {"ending_type": ending_type}

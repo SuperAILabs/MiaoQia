@@ -88,7 +88,7 @@ _PROJECT_STAGE_RANK = {
 _ORIG_REF_CODE_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z0-9]{2,}[A-Za-z0-9\-_/\.]{3,}[A-Za-z0-9])")
 _SEQUENCE_BATCH_RE = re.compile(r"第([0-9]+|[一二三四五六七八九十百]+)(次|批)")
 _REBID_SEQ_NUMS = frozenset({"1", "2", "3", "4", "5", "一", "二", "三", "四", "五"})
-_REBID_AFTER_RE = re.compile(r"^(?:公开)?(?:招标|采购|公示|公告|询价|磋商|谈判|比选|第[1-5一二三四五]次)")
+_REBID_AFTER_RE = re.compile(r"^(?:公开)?(?:招标|采购|公示|公告|询价|磋商|谈判|比选|更正|变更|澄清|答疑|补遗|延期|第[1-5一二三四五]次)")
 _FRAMEWORK_SHORTLIST_RE = re.compile(r"框架协议|入围结果|入围公告|入围公示")
 _LOT_NAME_STRIP_RE = re.compile(r"[\s\-—–_·:：()（）【】\[\]/／、,，。]+")
 

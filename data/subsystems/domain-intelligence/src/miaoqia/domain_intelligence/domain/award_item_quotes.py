@@ -935,6 +935,7 @@ def extract_body_item_quotes(
     ordinal = 0
 
     if nt == "award":
+        seen_quote_sigs: set[tuple[str, str, str, str, str]] = set()
         for lot in fact.get("lots") or ():
             if not isinstance(lot, dict):
                 continue
@@ -985,6 +986,16 @@ def extract_body_item_quotes(
                             is_content_dup=is_content_dup,
                         )
                         if row is not None:
+                            q_sig = (
+                                str(row.get("item_name_norm") or ""),
+                                str(row.get("brand_norm") or ""),
+                                str(row.get("model_norm") or ""),
+                                str(row.get("unit_price_cny") or row.get("total_price_cny") or ""),
+                                str(w_name or ""),
+                            )
+                            if q_sig in seen_quote_sigs:
+                                continue
+                            seen_quote_sigs.add(q_sig)
                             rows.append(row)
                             ordinal += 1
     elif nt == "contract" and isinstance(fact.get("contract"), dict):

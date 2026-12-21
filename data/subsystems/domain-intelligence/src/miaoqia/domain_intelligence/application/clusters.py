@@ -791,8 +791,14 @@ def cluster_notice(
         if ev is not None:
             matched.append((cand, ev))
 
-    # Same-source exact/near-dup marking (always preserves earlier persisted primary for stability)
-    same_src_primaries = [
+    # Same-source exact/near-dup marking (always preserves earlier persisted primary for stability).
+    # Guard against marking Round-2 / re-bid notices (二次/重发/重新采购) as content_dup of Round-1.
+    def _rebid_round_sig(raw_title: object) -> tuple[bool, str]:
+        from ..domain.lifecycle import REBID_TITLE_RE
+        m = REBID_TITLE_RE.search(str(raw_title or ""))
+        return (m is not None, m.group(0) if m else "")
+
+    raw_same_src = [
         c
         for c, ev in matched
         if c["source_id"] == rec["source_id"]
@@ -814,6 +820,22 @@ def cluster_notice(
             )
         )
     ]
+    same_src_primaries: list[dict] = []
+    if raw_same_src:
+        rec_raw_title = (fact.get("title") or {}).get("value") if isinstance(fact.get("title"), dict) else ""
+        rec_rebid_sig = _rebid_round_sig(rec_raw_title)
+        cand_fids = sorted({str(c["fact_id"]) for c in raw_same_src if c.get("fact_id")})
+        cand_titles: dict[str, str] = {}
+        if cand_fids:
+            for tr in conn.execute(
+                text("SELECT fact_id, title FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"),
+                {"fids": cand_fids},
+            ).mappings().all():
+                cand_titles[str(tr["fact_id"])] = str(tr["title"] or "")
+        same_src_primaries = [
+            c for c in raw_same_src
+            if _rebid_round_sig(cand_titles.get(str(c["fact_id"]), "")) == rec_rebid_sig
+        ]
     if same_src_primaries:
         primary = min(
             same_src_primaries,

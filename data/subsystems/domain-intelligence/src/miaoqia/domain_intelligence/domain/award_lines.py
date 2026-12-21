@@ -15,7 +15,7 @@ from miaoqia.sdk.fingerprint import extract_explicit_lot_key
 
 from .bidder_merge import BidderMergePolicy
 from .clustering import _FRAMEWORK_SHORTLIST_RE, _norm_lot_name
-from .lifecycle import MIN_VALID_PUBLISHED_AT
+from .lifecycle import MIN_VALID_PUBLISHED_AT, REBID_TITLE_RE
 from .notice_projection import (
     MAX_CNY_AMOUNT,
     _bid_entry_total_cny,
@@ -460,6 +460,8 @@ def extract_award_lines(
 
     if stage == "award":
         winning_entries: list[tuple[int, str, str | None, int, dict, list[tuple[str, str | None, str | None, bool]], Decimal | None, str | None]] = []
+        seen_lot_winners: dict[tuple[str, str, str], int] = {}
+        seen_lot_entry_pos: dict[tuple[str, str, str], tuple[list, int]] = {}
         for lot_idx, lot in enumerate(lots):
             lot_name = _text_value(lot.get("name"))
             lkey = _effective_lot_key_for_notice(
@@ -470,7 +472,6 @@ def extract_award_lines(
                 lot_name=lot_name,
             )
             lot_entries: list[tuple[int, dict, list[tuple[str, str | None, str | None, bool]], Decimal | None, str | None]] = []
-            seen_lot_winners: dict[tuple[str, str], int] = {}
 
             def _item_sig(it: dict) -> tuple[str, str, str, str]:
                 tp = it.get("total_price")
@@ -493,23 +494,26 @@ def extract_award_lines(
                 br_price = _bid_entry_total_cny(raw_entry, title, allow_emall=True, min_amount=works_floor)
                 br_price_ev = _valid_ev_ref(raw_entry.get("price")) if br_price is not None else None
                 dedup_k = (
+                    lkey,
                     (_canon.clean_org_name(members[0][0]) or members[0][0]).strip().lower(),
                     str(br_price or ""),
                 )
-                existing_pos = seen_lot_winners.get(dedup_k)
-                if existing_pos is not None:
+                existing_holder = seen_lot_entry_pos.get(dedup_k)
+                if existing_holder is not None:
+                    holder_list, existing_pos = existing_holder
                     new_items = [it for it in (raw_entry.get("awarded_items") or ()) if isinstance(it, dict)]
                     if new_items:
-                        k_idx, k_entry, k_members, k_price, k_ev = lot_entries[existing_pos]
+                        k_idx, k_entry, k_members, k_price, k_ev = holder_list[existing_pos]
                         old_items = [it for it in (k_entry.get("awarded_items") or ()) if isinstance(it, dict)]
                         seen_sigs = {_item_sig(it) for it in old_items}
                         extra_items = [it for it in new_items if _item_sig(it) not in seen_sigs]
                         if extra_items:
                             merged_entry = dict(k_entry)
                             merged_entry["awarded_items"] = old_items + extra_items
-                            lot_entries[existing_pos] = (k_idx, merged_entry, k_members, k_price, k_ev)
+                            holder_list[existing_pos] = (k_idx, merged_entry, k_members, k_price, k_ev)
                     return
                 seen_lot_winners[dedup_k] = len(lot_entries)
+                seen_lot_entry_pos[dedup_k] = (lot_entries, len(lot_entries))
                 lot_entries.append((raw_idx, raw_entry, members, br_price, br_price_ev))
 
             br_list = list(lot.get("bid_results") or ())
@@ -844,6 +848,8 @@ def extract_award_lines(
         merged_cands: dict[tuple[str, str], dict] = {}
         cand_order: list[tuple[str, str]] = []
         for lot_idx, lot in enumerate(lots):
+            if isinstance(lot.get("ending"), dict):
+                continue
             lot_name = _text_value(lot.get("name"))
             lkey = _effective_lot_key_for_notice(
                 lot.get("lot_key"),
@@ -855,6 +861,8 @@ def extract_award_lines(
             lot_cand_idx = 0
             for br_idx, br in enumerate(lot.get("bid_results") or ()):
                 if not isinstance(br, dict) or br.get("stage") != "candidate":
+                    continue
+                if br.get("is_disqualified") is True or br.get("disqualification_reason"):
                     continue
                 rank_raw = br.get("rank")
                 if isinstance(rank_raw, int) and rank_raw > 0:
@@ -1052,6 +1060,34 @@ def extract_award_lines(
             return rows
 
     # Notice-level fallback for single/summary tender and 'other' notices
+    ending_obj = fact.get("ending") if isinstance(fact.get("ending"), dict) else None
+    if notice_type in ("termination", "failure") and ending_obj is not None:
+        raw_end_lots = [str(k).strip() for k in (ending_obj.get("lot_keys") or ()) if str(k).strip()]
+        end_reason_txt = _text_value(ending_obj.get("reason")) or ""
+        if not raw_end_lots and end_reason_txt:
+            exp_r = extract_explicit_lot_key(end_reason_txt, project_code, None)
+            if exp_r and not exp_r.startswith("phase:"):
+                raw_end_lots = [exp_r]
+        if raw_end_lots:
+            eff_end_lots = sorted({canonical_lot_key(k) for k in raw_end_lots if canonical_lot_key(k)})
+            for e_idx, e_lk in enumerate(eff_end_lots):
+                rows.append(_make_row(
+                    lot_key_norm=e_lk,
+                    lot_name=None,
+                    lot_idx=e_idx,
+                    br_idx=0,
+                    member_idx=0,
+                    item_idx=0,
+                    row_budget_cny=budget_cny if e_idx == 0 else None,
+                    row_max_price_cny=max_price_cny if e_idx == 0 else None,
+                    lot_amount_cny=None,
+                    pro_rata_amount_cny=None,
+                    effective_amount_cny=None,
+                    allocation_method="unallocated",
+                    is_budget_active=False,
+                    amount_evidence_ref=None,
+                ))
+            return rows
     first_lot = lots[0] if lots else {}
     first_name = _text_value(first_lot.get("name"))
     lkey = _effective_lot_key_for_notice(
@@ -1452,7 +1488,11 @@ def _intra_stage_lot_buckets(stage_lines: list[dict]) -> dict[str, list[dict]]:
     # Disambiguate genuinely distinct single-lot sub-projects/sections within the same stage (e.g. 5-section EPC cluster)
     # when >=2 distinct fact_ids share the default slot ('1' or '1::...'), have distinct normalized lot_names (len>=6),
     # positive amounts, and are not shortlists. Persist the winning bucket key back onto row["lot_key_norm"].
-    if len(by_fact) >= 2 and not any(_FRAMEWORK_SHORTLIST_RE.search(str(r.get("lot_name") or "")) for r in default_slot_lines):
+    if (
+        len(by_fact) >= 2
+        and not any(str(r.get("stage") or "") == "other" for r in default_slot_lines)
+        and not any(_FRAMEWORK_SHORTLIST_RE.search(str(r.get("lot_name") or "")) for r in default_slot_lines)
+    ):
         per_fact_meta: list[tuple[str, str, int, tuple[str, ...]]] = []
         all_valid_sublots = True
         for fid, frows in by_fact.items():
@@ -1646,7 +1686,7 @@ def resolve_cluster_line_activity(
                 cand = f"1::{lnorm}"[:256]
                 if cand in existing_sublot_buckets:
                     r["lot_key_norm"] = cand
-                return cand
+                    return cand
         return "1"
 
     def _lot_qualifies_as_higher_stage(r: dict, lot_peers: list[dict]) -> bool:
@@ -1714,7 +1754,32 @@ def resolve_cluster_line_activity(
                 term_win_lid = str(sorted(term_win_rows, key=lambda x: str(x["line_id"]))[0]["line_id"])
                 max_non_term_dt = max((dt for dt, _ in valid_non_terms), default=None)
 
-                if max_non_term_dt is None or term_dt >= max_non_term_dt:
+                same_day_rebid_reopen = (
+                    term_dt == max_non_term_dt
+                    and any(REBID_TITLE_RE.search(str(r.get("title") or "")) for dt, r in valid_non_terms if dt == term_dt)
+                    and not any(REBID_TITLE_RE.search(str(t.get("title") or "")) for t in latest_terms)
+                )
+                same_day_untagged_guard = (
+                    term_dt == max_non_term_dt
+                    and lk == "1"
+                    and any(
+                        str(r.get("stage") or "") in ("award", "contract")
+                        and (
+                            _is_explicit_lot1_name(r.get("lot_name"))
+                            or extract_explicit_lot_key(str(r.get("title") or ""), None, None) == "1"
+                        )
+                        for dt, r in valid_non_terms
+                        if dt == term_dt
+                    )
+                    and not any(
+                        _is_explicit_lot1_name(t.get("lot_name"))
+                        or extract_explicit_lot_key(str(t.get("title") or ""), None, None) == "1"
+                        for t in latest_terms
+                    )
+                )
+                if max_non_term_dt is None or (
+                    term_dt >= max_non_term_dt and not same_day_rebid_reopen and not same_day_untagged_guard
+                ):
                     # Chronologically terminal ending: keep term_row active (stage='other') so line 1718
                     # safety net never resurrects voided awards, and deactivate all prior lot rows.
                     term_win_lids = {str(r["line_id"]) for r in term_win_rows}
@@ -1815,6 +1880,29 @@ def resolve_cluster_line_activity(
         for r in term_rows:
             if r.get("superseded_reason") == "reopened_next_round" and not r.get("superseded_by_line_id"):
                 r["superseded_by_line_id"] = rep_win_lid
+
+    # Post-Step-2 guard: never leave >1 normal (non-terminal) stage='other' row project-active in one cluster.
+    active_other_normal = [
+        r for r in non_dup
+        if r["is_project_active"]
+        and r["stage"] == "other"
+        and str(r.get("notice_type") or "") not in ("termination", "failure")
+    ]
+    if len(active_other_normal) > 1:
+        by_other_f: dict[str, list[dict]] = {}
+        for r in active_other_normal:
+            by_other_f.setdefault(str(r["fact_id"]), []).append(r)
+        if len(by_other_f) > 1:
+            keep_fid = _best_fact_id(by_other_f)
+            keep_lid = str(sorted(by_other_f[keep_fid], key=lambda x: str(x["line_id"]))[0]["line_id"])
+            for fid, frows in by_other_f.items():
+                if fid == keep_fid:
+                    continue
+                for r in frows:
+                    r["is_project_active"] = False
+                    r["is_stage_active"] = False
+                    r["superseded_reason"] = "same_stage_duplicate"
+                    r["superseded_by_line_id"] = keep_lid
 
     if non_dup and not any(r["is_project_active"] for r in non_dup):
         # Defensive safety net: never leave a non-dup cluster with 0 project-active lines.

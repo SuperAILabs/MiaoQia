@@ -451,7 +451,7 @@ def find_multilot_award_conservation_violations(
                         else:
                             non_all_sum += dv
                             non_all_priced_cnt += 1
-                if all_cny and non_all_priced_cnt >= 2 and all_key_val > 0 and non_all_sum > 0:
+                if all_cny and non_all_priced_cnt >= 1 and all_key_val > 0 and non_all_sum > 0:
                     dup_tol = max(Decimal("1.0"), non_all_sum * Decimal("0.01"))
                     if abs(all_key_val - non_all_sum) <= dup_tol:
                         violations.append({

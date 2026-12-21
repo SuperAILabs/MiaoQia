@@ -2083,3 +2083,89 @@ def test_ws1_post_award_termination_and_reopen_round_supersession():
     assert by_fid4[f_fail3["id"]]["is_stage_active"] is True
     assert by_fid4[f_t2["id"]]["is_project_active"] is True
     assert len({r["fact_id"] for r in res4 if r["stage"] == "other" and r["is_stage_active"]}) == 1
+
+
+def test_ws_r32_3_lifecycle_rebid_lot_overlap_and_sku_cartesian():
+    from miaoqia.domain_intelligence.application.projects import _pick_project_award_amount
+    from miaoqia.domain_intelligence.domain.award_item_quotes import extract_body_item_quotes
+
+    same_day = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
+    # 1) Same-day rebid tie-break: failure (Round-1) + 重新采购 (Round-2) on same date -> Round-2 wins
+    f_fail = _base_fact(notice_type="failure", title="某设备采购项目流标公告")
+    f_r2 = _base_fact(notice_type="tender", title="某设备采购项目重新采购公告", budget="500000")
+    l_fail = [{**r, "published_at": same_day, "observed_at": same_day, "title": f_fail["title"]["value"]} for r in extract_award_lines(f_fail, source_id="zhejiang-ggzy", cluster_id="pcl_sd_r2")]
+    l_r2 = [{**r, "published_at": same_day, "observed_at": same_day, "title": f_r2["title"]["value"]} for r in extract_award_lines(f_r2, source_id="zhejiang-ggzy", cluster_id="pcl_sd_r2")]
+    res_r2 = resolve_cluster_line_activity([*l_fail, *l_r2])
+    by_f = {r["fact_id"]: r for r in res_r2}
+    assert by_f[f_r2["id"]]["is_project_active"] is True
+    assert by_f[f_fail["id"]]["is_project_active"] is False
+    assert by_f[f_fail["id"]]["superseded_reason"] == "reopened_next_round"
+
+    # 2) Same-day untagged fallback-'1' failure must NOT kill explicit 01包 award
+    ev_w = ids.new("ev")
+    f_aw1 = _base_fact(
+        notice_type="award",
+        title="某设备采购项目01包中标结果公告",
+        lots=[{
+            "lot_key": "1",
+            "name": {"value": "第1包", "prov": {"evidence_ref": ev_w}},
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "price_kind": "total",
+                "bidder": {"name_raw": "甲公司", "prov": {"evidence_ref": ev_w}},
+                "price": {"value": "300000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+            }],
+        }],
+    )
+    l_aw1 = [{**r, "published_at": same_day, "observed_at": same_day, "title": f_aw1["title"]["value"]} for r in extract_award_lines(f_aw1, source_id="zhejiang-ggzy", cluster_id="pcl_sd_lot1")]
+    l_untag = [{**r, "published_at": same_day, "observed_at": same_day, "title": "某设备采购项目废标公告"} for r in extract_award_lines(f_fail, source_id="zhejiang-ggzy", cluster_id="pcl_sd_lot1")]
+    res_lot1 = {r["fact_id"]: r for r in resolve_cluster_line_activity([*l_aw1, *l_untag])}
+    assert res_lot1[f_aw1["id"]]["is_project_active"] is True
+
+    # 3) _pick_project_award_amount ignores lot='all' when named priced lot exists (no 2x overlap)
+    aw_sum = _pick_project_award_amount([], [
+        {"lot_key": "1", "award_amount": {"value": "100000", "currency": "CNY", "prov": {"evidence_ref": ev_w, "method": "rule", "confidence": 0.9, "extractor": "test@1"}}},
+        {"lot_key": "all", "award_amount": {"value": "100000", "currency": "CNY", "prov": {"evidence_ref": ev_w, "method": "rule", "confidence": 0.9, "extractor": "test@1"}}},
+    ])
+    assert aw_sum is not None and aw_sum["value"] == "100000"
+
+    # 4) Cartesian SKU clone across lots deduplicated within a single award notice
+    shared_item = {
+        "name": {"value": "彩超机", "prov": {"evidence_ref": ev_w}},
+        "brand": {"value": "迈瑞", "prov": {"evidence_ref": ev_w}},
+        "model": {"value": "Resona 7", "prov": {"evidence_ref": ev_w}},
+        "quantity": 1,
+        "unit_price": {"value": "800000", "currency": "CNY", "prov": {"evidence_ref": ev_w}},
+    }
+    f_cart = _base_fact(
+        notice_type="award",
+        title="某医院彩超采购中标公告",
+        lots=[
+            {"lot_key": "1", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲公司", "prov": {"evidence_ref": ev_w}}, "awarded_items": [shared_item]}]},
+            {"lot_key": "2", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲公司", "prov": {"evidence_ref": ev_w}}, "awarded_items": [shared_item]}]},
+        ],
+    )
+    qrows = extract_body_item_quotes(f_cart, fact_version=1, source_id="zhejiang-ggzy", cluster_id="pcl_cart", snapshot_ref="snp_" + "0"*26, revision_ref="exr_" + "0"*26)
+    assert len(qrows) == 1
+
+    # 5) ending.lot_keys emitted by termination/failure fallback
+    f_term_lots = _base_fact(notice_type="failure", title="某项目部分包件流标公告")
+    f_term_lots["ending"] = {"ending_type": "failed_bid", "lot_keys": ["2", "4"]}
+    t_rows = extract_award_lines(f_term_lots, source_id="zhejiang-ggzy", cluster_id="pcl_tl")
+    assert sorted(r["lot_key_norm"] for r in t_rows) == ["2", "4"]
+
+    # 6) Disqualified candidate skipped in award_lines extraction
+    f_disq = _base_fact(
+        notice_type="candidate",
+        title="某项目候选人公示",
+        lots=[{
+            "lot_key": "1",
+            "bid_results": [
+                {"stage": "candidate", "rank": 1, "is_disqualified": True, "bidder": {"name_raw": "废标公司", "prov": {"evidence_ref": ev_w}}},
+                {"stage": "candidate", "rank": 2, "bidder": {"name_raw": "合格公司", "prov": {"evidence_ref": ev_w}}},
+            ],
+        }],
+    )
+    c_rows = extract_award_lines(f_disq, source_id="zhejiang-ggzy", cluster_id="pcl_disq")
+    assert [r["winner_name"] for r in c_rows] == ["合格公司"]

@@ -188,21 +188,27 @@ def run_boq_parse_batch(
         winner_ev = None
         lk_norm = "1"
         if nt == "award":
+            uniq_winners: list[tuple[str, str, str | None, str | None]] = []
+            seen_uw: set[tuple[str, str]] = set()
             for lot in fact_in.get("lots") or ():
                 if not isinstance(lot, dict):
                     continue
-                lk_norm = canonical_lot_key(lot.get("lot_key"))
+                l_norm = canonical_lot_key(lot.get("lot_key"))
                 for br in list(lot.get("bid_results") or ()) + list(lot.get("winners") or ()):
                     if isinstance(br, dict) and br.get("is_winner") is True:
                         bo = br.get("bidder") if isinstance(br.get("bidder"), dict) else {}
                         wn = _safe_org_names(bo)
-                        if wn:
-                            winner_name = wn[0]
-                            winner_org_id = (bo.get("org_id") or "").strip() or None
-                            winner_ev = _valid_ev_ref(bo)
-                            break
-                if winner_name:
-                    break
+                        if wn and (l_norm, wn[0]) not in seen_uw:
+                            seen_uw.add((l_norm, wn[0]))
+                            uniq_winners.append((l_norm, wn[0], (bo.get("org_id") or "").strip() or None, _valid_ev_ref(bo)))
+            if len(uniq_winners) == 1:
+                lk_norm, winner_name, winner_org_id, winner_ev = uniq_winners[0]
+            elif len(uniq_winners) > 1:
+                # Never bind multi-lot/multi-winner BoQ SKUs arbitrarily to the first lot or first winner.
+                lk_norm = "all"
+                winner_name = None
+                winner_org_id = None
+                winner_ev = None
         elif nt == "contract" and isinstance(fact_in.get("contract"), dict):
             supp = fact_in["contract"].get("supplier") or {}
             sn = _safe_org_names(supp)

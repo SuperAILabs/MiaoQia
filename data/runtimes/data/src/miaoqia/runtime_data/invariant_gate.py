@@ -137,6 +137,7 @@ _EXTREME_SLICES: tuple[tuple[str, dict[str, Any]], ...] = (
     ("security_weak_current", {"category": "security_weak_current"}),
     ("works", {"procurement_category": "works"}),
     ("goods", {"procurement_category": "goods"}),
+    ("services", {"procurement_category": "services"}),
 )
 
 
@@ -3418,6 +3419,121 @@ def check_inv09_extreme_values(
                         f"search budget_cny={s_bud:.2f} != dossier budget={d_bud:.2f}",
                         rec,
                     )
+
+    # (e) Structural lifecycle & project-level invariants (WS-R32-3)
+    al_filter_sql, al_filter_params = _active_source_filter(excluded_sources, alias="al")
+    with dom_db.read() as conn:
+        dup_active_rows = conn.execute(
+            text(f"""
+                SELECT al.project_id, al.lot_key_norm, al.winner_name, al.effective_amount_cny,
+                       count(DISTINCT al.fact_id)::bigint AS fid_cnt
+                FROM dom_award_lines al
+                WHERE al.is_project_active = true
+                  AND al.stage IN ('award', 'contract')
+                  AND al.project_id IS NOT NULL
+                  AND al.winner_name IS NOT NULL AND al.winner_name <> ''
+                  AND al.effective_amount_cny IS NOT NULL
+                  AND {al_filter_sql}
+                GROUP BY al.project_id, al.lot_key_norm, al.winner_name, al.effective_amount_cny
+                HAVING count(DISTINCT al.fact_id) > 1
+                LIMIT 20
+            """),
+            al_filter_params,
+        ).mappings().all()
+        for dr in dup_active_rows:
+            _add_violation(
+                "dup_active_winner",
+                str(dr["project_id"]),
+                f"lot={dr['lot_key_norm']} winner={dr['winner_name']} amt={dr['effective_amount_cny']} fids={dr['fid_cnt']}",
+                dict(dr),
+            )
+
+        dual_other_rows = conn.execute(
+            text(f"""
+                SELECT al.project_id, count(DISTINCT al.fact_id)::bigint AS fid_cnt
+                FROM dom_award_lines al
+                WHERE al.is_project_active = true
+                  AND al.stage = 'other'
+                  AND al.notice_type NOT IN ('termination', 'failure')
+                  AND al.project_id IS NOT NULL
+                  AND {al_filter_sql}
+                GROUP BY al.project_id
+                HAVING count(DISTINCT al.fact_id) > 1
+                LIMIT 20
+            """),
+            al_filter_params,
+        ).mappings().all()
+        for dr in dual_other_rows:
+            _add_violation(
+                "dual_other_stage_active",
+                str(dr["project_id"]),
+                f"project has {dr['fid_cnt']} active non-terminal stage='other' notices",
+                dict(dr),
+            )
+
+        disq_cand_rows = conn.execute(
+            text("""
+                SELECT p.id AS project_id
+                FROM dom_proc_projects p
+                WHERE p.lots IS NOT NULL
+                  AND jsonb_typeof(p.lots) = 'array'
+                  AND EXISTS (
+                      SELECT 1
+                      FROM jsonb_array_elements(p.lots) AS l,
+                           jsonb_array_elements(COALESCE(l->'candidates', '[]'::jsonb)) AS c
+                      WHERE jsonb_typeof(c) = 'object'
+                        AND COALESCE((c->>'is_disqualified')::boolean, false) = true
+                  )
+                LIMIT 20
+            """),
+        ).mappings().all()
+        for dr in disq_cand_rows:
+            _add_violation(
+                "active_disqualified_candidate",
+                str(dr["project_id"]),
+                "disqualified candidate surfaced in active project lot candidates",
+                dict(dr),
+            )
+
+        lot_overlap_rows = conn.execute(
+            text("""
+                WITH lot_amts AS (
+                    SELECT p.id AS project_id,
+                           lower(trim(COALESCE(l->>'lot_key', ''))) AS lk,
+                           CASE
+                               WHEN (l->'award_amount'->>'value') ~ '^[0-9]+(\\.[0-9]+)?$'
+                               THEN (l->'award_amount'->>'value')::numeric
+                               ELSE 0::numeric
+                           END AS aw_val
+                    FROM dom_proc_projects p,
+                         jsonb_array_elements(COALESCE(p.lots, '[]'::jsonb)) AS l
+                    WHERE jsonb_typeof(p.lots) = 'array'
+                      AND COALESCE(l->'award_amount'->>'currency', 'CNY') IN ('', 'CNY')
+                ),
+                agg AS (
+                    SELECT project_id,
+                           sum(aw_val) FILTER (WHERE lk = 'all') AS all_val,
+                           sum(aw_val) FILTER (WHERE lk <> 'all') AS named_sum,
+                           count(*) FILTER (WHERE lk <> 'all' AND aw_val > 0) AS named_cnt
+                    FROM lot_amts
+                    WHERE aw_val > 0
+                    GROUP BY project_id
+                )
+                SELECT project_id, all_val, named_sum
+                FROM agg
+                WHERE all_val > 0
+                  AND named_cnt >= 1
+                  AND abs(all_val - named_sum) <= GREATEST(1.0, named_sum * 0.01)
+                LIMIT 20
+            """),
+        ).mappings().all()
+        for dr in lot_overlap_rows:
+            _add_violation(
+                "lot1_all_double_count",
+                str(dr["project_id"]),
+                f"lot=all ({dr['all_val']}) overlaps named lot sum ({dr['named_sum']})",
+                dict(dr),
+            )
 
     passed = not gw_errors and not violations
     return {

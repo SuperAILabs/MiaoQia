@@ -14,7 +14,7 @@ from miaoqia.sdk.title_parser import is_ancillary_utility_sublot_title
 from .project_lots import LotKeyCanonicalizer
 
 RESULT_AMEND_TITLE_RE = re.compile(r"(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告")
-REBID_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重招|再次")
+REBID_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重新采购|重招|重发|再次")
 MIN_VALID_PUBLISHED_AT = datetime(2010, 1, 1, tzinfo=timezone.utc)
 
 ACTIVE_REOPEN_TYPES = frozenset({

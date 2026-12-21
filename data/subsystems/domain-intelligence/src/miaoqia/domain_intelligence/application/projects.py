@@ -339,7 +339,7 @@ _is_valid_lot_name = LotKeyCanonicalizer.is_valid_lot_name
 _is_confirmed_notice_lot = LotKeyCanonicalizer.is_confirmed_notice_lot
 
 
-_REBID_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重招|再次")
+_REBID_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重新采购|重招|重发|再次")
 _ACTIVE_REOPEN_TYPES = frozenset({
     "tender", "prequalification", "inquiry", "consultation",
     "negotiation", "single_source", "framework", "price_limit",
@@ -352,10 +352,10 @@ _TENDER_STAGE_TYPES = frozenset({
 _LOT_ID_RE = re.compile(r"^lot_[0-9A-HJKMNP-TV-Z]{26}$")
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _LOT_SEG_PATTERNS = (
-    re.compile(r"第\s*([一二三四五六七八九十0-9]+)\s*(?:标段|标包|分包|包件|标项|包)"),
-    re.compile(r"(?<![总承打包A-Za-z0-9])(?:标段|标包|分包|包件|标项|(?<![总承打])包)\s*([0-9A-Za-z一二三四五六七八九十]+)"),
-    re.compile(r"[（(]\s*([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段?|包)\s*[）)]"),
-    re.compile(r"(?<![一二三四五六七八九十0-9A-Za-z总承打_-])([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:标段|标包|包(?![装括含退换修服务期]))"),
+    re.compile(r"第\s*([一二三四五六七八九十0-9]+)\s*(?:采购包|合同包|品目包|子包|标段|标包|分包|包件|标项|包)"),
+    re.compile(r"(?<![总承打包A-Za-z0-9])(?:采购包|合同包|品目包|子包|标段|标包|分包|包件|标项|(?<![总承打])包)\s*([0-9A-Za-z一二三四五六七八九十]+)"),
+    re.compile(r"[（(]\s*([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:采购包|合同包|品目包|子包|标段?|包)\s*[）)]"),
+    re.compile(r"(?<![一二三四五六七八九十0-9A-Za-z总承打_-])([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:采购包|合同包|品目包|子包|标段|标包|包(?![装括含退换修服务期]))"),
 )
 _LOT_PHASE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)期(?![限满货刊])")
 _LOT_ZONE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)\s*片区|片区\s*([一二三四五六七八九十0-9]+)")
@@ -470,6 +470,8 @@ def _extract_subproject_stems(round_members: list[dict]) -> dict[str, str]:
     by_prefix: dict[str, list[tuple[str, str]]] = {}
     unsplit_single: list[tuple[str, str]] = []
     for m in round_members:
+        if m.get("notice_type") in ("amendment", "clarification"):
+            continue
         m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
         if len(m_lots) != 1:
             continue
@@ -758,8 +760,12 @@ def _merge_lot_member_fields(
         and sc["category"].get("code") in ("medical_equipment", "medical_consumables")
         for sc in (m.get("subject_categories") or ())
     )
+    if isinstance(l.get("ending"), dict):
+        return
     for br in l.get("bid_results") or ():
         if not isinstance(br, dict):
+            continue
+        if br.get("is_disqualified") is True or br.get("disqualification_reason"):
             continue
         br = _scrub_bid_result_entry(br, is_medical=is_med_member)
         bidder_name = ((br.get("bidder") or {}).get("name_raw") or "").strip()
@@ -966,6 +972,8 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
     single_lot_discs: dict[str, str] = {}
     any_multi_lot = False
     for m in round_members:
+        if m.get("notice_type") in ("amendment", "clarification"):
+            continue
         m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
         if len(m_lots) > 1:
             any_multi_lot = True
@@ -1077,6 +1085,8 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
     unconfirmed_single_lots: list[tuple[dict, dict]] = []
     canon_to_gkey: dict[str, str] = {}
     for m in round_members:
+        if m.get("notice_type") in ("amendment", "clarification"):
+            continue
         m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
         disc = single_lot_discs.get(m["id"])
         seen_ckeys_in_notice: set[str] = set()
@@ -1805,11 +1815,18 @@ def _pick_project_budget(
 
 def _pick_project_award_amount(round_main: list[dict], merged_lots: list[dict]) -> dict | None:
     if merged_lots:
+        has_named_priced = any(
+            str(l.get("lot_key") or "").strip().lower() != "all"
+            and isinstance(l.get("award_amount"), dict)
+            for l in merged_lots
+        )
         lot_awards: list[dict] = []
         seen_multi_winner_sigs: set[frozenset[tuple[str, str]]] = set()
         for l in merged_lots:
             aw = l.get("award_amount")
             if not isinstance(aw, dict):
+                continue
+            if has_named_priced and str(l.get("lot_key") or "").strip().lower() == "all":
                 continue
             if len(merged_lots) >= 2:
                 sig = frozenset(

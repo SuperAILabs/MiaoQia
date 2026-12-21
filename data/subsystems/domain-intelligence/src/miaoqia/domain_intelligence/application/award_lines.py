@@ -93,14 +93,16 @@ def recompute_cluster_award_lines(
     AwardLineProjectSyncService.reconcile_cluster_project_metadata(conn, cluster_id)
     rows = conn.execute(
         text("""
-            SELECT line_id, fact_id, source_id, notice_type, cluster_id, is_content_dup,
-                   lot_key_norm, lot_name, stage, stage_rank,
-                   is_stage_active, is_project_active, is_budget_active,
-                   superseded_by_line_id, superseded_reason,
-                   winner_name, is_lead, budget_cny, max_price_cny,
-                   lot_amount_cny, pro_rata_amount_cny, effective_amount_cny, published_at
-            FROM dom_award_lines
-            WHERE cluster_id = :cid
+            SELECT a.line_id, a.fact_id, a.source_id, a.notice_type, a.cluster_id, a.is_content_dup,
+                   a.lot_key_norm, a.lot_name, a.stage, a.stage_rank,
+                   a.is_stage_active, a.is_project_active, a.is_budget_active,
+                   a.superseded_by_line_id, a.superseded_reason,
+                   a.winner_name, a.is_lead, a.budget_cny, a.max_price_cny,
+                   a.lot_amount_cny, a.pro_rata_amount_cny, a.effective_amount_cny, a.published_at,
+                   n.title, n.first_observed_at AS observed_at
+            FROM dom_award_lines a
+            LEFT JOIN dom_proc_notices_current n ON n.fact_id = a.fact_id
+            WHERE a.cluster_id = :cid
         """),
         {"cid": cluster_id},
     ).mappings().all()
