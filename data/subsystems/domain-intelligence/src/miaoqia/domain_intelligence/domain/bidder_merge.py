@@ -265,6 +265,7 @@ class BidderMergePolicy:
         *,
         is_flattened_default_award: bool = False,
         source_stage: str = "award",
+        source_notice_id: str | None = None,
     ) -> None:
         bidder_name = ((incoming.get("bidder") or {}).get("name_raw") or "").strip()
         norm_w_key = cls.canonical_lead_org_key(
@@ -272,6 +273,9 @@ class BidderMergePolicy:
             has_consortium=bool(incoming.get("consortium_members")),
         )
         candidate = dict(incoming)
+        eff_src_nid = source_notice_id or str(candidate.get("_source_notice_id") or "")
+        if eff_src_nid:
+            candidate["_source_notice_id"] = eff_src_nid
         if not cls.has_usable_total_price(candidate) and candidate.get("price") is None:
             if derived := cls.derive_explicit_awarded_items_price(candidate):
                 candidate["price"] = derived
@@ -279,10 +283,36 @@ class BidderMergePolicy:
         existing_idx = index_by_key.get(norm_w_key) if norm_w_key else None
         inc_prio = _WINNER_STAGE_PRIORITY.get(source_stage, 2)
         if existing_idx is not None:
-            prev_prio = _WINNER_STAGE_PRIORITY.get(str(winners[existing_idx].get("_source_stage") or "award"), 2)
+            prev = winners[existing_idx]
+            prev_src_nid = str(prev.get("_source_notice_id") or "")
+            prev_stage = str(prev.get("_source_stage") or "award")
+            if eff_src_nid and prev_src_nid == eff_src_nid and source_stage == prev_stage == "award":
+                prev_dec = _positive_cny_decimal(prev.get("price")) if cls.has_usable_total_price(prev) else None
+                inc_dec = _positive_cny_decimal(candidate.get("price")) if cls.has_usable_total_price(candidate) else None
+                if prev_dec is not None and inc_dec is not None and prev_dec != inc_dec:
+                    quote_key = f"{norm_w_key}|{_format_decimal_str(inc_dec)}"
+                    if quote_key in index_by_key:
+                        qidx = index_by_key[quote_key]
+                        updated, changed = cls._merge_entry_fields(
+                            winners[qidx],
+                            candidate,
+                            allow_rank_upgrade=False,
+                            incoming_supersedes_price=False,
+                        )
+                        if changed:
+                            winners[qidx] = updated
+                        return
+                    candidate["_source_stage"] = source_stage
+                    candidate["_source_notice_id"] = eff_src_nid
+                    index_by_key[quote_key] = len(winners)
+                    if is_flattened_default_award:
+                        flat_indices.add(len(winners))
+                    winners.append(candidate)
+                    return
+            prev_prio = _WINNER_STAGE_PRIORITY.get(prev_stage, 2)
             supersedes_price = inc_prio > prev_prio
             updated, changed = cls._merge_entry_fields(
-                winners[existing_idx],
+                prev,
                 candidate,
                 allow_rank_upgrade=False,
                 incoming_supersedes_price=supersedes_price,
@@ -298,10 +328,16 @@ class BidderMergePolicy:
             return
         win_seen.add(br_key)
         candidate["_source_stage"] = source_stage
+        new_idx = len(winners)
         if norm_w_key:
-            index_by_key[norm_w_key] = len(winners)
+            index_by_key[norm_w_key] = new_idx
+            if cls.has_usable_total_price(candidate):
+                c_dec = _positive_cny_decimal(candidate.get("price"))
+                if c_dec is not None:
+                    quote_key = f"{norm_w_key}|{_format_decimal_str(c_dec)}"
+                    index_by_key.setdefault(quote_key, new_idx)
         if is_flattened_default_award:
-            flat_indices.add(len(winners))
+            flat_indices.add(new_idx)
         winners.append(candidate)
 
     @classmethod
@@ -405,11 +441,11 @@ class BidderMergePolicy:
 
     @staticmethod
     def strip_internal_winner_keys(winners: list[dict]) -> list[dict]:
-        """Remove private merge metadata (_source_stage) before emitting contract JSON."""
+        """Remove private merge metadata (_source_stage, _source_notice_id) before emitting contract JSON."""
         out: list[dict] = []
         for w in winners:
-            if "_source_stage" in w:
-                out.append({k: v for k, v in w.items() if k != "_source_stage"})
+            if "_source_stage" in w or "_source_notice_id" in w:
+                out.append({k: v for k, v in w.items() if k not in ("_source_stage", "_source_notice_id")})
             else:
                 out.append(w)
         return out

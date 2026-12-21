@@ -865,6 +865,7 @@ def _merge_lot_member_fields(
                 entry["_flat_win_indices"],
                 br,
                 is_flattened_default_award=is_flattened_default_award,
+                source_notice_id=m["id"],
             )
     if isinstance(m.get("award_amount"), dict) and not _is_implausible_cny_money(m["award_amount"]) and entry["_notice_award"] is None:
         entry["_notice_award"] = m["award_amount"]
@@ -1671,10 +1672,13 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 if (pair := _win_dedupe_pair(w)) is not None
             }
             if other_pairs:
+                before_cnt = len(fentry["_winners"])
                 fentry["_winners"] = [
                     w for idx, w in enumerate(fentry["_winners"])
                     if not (idx in flat_idxs and _win_dedupe_pair(w) in other_pairs)
                 ]
+                if before_cnt > 0 and not fentry["_winners"]:
+                    fentry["_notice_award"] = None
 
         # Repeated multi-winner broadcast suppression: when >=2 separate single-lot award notices
         # embed the identical multi-winner table, disambiguate via candidates or collapse once into k:all.
@@ -5190,6 +5194,65 @@ def _synth_project_members(members: list[dict]) -> list[dict]:
     return active_members if active_members and len(active_members) < len(members) else members
 
 
+def _attach_portal_published_dates(
+    conn,
+    members: list[dict],
+    *,
+    revision=None,
+    notice_id: str | None = None,
+) -> list[dict]:
+    """Attach portal_list publication dates as transient _portal_published_at on undated members only."""
+    undated_ids = sorted({
+        m["id"]
+        for m in members
+        if isinstance(m, dict) and _valid_pub_dt(m) is None and isinstance(m.get("id"), str)
+    })
+    if not undated_ids:
+        return members
+    portal_map: dict[str, datetime] = {}
+    rows = conn.execute(
+        text("""
+            SELECT fact_id, published_at
+            FROM dom_proc_notices_current
+            WHERE fact_id = ANY(:fids)
+              AND published_at_source = 'portal_list'
+              AND published_at IS NOT NULL
+        """),
+        {"fids": undated_ids},
+    ).all()
+    for r in rows:
+        dt = r.published_at
+        if isinstance(dt, datetime):
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            portal_map[str(r.fact_id)] = dt
+    if notice_id and notice_id in undated_ids and notice_id not in portal_map and revision is not None:
+        rev_pub = getattr(revision, "published_on", None)
+        if rev_pub is not None:
+            try:
+                from datetime import date as _date
+                if isinstance(rev_pub, datetime):
+                    d_obj = rev_pub.date()
+                elif isinstance(rev_pub, _date):
+                    d_obj = rev_pub
+                else:
+                    d_obj = _date.fromisoformat(str(rev_pub).strip()[:10])
+                portal_map[notice_id] = datetime(
+                    d_obj.year, d_obj.month, d_obj.day, tzinfo=timezone(timedelta(hours=8))
+                ).astimezone(timezone.utc)
+            except (TypeError, ValueError):
+                pass
+    if not portal_map:
+        return members
+    out: list[dict] = []
+    for m in members:
+        if isinstance(m, dict) and (pdt := portal_map.get(str(m.get("id") or ""))) is not None:
+            out.append({**m, "_portal_published_at": pdt.isoformat()})
+        else:
+            out.append(m)
+    return out
+
+
 def _write_project(
     conn,
     revision,
@@ -5205,8 +5268,14 @@ def _write_project(
     extra_derivation_key: object = None,
 ):
     """唯一采购投影写入原语；refs是同次写入deps的公开投影。"""
+    members = _attach_portal_published_dates(
+        conn,
+        list({m["id"]: m for m in [*members, notice]}.values()),
+        revision=revision,
+        notice_id=notice["id"],
+    )
     members = sorted(
-        {m["id"]: m for m in [*members, notice]}.values(),
+        members,
         key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
     )
     synth_members = _synth_project_members(members)

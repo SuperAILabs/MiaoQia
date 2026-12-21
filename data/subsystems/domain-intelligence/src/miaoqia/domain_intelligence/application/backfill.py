@@ -712,7 +712,8 @@ def refresh_projects(
             pids = [r.id for r in proj_rows]
             dep_rows = conn.execute(
                 text("""
-                    SELECT cur.project_id, mv.content AS member_content
+                    SELECT cur.project_id, mv.content AS member_content,
+                           cur.published_at_source, cur.published_at AS cur_published_at
                     FROM dom_proc_notices_current cur
                     JOIN dom_facts mf ON mf.id = cur.fact_id
                     JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
@@ -730,7 +731,17 @@ def refresh_projects(
 
         members_by_pid: dict[str, list[dict]] = {}
         for dep in dep_rows:
-            members_by_pid.setdefault(dep.project_id, []).append(dep.member_content)
+            mc = dep.member_content
+            if (
+                dep.published_at_source == "portal_list"
+                and isinstance(dep.cur_published_at, datetime)
+                and isinstance(mc, dict)
+            ):
+                pdt = dep.cur_published_at
+                if pdt.tzinfo is None:
+                    pdt = pdt.replace(tzinfo=timezone.utc)
+                mc = {**mc, "_portal_published_at": pdt.isoformat()}
+            members_by_pid.setdefault(dep.project_id, []).append(mc)
 
         candidates = []
         ref_ids: set[str] = set()
@@ -761,9 +772,9 @@ def refresh_projects(
                     {"p": row.id, "v": prev["version"]},
                 ).scalar_one_or_none() is not None:
                     continue
-                members_now = conn.execute(
+                members_raw = conn.execute(
                     text("""
-                        SELECT mv.content
+                        SELECT mv.content, cur.published_at_source, cur.published_at AS cur_published_at
                         FROM dom_proc_notices_current cur
                         JOIN dom_facts mf ON mf.id = cur.fact_id
                         JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
@@ -774,19 +785,32 @@ def refresh_projects(
                           )
                     """),
                     {"pid": row.id},
-                ).scalars().all()
-                changed, selected = _project_needs_refresh(prev, list(members_now), row.id)
+                ).all()
+                members_now: list[dict] = []
+                for mr in members_raw:
+                    mc = mr.content
+                    if (
+                        mr.published_at_source == "portal_list"
+                        and isinstance(mr.cur_published_at, datetime)
+                        and isinstance(mc, dict)
+                    ):
+                        pdt = mr.cur_published_at
+                        if pdt.tzinfo is None:
+                            pdt = pdt.replace(tzinfo=timezone.utc)
+                        mc = {**mc, "_portal_published_at": pdt.isoformat()}
+                    members_now.append(mc)
+                changed, selected = _project_needs_refresh(prev, members_now, row.id)
                 if not changed or selected is None:
                     continue
                 rev = revisions.get(selected["revision_ref"])
                 if rev is None:
                     continue
                 project = _write_project(
-                    conn, rev, selected, row.id, list(members_now), prev, row.source_id, row.source_key,
+                    conn, rev, selected, row.id, members_now, prev, row.source_id, row.source_key,
                 )
                 active_project = project or prev
                 if active_project:
-                    _sync_notices_current_project(conn, row.id, active_project, members=list(members_now))
+                    _sync_notices_current_project(conn, row.id, active_project, members=members_now)
                 if project:
                     updated += 1
                     if prev.get("stage") != project["stage"]:

@@ -1616,15 +1616,63 @@ def resolve_cluster_line_activity(
             return (stg, "terminal")
         return (stg, "normal")
 
+    def _row_valid_pub_dt(r: dict) -> datetime | None:
+        pub_raw = r.get("published_at")
+        pub_dt = pub_raw if isinstance(pub_raw, datetime) else _instant_dt(pub_raw)
+        if pub_dt is None:
+            return None
+        if pub_dt.tzinfo is None:
+            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+        obs_raw = r.get("observed_at")
+        obs_dt = obs_raw if isinstance(obs_raw, datetime) else _instant_dt(obs_raw)
+        if obs_dt is not None and obs_dt.tzinfo is None:
+            obs_dt = obs_dt.replace(tzinfo=timezone.utc)
+        if pub_dt >= MIN_VALID_PUBLISHED_AT and (obs_dt is None or pub_dt <= obs_dt + timedelta(hours=24)):
+            return pub_dt
+        return None
+
+    term_dts = [
+        dt
+        for r in eligible
+        if _stage_group_key(r) == ("other", "terminal") and (dt := _row_valid_pub_dt(r)) is not None
+    ]
+    non_term_dts = [
+        dt
+        for r in eligible
+        if _stage_group_key(r)[1] == "normal"
+        and r.get("stage") in ("tender", "candidate", "award", "contract")
+        and (dt := _row_valid_pub_dt(r)) is not None
+    ]
+
     non_dup: list[dict] = []
     by_eligible_stage: dict[tuple[str, str], list[dict]] = {}
     for r in eligible:
         by_eligible_stage.setdefault(_stage_group_key(r), []).append(r)
-    for stg_eligible in by_eligible_stage.values():
+    for (stg, stg_kind), stg_eligible in by_eligible_stage.items():
         if any(not r.get("is_content_dup") for r in stg_eligible):
+            max_nondup_dt = max(
+                (dt for r in stg_eligible if not r.get("is_content_dup") and (dt := _row_valid_pub_dt(r)) is not None),
+                default=None,
+            )
             for r in stg_eligible:
                 if r.get("is_content_dup"):
-                    r["superseded_reason"] = "content_dup"
+                    r_dt = _row_valid_pub_dt(r)
+                    is_newer_round = False
+                    if r_dt is not None:
+                        if stg_kind == "normal" and stg in ("tender", "candidate", "award", "contract"):
+                            is_newer_round = any(
+                                r_dt > t_term and (max_nondup_dt is None or max_nondup_dt <= t_term)
+                                for t_term in term_dts
+                            )
+                        elif (stg, stg_kind) == ("other", "terminal"):
+                            is_newer_round = any(
+                                r_dt >= t_act and (max_nondup_dt is None or (max_nondup_dt <= t_act and r_dt > max_nondup_dt))
+                                for t_act in non_term_dts
+                            )
+                    if is_newer_round:
+                        non_dup.append(r)
+                    else:
+                        r["superseded_reason"] = "content_dup"
                 else:
                     non_dup.append(r)
         else:
@@ -1641,21 +1689,6 @@ def resolve_cluster_line_activity(
 
     if not non_dup:
         return out
-
-    def _row_valid_pub_dt(r: dict) -> datetime | None:
-        pub_raw = r.get("published_at")
-        pub_dt = pub_raw if isinstance(pub_raw, datetime) else _instant_dt(pub_raw)
-        if pub_dt is None:
-            return None
-        if pub_dt.tzinfo is None:
-            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
-        obs_raw = r.get("observed_at")
-        obs_dt = obs_raw if isinstance(obs_raw, datetime) else _instant_dt(obs_raw)
-        if obs_dt is not None and obs_dt.tzinfo is None:
-            obs_dt = obs_dt.replace(tzinfo=timezone.utc)
-        if pub_dt >= MIN_VALID_PUBLISHED_AT and (obs_dt is None or pub_dt <= obs_dt + timedelta(hours=24)):
-            return pub_dt
-        return None
 
     lot_max_term_dt: dict[str, datetime] = {}
     for _r in non_dup:
@@ -1682,6 +1715,19 @@ def resolve_cluster_line_activity(
             for r in blines:
                 by_f.setdefault(str(r["fact_id"]), []).append(r)
             win_candidates = by_f
+            if stg_kind == "normal" and stg in ("award", "contract") and bkey == "1" and len(win_candidates) >= 2:
+                multi_lot_fids = {
+                    fid
+                    for fid in win_candidates
+                    if any(
+                        obk != "1"
+                        and not obk.startswith("1::")
+                        and any(str(x["fact_id"]) == fid for x in oblines)
+                        for obk, oblines in eff_buckets.items()
+                    )
+                }
+                if multi_lot_fids and len(multi_lot_fids) < len(win_candidates):
+                    win_candidates = {fid: win_candidates[fid] for fid in multi_lot_fids}
             if stg_kind == "normal" and stg in ("award", "contract", "candidate", "tender"):
                 _tdt = lot_max_term_dt.get(bkey)
                 if _tdt is not None:
@@ -1713,6 +1759,7 @@ def resolve_cluster_line_activity(
             if (
                 all(str(r["fact_id"]) == w1_fid for r in w1_rows)
                 and not any(_is_explicit_lot1_name(r.get("lot_name")) for r in w1_rows)
+                and not any(extract_explicit_lot_key(str(r.get("title") or ""), None, None) == "1" for r in w1_rows)
                 and not any(r["fact_id"] == w1_fid for bk in non_default_keys for r in stage_winners_by_bucket[bk][1])
             ):
                 w1_amt = sum(_to_dec(r.get("pro_rata_amount_cny") or r.get("effective_amount_cny")) for r in w1_rows)
@@ -1728,8 +1775,8 @@ def resolve_cluster_line_activity(
                     or (
                         w1_amt > 0
                         and multi_amt > 0
-                        and w1_amt >= multi_amt * Decimal("0.95")
-                        and (not w1_has_winner or w1_winners <= multi_winners)
+                        and multi_amt * Decimal("0.95") <= w1_amt <= multi_amt * Decimal("1.05")
+                        and (not w1_has_winner or w1_winners == multi_winners)
                     )
                 )
                 if is_whole_summary:

@@ -3951,6 +3951,139 @@ def test_ws1_reopened_announced_strips_round1_winners_and_undated_no_reopen():
     assert by_lk_ml["3"].get("award_amount") is None
 
 
+def test_batch6_same_notice_same_winner_distinct_amounts_and_guards():
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+    from miaoqia.kernel import ids
+
+    ev = ids.new("ev")
+    prov = {"evidence_ref": ev, "method": "rule", "extractor": "test", "confidence": 0.95}
+    base = {
+        "version": 1,
+        "buyer": {"name_raw": "南京市浦口人民医院", "prov": prov},
+        "location": {"code": "320111", "prov": prov},
+        "rights_tags": ["public:nanjing-ggzy"],
+        "classification": "public",
+    }
+    common_brs = [
+        {
+            "stage": "award",
+            "is_winner": True,
+            "price_kind": "total",
+            "bidder": {"name_raw": "南京博森科技有限公司", "prov": prov},
+            "price": {"value": "694965", "currency": "CNY", "prov": prov},
+        },
+        {
+            "stage": "award",
+            "is_winner": True,
+            "price_kind": "total",
+            "bidder": {"name_raw": "南京博森科技有限公司", "prov": prov},
+            "price": {"value": "394530", "currency": "CNY", "prov": prov},
+        },
+    ]
+    # 1) Exact pp_01M99NW 2-notice broadcast mirror -> k:all, award_amount == 1089495 (NOT 1389930)
+    m_p1 = {
+        **base,
+        "id": ids.new("ntc"),
+        "notice_type": "award",
+        "title": {"value": "南京市浦口人民医院空调维保采购项目中标公告采购包1", "prov": prov},
+        "published_at": {"value": "2026-12-08T00:00:00+08:00", "prov": prov},
+        "observed_at": "2026-12-08T01:00:00Z",
+        "lots": [{"lot_key": "1", "bid_results": common_brs}],
+    }
+    m_p2 = {
+        **base,
+        "id": ids.new("ntc"),
+        "notice_type": "award",
+        "title": {"value": "南京市浦口人民医院空调维保采购项目中标公告采购包2", "prov": prov},
+        "published_at": {"value": "2026-12-08T00:05:00+08:00", "prov": prov},
+        "observed_at": "2026-12-08T01:05:00Z",
+        "lots": [{"lot_key": "1", "name": {"value": "南京市浦口人民医院空调维保采购项目", "prov": prov}, "bid_results": common_brs}],
+    }
+    pp = _build_project_body([m_p1, m_p2], "pp_" + "B" * 26)
+    assert pp["award_amount"]["value"] == "1089495"
+    all_lot = [l for l in pp["lots"] if l.get("lot_key") == "all"]
+    assert len(all_lot) == 1
+    assert len(all_lot[0]["winners"]) == 2
+    assert all("_source_notice_id" not in w and "_source_stage" not in w for w in all_lot[0]["winners"])
+
+    # 2) Guard: cross-stage award (694965) + contract (690000) supersedes to 690000 (never sums)
+    m_aw = {
+        **base,
+        "id": ids.new("ntc"),
+        "notice_type": "award",
+        "title": {"value": "某空调维保采购项目中标公告", "prov": prov},
+        "published_at": {"value": "2026-12-01T00:00:00+08:00", "prov": prov},
+        "observed_at": "2026-12-01T01:00:00Z",
+        "lots": [{"lot_key": "1", "name": {"value": "第1包", "prov": prov}, "bid_results": [common_brs[0]]}],
+    }
+    m_ct = {
+        **base,
+        "id": ids.new("ntc"),
+        "notice_type": "contract",
+        "title": {"value": "某空调维保采购项目合同公告", "prov": prov},
+        "published_at": {"value": "2026-12-10T00:00:00+08:00", "prov": prov},
+        "observed_at": "2026-12-10T01:00:00Z",
+        "lots": [{"lot_key": "1", "name": {"value": "第1包", "prov": prov}}],
+        "contract": {
+            "supplier": {"name_raw": "南京博森科技有限公司", "prov": prov},
+            "amount": {"value": "690000", "currency": "CNY", "prov": prov},
+            "amount_kind": "total",
+            "amount_kind_prov": prov,
+        },
+    }
+    pp_ct = _build_project_body([m_aw, m_ct], "pp_" + "D" * 26)
+    assert pp_ct["award_amount"]["value"] == "690000"
+
+    # 3) Guard: cross-notice award A (694965) + award B (690000) same winner same lot does NOT double-count
+    m_aw2 = {
+        **base,
+        "id": ids.new("ntc"),
+        "notice_type": "award",
+        "title": {"value": "某空调维保采购项目中标公告更正", "prov": prov},
+        "published_at": {"value": "2026-12-02T00:00:00+08:00", "prov": prov},
+        "observed_at": "2026-12-02T01:00:00Z",
+        "lots": [{"lot_key": "1", "name": {"value": "第1包", "prov": prov}, "bid_results": [{
+            "stage": "award", "is_winner": True, "price_kind": "total",
+            "bidder": {"name_raw": "南京博森科技有限公司", "prov": prov},
+            "price": {"value": "690000", "currency": "CNY", "prov": prov},
+        }]}],
+    }
+    pp_x = _build_project_body([m_aw, m_aw2], "pp_" + "E" * 26)
+    assert pp_x["award_amount"]["value"] == "694965"
+
+    # 4) Flattened summary k:1 (pp_01M9P44X pattern) clears _notice_award when all winners stripped -> 663000
+    m_sum = {
+        **base,
+        "id": ids.new("ntc"),
+        "notice_type": "award",
+        "title": {"value": "某家具及教学设备采购项目中标公告", "prov": prov},
+        "published_at": {"value": "2026-12-10T00:00:00+08:00", "prov": prov},
+        "observed_at": "2026-12-10T01:00:00Z",
+        "award_amount": {"value": "663000", "currency": "CNY", "prov": prov},
+        "lots": [{"lot_key": "1", "bid_results": [
+            {"stage": "award", "is_winner": True, "price_kind": "total", "bidder": {"name_raw": "河北若凡电子科技有限公司", "prov": prov}, "price": {"value": "274500", "currency": "CNY", "prov": prov}},
+            {"stage": "award", "is_winner": True, "price_kind": "total", "bidder": {"name_raw": "河北德为智联科技集团有限公司", "prov": prov}, "price": {"value": "190500", "currency": "CNY", "prov": prov}},
+            {"stage": "award", "is_winner": True, "price_kind": "total", "bidder": {"name_raw": "石家庄福城商贸有限公司", "prov": prov}, "price": {"value": "198000", "currency": "CNY", "prov": prov}},
+        ]}],
+    }
+    m_exp = {
+        **base,
+        "id": ids.new("ntc"),
+        "notice_type": "award",
+        "title": {"value": "某家具及教学设备采购项目分包中标公告", "prov": prov},
+        "published_at": {"value": "2026-12-09T00:00:00+08:00", "prov": prov},
+        "observed_at": "2026-12-09T01:00:00Z",
+        "lots": [
+            {"lot_key": "某家具-1包", "name": {"value": "某家具-1包", "prov": prov}, "bid_results": [{"stage": "award", "is_winner": True, "price_kind": "total", "bidder": {"name_raw": "河北若凡电子科技有限公司", "prov": prov}, "price": {"value": "274500", "currency": "CNY", "prov": prov}}]},
+            {"lot_key": "某家具-2包", "name": {"value": "某家具-2包", "prov": prov}, "bid_results": [{"stage": "award", "is_winner": True, "price_kind": "total", "bidder": {"name_raw": "河北德为智联科技集团有限公司", "prov": prov}, "price": {"value": "190500", "currency": "CNY", "prov": prov}}]},
+            {"lot_key": "某家具-3包", "name": {"value": "某家具-3包", "prov": prov}, "bid_results": [{"stage": "award", "is_winner": True, "price_kind": "total", "bidder": {"name_raw": "石家庄福城商贸有限公司", "prov": prov}, "price": {"value": "198000", "currency": "CNY", "prov": prov}}]},
+        ],
+    }
+    pp_flat = _build_project_body([m_exp, m_sum], "pp_" + "F" * 26)
+    assert pp_flat["award_amount"]["value"] == "663000"
+
+
+
 
 
 

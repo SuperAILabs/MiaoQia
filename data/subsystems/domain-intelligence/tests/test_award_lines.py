@@ -2633,3 +2633,124 @@ def test_batch5_award_lines_parity_guards():
     assert rows_am and rows_am[0]["stage"] == "award"
 
 
+def test_batch6_real_lot1_preservation_and_content_dup_newer_round():
+    # 1) Multi-lot notice (lots 1..4) beats collapsed summary mirror (lot 1) -> Lot 1 preserved (2717444)
+    f_multi = {
+        "id": "ntc_b6_multi", "version": 1, "notice_type": "award",
+        "published_at": {"value": "2026-12-10T00:00:00Z"}, "observed_at": "2026-12-10T08:00:00Z", "recorded_at": "2026-12-10T08:00:00Z",
+        "title": {"value": "某物业管理项目中标公告"},
+        "lots": [
+            {"lot_key": "1", "bid_results": [{"is_winner": True, "bidder": {"name_raw": "北京捷盛物业管理有限责任公司"}, "price": {"value": "1658790", "currency": "CNY"}, "price_kind": "total"}]},
+            {"lot_key": "2", "bid_results": [{"is_winner": True, "bidder": {"name_raw": "北京弘欣鼎盛物业管理有限责任公司"}, "price": {"value": "435600", "currency": "CNY"}, "price_kind": "total"}]},
+            {"lot_key": "3", "bid_results": [{"is_winner": True, "bidder": {"name_raw": "北京京棉纺织集团有限责任公司"}, "price": {"value": "458620", "currency": "CNY"}, "price_kind": "total"}]},
+            {"lot_key": "4", "bid_results": [{"is_winner": True, "bidder": {"name_raw": "北京捷盛物业管理有限责任公司"}, "price": {"value": "164434", "currency": "CNY"}, "price_kind": "total"}]},
+        ],
+    }
+    f_mirror = {
+        "id": "ntc_b6_mir", "version": 1, "notice_type": "award",
+        "published_at": {"value": "2026-12-11T00:00:00Z"}, "observed_at": "2026-12-11T08:00:00Z", "recorded_at": "2026-12-11T08:00:00Z",
+        "title": {"value": "某物业管理项目中标公告"},
+        "lots": [{"lot_key": "1", "bid_results": [
+            {"is_winner": True, "bidder": {"name_raw": "北京捷盛物业管理有限责任公司"}, "price": {"value": "1658790", "currency": "CNY"}, "price_kind": "total"},
+            {"is_winner": True, "bidder": {"name_raw": "北京弘欣鼎盛物业管理有限责任公司"}, "price": {"value": "435600", "currency": "CNY"}, "price_kind": "total"},
+            {"is_winner": True, "bidder": {"name_raw": "北京京棉纺织集团有限责任公司"}, "price": {"value": "458620", "currency": "CNY"}, "price_kind": "total"},
+        ]}],
+    }
+    rows_ml = resolve_cluster_line_activity(
+        extract_award_lines(f_multi, source_id="beijing-ggzy", cluster_id="pcl_b6_ml")
+        + extract_award_lines(f_mirror, source_id="national-public-resources", cluster_id="pcl_b6_ml")
+    )
+    act_ml = [r for r in rows_ml if r["is_project_active"]]
+    assert len(act_ml) == 4
+    assert sum(r["pro_rata_amount_cny"] for r in act_ml) == Decimal("2717444.00")
+
+    # 2) Explicit Lot-1 title ('采购包1', 2280000) alongside Lot 2 (995000, same winner) + Lot 3 (1080000) -> 4355000
+    f_l1 = {
+        "id": "ntc_b6_l1", "version": 1, "notice_type": "award",
+        "published_at": {"value": "2026-12-10T00:00:00Z"}, "observed_at": "2026-12-10T08:00:00Z", "recorded_at": "2026-12-10T08:00:00Z",
+        "title": {"value": "某医疗设备项目中标公告采购包1"},
+        "lots": [{"lot_key": "1", "bid_results": [{"is_winner": True, "bidder": {"name_raw": "南京悦迈医疗科技有限公司"}, "price": {"value": "2280000", "currency": "CNY"}, "price_kind": "total"}]}],
+    }
+    f_l2 = {
+        "id": "ntc_b6_l2", "version": 1, "notice_type": "award",
+        "published_at": {"value": "2026-12-10T01:00:00Z"}, "observed_at": "2026-12-10T08:00:00Z", "recorded_at": "2026-12-10T08:00:00Z",
+        "title": {"value": "某医疗设备项目中标公告采购包2"},
+        "lots": [{"lot_key": "2", "bid_results": [{"is_winner": True, "bidder": {"name_raw": "南京悦迈医疗科技有限公司"}, "price": {"value": "995000", "currency": "CNY"}, "price_kind": "total"}]}],
+    }
+    f_l3 = {
+        "id": "ntc_b6_l3", "version": 1, "notice_type": "award",
+        "published_at": {"value": "2026-12-10T02:00:00Z"}, "observed_at": "2026-12-10T08:00:00Z", "recorded_at": "2026-12-10T08:00:00Z",
+        "title": {"value": "某医疗设备项目中标公告采购包3"},
+        "lots": [{"lot_key": "3", "bid_results": [{"is_winner": True, "bidder": {"name_raw": "南京富澳电子商务有限公司"}, "price": {"value": "1080000", "currency": "CNY"}, "price_kind": "total"}]}],
+    }
+    rows_l1 = resolve_cluster_line_activity(
+        extract_award_lines(f_l1, source_id="s1", cluster_id="pcl_b6_l1")
+        + extract_award_lines(f_l2, source_id="s1", cluster_id="pcl_b6_l1")
+        + extract_award_lines(f_l3, source_id="s1", cluster_id="pcl_b6_l1")
+    )
+    act_l1 = [r for r in rows_l1 if r["is_project_active"]]
+    assert sum(r["pro_rata_amount_cny"] for r in act_l1) == Decimal("4355000.00")
+
+    # 3) Post-termination Round-2 tender marked is_content_dup=True is promoted (pp_01M98S7F pattern)
+    f_r1_t = {
+        "id": "ntc_b6_r1t", "version": 1, "notice_type": "tender",
+        "published_at": {"value": "2026-11-13T10:00:00Z"}, "observed_at": "2026-11-13T12:00:00Z", "recorded_at": "2026-11-13T12:00:00Z",
+        "title": {"value": "服务中心辅助劳务服务项目公开招标公告"},
+        "lots": [{"lot_key": "1"}],
+    }
+    f_r1_f = {
+        "id": "ntc_b6_r1f", "version": 1, "notice_type": "failure",
+        "published_at": {"value": "2026-12-04T09:00:00Z"}, "observed_at": "2026-12-04T12:00:00Z", "recorded_at": "2026-12-04T12:00:00Z",
+        "title": {"value": "服务中心辅助劳务服务项目废标公告"},
+        "lots": [{"lot_key": "1"}],
+    }
+    f_r2_t = {
+        "id": "ntc_b6_r2t", "version": 1, "notice_type": "tender",
+        "published_at": {"value": "2026-12-04T13:00:00Z"}, "observed_at": "2026-12-05T12:00:00Z", "recorded_at": "2026-12-05T12:00:00Z",
+        "title": {"value": "服务中心辅助劳务服务项目公开招标公告"},
+        "lots": [{"lot_key": "1"}],
+    }
+    rows_dt = resolve_cluster_line_activity(
+        extract_award_lines(f_r1_t, source_id="s1", cluster_id="pcl_b6_dt", is_content_dup=False)
+        + extract_award_lines(f_r1_f, source_id="s1", cluster_id="pcl_b6_dt", is_content_dup=False)
+        + extract_award_lines(f_r2_t, source_id="s1", cluster_id="pcl_b6_dt", is_content_dup=True)
+    )
+    act_dt = [r for r in rows_dt if r["is_project_active"]]
+    assert [(r["fact_id"], r["stage"]) for r in act_dt] == [("ntc_b6_r2t", "tender")]
+
+    # 4) Post-Round-2-tender failure marked is_content_dup=True is promoted (pp_01M9CWE2 pattern)
+    f_c1_t = {
+        "id": "ntc_b6_c1t", "version": 1, "notice_type": "tender",
+        "published_at": {"value": "2026-11-18T00:00:00Z"}, "observed_at": "2026-11-18T12:00:00Z", "recorded_at": "2026-11-18T12:00:00Z",
+        "title": {"value": "犬患整治项目招标公告"},
+        "lots": [{"lot_key": "1"}],
+    }
+    f_c1_f = {
+        "id": "ntc_b6_c1f", "version": 1, "notice_type": "failure",
+        "published_at": {"value": "2026-12-02T00:00:00Z"}, "observed_at": "2026-12-02T12:00:00Z", "recorded_at": "2026-12-02T12:00:00Z",
+        "title": {"value": "犬患整治项目废标公告"},
+        "lots": [{"lot_key": "1"}],
+    }
+    f_c2_t = {
+        "id": "ntc_b6_c2t", "version": 1, "notice_type": "tender",
+        "published_at": {"value": "2026-12-04T00:00:00Z"}, "observed_at": "2026-12-04T12:00:00Z", "recorded_at": "2026-12-04T12:00:00Z",
+        "title": {"value": "犬患整治项目招标公告"},
+        "lots": [{"lot_key": "1"}],
+    }
+    f_c2_f = {
+        "id": "ntc_b6_c2f", "version": 1, "notice_type": "failure",
+        "published_at": {"value": "2026-12-15T00:00:00Z"}, "observed_at": "2026-12-15T12:00:00Z", "recorded_at": "2026-12-15T12:00:00Z",
+        "title": {"value": "犬患整治项目废标公告"},
+        "lots": [{"lot_key": "1"}],
+    }
+    rows_df = resolve_cluster_line_activity(
+        extract_award_lines(f_c1_t, source_id="s1", cluster_id="pcl_b6_df", is_content_dup=True)
+        + extract_award_lines(f_c1_f, source_id="s1", cluster_id="pcl_b6_df", is_content_dup=False)
+        + extract_award_lines(f_c2_t, source_id="s1", cluster_id="pcl_b6_df", is_content_dup=False)
+        + extract_award_lines(f_c2_f, source_id="s1", cluster_id="pcl_b6_df", is_content_dup=True)
+    )
+    act_df = [r for r in rows_df if r["is_project_active"]]
+    assert [(r["fact_id"], r["notice_type"]) for r in act_df] == [("ntc_b6_c2f", "failure")]
+
+
+

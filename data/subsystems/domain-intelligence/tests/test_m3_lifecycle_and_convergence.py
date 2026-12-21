@@ -387,3 +387,58 @@ def test_batch5_lifecycle_terminal_and_reopen_parity():
     ]
     assert compute_project_stage(cand_lot_fail, merged_lots=[{"lot_key": "2", "status": "failed"}]) == "candidate_published"
 
+
+def test_batch6_lifecycle_amend_portal_date_and_cst_parity():
+    from miaoqia.domain_intelligence.domain.lifecycle import compute_project_stage
+
+    # 1) amendment titled 成交结果更正公告 followed by later failure -> failed
+    res_amend_fail = [
+        {"id": "ntc_ra", "notice_type": "amendment", "title": {"value": "某无人警局设备采购项目成交结果更正公告"}, "published_at": {"value": "2026-11-24T00:00:00Z"}, "lots": [{"lot_key": "1"}]},
+        {"id": "ntc_rf", "notice_type": "failure", "title": {"value": "某无人警局设备采购项目废标公告"}, "published_at": {"value": "2026-12-04T00:00:00Z"}, "lots": [{"lot_key": "1"}]},
+    ]
+    assert compute_project_stage(res_amend_fail, merged_lots=[]) == "failed"
+
+    # 2) _portal_published_at parity: pp_01M91CM1 same-day 二次 rebid vs failure (obs reversed)
+    cm1 = [
+        {"id": "t1", "notice_type": "tender", "title": {"value": "灌溉水渠项目磋商公告"}, "published_at": {"value": "2026-11-16T12:31:00Z"}, "observed_at": "2026-12-15T05:09:50Z"},
+        {"id": "t2", "notice_type": "tender", "title": {"value": "灌溉水渠项目二次竞争性磋商公告"}, "published_at": None, "_portal_published_at": "2026-11-29T16:00:00Z", "observed_at": "2026-11-30T11:13:18Z"},
+        {"id": "f1", "notice_type": "failure", "title": {"value": "灌溉水渠项目废标公告"}, "published_at": None, "_portal_published_at": "2026-11-29T16:00:00Z", "observed_at": "2026-11-30T11:23:08Z"},
+    ]
+    assert compute_project_stage(cm1) == "announced"
+
+    # 3) _portal_published_at parity: pp_01M9FAJV 第三次 > 第二次 failure
+    fajv = [
+        {"id": "f2", "notice_type": "failure", "title": {"value": "餐厨毛油销售（第二次）流标公示"}, "published_at": {"value": "2026-12-01T16:00:00Z"}, "observed_at": "2026-12-02T08:54:25Z"},
+        {"id": "t3", "notice_type": "tender", "title": {"value": "餐厨毛油销售（第三次）招标公告"}, "published_at": None, "_portal_published_at": "2026-12-03T16:00:00Z", "observed_at": "2026-12-04T10:55:42Z"},
+    ]
+    assert compute_project_stage(fajv) == "announced"
+
+    # 4) _portal_published_at parity: pp_01M9SRJY undated tender after undated failure
+    srjy = [
+        {"id": "f", "notice_type": "failure", "title": {"value": "农村安全饮水水质检测项目竞争性磋商的废标公告"}, "published_at": None, "_portal_published_at": "2026-12-13T16:00:00Z", "observed_at": "2026-12-14T07:51:58Z"},
+        {"id": "t", "notice_type": "tender", "title": {"value": "农村安全饮水水质检测项目竞争性磋商公告"}, "published_at": None, "_portal_published_at": "2026-12-17T16:00:00Z", "observed_at": "2026-12-17T17:41:46Z"},
+    ]
+    assert compute_project_stage(srjy) == "announced"
+
+    # 5) _portal_published_at parity: pp_01M9G35K failure after award (obs reversed)
+    g35k = [
+        {"id": "a1", "notice_type": "award", "title": {"value": "交通基础设施项目结果公告"}, "published_at": None, "_portal_published_at": "2026-10-26T16:00:00Z", "observed_at": "2026-12-10T20:04:18Z"},
+        {"id": "f1", "notice_type": "failure", "title": {"value": "交通基础设施项目废标公告"}, "published_at": None, "_portal_published_at": "2026-11-03T16:00:00Z", "observed_at": "2026-12-07T17:39:53Z"},
+    ]
+    assert compute_project_stage(g35k, merged_lots=[{"lot_key": "1", "status": "awarded"}]) == "failed"
+
+    # 6) Single-lot scoped tender (with 4-row table) + termination of same lot -> terminated (pp_01M91CSB)
+    csb = [
+        {"id": "t1", "notice_type": "tender", "title": {"value": "回流数据对接服务项目-标包一询比公告"}, "published_at": {"value": "2026-11-29T15:24:00Z"}, "lots": [{"lot_key": "1"}, {"lot_key": "2"}, {"lot_key": "3"}, {"lot_key": "4"}]},
+        {"id": "tm", "notice_type": "termination", "title": {"value": "回流数据对接服务项目-标包一询比终止公告"}, "published_at": {"value": "2026-12-03T09:16:00Z"}, "lots": [{"lot_key": "1"}]},
+    ]
+    assert compute_project_stage(csb, merged_lots=[{"lot_key": "1", "status": "terminated"}, {"lot_key": "2", "status": "open"}]) == "terminated"
+
+    # 7) CST day boundary + single surviving candidate real lot (pp_01M9X23Z)
+    x23z = [
+        {"id": "c2", "notice_type": "candidate", "title": {"value": "智慧监测服务采购项目成交候选人公示"}, "published_at": {"value": "2026-12-14T16:00:00Z"}, "lots": [{"lot_key": "2"}]},
+        {"id": "f1", "notice_type": "failure", "title": {"value": "智慧监测服务采购项目（标包1）第一次询比失败公示"}, "published_at": {"value": "2026-12-15T14:26:00Z"}, "lots": [{"lot_key": "1"}]},
+    ]
+    assert compute_project_stage(x23z, merged_lots=[{"lot_key": "2", "status": "candidate_published"}]) == "candidate_published"
+
+
