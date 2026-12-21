@@ -1670,6 +1670,7 @@ def resolve_cluster_line_activity(
                                 for t_act in non_term_dts
                             )
                     if is_newer_round:
+                        r["is_content_dup"] = False
                         non_dup.append(r)
                     else:
                         r["superseded_reason"] = "content_dup"

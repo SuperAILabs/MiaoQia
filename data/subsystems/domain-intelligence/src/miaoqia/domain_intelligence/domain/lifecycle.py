@@ -880,8 +880,18 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
                 and is_rebid
                 and not (pub_dt == last_term_dt and m_obs is not None and last_term_obs is not None and m_obs < last_term_obs)
             )
-            if (undated_rebid_reopen or (pub_dt is not None and pub_dt > last_term_dt) or same_day_rebid) and not _is_other_lot_partial_rebid(
-                reopen_disc, seen_tender_discs, has_prior_award=(last_award_dt is not None)
+            non_rebid_post_award_amend = bool(
+                last_award_dt is not None
+                and nt in ("amendment", "clarification")
+                and not is_rebid
+                and not member_has_future_bid_deadline(m, last_award_dt)
+            )
+            if (
+                not non_rebid_post_award_amend
+                and (undated_rebid_reopen or (pub_dt is not None and pub_dt > last_term_dt) or same_day_rebid)
+                and not _is_other_lot_partial_rebid(
+                    reopen_disc, seen_tender_discs, has_prior_award=(last_award_dt is not None)
+                )
             ):
                 round_start = last_term_idx + 1
                 round_idx += 1

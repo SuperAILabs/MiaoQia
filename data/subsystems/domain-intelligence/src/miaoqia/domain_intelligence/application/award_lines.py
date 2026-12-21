@@ -118,6 +118,7 @@ def recompute_cluster_award_lines(
     sas: list[bool] = []
     pas: list[bool] = []
     bas: list[bool] = []
+    dups: list[bool] = []
     sup_bys: list[str | None] = []
     sup_reasons: list[str | None] = []
     for upd in resolved:
@@ -125,6 +126,7 @@ def recompute_cluster_award_lines(
         new_lk = str(upd.get("lot_key_norm") or "1")[:256]
         if (
             str(orig.get("lot_key_norm") or "1") != new_lk
+            or bool(orig["is_content_dup"]) != bool(upd["is_content_dup"])
             or bool(orig["is_stage_active"]) != bool(upd["is_stage_active"])
             or bool(orig["is_project_active"]) != bool(upd["is_project_active"])
             or bool(orig["is_budget_active"]) != bool(upd["is_budget_active"])
@@ -136,6 +138,7 @@ def recompute_cluster_award_lines(
             sas.append(bool(upd["is_stage_active"]))
             pas.append(bool(upd["is_project_active"]))
             bas.append(bool(upd["is_budget_active"]))
+            dups.append(bool(upd["is_content_dup"]))
             sup_bys.append(upd["superseded_by_line_id"])
             sup_reasons.append(upd["superseded_reason"])
 
@@ -144,6 +147,7 @@ def recompute_cluster_award_lines(
             text("""
                 UPDATE dom_award_lines AS t
                 SET lot_key_norm = u.lot_key_norm,
+                    is_content_dup = u.is_dup,
                     is_stage_active = u.sa,
                     is_project_active = u.pa,
                     is_budget_active = u.ba,
@@ -153,15 +157,75 @@ def recompute_cluster_award_lines(
                 FROM unnest(
                     CAST(:lids AS text[]),
                     CAST(:lks AS text[]),
+                    CAST(:dups AS boolean[]),
                     CAST(:sas AS boolean[]),
                     CAST(:pas AS boolean[]),
                     CAST(:bas AS boolean[]),
                     CAST(:sup_bys AS text[]),
                     CAST(:sup_reasons AS text[])
-                ) AS u(lid, lot_key_norm, sa, pa, ba, sup_by, sup_reason)
+                ) AS u(lid, lot_key_norm, is_dup, sa, pa, ba, sup_by, sup_reason)
                 WHERE t.line_id = u.lid
             """),
-            {"lids": lids, "lks": lks, "sas": sas, "pas": pas, "bas": bas, "sup_bys": sup_bys, "sup_reasons": sup_reasons},
+            {
+                "lids": lids,
+                "lks": lks,
+                "dups": dups,
+                "sas": sas,
+                "pas": pas,
+                "bas": bas,
+                "sup_bys": sup_bys,
+                "sup_reasons": sup_reasons,
+            },
+        )
+
+    promoted_non_dup_fids = sorted({
+        str(upd["fact_id"])
+        for upd in resolved
+        if bool(by_lid[upd["line_id"]]["is_content_dup"]) and not bool(upd["is_content_dup"])
+    })
+    if promoted_non_dup_fids:
+        conn.execute(
+            text("""
+                UPDATE dom_project_cluster_members
+                SET is_content_dup = false
+                WHERE cluster_id = :cid
+                  AND fact_id = ANY(:fids)
+                  AND is_content_dup = true
+            """),
+            {"cid": cluster_id, "fids": promoted_non_dup_fids},
+        )
+        conn.execute(
+            text("""
+                UPDATE dom_notice_canonical_keys
+                SET is_content_dup = false,
+                    content_dup_of = NULL,
+                    updated_at = now()
+                WHERE fact_id = ANY(:fids)
+                  AND is_content_dup = true
+            """),
+            {"fids": promoted_non_dup_fids},
+        )
+        conn.execute(
+            text("""
+                UPDATE dom_award_brand_lines
+                SET is_content_dup = false,
+                    updated_at = now()
+                WHERE cluster_id = :cid
+                  AND fact_id = ANY(:fids)
+                  AND is_content_dup = true
+            """),
+            {"cid": cluster_id, "fids": promoted_non_dup_fids},
+        )
+        conn.execute(
+            text("""
+                UPDATE dom_award_item_quotes
+                SET is_content_dup = false,
+                    updated_at = now()
+                WHERE cluster_id = :cid
+                  AND fact_id = ANY(:fids)
+                  AND is_content_dup = true
+            """),
+            {"cid": cluster_id, "fids": promoted_non_dup_fids},
         )
 
     conn.execute(

@@ -448,5 +448,19 @@ def test_batch6_lifecycle_amend_portal_date_and_cst_parity():
     ]
     assert compute_project_stage(cm1_r2, has_prior_round=True) == "announced"
 
+    # 9) Non-rebid post-award contract amendment after partial-lot termination stays in Round 0 -> awarded (pp_01M9DB6A)
+    from miaoqia.domain_intelligence.domain.lifecycle import split_active_round
+
+    db6a = [
+        {"id": "ntc_t0", "notice_type": "tender", "title": {"value": "[磋商]社保、企业与电子数据审计项目审计服务采购项目竞争性磋商公告"}, "published_at": {"value": "2026-11-26T16:00:00Z"}, "observed_at": "2026-12-13T21:16:30Z", "lots": [{"lot_key": "1"}, {"lot_key": "2"}, {"lot_key": "3"}]},
+        {"id": "ntc_t3", "notice_type": "tender", "title": {"value": "[磋商]社保、企业与电子数据审计项目审计服务采购项目03包竞争性磋商公告"}, "published_at": {"value": "2026-12-08T16:00:00Z"}, "observed_at": "2026-12-09T12:07:00Z", "lots": [{"lot_key": "3"}]},
+        {"id": "ntc_a12", "notice_type": "award", "title": {"value": "社保、企业与电子数据审计项目审计服务采购项目01包、02包成交公告"}, "published_at": {"value": "2026-12-08T16:00:00Z"}, "observed_at": "2026-12-09T12:38:58Z", "lots": [{"lot_key": "1"}]},
+        {"id": "ntc_f3", "notice_type": "failure", "title": {"value": "社保、企业与电子数据审计项目审计服务采购项目03包终止公告"}, "published_at": {"value": "2026-12-08T16:00:00Z"}, "observed_at": "2026-12-09T12:39:01Z", "lots": [{"lot_key": "3"}]},
+        {"id": "ntc_am", "notice_type": "amendment", "title": {"value": "[更正]社保、企业与电子数据审计项目审计服务采购项目政府采购合同变更公告"}, "published_at": None, "_portal_published_at": "2026-12-15T16:00:00Z", "observed_at": "2026-12-16T04:59:33Z", "lots": [{"lot_key": "1"}]},
+    ]
+    r_idx, active_m = split_active_round(db6a)
+    assert r_idx == 0
+    assert compute_project_stage(active_m) == "awarded"
+
 
 

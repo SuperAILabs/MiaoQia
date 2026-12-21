@@ -2717,6 +2717,8 @@ def test_batch6_real_lot1_preservation_and_content_dup_newer_round():
     )
     act_dt = [r for r in rows_dt if r["is_project_active"]]
     assert [(r["fact_id"], r["stage"]) for r in act_dt] == [("ntc_b6_r2t", "tender")]
+    assert act_dt[0]["is_stage_active"] is True
+    assert act_dt[0]["is_content_dup"] is False
 
     # 4) Post-Round-2-tender failure marked is_content_dup=True is promoted (pp_01M9CWE2 pattern)
     f_c1_t = {
@@ -2751,6 +2753,7 @@ def test_batch6_real_lot1_preservation_and_content_dup_newer_round():
     )
     act_df = [r for r in rows_df if r["is_project_active"]]
     assert [(r["fact_id"], r["notice_type"]) for r in act_df] == [("ntc_b6_c2f", "failure")]
+    assert act_df[0]["is_content_dup"] is False
 
     # 5) Same-CST-day 第二次 rebid tender (lot '1') vs non-rebid 流标 failure (lot 'CECOM-2026-BD02') reopens (pp_01M9KB4M)
     f_kb_t = {
@@ -2771,6 +2774,112 @@ def test_batch6_real_lot1_preservation_and_content_dup_newer_round():
     )
     act_kb = [r for r in rows_kb if r["is_project_active"]]
     assert [(r["fact_id"], r["stage"]) for r in act_kb] == [("ntc_b6_kb_t", "tender")]
+
+
+def test_recompute_cluster_award_lines_clears_promoted_content_dup_in_pg(pg_factory):
+    """Real PG: Round-2 tender promoted from content_dup clears is_content_dup across award_lines, members, and canonical_keys."""
+    pg = pg_factory()
+    db.migrate(pg["owner"], domain_intelligence.MIGRATIONS)
+    app_db = db.Database(pg["app"], pool_timeout=2)
+    pp = ids.new("pp")
+    pcl = ids.new("pcl")
+    t1_dt = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    f1_dt = datetime(2026, 12, 4, 9, 0, tzinfo=timezone.utc)
+    t2_dt = datetime(2026, 12, 4, 13, 0, tzinfo=timezone.utc)
+
+    f_t1 = {
+        "id": ids.new("ntc"), "version": 1, "notice_type": "tender",
+        "title": {"value": "服务中心辅助劳务服务项目公开招标公告"},
+        "published_at": {"value": t1_dt.isoformat()},
+        "observed_at": t1_dt.isoformat(), "recorded_at": t1_dt.isoformat(),
+        "lots": [{"lot_key": "1"}],
+    }
+    f_f1 = {
+        "id": ids.new("ntc"), "version": 1, "notice_type": "failure",
+        "title": {"value": "服务中心辅助劳务服务项目废标公告"},
+        "published_at": {"value": f1_dt.isoformat()},
+        "observed_at": f1_dt.isoformat(), "recorded_at": f1_dt.isoformat(),
+        "lots": [{"lot_key": "1"}],
+    }
+    f_t2 = {
+        "id": ids.new("ntc"), "version": 1, "notice_type": "tender",
+        "title": {"value": "服务中心辅助劳务服务项目公开招标公告"},
+        "published_at": {"value": t2_dt.isoformat()},
+        "observed_at": t2_dt.isoformat(), "recorded_at": t2_dt.isoformat(),
+        "lots": [{"lot_key": "1"}],
+    }
+
+    with psycopg.connect(pg["owner"]) as c:
+        c.execute(
+            "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+            "VALUES (%s, 'k-r2-dup', 'services', '33', false, 3, %s)",
+            (pcl, f_t1["id"]),
+        )
+        for skey, fobj, pub_dt, is_dup, dup_of in (
+            ("r2-t1", f_t1, t1_dt, False, None),
+            ("r2-f1", f_f1, f1_dt, False, None),
+            ("r2-t2", f_t2, t2_dt, True, f_t1["id"]),
+        ):
+            fid = fobj["id"]
+            c.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', 'zhejiang-ggzy', %s, 0, 1)",
+                (fid, skey),
+            )
+            c.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:zhejiang-ggzy\"]'::jsonb, %s, %s)",
+                (fid, json.dumps(fobj), f"sha256:{hashlib.sha256(skey.encode()).hexdigest()}", ids.new("snp"), ids.new("exr"), pub_dt, pub_dt),
+            )
+            c.execute(
+                "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, title, project_id, buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+                "VALUES (%s, 1, 'zhejiang-ggzy', %s, 'services', %s, %s, '某服务中心', '330100', %s, %s, %s, %s, 'notice_body', false)",
+                (fid, fobj["notice_type"], fobj["title"]["value"], pp, pub_dt, pub_dt, pub_dt, pub_dt),
+            )
+            c.execute(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup) "
+                "VALUES (%s, %s, 'zhejiang-ggzy', 0, 'exact_body', 1.0, %s)",
+                (pcl, fid, is_dup),
+            )
+            c.execute(
+                "INSERT INTO dom_notice_canonical_keys(fact_id, fact_version, source_id, source_tier, notice_type, stage_bucket, scope, province_prefix, body_sha256, body_simhash, simhash_b0, simhash_b1, simhash_b2, simhash_b3, is_content_dup, content_dup_of, effective_pub_at) "
+                "VALUES (%s, 1, 'zhejiang-ggzy', 1, %s, %s, 'services', '33', %s, 1, 1, 0, 0, 0, %s, %s, %s)",
+                (fid, fobj["notice_type"], "failure" if fobj["notice_type"] == "failure" else "tender", hashlib.sha256(skey.encode()).hexdigest(), is_dup, dup_of, pub_dt),
+            )
+        c.commit()
+
+    try:
+        with reqctx.use(reqctx.service("test")):
+            with app_db.tx() as conn:
+                for fobj, is_dup in ((f_t1, False), (f_f1, False), (f_t2, True)):
+                    sync_award_lines_for_notice(
+                        conn, fobj, source_id="zhejiang-ggzy", cluster_id=pcl, project_id=pp,
+                        is_content_dup=is_dup, recompute_cluster=False,
+                    )
+                recompute_cluster_award_lines(conn, pcl)
+                al_row = conn.execute(
+                    text("SELECT is_content_dup, is_stage_active, is_project_active, superseded_reason FROM dom_award_lines WHERE fact_id = :fid"),
+                    {"fid": f_t2["id"]},
+                ).mappings().one()
+                cm_dup = conn.execute(
+                    text("SELECT is_content_dup FROM dom_project_cluster_members WHERE fact_id = :fid"),
+                    {"fid": f_t2["id"]},
+                ).scalar_one()
+                ck_row = conn.execute(
+                    text("SELECT is_content_dup, content_dup_of FROM dom_notice_canonical_keys WHERE fact_id = :fid"),
+                    {"fid": f_t2["id"]},
+                ).mappings().one()
+
+        assert dict(al_row) == {
+            "is_content_dup": False,
+            "is_stage_active": True,
+            "is_project_active": True,
+            "superseded_reason": None,
+        }
+        assert cm_dup is False
+        assert dict(ck_row) == {"is_content_dup": False, "content_dup_of": None}
+    finally:
+        app_db.close()
 
 
 
