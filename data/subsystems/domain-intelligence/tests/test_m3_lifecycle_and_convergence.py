@@ -739,6 +739,40 @@ def test_r34_batch_e1_structural_closures():
     )
     assert "medical_equipment" in proj_med["categories"]
 
+    # 6) Batch E2: same-day rebid mirror observed AFTER failure reopens even when earlier mirror won dedup
+    o_mid = datetime(2026, 12, 10, 19, 30, tzinfo=timezone.utc)
+    sd_mirror = [
+        {
+            "line_id": "al_rb_early", "fact_id": "ntc_rb_a", "source_id": "s1", "notice_type": "tender", "stage": "tender", "stage_rank": 0,
+            "lot_key_norm": "3", "title": "某项目03包公开招标公告（重新招标）", "published_at": d_same, "observed_at": o_early,
+        },
+        {
+            "line_id": "al_rb_late", "fact_id": "ntc_rb_b", "source_id": "s2", "notice_type": "tender", "stage": "tender", "stage_rank": 0,
+            "lot_key_norm": "3", "title": "[区]某项目03包公开招标公告（重新招标）", "published_at": d_same, "observed_at": o_late,
+        },
+        {
+            "line_id": "al_fl_mid", "fact_id": "ntc_fl_m", "source_id": "s1", "notice_type": "failure", "stage": "other", "stage_rank": -1,
+            "lot_key_norm": "3", "title": "某项目03包废标公告", "published_at": d_same, "observed_at": o_mid,
+        },
+    ]
+    res_mir = resolve_cluster_line_activity(sd_mirror)
+    assert any(r["is_project_active"] and r["stage"] == "tender" for r in res_mir)
+    assert not any(r["is_project_active"] and r["notice_type"] == "failure" for r in res_mir)
+
+    # 7) Batch E2: lot-scoped termination (2标段终止公告) never supersedes Lot-1 tender
+    lot_iso = [
+        {
+            "line_id": "al_l1", "fact_id": "ntc_l1", "source_id": "s1", "notice_type": "tender", "stage": "tender", "stage_rank": 0,
+            "lot_key_norm": "1", "title": "某高压线路迁改项目施工招标公告", "published_at": d1, "observed_at": d1,
+        },
+        {
+            "line_id": "al_l2_term", "fact_id": "ntc_l2", "source_id": "s1", "notice_type": "termination", "stage": "other", "stage_rank": -1,
+            "lot_key_norm": "2", "title": "某高压线路迁改项目2标段终止公告", "published_at": d2, "observed_at": d2,
+        },
+    ]
+    res_iso = resolve_cluster_line_activity(lot_iso)
+    assert {r["line_id"] for r in res_iso if r["is_project_active"]} == {"al_l1", "al_l2_term"}
+
 
 
 

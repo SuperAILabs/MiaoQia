@@ -2027,21 +2027,29 @@ def resolve_cluster_line_activity(
                     default=None,
                 )
                 term_is_r1 = any(_FIRST_ROUND_TITLE_RE.search(str(t.get("title") or "")) for t in latest_terms)
-                has_prior_non_term = any(dt < term_dt for dt, _ in valid_non_terms)
+                has_prior_non_term = any(
+                    (dt := _row_valid_pub_dt(x)) is not None and dt < term_dt
+                    for x in eligible
+                    if str(x.get("notice_type") or "") not in ("termination", "failure")
+                    and x.get("stage") in ("tender", "candidate", "award", "contract")
+                )
                 same_day_rebid_reopen = (
                     term_dt == max_non_term_dt
                     and not any(REBID_TITLE_RE.search(str(t.get("title") or "")) for t in latest_terms)
                     and any(
-                        REBID_TITLE_RE.search(str(r.get("title") or ""))
+                        REBID_TITLE_RE.search(str(x.get("title") or ""))
                         and (
                             term_is_r1
                             or has_prior_non_term
                             or term_obs_max is None
-                            or (r_obs := _instant_dt(r.get("observed_at"))) is None
-                            or r_obs >= term_obs_max
+                            or (x_obs := _instant_dt(x.get("observed_at"))) is None
+                            or x_obs >= term_obs_max
                         )
-                        for dt, r in valid_non_terms
-                        if dt == term_dt
+                        for x in eligible
+                        if str(x.get("notice_type") or "") not in ("termination", "failure")
+                        and x.get("stage") in ("tender", "candidate", "award", "contract")
+                        and str(x.get("lot_key_norm") or "1") == lk
+                        and _row_valid_pub_dt(x) == term_dt
                     )
                 )
                 other_lot_has_later_rebid = lk == "1" and any(
@@ -2253,10 +2261,14 @@ def resolve_cluster_line_activity(
                     if term_dated:
                         max_tdt, rep_term = max(term_dated, key=lambda x: (x[0], str(x[1]["line_id"])))
                         term_lid = str(rep_term["line_id"])
+                        rep_term_lk = str(rep_term.get("lot_key_norm") or "1")
+                        rep_term_explicit_lot = extract_explicit_lot_key(str(rep_term.get("title") or ""), None, None)
                         _cst_tz = timezone(timedelta(hours=8))
                         term_is_rebid = bool(REBID_TITLE_RE.search(str(rep_term.get("title") or "")))
                         reopened_by_tender_lid = None
                         for r in active_tenders_post:
+                            if rep_term_explicit_lot is not None and str(r.get("lot_key_norm") or "1") != rep_term_lk:
+                                continue
                             t_dt = _row_valid_pub_dt(r)
                             if t_dt is None:
                                 continue
