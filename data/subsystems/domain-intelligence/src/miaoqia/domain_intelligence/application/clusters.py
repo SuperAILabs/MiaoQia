@@ -1601,6 +1601,9 @@ def _pair_is_cluster_split_conflict(a: dict, b: dict, *, has_whole_project_paren
 
 
 def _find_conflicting_clusters(conn: Connection) -> list[dict]:
+    from .source_catalog import load_default_excluded_sources
+
+    excl_set = set(load_default_excluded_sources())
     rows = conn.execute(
         text("""
             SELECT m.cluster_id, m.match_rule, m.is_content_dup,
@@ -1650,6 +1653,8 @@ def _find_conflicting_clusters(conn: Connection) -> list[dict]:
         )
 
     def _members_connected(a: dict, b: dict) -> bool:
+        if (a.get("source_id") in excl_set) != (b.get("source_id") in excl_set):
+            return False
         if evaluate_cluster_match(a, b) is not None:
             return True
         if a.get("project_id") and a.get("project_id") == b.get("project_id") and not has_hard_cluster_conflict(a, b):
@@ -1838,6 +1843,243 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
         "outbox_events_emitted": outbox_events_emitted,
         "remaining_conflicting_clusters": len(remaining),
         **summary,
+    }
+
+
+def split_multi_project_clusters(database, *, dry_run: bool = False) -> dict:
+    """Split any cluster containing >1 active non-excluded project_id so each project owns its own cluster."""
+    from .award_lines import recompute_cluster_award_lines
+    from .source_catalog import load_default_excluded_sources
+
+    excluded = load_default_excluded_sources()
+    excl_arr = sorted(excluded)
+    with database.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        cids = list(
+            conn.execute(
+                text("""
+                    SELECT m.cluster_id
+                    FROM dom_project_cluster_members m
+                    JOIN dom_proc_notices_current c ON c.fact_id = m.fact_id
+                    WHERE c.project_id IS NOT NULL
+                      AND NOT (c.source_id = ANY(:excl))
+                    GROUP BY m.cluster_id
+                    HAVING COUNT(DISTINCT c.project_id) > 1
+                    ORDER BY m.cluster_id COLLATE "C" ASC
+                """),
+                {"excl": excl_arr},
+            ).scalars().all()
+        )
+    if dry_run:
+        return {
+            "dry_run": True,
+            "multi_project_clusters_found": len(cids),
+            "clusters_split": 0,
+            "new_clusters_created": 0,
+            "outbox_events_emitted": 0,
+        }
+
+    clusters_split = 0
+    new_clusters_created = 0
+    outbox_events_emitted = 0
+    for cid in cids:
+        with database.tx() as conn:
+            _advisory_lock_keys(conn, "pcl:", [cid])
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    text("""
+                        SELECT m.fact_id, k.source_id, k.scope, k.province_prefix,
+                               k.code_high_entropy, cur.project_id, k.content_dup_of,
+                               k.is_content_dup
+                        FROM dom_project_cluster_members m
+                        JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                        WHERE m.cluster_id = :cid
+                        ORDER BY k.effective_pub_at ASC NULLS LAST, m.fact_id COLLATE "C" ASC
+                    """),
+                    {"cid": cid},
+                ).mappings().all()
+            ]
+            by_pid: dict[str, list[dict]] = {}
+            for r in rows:
+                pid = r.get("project_id")
+                if pid and r.get("source_id") not in excluded:
+                    by_pid.setdefault(str(pid), []).append(r)
+            if len(by_pid) < 2:
+                continue
+
+            keep_pid = min(
+                by_pid.keys(),
+                key=lambda p: (-len(by_pid[p]), by_pid[p][0]["fact_id"]),
+            )
+            created_cids: list[str] = []
+            moved_fids: set[str] = set()
+            touched_ids: set[str] = set()
+            for r in rows:
+                touched_ids.add(str(r["fact_id"]))
+                if r.get("project_id"):
+                    touched_ids.add(str(r["project_id"]))
+
+            for other_pid, group_rows in sorted(by_pid.items()):
+                if other_pid == keep_pid:
+                    continue
+                new_cid = ids.new("pcl")
+                created_cids.append(new_cid)
+                g_scope = str(group_rows[0].get("scope") or "main")
+                g_prov = group_rows[0].get("province_prefix")
+                g_he = any(bool(r.get("code_high_entropy")) for r in group_rows)
+                g_fids = [str(r["fact_id"]) for r in group_rows]
+                g_fid_set = set(g_fids)
+                moved_fids.update(g_fid_set)
+
+                conn.execute(
+                    text(
+                        "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                        "VALUES (:cid, :ck, :sc, :pp, :he, :cnt, :rep)"
+                    ),
+                    {
+                        "cid": new_cid,
+                        "ck": f"{g_scope}|pcl:{new_cid}",
+                        "sc": g_scope,
+                        "pp": g_prov,
+                        "he": g_he,
+                        "cnt": len(g_fids),
+                        "rep": g_fids[0],
+                    },
+                )
+                conn.execute(
+                    text(
+                        "UPDATE dom_project_cluster_members "
+                        "SET cluster_id = :new_cid, is_content_dup = false "
+                        "WHERE cluster_id = :old_cid AND fact_id = ANY(:fids)"
+                    ),
+                    {"new_cid": new_cid, "old_cid": cid, "fids": g_fids},
+                )
+                conn.execute(
+                    text("""
+                        UPDATE dom_notice_canonical_keys
+                        SET is_content_dup = false, content_dup_of = NULL, updated_at = now()
+                        WHERE fact_id = ANY(:fids)
+                          AND is_content_dup
+                          AND (content_dup_of IS NULL OR NOT (content_dup_of = ANY(:fids)))
+                    """),
+                    {"fids": g_fids},
+                )
+                conn.execute(
+                    text("""
+                        UPDATE dom_award_lines
+                        SET cluster_id = :new_cid,
+                            is_content_dup = false,
+                            superseded_reason = CASE WHEN superseded_reason = 'content_dup' THEN NULL ELSE superseded_reason END,
+                            superseded_by_line_id = CASE WHEN superseded_reason = 'content_dup' THEN NULL ELSE superseded_by_line_id END,
+                            updated_at = now()
+                        WHERE fact_id = ANY(:fids)
+                    """),
+                    {"new_cid": new_cid, "fids": g_fids},
+                )
+                conn.execute(
+                    text("""
+                        UPDATE dom_award_brand_lines
+                        SET cluster_id = :new_cid, is_content_dup = false, updated_at = now()
+                        WHERE fact_id = ANY(:fids)
+                    """),
+                    {"new_cid": new_cid, "fids": g_fids},
+                )
+                conn.execute(
+                    text("""
+                        UPDATE dom_award_item_quotes
+                        SET cluster_id = :new_cid, is_content_dup = false, updated_at = now()
+                        WHERE fact_id = ANY(:fids)
+                    """),
+                    {"new_cid": new_cid, "fids": g_fids},
+                )
+                new_clusters_created += 1
+
+            # Reset any member remaining in cid whose content_dup_of moved to a new cluster.
+            if moved_fids:
+                kept_reset_fids = [
+                    str(r["fact_id"])
+                    for r in rows
+                    if str(r["fact_id"]) not in moved_fids
+                    and r.get("is_content_dup")
+                    and str(r.get("content_dup_of") or "") in moved_fids
+                ]
+                if kept_reset_fids:
+                    conn.execute(
+                        text("""
+                            UPDATE dom_notice_canonical_keys
+                            SET is_content_dup = false, content_dup_of = NULL, updated_at = now()
+                            WHERE fact_id = ANY(:fids)
+                        """),
+                        {"fids": kept_reset_fids},
+                    )
+                    conn.execute(
+                        text("""
+                            UPDATE dom_project_cluster_members
+                            SET is_content_dup = false
+                            WHERE cluster_id = :cid AND fact_id = ANY(:fids)
+                        """),
+                        {"cid": cid, "fids": kept_reset_fids},
+                    )
+                    conn.execute(
+                        text("""
+                            UPDATE dom_award_lines
+                            SET is_content_dup = false,
+                                superseded_reason = CASE WHEN superseded_reason = 'content_dup' THEN NULL ELSE superseded_reason END,
+                                superseded_by_line_id = CASE WHEN superseded_reason = 'content_dup' THEN NULL ELSE superseded_by_line_id END,
+                                updated_at = now()
+                            WHERE fact_id = ANY(:fids)
+                        """),
+                        {"fids": kept_reset_fids},
+                    )
+                    conn.execute(
+                        text("UPDATE dom_award_brand_lines SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids)"),
+                        {"fids": kept_reset_fids},
+                    )
+                    conn.execute(
+                        text("UPDATE dom_award_item_quotes SET is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids)"),
+                        {"fids": kept_reset_fids},
+                    )
+
+            for target_cid in [cid, *created_cids]:
+                _recompute_or_delete_cluster(conn, target_cid)
+                recompute_cluster_award_lines(conn, target_cid, excluded_sources=excluded, acquire_locks=True)
+                conn.execute(
+                    text("""
+                        UPDATE dom_proc_notices_current c
+                        SET project_stage = pcl.cluster_stage
+                        FROM dom_project_cluster_members m
+                        JOIN dom_project_clusters pcl ON pcl.cluster_id = m.cluster_id
+                        WHERE m.cluster_id = :cid
+                          AND c.fact_id = m.fact_id
+                          AND pcl.cluster_stage IS NOT NULL
+                          AND c.project_stage IS DISTINCT FROM pcl.cluster_stage
+                    """),
+                    {"cid": target_cid},
+                )
+                conn.execute(
+                    text("""
+                        UPDATE dom_award_lines al
+                        SET project_stage = pcl.cluster_stage, updated_at = now()
+                        FROM dom_project_clusters pcl
+                        WHERE pcl.cluster_id = :cid
+                          AND al.cluster_id = :cid
+                          AND pcl.cluster_stage IS NOT NULL
+                          AND al.project_stage IS DISTINCT FROM pcl.cluster_stage
+                    """),
+                    {"cid": target_cid},
+                )
+
+            outbox_events_emitted += _emit_fact_upserted_outbox(conn, sorted(touched_ids))
+            clusters_split += 1
+
+    return {
+        "dry_run": False,
+        "multi_project_clusters_found": len(cids),
+        "clusters_split": clusters_split,
+        "new_clusters_created": new_clusters_created,
+        "outbox_events_emitted": outbox_events_emitted,
     }
 
 

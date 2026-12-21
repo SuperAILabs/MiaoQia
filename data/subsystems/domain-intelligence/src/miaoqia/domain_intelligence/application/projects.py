@@ -3482,7 +3482,13 @@ def _is_project_compatible_for_stitch(
             or (p_pk_reg and n_pk_reg and p_pk_reg == n_pk_reg)
             or (p_bn_reg and n_bn_reg and p_bn_reg == n_bn_reg)
         )
-        if not (exact_he_match and (same_prov or same_raw_loc or same_exact_buyer)):
+        p_core = normalize_core_title(prev_title)
+        n_core = normalize_core_title(new_title_val)
+        same_exact_title = bool(p_core and p_core == n_core and len(p_core) >= 10)
+        if not (
+            (exact_he_match and (same_prov or same_raw_loc or same_exact_buyer))
+            or (allow_cross_source_public and same_exact_buyer and same_exact_title)
+        ):
             return False
     d_prev = _member_or_project_dt(prev)
     d_new = _member_order_dt(notice)

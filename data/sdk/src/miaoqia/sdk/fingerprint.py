@@ -136,6 +136,35 @@ def _incompatible_procurement_categories(cat_a: str | None, cat_b: str | None) -
     return {a, b} in ({"goods", "works"}, {"goods", "service"}, {"it_software", "works"})
 
 
+def _embedded_title_codes(title: str | None) -> set[str]:
+    """Extract ASCII alphanumeric structured tender/lot codes embedded in a title (zero regex)."""
+    s = _canon.to_halfwidth_ascii((title or "").strip()).upper()
+    if not s:
+        return set()
+    codes: set[str] = set()
+    n = len(s)
+    i = 0
+    while i < n:
+        ch = s[i]
+        if ch.isascii() and (ch.isalnum() or ch in "-_"):
+            j = i + 1
+            while j < n and s[j].isascii() and (s[j].isalnum() or s[j] in "-_"):
+                j += 1
+            tok = s[i:j].strip("-_")
+            if (
+                len(tok) >= 8
+                and tok[0].isalpha()
+                and tok[-1].isdigit()
+                and sum(c.isalpha() for c in tok) >= 2
+                and sum(c.isdigit() for c in tok) >= 3
+            ):
+                codes.add(tok)
+            i = j
+        else:
+            i += 1
+    return codes
+
+
 class ProjectCodeEntropyAndCoherencePolicy:
     """SSOT policy preventing colliding batch serial codes from over-merging unrelated tenders."""
 
@@ -162,6 +191,10 @@ class ProjectCodeEntropyAndCoherencePolicy:
         cat_b: str | None = None,
         min_subject_len: int = 4,
     ) -> bool:
+        tc_a = _embedded_title_codes(title_a)
+        tc_b = _embedded_title_codes(title_b)
+        if tc_a and tc_b and tc_a.isdisjoint(tc_b) and not any(a in b or b in a for a in tc_a for b in tc_b):
+            return False
         sa, inline_a = _strip_subject_with_inline_flag(title_a, buyer=buyer_a, code=code_a)
         sb, inline_b = _strip_subject_with_inline_flag(title_b, buyer=buyer_b, code=code_b)
         eff_min_len = 2 if (inline_a or inline_b) else min_subject_len

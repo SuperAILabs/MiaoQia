@@ -345,3 +345,29 @@ def test_evaluate_cluster_match_blocks_distinct_numeric_and_sibling_suffix_codes
     parent_non_he = {**parent, "code_high_entropy": False}
     child_non_he = {**child, "code_high_entropy": False}
     assert evaluate_cluster_match(parent_non_he, child_non_he) == (2, "buyer_code_base", 0.94)
+
+
+def test_subjects_coherent_blocks_disjoint_embedded_title_codes():
+    from miaoqia.sdk.fingerprint import ProjectCodeEntropyAndCoherencePolicy
+
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "光互联核心基础元件研发及生产中心建设项目纯水系统采购(HBSJ-202611FJ-228003001)招标公告",
+        "光互联核心基础元件研发及生产中心建设项目柴油发电机组采购(HBSJ-202611FJ-228002001)招标公告",
+    ) is False
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "中盐化工wrj202612080076防坠器/洗手液（3项）中选结果公告",
+        "中盐化工wrj202612080074螺栓（3项）中选结果公告",
+    ) is False
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "2026年扬州市普通国省道桥梁结构健康监测项目JKJC-2026-Q2标段中标结果公告",
+        "2026年扬州市普通国省道桥梁结构健康监测项目JKJC-2026-Q1标段中标结果公告",
+    ) is False
+    # Same embedded code or prefix relationship stays coherent
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "光互联核心基础元件研发及生产中心建设项目纯水系统采购(HBSJ-202611FJ-228003001)招标公告",
+        "光互联核心基础元件研发及生产中心建设项目纯水系统采购(HBSJ-202611FJ-228003001)中标公告",
+    ) is True
+    assert ProjectCodeEntropyAndCoherencePolicy.subjects_coherent(
+        "中国铁塔湘潭市分公司2026年通信基站打击偷盗电服务项目TC269F0KJ失败公告",
+        "中国铁塔湘潭市分公司2026年通信基站打击偷盗电服务项目TC269F0KJ-2公开询比公告",
+    ) is True
