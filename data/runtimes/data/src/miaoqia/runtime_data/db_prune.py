@@ -653,9 +653,10 @@ def _prune_acq_process_logs(
     *,
     retention_hours: int,
     batch_size: int,
+    max_batches: int,
     execute: bool,
 ) -> dict[str, dict[str, Any]]:
-    """Prune unreferenced finished-run acq_fetch_attempts, acq_download_starts, and acq_request_tasks rows."""
+    """Prune unreferenced finished-run acq_fetch_attempts, acq_download_starts, and acq_request_tasks rows in short batches."""
     prunable_attempts_sql = """
         SELECT a.id
         FROM public.acq_fetch_attempts a
@@ -706,50 +707,85 @@ def _prune_acq_process_logs(
             "acq_request_tasks": {"present": True, "eligible": task_eligible, "deleted": 0},
         }
 
-    # 1) One owner transaction: disable append-only trigger, detach FKs, delete prunable attempts, re-enable trigger.
+    # 1) Short batched owner transactions: select prunable IDs unlocked, then briefly disable trigger, detach FKs, delete batch, re-enable trigger.
     att_deleted = 0
-    if att_eligible > 0 or dl_eligible > 0:
-        with conn.transaction():
+    if att_eligible > 0:
+        for _ in range(max_batches):
             with conn.cursor() as cur:
-                cur.execute("ALTER TABLE public.acq_fetch_attempts DISABLE TRIGGER acq_fetch_attempts_append_only")
-                if att_eligible > 0:
-                    cur.execute(
-                        f"""
-                        CREATE TEMP TABLE _prn_acq_attempts ON COMMIT DROP AS
-                        {prunable_attempts_sql}
-                        """,
-                        (retention_hours,),
-                    )
-                    cur.execute("CREATE UNIQUE INDEX ON pg_temp._prn_acq_attempts (id)")
+                cur.execute(
+                    f"""
+                    SELECT sub.id
+                    FROM ({prunable_attempts_sql}) sub
+                    ORDER BY sub.id
+                    LIMIT %s
+                    """,
+                    (retention_hours, batch_size),
+                )
+                batch_ids = [int(r[0]) for r in cur.fetchall()]
+            conn.rollback()
+            if not batch_ids:
+                break
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute("ALTER TABLE public.acq_fetch_attempts DISABLE TRIGGER acq_fetch_attempts_append_only")
                     cur.execute(
                         """
-                        UPDATE public.acq_request_tasks t
+                        UPDATE public.acq_request_tasks
                         SET last_attempt = NULL
-                        WHERE t.last_attempt IN (SELECT id FROM pg_temp._prn_acq_attempts)
-                        """
-                    )
-                    cur.execute(
-                        """
-                        DELETE FROM public.acq_fetch_attempts a
-                        USING pg_temp._prn_acq_attempts p
-                        WHERE a.id = p.id
-                        """
-                    )
-                    att_deleted = int(cur.rowcount or 0)
-                if dl_eligible > 0:
-                    cur.execute(
-                        """
-                        UPDATE public.acq_fetch_attempts a
-                        SET download_id = NULL
-                        FROM public.acq_collection_runs r
-                        WHERE a.run_id = r.id
-                          AND a.download_id IS NOT NULL
-                          AND r.finished_at IS NOT NULL
-                          AND r.finished_at < now() - make_interval(hours => %s)
+                        WHERE last_attempt = ANY(%s)
                         """,
-                        (retention_hours,),
+                        (batch_ids,),
                     )
-                cur.execute("ALTER TABLE public.acq_fetch_attempts ENABLE TRIGGER acq_fetch_attempts_append_only")
+                    cur.execute(
+                        """
+                        DELETE FROM public.acq_fetch_attempts
+                        WHERE id = ANY(%s)
+                        """,
+                        (batch_ids,),
+                    )
+                    n = int(cur.rowcount or 0)
+                    cur.execute("ALTER TABLE public.acq_fetch_attempts ENABLE TRIGGER acq_fetch_attempts_append_only")
+            att_deleted += n
+            if n < batch_size:
+                break
+
+    if dl_eligible > 0:
+        for _ in range(max_batches):
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT a.id
+                    FROM public.acq_fetch_attempts a
+                    JOIN public.acq_collection_runs r ON r.id = a.run_id
+                    WHERE a.download_id IS NOT NULL
+                      AND r.finished_at IS NOT NULL
+                      AND r.finished_at < now() - make_interval(hours => %s)
+                    ORDER BY a.id
+                    LIMIT %s
+                    """,
+                    (retention_hours, batch_size),
+                )
+                dl_att_ids = [int(r[0]) for r in cur.fetchall()]
+            conn.rollback()
+            if not dl_att_ids:
+                break
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute("ALTER TABLE public.acq_fetch_attempts DISABLE TRIGGER acq_fetch_attempts_append_only")
+                    cur.execute(
+                        """
+                        UPDATE public.acq_fetch_attempts
+                        SET download_id = NULL
+                        WHERE id = ANY(%s)
+                        """,
+                        (dl_att_ids,),
+                    )
+                    n = int(cur.rowcount or 0)
+                    cur.execute("ALTER TABLE public.acq_fetch_attempts ENABLE TRIGGER acq_fetch_attempts_append_only")
+            if n < batch_size:
+                break
+
+    if att_eligible > 0 or dl_eligible > 0:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT tgenabled::text FROM pg_trigger WHERE tgrelid = 'public.acq_fetch_attempts'::regclass AND tgname = 'acq_fetch_attempts_append_only'"
@@ -1134,6 +1170,7 @@ def run_db_prune(
                             conn,
                             retention_hours=acq_process_retention_hours,
                             batch_size=batch_size,
+                            max_batches=max_batches,
                             execute=execute,
                         )
                         db_rep["tables"].update(pl_res)

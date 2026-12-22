@@ -75,6 +75,72 @@ def test_xinchanye_excludes_non_medical_companies():
         assert any(ex in non_med for ex in excludes), f"should exclude {non_med}"
 
 
+def test_epc_and_survey_design_single_lot_consortium_folding():
+    now_iso = "2026-12-10T02:00:00Z"
+    cases = [
+        (
+            "S320八里河至半岗段改扩建工程一期中标结果公告",
+            "works",
+            {"value": "59365282.55", "currency": "CNY"},
+            ["中铁二十局集团有限公司", "颍上交能建设工程有限公司"],
+        ),
+        (
+            "光储充智慧能源停车场（EPC）项目（第二批）（二次）中标结果公示",
+            "works",
+            None,
+            ["福建欣泷建设有限公司(广西建工集团第二安装建设有限公司", "中联合创设计有限公司)"],
+        ),
+        (
+            "颍州区“十五五”农村供水保障工程项目勘察设计中标结果公告",
+            "services",
+            None,
+            ["安徽省阜阳市水利规划设计院有限公司", "安徽省阜阳市勘测院有限公司"],
+        ),
+    ]
+    for title, pcat, award_amt, winner_names in cases:
+        fact = {
+            "id": ids.new("ntc"),
+            "version": 1,
+            "notice_type": "award",
+            "title": {"value": title},
+            "procurement_category": pcat,
+            "buyer": {"name_raw": "测试采购人"},
+            "location": {"code": "341200"},
+            "published_at": {"value": "2026-12-10T01:00:00Z"},
+            "observed_at": now_iso,
+            "recorded_at": now_iso,
+            "lots": [
+                {
+                    "lot_key": "1",
+                    "bid_results": [
+                        {
+                            "id": ids.new("bdr"),
+                            "stage": "award",
+                            "is_winner": True,
+                            "result_kind": "contract_award",
+                            "bidder": {"name_raw": nm},
+                        }
+                        for nm in winner_names
+                    ],
+                }
+            ],
+            "rights_tags": ["public:anhui-ggzy-construction"],
+        }
+        if award_amt is not None:
+            fact["award_amount"] = award_amt
+        rows = extract_award_lines(
+            fact,
+            source_id="anhui-ggzy-construction",
+            cluster_id=ids.new("pcl"),
+            project_id=ids.new("pp"),
+            first_observed_at=datetime(2026, 12, 10, 2, 0, tzinfo=timezone.utc),
+        )
+        assert len(rows) == 2, f"{title}: expected 2 rows, got {len(rows)}"
+        assert sum(1 for r in rows if r["is_lead"]) == 1, f"{title}: expected exactly 1 lead: {rows}"
+        assert sum(1 for r in rows if r["winner_role"] == "winner") == 1, f"{title}: {rows}"
+        assert sum(1 for r in rows if r["winner_role"] == "consortium_member") == 1, f"{title}: {rows}"
+
+
 def test_split_and_unify_keep_one_cluster_per_project_real_pg():
     admin = os.environ.get("MIAOQIA_TEST_PG")
     if not admin:

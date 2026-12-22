@@ -2157,3 +2157,89 @@ def test_w3e_deficit_first_selection_and_workers_cap(pg_factory, tmp_path):
         overlay_composer._load_snapshot_evidence_records = orig_load
 
     assert seen_sids == [snap_p1.snapshot_ref], f"expected P1 deficit first, got {seen_sids} (p2={snap_p2.snapshot_ref})"
+
+
+def test_w3e2_tender_and_amendment_deficits_prioritized_as_p1(pg_factory, tmp_path):
+    from datetime import datetime, timezone
+    from miaoqia.evidence.application import overlay_composer
+    from miaoqia.evidence.application.pipeline import Artifact, Pipeline
+    from miaoqia.evidence.extensions import packs as evd_packs
+    from miaoqia.kernel import db, ids, reqctx
+    from miaoqia.kernel.objectstore import FilesystemObjectStore
+
+    evd_dsns = pg_factory()
+    db.migrate(evd_dsns["owner"], EVD_MIGRATIONS)
+    evd_db = db.Database(evd_dsns["owner"])
+    store = FilesystemObjectStore(tmp_path / "obj_w3e2_deficit")
+    pipeline = Pipeline(store, evd_packs.load(PACKS))
+
+    html = "<html><body><h1>测试公告</h1></body></html>".encode("utf-8")
+    snap_complete = _ingest(
+        evd_db, pipeline,
+        Artifact(
+            source_id="zhejiang-government-procurement", source_key="w3e2-complete",
+            media_type="text/html", raw=html, rights_tags=("public:zhejiang-government-procurement",),
+            observed_at=datetime(2026, 12, 22, 1, 0, tzinfo=timezone.utc), source_url="https://example.gov.cn/c",
+        ),
+    )
+    snap_amend = _ingest(
+        evd_db, pipeline,
+        Artifact(
+            source_id="zhejiang-government-procurement", source_key="w3e2-amend",
+            media_type="text/html", raw=html, rights_tags=("public:zhejiang-government-procurement",),
+            observed_at=datetime(2026, 12, 12, 1, 0, tzinfo=timezone.utc), source_url="https://example.gov.cn/a",
+        ),
+    )
+    snap_tender = _ingest(
+        evd_db, pipeline,
+        Artifact(
+            source_id="zhejiang-government-procurement", source_key="w3e2-tender",
+            media_type="text/html", raw=html, rights_tags=("public:zhejiang-government-procurement",),
+            observed_at=datetime(2026, 12, 10, 1, 0, tzinfo=timezone.utc), source_url="https://example.gov.cn/t",
+        ),
+    )
+    with reqctx.use(reqctx.service("evidence")), evd_db.tx() as conn:
+        for sid, facts_json in (
+            (
+                snap_complete.snapshot_ref,
+                '[{"notice_type":"award","title":{"value":"完整中标"},"location":{"code":"330100"},"buyer":{"name_raw":"采购人"},"award_amount":{"value":"100000"},"subject_categories":[{"category":{"code":"medical_equipment"}}],"lots":[{"lot_key":"1","winners":[{"bidder":{"name_raw":"甲公司"}}]}]}]',
+            ),
+            (
+                snap_amend.snapshot_ref,
+                '[{"notice_type":"amendment","title":{"value":"更正公告"},"location":{"code":"330100"},"buyer":{"name_raw":"采购人"},"subject_categories":[{"category":{"code":"medical_equipment"}}],"amendment":{"changes":[]}}]',
+            ),
+            (
+                snap_tender.snapshot_ref,
+                '[{"notice_type":"tender","title":{"value":"招标公告"},"location":{"code":"330100"},"buyer":{"name_raw":"采购人"},"subject_categories":[{"category":{"code":"medical_equipment"}}],"lots":[{"lot_key":"1","deadlines":[]}]}]',
+            ),
+        ):
+            conn.execute(
+                text("""
+                    INSERT INTO public.evd_extraction_revisions (
+                        id, snapshot_id, extractor, pack_id, pack_version,
+                        facts, quality_status, warnings, created_at
+                    ) VALUES (
+                        :new_id, :sid, 'proc.rule-w3e2@1.0.0', 'INF-PROC', '0.1.0',
+                        CAST(:facts AS jsonb), 'ok', '[]'::jsonb, now() + interval '1 second'
+                    )
+                """),
+                {"new_id": ids.new("exr"), "sid": sid, "facts": facts_json},
+            )
+
+    class _NoopProposer:
+        model = "gpt-6.1-terra-test"
+
+        def stream_structured(self, *, instructions, input_text, text_format, reasoning_effort=None):
+            return None, {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0}, 1, "skip"
+
+    seen: list[str] = []
+    orig_load = overlay_composer._load_snapshot_evidence_records
+    overlay_composer._load_snapshot_evidence_records = lambda conn, sid: (seen.append(sid) or orig_load(conn, sid))
+    try:
+        overlay_composer.run_micro_arbitration_v3(
+            evd_db, store, PACKS, _NoopProposer(), snapshot_ids=[], max_snapshots=2, dry_run=True, workers=1,
+        )
+    finally:
+        overlay_composer._load_snapshot_evidence_records = orig_load
+
+    assert set(seen) == {snap_amend.snapshot_ref, snap_tender.snapshot_ref}, f"expected both P1 deficits before complete award, got {seen}"

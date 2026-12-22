@@ -605,6 +605,26 @@ def run_micro_arbitration_v3(
                                             )
                                         )
                                     )
+                                    OR (
+                                        lr.fact0->>'notice_type' IN ('tender', 'prequalification', 'negotiation', 'consultation')
+                                        AND (
+                                            (
+                                                NULLIF(BTRIM(COALESCE(lr.fact0->'budget'->>'value', '')), '') IS NULL
+                                                AND NULLIF(BTRIM(COALESCE(lr.fact0->'max_price'->>'value', '')), '') IS NULL
+                                            )
+                                            OR NOT EXISTS (
+                                                SELECT 1
+                                                FROM jsonb_array_elements(
+                                                    CASE WHEN jsonb_typeof(lr.fact0->'lots') = 'array' THEN lr.fact0->'lots' ELSE '[]'::jsonb END
+                                                ) AS lot_el
+                                                WHERE (CASE WHEN jsonb_typeof(lot_el->'deadlines') = 'array' THEN jsonb_array_length(lot_el->'deadlines') ELSE 0 END) > 0
+                                            )
+                                        )
+                                    )
+                                    OR (
+                                        lr.fact0->>'notice_type' = 'amendment'
+                                        AND (CASE WHEN jsonb_typeof(lr.fact0->'amendment'->'changes') = 'array' THEN jsonb_array_length(lr.fact0->'amendment'->'changes') ELSE 0 END) = 0
+                                    )
                                 ) THEN 1
                                 WHEN (
                                     l.observed_at >= now() - interval '60 days'

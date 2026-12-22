@@ -606,7 +606,22 @@ class BidderMergePolicy:
             return winners
         is_works = _canon.normalize_procurement_category(procurement_category, title or "") == "works"
         has_single_monetary_award = (len(prices) == 1) or (_positive_cny_decimal(notice_award_amount) is not None)
-        if not ((is_works and has_single_monetary_award) or positive_doc_cue):
+        first_name = str(((winners[0].get("bidder") or {}).get("name_raw")) or "").strip()
+        last_name = str(((winners[-1].get("bidder") or {}).get("name_raw")) or "").strip()
+        unbalanced_consortium_parens = (
+            (first_name.count("(") > first_name.count(")") or first_name.count("（") > first_name.count("）"))
+            and (last_name.endswith(")") or last_name.endswith("）"))
+        )
+        title_up = (title or "").upper()
+        is_epc_or_survey_design = len(prices) <= 1 and any(
+            tok in title_up for tok in ("EPC", "总承包", "勘察设计")
+        )
+        if not (
+            (is_works and has_single_monetary_award)
+            or unbalanced_consortium_parens
+            or is_epc_or_survey_design
+            or positive_doc_cue
+        ):
             return winners
 
         lead = dict(winners[0])
