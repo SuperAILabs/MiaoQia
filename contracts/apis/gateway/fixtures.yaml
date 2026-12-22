@@ -783,6 +783,16 @@ fixtures:
   - name: 接口上限拒绝0值
     valid: false
     patch: [{op: replace, path: /batch_objects_max, value: 0}]
+- schema: CapabilityEndpoint
+  base:
+    method: GET
+    path: /v1/capabilities
+    operation_id: getCapabilities
+    summary: 获取平台能力清单
+  cases:
+  - name: 缺少path被拒
+    valid: false
+    patch: [{op: remove, path: /path}]
 - schema: CapabilitiesResponse
   base:
     generated_at: '2026-12-17T10:00:00Z'

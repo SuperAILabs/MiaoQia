@@ -3216,6 +3216,8 @@ def _sync_notices_current_project(
     notice_ids = list(project.get("notice_ids") or ())
     if not notice_ids:
         return
+    from ..domain.notice_projection import collapsed_project_notice_count
+    notice_cnt = collapsed_project_notice_count(members) if members else len(notice_ids)
     proj_region = resolve_cluster_finer_region(project, members or ())
     finer_proj_region = (
         proj_region
@@ -3244,7 +3246,7 @@ def _sync_notices_current_project(
                 END
             WHERE fact_id = ANY(:ids)
         """),
-        {"pid": project_id, "stage": project["stage"], "cnt": len(notice_ids), "ids": notice_ids, "preg": finer_proj_region},
+        {"pid": project_id, "stage": project["stage"], "cnt": notice_cnt, "ids": notice_ids, "preg": finer_proj_region},
     )
     AwardLineProjectSyncService.sync_project_metadata_for_notices(
         conn,

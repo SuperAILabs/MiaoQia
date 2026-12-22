@@ -2311,6 +2311,8 @@ type CapabilitiesResponse struct {
 	SearchIndex     CapabilitiesSearchIndex     `json:"search_index"`
 	ExternalDomains []ExternalDomainStatus      `json:"external_domains"`
 	Limits          CapabilitiesLimits          `json:"limits"`
+	OpenapiURL      OptString                   `json:"openapi_url"`
+	Endpoints       []CapabilityEndpoint        `json:"endpoints"`
 }
 
 // GetGeneratedAt returns the value of GeneratedAt.
@@ -2348,6 +2350,16 @@ func (s *CapabilitiesResponse) GetLimits() CapabilitiesLimits {
 	return s.Limits
 }
 
+// GetOpenapiURL returns the value of OpenapiURL.
+func (s *CapabilitiesResponse) GetOpenapiURL() OptString {
+	return s.OpenapiURL
+}
+
+// GetEndpoints returns the value of Endpoints.
+func (s *CapabilitiesResponse) GetEndpoints() []CapabilityEndpoint {
+	return s.Endpoints
+}
+
 // SetGeneratedAt sets the value of GeneratedAt.
 func (s *CapabilitiesResponse) SetGeneratedAt(val time.Time) {
 	s.GeneratedAt = val
@@ -2381,6 +2393,16 @@ func (s *CapabilitiesResponse) SetExternalDomains(val []ExternalDomainStatus) {
 // SetLimits sets the value of Limits.
 func (s *CapabilitiesResponse) SetLimits(val CapabilitiesLimits) {
 	s.Limits = val
+}
+
+// SetOpenapiURL sets the value of OpenapiURL.
+func (s *CapabilitiesResponse) SetOpenapiURL(val OptString) {
+	s.OpenapiURL = val
+}
+
+// SetEndpoints sets the value of Endpoints.
+func (s *CapabilitiesResponse) SetEndpoints(val []CapabilityEndpoint) {
+	s.Endpoints = val
 }
 
 // Ref: #/components/schemas/CapabilitiesSearchIndex
@@ -2598,6 +2620,54 @@ func (s *CapabilitiesSourcesSummaryDegradedReasons) init() CapabilitiesSourcesSu
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/CapabilityEndpoint
+type CapabilityEndpoint struct {
+	Method      string    `json:"method"`
+	Path        string    `json:"path"`
+	OperationID OptString `json:"operation_id"`
+	Summary     OptString `json:"summary"`
+}
+
+// GetMethod returns the value of Method.
+func (s *CapabilityEndpoint) GetMethod() string {
+	return s.Method
+}
+
+// GetPath returns the value of Path.
+func (s *CapabilityEndpoint) GetPath() string {
+	return s.Path
+}
+
+// GetOperationID returns the value of OperationID.
+func (s *CapabilityEndpoint) GetOperationID() OptString {
+	return s.OperationID
+}
+
+// GetSummary returns the value of Summary.
+func (s *CapabilityEndpoint) GetSummary() OptString {
+	return s.Summary
+}
+
+// SetMethod sets the value of Method.
+func (s *CapabilityEndpoint) SetMethod(val string) {
+	s.Method = val
+}
+
+// SetPath sets the value of Path.
+func (s *CapabilityEndpoint) SetPath(val string) {
+	s.Path = val
+}
+
+// SetOperationID sets the value of OperationID.
+func (s *CapabilityEndpoint) SetOperationID(val OptString) {
+	s.OperationID = val
+}
+
+// SetSummary sets the value of Summary.
+func (s *CapabilityEndpoint) SetSummary(val OptString) {
+	s.Summary = val
 }
 
 // Ref: #/components/schemas/CategoryCoverageItem

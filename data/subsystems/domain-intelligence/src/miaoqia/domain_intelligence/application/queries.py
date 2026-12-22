@@ -1166,11 +1166,7 @@ class Queries:
                            'location', pv.content->'location',
                            'procurement_category', pv.content->'procurement_category',
                            'notice_ids', pv.content->'notice_ids',
-                           'notice_refs', CASE
-                               WHEN COALESCE(pv.content->>'stage', '') = ANY(CAST(:term_stages AS text[]))
-                               THEN NULL
-                               ELSE pv.content->'notice_refs'
-                           END
+                           'notice_refs', pv.content->'notice_refs'
                        ) AS content
                 FROM resolved res
                 JOIN dom_facts pf ON pf.id = res.project_id
@@ -1184,7 +1180,6 @@ class Queries:
             {
                 "ids": notice_ids,
                 "vers": notice_versions,
-                "term_stages": sorted(TERMINAL_PROJECT_STAGES),
             },
         ).all()
 
@@ -1261,14 +1256,13 @@ class Queries:
             if not isinstance(stage, str) or not stage:
                 continue
             eligible_projects[notice_id] = (project_id, content)
-            if stage not in TERMINAL_PROJECT_STAGES:
-                for ref in content.get("notice_refs") or ():
-                    if (
-                        isinstance(ref, dict)
-                        and isinstance(ref.get("id"), str)
-                        and isinstance(ref.get("version"), int)
-                    ):
-                        member_ref_pairs.add((ref["id"], ref["version"]))
+            for ref in content.get("notice_refs") or ():
+                if (
+                    isinstance(ref, dict)
+                    and isinstance(ref.get("id"), str)
+                    and isinstance(ref.get("version"), int)
+                ):
+                    member_ref_pairs.add((ref["id"], ref["version"]))
         return eligible_projects, member_ref_pairs
 
     @staticmethod
@@ -1283,15 +1277,24 @@ class Queries:
             m_vers = [pair[1] for pair in sorted_missing]
             m_rows = conn.execute(
                 text("""
-                    SELECT v.fact_id, v.version, v.content
+                    SELECT v.fact_id, v.version, v.content, cur.observed_at, cm.cluster_id, cm.is_content_dup
                     FROM unnest(CAST(:mids AS text[]), CAST(:mvers AS integer[])) AS req(fid, ver)
                     JOIN dom_fact_versions v ON v.fact_id = req.fid AND v.version = req.ver
+                    LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = req.fid
+                    LEFT JOIN dom_project_cluster_members cm ON cm.fact_id = req.fid
                 """),
                 {"mids": m_ids, "mvers": m_vers},
             ).all()
-            for m_fid, m_ver, m_content in m_rows:
+            for m_fid, m_ver, m_content, m_obs, m_cid, m_dup in m_rows:
                 if isinstance(m_content, dict):
-                    member_contents[(m_fid, int(m_ver))] = m_content
+                    enriched = dict(m_content)
+                    if not enriched.get("observed_at") and m_obs is not None:
+                        enriched["observed_at"] = m_obs
+                    if m_cid:
+                        enriched["cluster_id"] = str(m_cid)
+                    if m_dup:
+                        enriched["is_content_dup"] = True
+                    member_contents[(m_fid, int(m_ver))] = enriched
         return member_contents
 
     @staticmethod

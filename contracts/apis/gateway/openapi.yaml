@@ -784,7 +784,7 @@ components:
       properties:
         object_id:
           type: string
-          pattern: ^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$
+          pattern: ^(pp|prj|org|ntc)_[0-9A-HJKMNP-TV-Z]{26}$
         section:
           $ref: '#/components/schemas/SectionName'
         status:
@@ -887,7 +887,7 @@ components:
           maxLength: 64
         object_id:
           type: string
-          pattern: ^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$
+          pattern: ^(pp|prj|org|ntc)_[0-9A-HJKMNP-TV-Z]{26}$
         source:
           $ref: '#/components/schemas/EvidenceSource'
         snapshot_saved_at:
@@ -1238,7 +1238,7 @@ components:
           maxItems: 20
           items:
             type: string
-            pattern: ^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$
+            pattern: ^(pp|prj|org|ntc)_[0-9A-HJKMNP-TV-Z]{26}$
         view:
           $ref: '#/components/schemas/View'
         signal_id:
@@ -1272,7 +1272,7 @@ components:
       properties:
         object_id:
           type: string
-          pattern: ^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$
+          pattern: ^(pp|prj|org|ntc)_[0-9A-HJKMNP-TV-Z]{26}$
         status:
           $ref: '#/components/schemas/BatchItemStatus'
         reason_code:
@@ -1621,6 +1621,25 @@ components:
         batch_evidence_max:
           type: integer
           minimum: 1
+    CapabilityEndpoint:
+      type: object
+      additionalProperties: false
+      required: [method, path]
+      properties:
+        method:
+          type: string
+          minLength: 3
+          maxLength: 10
+        path:
+          type: string
+          minLength: 1
+          maxLength: 128
+        operation_id:
+          type: string
+          maxLength: 64
+        summary:
+          type: string
+          maxLength: 128
     CapabilitiesResponse:
       type: object
       additionalProperties: false
@@ -1652,6 +1671,14 @@ components:
             $ref: '#/components/schemas/ExternalDomainStatus'
         limits:
           $ref: '#/components/schemas/CapabilitiesLimits'
+        openapi_url:
+          type: string
+          maxLength: 128
+        endpoints:
+          type: array
+          maxItems: 128
+          items:
+            $ref: '#/components/schemas/CapabilityEndpoint'
     AwardItemSearchRequest:
       type: object
       additionalProperties: false

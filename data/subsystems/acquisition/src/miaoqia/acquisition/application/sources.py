@@ -88,6 +88,21 @@ def register(conn: Connection, source: DeclaredSource) -> str:
     """), {"s": source.source_id, "h": source.handler_ref, "a": json.dumps(source.access_json())}).scalar_one()
 
 
+def deactivate_removed_sources(conn: Connection, active_source_ids) -> list[str]:
+    """Block acq_sources rows that remain active in DB but are no longer active in the pack catalog."""
+    active = sorted({str(s).strip() for s in active_source_ids if str(s).strip()})
+    rows = conn.execute(text("""
+        UPDATE acq_sources
+        SET state = 'blocked',
+            state_reason = 'removed_from_catalog',
+            updated_at = now()
+        WHERE state = 'active'
+          AND NOT (source_id = ANY(CAST(:active AS text[])))
+        RETURNING source_id
+    """), {"active": active}).scalars().all()
+    return sorted(str(r) for r in rows)
+
+
 def config_fingerprint(source: DeclaredSource) -> str:
     browser = source.transport == "browser"
     contract = [source.handler_ref, source.handler.channels, source.handler.windowed, source.access_json()]

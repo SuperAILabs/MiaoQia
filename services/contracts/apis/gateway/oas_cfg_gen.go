@@ -19,6 +19,7 @@ import (
 
 var regexMap = map[string]ogenregex.Regexp{
 	"^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$":                   ogenregex.MustCompile("^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$"),
+	"^(pp|prj|org|ntc)_[0-9A-HJKMNP-TV-Z]{26}$":               ogenregex.MustCompile("^(pp|prj|org|ntc)_[0-9A-HJKMNP-TV-Z]{26}$"),
 	"^APP-[A-Z]+\\.[A-Z][0-9]{2}$":                            ogenregex.MustCompile("^APP-[A-Z]+\\.[A-Z][0-9]{2}$"),
 	"^ROLE-[A-Z]+$":                                           ogenregex.MustCompile("^ROLE-[A-Z]+$"),
 	"^SP-[A-Z0-9]+(-[A-Z0-9]+)+$":                             ogenregex.MustCompile("^SP-[A-Z0-9]+(-[A-Z0-9]+)+$"),

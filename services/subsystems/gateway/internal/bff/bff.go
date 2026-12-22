@@ -845,13 +845,23 @@ func project(e *api.Evidence, level string, out *Evidence) {
 	out.Snippet, out.Context, out.Locator, out.RecordKey, out.RecordValue, out.Transform, out.SnapshotSavedAt = "", "", "", "", "", "", nil
 	source := func() EvidenceSource {
 		src := EvidenceSource{Name: e.Source.Name, Title: e.Source.Title, URL: e.Source.URL}
-		reachable := e.Source.Reachable
+		reachable := e.Source.Reachable && (strings.HasPrefix(e.Source.URL, "http://") || strings.HasPrefix(e.Source.URL, "https://"))
 		src.Reachable = &reachable
 		if !e.Source.UnreachableSince.IsZero() {
 			t := e.Source.UnreachableSince.UTC()
 			src.UnreachableSince = &t
 		}
 		return src
+	}
+	cleanRecordValue := func(kind, val string) string {
+		if kind == "document" {
+			return ""
+		}
+		trimmed := strings.TrimSpace(val)
+		if trimmed == "" || trimmed == "None" || trimmed == "<nil>" || trimmed == "null" {
+			return ""
+		}
+		return val
 	}
 	saved := func() *time.Time {
 		if e.SnapshotSavedAt.IsZero() {
@@ -863,7 +873,7 @@ func project(e *api.Evidence, level string, out *Evidence) {
 	switch level {
 	case api.FullText:
 		out.Source, out.SnapshotSavedAt = source(), saved()
-		out.Snippet, out.Context, out.Locator, out.RecordKey, out.RecordValue, out.Transform = e.Snippet, e.Context, e.Locator, e.RecordKey, e.RecordValue, e.Transform
+		out.Snippet, out.Context, out.Locator, out.RecordKey, out.RecordValue, out.Transform = e.Snippet, e.Context, e.Locator, e.RecordKey, cleanRecordValue(e.Kind, e.RecordValue), e.Transform
 	case api.Excerpt:
 		out.Source, out.SnapshotSavedAt = source(), saved()
 		out.Snippet, out.Locator, out.RecordKey, out.Transform = e.Snippet, e.Locator, e.RecordKey, e.Transform

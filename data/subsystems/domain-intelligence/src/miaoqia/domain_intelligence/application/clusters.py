@@ -61,7 +61,7 @@ def _advisory_lock_keys(conn: Connection, prefix: str, raw_keys: list[str]) -> i
     ).scalar_one_or_none()
 
 
-def _recompute_or_delete_cluster(conn: Connection, cluster_id: str) -> dict | None:
+def _recompute_or_delete_cluster(conn: Connection, cluster_id: str, *, emit_stage_sync_outbox: bool = True) -> dict | None:
     members = [
         dict(r)
         for r in conn.execute(
@@ -121,6 +121,7 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str) -> dict | No
             "cid": cluster_id,
         },
     )
+    changed_fids: list[str] = []
     new_stage = elected["cluster_stage"]
     if new_stage and (prev_stage != new_stage or any(m.get("project_stage") != new_stage for m in members)):
         member_fids = [str(m["fact_id"]) for m in members if m.get("fact_id")]
@@ -146,13 +147,14 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str) -> dict | No
             """),
             {"cid": cluster_id, "st": new_stage},
         )
-        if changed_fids:
+        if changed_fids and emit_stage_sync_outbox:
             _emit_fact_upserted_outbox(conn, changed_fids)
     return {
         "rep_fact_id": elected["rep_fact_id"],
         "cluster_stage": elected["cluster_stage"],
         "member_count": member_cnt,
         "has_high_entropy_code": has_he,
+        "stage_synced_fids": changed_fids,
     }
 
 
@@ -466,6 +468,7 @@ def cluster_notice(
     effective_pub_at: datetime | None = None,
     published_at_source: str = "observed_fallback",
     acquire_locks: bool = True,
+    emit_stage_sync_outbox: bool = True,
 ) -> dict:
     """Persistently assign/merge a materialized notice into dom_project_clusters."""
     fact_id = fact["id"]
@@ -1410,7 +1413,7 @@ def cluster_notice(
             """),
             {"dup": rec["is_content_dup"], "fid": fact_id},
         )
-        recomputed = _recompute_or_delete_cluster(conn, existing_self)
+        recomputed = _recompute_or_delete_cluster(conn, existing_self, emit_stage_sync_outbox=emit_stage_sync_outbox)
         new_self_rep = recomputed["rep_fact_id"] if recomputed else None
         if existing_was_dup != rec["is_content_dup"] or old_self_rep != new_self_rep:
             _sync_award_lines_cluster_state(
@@ -1488,7 +1491,7 @@ def cluster_notice(
         )
 
     if existing_self is not None and existing_self != target_cid and existing_self not in merged_away:
-        leftover_recomp = _recompute_or_delete_cluster(conn, existing_self)
+        leftover_recomp = _recompute_or_delete_cluster(conn, existing_self, emit_stage_sync_outbox=emit_stage_sync_outbox)
         if leftover_recomp is None and detached_from_self is None:
             merged_details.append(
                 {
@@ -1506,7 +1509,7 @@ def cluster_notice(
 
     old_rep = target_row["rep_fact_id"]
     old_stage = target_row.get("cluster_stage")
-    recomputed_target = _recompute_or_delete_cluster(conn, target_cid)
+    recomputed_target = _recompute_or_delete_cluster(conn, target_cid, emit_stage_sync_outbox=emit_stage_sync_outbox)
     new_rep = recomputed_target["rep_fact_id"] if recomputed_target else None
     new_stage = recomputed_target["cluster_stage"] if recomputed_target else None
     member_cnt = recomputed_target["member_count"] if recomputed_target else 0
@@ -1549,6 +1552,7 @@ def cluster_notice(
         "was_content_dup": existing_was_dup,
         "rep_changed": (old_rep != new_rep),
         "merged_from_clusters": merged_details,
+        "stage_synced_fids": list(recomputed_target.get("stage_synced_fids") or ()) if recomputed_target else [],
     }
 
 

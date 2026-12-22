@@ -167,8 +167,13 @@ class DomainCapabilitiesReader:
                     "revoked": int(res.get("revoked") or 0),
                     "health_status": derived_status,
                 }
-                if isinstance(res.get("degraded_reasons"), list):
-                    health["degraded_reasons"] = [str(r) for r in res["degraded_reasons"] if r]
+                raw_reasons = res.get("degraded_reasons")
+                if isinstance(raw_reasons, dict):
+                    health["degraded_reasons"] = {
+                        str(k): int(v) for k, v in raw_reasons.items() if k and int(v or 0) > 0
+                    }
+                elif isinstance(raw_reasons, list):
+                    health["degraded_reasons"] = [str(r) for r in raw_reasons if r]
                 raw_approved = res.get("approved_source_ids")
                 if isinstance(raw_approved, list):
                     approved = tuple(
@@ -294,8 +299,8 @@ class DomainCapabilitiesReader:
                 text("""
                     SELECT
                         cat AS category,
-                        COUNT(*)::bigint AS notice_count,
-                        COUNT(*) FILTER (WHERE c.notice_type IN ('award', 'contract'))::bigint AS result_notice_count,
+                        COUNT(DISTINCT c.fact_id)::bigint AS notice_count,
+                        COUNT(DISTINCT c.fact_id) FILTER (WHERE c.notice_type IN ('award', 'contract'))::bigint AS result_notice_count,
                         MIN(c.published_at) AS earliest_published_at,
                         MAX(c.published_at) AS latest_published_at,
                         percentile_disc(0.05) WITHIN GROUP (ORDER BY c.published_at)

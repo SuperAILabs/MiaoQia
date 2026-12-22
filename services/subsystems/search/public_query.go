@@ -59,6 +59,36 @@ func normalizePublicGroupBy(groupBy api.PublicGroupBy) api.PublicGroupBy {
 	return groupBy
 }
 
+func shouldDefaultNoticeKind(q api.PublicQuery, rawGroupBy api.PublicGroupBy, groupBy api.PublicGroupBy) bool {
+	if q.Kind != "" || q.Domain == "INF-ORG" {
+		return false
+	}
+	if groupBy == api.PublicGroupByProject {
+		return true
+	}
+	if rawGroupBy == api.PublicGroupByNone {
+		id := strings.TrimSpace(q.Identifier)
+		return !strings.HasPrefix(id, "pp_") && !strings.HasPrefix(id, "org_")
+	}
+	return false
+}
+
+func collapseInnerHitsSort(sort api.PublicSort) []any {
+	switch normalizePublicSort(sort) {
+	case api.PublicSortHighValue, api.PublicSortBudgetDesc:
+		return []any{
+			map[string]any{"effective_amount_cny": map[string]any{"order": "desc", "missing": "_last"}},
+			map[string]any{"is_cluster_rep": map[string]any{"order": "desc"}},
+			map[string]any{"published_day_cst": map[string]any{"order": "desc", "missing": "_last"}},
+		}
+	default:
+		return []any{
+			map[string]any{"is_cluster_rep": map[string]any{"order": "desc"}},
+			map[string]any{"published_day_cst": map[string]any{"order": "desc", "missing": "_last"}},
+		}
+	}
+}
+
 type publicCandidate struct {
 	Ref  api.PublicRef
 	Sort []json.RawMessage
@@ -396,10 +426,10 @@ func facetPrecisionThreshold(q api.PublicQuery, field string) int {
 
 // The OpenSearch hit allows only ref to be read from _source.
 func (s *PublicOpenSearch) find(ctx context.Context, pit string, q api.PublicQuery, sort api.PublicSort, groupBy api.PublicGroupBy, anchoredAt time.Time, after []json.RawMessage, from int, pageSize int, allowedSources ...[]string) (publicFindResult, error) {
-	return s.findInGeneration(ctx, "", pit, q, sort, groupBy, anchoredAt, after, from, pageSize, allowedSources...)
+	return s.findInGeneration(ctx, "", pit, q, sort, groupBy, groupBy == api.PublicGroupByProject, anchoredAt, after, from, pageSize, allowedSources...)
 }
 
-func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation string, pit string, q api.PublicQuery, sort api.PublicSort, groupBy api.PublicGroupBy, anchoredAt time.Time, after []json.RawMessage, from int, pageSize int, allowedSources ...[]string) (publicFindResult, error) {
+func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation string, pit string, q api.PublicQuery, sort api.PublicSort, groupBy api.PublicGroupBy, defaultNoticeKind bool, anchoredAt time.Time, after []json.RawMessage, from int, pageSize int, allowedSources ...[]string) (publicFindResult, error) {
 	if groupBy == api.PublicGroupByProject && (from < 0 || from >= maxCollapseWindow) {
 		return publicFindResult{}, nil
 	}
@@ -407,7 +437,7 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 	if len(allowedSources) > 0 {
 		srcFilter = allowedSources[0]
 	}
-	query := buildPublicBoolQuery(q, groupBy == api.PublicGroupByProject, srcFilter)
+	query := buildPublicBoolQuery(q, defaultNoticeKind, srcFilter)
 	size := maxPublicCandidates
 	if pageSize > 0 {
 		size = min(maxPublicCandidates, max(pageSize*2, 64))
@@ -433,10 +463,7 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 				"name":    "cluster_rep",
 				"size":    1,
 				"_source": []string{"ref"},
-				"sort": []any{
-					map[string]any{"is_cluster_rep": map[string]any{"order": "desc"}},
-					map[string]any{"published_day_cst": map[string]any{"order": "desc", "missing": "_last"}},
-				},
+				"sort": collapseInnerHitsSort(sort),
 			},
 		}
 		if from > 0 {
@@ -1056,15 +1083,18 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 	if !validPublicQuery(request) {
 		return api.PublicSearchPage{}, api.ErrPublicRequest
 	}
+	rawGroupBy := request.GroupBy
 	request.GroupBy = normalizePublicGroupBy(request.GroupBy)
+	defaultNoticeKind := shouldDefaultNoticeKind(request.Query, rawGroupBy, request.GroupBy)
 	effectiveSort := normalizePublicSort(request.Sort)
 	binding, err := json.Marshal(struct {
-		Query   api.PublicQuery
-		Sort    api.PublicSort
-		GroupBy api.PublicGroupBy
-		Size    int
-		Scope   reqctx.Context
-	}{request.Query, effectiveSort, request.GroupBy, request.PageSize, scope})
+		Query             api.PublicQuery
+		Sort              api.PublicSort
+		GroupBy           api.PublicGroupBy
+		DefaultNoticeKind bool
+		Size              int
+		Scope             reqctx.Context
+	}{request.Query, effectiveSort, request.GroupBy, defaultNoticeKind, request.PageSize, scope})
 	if err != nil {
 		return api.PublicSearchPage{}, api.ErrPublicRequest
 	}
@@ -1130,14 +1160,14 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 			allowedSources = []string{}
 		}
 	}
-	found, err := s.index.findInGeneration(ctx, current.Generation, token.PIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, request.PageSize, allowedSources)
+	found, err := s.index.findInGeneration(ctx, current.Generation, token.PIT, request.Query, effectiveSort, request.GroupBy, defaultNoticeKind, *token.AnchoredAt, token.After, token.Offset, request.PageSize, allowedSources)
 	if request.Cursor != "" && errors.Is(err, errPublicPIT) {
 		freshPIT, pitErr := s.index.openPIT(ctx, current.Generation)
 		if pitErr != nil {
 			return api.PublicSearchPage{}, api.ErrPublicCursor
 		}
 		openedPIT = freshPIT
-		found, err = s.index.findInGeneration(ctx, current.Generation, freshPIT, request.Query, effectiveSort, request.GroupBy, *token.AnchoredAt, token.After, token.Offset, request.PageSize, allowedSources)
+		found, err = s.index.findInGeneration(ctx, current.Generation, freshPIT, request.Query, effectiveSort, request.GroupBy, defaultNoticeKind, *token.AnchoredAt, token.After, token.Offset, request.PageSize, allowedSources)
 		if errors.Is(err, errPublicPIT) {
 			return api.PublicSearchPage{}, api.ErrPublicCursor
 		}

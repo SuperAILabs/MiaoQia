@@ -2,10 +2,14 @@ package bff
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/superailabs/miaoqia/services/contracts/publicspec"
 	"github.com/superailabs/miaoqia/services/subsystems/gateway/api"
 )
 
@@ -32,6 +36,14 @@ type CapabilitiesLimits struct {
 	BatchEvidenceMax         int `json:"batch_evidence_max"`
 }
 
+// CapabilityEndpoint 描述网关公开 OpenAPI 契约中已注册的端点。
+type CapabilityEndpoint struct {
+	Method      string `json:"method"`
+	Path        string `json:"path"`
+	OperationID string `json:"operation_id,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+}
+
 // CapabilitiesView 是 GET /v1/capabilities 返回的运行态平台能力与数据覆盖清单。
 type CapabilitiesView struct {
 	GeneratedAt     time.Time                  `json:"generated_at"`
@@ -41,6 +53,73 @@ type CapabilitiesView struct {
 	SearchIndex     api.SearchIndexStatus      `json:"search_index"`
 	ExternalDomains []ExternalDomainCapability `json:"external_domains"`
 	Limits          CapabilitiesLimits         `json:"limits"`
+	OpenAPIURL      string                     `json:"openapi_url,omitempty"`
+	Endpoints       []CapabilityEndpoint       `json:"endpoints,omitempty"`
+}
+
+var (
+	capEndpointsOnce sync.Once
+	capEndpointsList []CapabilityEndpoint
+)
+
+func truncateCapSummary(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes])
+}
+
+func defaultCapabilityEndpoints() []CapabilityEndpoint {
+	capEndpointsOnce.Do(func() {
+		var doc struct {
+			Paths map[string]map[string]struct {
+				OperationID string `json:"operationId"`
+				Summary     string `json:"summary"`
+			} `json:"paths"`
+		}
+		if err := json.Unmarshal(publicspec.SpecJSON, &doc); err != nil {
+			return
+		}
+		validMethods := map[string]bool{
+			"get": true, "post": true, "put": true, "patch": true, "delete": true,
+		}
+		var out []CapabilityEndpoint
+		for path, ops := range doc.Paths {
+			if len(path) == 0 || len(path) > 128 {
+				continue
+			}
+			for m, op := range ops {
+				lm := strings.ToLower(m)
+				if !validMethods[lm] {
+					continue
+				}
+				out = append(out, CapabilityEndpoint{
+					Method:      strings.ToUpper(lm),
+					Path:        path,
+					OperationID: truncateCapSummary(op.OperationID, 64),
+					Summary:     truncateCapSummary(op.Summary, 128),
+				})
+			}
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Path != out[j].Path {
+				return out[i].Path < out[j].Path
+			}
+			return out[i].Method < out[j].Method
+		})
+		if len(out) > 128 {
+			out = out[:128]
+		}
+		capEndpointsList = out
+	})
+	if len(capEndpointsList) == 0 {
+		return nil
+	}
+	copied := make([]CapabilityEndpoint, len(capEndpointsList))
+	copy(copied, capEndpointsList)
+	return copied
 }
 
 func defaultExternalDomains() []ExternalDomainCapability {
@@ -170,6 +249,8 @@ func (s *Service) GetCapabilities(ctx context.Context) (*CapabilitiesView, error
 			SearchIndex:     idxStatus,
 			ExternalDomains: defaultExternalDomains(),
 			Limits:          capabilitiesLimits(),
+			OpenAPIURL:      "/v1/openapi.json",
+			Endpoints:       defaultCapabilityEndpoints(),
 		}
 		// Never let a no-Bearer or unauthorized caller poison the shared capabilities cache with SearchIndex.Available=false.
 		if !(s.SearchIndex != nil && !idxStatus.Available && (!hasAuth || errors.Is(idxErr, api.ErrSearchIndexUnauthorized))) {

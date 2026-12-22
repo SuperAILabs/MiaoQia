@@ -200,6 +200,9 @@ func enrichCoverageContext(ctx context.Context, auth any, cov *api.PublicCoverag
 		if health != nil {
 			copyHealth := *health
 			cov.SourceHealthSummary = &copyHealth
+			if copyHealth.ConfiguredActive > 0 && cov.ActiveSourceCount > copyHealth.ConfiguredActive {
+				cov.ActiveSourceCount = copyHealth.ConfiguredActive
+			}
 		}
 	}
 	if stripped {

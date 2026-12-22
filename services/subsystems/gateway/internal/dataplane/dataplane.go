@@ -79,6 +79,8 @@ func (a EvidenceAdapter) Resolve(ctx context.Context, id, _ string) (*api.Eviden
 	if ev.ID != id || res.Kind != dataapi.EvidenceReadKindDoc {
 		return nil, errInvalid
 	}
+	srcURL := ev.SourceURL.Or("")
+	reachable := strings.HasPrefix(srcURL, "http://") || strings.HasPrefix(srcURL, "https://")
 	out := &api.Evidence{
 		ID:              ev.ID,
 		Kind:            "document",
@@ -88,8 +90,8 @@ func (a EvidenceAdapter) Resolve(ctx context.Context, id, _ string) (*api.Eviden
 		Source: api.EvidenceSource{
 			Name:      ev.SourceID,
 			Title:     truncateRunes(ev.SourceTitle.Or(""), 500),
-			URL:       ev.SourceURL.Or(""),
-			Reachable: true,
+			URL:       srcURL,
+			Reachable: reachable,
 		},
 		Snippet: truncateRunes(ev.Snippet.Or(""), 4000),
 		Context: truncateRunes(ev.Context.Or(""), 20000),

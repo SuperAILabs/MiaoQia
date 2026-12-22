@@ -389,7 +389,7 @@ class Materializer:
                     published_fact = full
                 if revision.pack_id == "INF-PROC":
                     from .award_lines import sync_award_lines_for_notice
-                    from .clusters import cluster_notice, reconcile_cluster_single_project
+                    from .clusters import _emit_fact_upserted_outbox, cluster_notice, reconcile_cluster_single_project
                     from .projects import aggregate_notice
 
                     fact_with_sk = (
@@ -397,7 +397,16 @@ class Materializer:
                         if getattr(revision, "source_key", None)
                         else full
                     )
-                    cl_res = cluster_notice(conn, fact_with_sk, source_id=revision.source_id, source_key=revision.source_key)
+                    cl_res = cluster_notice(
+                        conn,
+                        fact_with_sk,
+                        source_id=revision.source_id,
+                        source_key=revision.source_key,
+                        emit_stage_sync_outbox=False,
+                    )
+                    deferred_stage_fids: set[str] = set(
+                        (cl_res.get("stage_synced_fids") or ()) if isinstance(cl_res, dict) else ()
+                    )
                     aggregate_notice(conn, revision, full, allow_singleton_optional_buyer=True)
                     pid = conn.execute(
                         text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
@@ -410,7 +419,27 @@ class Materializer:
                             source_id=revision.source_id,
                             source_key=revision.source_key,
                             project_id=pid,
+                            emit_stage_sync_outbox=False,
                         )
+                        deferred_stage_fids.update(
+                            (cl_res.get("stage_synced_fids") or ()) if isinstance(cl_res, dict) else ()
+                        )
+                    deferred_stage_fids.discard(full["id"])
+                    if deferred_stage_fids:
+                        remaining = [
+                            str(r)
+                            for r in conn.execute(
+                                text("""
+                                    SELECT fact_id
+                                    FROM dom_proc_notices_current
+                                    WHERE fact_id = ANY(:fids)
+                                      AND (CAST(:pid AS text) IS NULL OR project_id IS DISTINCT FROM CAST(:pid AS text))
+                                """),
+                                {"fids": sorted(deferred_stage_fids), "pid": pid},
+                            ).scalars().all()
+                        ]
+                        if remaining:
+                            _emit_fact_upserted_outbox(conn, remaining)
                     reconcile_cluster_single_project(
                         conn,
                         cluster_id=cl_res.get("cluster_id") if isinstance(cl_res, dict) else None,

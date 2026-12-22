@@ -1514,10 +1514,16 @@ def collapsed_project_notice_count(members: Sequence[dict]) -> int:
     """Mirror Go dataplane.go timelineCollapseIndex: collapse exact/72h-near/is_content_dup mirrors."""
     if not members:
         return 1
+    seen_ids: set[str] = set()
     groups: list[tuple[str, str, str, datetime | None, bool]] = []
     for m in members:
         if not isinstance(m, dict):
             continue
+        mid = m.get("id")
+        if isinstance(mid, str) and mid:
+            if mid in seen_ids:
+                continue
+            seen_ids.add(mid)
         nt = str(m.get("notice_type") or "").strip()
         tv = m.get("title")
         if isinstance(tv, dict):
@@ -1533,6 +1539,9 @@ def collapsed_project_notice_count(members: Sequence[dict]) -> int:
         if isinstance(pub_raw, dict):
             pub_raw = pub_raw.get("value")
         ts = pub_raw if isinstance(pub_raw, datetime) else _instant_dt(pub_raw)
+        if ts is None:
+            obs_raw = m.get("observed_at") or m.get("recorded_at")
+            ts = obs_raw if isinstance(obs_raw, datetime) else _instant_dt(obs_raw)
         if ts is not None and ts.tzinfo is None:
             ts = ts.replace(tzinfo=timezone.utc)
         is_dup = bool(m.get("is_content_dup"))

@@ -30,7 +30,7 @@ func sanitizeProtocolErrorDetail(r *http.Request, err error) string {
 	}
 	switch {
 	case strings.Contains(path, "/v1/objects/batch"):
-		msg += "；POST /v1/objects/batch 仅接受 {\"object_ids\": [...], \"sections\": [...]}，object_ids 须为 1..20 个 pp_/prj_/org_ 开头的 26 位 Crockford ULID"
+		msg += "；POST /v1/objects/batch 仅接受 {\"object_ids\": [...], \"sections\": [...]}，object_ids 须为 1..20 个 pp_/prj_/org_/ntc_ 开头的 26 位 Crockford ULID（ntc_ 将解析至其关联的 pp_ 项目）"
 	case strings.Contains(path, "/v1/award-items/search"):
 		msg += "；POST /v1/award-items/search 使用单数参数：query, brand, model, category, region, buyer, winner, unit, tax_regime, quote_sources, date_from/date_to(RFC 3339), limit(1..50)"
 	case strings.Contains(path, "/v1/objects/ntc_") || (strings.Contains(msg, "objectID") && strings.Contains(msg, "ntc_")):

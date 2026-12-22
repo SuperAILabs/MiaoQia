@@ -1252,12 +1252,13 @@ func TestPublicSearchGroupByProjectCollapseAndPagination(t *testing.T) {
 	reqCap := api.PublicSearchRequest{PageSize: 2, GroupBy: api.PublicGroupByProject, Sort: api.PublicSortRelevance, Query: api.PublicQuery{Domain: "INF-PROC"}}
 	scope, _ := reqctx.From(ctx)
 	capBind, _ := json.Marshal(struct {
-		Query   api.PublicQuery
-		Sort    api.PublicSort
-		GroupBy api.PublicGroupBy
-		Size    int
-		Scope   reqctx.Context
-	}{reqCap.Query, api.PublicSortRelevance, reqCap.GroupBy, reqCap.PageSize, scope})
+		Query             api.PublicQuery
+		Sort              api.PublicSort
+		GroupBy           api.PublicGroupBy
+		DefaultNoticeKind bool
+		Size              int
+		Scope             reqctx.Context
+	}{reqCap.Query, api.PublicSortRelevance, reqCap.GroupBy, shouldDefaultNoticeKind(reqCap.Query, reqCap.GroupBy, reqCap.GroupBy), reqCap.PageSize, scope})
 	capCursor, err := ps.encode(publicPageToken{
 		BoundTo:    sha256.Sum256(capBind),
 		Generation: "0123456789abcdef0123456789abcdef",

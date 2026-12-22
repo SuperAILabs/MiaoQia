@@ -265,6 +265,35 @@ func (s *Service) BatchObjects(ctx context.Context, input BatchObjectsInput, raw
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			if strings.HasPrefix(objID, "ntc_") {
+				if s.Public == nil {
+					resolved[idx] = resolvedSlot{err: failure(503, "public_data_unavailable")}
+					return
+				}
+				reader, ok := s.Public.(api.NoticeReader)
+				if !ok {
+					resolved[idx] = resolvedSlot{err: failure(503, "public_data_unavailable")}
+					return
+				}
+				nd, nerr := reader.ReadNotice(ctx, objID, v.basis)
+				switch {
+				case errors.Is(nerr, api.ErrNotFound):
+					resolved[idx] = resolvedSlot{err: failure(404, "object_not_found")}
+					return
+				case errors.Is(nerr, api.ErrSourceRightsDenied):
+					resolved[idx] = resolvedSlot{err: failure(403, "source_rights_denied")}
+					return
+				case nerr != nil:
+					resolved[idx] = resolvedSlot{err: failure(503, "public_data_unavailable")}
+					return
+				case nd == nil || nd.ProjectID == "":
+					resolved[idx] = resolvedSlot{err: failure(404, "notice_not_linked_to_project")}
+					return
+				}
+				obj, err := s.resolve(ctx, nd.ProjectID, v.basis)
+				resolved[idx] = resolvedSlot{obj: obj, err: err}
+				return
+			}
 			obj, err := s.resolve(ctx, objID, v.basis)
 			resolved[idx] = resolvedSlot{obj: obj, err: err}
 		}(i, id)

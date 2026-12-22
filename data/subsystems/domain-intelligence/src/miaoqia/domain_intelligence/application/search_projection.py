@@ -1003,7 +1003,7 @@ class Projection:
                         pp_by_pid[pid] = (doc, p_srcs)
                         proj_sources_all |= p_srcs
                         stage_val = doc.get("stage")
-                        if isinstance(stage_val, str) and stage_val not in TERMINAL_PROJECT_STAGES:
+                        if isinstance(stage_val, str) and stage_val:
                             for ref in doc.get("notice_refs") or ():
                                 if isinstance(ref, dict) and isinstance(ref.get("id"), str) and isinstance(ref.get("version"), int):
                                     non_term_refs.append((pid, ref["id"], ref["version"]))
@@ -1013,13 +1013,26 @@ class Projection:
                         uniq_m_pairs = sorted({(fid_r, ver_r) for _, fid_r, ver_r in non_term_refs})
                         mv_rows = conn.execute(
                             text("""
-                                SELECT req.fid, req.ver, v.content
+                                SELECT req.fid, req.ver, v.content, cur.observed_at, cm.cluster_id, cm.is_content_dup
                                 FROM unnest(CAST(:mids AS text[]), CAST(:mvers AS integer[])) AS req(fid, ver)
                                 JOIN dom_fact_versions v ON v.fact_id = req.fid AND v.version = req.ver
+                                LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = req.fid
+                                LEFT JOIN dom_project_cluster_members cm ON cm.fact_id = req.fid
                             """),
                             {"mids": [p[0] for p in uniq_m_pairs], "mvers": [p[1] for p in uniq_m_pairs]},
                         ).all()
-                        mv_map = {(str(fid_m), int(ver_m)): cnt for fid_m, ver_m, cnt in mv_rows if isinstance(cnt, dict)}
+                        mv_map: dict[tuple[str, int], dict] = {}
+                        for fid_m, ver_m, cnt, obs_m, cid_m, dup_m in mv_rows:
+                            if not isinstance(cnt, dict):
+                                continue
+                            enriched = dict(cnt)
+                            if not enriched.get("observed_at") and obs_m is not None:
+                                enriched["observed_at"] = obs_m
+                            if cid_m:
+                                enriched["cluster_id"] = str(cid_m)
+                            if dup_m:
+                                enriched["is_content_dup"] = True
+                            mv_map[(str(fid_m), int(ver_m))] = enriched
                         for pid, fid_r, ver_r in non_term_refs:
                             if (fid_r, ver_r) in mv_map:
                                 member_contents_by_pid.setdefault(pid, []).append(mv_map[(fid_r, ver_r)])

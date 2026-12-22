@@ -716,7 +716,7 @@
             "$ref": "#/components/schemas/ObjectRef"
           },
           "object_id": {
-            "pattern": "^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$",
+            "pattern": "^(pp|prj|org|ntc)_[0-9A-HJKMNP-TV-Z]{26}$",
             "type": "string"
           },
           "object_name": {
@@ -768,7 +768,7 @@
           },
           "object_ids": {
             "items": {
-              "pattern": "^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$",
+              "pattern": "^(pp|prj|org|ntc)_[0-9A-HJKMNP-TV-Z]{26}$",
               "type": "string"
             },
             "maxItems": 20,
@@ -991,6 +991,13 @@
           "coverage": {
             "$ref": "#/components/schemas/CapabilitiesCoverageSummary"
           },
+          "endpoints": {
+            "items": {
+              "$ref": "#/components/schemas/CapabilityEndpoint"
+            },
+            "maxItems": 128,
+            "type": "array"
+          },
           "external_domains": {
             "items": {
               "$ref": "#/components/schemas/ExternalDomainStatus"
@@ -1004,6 +1011,10 @@
           },
           "limits": {
             "$ref": "#/components/schemas/CapabilitiesLimits"
+          },
+          "openapi_url": {
+            "maxLength": 128,
+            "type": "string"
           },
           "search_index": {
             "$ref": "#/components/schemas/CapabilitiesSearchIndex"
@@ -1118,6 +1129,34 @@
           "degraded",
           "unavailable",
           "revoked"
+        ],
+        "type": "object"
+      },
+      "CapabilityEndpoint": {
+        "additionalProperties": false,
+        "properties": {
+          "method": {
+            "maxLength": 10,
+            "minLength": 3,
+            "type": "string"
+          },
+          "operation_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "path"
         ],
         "type": "object"
       },
@@ -1377,7 +1416,7 @@
             "$ref": "#/components/schemas/MeterReceipt"
           },
           "object_id": {
-            "pattern": "^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$",
+            "pattern": "^(pp|prj|org|ntc)_[0-9A-HJKMNP-TV-Z]{26}$",
             "type": "string"
           },
           "reason_code": {
@@ -1729,7 +1768,7 @@
             "type": "string"
           },
           "object_id": {
-            "pattern": "^(pp|prj|org)_[0-9A-HJKMNP-TV-Z]{26}$",
+            "pattern": "^(pp|prj|org|ntc)_[0-9A-HJKMNP-TV-Z]{26}$",
             "type": "string"
           },
           "reason_code": {

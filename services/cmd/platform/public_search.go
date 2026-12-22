@@ -194,20 +194,32 @@ func bindPublicSearchQuery(env *runtime.Env, index *search.PublicOpenSearch) err
 		return err
 	})
 	env.Bindings.Provide(publicIndexStatusBinding, func(statusCtx context.Context) (search.PublicPublication, error) {
-		pub, err := index.Current(statusCtx)
-		if err != nil {
-			return pub, err
-		}
-		if latest, latestErr := index.LatestObservedAt(statusCtx); latestErr == nil && latest != nil && latest.After(pub.IndexedAt) {
-			pub.LastReplayedAt = latest
-			_ = index.EffectiveIndexedAt(statusCtx, pub)
-		} else {
-			t := pub.IndexedAt
-			pub.LastReplayedAt = &t
-		}
-		return pub, nil
+		return resolvePublicIndexStatus(statusCtx, index)
 	})
 	return nil
+}
+
+type publicIndexStatusReader interface {
+	Current(context.Context) (search.PublicPublication, error)
+	LatestObservedAt(context.Context) (*time.Time, error)
+	EffectiveIndexedAt(context.Context, search.PublicPublication) time.Time
+}
+
+func resolvePublicIndexStatus(statusCtx context.Context, index publicIndexStatusReader) (search.PublicPublication, error) {
+	pub, err := index.Current(statusCtx)
+	if err != nil {
+		return pub, err
+	}
+	if latest, latestErr := index.LatestObservedAt(statusCtx); latestErr == nil && latest != nil && latest.After(pub.IndexedAt) {
+		pub.LastReplayedAt = latest
+		if eff := index.EffectiveIndexedAt(statusCtx, pub); eff.After(pub.IndexedAt) {
+			pub.IndexedAt = eff
+		}
+	} else {
+		t := pub.IndexedAt
+		pub.LastReplayedAt = &t
+	}
+	return pub, nil
 }
 
 func authenticatedHTTPSURL(endpoint string) (*url.URL, error) {

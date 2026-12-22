@@ -24,6 +24,24 @@ func (s stubAuthorityCapabilitiesReader) ReadCapabilities(ctx context.Context) (
 	return s.capFn(ctx)
 }
 
+type stubIndexStatusReader struct {
+	pub search.PublicPublication
+	lat *time.Time
+	eff time.Time
+}
+
+func (s stubIndexStatusReader) Current(context.Context) (search.PublicPublication, error) {
+	return s.pub, nil
+}
+
+func (s stubIndexStatusReader) LatestObservedAt(context.Context) (*time.Time, error) {
+	return s.lat, nil
+}
+
+func (s stubIndexStatusReader) EffectiveIndexedAt(context.Context, search.PublicPublication) time.Time {
+	return s.eff
+}
+
 func TestPublicIndexStatusHandler(t *testing.T) {
 	userCtx := reqctx.With(context.Background(), reqctx.Context{
 		Tenant:    "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA",
@@ -54,6 +72,21 @@ func TestPublicIndexStatusHandler(t *testing.T) {
 		}
 		if !out.Available || out.Generation != "abcd1234abcd1234abcd1234abcd1234" || !out.AsOf.Equal(now) || out.LastReplayedAt == nil || !out.LastReplayedAt.Equal(replayed) {
 			t.Fatalf("unexpected payload: %+v", out)
+		}
+	})
+
+	t.Run("resolve_advances_indexed_at", func(t *testing.T) {
+		later := now.Add(12 * time.Minute)
+		got, err := resolvePublicIndexStatus(userCtx, stubIndexStatusReader{
+			pub: search.PublicPublication{Generation: "abcd1234abcd1234abcd1234abcd1234", IndexedAt: now},
+			lat: &later,
+			eff: later,
+		})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if !got.IndexedAt.Equal(later) || got.LastReplayedAt == nil || !got.LastReplayedAt.Equal(later) {
+			t.Fatalf("expected IndexedAt and LastReplayedAt=%v, got %+v", later, got)
 		}
 	})
 
