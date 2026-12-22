@@ -575,6 +575,7 @@ class BidderMergePolicy:
         total_lots: int = 1,
         notice_award_amount: dict | None = None,
         positive_doc_cue: bool = False,
+        has_contract_pricing: bool = False,
     ) -> list[dict]:
         """Fold unfolded single-lot works/consortium award winners into lead + consortium_members."""
         if total_lots != 1 or not isinstance(winners, list) or not (2 <= len(winners) <= 10):
@@ -616,7 +617,10 @@ class BidderMergePolicy:
         is_epc_or_survey_design = len(prices) <= 1 and any(
             tok in title_up for tok in ("EPC", "总承包", "勘察设计")
         )
-        if not (
+        if has_contract_pricing:
+            if not (unbalanced_consortium_parens or positive_doc_cue):
+                return winners
+        elif not (
             (is_works and has_single_monetary_award)
             or unbalanced_consortium_parens
             or is_epc_or_survey_design

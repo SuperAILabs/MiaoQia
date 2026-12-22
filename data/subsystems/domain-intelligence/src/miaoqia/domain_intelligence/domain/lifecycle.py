@@ -17,6 +17,41 @@ from .project_lots import LotKeyCanonicalizer
 RESULT_AMEND_TITLE_RE = re.compile(r"(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告")
 REBID_TITLE_RE = re.compile(r"二次|三次|四次|五次|第[二三四五2-9]次|重新招标|重新采购|重招|重发|再次")
 _FIRST_ROUND_TITLE_RE = re.compile(r"第[1一]次|首次|初次|一次(?:招标|采购|磋商|谈判|询价|废标|终止|流标)")
+_REBID_ROUND_TOKENS: tuple[tuple[int, tuple[str, ...]], ...] = (
+    (9, ("第9次", "第九次", "九次")),
+    (8, ("第8次", "第八次", "八次")),
+    (7, ("第7次", "第七次", "七次")),
+    (6, ("第6次", "第六次", "六次")),
+    (5, ("第5次", "第五次", "五次")),
+    (4, ("第4次", "第四次", "四次")),
+    (3, ("第3次", "第三次", "三次")),
+    (2, ("第2次", "第二次", "二次")),
+    (1, ("第1次", "第一次", "首次", "初次")),
+)
+
+
+def extract_rebid_round(title: str | None) -> int | None:
+    """Return explicit rebid round ordinal 1..9 using plain substring matching (zero new regex)."""
+    t = str(title or "")
+    if not t:
+        return None
+    for num, toks in _REBID_ROUND_TOKENS:
+        if any(tok in t for tok in toks):
+            return num
+    return None
+
+
+def is_higher_rebid_round(cand_title: str | None, term_title: str | None) -> bool:
+    """Return True when cand_title represents a strictly later rebid round than term_title."""
+    ct = str(cand_title or "")
+    tt = str(term_title or "")
+    c_rebid = bool(REBID_TITLE_RE.search(ct))
+    t_rebid = bool(REBID_TITLE_RE.search(tt))
+    if c_rebid and not t_rebid:
+        return True
+    c_r = extract_rebid_round(ct)
+    t_r = extract_rebid_round(tt)
+    return c_r is not None and t_r is not None and c_r > t_r
 MIN_VALID_PUBLISHED_AT = datetime(2010, 1, 1, tzinfo=timezone.utc)
 
 ACTIVE_REOPEN_TYPES = frozenset({
@@ -244,7 +279,9 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
     reopen_dts: list[datetime] = []
     for m in members:
         nt = effective_member_type(m)
-        if nt not in (TENDER_STAGE_TYPES | {"amendment", "clarification"}):
+        title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
+        is_rebid_cand = nt == "candidate" and bool(REBID_TITLE_RE.search(title))
+        if nt not in (TENDER_STAGE_TYPES | {"amendment", "clarification"}) and not is_rebid_cand:
             continue
         mdt = valid_pub_dt(m)
         if mdt is None or mdt <= t_res:
@@ -255,8 +292,7 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
                 continue
             if m_lk not in awarded_keys:
                 continue
-        title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
-        if REBID_TITLE_RE.search(title) or member_has_future_bid_deadline(m, t_res):
+        if is_rebid_cand or REBID_TITLE_RE.search(title) or member_has_future_bid_deadline(m, t_res):
             reopen_dts.append(mdt)
     if not reopen_dts:
         return None
@@ -326,8 +362,10 @@ def derive_lot_status(touching_notices: list[dict], lot_ending: dict | None) -> 
                     dt > t_end
                     or (
                         dt == t_end
-                        and not t_end_is_rebid
-                        and bool(REBID_TITLE_RE.search(((n.get("title") or {}).get("value") or "") if isinstance(n.get("title"), dict) else ""))
+                        and is_higher_rebid_round(
+                            (((n.get("title") or {}).get("value") or "") if isinstance(n.get("title"), dict) else ""),
+                            t_end_title,
+                        )
                     )
                 )
             ]
@@ -625,10 +663,11 @@ def compute_project_stage(
             t_end_obs = max((obs for dt, obs, _, _ in term_pairs if dt == t_end and obs is not None), default=None)
             term_at_end = [m for dt, _, _, m in term_pairs if dt == t_end]
             t_end_is_rebid = any(is_rb for dt, _, is_rb, _ in term_pairs if dt == t_end)
-            t_end_is_explicit_r1 = any(
-                bool(_FIRST_ROUND_TITLE_RE.search(((tm.get("title") or {}).get("value") or "") if isinstance(tm.get("title"), dict) else ""))
+            t_end_titles = [
+                (((tm.get("title") or {}).get("value") or "") if isinstance(tm.get("title"), dict) else "")
                 for tm in term_at_end
-            )
+            ]
+            t_end_is_explicit_r1 = any(bool(_FIRST_ROUND_TITLE_RE.search(tt)) for tt in t_end_titles)
             has_prior_non_term = any(
                 effective_member_type(pm) in (ACTIVE_REOPEN_TYPES | {"award", "contract"})
                 and (pdt := valid_pub_dt(pm)) is not None
@@ -640,7 +679,8 @@ def compute_project_stage(
                 nt = effective_member_type(m)
                 if nt not in (ACTIVE_REOPEN_TYPES | {"award", "contract"}):
                     continue
-                is_rebid_m = bool(REBID_TITLE_RE.search(((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else ""))
+                m_title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "")
+                is_rebid_m = bool(REBID_TITLE_RE.search(m_title))
                 mdt = valid_pub_dt(m)
                 if mdt is None:
                     if is_rebid_m and (not t_end_is_rebid or not any_valid_term_pub):
@@ -650,7 +690,7 @@ def compute_project_stage(
                     continue
                 if mdt > t_end:
                     reopened_types.add(nt)
-                elif mdt == t_end and is_rebid_m and not t_end_is_rebid:
+                elif mdt == t_end and any(is_higher_rebid_round(m_title, tt) for tt in t_end_titles):
                     m_obs = _instant_dt(m.get("observed_at"))
                     if (
                         m_obs is not None

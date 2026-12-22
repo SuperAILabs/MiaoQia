@@ -1941,14 +1941,14 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                 for l in (m.get("lots") or ())
                 if isinstance(l, dict)
             )
-            if not lot_has_contract_pricing:
-                wins = BidderMergePolicy.fold_single_lot_award_consortiums(
-                    wins,
-                    title=selected_title,
-                    procurement_category=round_proc_cat,
-                    total_lots=total_active,
-                    notice_award_amount=eff_notice_award,
-                )
+            wins = BidderMergePolicy.fold_single_lot_award_consortiums(
+                wins,
+                title=selected_title,
+                procurement_category=round_proc_cat,
+                total_lots=total_active,
+                notice_award_amount=eff_notice_award,
+                has_contract_pricing=lot_has_contract_pricing,
+            )
         status = _derive_lot_status(touching[gkey], entry.get("ending"))
         if status is not None:
             entry["status"] = status

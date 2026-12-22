@@ -15,7 +15,13 @@ from miaoqia.sdk.fingerprint import extract_explicit_lot_key
 
 from .bidder_merge import BidderMergePolicy
 from .clustering import _FRAMEWORK_SHORTLIST_RE, _norm_lot_name
-from .lifecycle import MIN_VALID_PUBLISHED_AT, REBID_TITLE_RE, RESULT_AMEND_TITLE_RE, _FIRST_ROUND_TITLE_RE
+from .lifecycle import (
+    MIN_VALID_PUBLISHED_AT,
+    REBID_TITLE_RE,
+    RESULT_AMEND_TITLE_RE,
+    _FIRST_ROUND_TITLE_RE,
+    is_higher_rebid_round,
+)
 from .notice_projection import (
     MAX_CNY_AMOUNT,
     _bid_entry_total_cny,
@@ -412,7 +418,9 @@ def extract_award_lines(
         winner_evidence_ref: str | None = None,
         amount_evidence_ref: str | None = None,
         brand_evidence_ref: str | None = None,
+        stage_override: tuple[str, int] | None = None,
     ) -> dict:
+        eff_stage, eff_stage_rank = stage_override if stage_override is not None else (stage, stage_rank)
         row_brands = list(brands) if brands is not None else list(notice_brands)
         primary_brand = row_brands[0] if row_brands else None
         eff_brand_ev = brand_evidence_ref
@@ -431,8 +439,8 @@ def extract_award_lines(
             "is_content_dup": bool(is_content_dup),
             "lot_key_norm": lot_key_norm,
             "lot_name": lot_name[:512] if isinstance(lot_name, str) and lot_name.strip() else None,
-            "stage": stage,
-            "stage_rank": stage_rank,
+            "stage": eff_stage,
+            "stage_rank": eff_stage_rank,
             "is_stage_active": not bool(is_content_dup),
             "is_project_active": not bool(is_content_dup),
             "is_budget_active": bool(is_budget_active) and not bool(is_content_dup),
@@ -561,7 +569,7 @@ def extract_award_lines(
                 raw_award_entries.append((w_offset + w_idx, w_entry))
 
             lot_has_contract_pricing = isinstance((lot.get("conditions") or {}).get("contract_pricing"), dict)
-            if total_lots == 1 and len(raw_award_entries) >= 2 and not lot_has_contract_pricing:
+            if total_lots == 1 and len(raw_award_entries) >= 2:
                 lot_aw_raw = lot.get("award_amount") if isinstance(lot.get("award_amount"), dict) else None
                 notice_aw_raw = fact.get("award_amount") if isinstance(fact.get("award_amount"), dict) else None
                 folded = BidderMergePolicy.fold_single_lot_award_consortiums(
@@ -570,6 +578,7 @@ def extract_award_lines(
                     procurement_category=proc_cat,
                     total_lots=total_lots,
                     notice_award_amount=lot_aw_raw or notice_aw_raw,
+                    has_contract_pricing=lot_has_contract_pricing,
                 )
                 if len(folded) < len(raw_award_entries):
                     raw_award_entries = [(raw_award_entries[i][0], e) for i, e in enumerate(folded)]
@@ -598,6 +607,31 @@ def extract_award_lines(
                 if not (isinstance(l.get("ending"), dict) and l["ending"].get("ending_type") in _VOIDED_ENDINGS)
             ]
             if lots and not non_voided_lots:
+                void_lot = lots[0]
+                void_name = _text_value(void_lot.get("name"))
+                void_key = _effective_lot_key_for_notice(
+                    void_lot.get("lot_key"),
+                    total_lots=max(total_lots, 1),
+                    title=title,
+                    project_code=project_code,
+                    lot_name=void_name,
+                )
+                rows.append(_make_row(
+                    lot_key_norm=void_key,
+                    lot_name=void_name,
+                    lot_idx=0,
+                    br_idx=0,
+                    member_idx=0,
+                    item_idx=0,
+                    winner_name=None,
+                    lot_amount_cny=None,
+                    full_lot_award_cny=None,
+                    pro_rata_amount_cny=None,
+                    effective_amount_cny=None,
+                    allocation_method="unallocated",
+                    is_budget_active=False,
+                    stage_override=("other", 0),
+                ))
                 return rows
             first_lot_idx, first_lot = non_voided_lots[0] if non_voided_lots else (0, {})
             first_name = _text_value(first_lot.get("name"))
@@ -2200,9 +2234,8 @@ def resolve_cluster_line_activity(
                 )
                 same_day_rebid_reopen = (
                     term_dt == max_non_term_dt
-                    and not any(REBID_TITLE_RE.search(str(t.get("title") or "")) for t in latest_terms)
                     and any(
-                        REBID_TITLE_RE.search(str(x.get("title") or ""))
+                        any(is_higher_rebid_round(str(x.get("title") or ""), str(t.get("title") or "")) for t in latest_terms)
                         and (
                             term_is_r1
                             or has_prior_non_term
@@ -2399,8 +2432,8 @@ def resolve_cluster_line_activity(
             max_tdt, rep_term = max(proj_wide_terms, key=lambda x: (x[0], str(x[1]["line_id"])))
             term_lid = str(rep_term["line_id"])
             _cst_tz = timezone(timedelta(hours=8))
-            term_is_rebid = bool(REBID_TITLE_RE.search(str(rep_term.get("title") or "")))
-            term_is_r1 = bool(_FIRST_ROUND_TITLE_RE.search(str(rep_term.get("title") or "")))
+            term_title = str(rep_term.get("title") or "")
+            term_is_r1 = bool(_FIRST_ROUND_TITLE_RE.search(term_title))
             term_obs = _instant_dt(rep_term.get("observed_at"))
             active_non_terms = [
                 r for r in non_dup
@@ -2419,9 +2452,8 @@ def resolve_cluster_line_activity(
                 r_dt = _row_valid_pub_dt(r)
                 if r_dt is None:
                     continue
-                r_is_rebid = bool(REBID_TITLE_RE.search(str(r.get("title") or "")))
                 same_cst_day = r_dt.astimezone(_cst_tz).date() == max_tdt.astimezone(_cst_tz).date()
-                if same_cst_day and r_is_rebid and not term_is_rebid:
+                if same_cst_day and is_higher_rebid_round(str(r.get("title") or ""), term_title):
                     r_obs = _instant_dt(r.get("observed_at"))
                     obs_blocked = (
                         r_obs is not None
@@ -2461,20 +2493,20 @@ def resolve_cluster_line_activity(
                         rep_term_lk = str(rep_term.get("lot_key_norm") or "1")
                         rep_term_explicit_lot = extract_explicit_lot_key(str(rep_term.get("title") or ""), None, None)
                         _cst_tz = timezone(timedelta(hours=8))
-                        term_is_rebid = bool(REBID_TITLE_RE.search(str(rep_term.get("title") or "")))
+                        rep_term_title = str(rep_term.get("title") or "")
                         reopened_by_tender_lid = None
                         for r in active_tenders_post:
                             if rep_term_explicit_lot is not None:
+                                r_lk = str(r.get("lot_key_norm") or "1")
                                 r_tlk = extract_explicit_lot_key(str(r.get("title") or ""), None, None)
                                 r_tlk_norm = LotKeyCanonicalizer.canonical_lot_key(r_tlk) if r_tlk else None
-                                if str(r.get("lot_key_norm") or "1") != rep_term_lk and r_tlk_norm != rep_term_lk:
+                                if r_lk != rep_term_lk and not r_lk.startswith(f"{rep_term_lk}-") and r_tlk_norm != rep_term_lk:
                                     continue
                             t_dt = _row_valid_pub_dt(r)
                             if t_dt is None:
                                 continue
-                            r_is_rebid = bool(REBID_TITLE_RE.search(str(r.get("title") or "")))
                             same_cst_day = t_dt.astimezone(_cst_tz).date() == max_tdt.astimezone(_cst_tz).date()
-                            if same_cst_day and r_is_rebid and not term_is_rebid:
+                            if same_cst_day and is_higher_rebid_round(str(r.get("title") or ""), rep_term_title):
                                 reopened_by_tender_lid = str(r["line_id"])
                                 continue
                             if max_tdt > t_dt:

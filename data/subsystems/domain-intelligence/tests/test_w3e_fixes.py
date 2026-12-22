@@ -293,6 +293,88 @@ def test_split_and_unify_keep_one_cluster_per_project_real_pg():
                     {"pid": pp_b},
                 ).scalar_one()
                 assert cnt_b == 1
+
+                # Per-scope unify: pp_c has 2 'main' clusters + 1 'ancillary:supervision' cluster.
+                # The 2 'main' clusters must merge into 1 while the ancillary cluster stays separate.
+                pp_c = ids.new("pp")
+                f5, f6, f7 = ids.new("ntc"), ids.new("ntc"), ids.new("ntc")
+                c_m1, c_m2, c_anc = ids.new("pcl"), ids.new("pcl"), ids.new("pcl")
+                for ord_i, (fid, cid, sc, title) in enumerate((
+                    (f5, c_m1, "main", "测试多范围项目招标公告"),
+                    (f6, c_m2, "main", "测试多范围项目中标公告"),
+                    (f7, c_anc, "ancillary:supervision", "测试多范围项目监理招标公告"),
+                ), start=10):
+                    conn.execute(
+                        text("""
+                            INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version)
+                            VALUES (:fid, 'INF-PROC', 'tendering.notice', 'national-public-resources', :fid, :ord, 1)
+                        """),
+                        {"fid": fid, "ord": ord_i},
+                    )
+                    conn.execute(
+                        text("""
+                            INSERT INTO dom_fact_versions(
+                                fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref,
+                                changed_fields, rights_tags, observed_at, recorded_at, derivation_key
+                            ) VALUES (
+                                :fid, 1, jsonb_build_object('classification', 'public', 'notice_type', 'award'),
+                                'sha256:' || repeat('0', 64), '0.1.0', :snp, :rev,
+                                '["/title"]'::jsonb, '["public:national-public-resources"]'::jsonb, :t0, :t0, 'base'
+                            )
+                        """),
+                        {"fid": fid, "snp": ids.new("snp"), "rev": ids.new("exr"), "t0": now},
+                    )
+                    conn.execute(
+                        text("""
+                            INSERT INTO dom_proc_notices_current(
+                                fact_id, current_version, source_id, notice_type, title, project_id, project_stage,
+                                region_code, categories, published_at, observed_at, recorded_at,
+                                first_observed_at, published_at_source, published_at_estimated
+                            ) VALUES (
+                                :fid, 1, 'national-public-resources', 'award', :title, :pid, 'awarded',
+                                '320100', ARRAY['works']::text[], :t0, :t0, :t0, :t0, 'notice_body', false
+                            )
+                        """),
+                        {"fid": fid, "title": title, "pid": pp_c, "t0": now},
+                    )
+                    conn.execute(
+                        text("""
+                            INSERT INTO dom_notice_canonical_keys(
+                                fact_id, fact_version, source_id, source_tier, notice_type, stage_bucket,
+                                scope, core_title_norm, buyer_equiv_key, body_sha256, body_simhash,
+                                simhash_b0, simhash_b1, simhash_b2, simhash_b3,
+                                effective_pub_at, code_high_entropy, project_id
+                            ) VALUES (
+                                :fid, 1, 'national-public-resources', 1, 'award', 'award',
+                                :sc, :title, 'uscc:91320000000000000Y', 'sha256:' || repeat('2', 64), 0,
+                                0, 0, 0, 0, :t0, false, :pid
+                            )
+                        """),
+                        {"fid": fid, "sc": sc, "title": title, "pid": pp_c, "t0": now},
+                    )
+                    conn.execute(
+                        text("INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, member_count, rep_fact_id) VALUES (:c, :k, :sc, 1, :f)"),
+                        {"c": cid, "k": f"{sc}|{cid}", "sc": sc, "f": fid},
+                    )
+                    conn.execute(
+                        text("INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_rule, match_tier, confidence) VALUES (:c, :f, 'national-public-resources', 'seed', 1, 1.0)"),
+                        {"c": cid, "f": fid},
+                    )
+                unify_c = unify_project_clusters(conn, emit_outbox=False, acquire_locks=True)
+                assert unify_c["unified_projects"] == 1
+                assert unify_c["clusters_merged"] == 1
+                scopes_c = conn.execute(
+                    text("""
+                        SELECT k.scope, count(DISTINCT m.cluster_id)
+                        FROM dom_project_cluster_members m
+                        JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        WHERE k.project_id = :pid
+                        GROUP BY k.scope
+                        ORDER BY k.scope
+                    """),
+                    {"pid": pp_c},
+                ).all()
+                assert scopes_c == [("ancillary:supervision", 1), ("main", 1)]
     finally:
         try:
             with psycopg.connect(admin, autocommit=True) as c:
@@ -304,3 +386,181 @@ def test_split_and_unify_keep_one_cluster_per_project_real_pg():
                 c.execute(f"DROP ROLE IF EXISTS {name}_owner")
         except Exception:
             pass
+
+
+def test_w3e3_same_day_higher_rebid_and_post_award_candidate():
+    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
+    from miaoqia.domain_intelligence.domain.lifecycle import (
+        active_retender_after_award_stage,
+        compute_project_stage,
+        derive_lot_status,
+        extract_rebid_round,
+        is_higher_rebid_round,
+    )
+
+    assert extract_rebid_round("项目第3次终止公告") == 3
+    assert extract_rebid_round("项目第4次公开招标公告") == 4
+    assert is_higher_rebid_round("项目第4次公开招标公告", "项目第3次终止公告") is True
+    assert is_higher_rebid_round("项目第3次公开招标公告", "项目第3次终止公告") is False
+
+    same_day = "2026-12-21T01:00:00Z"
+    term_n = {
+        "id": "ntc_t3",
+        "notice_type": "failure",
+        "title": {"value": "长沙市第四医院3D打印设备采购项目第3次终止公告"},
+        "published_at": {"value": same_day},
+        "observed_at": same_day,
+        "lots": [{"lot_key": "1"}],
+    }
+    tender_n = {
+        "id": "ntc_t4",
+        "notice_type": "tender",
+        "title": {"value": "长沙市第四医院3D打印设备采购项目第4次公开招标公告"},
+        "published_at": {"value": same_day},
+        "observed_at": same_day,
+        "lots": [{"lot_key": "1"}, {"lot_key": "2"}, {"lot_key": "3"}],
+    }
+    assert derive_lot_status([term_n, tender_n], None) == "open"
+    assert compute_project_stage([term_n, tender_n], merged_lots=[{"lot_key": "1", "status": "open"}]) == "announced"
+
+    pub_dt = datetime(2026, 12, 21, 1, 0, tzinfo=timezone.utc)
+    lines = resolve_cluster_line_activity([
+        {
+            "line_id": "al_term", "fact_id": "ntc_t3", "source_id": "hunan", "notice_type": "failure",
+            "stage": "other", "stage_rank": 0, "lot_key_norm": "1",
+            "title": term_n["title"]["value"], "published_at": pub_dt, "observed_at": pub_dt,
+        },
+        {
+            "line_id": "al_t1", "fact_id": "ntc_t4", "source_id": "hunan", "notice_type": "tender",
+            "stage": "tender", "stage_rank": 1, "lot_key_norm": "1",
+            "title": tender_n["title"]["value"], "published_at": pub_dt, "observed_at": pub_dt,
+        },
+        {
+            "line_id": "al_t2", "fact_id": "ntc_t4", "source_id": "hunan", "notice_type": "tender",
+            "stage": "tender", "stage_rank": 1, "lot_key_norm": "2",
+            "title": tender_n["title"]["value"], "published_at": pub_dt, "observed_at": pub_dt,
+        },
+    ])
+    by_id = {r["line_id"]: r for r in lines}
+    assert by_id["al_term"]["is_project_active"] is False
+    assert by_id["al_t1"]["is_project_active"] is True
+    assert by_id["al_t2"]["is_project_active"] is True
+
+    # Post-award re-issued candidate flips project stage back to candidate_published
+    award_m = {
+        "id": "ntc_aw",
+        "notice_type": "award",
+        "title": {"value": "如皋市建设项目十标段中标结果公告"},
+        "published_at": {"value": "2026-11-17T01:00:00Z"},
+        "observed_at": "2026-11-17T02:00:00Z",
+        "lots": [{"lot_key": "1"}],
+    }
+    reissued_cand = {
+        "id": "ntc_cd",
+        "notice_type": "candidate",
+        "title": {"value": "如皋市建设项目十标段中标候选人公示(重发公告第1次)"},
+        "published_at": {"value": "2026-12-14T01:00:00Z"},
+        "observed_at": "2026-12-14T02:00:00Z",
+        "lots": [{"lot_key": "1"}],
+    }
+    assert active_retender_after_award_stage([award_m, reissued_cand]) == "candidate_published"
+    assert compute_project_stage([award_m, reissued_cand]) == "candidate_published"
+
+
+def test_w3e3_subpackage_lot_prefix_termination_fallback():
+    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
+
+    res = resolve_cluster_line_activity([
+        {
+            "line_id": "al_tend", "fact_id": "ntc_1", "source_id": "fj", "notice_type": "tender",
+            "stage": "tender", "stage_rank": 1, "lot_key_norm": "1-1",
+            "title": "闽清县省璜镇人居环境整治项目竞争性磋商公告",
+            "published_at": datetime(2026, 12, 7, 1, 0, tzinfo=timezone.utc),
+        },
+        {
+            "line_id": "al_fail", "fact_id": "ntc_2", "source_id": "fj", "notice_type": "failure",
+            "stage": "other", "stage_rank": 0, "lot_key_norm": "1",
+            "title": "闽清县省璜镇人居环境整治项目终止公告（采购包1）",
+            "published_at": datetime(2026, 12, 21, 1, 0, tzinfo=timezone.utc),
+        },
+    ])
+    by_id = {r["line_id"]: r for r in res}
+    assert by_id["al_tend"]["is_project_active"] is False
+    assert by_id["al_tend"]["superseded_reason"] == "terminated_or_failed"
+    assert by_id["al_fail"]["is_project_active"] is True
+
+
+def test_w3e3_all_voided_award_emits_single_inactive_other_row():
+    fact = {
+        "id": "ntc_01MAD9X5Q6MR6NYTWVP727AN50",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "福建省汀州医院手麻管理系统采购项目结果公告（采购包1）"},
+        "buyer": {"name_raw": "福建省汀州医院"},
+        "location": {"code": "350800"},
+        "published_at": {"value": "2026-12-21T01:00:00Z"},
+        "observed_at": "2026-12-22T01:00:00Z",
+        "recorded_at": "2026-12-22T01:00:00Z",
+        "lots": [{"lot_key": "1", "ending": {"ending_type": "voided", "lot_keys": ["1"]}}],
+        "rights_tags": ["public:national-public-resources"],
+    }
+    rows = extract_award_lines(
+        fact,
+        source_id="national-public-resources",
+        cluster_id="pcl_01TESTVOID0000000000000001",
+        project_id="pp_01TESTVOID0000000000000001",
+    )
+    assert len(rows) == 1
+    assert rows[0]["stage"] == "other"
+    assert rows[0]["stage_rank"] == 0
+    assert rows[0]["winner_name"] is None
+    assert rows[0]["effective_amount_cny"] is None
+    assert rows[0]["is_budget_active"] is False
+    assert rows[0]["allocation_method"] == "unallocated"
+
+
+def test_w3e3_unbalanced_paren_folds_even_with_contract_pricing():
+    fact = {
+        "id": "ntc_01M85ME595WNAGDKTZFB7WGMZW",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "光储充智慧能源停车场（EPC）项目（第二批）（二次）中标结果公示"},
+        "procurement_category": "works",
+        "buyer": {"name_raw": "测试采购人"},
+        "location": {"code": "350100"},
+        "published_at": {"value": "2026-12-10T01:00:00Z"},
+        "observed_at": "2026-12-10T02:00:00Z",
+        "recorded_at": "2026-12-10T02:00:00Z",
+        "lots": [
+            {
+                "lot_key": "1",
+                "conditions": {"contract_pricing": {"value": "设计部分投标报价：17.88%，施工部分投标报价：78%"}},
+                "bid_results": [
+                    {
+                        "id": ids.new("bdr"),
+                        "stage": "award",
+                        "is_winner": True,
+                        "result_kind": "contract_award",
+                        "bidder": {"name_raw": "福建欣泷建设有限公司(广西建工集团第二安装建设有限公司"},
+                    },
+                    {
+                        "id": ids.new("bdr"),
+                        "stage": "award",
+                        "is_winner": True,
+                        "result_kind": "contract_award",
+                        "bidder": {"name_raw": "中联合创设计有限公司)"},
+                    },
+                ],
+            }
+        ],
+        "rights_tags": ["public:test"],
+    }
+    rows = extract_award_lines(
+        fact,
+        source_id="test",
+        cluster_id=ids.new("pcl"),
+        project_id=ids.new("pp"),
+    )
+    assert len(rows) == 2
+    assert sum(1 for r in rows if r["is_lead"]) == 1
+    assert sum(1 for r in rows if r["winner_role"] == "consortium_member") == 1

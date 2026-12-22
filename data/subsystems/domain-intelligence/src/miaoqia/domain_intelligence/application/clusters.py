@@ -2718,15 +2718,16 @@ def unify_project_clusters(
     split_groups = conn.execute(
         text("""
             SELECT COALESCE(cur.project_id, k.project_id) AS project_id,
+                   k.scope AS scope,
                    array_agg(DISTINCT m.cluster_id ORDER BY m.cluster_id) AS cids
             FROM dom_project_cluster_members m
             JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
             LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
             WHERE COALESCE(cur.project_id, k.project_id) IS NOT NULL
               AND NOT (k.source_id = ANY(:excl))
-            GROUP BY COALESCE(cur.project_id, k.project_id)
+            GROUP BY COALESCE(cur.project_id, k.project_id), k.scope
             HAVING count(DISTINCT m.cluster_id) >= 2
-            ORDER BY COALESCE(cur.project_id, k.project_id) COLLATE "C"
+            ORDER BY COALESCE(cur.project_id, k.project_id) COLLATE "C", k.scope COLLATE "C"
         """),
         {"excl": excl_arr},
     ).mappings().all()
