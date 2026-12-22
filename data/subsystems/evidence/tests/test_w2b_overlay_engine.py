@@ -1816,3 +1816,131 @@ def test_w3a_precision_guards_approval_code_unit_price_dedup_and_contract_budget
     cleaner._apply_full_notice_overlay(composed_ctr, full_ctr)
     assert "budget" not in composed_ctr
     assert "items" not in composed_ctr["lots"][0]
+
+
+def test_w3a_shared_span_no_eviction_corrupt_rule_upgrades_and_consortium_split():
+    """W3-A: rejected spec/model never evicts shared ev_* used by subject_categories;
+    label-prefixed specs strip cleanly; corrupt rule buyer/project_code upgrade; consortium winners split."""
+    from miaoqia_pack_procurement.extractors.llm_verified import verify_model_extraction
+    from miaoqia.sdk.validation import evidence_links as _ev_links
+
+    cleaner = evd_packs.load_enrichment_cleaner(PACKS)
+    assert cleaner is not None
+
+    # 1. Shared-span non-eviction + label-prefixed spec stripping + duplicate spec == model drop
+    doc_sh = Document({
+        "snapshot_ref": "snp_" + "J" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "某环保工程施工招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "通道机 维保包 规格型号（或服务要求）：G6080 有效单通道尺寸(WH)mm：≥670*800 1年维保服务"},
+        ],
+    })
+    ctx_sh = ExtractionContext(doc_sh, "proc.overlay-v3.full-notice@3.0.0")
+    res_sh = verify_model_extraction(
+        doc_sh,
+        ctx_sh,
+        {
+            "notice_type": "tender",
+            "title_quote": "某环保工程施工招标公告",
+            "subject_categories": [
+                {"code": "environmental_protection", "evidence_quote": "环保"},
+                {"code": "construction_engineering", "evidence_quote": "1年维保服务"},
+            ],
+            "lots": [{
+                "lot_key": "1",
+                "items": [
+                    {
+                        "name_quote": "G6080",
+                        "model_required_quote": "G6080",
+                        "spec_quote": "规格型号（或服务要求）：G6080",
+                    },
+                    {
+                        "name_quote": "通道机",
+                        "spec_quote": "有效单通道尺寸(WH)mm：≥670*800",
+                    },
+                    {
+                        "name_quote": "维保包",
+                        "spec_quote": "1年维保服务",
+                    },
+                ],
+            }],
+        },
+        pure_invariant_mode=True,
+    )
+    assert res_sh.facts
+    f_sh = res_sh.facts[0]
+    used_sh = {ref for _, ref in _ev_links([f_sh])}
+    assert used_sh and used_sh.issubset(set(ctx_sh.evidence.keys()))
+    it0, it1, it2 = f_sh["lots"][0]["items"]
+    assert it0["model_required"]["value"] == "G6080" and "spec" not in it0
+    assert it1["spec"]["value"] == "≥670*800"
+    assert "spec" not in it2
+
+    # 2. Corrupt rule buyer (embedded phone/addr & person title) + corrupt 74-char rule project_code + consortium split
+    doc_up = Document({
+        "snapshot_ref": "snp_" + "K" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "某项目中标公告 采购人：隆回县第二中学 项目编号：0747-2660SCCZUL26 中标人：沐川县交通建设发展有限公司（贵州中辰建筑设计有限公司）"},
+        ],
+    })
+    ctx_up = ExtractionContext(doc_up, "proc.result-notice@0.2.35")
+    t_sp = NoticeInvariantSpec.verify_quote_span(doc_up, "某项目中标公告")
+    b_sp = NoticeInvariantSpec.verify_quote_span(doc_up, "隆回县第二中学")
+    c_sp = NoticeInvariantSpec.verify_quote_span(doc_up, "0747-2660SCCZUL26")
+    w_lead_sp = NoticeInvariantSpec.verify_quote_span(doc_up, "沐川县交通建设发展有限公司")
+    w_mem_sp = NoticeInvariantSpec.verify_quote_span(doc_up, "贵州中辰建筑设计有限公司")
+    w_cat_sp = NoticeInvariantSpec.verify_quote_span(doc_up, "沐川县交通建设发展有限公司（贵州中辰建筑设计有限公司）")
+    assert all(x is not None for x in (t_sp, b_sp, c_sp, w_lead_sp, w_mem_sp, w_cat_sp))
+
+    composed = {
+        "id": "ntc_" + "K" * 26,
+        "notice_type": "award",
+        "title": ctx_up.text(t_sp, method="rule"),
+        "buyer": {"name_raw": "隆回县第二中学、湖南省 ·邵阳市 · 隆回县 · 隆回县花门街道澄水路 438 号、肖佐凡、13349699888", "prov": ctx_up.prov(b_sp, 0.95, method="rule")},
+        "project_code": {"value": "0747-2660SCCZUL26 3、变更内容：招标文件第一章5.1投标文件递交截止时间由2026年变更为2026年。 4、联系方式：", "prov": ctx_up.prov(c_sp, 0.95, method="rule")},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "id": "bdr_" + "K" * 26,
+                "stage": "award",
+                "is_winner": True,
+                "bidder": ctx_up.org(w_cat_sp, confidence=0.95, method="rule"),
+            }],
+        }],
+    }
+    full_ov = {
+        "notice_type": "award",
+        "buyer": ctx_up.org(b_sp, confidence=0.88, method="model"),
+        "project_code": ctx_up.text(c_sp, confidence=0.88, method="model"),
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "id": "bdr_" + "L" * 26,
+                "stage": "award",
+                "is_winner": True,
+                "bidder": ctx_up.org(w_lead_sp, confidence=0.88, method="model"),
+                "consortium_members": [ctx_up.org(w_mem_sp, confidence=0.88, method="model")],
+            }],
+        }],
+    }
+    applied, _blocked = cleaner._apply_full_notice_overlay(composed, full_ov)
+    assert composed["buyer"]["name_raw"] == "隆回县第二中学"
+    assert composed["project_code"]["value"] == "0747-2660SCCZUL26"
+    br0 = composed["lots"][0]["bid_results"][0]
+    assert br0["bidder"]["name_raw"] == "沐川县交通建设发展有限公司"
+    assert [m["name_raw"] for m in br0["consortium_members"]] == ["贵州中辰建筑设计有限公司"]
+    assert "lots.bid_results.bidder.consortium_split" in applied
+
+    # Also verify person-title rule buyer ('叶经理 （业主代表）') triggers upgrade
+    composed_mgr = {
+        "id": "ntc_" + "M" * 26,
+        "notice_type": "award",
+        "buyer": {"name_raw": "叶经理 （业主代表）", "prov": ctx_up.prov(b_sp, 0.95, method="rule")},
+        "lots": [{"lot_key": "1"}],
+    }
+    cleaner._apply_full_notice_overlay(composed_mgr, {"notice_type": "award", "buyer": ctx_up.org(b_sp, confidence=0.88, method="model")})
+    assert composed_mgr["buyer"]["name_raw"] == "隆回县第二中学"

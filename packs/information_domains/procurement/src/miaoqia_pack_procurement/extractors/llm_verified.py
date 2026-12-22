@@ -945,6 +945,20 @@ _SEMANTIC_TAG_CANONICAL = {
 
 
 
+_SPEC_LABEL_PREFIX_CUES = ("规格", "型号", "尺寸", "品牌", "参数", "配置", "服务要求")
+
+
+def _strip_spec_label_prefix(q: str) -> str:
+    s = q.strip()
+    idx = max(s.rfind("："), s.rfind(":"))
+    if idx > 0:
+        head = s[:idx]
+        tail = s[idx + 1 :].strip()
+        if tail and any(cue in head for cue in _SPEC_LABEL_PREFIX_CUES):
+            return tail
+    return s
+
+
 def _verify_lot_items(
     doc: Document,
     ctx: ExtractionContext,
@@ -962,15 +976,16 @@ def _verify_lot_items(
         if not isinstance(item, dict):
             continue
         item_path = f"{lot_path}/items/{idx}"
+        item_staged = _scratch_ctx(ctx)
         name = _verify_text(
-            doc, ctx, item.get("name_quote"), _hint_block(item, "name"),
+            doc, item_staged, item.get("name_quote"), _hint_block(item, "name"),
             f"{item_path}/name", confidence, warnings,
         )
         if name is None or name["value"] in seen_names:
             continue
         seen_names.add(name["value"])
         entry: dict = {
-            "id": ctx.new_id("itm", lot_key, str(len(out)), name["value"]),
+            "id": item_staged.new_id("itm", lot_key, str(len(out)), name["value"]),
             "name": name,
         }
         for field_name, quote_key in (
@@ -986,6 +1001,12 @@ def _verify_lot_items(
                     trimmed_q = _strip_trailing_deng_quote(q_str)
                     if trimmed_q != q_str:
                         raw_val = {"quote": trimmed_q, "hint_block": q_hb} if q_hb is not None else trimmed_q
+            if field_name in ("spec", "model_required"):
+                q_str, q_hb = _unwrap_quote(raw_val, _hint_block(item, field_name))
+                if q_str is not None:
+                    stripped_q = _strip_spec_label_prefix(q_str)
+                    if stripped_q != q_str:
+                        raw_val = {"quote": stripped_q, "hint_block": q_hb} if q_hb is not None else stripped_q
             if field_name == "brand_required":
                 brand_q, _ = _unwrap_quote(raw_val)
                 if brand_q is not None and _is_junk_brand(brand_q):
@@ -993,22 +1014,28 @@ def _verify_lot_items(
                           f"模型候选品牌为占位词或无效描述：{brand_q!r}")
                     continue
             if (val := _verify_text(
-                doc, ctx, raw_val, _hint_block(item, field_name),
+                doc, item_staged, raw_val, _hint_block(item, field_name),
                 f"{item_path}/{field_name}", confidence, warnings,
             )) is not None:
                 if field_name == "brand_required" and _is_junk_brand(val["value"]):
-                    ctx.evidence.pop((val.get("prov") or {}).get("evidence_ref"), None)
                     _warn(warnings, "UNVERIFIED_MODEL_BRAND", f"{item_path}/{field_name}",
                           f"模型候选品牌为占位词或无效描述：{val['value']!r}")
                     continue
                 if field_name in ("spec", "model_required") and not is_valid_model_or_spec(
                     val["value"], is_model=(field_name == "model_required"),
                 ):
-                    ctx.evidence.pop((val.get("prov") or {}).get("evidence_ref"), None)
                     _warn(warnings, "UNVERIFIED_MODEL_SPEC", f"{item_path}/{field_name}",
                           f"模型候选规格/型号为施工概况或模板套话：{val['value']!r}")
                     continue
                 entry[field_name] = val
+
+        if "model_required" in entry and "spec" in entry:
+            m_val = entry["model_required"]["value"].strip()
+            s_val = entry["spec"]["value"].strip()
+            if m_val.lower() == s_val.lower() or (
+                len(m_val) >= 3 and m_val.lower() in s_val.lower() and len(s_val) <= len(m_val) + 12
+            ):
+                entry.pop("spec", None)
 
         qty_q, qty_hb = _unwrap_quote(item.get("quantity_quote"), _hint_block(item, "quantity"))
         if qty_q is not None:
@@ -1021,18 +1048,20 @@ def _verify_lot_items(
                 unit_q, unit_hb = _unwrap_quote(item.get("unit_quote"), _hint_block(item, "unit"))
                 if unit_q is not None:
                     unit_span = verify_quote_span(doc, unit_q, hint_block=unit_hb)
-                if (qty_obj := ctx.quantity(qty_span, unit_span=unit_span, confidence=confidence, method="model")) is not None:
+                if (qty_obj := item_staged.quantity(qty_span, unit_span=unit_span, confidence=confidence, method="model")) is not None:
                     entry["quantity"] = qty_obj
                 else:
                     _warn(warnings, "UNVERIFIED_MODEL_QUANTITY", f"{item_path}/quantity",
                           f"模型候选数量不是合法非负十进制数字：{qty_span.text!r}")
 
         if (unit_price := _verify_money(
-            doc, ctx, item.get("unit_price_quote"), _hint_block(item, "unit_price"),
+            doc, item_staged, item.get("unit_price_quote"), _hint_block(item, "unit_price"),
             f"{item_path}/unit_price", confidence, warnings,
         )) is not None:
             entry["unit_price"] = unit_price
 
+        used_here = {ref for _, ref in evidence_links([entry])}
+        ctx.evidence.update({k: v for k, v in item_staged.evidence.items() if k in used_here})
         out.append(entry)
     return out
 
@@ -1108,19 +1137,18 @@ def _verify_lot_requirements(
             _warn(warnings, "UNVERIFIED_EMPTY_REQUIREMENT_STUB", f"{req_path}/text",
                   f"跳过空资格要求小节标题：{raw_rq!r}")
             continue
+        req_staged = _scratch_ctx(ctx)
         req_text = _verify_text(
-            doc, ctx, raw_rq, _hint_block(item, "text"),
+            doc, req_staged, raw_rq, _hint_block(item, "text"),
             f"{req_path}/text", confidence, warnings,
         )
         if req_text is None:
             continue
         if _is_disqualification_reason(req_text.get("value")):
-            ctx.evidence.pop((req_text.get("prov") or {}).get("evidence_ref"), None)
             _warn(warnings, "UNVERIFIED_DISQUALIFICATION_REQUIREMENT", f"{req_path}/text",
                   f"跳过废标/否决原因误入资格要求：{req_text['value']!r}")
             continue
         if _is_empty_req_stub(req_text["value"]) or _canon.is_junk_requirement_text(req_text["value"]):
-            ctx.evidence.pop((req_text.get("prov") or {}).get("evidence_ref"), None)
             _warn(warnings, "UNVERIFIED_EMPTY_REQUIREMENT_STUB", f"{req_path}/text",
                   f"跳过空资格要求小节标题：{req_text['value']!r}")
             continue
@@ -1129,15 +1157,17 @@ def _verify_lot_requirements(
             continue
         seen.add(key)
         entry: dict = {
-            "id": ctx.new_id("req", lot_key, kind, req_text["value"]),
+            "id": req_staged.new_id("req", lot_key, kind, req_text["value"]),
             "kind": kind,
             "text": req_text,
         }
         if (grade := _verify_text(
-            doc, ctx, item.get("grade_required_quote"), _hint_block(item, "grade_required"),
+            doc, req_staged, item.get("grade_required_quote"), _hint_block(item, "grade_required"),
             f"{req_path}/grade_required", confidence, warnings,
         )) is not None:
             entry["grade_required"] = grade
+        used_here = {ref for _, ref in evidence_links([entry])}
+        ctx.evidence.update({k: v for k, v in req_staged.evidence.items() if k in used_here})
         out.append(entry)
     return out
 
@@ -1207,6 +1237,12 @@ def _verify_awarded_items(
                     trimmed_q = _strip_trailing_deng_quote(q_str)
                     if trimmed_q != q_str:
                         raw_val = {"quote": trimmed_q, "hint_block": q_hb} if q_hb is not None else trimmed_q
+            if field_name in ("spec", "model"):
+                q_str, q_hb = _unwrap_quote(raw_val, _hint_block(item, field_name))
+                if q_str is not None:
+                    stripped_q = _strip_spec_label_prefix(q_str)
+                    if stripped_q != q_str:
+                        raw_val = {"quote": stripped_q, "hint_block": q_hb} if q_hb is not None else stripped_q
             if field_name == "brand":
                 brand_q, _ = _unwrap_quote(raw_val)
                 if brand_q is not None and _is_junk_brand(brand_q):
@@ -1228,6 +1264,14 @@ def _verify_awarded_items(
                           f"模型候选规格/型号为施工概况或模板套话：{val['value']!r}")
                     continue
                 entry[field_name] = val
+
+        if "model" in entry and "spec" in entry:
+            m_val = entry["model"]["value"].strip()
+            s_val = entry["spec"]["value"].strip()
+            if m_val.lower() == s_val.lower() or (
+                len(m_val) >= 3 and m_val.lower() in s_val.lower() and len(s_val) <= len(m_val) + 12
+            ):
+                entry.pop("spec", None)
 
         if (mfr_org := _verify_org(
             doc, item_staged, item.get("manufacturer_quote"), _hint_block(item, "manufacturer"),
@@ -1699,7 +1743,6 @@ def verify_model_extraction(
             if field_name in ("project_code", "notice_code") and STRICT_HTML_TAG_RE.search(val["value"]):
                 continue
             if field_name == "project_code" and _is_approval_doc_code(val["value"]):
-                staged.evidence.pop((val.get("prov") or {}).get("evidence_ref"), None)
                 _warn(
                     warnings,
                     "UNVERIFIED_MODEL_APPROVAL_CODE",

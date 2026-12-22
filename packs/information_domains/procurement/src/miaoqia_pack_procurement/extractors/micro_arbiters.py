@@ -1008,6 +1008,42 @@ _NON_MEDICAL_BUYER_CUES = (
 )
 _POLYSEMOUS_HEADWORDS = ("摄像头", "摄像机", "检验", "检测", "管理系统", "数据库", "监控", "运动服", "服装", "电梯")
 _ORG_TAIL_NOISE_TOKENS = ("电话", "地址", "联系", "邮箱", "统一社会信用代码")
+_PERSON_TITLE_CUES = ("经理", "先生", "女士", "业主代表", "项目经理", "联系人")
+_LEGAL_ORG_SUFFIX_CUES = (
+    "公司", "医院", "学校", "中学", "小学", "大学", "学院", "局", "委", "厅", "部",
+    "院", "中心", "政府", "办", "所", "站", "馆", "社", "厂", "行", "队", "处",
+)
+_ADDR_NOISE_CUES = ("街道", "路", "号", "楼", "室")
+
+
+def _has_long_digit_run(text: str, min_len: int = 7) -> bool:
+    run = 0
+    for ch in text:
+        if ch.isascii() and ch.isdigit():
+            run += 1
+            if run >= min_len:
+                return True
+        else:
+            run = 0
+    return False
+
+
+def _is_corrupt_rule_org_name(name: str) -> bool:
+    if is_junk_org(name) or any(tok in name for tok in _ORG_TAIL_NOISE_TOKENS):
+        return True
+    if _has_long_digit_run(name, 7):
+        return True
+    if any(t in name for t in _PERSON_TITLE_CUES) and not any(s in name for s in _LEGAL_ORG_SUFFIX_CUES):
+        return True
+    if len(name) > 28 and "、" in name and any(a in name for a in _ADDR_NOISE_CUES):
+        return True
+    return False
+
+
+def _is_corrupt_rule_project_code(pc: str) -> bool:
+    if is_junk_project_code(pc) or len(pc) > 40:
+        return True
+    return any(tok in pc for tok in ("。", "：", "变更内容", "联系方式"))
 
 
 def _has_official_catalog_code(rule_fact: Mapping[str, Any]) -> bool:
@@ -1120,7 +1156,7 @@ def diagnose_ambiguities(doc: Document, rule_fact: Mapping[str, Any]) -> list[st
         flags.append("AMBIGUOUS_LOT_OUTCOME")
 
     # 4. Org-name tail / buyer noise
-    if buyer_name and any(tok in buyer_name for tok in _ORG_TAIL_NOISE_TOKENS):
+    if buyer_name and _is_corrupt_rule_org_name(buyer_name):
         flags.append("AMBIGUOUS_ORG_TAIL")
 
     # 5. SKU detail gap: existing items missing attrs OR 0 rule items with SKU cues in doc
@@ -2262,7 +2298,7 @@ class ProcurementEnrichmentCleaner:
             if cur_val is not None:
                 if fname == "project_code":
                     cur_pc = str(cur_val.get("value") or "") if isinstance(cur_val, Mapping) else ""
-                    if cur_pc and not is_junk_project_code(cur_pc) and self.field_tier(fname, cur_val, ambiguities=ambiguities) == "tier_a":
+                    if cur_pc and not _is_corrupt_rule_project_code(cur_pc) and self.field_tier(fname, cur_val, ambiguities=ambiguities) == "tier_a":
                         blocked_tier_a.append(fname)
                         continue
                 elif fname == "location" and isinstance(cur_val, Mapping) and str(cur_val.get("code") or "").strip():
@@ -2281,7 +2317,7 @@ class ProcurementEnrichmentCleaner:
                 should_replace = (
                     fname in ("procurement_category", "trading_system", "method")
                     or (fname in ("budget", "max_price", "award_amount") and "AMBIGUOUS_AMOUNT_SCOPE" in amb)
-                    or (fname == "project_code" and isinstance(cur_val, Mapping) and is_junk_project_code(str(cur_val.get("value") or "")))
+                    or (fname == "project_code" and isinstance(cur_val, Mapping) and _is_corrupt_rule_project_code(str(cur_val.get("value") or "")))
                 )
                 if not should_replace:
                     continue
@@ -2300,7 +2336,7 @@ class ProcurementEnrichmentCleaner:
                 continue
             if isinstance(c_org, dict):
                 c_name = str(c_org.get("name_raw") or "")
-                is_bad = is_junk_org(c_name) or any(tok in c_name for tok in _ORG_TAIL_NOISE_TOKENS)
+                is_bad = _is_corrupt_rule_org_name(c_name)
                 if is_bad or (org_field == "buyer" and "AMBIGUOUS_ORG_TAIL" in amb):
                     composed[org_field] = copy.deepcopy(dict(l_org))
                     applied.append(org_field)
@@ -2462,6 +2498,12 @@ class ProcurementEnrichmentCleaner:
                                 if "consortium_members" not in match_tb and isinstance(lbr.get("consortium_members"), list) and lbr["consortium_members"]:
                                     match_tb["consortium_members"] = copy.deepcopy(lbr["consortium_members"])
                                     applied.append("lots.bid_results.consortium_members")
+                                    tb_raw = str((match_tb.get("bidder") or {}).get("name_raw") or "") if isinstance(match_tb.get("bidder"), Mapping) else ""
+                                    lb_raw = str((lbr.get("bidder") or {}).get("name_raw") or "") if isinstance(lbr.get("bidder"), Mapping) else ""
+                                    mem_names = [str(m.get("name_raw") or "") for m in lbr["consortium_members"] if isinstance(m, Mapping)]
+                                    if lb_raw and lb_raw in tb_raw and any(mn and mn in tb_raw for mn in mem_names) and len(tb_raw) > len(lb_raw):
+                                        match_tb["bidder"] = copy.deepcopy(dict(lbr["bidder"]))
+                                        applied.append("lots.bid_results.bidder.consortium_split")
                                 if isinstance(match_tb.get("bidder"), dict) and isinstance(lbr.get("bidder"), Mapping):
                                     if "uscc" not in match_tb["bidder"] and "uscc" in lbr["bidder"] and "uscc_prov" in lbr["bidder"]:
                                         match_tb["bidder"]["uscc"] = lbr["bidder"]["uscc"]
