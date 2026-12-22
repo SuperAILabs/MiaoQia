@@ -1,0 +1,294 @@
+"""Real-PG tests for W3-A INV-02 write-path guards in clusters.py."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+
+from sqlalchemy import text
+
+from miaoqia.domain_intelligence.application.clusters import (
+    _recompute_or_delete_cluster,
+    cluster_notice,
+    reconcile_cluster_single_project,
+)
+from miaoqia.kernel import db, reqctx
+
+DOM_MIGRATIONS = str(
+    Path(__file__).resolve().parents[1] / "src/miaoqia/domain_intelligence/migrations"
+)
+
+
+def _insert_project_fixture(conn, *, project_id: str, title: str, ts: datetime) -> None:
+    proj_content = {
+        "id": project_id,
+        "version": 1,
+        "stage": "announced",
+        "title": {"value": title},
+        "observed_at": ts.isoformat().replace("+00:00", "Z"),
+        "recorded_at": ts.isoformat().replace("+00:00", "Z"),
+    }
+    conn.execute(
+        text("""
+            INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version)
+            VALUES (:pid, 'INF-PROC', 'tendering.procurement_project', 'zhejiang-government-procurement', :sk, 0, 1)
+        """),
+        {"pid": project_id, "sk": f"proj:{project_id}"},
+    )
+    conn.execute(
+        text("""
+            INSERT INTO dom_fact_versions
+                (fact_id, version, schema_version, snapshot_ref, revision_ref, content, value_hash, changed_fields, rights_tags, observed_at, recorded_at)
+            VALUES
+                (:pid, 1, '0.1.0', :snp, :rev, CAST(:cnt AS jsonb), :vh, '["/title"]'::jsonb, '["public"]'::jsonb, :ts, :ts)
+        """),
+        {
+            "pid": project_id,
+            "snp": f"snp_{project_id[3:]}",
+            "rev": f"exr_{project_id[3:]}",
+            "cnt": json.dumps(proj_content, ensure_ascii=False),
+            "vh": "sha256:" + hashlib.sha256(project_id.encode()).hexdigest(),
+            "ts": ts,
+        },
+    )
+
+
+def _insert_notice_fixture(
+    conn,
+    *,
+    fact_id: str,
+    source_id: str,
+    source_key: str,
+    project_id: str,
+    project_code: str,
+    title: str,
+    buyer_name: str,
+    buyer_uscc: str,
+    notice_type: str,
+    project_stage: str,
+    pub_at: datetime,
+) -> dict:
+    fact = {
+        "id": fact_id,
+        "version": 1,
+        "info_domain": "INF-PROC",
+        "classification": "public",
+        "rights_tags": [f"public:{source_id}"],
+        "notice_type": notice_type,
+        "project_code": {"value": project_code},
+        "title": {"value": title},
+        "buyer": {"name_raw": buyer_name, "uscc": buyer_uscc},
+        "location": {"region_code": "330100"},
+        "published_at": {"at": pub_at.isoformat().replace("+00:00", "Z")},
+        "observed_at": pub_at.isoformat().replace("+00:00", "Z"),
+        "recorded_at": pub_at.isoformat().replace("+00:00", "Z"),
+        "lots": [],
+    }
+    conn.execute(
+        text("""
+            INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version)
+            VALUES (:fid, 'INF-PROC', 'tendering.notice', :sid, :sk, 0, 1)
+        """),
+        {"fid": fact_id, "sid": source_id, "sk": source_key},
+    )
+    conn.execute(
+        text("""
+            INSERT INTO dom_fact_versions
+                (fact_id, version, schema_version, snapshot_ref, revision_ref, content, value_hash, changed_fields, rights_tags, observed_at, recorded_at)
+            VALUES
+                (:fid, 1, '0.1.0', :snp, :rev, CAST(:cnt AS jsonb), :vh, '["/title"]'::jsonb, '["public"]'::jsonb, :ts, :ts)
+        """),
+        {
+            "fid": fact_id,
+            "snp": f"snp_{fact_id[4:]}",
+            "rev": f"exr_{fact_id[4:]}",
+            "cnt": json.dumps(fact, ensure_ascii=False),
+            "vh": "sha256:" + hashlib.sha256(fact_id.encode()).hexdigest(),
+            "ts": pub_at,
+        },
+    )
+    conn.execute(
+        text("""
+            INSERT INTO dom_proc_notices_current (
+                fact_id, current_version, source_id, notice_type, title,
+                project_code, project_id, project_stage, buyer_name, buyer_uscc,
+                region_code, published_at, published_at_source, published_at_estimated, first_observed_at, observed_at, recorded_at
+            ) VALUES (
+                :fid, 1, :sid, :nt, :title,
+                :pc, :pid, :pst, :bn, :uscc,
+                '330100', :ts, 'notice_body', false, :ts, :ts, :ts
+            )
+        """),
+        {
+            "fid": fact_id,
+            "sid": source_id,
+            "nt": notice_type,
+            "title": title,
+            "pc": project_code,
+            "pid": project_id,
+            "pst": project_stage,
+            "bn": buyer_name,
+            "uscc": buyer_uscc,
+            "ts": pub_at,
+        },
+    )
+    return fact
+
+
+def test_w3a_reconcile_cluster_single_project_and_atomic_sibling_stage_sync(pg_factory):
+    dsns = pg_factory()
+    db.migrate(dsns["owner"], DOM_MIGRATIONS)
+    dom_db = db.Database(dsns["owner"])
+
+    t1 = datetime(2026, 12, 10, 1, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 12, 1, 0, tzinfo=timezone.utc)
+    t3 = datetime(2026, 12, 15, 1, 0, tzinfo=timezone.utc)
+
+    fid_a1 = "ntc_01W3A0000000000000000000A1"
+    fid_a2 = "ntc_01W3A0000000000000000000A2"
+    fid_b1 = "ntc_01W3A0000000000000000000B1"
+    fid_c1 = "ntc_01W3A0000000000000000000C1"
+    fid_d1 = "ntc_01W3A0000000000000000000D1"
+    pp_a = "pp_01W3A0000000000000000000AA"
+    pp_b = "pp_01W3A0000000000000000000BB"
+    pp_c = "pp_01W3A0000000000000000000CC"
+    pp_d = "pp_01W3A0000000000000000000DD"
+
+    with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+        # 1. Compatible cross-source notices in the same cluster unify onto ONE canonical project_id.
+        _insert_project_fixture(conn, project_id=pp_a, title="数字胃肠机采购项目", ts=t1)
+        _insert_project_fixture(conn, project_id=pp_b, title="数字胃肠机采购项目", ts=t2)
+        f_a1 = _insert_notice_fixture(
+            conn,
+            fact_id=fid_a1,
+            source_id="zhejiang-government-procurement",
+            source_key="k-a1",
+            project_id=pp_a,
+            project_code="ZJ-2026-W3A99881",
+            title="某市第一人民医院数字胃肠机采购项目公开招标公告",
+            buyer_name="某市第一人民医院",
+            buyer_uscc="91330100MA28TEST01",
+            notice_type="tender",
+            project_stage="announced",
+            pub_at=t1,
+        )
+        res_a1 = cluster_notice(conn, f_a1, source_id="zhejiang-government-procurement", source_key="k-a1", project_id=pp_a)
+        cid_a = res_a1["cluster_id"]
+
+        f_b1 = _insert_notice_fixture(
+            conn,
+            fact_id=fid_b1,
+            source_id="national-public-resources",
+            source_key="k-b1",
+            project_id=pp_b,
+            project_code="ZJ-2026-W3A99881",
+            title="某市第一人民医院数字胃肠机采购项目公开招标公告",
+            buyer_name="某市第一人民医院",
+            buyer_uscc="91330100MA28TEST01",
+            notice_type="tender",
+            project_stage="announced",
+            pub_at=t2,
+        )
+        res_b1 = cluster_notice(conn, f_b1, source_id="national-public-resources", source_key="k-b1", project_id=pp_b)
+        assert res_b1["cluster_id"] == cid_a
+
+        unify_out = reconcile_cluster_single_project(conn, cluster_id=cid_a)
+        assert unify_out["action"] == "unified"
+        assert unify_out["target_project_id"] == pp_a
+        assert pp_b in unify_out["retracted_project_ids"]
+        distinct_pids = conn.execute(
+            text("""
+                SELECT count(DISTINCT cur.project_id)
+                FROM dom_project_cluster_members m
+                JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                WHERE m.cluster_id = :cid
+            """),
+            {"cid": cid_a},
+        ).scalar()
+        assert distinct_pids == 1
+
+        # 2. Atomic sibling project_stage + dom_award_lines.project_stage + outbox sync on cluster_stage advance.
+        conn.execute(
+            text("""
+                INSERT INTO dom_award_lines (
+                    line_id, cluster_id, fact_id, fact_version, source_id, notice_type,
+                    lot_key_norm, stage, stage_rank, project_id, project_stage, allocation_method,
+                    is_stage_active, is_project_active, is_budget_active, is_content_dup, published_at, observed_at
+                ) VALUES (
+                    'awl_01W3A0000000000000000000A1', :cid, :fid, 1, 'zhejiang-government-procurement', 'tender',
+                    '1', 'tender', 0, :pid, 'announced', 'unallocated',
+                    true, true, true, false, :ts, :ts
+                )
+            """),
+            {"cid": cid_a, "fid": fid_a1, "pid": pp_a, "ts": t1},
+        )
+        f_a2 = _insert_notice_fixture(
+            conn,
+            fact_id=fid_a2,
+            source_id="zhejiang-government-procurement",
+            source_key="k-a2",
+            project_id=pp_a,
+            project_code="ZJ-2026-W3A99881",
+            title="某市第一人民医院数字胃肠机采购项目中标结果公告",
+            buyer_name="某市第一人民医院",
+            buyer_uscc="91330100MA28TEST01",
+            notice_type="award",
+            project_stage="awarded",
+            pub_at=t3,
+        )
+        cluster_notice(conn, f_a2, source_id="zhejiang-government-procurement", source_key="k-a2", project_id=pp_a)
+        conn.execute(text("UPDATE dom_proc_notices_current SET project_stage = 'announced' WHERE fact_id = :fid"), {"fid": fid_a1})
+        conn.execute(text("UPDATE dom_award_lines SET project_stage = 'announced' WHERE fact_id = :fid"), {"fid": fid_a1})
+        outbox_before = conn.execute(text("SELECT count(*) FROM kernel_outbox WHERE envelope->>'subject' = :fid"), {"fid": fid_a1}).scalar()
+        recomp = _recompute_or_delete_cluster(conn, cid_a)
+        assert recomp is not None and recomp["cluster_stage"] == "awarded"
+        assert conn.execute(text("SELECT project_stage FROM dom_proc_notices_current WHERE fact_id = :fid"), {"fid": fid_a1}).scalar() == "awarded"
+        assert conn.execute(text("SELECT project_stage FROM dom_award_lines WHERE fact_id = :fid"), {"fid": fid_a1}).scalar() == "awarded"
+        assert conn.execute(text("SELECT count(*) FROM kernel_outbox WHERE envelope->>'subject' = :fid"), {"fid": fid_a1}).scalar() > outbox_before
+
+        # 3. Incompatible buyer USCCs forced into same cluster get split into separate clusters.
+        _insert_project_fixture(conn, project_id=pp_c, title="设备采购项目", ts=t1)
+        _insert_project_fixture(conn, project_id=pp_d, title="设备采购项目", ts=t2)
+        f_c1 = _insert_notice_fixture(
+            conn,
+            fact_id=fid_c1,
+            source_id="zhejiang-government-procurement",
+            source_key="k-c1",
+            project_id=pp_c,
+            project_code="ZJ-2026-W3A99882",
+            title="某机构设备采购项目公开招标公告",
+            buyer_name="甲方机构",
+            buyer_uscc="91330100MA28CONF01",
+            notice_type="tender",
+            project_stage="announced",
+            pub_at=t1,
+        )
+        res_c1 = cluster_notice(conn, f_c1, source_id="zhejiang-government-procurement", source_key="k-c1", project_id=pp_c)
+        cid_c = res_c1["cluster_id"]
+        f_d1 = _insert_notice_fixture(
+            conn,
+            fact_id=fid_d1,
+            source_id="zhejiang-government-procurement",
+            source_key="k-d1",
+            project_id=pp_d,
+            project_code="ZJ-2026-W3A99883",
+            title="另一机构设备采购项目公开招标公告",
+            buyer_name="乙方机构",
+            buyer_uscc="91330100MA28CONF02",
+            notice_type="tender",
+            project_stage="announced",
+            pub_at=t2,
+        )
+        res_d1 = cluster_notice(conn, f_d1, source_id="zhejiang-government-procurement", source_key="k-d1", project_id=pp_d)
+        # Force into cid_c to verify reconcile_cluster_single_project isolates conflicting USCCs
+        conn.execute(
+            text("UPDATE dom_project_cluster_members SET cluster_id = :cid WHERE fact_id = :fid"),
+            {"cid": cid_c, "fid": fid_d1},
+        )
+        split_out = reconcile_cluster_single_project(conn, cluster_id=cid_c)
+        assert split_out["action"] == "split"
+        assert len(split_out["new_cluster_ids"]) == 1
+        assert split_out["new_cluster_ids"][0] != cid_c
+        assert res_d1["cluster_id"] != cid_c
+    dom_db.close()

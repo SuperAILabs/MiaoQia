@@ -389,7 +389,7 @@ class Materializer:
                     published_fact = full
                 if revision.pack_id == "INF-PROC":
                     from .award_lines import sync_award_lines_for_notice
-                    from .clusters import cluster_notice
+                    from .clusters import cluster_notice, reconcile_cluster_single_project
                     from .projects import aggregate_notice
 
                     fact_with_sk = (
@@ -397,20 +397,25 @@ class Materializer:
                         if getattr(revision, "source_key", None)
                         else full
                     )
-                    cluster_notice(conn, fact_with_sk, source_id=revision.source_id, source_key=revision.source_key)
+                    cl_res = cluster_notice(conn, fact_with_sk, source_id=revision.source_id, source_key=revision.source_key)
                     aggregate_notice(conn, revision, full, allow_singleton_optional_buyer=True)
                     pid = conn.execute(
                         text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :fid"),
                         {"fid": full["id"]},
                     ).scalar_one_or_none()
                     if pid:
-                        cluster_notice(
+                        cl_res = cluster_notice(
                             conn,
                             fact_with_sk,
                             source_id=revision.source_id,
                             source_key=revision.source_key,
                             project_id=pid,
                         )
+                    reconcile_cluster_single_project(
+                        conn,
+                        cluster_id=cl_res.get("cluster_id") if isinstance(cl_res, dict) else None,
+                        extractions=self.extractions,
+                    )
                     sync_award_lines_for_notice(
                         conn,
                         fact_with_sk,

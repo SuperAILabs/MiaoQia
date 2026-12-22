@@ -97,6 +97,10 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str) -> dict | No
     has_he = any(bool(m["code_high_entropy"]) for m in members)
     scopes = {m["scope"] for m in members if m.get("scope")}
     single_scope = next(iter(scopes)) if len(scopes) == 1 else None
+    prev_stage = conn.execute(
+        text("SELECT cluster_stage FROM dom_project_clusters WHERE cluster_id = :cid"),
+        {"cid": cluster_id},
+    ).scalar_one_or_none()
     conn.execute(
         text("""
             UPDATE dom_project_clusters
@@ -117,6 +121,33 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str) -> dict | No
             "cid": cluster_id,
         },
     )
+    new_stage = elected["cluster_stage"]
+    if new_stage and (prev_stage != new_stage or any(m.get("project_stage") != new_stage for m in members)):
+        member_fids = [str(m["fact_id"]) for m in members if m.get("fact_id")]
+        changed_fids = [
+            str(r)
+            for r in conn.execute(
+                text("""
+                    UPDATE dom_proc_notices_current
+                    SET project_stage = :st
+                    WHERE fact_id = ANY(:fids)
+                      AND project_stage IS DISTINCT FROM :st
+                    RETURNING fact_id
+                """),
+                {"fids": member_fids, "st": new_stage},
+            ).scalars().all()
+        ]
+        conn.execute(
+            text("""
+                UPDATE dom_award_lines
+                SET project_stage = :st, updated_at = now()
+                WHERE cluster_id = :cid
+                  AND project_stage IS DISTINCT FROM :st
+            """),
+            {"cid": cluster_id, "st": new_stage},
+        )
+        if changed_fids:
+            _emit_fact_upserted_outbox(conn, changed_fids)
     return {
         "rep_fact_id": elected["rep_fact_id"],
         "cluster_stage": elected["cluster_stage"],
@@ -1018,7 +1049,8 @@ def cluster_notice(
     if all_cids_cand:
         for r in conn.execute(
             text("""
-                SELECT m.cluster_id, k.fact_id, k.scope, k.buyer_equiv_key, k.core_title_norm, k.code_norm, k.code_high_entropy
+                SELECT m.cluster_id, k.fact_id, k.scope, k.buyer_equiv_key, k.core_title_norm,
+                       k.code_norm, k.code_high_entropy
                 FROM dom_project_cluster_members m
                 JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
                 WHERE m.cluster_id = ANY(:cids)
@@ -1088,7 +1120,7 @@ def cluster_notice(
             r["cluster_id"]: dict(r)
             for r in conn.execute(
                 text("""
-                    SELECT cluster_id, scope, has_high_entropy_code, member_count, rep_fact_id
+                    SELECT cluster_id, scope, cluster_stage, has_high_entropy_code, member_count, rep_fact_id
                     FROM dom_project_clusters
                     WHERE cluster_id = ANY(:cids)
                 """),
@@ -1473,11 +1505,13 @@ def cluster_notice(
             )
 
     old_rep = target_row["rep_fact_id"]
+    old_stage = target_row.get("cluster_stage")
     recomputed_target = _recompute_or_delete_cluster(conn, target_cid)
     new_rep = recomputed_target["rep_fact_id"] if recomputed_target else None
+    new_stage = recomputed_target["cluster_stage"] if recomputed_target else None
     member_cnt = recomputed_target["member_count"] if recomputed_target else 0
     prior_cid = detached_from_self or existing_self
-    if merged_away or prior_cid != target_cid or existing_was_dup != rec["is_content_dup"] or old_rep != new_rep:
+    if merged_away or prior_cid != target_cid or existing_was_dup != rec["is_content_dup"] or old_rep != new_rep or old_stage != new_stage:
         _sync_award_lines_cluster_state(
             conn,
             fact_id=fact_id,
@@ -1844,6 +1878,298 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
         "remaining_conflicting_clusters": len(remaining),
         **summary,
     }
+
+
+def reconcile_cluster_single_project(
+    conn: Connection,
+    *,
+    cluster_id: str | None,
+    extractions: Any = None,
+) -> dict[str, Any]:
+    """Enforce `<= 1` active project_id per cluster inside the active write transaction.
+
+    - Fast path: returns immediately when `<= 1` distinct active `project_id` exists in `cluster_id`.
+    - Compatible split (`same scope`, no conflicting USCCs, compatible `subproject_token`): unifies
+      all notices onto the canonical `target_pid` inside the SAME `cluster_id` (preserving cross-source
+      cluster dedup!).
+    - Incompatible split (conflicting USCC / scope / subproject_token): splits minority project(s)
+      into their own clean `pcl_*` clusters.
+    """
+    if not cluster_id:
+        return {"action": "none", "cluster_id": cluster_id}
+    pid_rows = conn.execute(
+        text("""
+            SELECT DISTINCT cur.project_id
+            FROM dom_project_cluster_members m
+            JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+            JOIN dom_facts df ON df.id = m.fact_id
+            JOIN dom_facts pf ON pf.id = cur.project_id
+            WHERE m.cluster_id = :cid
+              AND cur.project_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM dom_fact_retractions fr
+                  WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM dom_fact_retractions fr
+                  WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+              )
+            ORDER BY cur.project_id
+        """),
+        {"cid": cluster_id},
+    ).scalars().all()
+    pids = [str(p) for p in pid_rows if p]
+    if len(pids) <= 1:
+        return {"action": "none", "cluster_id": cluster_id, "project_count": len(pids)}
+
+    # Acquire sorted project advisory locks to avoid deadlocks with aggregate_notice.
+    for p in sorted(pids):
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"pp-id:{p}"})
+
+    rows = [
+        dict(r)
+        for r in conn.execute(
+            text("""
+                SELECT m.fact_id, m.source_id, m.is_content_dup, cur.project_id,
+                       k.scope, k.buyer_equiv_key, k.province_prefix, k.code_high_entropy,
+                       k.subproject_token, k.effective_pub_at, k.content_dup_of,
+                       df.current_version AS notice_version,
+                       mv.revision_ref AS revision_ref,
+                       mv.content AS notice_content
+                FROM dom_project_cluster_members m
+                JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                JOIN dom_facts df ON df.id = m.fact_id
+                JOIN dom_fact_versions mv ON mv.fact_id = df.id AND mv.version = df.current_version
+                JOIN dom_facts pf ON pf.id = cur.project_id
+                WHERE m.cluster_id = :cid
+                  AND cur.project_id = ANY(:pids)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                  )
+                ORDER BY cur.project_id, k.effective_pub_at ASC NULLS LAST, m.fact_id COLLATE "C"
+            """),
+            {"cid": cluster_id, "pids": pids},
+        ).mappings().all()
+    ]
+    by_pid: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        by_pid.setdefault(str(r["project_id"]), []).append(r)
+    if len(by_pid) <= 1:
+        return {"action": "none", "cluster_id": cluster_id, "project_count": len(by_pid)}
+
+    scopes = {str(r["scope"]) for r in rows if r.get("scope")}
+    usccs = {str(r["buyer_equiv_key"]) for r in rows if isinstance(r.get("buyer_equiv_key"), str) and r["buyer_equiv_key"].startswith("uscc:")}
+    subs = {str(r["subproject_token"]) for r in rows if r.get("subproject_token")}
+    compatible = len(scopes) <= 1 and len(usccs) <= 1 and len(subs) <= 1
+
+    def _pid_rank(p: str) -> tuple[int, str, str]:
+        grp = by_pid[p]
+        min_dt = min((str(r["effective_pub_at"]) for r in grp if r.get("effective_pub_at") is not None), default="9999")
+        return (-len(grp), min_dt, p)
+
+    ordered_pids = sorted(by_pid, key=_pid_rank)
+    target_pid = ordered_pids[0]
+
+    if compatible:
+        from .award_line_sync import AwardLineProjectSyncService
+        from .projects import (
+            _active_round_members_for,
+            _member_order_dt,
+            _selected_title_member,
+            _sync_notices_current_project,
+            _write_project,
+            fact_version,
+            retract_or_shrink_project,
+        )
+
+        target_prev = fact_version(conn, target_pid)
+        target_proj_row = conn.execute(
+            text("SELECT source_id, source_key FROM dom_facts WHERE id = :p"),
+            {"p": target_pid},
+        ).first()
+        if target_prev is not None and target_proj_row is not None:
+            all_members: list[dict[str, Any]] = []
+            seen_mids: set[str] = set()
+            moved_fids: list[str] = []
+            rev_ref_by_fid: dict[str, str] = {}
+            for r in rows:
+                nc = dict(r["notice_content"]) if isinstance(r.get("notice_content"), dict) else {}
+                nid = str(r["fact_id"])
+                if isinstance(r.get("revision_ref"), str) and r["revision_ref"]:
+                    rev_ref_by_fid[nid] = str(r["revision_ref"])
+                nc.setdefault("id", nid)
+                nc.setdefault("version", int(r["notice_version"]))
+                if nid not in seen_mids:
+                    seen_mids.add(nid)
+                    all_members.append(nc)
+                if str(r["project_id"]) != target_pid:
+                    moved_fids.append(nid)
+            ordered = sorted(
+                all_members,
+                key=lambda m: (_member_order_dt(m) or datetime.max.replace(tzinfo=timezone.utc), m["id"]),
+            )
+            _, round_members = _active_round_members_for(ordered)
+            selected = _selected_title_member(round_members)
+            rev = None
+            if extractions is not None:
+                for cand_m in [selected, *ordered]:
+                    if isinstance(cand_m, dict):
+                        rref = rev_ref_by_fid.get(str(cand_m.get("id") or ""))
+                        if rref:
+                            rev = extractions.revision(rref)
+                            if rev is not None:
+                                break
+            active_project = target_prev
+            written = None
+            if rev is not None and selected is not None:
+                written = _write_project(
+                    conn, rev, selected, target_pid, all_members, target_prev,
+                    target_proj_row.source_id, target_proj_row.source_key,
+                )
+                if written is not None:
+                    active_project = written
+            if written is not None:
+                _sync_notices_current_project(conn, target_pid, active_project, members=all_members)
+            else:
+                all_fids_sync = sorted(seen_mids)
+                conn.execute(
+                    text("""
+                        UPDATE dom_proc_notices_current
+                        SET project_id = :tpid, project_notice_count = :cnt
+                        WHERE fact_id = ANY(:fids)
+                    """),
+                    {"tpid": target_pid, "cnt": len(all_fids_sync), "fids": all_fids_sync},
+                )
+            retracted_pids: list[str] = []
+            for loser_pid in ordered_pids[1:]:
+                if retract_or_shrink_project(conn, loser_pid, reason_code="project_consolidated") == "retracted":
+                    retracted_pids.append(loser_pid)
+            if retracted_pids:
+                old_keys = conn.execute(
+                    text("SELECT namespace, buyer_key, project_code FROM dom_project_keys WHERE project_id = ANY(:spids)"),
+                    {"spids": retracted_pids},
+                ).all()
+                for ok_row in old_keys:
+                    conn.execute(
+                        text("""
+                            INSERT INTO dom_project_key_aliases (namespace, buyer_key, project_code, project_id, rule_version)
+                            VALUES (:n, :b, :c, :p, :r)
+                            ON CONFLICT (namespace, buyer_key, project_code) DO NOTHING
+                        """),
+                        {
+                            "n": ok_row.namespace,
+                            "b": ok_row.buyer_key,
+                            "c": ok_row.project_code,
+                            "p": target_pid,
+                            "r": "w3a-realtime-cluster-unify",
+                        },
+                    )
+            if moved_fids:
+                conn.execute(
+                    text("UPDATE dom_notice_canonical_keys SET project_id = :tpid, updated_at = now() WHERE fact_id = ANY(:fids)"),
+                    {"tpid": target_pid, "fids": moved_fids},
+                )
+            all_fids = sorted(seen_mids)
+            AwardLineProjectSyncService.sync_project_metadata_for_notices(
+                conn,
+                notice_ids=all_fids,
+                project_id=target_pid,
+                project_stage=active_project.get("stage") if isinstance(active_project, dict) else None,
+            )
+            _emit_fact_upserted_outbox(conn, all_fids)
+            return {
+                "action": "unified",
+                "cluster_id": cluster_id,
+                "target_project_id": target_pid,
+                "retracted_project_ids": retracted_pids,
+                "moved_notices": len(moved_fids),
+            }
+
+    # Incompatible projects (distinct USCC / scope / subproject_token): split minority project(s) into new pcl_*.
+    from .award_lines import recompute_cluster_award_lines
+
+    moved_fids_set: set[str] = set()
+    new_cids: list[str] = []
+    for minority_pid in ordered_pids[1:]:
+        group_rows = by_pid[minority_pid]
+        new_cid = ids.new("pcl")
+        g_scope = str(group_rows[0].get("scope") or "main")
+        g_prov = str(group_rows[0].get("province_prefix") or "00")
+        g_he = any(bool(r.get("code_high_entropy")) for r in group_rows)
+        g_fids = [str(r["fact_id"]) for r in group_rows]
+        moved_fids_set.update(g_fids)
+        conn.execute(
+            text(
+                "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                "VALUES (:cid, :ck, :sc, :pp, :he, :cnt, :rep)"
+            ),
+            {
+                "cid": new_cid,
+                "ck": f"{g_scope}|pcl:{new_cid}",
+                "sc": g_scope,
+                "pp": g_prov,
+                "he": g_he,
+                "cnt": len(g_fids),
+                "rep": g_fids[0],
+            },
+        )
+        conn.execute(
+            text(
+                "UPDATE dom_project_cluster_members "
+                "SET cluster_id = :new_cid, is_content_dup = false "
+                "WHERE cluster_id = :old_cid AND fact_id = ANY(:fids)"
+            ),
+            {"new_cid": new_cid, "old_cid": cluster_id, "fids": g_fids},
+        )
+        conn.execute(
+            text("""
+                UPDATE dom_notice_canonical_keys
+                SET is_content_dup = false, content_dup_of = NULL, updated_at = now()
+                WHERE fact_id = ANY(:fids)
+                  AND is_content_dup
+                  AND (content_dup_of IS NULL OR NOT (content_dup_of = ANY(:fids)))
+            """),
+            {"fids": g_fids},
+        )
+        conn.execute(
+            text("UPDATE dom_award_lines SET cluster_id = :new_cid, is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids)"),
+            {"new_cid": new_cid, "fids": g_fids},
+        )
+        conn.execute(
+            text("UPDATE dom_award_brand_lines SET cluster_id = :new_cid, is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids)"),
+            {"new_cid": new_cid, "fids": g_fids},
+        )
+        conn.execute(
+            text("UPDATE dom_award_item_quotes SET cluster_id = :new_cid, is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids)"),
+            {"new_cid": new_cid, "fids": g_fids},
+        )
+        new_cids.append(new_cid)
+    if moved_fids_set:
+        kept_reset_fids = [
+            str(r["fact_id"])
+            for r in rows
+            if str(r["fact_id"]) not in moved_fids_set
+            and r.get("is_content_dup")
+            and str(r.get("content_dup_of") or "") in moved_fids_set
+        ]
+        if kept_reset_fids:
+            conn.execute(
+                text("UPDATE dom_notice_canonical_keys SET is_content_dup = false, content_dup_of = NULL, updated_at = now() WHERE fact_id = ANY(:fids)"),
+                {"fids": kept_reset_fids},
+            )
+    _recompute_or_delete_cluster(conn, cluster_id)
+    recompute_cluster_award_lines(conn, cluster_id, acquire_locks=False)
+    for ncid in new_cids:
+        _recompute_or_delete_cluster(conn, ncid)
+        recompute_cluster_award_lines(conn, ncid, acquire_locks=False)
+    _emit_fact_upserted_outbox(conn, sorted(str(r["fact_id"]) for r in rows))
+    return {"action": "split", "cluster_id": cluster_id, "new_cluster_ids": new_cids}
 
 
 def split_multi_project_clusters(database, *, dry_run: bool = False) -> dict:

@@ -218,3 +218,16 @@ def test_w2c2b_tender_notice_extracts_caigou_xiangmu_yusuan():
     res = ext.extract(doc, ctx)
     assert len(res.facts) == 1
     assert res.facts[0]["budget"]["value"] == "960000"
+
+
+def test_w3a_canonicalize_delivery_scope_zero_regex():
+    import miaoqia.domain_intelligence.domain.award_item_quotes as aiq_mod
+
+    for attr in dir(aiq_mod):
+        assert not attr.startswith("_DELIVERY_SCOPE_") or not attr.endswith("_RE"), attr
+    assert aiq_mod.canonicalize_delivery_scope("货物采购及安装") == "delivered_and_installed"
+    assert aiq_mod.canonicalize_delivery_scope("含安装调试及免费质保") == "delivered_and_installed"
+    assert aiq_mod.canonicalize_delivery_scope("交付验收") == "delivered_only"
+    assert aiq_mod.canonicalize_delivery_scope("不含安装") == "equipment_only"
+    assert aiq_mod.canonicalize_delivery_scope("免费质保期2年") == "delivered_with_warranty"
+    assert aiq_mod.canonicalize_delivery_scope("不含质保") is None

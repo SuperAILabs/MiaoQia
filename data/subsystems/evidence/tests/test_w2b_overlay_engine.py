@@ -33,12 +33,14 @@ from miaoqia.sdk import Document, ExtractionContext
 from miaoqia_pack_procurement.extractors.micro_arbiters import (
     AmountAndLotOutcomeMicroSchema,
     AmountRoleDecision,
+    CoreHeaderGapMicroSchema,
     LotOutcomeDecision,
     MicroSubjectCategory,
     SkuDetailDecision,
     StructuredDetailMicroSchema,
     TaxonomyAndPolicyMicroSchema,
     verify_amount_lot_micro,
+    verify_header_gap_micro,
     verify_sku_detail_micro,
     verify_taxonomy_micro,
 )
@@ -74,10 +76,14 @@ def test_spi_decoupling_and_strict_micro_schemas():
         assert "sku_details" not in src
         assert "lot_outcomes" not in src
 
+    from miaoqia_pack_procurement.extractors.llm_schemas import ProcurementExtractionCandidate
+
     for schema_cls in (
         TaxonomyAndPolicyMicroSchema,
         AmountAndLotOutcomeMicroSchema,
         StructuredDetailMicroSchema,
+        CoreHeaderGapMicroSchema,
+        ProcurementExtractionCandidate,
     ):
         schema = to_strict_json_schema(resolve_strict_pydantic_model(schema_cls))
         assert schema["additionalProperties"] is False
@@ -280,7 +286,9 @@ def test_evd_0010_roundtrip_overlay_composer_inv01_and_version_compact(pg_factor
     proposer = _FakeMicroProposer()
     with reqctx.use(reqctx.service("evidence")):
         res = overlay_composer.run_micro_arbitration_v3(
-            evd_db, store, PACKS, proposer, snapshot_ids=[sid], dry_run=False
+            evd_db, store, PACKS, proposer, snapshot_ids=[sid],
+            kinds_override=["taxonomy_and_policy", "amount_and_lot_outcome"],
+            dry_run=False,
         )
     assert res["arbitrated_snapshots"] == 1
     assert res["overlays_persisted"] >= 1
@@ -304,7 +312,9 @@ def test_evd_0010_roundtrip_overlay_composer_inv01_and_version_compact(pg_factor
     proposer2 = _FakeMicroProposer(sme_mode="partial")
     with reqctx.use(reqctx.service("evidence")):
         res2 = overlay_composer.run_micro_arbitration_v3(
-            evd_db, store, PACKS, proposer2, snapshot_ids=[sid], dry_run=False
+            evd_db, store, PACKS, proposer2, snapshot_ids=[sid],
+            kinds_override=["taxonomy_and_policy", "amount_and_lot_outcome"],
+            dry_run=False,
         )
     assert res2["arbitrated_snapshots"] == 1
     assert res2["heads_updated"] == 1
@@ -397,7 +407,11 @@ def test_evd_0010_roundtrip_overlay_composer_inv01_and_version_compact(pg_factor
                     delivery_scope="delivered_and_installed",
                     delivery_quote="交付并安装调试",
                 )
-            ]
+            ],
+            notice_tax_regime="unknown",
+            notice_tax_quote=None,
+            notice_delivery_scope="unknown",
+            notice_delivery_quote=None,
         ),
     )
     # [W2-Bug-1] Failed lot uses valid ending_section (never illegal lot["status"]) and source_field on categories.
@@ -633,7 +647,11 @@ def test_w2c_bug2_bug3_bug4_regressions(pg_factory, tmp_path):
                             delivery_scope="delivered_and_installed",
                             delivery_quote="交付并安装调试",
                         )
-                    ]
+                    ],
+                    notice_tax_regime="unknown",
+                    notice_tax_quote=None,
+                    notice_delivery_scope="unknown",
+                    notice_delivery_quote=None,
                 ),
                 {"input_tokens": 110, "output_tokens": 40, "reasoning_tokens": 5},
                 12,
@@ -810,4 +828,821 @@ def test_w2c2b_compose_empty_overlay_and_legacy_llm_fallback(pg_factory, tmp_pat
             (eff_rev,),
         ).fetchone()[0]
         assert "max_price" not in eff_facts[0]
+    evd_db.close()
+
+
+def test_w3a_header_gap_micro_schema_notice_sku_propagation_and_autobatch(pg_factory, tmp_path):
+    """W3-A: evd 0011 accepts missing_header_fields; CoreHeaderGapMicroSchema backfills empty slots only;
+    StructuredDetailMicroSchema propagates notice-wide tax/delivery; auto-batch writes zero-token checkpoints."""
+    import hashlib
+
+    evd_dsns = pg_factory()
+    db.migrate(evd_dsns["owner"], EVD_MIGRATIONS)
+    evd_db = db.Database(evd_dsns["owner"])
+    store = FilesystemObjectStore(tmp_path / "obj_w3a")
+    cleaner = evd_packs.load_enrichment_cleaner(PACKS)
+    assert cleaner is not None
+
+    # 1. Tender missing buyer + bid_submission_at -> CoreHeaderGapMicroSchema triggers and verifies
+    t_dict = {
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [{
+            "index": 0,
+            "kind": "paragraph",
+            "text": "某医院彩超采购公开招标公告 采购人：某市第二人民医院 投标文件递交截止时间：2026年12月30日09时30分",
+        }],
+    }
+    t_doc = Document({**t_dict, "snapshot_ref": "snp_" + "A" * 26})
+    t_ctx = ExtractionContext(t_doc, "proc.tender-notice@0.5.29")
+    t_sp = NoticeInvariantSpec.verify_quote_span(t_doc, "某医院彩超采购公开招标公告")
+    assert t_sp is not None
+    t_rule = {
+        "id": "ntc_" + "A" * 26,
+        "notice_type": "tender",
+        "title": t_ctx.text(t_sp, method="rule"),
+        "procurement_category": "goods",
+        "subject_categories": [{
+            "category": {"scheme": "miaoqia.procurement.subject", "scheme_version": "0.1.0", "code": "medical_equipment"},
+            "source_field": "/title/value",
+            "prov": t_ctx.prov(t_sp, 0.9, method="rule"),
+        }],
+        "lots": [{"lot_key": "1"}],
+    }
+    t_amb = cleaner.diagnose_ambiguities(t_doc, t_rule)
+    assert "AMBIGUOUS_MISSING_HEADER" in t_amb
+    assert cleaner.select_micro_arbiters(t_amb) == ["full_notice_enrichment"]
+    hdr_ov, _ev_refs, _rep = verify_header_gap_micro(
+        t_doc,
+        t_ctx,
+        CoreHeaderGapMicroSchema(
+            buyer_name_quote="某市第二人民医院",
+            bid_submission_quote="2026年12月30日09时30分",
+            winner_name_quotes=[],
+            award_amount_quote=None,
+            award_amount_unit_hint="none",
+        ),
+        t_rule,
+    )
+    comp_t = overlay_composer.compose(
+        t_doc, t_rule, [hdr_ov], cleaner_port=cleaner, rule_evidence=t_ctx.evidence, overlay_evidence=t_ctx.evidence, ambiguities=t_amb
+    )
+    assert comp_t.fell_back_to_rule is False, comp_t.validation_errors
+    assert comp_t.composed_fact["buyer"]["name_raw"] == "某市第二人民医院"
+    assert comp_t.composed_fact["lots"][0]["deadlines"][0]["type"] == "bid_submission"
+
+    # 2. Award with notice-wide tax/delivery clause propagates to priced items even with raw rule delivery_scope
+    a_dict = {
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [{
+            "index": 0,
+            "kind": "paragraph",
+            "text": "监护仪采购结果公告 中标供应商：甲公司 中标金额：50万元 以上报价均含税 货物采购及安装 交货期：30天",
+        }],
+    }
+    a_doc = Document({**a_dict, "snapshot_ref": "snp_" + "B" * 26})
+    a_ctx = ExtractionContext(a_doc, "proc.result-notice@0.2.35")
+    at_sp = NoticeInvariantSpec.verify_quote_span(a_doc, "监护仪采购结果公告")
+    d_raw_sp = NoticeInvariantSpec.verify_quote_span(a_doc, "交货期：30天")
+    assert at_sp is not None and d_raw_sp is not None
+    a_rule = {
+        "id": "ntc_" + "B" * 26,
+        "notice_type": "award",
+        "title": a_ctx.text(at_sp, method="rule"),
+        "procurement_category": "goods",
+        "subject_categories": [{
+            "category": {"scheme": "miaoqia.procurement.subject", "scheme_version": "0.1.0", "code": "medical_equipment"},
+            "source_field": "/title/value",
+            "prov": a_ctx.prov(at_sp, 0.9, method="rule"),
+        }],
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "id": "bdr_" + "B" * 26,
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "甲公司", "prov": a_ctx.prov(NoticeInvariantSpec.verify_quote_span(a_doc, "甲公司"), 0.9, method="rule")},
+                "awarded_items": [{
+                    "name": a_ctx.text(NoticeInvariantSpec.verify_quote_span(a_doc, "监护仪"), method="rule"),
+                    "delivery_scope": a_ctx.text(d_raw_sp, method="rule"),
+                }],
+            }],
+        }],
+    }
+    a_amb = cleaner.diagnose_ambiguities(a_doc, a_rule)
+    assert "AMBIGUOUS_SKU_DETAIL" in a_amb
+    sku_ov, _, _ = verify_sku_detail_micro(
+        a_doc,
+        a_ctx,
+        StructuredDetailMicroSchema(
+            sku_details=[],
+            notice_tax_regime="tax_included",
+            notice_tax_quote="以上报价均含税",
+            notice_delivery_scope="delivered_and_installed",
+            notice_delivery_quote="货物采购及安装",
+        ),
+    )
+    comp_a = overlay_composer.compose(
+        a_doc, a_rule, [sku_ov], cleaner_port=cleaner, rule_evidence=a_ctx.evidence, overlay_evidence=a_ctx.evidence, ambiguities=a_amb
+    )
+    assert comp_a.fell_back_to_rule is False, comp_a.validation_errors
+    item_a = comp_a.composed_fact["lots"][0]["bid_results"][0]["awarded_items"][0]
+    assert item_a["tax_regime"] == "tax_included"
+    assert item_a["delivery_scope"]["value"] == "货物采购及安装"
+
+    # 3. Auto-batch mode + evd 0011 constraint accepts 'missing_header_fields' + zero-token checkpoint
+    raw_t = json.dumps(t_dict, ensure_ascii=False).encode("utf-8")
+    t_sha = hashlib.sha256(raw_t).hexdigest()
+    t_dref = f"normalized/doc/html/1.0.0/{t_sha}.json"
+    t_rref = f"raw/{t_sha}"
+    store.put(t_dref, raw_t)
+    store.put(t_rref, raw_t)
+    sid_t = "snp_" + "A" * 26
+    with reqctx.use(reqctx.service("evidence")), evd_db.tx() as conn:
+        conn.execute(
+            text("""
+                INSERT INTO evd_snapshots
+                    (id, seq, source_id, source_key, normalized_hash, raw_sha256, artifact_ref, document_ref,
+                     media_type, pipeline_version, rights_tags, observed_at)
+                VALUES
+                    (:id, 1, 'test-src', 'kA', :nh, :nh, :aref, :dref,
+                     'text/html', 'doc.html@1.0.0', '["public"]'::jsonb, now())
+            """),
+            {"id": sid_t, "nh": f"sha256:{t_sha}", "aref": t_rref, "dref": t_dref},
+        )
+        conn.execute(
+            text("""
+                INSERT INTO evd_extraction_revisions
+                    (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
+                VALUES
+                    (:id, :sid, 'proc.tender-notice@0.5.29', 'INF-PROC', '0.1.0', CAST(:facts AS jsonb), 'ok', '[]'::jsonb)
+            """),
+            {"id": "exr_" + "A" * 26, "sid": sid_t, "facts": json.dumps([t_rule], ensure_ascii=False)},
+        )
+        for ev_id, ev_rec in t_ctx.evidence.items():
+            conn.execute(
+                text("""
+                    INSERT INTO evd_evidence_refs (id, snapshot_id, pipeline_version, locator, quote_hash)
+                    VALUES (:id, :sid, 'doc.html@1.0.0', CAST(:loc AS jsonb), :qh)
+                """),
+                {"id": ev_id, "sid": sid_t, "loc": json.dumps(ev_rec["locator"], ensure_ascii=False), "qh": str(ev_rec["quote_hash"])},
+            )
+
+    class _HdrProposer:
+        model = "gpt-6.1-terra"
+
+        def stream_structured(self, *, instructions, input_text, text_format, reasoning_effort):
+            if text_format is CoreHeaderGapMicroSchema:
+                return (
+                    CoreHeaderGapMicroSchema(
+                        buyer_name_quote="某市第二人民医院",
+                        bid_submission_quote="2026年12月30日09时30分",
+                        winner_name_quotes=[],
+                        award_amount_quote=None,
+                        award_amount_unit_hint="none",
+                    ),
+                    {"input_tokens": 80, "output_tokens": 25, "reasoning_tokens": 5},
+                    10,
+                    None,
+                )
+            return None, {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0}, 1, "skip"
+
+    with reqctx.use(reqctx.service("evidence")):
+        res_auto = overlay_composer.run_micro_arbitration_v3(
+            evd_db, store, PACKS, _HdrProposer(),
+            snapshot_ids=[],
+            max_snapshots=10,
+            kinds_override=["missing_header_fields"],
+            daily_token_budget=1000,
+            reserve_tokens_per_call=200,
+        )
+    assert res_auto["scanned"] == 1
+    assert res_auto["overlays_persisted"] == 1
+    assert res_auto["heads_updated"] == 1
+    with psycopg.connect(evd_dsns["owner"]) as conn:
+        mk = conn.execute(
+            "SELECT micro_schema_kind FROM evd_enrichment_overlays WHERE snapshot_id = %s",
+            (sid_t,),
+        ).fetchone()[0]
+        assert mk == "missing_header_fields"
+    evd_db.close()
+
+
+def test_w3a_recall_first_digests_header_sku_creation_and_concurrent_workers(pg_factory, tmp_path):
+    """W3-A recall-first checks: full table rows + adjacent paragraphs, all 7 headers + candidate rank-1,
+    new SKU item creation (award & tender), medium effort across all 4 arbiters, and workers=2 concurrency."""
+    import hashlib
+    from miaoqia_pack_procurement.extractors.micro_arbiters import (
+        _build_header_gap_digest,
+        _build_sku_detail_digest,
+        _build_taxonomy_digest,
+    )
+
+    cleaner = evd_packs.load_enrichment_cleaner(PACKS)
+    assert cleaner is not None
+
+    # 1. Full table row + adjacent multi-line paragraph retention in _build_header_gap_digest
+    hdr_doc = Document({
+        "snapshot_ref": "snp_" + "C" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某中心CT设备采购磋商公告"},
+            {"index": 1, "kind": "paragraph", "text": "项目基本情况：拟采购高端设备一批。"},
+            {"index": 2, "kind": "paragraph", "text": "一、采购人信息"},
+            {"index": 3, "kind": "paragraph", "text": "名称：浙江省某康复医学中心"},
+            {
+                "index": 4,
+                "kind": "table",
+                "rows": [
+                    [{"text": "项目编号"}, {"text": "预算金额（万元）"}, {"text": "最高限价（万元）"}],
+                    [{"text": "ZJ-2026-CT09"}, {"text": "200"}, {"text": "185"}],
+                ],
+            },
+            {"index": 5, "kind": "paragraph", "text": "响应文件提交截止时间：2026年12月28日14时00分"},
+        ],
+    })
+    hdr_ctx = ExtractionContext(hdr_doc, "proc.tender-notice@0.5.29")
+    hdr_title_sp = NoticeInvariantSpec.verify_quote_span(hdr_doc, "某中心CT设备采购磋商公告")
+    assert hdr_title_sp is not None
+    hdr_rule = {
+        "id": "ntc_" + "C" * 26,
+        "notice_type": "consultation",
+        "title": hdr_ctx.text(hdr_title_sp, method="rule"),
+        "procurement_category": "goods",
+        "subject_categories": [{
+            "category": {"scheme": "miaoqia.procurement.subject", "scheme_version": "0.1.0", "code": "medical_equipment"},
+            "source_field": "/title/value",
+            "prov": hdr_ctx.prov(hdr_title_sp, 0.9, method="rule"),
+        }],
+        "lots": [{"lot_key": "1"}],
+    }
+    digest = _build_header_gap_digest(hdr_doc, hdr_rule)
+    assert "浙江省某康复医学中心" in digest
+    assert "ZJ-2026-CT09 | 200 | 185" in digest
+    assert "2026年12月28日14时00分" in digest
+
+    # Taxonomy digest includes table header + rows and >= 450 chars when body is rich
+    tax_digest = _build_taxonomy_digest(hdr_doc, hdr_rule)
+    assert "ZJ-2026-CT09" in tax_digest
+
+    # Verify CoreHeaderGapMicroSchema backfills project_code, budget, max_price, bid_submission_at on consultation
+    hdr_ov, _, _ = verify_header_gap_micro(
+        hdr_doc,
+        hdr_ctx,
+        CoreHeaderGapMicroSchema(
+            buyer_name_quote="浙江省某康复医学中心",
+            project_code_quote="ZJ-2026-CT09",
+            budget_quote="200",
+            budget_unit_hint="万元",
+            max_price_quote="185",
+            max_price_unit_hint="万元",
+            bid_submission_quote="2026年12月28日14时00分",
+        ),
+        hdr_rule,
+    )
+    comp_hdr = overlay_composer.compose(
+        hdr_doc, hdr_rule, [hdr_ov], cleaner_port=cleaner, rule_evidence=hdr_ctx.evidence, overlay_evidence=hdr_ctx.evidence
+    )
+    assert comp_hdr.fell_back_to_rule is False, comp_hdr.validation_errors
+    assert comp_hdr.composed_fact["buyer"]["name_raw"] == "浙江省某康复医学中心"
+    assert comp_hdr.composed_fact["project_code"]["value"] == "ZJ-2026-CT09"
+    assert comp_hdr.composed_fact["budget"]["value"] == "2000000"
+    assert comp_hdr.composed_fact["max_price"]["value"] == "1850000"
+    assert comp_hdr.composed_fact["lots"][0]["deadlines"][0]["type"] == "bid_submission"
+
+    # Guard: max_price > 1.2x budget rejected in verify_header_gap_micro
+    bad_mp_ov, _, bad_mp_rep = verify_header_gap_micro(
+        hdr_doc,
+        hdr_ctx,
+        CoreHeaderGapMicroSchema(
+            budget_quote="200",
+            budget_unit_hint="万元",
+            max_price_quote="500万元",
+            max_price_unit_hint="万元",
+        ),
+        hdr_rule,
+    )
+    assert "max_price" not in bad_mp_ov
+
+    # Candidate rank-1 backfill (is_winner MUST be False)
+    cand_doc = Document({
+        "snapshot_ref": "snp_" + "D" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [{
+            "index": 0,
+            "kind": "paragraph",
+            "text": "某设备采购中标候选人公示 第一中标候选人：甲医疗科技有限公司 投标报价：88万元",
+        }],
+    })
+    cand_ctx = ExtractionContext(cand_doc, "proc.candidate-notice@0.1.0")
+    ct_sp = NoticeInvariantSpec.verify_quote_span(cand_doc, "某设备采购中标候选人公示")
+    assert ct_sp is not None
+    cand_rule = {
+        "id": "ntc_" + "D" * 26,
+        "notice_type": "candidate",
+        "title": cand_ctx.text(ct_sp, method="rule"),
+        "lots": [{"lot_key": "1"}],
+    }
+    cand_ov, _, _ = verify_header_gap_micro(
+        cand_doc,
+        cand_ctx,
+        CoreHeaderGapMicroSchema(
+            candidate_rank1_name_quote="甲医疗科技有限公司",
+            candidate_rank1_price_quote="88万元",
+            candidate_rank1_unit_hint="万元",
+        ),
+        cand_rule,
+    )
+    comp_cand = overlay_composer.compose(
+        cand_doc, cand_rule, [cand_ov], cleaner_port=cleaner, rule_evidence=cand_ctx.evidence, overlay_evidence=cand_ctx.evidence
+    )
+    assert comp_cand.fell_back_to_rule is False, comp_cand.validation_errors
+    br0 = comp_cand.composed_fact["lots"][0]["bid_results"][0]
+    assert br0["stage"] == "candidate" and br0["rank"] == 1 and br0["is_winner"] is False
+    assert br0["price"]["value"] == "880000"
+
+    # 2. Award with 0 rule awarded_items creates verbatim-anchored new SKU item
+    awd_doc = Document({
+        "snapshot_ref": "snp_" + "E" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "某医院设备采购中标结果公告"},
+            {
+                "index": 1,
+                "kind": "table",
+                "rows": [
+                    [{"text": "品目名称"}, {"text": "品牌"}, {"text": "规格型号"}, {"text": "数量"}, {"text": "单位"}, {"text": "单价(元)"}, {"text": "总价(元)"}],
+                    [{"text": "监护仪"}, {"text": "迈瑞"}, {"text": "uMEC12"}, {"text": "5"}, {"text": "台"}, {"text": "25000"}, {"text": "125000"}],
+                ],
+            },
+            {"index": 2, "kind": "paragraph", "text": "以上报价均含税，含安装调试及免费质保2年。中标供应商：乙医疗有限公司"},
+        ],
+    })
+    awd_ctx = ExtractionContext(awd_doc, "proc.result-notice@0.2.35")
+    at_sp = NoticeInvariantSpec.verify_quote_span(awd_doc, "某医院设备采购中标结果公告")
+    w_sp = NoticeInvariantSpec.verify_quote_span(awd_doc, "乙医疗有限公司")
+    assert at_sp is not None and w_sp is not None
+    awd_rule = {
+        "id": "ntc_" + "E" * 26,
+        "notice_type": "award",
+        "title": awd_ctx.text(at_sp, method="rule"),
+        "procurement_category": "goods",
+        "subject_categories": [{
+            "category": {"scheme": "miaoqia.procurement.subject", "scheme_version": "0.1.0", "code": "medical_equipment"},
+            "source_field": "/title/value",
+            "prov": awd_ctx.prov(at_sp, 0.9, method="rule"),
+        }],
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "id": "bdr_" + "E" * 26,
+                "stage": "award",
+                "is_winner": True,
+                "bidder": awd_ctx.org(w_sp, method="rule"),
+            }],
+        }],
+    }
+    assert "AMBIGUOUS_SKU_DETAIL" in cleaner.diagnose_ambiguities(awd_doc, awd_rule)
+    assert "迈瑞 | uMEC12" in _build_sku_detail_digest(awd_doc, awd_rule)
+    sku_ov, _, sku_rep = verify_sku_detail_micro(
+        awd_doc,
+        awd_ctx,
+        StructuredDetailMicroSchema(
+            sku_details=[
+                SkuDetailDecision(
+                    item_name_quote="监护仪",
+                    brand_quote="迈瑞",
+                    model_quote="uMEC12",
+                    spec_quote="uMEC12",
+                    quantity_quote="5",
+                    unit_quote="台",
+                    unit_price_quote="25000",
+                    unit_price_unit_hint="元",
+                    total_price_quote="125000",
+                    total_price_unit_hint="元",
+                )
+            ],
+            notice_tax_regime="tax_included",
+            notice_tax_quote="以上报价均含税",
+            notice_delivery_scope="delivered_and_installed",
+            notice_delivery_quote="含安装调试及免费质保2年",
+        ),
+    )
+    comp_awd = overlay_composer.compose(
+        awd_doc, awd_rule, [sku_ov], cleaner_port=cleaner, rule_evidence=awd_ctx.evidence, overlay_evidence=awd_ctx.evidence
+    )
+    assert comp_awd.fell_back_to_rule is False, (comp_awd.validation_errors, sku_rep)
+    new_ai = comp_awd.composed_fact["lots"][0]["bid_results"][0]["awarded_items"][0]
+    assert new_ai["name"]["value"] == "监护仪"
+    assert new_ai["brand"]["value"] == "迈瑞"
+    assert new_ai["model"]["value"] == "uMEC12"
+    assert new_ai["unit_price"]["value"] == "25000"
+    assert new_ai["unit_price_unit"]["value"] == "台"
+    assert new_ai["total_price"]["value"] == "125000"
+    assert new_ai["tax_regime"] == "tax_included"
+
+    # 3. Tender with 0 lot.items creates schema-valid solicitation item (brand_required/model_required/unit_price)
+    tnd_doc = Document({
+        "snapshot_ref": "snp_" + "F" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [{
+            "index": 0,
+            "kind": "paragraph",
+            "text": "彩超采购招标公告 标的：彩超机 品牌：GE 型号：Logiq E10 单价：300000元/台",
+        }],
+    })
+    tnd_ctx = ExtractionContext(tnd_doc, "proc.tender-notice@0.5.29")
+    tt_sp = NoticeInvariantSpec.verify_quote_span(tnd_doc, "彩超采购招标公告")
+    assert tt_sp is not None
+    tnd_rule = {
+        "id": "ntc_" + "F" * 26,
+        "notice_type": "tender",
+        "title": tnd_ctx.text(tt_sp, method="rule"),
+        "lots": [{"lot_key": "1"}],
+    }
+    assert "AMBIGUOUS_SKU_DETAIL" in cleaner.diagnose_ambiguities(tnd_doc, tnd_rule)
+    tnd_sku_ov, _, _ = verify_sku_detail_micro(
+        tnd_doc,
+        tnd_ctx,
+        StructuredDetailMicroSchema(
+            sku_details=[
+                SkuDetailDecision(
+                    item_name_quote="彩超机",
+                    brand_quote="GE",
+                    model_quote="Logiq E10",
+                    unit_price_quote="300000元/台",
+                    unit_price_unit_hint="元",
+                )
+            ]
+        ),
+    )
+    comp_tnd = overlay_composer.compose(
+        tnd_doc, tnd_rule, [tnd_sku_ov], cleaner_port=cleaner, rule_evidence=tnd_ctx.evidence, overlay_evidence=tnd_ctx.evidence
+    )
+    assert comp_tnd.fell_back_to_rule is False, comp_tnd.validation_errors
+    sol_it = comp_tnd.composed_fact["lots"][0]["items"][0]
+    assert sol_it["brand_required"]["value"] == "GE"
+    assert sol_it["model_required"]["value"] == "Logiq E10"
+    assert sol_it["unit_price"]["value"] == "300000"
+    assert sol_it["unit_price_unit"]["value"] == "台"
+
+    # 4. All 4 micro-arbiters use reasoning_effort='medium'
+    seen_efforts: dict[str, str] = {}
+
+    class _EffortRecorder:
+        model = "gpt-6.1-terra"
+
+        def stream_structured(self, *, instructions, input_text, text_format, reasoning_effort):
+            seen_efforts[text_format.__name__] = reasoning_effort
+            return None, {"input_tokens": 1, "output_tokens": 1, "reasoning_tokens": 0}, 1, "noop"
+
+    for k in ("taxonomy_and_policy", "amount_and_lot_outcome", "structured_detail", "missing_header_fields"):
+        cleaner.arbitrate_micro(k, hdr_doc, hdr_rule, _EffortRecorder())
+    assert seen_efforts == {
+        "TaxonomyAndPolicyMicroSchema": "medium",
+        "AmountAndLotOutcomeMicroSchema": "medium",
+        "StructuredDetailMicroSchema": "medium",
+        "CoreHeaderGapMicroSchema": "medium",
+    }
+
+    # 5. Concurrent workers=2 run_micro_arbitration_v3 without MissingContext or DB errors
+    evd_dsns = pg_factory()
+    db.migrate(evd_dsns["owner"], EVD_MIGRATIONS)
+    evd_db = db.Database(evd_dsns["owner"], pool_size=6, max_overflow=2)
+    store = FilesystemObjectStore(tmp_path / "obj_conc")
+    sids: list[str] = []
+    for idx_ch in ("G", "H"):
+        d_dict = {
+            "pipeline_version": "doc.html@1.0.0",
+            "media_type": "text/html",
+            "blocks": [{
+                "index": 0,
+                "kind": "paragraph",
+                "text": f"某院监护仪采购公开招标公告{idx_ch} 项目编号：ZJ-2026-W{idx_ch} 采购人：某市人民医院",
+            }],
+        }
+        raw = json.dumps(d_dict, ensure_ascii=False).encode("utf-8")
+        sha = hashlib.sha256(raw).hexdigest()
+        dref = f"normalized/doc/html/1.0.0/{sha}.json"
+        rref = f"raw/{sha}"
+        store.put(dref, raw)
+        store.put(rref, raw)
+        sid = "snp_" + idx_ch * 26
+        sids.append(sid)
+        d_obj = Document({**d_dict, "snapshot_ref": sid})
+        c_ctx = ExtractionContext(d_obj, "proc.tender-notice@0.5.29")
+        sp_t = NoticeInvariantSpec.verify_quote_span(d_obj, f"某院监护仪采购公开招标公告{idx_ch}")
+        assert sp_t is not None
+        r_fact = {
+            "id": "ntc_" + idx_ch * 26,
+            "notice_type": "tender",
+            "title": c_ctx.text(sp_t, method="rule"),
+            "lots": [{"lot_key": "1"}],
+        }
+        with reqctx.use(reqctx.service("evidence")), evd_db.tx() as conn:
+            conn.execute(
+                text("""
+                    INSERT INTO evd_snapshots
+                        (id, seq, source_id, source_key, normalized_hash, raw_sha256, artifact_ref, document_ref,
+                         media_type, pipeline_version, rights_tags, observed_at)
+                    VALUES (:id, 1, 'conc-src', :sk, :nh, :nh, :aref, :dref, 'text/html', 'doc.html@1.0.0', '["public"]'::jsonb, now())
+                """),
+                {"id": sid, "sk": f"k{idx_ch}", "nh": f"sha256:{sha}", "aref": rref, "dref": dref},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO evd_extraction_revisions
+                        (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
+                    VALUES (:id, :sid, 'proc.tender-notice@0.5.29', 'INF-PROC', '0.1.0', CAST(:facts AS jsonb), 'ok', '[]'::jsonb)
+                """),
+                {"id": "exr_" + idx_ch * 26, "sid": sid, "facts": json.dumps([r_fact], ensure_ascii=False)},
+            )
+            for ev_id, ev_rec in c_ctx.evidence.items():
+                conn.execute(
+                    text("""
+                        INSERT INTO evd_evidence_refs (id, snapshot_id, pipeline_version, locator, quote_hash)
+                        VALUES (:id, :sid, 'doc.html@1.0.0', CAST(:loc AS jsonb), :qh)
+                    """),
+                    {"id": ev_id, "sid": sid, "loc": json.dumps(ev_rec["locator"], ensure_ascii=False), "qh": str(ev_rec["quote_hash"])},
+                )
+
+    class _ConcProposer:
+        model = "gpt-6.1-terra"
+
+        def stream_structured(self, *, instructions, input_text, text_format, reasoning_effort):
+            assert reasoning_effort == "medium"
+            return (
+                CoreHeaderGapMicroSchema(buyer_name_quote="某市人民医院"),
+                {"input_tokens": 50, "output_tokens": 20, "reasoning_tokens": 5},
+                5,
+                None,
+            )
+
+    with reqctx.use(reqctx.service("evidence")):
+        res_conc = overlay_composer.run_micro_arbitration_v3(
+            evd_db, store, PACKS, _ConcProposer(),
+            snapshot_ids=[],
+            max_snapshots=10,
+            kinds_override=["missing_header_fields"],
+            daily_token_budget=1000,
+            reserve_tokens_per_call=100,
+            workers=2,
+            source_id="conc-src",
+        )
+    assert res_conc["scanned"] == 2
+    assert res_conc["overlays_persisted"] == 2
+    assert res_conc["heads_updated"] == 2
+    assert res_conc["errors"] == 0
+    evd_db.close()
+
+
+def test_w3a_full_notice_enrichment_overlay_e2e(pg_factory, tmp_path):
+    """W3-A: full_notice_enrichment is the default v3 engine, removes _locator_within_title & is_blocked_*_title
+    vetoes in pure_invariant_mode, enriches search_keywords/decision_brief/awarded_items (unit_price_unit from unit_quote),
+    persists under evd 0011, protects Tier-A fields, and passes INV-01 with zero orphan ev_*."""
+    import hashlib
+    from miaoqia_pack_procurement.extractors.llm_schemas import (
+        AwardedItemCandidate,
+        BidResultCandidate,
+        DecisionBriefCandidate,
+        DecisionBriefCitationCandidate,
+        LotCandidate,
+        ProcurementExtractionCandidate,
+        SearchKeywordCandidate,
+        SubjectCategoryCandidate,
+    )
+
+    evd_dsns = pg_factory()
+    db.migrate(evd_dsns["owner"], EVD_MIGRATIONS)
+    evd_db = db.Database(evd_dsns["owner"], pool_size=4)
+    store = FilesystemObjectStore(tmp_path / "obj_full_v3")
+    cleaner = evd_packs.load_enrichment_cleaner(PACKS)
+    assert cleaner is not None
+    assert cleaner.select_micro_arbiters(["AMBIGUOUS_TAXONOMY"]) == ["full_notice_enrichment"]
+    assert cleaner.select_micro_arbiters(["MISSING_SEARCH_ENRICHMENT"]) == ["full_notice_enrichment"]
+    assert cleaner.select_micro_arbiters([]) == []
+
+    # Generic title containing '医院' + '体检' (legacy regex veto would block medical_equipment),
+    # real medical device details inside body table (no _locator_within_title allowed!).
+    doc_dict = {
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某市医院员工体检中心配套项目中标结果公告"},
+            {"index": 1, "kind": "paragraph", "text": "项目编号：ZJ-2026-FULL01 采购人：某市第一人民医院"},
+            {
+                "index": 2,
+                "kind": "table",
+                "rows": [
+                    [{"text": "品目名称"}, {"text": "品牌"}, {"text": "规格型号"}, {"text": "数量"}, {"text": "单位"}, {"text": "单价(元)"}],
+                    [{"text": "彩色多普勒超声诊断仪"}, {"text": "迈瑞"}, {"text": "Resona I9"}, {"text": "2"}, {"text": "台"}, {"text": "1800000"}],
+                ],
+            },
+            {"index": 3, "kind": "paragraph", "text": "中标供应商：浙江瑞康医疗科技有限公司 中标金额：360万元 以上报价均含税"},
+        ],
+    }
+    raw = json.dumps(doc_dict, ensure_ascii=False).encode("utf-8")
+    sha = hashlib.sha256(raw).hexdigest()
+    dref = f"normalized/doc/html/1.0.0/{sha}.json"
+    rref = f"raw/{sha}"
+    store.put(dref, raw)
+    store.put(rref, raw)
+    sid = "snp_" + "J" * 26
+    doc_obj = Document({**doc_dict, "snapshot_ref": sid})
+    r_ctx = ExtractionContext(doc_obj, "proc.result-notice@0.2.35")
+    t_sp = NoticeInvariantSpec.verify_quote_span(doc_obj, "某市医院员工体检中心配套项目中标结果公告")
+    pc_sp = NoticeInvariantSpec.verify_quote_span(doc_obj, "ZJ-2026-FULL01")
+    assert t_sp is not None and pc_sp is not None
+    rule_fact = {
+        "id": "ntc_" + "J" * 26,
+        "notice_type": "award",
+        "title": r_ctx.text(t_sp, method="rule"),
+        "project_code": r_ctx.text(pc_sp, method="rule"),
+        "lots": [{"lot_key": "1"}],
+    }
+    with reqctx.use(reqctx.service("evidence")), evd_db.tx() as conn:
+        conn.execute(
+            text("""
+                INSERT INTO evd_snapshots
+                    (id, seq, source_id, source_key, normalized_hash, raw_sha256, artifact_ref, document_ref,
+                     media_type, pipeline_version, rights_tags, observed_at)
+                VALUES (:id, 1, 'full-src', 'kJ', :nh, :nh, :aref, :dref, 'text/html', 'doc.html@1.0.0', '["public"]'::jsonb, now())
+            """),
+            {"id": sid, "nh": f"sha256:{sha}", "aref": rref, "dref": dref},
+        )
+        conn.execute(
+            text("""
+                INSERT INTO evd_extraction_revisions
+                    (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
+                VALUES (:id, :sid, 'proc.result-notice@0.2.35', 'INF-PROC', '0.1.0', CAST(:facts AS jsonb), 'ok', '[]'::jsonb)
+            """),
+            {"id": "exr_" + "J" * 26, "sid": sid, "facts": json.dumps([rule_fact], ensure_ascii=False)},
+        )
+        for ev_id, ev_rec in r_ctx.evidence.items():
+            conn.execute(
+                text("""
+                    INSERT INTO evd_evidence_refs (id, snapshot_id, pipeline_version, locator, quote_hash)
+                    VALUES (:id, :sid, 'doc.html@1.0.0', CAST(:loc AS jsonb), :qh)
+                """),
+                {"id": ev_id, "sid": sid, "loc": json.dumps(ev_rec["locator"], ensure_ascii=False), "qh": str(ev_rec["quote_hash"])},
+            )
+
+    class _FullProposer:
+        model = "gpt-6.1-terra"
+
+        def stream_structured(self, *, instructions, input_text, text_format, reasoning_effort):
+            assert text_format is ProcurementExtractionCandidate
+            assert reasoning_effort == "medium"
+            assert "彩色多普勒超声诊断仪" in input_text
+            return (
+                ProcurementExtractionCandidate(
+                    is_procurement_notice=True,
+                    notice_type="award",
+                    procurement_category="goods",
+                    trading_system="government_procurement",
+                    method="open_tender",
+                    title_quote="某市医院员工体检中心配套项目中标结果公告",
+                    amendment_summary_quote=None,
+                    notice_code_quote=None,
+                    project_code_quote="WRONG-CODE-IGNORED",
+                    approval_code_quote=None,
+                    funding_source_quote=None,
+                    buyer_quote="某市第一人民医院",
+                    buyer_uscc_quote=None,
+                    agency_quote=None,
+                    agency_uscc_quote=None,
+                    project_owner_quote=None,
+                    project_owner_uscc_quote=None,
+                    single_source_supplier_quote=None,
+                    single_source_supplier_uscc_quote=None,
+                    budget_quote=None,
+                    max_price_quote=None,
+                    award_amount_quote="360万元",
+                    published_at_quote=None,
+                    location_quote="某市",
+                    result_details_pending_quote=None,
+                    contacts=[],
+                    subject_categories=[
+                        SubjectCategoryCandidate(code="medical_equipment", evidence_quote="彩色多普勒超声诊断仪"),
+                    ],
+                    flexible_attributes=[],
+                    semantic_tags=[],
+                    search_keywords=[
+                        SearchKeywordCandidate(keyword="彩超", evidence_quote="彩色多普勒超声诊断仪"),
+                        SearchKeywordCandidate(keyword="迈瑞", evidence_quote="迈瑞"),
+                    ],
+                    decision_brief=DecisionBriefCandidate(
+                        summary="某市第一人民医院采购迈瑞Resona I9彩色多普勒超声诊断仪2台，单价180万元，中标总金额360万元，由浙江瑞康医疗科技有限公司中标。",
+                        citations=[
+                            DecisionBriefCitationCandidate(
+                                claim="中标总金额360万元",
+                                block_index=3,
+                                row_index=None,
+                                evidence_quote="中标金额：360万元",
+                            )
+                        ],
+                    ),
+                    contract=None,
+                    lots=[
+                        LotCandidate(
+                            lot_key="1",
+                            name_quote=None,
+                            procurement_category="goods",
+                            budget_quote=None,
+                            max_price_quote=None,
+                            bid_bond_quote=None,
+                            document_fee_quote=None,
+                            evaluation_method=None,
+                            consortium_allowed=None,
+                            authorization_required=None,
+                            deadlines=[],
+                            items=[],
+                            requirements=[],
+                            conditions=None,
+                            bid_results=[
+                                BidResultCandidate(
+                                    stage="award",
+                                    result_kind="contract_award",
+                                    is_winner=True,
+                                    rank=1,
+                                    bidder_quote="浙江瑞康医疗科技有限公司",
+                                    bidder_uscc_quote=None,
+                                    price_quote="360万元",
+                                    price_kind="total",
+                                    consortium_member_quotes=[],
+                                    awarded_items=[
+                                        AwardedItemCandidate(
+                                            name_quote="彩色多普勒超声诊断仪",
+                                            spec_quote="Resona I9",
+                                            brand_quote="迈瑞",
+                                            model_quote="Resona I9",
+                                            manufacturer_quote=None,
+                                            quantity_quote="2",
+                                            unit_quote="台",
+                                            unit_price_quote="1800000",
+                                            unit_price_unit_quote=None,  # tests fallback from unit_quote!
+                                            total_price_quote=None,
+                                            tax_regime_quote="以上报价均含税",
+                                            delivery_scope_quote=None,
+                                        )
+                                    ],
+                                )
+                            ],
+                        )
+                    ],
+                ),
+                {"input_tokens": 500, "output_tokens": 200, "reasoning_tokens": 40},
+                120,
+                None,
+            )
+
+    with reqctx.use(reqctx.service("evidence")):
+        res = overlay_composer.run_micro_arbitration_v3(
+            evd_db, store, PACKS, _FullProposer(),
+            snapshot_ids=[sid],
+            max_snapshots=5,
+            daily_token_budget=5000,
+            reserve_tokens_per_call=500,
+        )
+    assert res["scanned"] == 1
+    assert res["overlays_persisted"] == 1
+    assert res["heads_updated"] == 1
+    assert res["errors"] == 0
+
+    with psycopg.connect(evd_dsns["owner"]) as conn:
+        mk = conn.execute(
+            "SELECT micro_schema_kind FROM evd_enrichment_overlays WHERE snapshot_id = %s",
+            (sid,),
+        ).fetchone()[0]
+        assert mk == "full_notice_enrichment"
+        eff_rev = conn.execute(
+            "SELECT effective_revision_id FROM evd_snapshot_heads WHERE snapshot_id = %s",
+            (sid,),
+        ).fetchone()[0]
+        eff_fact = conn.execute(
+            "SELECT facts FROM evd_extraction_revisions WHERE id = %s",
+            (eff_rev,),
+        ).fetchone()[0][0]
+        # Tier-A project_code protected; body-grounded medical_equipment kept (no regex veto / title restriction!).
+        assert eff_fact["project_code"]["value"] == "ZJ-2026-FULL01"
+        assert [sc["category"]["code"] for sc in eff_fact["subject_categories"]] == ["medical_equipment"]
+        assert eff_fact["subject_categories"][0]["source_field"] == "/body"
+        assert eff_fact["buyer"]["name_raw"] == "某市第一人民医院"
+        assert eff_fact["award_amount"]["value"] == "3600000"
+        assert len(eff_fact["search_keywords"]) == 2
+        ai = eff_fact["lots"][0]["bid_results"][0]["awarded_items"][0]
+        assert ai["unit_price"]["value"] == "1800000"
+        assert ai["unit_price_unit"]["value"] == "台"
+        assert ai["tax_regime"] == "tax_included"
+
+        # Verify zero orphan ev_* refs in the composed revision against evd_evidence_refs
+        stored_evs = {r[0] for r in conn.execute("SELECT id FROM evd_evidence_refs WHERE snapshot_id = %s", (sid,)).fetchall()}
+        from miaoqia.sdk.validation import evidence_links as _ev_links
+        used_evs = {ref for _, ref in _ev_links([eff_fact])}
+        assert used_evs and used_evs.issubset(stored_evs)
     evd_db.close()

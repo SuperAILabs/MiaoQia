@@ -1709,12 +1709,14 @@ def test_wave16c_cross_stage_dual_code_matching_and_related_projects(plane):
         by_f = {r["fact_id"]: r for r in rows_wc}
         assert by_f[f_aw_win["id"]]["cluster_id"] == by_f[f_ctr_win["id"]]["cluster_id"]
 
-    # 3. related_project_candidates: same_cluster across cross-portal siblings
+    # 3. Under W1/W3-A INV-02 (<=1 active project per cluster), award<->contract siblings unify onto ONE project_id.
     with reqctx.use(dataclasses.replace(reqctx.service("test"), purpose="object_page")), plane[1].tx() as conn:
         pid_a = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :f"), {"f": f_aw_win["id"]}).scalar_one()
         pid_b = conn.execute(text("SELECT project_id FROM dom_proc_notices_current WHERE fact_id = :f"), {"f": f_ctr_win["id"]}).scalar_one()
-        assert pid_a != pid_b
+        assert pid_a == pid_b
     with reqctx.use(dataclasses.replace(reqctx.service("test"), purpose="object_page")):
+        import hashlib as _hashlib
+        import json as _json
         import types
 
         class _StubProv:
@@ -1723,8 +1725,43 @@ def test_wave16c_cross_stage_dual_code_matching_and_related_projects(plane):
 
         q = domain_intelligence.queries(plane[1], provenance=_StubProv(), allowed=lambda *_: True)
         p_a = q.get_fact(pid_a, Basis("current")).fact
+        # Also keep read-path coverage of related_project_candidates(same_cluster) on a legacy pre-converged 2-project cluster.
+        legacy_pid_b = ids.new("pp")
+        with plane[1].tx() as conn:
+            base_v = conn.execute(
+                text("SELECT schema_version, snapshot_ref, revision_ref, content, value_hash, changed_fields, rights_tags, observed_at, recorded_at FROM dom_fact_versions WHERE fact_id = :p ORDER BY version DESC LIMIT 1"),
+                {"p": pid_a},
+            ).mappings().one()
+            legacy_cnt = dict(base_v["content"])
+            legacy_cnt["id"] = legacy_pid_b
+            legacy_cnt["version"] = 1
+            conn.execute(
+                text("INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version) VALUES (:p, 'INF-PROC', 'tendering.procurement_project', 'zhejiang-ggzy', :sk, 0, 1)"),
+                {"p": legacy_pid_b, "sk": f"legacy:{legacy_pid_b}"},
+            )
+            conn.execute(
+                text("INSERT INTO dom_fact_versions (fact_id, version, schema_version, snapshot_ref, revision_ref, content, value_hash, changed_fields, rights_tags, observed_at, recorded_at) VALUES (:p, 1, :sv, :sr, :rr, CAST(:cnt AS jsonb), :vh, CAST(:cf AS jsonb), CAST(:rt AS jsonb), :oa, :ra)"),
+                {
+                    "p": legacy_pid_b,
+                    "sv": base_v["schema_version"],
+                    "sr": base_v["snapshot_ref"],
+                    "rr": base_v["revision_ref"],
+                    "cnt": _json.dumps(legacy_cnt, ensure_ascii=False),
+                    "vh": "sha256:" + _hashlib.sha256(legacy_pid_b.encode()).hexdigest(),
+                    "cf": _json.dumps(base_v["changed_fields"], ensure_ascii=False),
+                    "rt": _json.dumps(base_v["rights_tags"], ensure_ascii=False),
+                    "oa": base_v["observed_at"],
+                    "ra": base_v["recorded_at"],
+                },
+            )
+            from miaoqia.domain_intelligence.application import requirements as _reqs
+            legacy_cnt["version"] = 1
+            _reqs.put(conn, legacy_cnt, _reqs.read(conn, p_a), actor="test", reason="legacy-same-cluster-fixture")
+            conn.execute(text("UPDATE dom_proc_notices_current SET project_id = :p WHERE fact_id = :f"), {"p": legacy_pid_b, "f": f_ctr_win["id"]})
+            conn.execute(text("UPDATE dom_notice_canonical_keys SET project_id = :p, subproject_token = NULL WHERE fact_id = :f"), {"p": legacy_pid_b, "f": f_ctr_win["id"]})
+            conn.execute(text("DELETE FROM dom_project_dependencies WHERE project_id = :p AND notice_id = :f"), {"p": pid_a, "f": f_ctr_win["id"]})
         rels = q.related_project_candidates(p_a, Basis("current"))
-        assert any(rp["id"] == pid_b and rtype == "same_cluster" for rp, rtype, _ in rels)
+        assert any(rp["id"] == legacy_pid_b and rtype == "same_cluster" for rp, rtype, _ in rels)
 
 
 def test_wave17b2_high_entropy_code_base_cluster_whole_vs_lot_only():

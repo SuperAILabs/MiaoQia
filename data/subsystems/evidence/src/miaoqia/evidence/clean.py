@@ -100,6 +100,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="Stage 2 (v3): run 3-micro-schema layered overlay arbitration via OpenAI Responses API")
     ap.add_argument("--dry-run", action="store_true",
                     help="With --micro-arbitrate, skip persisting overlays/heads")
+    ap.add_argument("--kinds",
+                    help="Optional comma-separated overlay kinds override for --micro-arbitrate (e.g. full_notice_enrichment)")
     ap.add_argument("--include-unmatched", action="store_true",
                     help="With --reextract-rules, also scan snapshots without prior deterministic rule revisions")
     ap.add_argument("--force-all", action="store_true",
@@ -247,6 +249,9 @@ def main(argv: list[str] | None = None) -> int:
         limit = args.limit if args.limit is not None else 50
         if limit < 0:
             ap.error("--limit for --micro-arbitrate must be >= 0")
+        workers = args.workers if args.workers is not None else _env_workers(args.mode)
+        if not 1 <= workers <= MAX_CLEANER_WORKERS:
+            ap.error(f"--workers must be between 1 and {MAX_CLEANER_WORKERS}")
         target_sids = (
             [s.strip() for s in args.snapshot_ids.split(",") if s.strip()]
             if args.snapshot_ids is not None
@@ -259,8 +264,13 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        target_kinds = (
+            [k.strip() for k in args.kinds.split(",") if k.strip()]
+            if args.kinds
+            else None
+        )
         budget = args.daily_token_budget if args.daily_token_budget is not None else _env_daily_budget(args.mode)
-        database = db.Database(dsn)
+        database = db.Database(dsn, pool_size=max(5, workers + 2), max_overflow=2)
         try:
             store = open_object_store(objects, read_only=True)
             with reqctx.use(reqctx.service(NAME)):
@@ -272,7 +282,10 @@ def main(argv: list[str] | None = None) -> int:
                     snapshot_ids=target_sids,
                     max_snapshots=limit,
                     dry_run=args.dry_run,
+                    kinds_override=target_kinds,
                     daily_token_budget=budget,
+                    workers=workers,
+                    source_id=args.source_id,
                 )
         finally:
             database.close()

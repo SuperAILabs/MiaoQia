@@ -260,10 +260,7 @@ _STRICT_NON_ELIGIBILITY_NOTICE_TYPES = frozenset({
     "candidate", "contract", "acceptance", "termination", "failure",
 })
 _LLM_LOT_CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
-_LLM_LOT_KEY_STRIP_RE = re.compile(
-    r"^(?:第\s*)?([一二三四五六七八九十]+|[0-9]+|[A-Za-z])(?:\s*(?:标段|标包|分包|包件|标项|包))?$"
-    r"|^(?:标段|标包|分包|包件|标项|包)\s*(?:[（(]([一二三四五六七八九十]+|[0-9]+|[A-Za-z])[）)]|([一二三四五六七八九十]+|[0-9]+|[A-Za-z]))$"
-)
+# Delete dead _LLM_LOT_KEY_STRIP_RE (retired in W3-A)
 _PARA_LOT_HEAD_RE = re.compile(
     r"^(?:[一二三四五六七八九十]+[、.．]\s*|[（(][一二三四五六七八九十\d]+[）)]\s*)?"
     r"(?:第\s*([一二三四五六七八九十\d]+|[A-Za-z]{1,6}[-_]?\d{1,3}[A-Za-z]?)\s*(?:采购包|包件|标段|标包|分包|包|标)"
@@ -1028,9 +1025,15 @@ class VerbatimSpanRule(VerificationRule):
                 _warn(state.warnings, "UNVERIFIED_MODEL_QUOTE", "", f"缺失有效证据定位：{ref}")
 
 
-_KV_TABLE_LOT_LABEL_RE = re.compile(
-    r"^(?:标段|标包|分包|包件|标项|采购包|包)(?:号|名称|编号)?$|^标段[（(]包[)）](?:号|名称|编号)?$"
+_KV_TABLE_LOT_LABELS = frozenset(
+    f"{p}{s}"
+    for p in ("标段", "标包", "分包", "包件", "标项", "采购包", "包", "标段（包）", "标段(包)")
+    for s in ("", "号", "名称", "编号")
 )
+
+
+def _is_kv_table_lot_label(lbl: str) -> bool:
+    return lbl in _KV_TABLE_LOT_LABELS
 _KV_CARD_ENTITY_LABELS = frozenset({
     "供应商名称",
     "投标人名称",
@@ -1048,9 +1051,16 @@ _KV_CARD_ENTITY_LABELS = frozenset({
 })
 
 
-_HORIZONTAL_LOT_TABLE_VALUE_HEADER_RE = re.compile(
-    r"(?:预算|最高限价|限价|控制价|保证金|文件费|标书费|采购内容|设备名称|货物名称|产品名称|服务名称|标的|数量|单价|品牌|规格|型号|金额|价格)"
+_HORIZONTAL_LOT_TABLE_VALUE_HEADERS = (
+    "预算", "最高限价", "限价", "控制价", "保证金", "文件费", "标书费", "采购内容",
+    "设备名称", "货物名称", "产品名称", "服务名称", "标的", "数量", "单价", "品牌",
+    "规格", "型号", "金额", "价格",
 )
+
+
+def _is_horizontal_lot_value_header(text: str) -> bool:
+    compact = "".join(ch for ch in text if not ch.isspace())
+    return any(tok in compact for tok in _HORIZONTAL_LOT_TABLE_VALUE_HEADERS)
 _EXPLICIT_LOT_CELL_RE = re.compile(
     r"^(?:第\s*)?(?:采购包|标段|标包|分包|包件|标项|包)?\s*(?:[0-9]{1,3}|[一二三四五六七八九十]{1,3}|[A-Za-z]|[A-Za-z]{1,6}[-_]?\d{1,3}[A-Za-z]?)\s*(?:采购包|标段|标包|分包|包件|标项|包|标)?$"
 )
@@ -1171,7 +1181,7 @@ class TableRowLocalityRule(VerificationRule):
             if lot_col is None:
                 continue
             has_val_col = any(
-                c_idx != lot_col and _HORIZONTAL_LOT_TABLE_VALUE_HEADER_RE.search(re.sub(r"\s+", "", t))
+                c_idx != lot_col and _is_horizontal_lot_value_header(t)
                 for c_idx, t in enumerate(texts)
                 if t
             )
@@ -1280,7 +1290,7 @@ class TableRowLocalityRule(VerificationRule):
                     continue
                 if _KV_CONSORTIUM_MEMBER_RE.fullmatch(lbl) or "采购人" in lbl or "招标人" in lbl or "代理" in lbl:
                     continue
-                if _KV_TABLE_LOT_LABEL_RE.fullmatch(lbl):
+                if _is_kv_table_lot_label(lbl):
                     raw_lot = v_cell.text.strip()
                     lot_keys = cls._extract_lot_keys_from_text(
                         raw_lot, is_descriptive_col=lbl.endswith("名称"),
@@ -1336,7 +1346,7 @@ class TableRowLocalityRule(VerificationRule):
                 if cell is None or cell.origin_row != r or cell.col != cell.origin_col:
                     continue
                 txt = cell.text.strip()
-                if txt and (_PARA_LOT_HEAD_RE.match(txt) or _KV_TABLE_LOT_LABEL_RE.fullmatch(_clean_kv_label(txt))):
+                if txt and (_PARA_LOT_HEAD_RE.match(txt) or _is_kv_table_lot_label(_clean_kv_label(txt))):
                     return True
         return False
 

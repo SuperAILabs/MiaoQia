@@ -4840,7 +4840,7 @@ def aggregate_notice(
                 d_n = _member_order_dt(notice)
                 max_cluster_days = 365.0 if cur_nt in ("award", "contract", "acceptance") else 180.0
                 same_cluster_adopt = bool(
-                    cand_rule == "tier2_same_source_cluster_sibling"
+                    cand_rule in ("tier2_same_source_cluster_sibling", "tier2_cross_source_cluster_sibling")
                     and prev_pc_val
                     and raw_code_val
                     and d_p is not None

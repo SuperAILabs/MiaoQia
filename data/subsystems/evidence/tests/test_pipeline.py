@@ -110,7 +110,7 @@ def test_procurement_pipeline_routes_by_main_title(evd, title, body, expected_st
     finally:
         reader.close()
     expected_extractor = {
-        "tender": "proc.tender-notice@0.5.28",
+        "tender": "proc.tender-notice@0.5.29",
         "amendment": "proc.amendment-notice@0.1.13",
     }.get(expected_stage, "proc.result-notice@0.2.35")
     assert revision.extractor == expected_extractor

@@ -2,24 +2,50 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-import re
 from typing import Any, Sequence
 
 from miaoqia.sdk import Document
 
-_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-_BUYER_CUE_RE = re.compile(r"(?:采购人|招标人|发包方|发包人|业主单位|建设单位|采购单位)[：:\s]")
-_BUDGET_CUE_RE = re.compile(r"(?:预算金额|采购预算|项目预算|预算总金额|最高限价|最高投标限价|招标控制价|控制价|合同估算价|工程概算|概算)")
-_DEADLINE_CUE_RE = re.compile(
-    r"(?:投标截止|响应文件提交截止|提交投标文件截止|递交投标文件截止|开标时间|获取招标文件|获取采购文件)"
+_BUYER_CUES = ("采购人", "招标人", "发包方", "发包人", "业主单位", "建设单位", "采购单位")
+_BUYER_SEP_CHARS = frozenset("：: \t\n\r\u3000")
+_BUDGET_CUES = ("预算金额", "采购预算", "项目预算", "预算总金额", "最高限价", "最高投标限价", "招标控制价", "控制价", "合同估算价", "工程概算", "概算")
+_DEADLINE_CUES = ("投标截止", "响应文件提交截止", "提交投标文件截止", "递交投标文件截止", "开标时间", "获取招标文件", "获取采购文件")
+_AWARD_PRICE_CUES = ("中标金额", "成交金额", "中标价", "成交价", "中标（成交）金额", "中标(成交)金额", "签约合同价", "中标总价")
+_ELIGIBILITY_CUES = ("投标人资格要求", "申请人的资格要求", "申请人资格要求", "特定资格要求", "设计资质", "施工资质", "资质要求", "营业执照")
+_CONTRACT_CUES = ("供应商", "成交人", "合同金额", "合同总价")
+_CATEGORY_CUES = ("货物", "设备", "仪器", "材料", "工程", "施工", "设计", "监理", "服务", "运维", "物业", "咨询", "软件", "系统集成")
+_PENDING_ATT_CUES = (
+    "详见附件", "详见PDF附件", "详见pdf附件", "详见等附件", "详见PDF等附件", "详见pdf等附件",
+    "具体详见附件", "详见招标文件", "名单详见附件",
 )
-_AWARD_PRICE_CUE_RE = re.compile(r"(?:中标金额|成交金额|中标价|成交价|中标（成交）金额|中标\(成交\)金额|签约合同价|中标总价)")
-_ELIGIBILITY_CUE_RE = re.compile(
-    r"(?:投标人资格要求|申请人的资格要求|申请人资格要求|特定资格要求|设计资质|施工资质|资质要求|营业执照)"
-)
-_CONTRACT_CUE_RE = re.compile(r"(?:供应商|成交人|合同金额|合同总价)")
-_CATEGORY_CUE_RE = re.compile(r"(?:货物|设备|仪器|材料|工程|施工|设计|监理|服务|运维|物业|咨询|软件|系统集成)")
-_PENDING_ATTACHMENT_RE = re.compile(r"详见(?:PDF|pdf)?(?:等)?附件|具体详见附件|详见招标文件|名单详见附件")
+
+
+def _has_buyer_cue(text: str) -> bool:
+    for cue in _BUYER_CUES:
+        start = 0
+        while (idx := text.find(cue, start)) >= 0:
+            end = idx + len(cue)
+            if end < len(text) and text[end] in _BUYER_SEP_CHARS:
+                return True
+            start = end
+    return False
+
+
+def _has_any_cue(text: str, cues: tuple[str, ...]) -> bool:
+    return any(cue in text for cue in cues)
+
+
+def _has_pending_attachment_cue(text: str) -> bool:
+    if _has_any_cue(text, _PENDING_ATT_CUES):
+        return True
+    if "详见" in text and "附件" in text:
+        pos = 0
+        while (i := text.find("详见", pos)) >= 0:
+            tail = text[i + 2 : i + 8].lower()
+            if tail.startswith(("附件", "等附件", "pdf附件", "pdf等附件")):
+                return True
+            pos = i + 2
+    return False
 _CONFLICT_WARNING_CODES = frozenset({"TABLE_ROW_LOCALITY_CONFLICT", "QUANTITY_TOTAL_MISMATCH"})
 
 
@@ -68,8 +94,8 @@ def _doc_text_stats(doc: Document) -> tuple[str, int, int]:
             if txt:
                 parts.append(txt)
     joined = "\n".join(parts)
-    compact_len = len(re.sub(r"\s+", "", joined))
-    cjk_len = len(_CJK_RE.findall(joined))
+    compact_len = sum(1 for ch in joined if not ch.isspace())
+    cjk_len = sum(1 for ch in joined if "\u4e00" <= ch <= "\u9fff")
     return joined, compact_len, cjk_len
 
 
@@ -153,14 +179,15 @@ class GapDiagnosisClassifier:
 
         if base_fact is None:
             cues: list[str] = []
-            for label, pat in (
-                ("buyer", _BUYER_CUE_RE),
-                ("budget_or_max_price", _BUDGET_CUE_RE),
-                ("lots.bid_results", _AWARD_PRICE_CUE_RE),
-                ("deadlines", _DEADLINE_CUE_RE),
-                ("lots.requirements", _ELIGIBILITY_CUE_RE),
+            if _has_buyer_cue(full_text):
+                cues.append("buyer")
+            for label, cue_tuple in (
+                ("budget_or_max_price", _BUDGET_CUES),
+                ("lots.bid_results", _AWARD_PRICE_CUES),
+                ("deadlines", _DEADLINE_CUES),
+                ("lots.requirements", _ELIGIBILITY_CUES),
             ):
-                if pat.search(full_text):
+                if _has_any_cue(full_text, cue_tuple):
                     cues.append(label)
             return GapReport(
                 diagnosis=GapDiagnosis.RULE_INVARIANT_FAILED,
@@ -179,33 +206,33 @@ class GapDiagnosisClassifier:
 
         if not (isinstance(base_fact.get("buyer"), dict) and base_fact["buyer"].get("name_raw")):
             missing.append("buyer")
-            if _BUYER_CUE_RE.search(full_text):
+            if _has_buyer_cue(full_text):
                 disclosed.append("buyer")
 
         if nt in ("tender", "intent", "plan", "inquiry", "consultation", "negotiation") and not _has_money(base_fact):
             missing.append("budget_or_max_price")
-            if _BUDGET_CUE_RE.search(full_text):
+            if _has_any_cue(full_text, _BUDGET_CUES):
                 disclosed.append("budget_or_max_price")
 
         if nt in ("tender", "amendment", "clarification"):
             has_ddl = any(isinstance(l.get("deadlines"), list) and len(l["deadlines"]) > 0 for l in lots)
             if not has_ddl:
                 missing.append("deadlines")
-                if _DEADLINE_CUE_RE.search(full_text):
+                if _has_any_cue(full_text, _DEADLINE_CUES):
                     disclosed.append("deadlines")
 
         if nt == "tender":
             has_reqs = any(isinstance(l.get("requirements"), list) and len(l["requirements"]) > 0 for l in lots)
             if not has_reqs:
                 missing.append("lots.requirements")
-                if _ELIGIBILITY_CUE_RE.search(full_text):
+                if _has_any_cue(full_text, _ELIGIBILITY_CUES):
                     disclosed.append("lots.requirements")
 
         has_br = any(isinstance(l.get("bid_results"), list) and len(l["bid_results"]) > 0 for l in lots)
         if nt in ("award", "candidate"):
             if not has_br:
                 missing.append("lots.bid_results")
-                if not (_PENDING_ATTACHMENT_RE.search(full_text) or base_fact.get("result_details_pending") is True):
+                if not (_has_pending_attachment_cue(full_text) or base_fact.get("result_details_pending") is True):
                     disclosed.append("lots.bid_results")
             elif nt == "award":
                 winners = [
@@ -216,25 +243,25 @@ class GapDiagnosisClassifier:
                 ]
                 if winners and not any(isinstance(w.get("price"), dict) for w in winners) and not isinstance(base_fact.get("award_amount"), dict):
                     missing.append("bid_results.price")
-                    if _AWARD_PRICE_CUE_RE.search(full_text):
+                    if _has_any_cue(full_text, _AWARD_PRICE_CUES):
                         disclosed.append("bid_results.price")
 
         if nt == "contract":
             ctr = base_fact.get("contract") if isinstance(base_fact.get("contract"), dict) else {}
             if not (isinstance(ctr.get("supplier"), dict) and isinstance(ctr.get("amount"), dict)):
                 missing.append("contract")
-                if _CONTRACT_CUE_RE.search(full_text):
+                if _has_any_cue(full_text, _CONTRACT_CUES):
                     disclosed.append("contract")
 
         if not base_fact.get("procurement_category"):
             missing.append("procurement_category")
-            if _CATEGORY_CUE_RE.search(full_text):
+            if _has_any_cue(full_text, _CATEGORY_CUES):
                 disclosed.append("procurement_category")
 
         is_pending = (
             base_fact.get("result_details_pending") is True
             or pending_atts > 0
-            or (nt in ("award", "candidate") and not has_br and bool(_PENDING_ATTACHMENT_RE.search(full_text)))
+            or (nt in ("award", "candidate") and not has_br and _has_pending_attachment_cue(full_text))
         )
         non_att_disclosed = [f for f in disclosed if f not in ("lots.bid_results", "procurement_category")]
         if is_pending and not non_att_disclosed:

@@ -78,6 +78,7 @@ from miaoqia.sdk.canon import (
 )
 
 from .spec_filter import is_valid_model_or_spec
+from .sku_guard import ValidProductNameSpec
 from .llm_verification_rules import (
     AmountPlausibilityRule,
     DecisionBriefGroundingRule,
@@ -285,18 +286,33 @@ def _parse_iso_dt(value: object) -> datetime | None:
         return None
 
 
-_FOREIGN_CURRENCY_RE = re.compile(
-    r"美元|欧元|日元|英镑|港元|港币|澳元|加元|韩元|新台币|瑞郎|卢布"
-    r"|\b(?:USD|EUR|JPY|GBP|HKD|AUD|CAD|KRW|CHF|SGD)\b",
-    re.I,
-)
+_FOREIGN_CURRENCY_CN = ("美元", "欧元", "日元", "英镑", "港元", "港币", "澳元", "加元", "韩元", "新台币", "瑞郎", "卢布")
+_FOREIGN_CURRENCY_CODES = frozenset({"USD", "EUR", "JPY", "GBP", "HKD", "AUD", "CAD", "KRW", "CHF", "SGD"})
+
+
+def _has_foreign_currency(text: str) -> bool:
+    if any(tok in text for tok in _FOREIGN_CURRENCY_CN):
+        return True
+    upper = text.upper()
+    tok_chars: list[str] = []
+    for ch in upper:
+        if "A" <= ch <= "Z" or "0" <= ch <= "9" or ch == "_":
+            tok_chars.append(ch)
+        else:
+            if tok_chars:
+                if "".join(tok_chars) in _FOREIGN_CURRENCY_CODES:
+                    return True
+                tok_chars.clear()
+    return bool(tok_chars) and "".join(tok_chars) in _FOREIGN_CURRENCY_CODES
+
+
 _HEADER_UNIT_RE = re.compile(
     r"[（(]\s*(?:人民币\s*)?(亿元|万元|(?<![万亿])元)\s*[)）]"
     r"|(?:单位|计价|货币|币种)\s*[：:]\s*(?:人民币\s*)?(亿元|万元|(?<![万亿])元)"
     r"|(?:金额|总价|预算|限价|单价|报价|保证金|工本费)\s*(?:[（(]\s*人民币\s*[)）])?\s*(亿元|万元|(?<![万亿])元)(?:\s*$|[)）\s：:])"
 )
 def _extract_header_money_unit(text: str) -> str | None:
-    if _FOREIGN_CURRENCY_RE.search(text):
+    if _has_foreign_currency(text):
         return None
     m = _HEADER_UNIT_RE.search(text)
     if not m:
@@ -331,7 +347,7 @@ def _infer_table_money_unit(doc: Document, span) -> str | None:
                 t = row_cells[c_i].get("text")
                 if isinstance(t, str) and t.strip():
                     clean_h = t.strip()
-                    if _FOREIGN_CURRENCY_RE.search(clean_h):
+                    if _has_foreign_currency(clean_h):
                         return None
                     if (u := _extract_header_money_unit(clean_h)) is not None:
                         return u
@@ -347,7 +363,7 @@ def _infer_table_money_unit(doc: Document, span) -> str | None:
                 clean_l = t.strip()
                 if not clean_l or len(clean_l) > 32 or re.search(r"\d", clean_l):
                     continue
-                if _FOREIGN_CURRENCY_RE.search(clean_l):
+                if _has_foreign_currency(clean_l):
                     return None
                 if (u := _extract_header_money_unit(clean_l)) is not None:
                     return u
@@ -742,6 +758,8 @@ def _verify_subject_categories(
     title_locator: dict | None,
     confidence: float,
     warnings: list[dict],
+    *,
+    pure_invariant_mode: bool = False,
 ) -> list[dict]:
     """核验公告主题品类：优先定位在标题原文区间内，标题泛化时允许在正文采购标的/范围处逐字核验。"""
     if not isinstance(raw_categories, list):
@@ -764,30 +782,34 @@ def _verify_subject_categories(
             _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/subject_categories/{idx}",
                   "模型候选主题品类缺少原文依据")
             continue
-        if code == "medical_equipment" and is_blocked_medical_title(safe_title, quote):
-            _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
-                  "纯药品/疫苗/动物防疫、工业科研非医用设备或医院基建后勤类公告不归类为 medical_equipment")
-            continue
-        if code == "medical_consumables" and _is_blocked_medical_consumables_title(safe_title, quote):
-            _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
-                  "SPD服务、工业水处理药剂、办公耗材或主设备配套耗材类公告不归类为 medical_consumables")
-            continue
-        if code == "it_software" and _is_blocked_it_software_title(safe_title, quote):
-            _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
-                  "纯保安/秩序维护/后勤/消防维保/5G信号覆盖或非IT主标类公告不归类为 it_software")
-            continue
-        if code == "security_weak_current" and _is_blocked_security_weak_current_title(safe_title, quote):
-            _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
-                  "网络安全/纯软件云平台/消防灭火/警用枪弹装备或纯保安类公告不归类为物理安防弱电 security_weak_current")
-            continue
-        if code == "office_supplies" and _is_blocked_office_supplies_title(safe_title, quote):
-            _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
-                  "制服服装或基建改造工程类公告不归类为 office_supplies")
-            continue
+        if not pure_invariant_mode:
+            if code == "medical_equipment" and is_blocked_medical_title(safe_title, quote):
+                _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
+                      "纯药品/疫苗/动物防疫、工业科研非医用设备或医院基建后勤类公告不归类为 medical_equipment")
+                continue
+            if code == "medical_consumables" and _is_blocked_medical_consumables_title(safe_title, quote):
+                _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
+                      "SPD服务、工业水处理药剂、办公耗材或主设备配套耗材类公告不归类为 medical_consumables")
+                continue
+            if code == "it_software" and _is_blocked_it_software_title(safe_title, quote):
+                _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
+                      "纯保安/秩序维护/后勤/消防维保/5G信号覆盖或非IT主标类公告不归类为 it_software")
+                continue
+            if code == "security_weak_current" and _is_blocked_security_weak_current_title(safe_title, quote):
+                _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
+                      "网络安全/纯软件云平台/消防灭火/警用枪弹装备或纯保安类公告不归类为物理安防弱电 security_weak_current")
+                continue
+            if code == "office_supplies" and _is_blocked_office_supplies_title(safe_title, quote):
+                _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
+                      "制服服装或基建改造工程类公告不归类为 office_supplies")
+                continue
         source_field = "/title/value"
         span = None
         if safe_title and quote in safe_title:
-            span = _locate_quote_in_title(doc, quote, safe_title, title_locator)
+            if pure_invariant_mode:
+                span = verify_quote_span(doc, quote, hint_block=hint_block)
+            else:
+                span = _locate_quote_in_title(doc, quote, safe_title, title_locator)
         if span is None:
             span = verify_quote_span(doc, quote, hint_block=hint_block)
             if span is not None:
@@ -796,7 +818,7 @@ def _verify_subject_categories(
             _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"/subject_categories/{idx}",
                   f"模型候选主题品类依据未在标题或正文逐字命中：{quote!r}")
             continue
-        if _body_cat_blocked_by_primary_title(code, source_field, safe_title, quote):
+        if not pure_invariant_mode and _body_cat_blocked_by_primary_title(code, source_field, safe_title, quote):
             _warn(warnings, "UNVERIFIED_MODEL_CATEGORY", f"/subject_categories/{idx}",
                   f"标题已明确为其他实体主类，禁止仅凭正文提及追加 {code}")
             continue
@@ -1015,9 +1037,39 @@ def _verify_lot_items(
     return out
 
 
-_EMPTY_REQ_STUB_RE = re.compile(
-    r"^[（(]?\s*\d+\s*[）)]?\s*[^：:\n]{1,20}[：:]\s*[/／;；。、,，\-—_无暂无略详见附件\s]*$"
-)
+_EMPTY_REQ_TAIL_CHARS = frozenset("/／;；。、,，-—_无暂无略详见附件 \t\n\r\u3000")
+_EMPTY_REQ_TAIL_WORDS = ("无", "暂无", "略", "详见附件")
+
+
+def _is_empty_req_stub(text: str) -> bool:
+    s = text.strip()
+    if not s:
+        return True
+    i = 0
+    if i < len(s) and s[i] in ("（", "("):
+        i += 1
+    while i < len(s) and s[i].isspace():
+        i += 1
+    while i < len(s) and s[i].isascii() and s[i].isdigit():
+        i += 1
+    while i < len(s) and (s[i].isspace() or s[i] in ("）", ")")):
+        i += 1
+    colon_pos = -1
+    for sep in ("：", ":"):
+        p = s.find(sep, i)
+        if p >= 0 and (colon_pos < 0 or p < colon_pos):
+            colon_pos = p
+    if colon_pos <= i or colon_pos - i > 20:
+        return False
+    if "\n" in s[i:colon_pos]:
+        return False
+    tail = s[colon_pos + 1 :].strip()
+    if not tail:
+        return True
+    rem = tail
+    for w in _EMPTY_REQ_TAIL_WORDS:
+        rem = rem.replace(w, "")
+    return all(ch in _EMPTY_REQ_TAIL_CHARS for ch in rem)
 
 
 def _verify_lot_requirements(
@@ -1052,7 +1104,7 @@ def _verify_lot_requirements(
             _warn(warnings, "UNVERIFIED_DISQUALIFICATION_REQUIREMENT", f"{req_path}/text",
                   f"跳过废标/否决原因误入资格要求：{rq_text_peek!r}")
             continue
-        if isinstance(raw_rq, str) and (_EMPTY_REQ_STUB_RE.fullmatch(raw_rq.strip()) or _canon.is_junk_requirement_text(rq_text_peek or raw_rq)):
+        if isinstance(raw_rq, str) and (_is_empty_req_stub(raw_rq) or _canon.is_junk_requirement_text(rq_text_peek or raw_rq)):
             _warn(warnings, "UNVERIFIED_EMPTY_REQUIREMENT_STUB", f"{req_path}/text",
                   f"跳过空资格要求小节标题：{raw_rq!r}")
             continue
@@ -1067,7 +1119,7 @@ def _verify_lot_requirements(
             _warn(warnings, "UNVERIFIED_DISQUALIFICATION_REQUIREMENT", f"{req_path}/text",
                   f"跳过废标/否决原因误入资格要求：{req_text['value']!r}")
             continue
-        if _EMPTY_REQ_STUB_RE.fullmatch(req_text["value"].strip()) or _canon.is_junk_requirement_text(req_text["value"]):
+        if _is_empty_req_stub(req_text["value"]) or _canon.is_junk_requirement_text(req_text["value"]):
             ctx.evidence.pop((req_text.get("prov") or {}).get("evidence_ref"), None)
             _warn(warnings, "UNVERIFIED_EMPTY_REQUIREMENT_STUB", f"{req_path}/text",
                   f"跳过空资格要求小节标题：{req_text['value']!r}")
@@ -1090,6 +1142,23 @@ def _verify_lot_requirements(
     return out
 
 
+def _extract_inline_unit_from_price(doc: Document, price_quote: str, hint_block: int | None):
+    for sep in ("/", "／", "每"):
+        if sep in price_quote:
+            tail = price_quote.split(sep, 1)[1].strip()
+            chars: list[str] = []
+            for ch in tail:
+                if ch in (" ", "（", "(", ")", "）", "，", ",", "；", ";", "。"):
+                    break
+                chars.append(ch)
+            cand = "".join(chars).strip()
+            if 1 <= len(cand) <= 8 and cand not in ("元", "万元", "亿元", "人民币"):
+                sp = verify_quote_span(doc, cand, hint_block=hint_block)
+                if sp is not None:
+                    return sp
+    return None
+
+
 def _verify_awarded_items(
     doc: Document,
     ctx: ExtractionContext,
@@ -1097,6 +1166,8 @@ def _verify_awarded_items(
     br_path: str,
     confidence: float,
     warnings: list[dict],
+    *,
+    pure_invariant_mode: bool = False,
 ) -> list[dict]:
     if not isinstance(raw_items, list):
         return []
@@ -1113,6 +1184,16 @@ def _verify_awarded_items(
         )
         if name is None:
             continue
+        if pure_invariant_mode:
+            ok_nm, cleaned_nm, _ = ValidProductNameSpec.validate(name["value"])
+            if not ok_nm:
+                _warn(warnings, "UNVERIFIED_MODEL_SKU_NAME", f"{item_path}/name",
+                      f"模型候选标的名为机构名/表头串列：{name['value']!r}")
+                continue
+            if cleaned_nm and cleaned_nm != name["value"]:
+                c_sp = verify_quote_span(doc, cleaned_nm, hint_block=_hint_block(item, "name"))
+                if c_sp is not None:
+                    name = item_staged.text(c_sp, confidence=confidence, method="model")
         entry: dict = {"name": name}
         for field_name, quote_key in (
             ("spec", "spec_quote"),
@@ -1182,15 +1263,28 @@ def _verify_awarded_items(
                           f"模型候选成交数量不是合法非负十进制数字：{qty_span.text!r}")
 
         # defs.schema.json#/$defs/awarded_item dependentRequired: unit_price requires unit_price_unit.
-        unit_price_unit = _verify_text(
-            doc, item_staged, item.get("unit_price_unit_quote"), _hint_block(item, "unit_price_unit"),
-            f"{item_path}/unit_price_unit", confidence, warnings,
+        # Recall fix: resolve unit_price_unit from (a) unit_price_unit_quote, (b) unit_quote, or (c) inline '/台' in unit_price_quote.
+        unit_price = _verify_money(
+            doc, item_staged, item.get("unit_price_quote"), _hint_block(item, "unit_price"),
+            f"{item_path}/unit_price", confidence, warnings,
         )
-        if unit_price_unit is not None:
-            if (unit_price := _verify_money(
-                doc, item_staged, item.get("unit_price_quote"), _hint_block(item, "unit_price"),
-                f"{item_path}/unit_price", confidence, warnings,
-            )) is not None:
+        if unit_price is not None:
+            unit_price_unit = _verify_text(
+                doc, item_staged, item.get("unit_price_unit_quote"), _hint_block(item, "unit_price_unit"),
+                f"{item_path}/unit_price_unit", confidence, warnings,
+            )
+            if unit_price_unit is None:
+                unit_price_unit = _verify_text(
+                    doc, item_staged, item.get("unit_quote"), _hint_block(item, "unit"),
+                    f"{item_path}/unit_price_unit", confidence, warnings,
+                )
+            if unit_price_unit is None:
+                up_q, up_hb = _unwrap_quote(item.get("unit_price_quote"), _hint_block(item, "unit_price"))
+                if up_q is not None:
+                    u_sp = _extract_inline_unit_from_price(doc, up_q, up_hb)
+                    if u_sp is not None:
+                        unit_price_unit = item_staged.text(u_sp, confidence=confidence, method="model")
+            if unit_price_unit is not None:
                 entry["unit_price_unit"] = unit_price_unit
                 entry["unit_price"] = unit_price
 
@@ -1474,6 +1568,7 @@ def verify_model_extraction(
     default_confidence: float = 0.85,
     base_fact: dict | None = None,
     base_evidence: dict[str, dict] | None = None,
+    pure_invariant_mode: bool = False,
 ) -> ExtractionResult:
     """对模型产出的采购公告候选 JSON 做确定性逐字核验与语义约束检查。
 
@@ -1822,7 +1917,8 @@ def verify_model_extraction(
                 anchor_title_locator = loc
 
     if (subject_cats := _verify_subject_categories(
-        doc, staged, candidate.get("subject_categories"), anchor_title_text, anchor_title_locator, confidence, warnings
+        doc, staged, candidate.get("subject_categories"), anchor_title_text, anchor_title_locator, confidence, warnings,
+        pure_invariant_mode=pure_invariant_mode,
     )):
         fact["subject_categories"] = subject_cats
 
@@ -1898,6 +1994,10 @@ def verify_model_extraction(
             }
         elif enrichment_mode:
             ctr_obj = {}
+            if supplier is not None:
+                ctr_obj["supplier"] = supplier
+            if amount is not None:
+                ctr_obj["amount"] = amount
         else:
             ctr_obj = None
 
@@ -1935,6 +2035,7 @@ def verify_model_extraction(
                     ctr_obj[cf] = cv
             if (c_items := _verify_awarded_items(
                 doc, contract_staged, contract_cand.get("items"), "/contract", confidence, warnings,
+                pure_invariant_mode=pure_invariant_mode,
             )):
                 ctr_obj["items"] = c_items
             if ctr_obj:
@@ -2166,7 +2267,8 @@ def verify_model_extraction(
                             entry["consortium_members"] = members
 
                     if (awarded_items := _verify_awarded_items(
-                        doc, staged, raw_br.get("awarded_items"), br_path, confidence, warnings
+                        doc, staged, raw_br.get("awarded_items"), br_path, confidence, warnings,
+                        pure_invariant_mode=pure_invariant_mode,
                     )):
                         entry["awarded_items"] = awarded_items
 

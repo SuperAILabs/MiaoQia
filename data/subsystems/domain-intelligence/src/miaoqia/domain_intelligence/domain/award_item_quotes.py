@@ -737,11 +737,21 @@ def derive_province_code(region_code: str | None) -> str | None:
     return None
 
 
-_DELIVERY_SCOPE_NOISE_RE = re.compile(r"(?:公告|公示|中标结果|成交结果|项目[（(]第)")
-_DELIVERY_SCOPE_EQUIP_ONLY_RE = re.compile(r"裸机|不含安装|不包安装|不含运[输费]|不包运[输费]|仅供货")
-_DELIVERY_SCOPE_INSTALLED_RE = re.compile(r"安装调试|上门安装|含安装|包安装|免费安装|负责安装|交钥匙|安装及调试|含运输.{0,12}安装")
-_DELIVERY_SCOPE_WARRANTY_RE = re.compile(r"免费质保|质保期|免费保修|保修期|原厂质保|含培训|维保")
-_DELIVERY_SCOPE_DELIVERED_RE = re.compile(r"送货上门|含运输|含运费|到货验收")
+_DELIVERY_SCOPE_NOISE_CUES: tuple[str, ...] = ("公告", "公示", "中标结果", "成交结果", "项目（第", "项目(第")
+_DELIVERY_SCOPE_EQUIP_ONLY_CUES: tuple[str, ...] = (
+    "裸机", "不含安装", "不包安装", "不含运输", "不含运费", "不包运输", "不包运费", "仅供货",
+)
+_DELIVERY_SCOPE_INSTALLED_CUES: tuple[str, ...] = (
+    "安装调试", "安装、调试", "安装及调试", "上门安装", "含安装", "包安装", "免费安装", "负责安装",
+    "交钥匙", "采购及安装", "供货及安装", "采购、安装", "供货、安装", "运输安装", "运输及安装", "配送安装",
+)
+_DELIVERY_SCOPE_WARRANTY_NEGATIONS: tuple[str, ...] = ("不含质保", "不包质保")
+_DELIVERY_SCOPE_WARRANTY_CUES: tuple[str, ...] = (
+    "免费质保", "质保期", "免费保修", "保修期", "原厂质保", "含质保", "含培训", "维保", "售后服务", "质保",
+)
+_DELIVERY_SCOPE_DELIVERED_CUES: tuple[str, ...] = (
+    "送货上门", "含运输", "含运费", "到货验收", "交付验收", "送货至", "运至指定地点", "货物交付", "配送至",
+)
 
 
 def canonicalize_delivery_scope(
@@ -754,7 +764,7 @@ def canonicalize_delivery_scope(
     candidates: list[str] = []
     if isinstance(raw_scope, str) and raw_scope.strip():
         rs = raw_scope.strip()
-        if not _DELIVERY_SCOPE_NOISE_RE.search(rs) and not (rs.count("）") > rs.count("（") and "项目" in rs):
+        if not any(tok in rs for tok in _DELIVERY_SCOPE_NOISE_CUES) and not (rs.count("）") > rs.count("（") and "项目" in rs):
             if rs in ("delivered_and_installed", "delivered_with_warranty", "delivered_only", "equipment_only"):
                 return rs
             candidates.append(rs)
@@ -762,13 +772,13 @@ def canonicalize_delivery_scope(
     if fallback:
         candidates.append(fallback)
     for txt in candidates:
-        if _DELIVERY_SCOPE_EQUIP_ONLY_RE.search(txt):
+        if any(tok in txt for tok in _DELIVERY_SCOPE_EQUIP_ONLY_CUES):
             return "equipment_only"
-        if _DELIVERY_SCOPE_INSTALLED_RE.search(txt):
+        if any(tok in txt for tok in _DELIVERY_SCOPE_INSTALLED_CUES):
             return "delivered_and_installed"
-        if _DELIVERY_SCOPE_WARRANTY_RE.search(txt):
+        if not any(neg in txt for neg in _DELIVERY_SCOPE_WARRANTY_NEGATIONS) and any(tok in txt for tok in _DELIVERY_SCOPE_WARRANTY_CUES):
             return "delivered_with_warranty"
-        if _DELIVERY_SCOPE_DELIVERED_RE.search(txt):
+        if any(tok in txt for tok in _DELIVERY_SCOPE_DELIVERED_CUES):
             return "delivered_only"
     return None
 
