@@ -580,6 +580,17 @@ func serveAPI(ctx context.Context, log *slog.Logger, loaded []runtime.Module, en
 				}
 			}(warmup)
 		}
+		if warmup, ok := runtime.Lookup[func(context.Context) error](env.Bindings, "gateway.CapabilitiesWarmup"); ok {
+			go func(w func(context.Context) error) {
+				wctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				if err := w(wctx); err != nil {
+					log.Warn("Capabilities 预热未就绪", "error", err)
+				} else {
+					log.Info("Capabilities 预热完成")
+				}
+			}(warmup)
+		}
 		if (m.Name == "identity" || m.Name == "customer-context") && env.DB != nil && env.DB.Pool != nil {
 			go func(sub string, database *db.DB) {
 				wctx, cancel := context.WithTimeout(ctx, 3*time.Second)

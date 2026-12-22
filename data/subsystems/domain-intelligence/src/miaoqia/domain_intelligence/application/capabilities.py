@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timezone
 import json
+import logging
 from pathlib import Path
 import threading
 import time
@@ -12,6 +13,10 @@ from typing import Any
 
 from sqlalchemy import text
 import yaml
+
+from miaoqia.kernel import reqctx
+
+log = logging.getLogger(__name__)
 
 
 def _isoformat_utc(value: Any) -> str | None:
@@ -208,7 +213,7 @@ class DomainCapabilitiesReader:
         params = {"approved_ids": list(approved_ids)}
         with self.dom_db.tx(deadline=deadline) as conn:
             if deadline is None:
-                conn.execute(text("SET LOCAL statement_timeout = '4000ms'"))
+                conn.execute(text("SET LOCAL statement_timeout = '10000ms'"))
             overall = conn.execute(
                 text("""
                     SELECT
@@ -420,7 +425,12 @@ class DomainCapabilitiesReader:
         if self._health_cache is None or now >= self._health_expires:
             health, approved_ids = self._read_health(active_ids, deadline=deadline)
             self._health_cache = (health, approved_ids)
-            self._health_expires = time.monotonic() + self.ttl_seconds
+            health_ttl = (
+                min(self.ttl_seconds, 5.0)
+                if health["health_status"] == "unavailable" or not approved_ids
+                else self.ttl_seconds
+            )
+            self._health_expires = time.monotonic() + health_ttl
         else:
             health, approved_ids = self._health_cache
 
@@ -431,7 +441,12 @@ class DomainCapabilitiesReader:
         ):
             self._coverage_cache = self._read_coverage(approved_ids, deadline=deadline)
             self._coverage_approved_ids = approved_ids
-            self._coverage_expires = time.monotonic() + self.coverage_ttl_seconds
+            cov_ttl = (
+                min(self.ttl_seconds, 5.0)
+                if health["health_status"] == "unavailable" or not approved_ids
+                else self.coverage_ttl_seconds
+            )
+            self._coverage_expires = time.monotonic() + cov_ttl
         coverage, notices_produced_7d = self._coverage_cache
 
         sources: dict[str, Any] = {
@@ -462,3 +477,27 @@ class DomainCapabilitiesReader:
             self._cache_payload = json.loads(json.dumps(payload, ensure_ascii=False))
             self._cache_expires = min(self._health_expires, self._coverage_expires)
         return payload
+
+    def start_background_refresh(
+        self,
+        stop_event: threading.Event,
+        *,
+        interval_seconds: float = 35.0,
+    ) -> threading.Thread:
+        """Warm capabilities on startup and proactively refresh before TTL expiry."""
+        wait_s = max(1.0, float(interval_seconds))
+
+        def _loop() -> None:
+            ctx = reqctx.service("domain-intelligence")
+            while not stop_event.is_set():
+                try:
+                    with reqctx.use(ctx):
+                        self.read(deadline=None)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("capabilities background refresh failed: %s", exc)
+                if stop_event.wait(wait_s):
+                    break
+
+        t = threading.Thread(target=_loop, name="mq-capabilities-refresh", daemon=True)
+        t.start()
+        return t

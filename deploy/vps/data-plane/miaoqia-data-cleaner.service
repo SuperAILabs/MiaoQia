@@ -24,5 +24,5 @@ RestrictSUIDSGID=yes
 LimitCORE=0
 ExecStart=/opt/miaoqia-data-plane/current/bin/evidence-clean --reextract-legacy --limit 300
 ExecStart=/opt/miaoqia-data-plane/current/bin/evidence-clean --reextract-rules --limit 500
-ExecStart=/opt/miaoqia-data-plane/current/bin/evidence-clean --micro-arbitrate --mode prod --limit 120 --workers 4 --lease-ttl-seconds 1200
-TimeoutStartSec=2400
+ExecStart=/opt/miaoqia-data-plane/current/bin/evidence-clean --micro-arbitrate --mode prod --limit 400 --workers 16 --lease-ttl-seconds 1800
+TimeoutStartSec=3600

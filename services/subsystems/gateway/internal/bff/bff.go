@@ -90,6 +90,8 @@ type Service struct {
 	capsCacheMu sync.Mutex
 	capsCache   *CapabilitiesView
 	capsExpires time.Time
+	capsStale   *CapabilitiesView
+	capsStaleAt time.Time
 	capsFlight  singleflight.Group
 
 	batchAttemptMu  sync.Mutex

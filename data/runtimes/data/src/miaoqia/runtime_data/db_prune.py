@@ -820,6 +820,67 @@ def _prune_acq_process_logs(
     }
 
 
+def _prune_expired_discovery_pages(
+    conn: psycopg.Connection,
+    *,
+    retention_hours: int,
+    batch_size: int,
+    max_batches: int,
+    execute: bool,
+) -> dict[str, Any]:
+    """Delete aged expired acq_discovery_pages rows unreferenced by receipt tables."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            WITH protected AS MATERIALIZED (
+                SELECT list_attempt_id FROM public.acq_group_receipts
+                UNION
+                SELECT list_attempt_id FROM public.acq_browser_receipts
+            )
+            SELECT count(*)::bigint
+            FROM public.acq_discovery_pages p
+            WHERE p.expired_at IS NOT NULL
+              AND p.expired_at < now() - make_interval(hours => %s)
+              AND NOT EXISTS (SELECT 1 FROM protected pr WHERE pr.list_attempt_id = p.attempt_id)
+            """,
+            (retention_hours,),
+        )
+        eligible = int(cur.fetchone()[0] or 0)
+    conn.rollback()
+    if not execute or eligible == 0:
+        return {"present": True, "eligible": eligible, "deleted": 0}
+
+    deleted = 0
+    for _ in range(max_batches):
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                WITH protected AS MATERIALIZED (
+                    SELECT list_attempt_id FROM public.acq_group_receipts
+                    UNION
+                    SELECT list_attempt_id FROM public.acq_browser_receipts
+                )
+                DELETE FROM public.acq_discovery_pages p
+                WHERE p.attempt_id IN (
+                    SELECT p2.attempt_id
+                    FROM public.acq_discovery_pages p2
+                    WHERE p2.expired_at IS NOT NULL
+                      AND p2.expired_at < now() - make_interval(hours => %s)
+                      AND NOT EXISTS (SELECT 1 FROM protected pr WHERE pr.list_attempt_id = p2.attempt_id)
+                    ORDER BY p2.expired_at, p2.attempt_id
+                    LIMIT %s
+                )
+                """,
+                (retention_hours, batch_size),
+            )
+            n = int(cur.rowcount or 0)
+        conn.commit()
+        deleted += n
+        if n < batch_size:
+            break
+    return {"present": True, "eligible": eligible, "deleted": deleted}
+
+
 def _prune_discovery_captures(
     conn: psycopg.Connection,
     *,
@@ -966,6 +1027,8 @@ def run_db_prune(
     discovery_store: ObjectStore | None = None,
     purge_s3_versions: bool = False,
     discovery_workers: int = 16,
+    prune_expired_discovery_pages: bool = False,
+    expired_discovery_retention_hours: int = 24,
     prune_acq_process_logs: bool = False,
     acq_process_retention_hours: int = 168,
     vacuum_full_acq_logs: bool = False,
@@ -981,6 +1044,7 @@ def run_db_prune(
         or tenant_inbox_retention_hours < 1
         or batch_attempts_retention_hours < 1
         or discovery_max_age_hours < 0
+        or expired_discovery_retention_hours < 1
         or acq_process_retention_hours < 1
     ):
         raise ValueError("retention hours must be >= 1 (discovery_max_age_hours >= 0)")
@@ -1055,6 +1119,16 @@ def run_db_prune(
                         )
                         db_rep["tables"]["acq_discovery_pages"] = dp_res
 
+                    if db_name == "acq" and prune_expired_discovery_pages:
+                        dpe_res = _prune_expired_discovery_pages(
+                            conn,
+                            retention_hours=expired_discovery_retention_hours,
+                            batch_size=batch_size,
+                            max_batches=max_batches,
+                            execute=execute,
+                        )
+                        db_rep["tables"]["acq_discovery_pages_expired"] = dpe_res
+
                     if db_name == "acq" and prune_acq_process_logs:
                         pl_res = _prune_acq_process_logs(
                             conn,
@@ -1115,12 +1189,20 @@ def run_db_prune(
             del_cnt = int(tbl_res.get("deleted") or 0)
             total_deleted += del_cnt
             if execute and del_cnt > 0 and not skip_vacuum:
-                if db_name == "acq" and vacuum_full_acq_logs and tbl_name in ("acq_request_tasks", "acq_download_starts", "acq_fetch_attempts"):
+                if db_name == "acq" and vacuum_full_acq_logs and tbl_name in ("acq_discovery_pages_expired", "acq_request_tasks", "acq_download_starts", "acq_fetch_attempts"):
                     continue
-                tbl_res["vacuum"] = _vacuum_analyze(dsn, tbl_name)
+                if tbl_name == "acq_discovery_pages_expired":
+                    tbl_res["vacuum"] = _vacuum_analyze(dsn, "acq_discovery_pages")
+                else:
+                    tbl_res["vacuum"] = _vacuum_analyze(dsn, tbl_name)
 
-        if db_name == "acq" and execute and prune_acq_process_logs and vacuum_full_acq_logs:
+        if db_name == "acq" and execute and vacuum_full_acq_logs and (prune_acq_process_logs or prune_expired_discovery_pages):
             with acquire_heavy_disk_lock("mq-db-prune-acq-vacuum", lock_path=heavy_disk_lock_path):
+                if (
+                    "acq_discovery_pages_expired" in db_rep["tables"]
+                    and int(db_rep["tables"]["acq_discovery_pages_expired"].get("deleted") or 0) > 0
+                ):
+                    db_rep["tables"]["acq_discovery_pages_expired"]["vacuum"] = _vacuum_full_analyze(dsn, "acq_discovery_pages")
                 for tbl_name in ("acq_request_tasks", "acq_download_starts", "acq_fetch_attempts"):
                     if tbl_name in db_rep["tables"] and int(db_rep["tables"][tbl_name].get("deleted") or 0) > 0:
                         db_rep["tables"][tbl_name]["vacuum"] = _vacuum_full_analyze(dsn, tbl_name)
@@ -1201,6 +1283,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--purge-s3-versions", action="store_true")
     ap.add_argument("--discovery-workers", type=int, default=16)
     ap.add_argument(
+        "--prune-expired-discovery-pages",
+        action="store_true",
+        help="Delete expired acq_discovery_pages rows older than --expired-discovery-retention-hours and unreferenced by receipt tables",
+    )
+    ap.add_argument("--expired-discovery-retention-hours", type=int, default=24)
+    ap.add_argument(
         "--prune-acq-process-logs",
         action="store_true",
         help="Prune unreferenced finished-run acq_fetch_attempts, acq_download_starts, and acq_request_tasks rows",
@@ -1256,6 +1344,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             discovery_store=discovery_store,
             purge_s3_versions=bool(args.purge_s3_versions),
             discovery_workers=args.discovery_workers,
+            prune_expired_discovery_pages=bool(args.prune_expired_discovery_pages),
+            expired_discovery_retention_hours=args.expired_discovery_retention_hours,
             prune_acq_process_logs=bool(args.prune_acq_process_logs),
             acq_process_retention_hours=args.acq_process_retention_hours,
             vacuum_full_acq_logs=bool(args.vacuum_full_acq_logs),

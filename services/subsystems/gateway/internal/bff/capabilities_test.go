@@ -268,3 +268,47 @@ func TestCapabilitiesNoBearerDoesNotPoisonCache(t *testing.T) {
 		t.Fatalf("expected ErrSearchIndexUnauthorized NOT to poison capsCache, got %+v err=%v", vFresh, err)
 	}
 }
+
+func TestWarmupCapabilitiesAndStaleFallback(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	var failRead atomic.Bool
+	caps := &stubCapReader{
+		fn: func(context.Context) (*api.CapabilitiesSnapshot, error) {
+			if failRead.Load() {
+				return nil, errors.New("data-api timeout")
+			}
+			return &api.CapabilitiesSnapshot{
+				GeneratedAt: now,
+				Coverage:    api.CapabilitiesCoverage{TotalNotices: 175000, TotalProjects: 120000},
+			}, nil
+		},
+	}
+	var allowed atomic.Bool
+	allowed.Store(true)
+	svc := &Service{
+		Authz:        decider(func(authz.Request) (bool, error) { return allowed.Load(), nil }),
+		Capabilities: caps,
+		Now:          func() time.Time { return now },
+	}
+	if err := svc.WarmupCapabilities(context.Background()); err != nil {
+		t.Fatalf("WarmupCapabilities failed: %v", err)
+	}
+	failRead.Store(true)
+	userCtx := reqctx.With(api.WithForwardedAuth(context.Background(), "Bearer tok-1"), reqctx.Context{
+		Tenant:    "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA",
+		Cell:      "cell-01",
+		Principal: reqctx.Principal{ID: "usr_01JAAAAAAAAAAAAAAAAAAAAAAA", Kind: "user"},
+	})
+	view, err := svc.GetCapabilities(userCtx)
+	if err != nil {
+		t.Fatalf("expected stale fallback HTTP 200 on upstream error, got %v", err)
+	}
+	if view.Coverage.TotalNotices != 175000 {
+		t.Fatalf("unexpected stale fallback view: %+v", view.Coverage)
+	}
+	// Auth-before-cache must still reject denied callers even with stale snapshot present.
+	allowed.Store(false)
+	if _, err := svc.GetCapabilities(userCtx); err == nil {
+		t.Fatal("expected auth failure even with stale capabilities snapshot")
+	}
+}

@@ -2291,7 +2291,50 @@ def split_multi_project_clusters(database, *, dry_run: bool = False) -> dict:
     outbox_events_emitted = 0
     for cid in cids:
         with database.tx() as conn:
-            _advisory_lock_keys(conn, "pcl:", [cid])
+            # Pre-discover existing pure single-project clusters so all pcl: advisory locks
+            # are acquired in deterministic sorted order (zero deadlock risk).
+            pre_other_rows = conn.execute(
+                text("""
+                    SELECT DISTINCT cur.project_id, k.scope
+                    FROM dom_project_cluster_members m
+                    JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                    LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                    WHERE m.cluster_id = :cid
+                      AND cur.project_id IS NOT NULL
+                      AND NOT (k.source_id = ANY(:excl))
+                """),
+                {"cid": cid, "excl": excl_arr},
+            ).all()
+            pre_existing_by_pid: dict[str, str] = {}
+            for opid, oscope in pre_other_rows:
+                cand_cid = conn.execute(
+                    text("""
+                        SELECT pcl.cluster_id
+                        FROM dom_project_clusters pcl
+                        JOIN dom_project_cluster_members m ON m.cluster_id = pcl.cluster_id
+                        JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                        WHERE pcl.cluster_id <> :cid
+                          AND pcl.scope = :sc
+                          AND cur.project_id = :pid
+                          AND NOT (cur.source_id = ANY(:excl))
+                          AND NOT EXISTS (
+                              SELECT 1
+                              FROM dom_project_cluster_members m2
+                              JOIN dom_proc_notices_current cur2 ON cur2.fact_id = m2.fact_id
+                              WHERE m2.cluster_id = pcl.cluster_id
+                                AND cur2.project_id IS NOT NULL
+                                AND cur2.project_id <> :pid
+                                AND NOT (cur2.source_id = ANY(:excl))
+                          )
+                        ORDER BY pcl.has_high_entropy_code DESC, pcl.member_count DESC, pcl.cluster_id COLLATE "C" ASC
+                        LIMIT 1
+                    """),
+                    {"cid": cid, "sc": str(oscope or "main"), "pid": str(opid), "excl": excl_arr},
+                ).scalar_one_or_none()
+                if cand_cid:
+                    pre_existing_by_pid[str(opid)] = str(cand_cid)
+
+            _advisory_lock_keys(conn, "pcl:", [cid, *pre_existing_by_pid.values()])
             rows = [
                 dict(r)
                 for r in conn.execute(
@@ -2320,7 +2363,7 @@ def split_multi_project_clusters(database, *, dry_run: bool = False) -> dict:
                 by_pid.keys(),
                 key=lambda p: (-len(by_pid[p]), by_pid[p][0]["fact_id"]),
             )
-            created_cids: list[str] = []
+            target_cids: list[str] = []
             moved_fids: set[str] = set()
             touched_ids: set[str] = set()
             for r in rows:
@@ -2331,8 +2374,6 @@ def split_multi_project_clusters(database, *, dry_run: bool = False) -> dict:
             for other_pid, group_rows in sorted(by_pid.items()):
                 if other_pid == keep_pid:
                     continue
-                new_cid = ids.new("pcl")
-                created_cids.append(new_cid)
                 g_scope = str(group_rows[0].get("scope") or "main")
                 g_prov = group_rows[0].get("province_prefix")
                 g_he = any(bool(r.get("code_high_entropy")) for r in group_rows)
@@ -2340,28 +2381,65 @@ def split_multi_project_clusters(database, *, dry_run: bool = False) -> dict:
                 g_fid_set = set(g_fids)
                 moved_fids.update(g_fid_set)
 
-                conn.execute(
-                    text(
-                        "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
-                        "VALUES (:cid, :ck, :sc, :pp, :he, :cnt, :rep)"
-                    ),
-                    {
-                        "cid": new_cid,
-                        "ck": f"{g_scope}|pcl:{new_cid}",
-                        "sc": g_scope,
-                        "pp": g_prov,
-                        "he": g_he,
-                        "cnt": len(g_fids),
-                        "rep": g_fids[0],
-                    },
-                )
+                reuse_cid: str | None = None
+                cand_cid = pre_existing_by_pid.get(other_pid)
+                if cand_cid:
+                    still_pure = conn.execute(
+                        text("""
+                            SELECT 1
+                            FROM dom_project_clusters pcl
+                            WHERE pcl.cluster_id = :cand_cid
+                              AND pcl.scope = :sc
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                  FROM dom_project_cluster_members m2
+                                  JOIN dom_proc_notices_current cur2 ON cur2.fact_id = m2.fact_id
+                                  WHERE m2.cluster_id = pcl.cluster_id
+                                    AND cur2.project_id IS NOT NULL
+                                    AND cur2.project_id <> :pid
+                                    AND NOT (cur2.source_id = ANY(:excl))
+                              )
+                        """),
+                        {"cand_cid": cand_cid, "sc": g_scope, "pid": other_pid, "excl": excl_arr},
+                    ).scalar_one_or_none()
+                    if still_pure is not None:
+                        reuse_cid = cand_cid
+
+                if reuse_cid is not None:
+                    dest_cid = reuse_cid
+                    target_cids.append(dest_cid)
+                    existing_members = conn.execute(
+                        text("SELECT fact_id FROM dom_project_cluster_members WHERE cluster_id = :cid"),
+                        {"cid": dest_cid},
+                    ).scalars().all()
+                    touched_ids.update(str(f) for f in existing_members if f)
+                else:
+                    dest_cid = ids.new("pcl")
+                    target_cids.append(dest_cid)
+                    conn.execute(
+                        text(
+                            "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                            "VALUES (:cid, :ck, :sc, :pp, :he, :cnt, :rep)"
+                        ),
+                        {
+                            "cid": dest_cid,
+                            "ck": f"{g_scope}|pcl:{dest_cid}",
+                            "sc": g_scope,
+                            "pp": g_prov,
+                            "he": g_he,
+                            "cnt": len(g_fids),
+                            "rep": g_fids[0],
+                        },
+                    )
+                    new_clusters_created += 1
+
                 conn.execute(
                     text(
                         "UPDATE dom_project_cluster_members "
                         "SET cluster_id = :new_cid, is_content_dup = false "
                         "WHERE cluster_id = :old_cid AND fact_id = ANY(:fids)"
                     ),
-                    {"new_cid": new_cid, "old_cid": cid, "fids": g_fids},
+                    {"new_cid": dest_cid, "old_cid": cid, "fids": g_fids},
                 )
                 conn.execute(
                     text("""
@@ -2383,7 +2461,7 @@ def split_multi_project_clusters(database, *, dry_run: bool = False) -> dict:
                             updated_at = now()
                         WHERE fact_id = ANY(:fids)
                     """),
-                    {"new_cid": new_cid, "fids": g_fids},
+                    {"new_cid": dest_cid, "fids": g_fids},
                 )
                 conn.execute(
                     text("""
@@ -2391,7 +2469,7 @@ def split_multi_project_clusters(database, *, dry_run: bool = False) -> dict:
                         SET cluster_id = :new_cid, is_content_dup = false, updated_at = now()
                         WHERE fact_id = ANY(:fids)
                     """),
-                    {"new_cid": new_cid, "fids": g_fids},
+                    {"new_cid": dest_cid, "fids": g_fids},
                 )
                 conn.execute(
                     text("""
@@ -2399,9 +2477,8 @@ def split_multi_project_clusters(database, *, dry_run: bool = False) -> dict:
                         SET cluster_id = :new_cid, is_content_dup = false, updated_at = now()
                         WHERE fact_id = ANY(:fids)
                     """),
-                    {"new_cid": new_cid, "fids": g_fids},
+                    {"new_cid": dest_cid, "fids": g_fids},
                 )
-                new_clusters_created += 1
 
             # Reset any member remaining in cid whose content_dup_of moved to a new cluster.
             if moved_fids:
@@ -2449,7 +2526,7 @@ def split_multi_project_clusters(database, *, dry_run: bool = False) -> dict:
                         {"fids": kept_reset_fids},
                     )
 
-            for target_cid in [cid, *created_cids]:
+            for target_cid in [cid, *target_cids]:
                 _recompute_or_delete_cluster(conn, target_cid)
                 recompute_cluster_award_lines(conn, target_cid, excluded_sources=excluded, acquire_locks=True)
                 conn.execute(
@@ -2628,19 +2705,30 @@ def unify_project_clusters(
     *,
     emit_outbox: bool = True,
     acquire_locks: bool = True,
+    excluded_sources: AbstractSet[str] | None = None,
 ) -> dict:
-    """Unify pure-public project clusters whose members already share a canonical pp_* project_id."""
+    """Unify pure-public single-project clusters whose members already share a canonical pp_* project_id."""
+    if excluded_sources is None:
+        from .source_catalog import load_default_excluded_sources
+
+        eff_excluded = load_default_excluded_sources()
+    else:
+        eff_excluded = frozenset(excluded_sources)
+    excl_arr = sorted(eff_excluded)
     split_groups = conn.execute(
         text("""
-            SELECT k.project_id,
+            SELECT COALESCE(cur.project_id, k.project_id) AS project_id,
                    array_agg(DISTINCT m.cluster_id ORDER BY m.cluster_id) AS cids
-            FROM dom_notice_canonical_keys k
-            JOIN dom_project_cluster_members m ON m.fact_id = k.fact_id
-            WHERE k.project_id IS NOT NULL
-            GROUP BY k.project_id
+            FROM dom_project_cluster_members m
+            JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+            WHERE COALESCE(cur.project_id, k.project_id) IS NOT NULL
+              AND NOT (k.source_id = ANY(:excl))
+            GROUP BY COALESCE(cur.project_id, k.project_id)
             HAVING count(DISTINCT m.cluster_id) >= 2
-            ORDER BY k.project_id COLLATE "C"
-        """)
+            ORDER BY COALESCE(cur.project_id, k.project_id) COLLATE "C"
+        """),
+        {"excl": excl_arr},
     ).mappings().all()
 
     unified_projects = 0
@@ -2674,10 +2762,12 @@ def unify_project_clusters(
             text("""
                 SELECT m.cluster_id, k.fact_id, k.source_id, k.scope, k.buyer_equiv_key,
                        k.core_title_norm, k.code_norm, k.code_high_entropy,
+                       cur.project_id AS cur_project_id,
                        dv.content->>'classification' AS classification,
                        dv.rights_tags AS rights_tags
                 FROM dom_project_cluster_members m
                 JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
                 JOIN dom_facts df ON df.id = m.fact_id
                 JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
                 WHERE m.cluster_id = ANY(:cids)
@@ -2688,33 +2778,27 @@ def unify_project_clusters(
         members_by_cid: dict[str, list[dict]] = {cid: [] for cid in cluster_rows}
         pure_public = True
         scopes: set[str] = set()
-        usccs_by_cid: dict[str, set[str]] = {cid: set() for cid in cluster_rows}
-        seqs_by_cid: dict[str, set[str]] = {cid: set() for cid in cluster_rows}
-        he_codes_by_cid: dict[str, set[str]] = {cid: set() for cid in cluster_rows}
+        foreign_cids: set[str] = set()
 
         for r in member_meta:
             cid = r["cluster_id"]
             if cid not in members_by_cid:
                 continue
             members_by_cid[cid].append(dict(r))
+            cur_pid = r["cur_project_id"]
+            if cur_pid and cur_pid != pid and r["source_id"] not in eff_excluded:
+                foreign_cids.add(cid)
             if r["classification"] != "public" or list(r["rights_tags"] or []) != [f"public:{r['source_id']}"]:
                 pure_public = False
                 break
             if r["scope"]:
                 scopes.add(r["scope"])
-            bq = r["buyer_equiv_key"]
-            if isinstance(bq, str) and bq.startswith("uscc:"):
-                usccs_by_cid[cid].add(bq)
-            if seq := _extract_sequence_batch_token(r["core_title_norm"]):
-                seqs_by_cid[cid].add(seq)
-            if r["code_high_entropy"] and r["code_norm"]:
-                he_codes_by_cid[cid].add(r["code_norm"])
 
         if not pure_public or len(scopes) > 1:
             continue
 
-        # Ensure every cluster in the group actually holds its members (not emptied concurrently).
-        active_cids = [cid for cid, mlist in members_by_cid.items() if mlist]
+        # Only unify pure single-project clusters of `pid` so active_cluster_multi_project_count stays 0.
+        active_cids = [cid for cid, mlist in members_by_cid.items() if mlist and cid not in foreign_cids]
         if len(active_cids) < 2:
             continue
 
@@ -2727,27 +2811,13 @@ def unify_project_clusters(
             ),
         )
         running_count = int(cluster_rows[target_cid]["member_count"] or len(members_by_cid[target_cid]))
-        target_has_he = bool(cluster_rows[target_cid]["has_high_entropy_code"])
-        target_usccs = set(usccs_by_cid[target_cid])
-        target_seqs = set(seqs_by_cid[target_cid])
-        target_he_codes = set(he_codes_by_cid[target_cid])
         merged_any = False
 
         for other_cid in sorted(active_cids):
             if other_cid == target_cid:
                 continue
-            other_usccs = usccs_by_cid[other_cid]
-            if target_usccs and other_usccs and target_usccs.isdisjoint(other_usccs):
-                continue
-            other_seqs = seqs_by_cid[other_cid]
-            if target_seqs and other_seqs and target_seqs.isdisjoint(other_seqs):
-                if not (target_he_codes & he_codes_by_cid[other_cid]):
-                    continue
             other_cnt = int(cluster_rows[other_cid]["member_count"] or len(members_by_cid[other_cid]))
             combined_count = running_count + other_cnt
-            pair_he = target_has_he or bool(cluster_rows[other_cid]["has_high_entropy_code"])
-            if not pair_he and combined_count > MAX_NO_CODE_CLUSTER_SIZE:
-                continue
             trigger_fid = cluster_rows[other_cid]["rep_fact_id"] or members_by_cid[other_cid][0]["fact_id"]
             _apply_cluster_merge(
                 conn,
@@ -2774,19 +2844,53 @@ def unify_project_clusters(
             clusters_merged += 1
             merged_any = True
             running_count = combined_count
-            target_has_he = pair_he
-            target_usccs |= other_usccs
-            target_seqs |= other_seqs
-            target_he_codes |= he_codes_by_cid[other_cid]
             affected_fids.update(m["fact_id"] for m in members_by_cid[other_cid])
 
         if merged_any:
             unified_projects += 1
-            affected_fids.update(m["fact_id"] for m in members_by_cid[target_cid])
+            target_fids = sorted(
+                {m["fact_id"] for m in members_by_cid[target_cid]}
+                | {m["fact_id"] for oc in active_cids if oc != target_cid for m in members_by_cid[oc]}
+            )
+            affected_fids.update(target_fids)
+            conn.execute(
+                text("""
+                    UPDATE dom_notice_canonical_keys
+                    SET project_id = :pid, updated_at = now()
+                    WHERE fact_id = ANY(:fids)
+                      AND project_id IS DISTINCT FROM :pid
+                """),
+                {"pid": pid, "fids": target_fids},
+            )
             _recompute_or_delete_cluster(conn, target_cid)
             from .award_lines import recompute_cluster_award_lines
 
-            recompute_cluster_award_lines(conn, target_cid, acquire_locks=acquire_locks)
+            recompute_cluster_award_lines(conn, target_cid, excluded_sources=eff_excluded, acquire_locks=acquire_locks)
+            conn.execute(
+                text("""
+                    UPDATE dom_proc_notices_current c
+                    SET project_stage = pcl.cluster_stage
+                    FROM dom_project_cluster_members m
+                    JOIN dom_project_clusters pcl ON pcl.cluster_id = m.cluster_id
+                    WHERE m.cluster_id = :cid
+                      AND c.fact_id = m.fact_id
+                      AND pcl.cluster_stage IS NOT NULL
+                      AND c.project_stage IS DISTINCT FROM pcl.cluster_stage
+                """),
+                {"cid": target_cid},
+            )
+            conn.execute(
+                text("""
+                    UPDATE dom_award_lines al
+                    SET project_stage = pcl.cluster_stage, updated_at = now()
+                    FROM dom_project_clusters pcl
+                    WHERE pcl.cluster_id = :cid
+                      AND al.cluster_id = :cid
+                      AND pcl.cluster_stage IS NOT NULL
+                      AND al.project_stage IS DISTINCT FROM pcl.cluster_stage
+                """),
+                {"cid": target_cid},
+            )
 
     outbox_emitted = _emit_fact_upserted_outbox(conn, sorted(affected_fids)) if (emit_outbox and affected_fids) else 0
     return {

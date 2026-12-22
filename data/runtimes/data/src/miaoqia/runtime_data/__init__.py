@@ -61,7 +61,7 @@ def _tls():
     return TLS(*(os.environ.get("MIAOQIA_INTERNAL_TLS_" + k, "") for k in ("CERT", "KEY", "CA")))
 
 
-def read_routes(dom, evd, store, rights, identity, *, bind_public_organizations=None, org_profiles=None, packs_dir=None):
+def read_routes(dom, evd, store, rights, identity, *, bind_public_organizations=None, org_profiles=None, packs_dir=None, capabilities_reader=None):
     from miaoqia import evidence
     from miaoqia.domain_intelligence import queries
     from miaoqia.domain_intelligence.application.capabilities import DomainCapabilitiesReader
@@ -70,7 +70,7 @@ def read_routes(dom, evd, store, rights, identity, *, bind_public_organizations=
     provenance = evidence.source_requirements(evd)
     facts = queries(dom, provenance=provenance)
     resolver = evidence.resolver(evd, store, authorize=admitted_display)
-    capabilities = DomainCapabilitiesReader(
+    capabilities = capabilities_reader if capabilities_reader is not None else DomainCapabilitiesReader(
         dom,
         rights=rights,
         packs_dir=packs_dir or os.environ.get("MIAOQIA_PACKS_DIR") or "packs",
@@ -117,19 +117,28 @@ def serve():
         host, port = listen.rsplit(":", 1)
         store = open_object_store(root)
         with configured_entity_graph(os.environ, dom, evd, store, evd_dsn, pool_timeout=POOL_TIMEOUT) as (bind, org_profiles):
+            from miaoqia.domain_intelligence.application.capabilities import DomainCapabilitiesReader
+
+            capabilities = DomainCapabilitiesReader(
+                dom,
+                rights=rights,
+                packs_dir=os.environ.get("MIAOQIA_PACKS_DIR") or "packs",
+            )
             server = Server((host, int(port)), _tls(), delegations, identity,
                             read_routes(dom, evd, store, rights, identity,
-                                        bind_public_organizations=bind, org_profiles=org_profiles),
+                                        bind_public_organizations=bind, org_profiles=org_profiles,
+                                        capabilities_reader=capabilities),
                             max_response_body=8 << 20)
             stop = threading.Event()
             signal.signal(signal.SIGTERM, lambda *_: stop.set())
             signal.signal(signal.SIGINT, lambda *_: stop.set())
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
+            refresher = capabilities.start_background_refresh(stop, interval_seconds=35.0)
             try:
                 stop.wait()
             finally:
-                server.shutdown(); server.server_close(); worker.join(5)
+                server.shutdown(); server.server_close(); worker.join(5); refresher.join(2)
     finally:
         dom.close(); evd.close()
 

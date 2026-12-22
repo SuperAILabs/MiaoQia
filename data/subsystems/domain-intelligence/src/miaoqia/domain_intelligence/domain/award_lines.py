@@ -322,6 +322,19 @@ def extract_award_lines(
     obs_at = proj["observed_at"]
     budget_cny = proj.get("budget_cny")
     max_price_cny = _derive_max_price_cny(fact)
+    lots = [l for l in (fact.get("lots") or ()) if isinstance(l, dict)]
+    if len(lots) == 1:
+        _lb = _cny_decimal(lots[0].get("budget"))
+        _lmp = _cny_decimal(lots[0].get("max_price"))
+        if (
+            _lmp is not None
+            and budget_cny is not None
+            and (
+                (max_price_cny is not None and max_price_cny > budget_cny * Decimal("1.2") and _lmp <= budget_cny * Decimal("1.2"))
+                or (_lb is not None and budget_cny == _lb)
+            )
+        ):
+            max_price_cny = _lmp
     notice_award_cny = proj.get("award_amount_cny")
     buyer_name = proj.get("buyer_name")
     buyer_uscc = _clean_uscc(proj.get("buyer_uscc"))
@@ -367,7 +380,6 @@ def extract_award_lines(
     budget_ev_fallback = _valid_ev_ref(fact.get("budget")) or _valid_ev_ref(fact.get("max_price"))
     title_ev_fallback = _valid_ev_ref(fact.get("title"))
 
-    lots = [l for l in (fact.get("lots") or ()) if isinstance(l, dict)]
     total_lots = len(lots)
 
     def _make_row(

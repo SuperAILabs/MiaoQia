@@ -16,7 +16,9 @@ import (
 const (
 	capabilitiesCacheTTL     = 45 * time.Second
 	capabilitiesDegradedTTL  = 10 * time.Second
-	capabilitiesFetchWait    = 4500 * time.Millisecond
+	capabilitiesFetchWait    = 12 * time.Second
+	capabilitiesMaxStale     = 15 * time.Minute
+	capabilitiesRefreshAhead = 10 * time.Second
 )
 
 // ExternalDomainCapability 描述外部信息域在本实例上的实时连通状态。
@@ -178,7 +180,15 @@ func (s *Service) GetCapabilities(ctx context.Context) (*CapabilitiesView, error
 
 	hasAuth := api.ForwardedAuth(ctx) != ""
 	now := s.now()
-	if cached, ok := s.cachedCapabilities(now); ok {
+	if cached, expires, ok := s.cachedCapabilitiesWithExpiry(now); ok {
+		if hasAuth && !now.Before(expires.Add(-capabilitiesRefreshAhead)) {
+			bgCtx := api.WithForwardedAuth(context.WithoutCancel(ctx), api.ForwardedAuth(ctx))
+			go func() {
+				_, _, _ = s.capsFlight.Do("capabilities", func() (any, error) {
+					return s.refreshCapabilities(bgCtx, true)
+				})
+			}()
+		}
 		return cached, nil
 	}
 
@@ -190,73 +200,7 @@ func (s *Service) GetCapabilities(ctx context.Context) (*CapabilitiesView, error
 		if cached, ok := s.cachedCapabilities(s.now()); ok {
 			return cached, nil
 		}
-		rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), capabilitiesFetchWait)
-		if auth := api.ForwardedAuth(ctx); auth != "" {
-			rpcCtx = api.WithForwardedAuth(rpcCtx, auth)
-		}
-		defer cancel()
-
-		var (
-			wg     sync.WaitGroup
-			snap   *api.CapabilitiesSnapshot
-			capErr error
-			idxSt  *api.SearchIndexStatus
-			idxErr error
-		)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			snap, capErr = s.Capabilities.ReadCapabilities(rpcCtx)
-		}()
-		if s.SearchIndex != nil {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				idxSt, idxErr = s.SearchIndex.SearchIndexStatus(rpcCtx)
-			}()
-		}
-		wg.Wait()
-
-		if capErr != nil || snap == nil {
-			if capErr != nil {
-				s.logger().Warn("gateway：读取 data-api capabilities 失败", "error", capErr.Error())
-			}
-			return nil, failure(503, "capabilities_unavailable")
-		}
-
-		idxStatus := api.SearchIndexStatus{Available: false}
-		if s.SearchIndex != nil {
-			if idxErr != nil {
-				s.logger().Warn("gateway：读取公共检索索引状态失败，降级为 unavailable", "error", idxErr.Error())
-			} else if idxSt != nil {
-				idxStatus = *idxSt
-			}
-		}
-
-		ttl := capabilitiesCacheTTL
-		if s.SearchIndex != nil && !idxStatus.Available {
-			ttl = capabilitiesDegradedTTL
-		}
-		genAt := snap.GeneratedAt
-		if genAt.IsZero() {
-			genAt = s.now()
-		}
-		view := &CapabilitiesView{
-			GeneratedAt:     genAt,
-			CacheTTLSeconds: int(capabilitiesCacheTTL / time.Second),
-			Sources:         snap.Sources,
-			Coverage:        snap.Coverage,
-			SearchIndex:     idxStatus,
-			ExternalDomains: defaultExternalDomains(),
-			Limits:          capabilitiesLimits(),
-			OpenAPIURL:      "/v1/openapi.json",
-			Endpoints:       defaultCapabilityEndpoints(),
-		}
-		// Never let a no-Bearer or unauthorized caller poison the shared capabilities cache with SearchIndex.Available=false.
-		if !(s.SearchIndex != nil && !idxStatus.Available && (!hasAuth || errors.Is(idxErr, api.ErrSearchIndexUnauthorized))) {
-			s.storeCapabilities(view, s.now().Add(ttl))
-		}
-		return view, nil
+		return s.refreshCapabilities(ctx, hasAuth)
 	})
 	if err != nil {
 		return nil, err
@@ -264,18 +208,154 @@ func (s *Service) GetCapabilities(ctx context.Context) (*CapabilitiesView, error
 	return v.(*CapabilitiesView), nil
 }
 
+// WarmupCapabilities 预热 capabilities 的 stale-while-revalidate 兜底快照（不污染 capsCache）。
+func (s *Service) WarmupCapabilities(ctx context.Context) error {
+	if s.Capabilities == nil {
+		return nil
+	}
+	snap, err := s.Capabilities.ReadCapabilities(ctx)
+	if err != nil || snap == nil {
+		if err != nil {
+			return err
+		}
+		return errors.New("empty capabilities snapshot")
+	}
+	genAt := snap.GeneratedAt
+	if genAt.IsZero() {
+		genAt = s.now()
+	}
+	view := &CapabilitiesView{
+		GeneratedAt:     genAt,
+		CacheTTLSeconds: int(capabilitiesCacheTTL / time.Second),
+		Sources:         snap.Sources,
+		Coverage:        snap.Coverage,
+		SearchIndex:     api.SearchIndexStatus{Available: false},
+		ExternalDomains: defaultExternalDomains(),
+		Limits:          capabilitiesLimits(),
+		OpenAPIURL:      "/v1/openapi.json",
+		Endpoints:       defaultCapabilityEndpoints(),
+	}
+	s.storeStaleCapabilities(view, s.now())
+	return nil
+}
+
+func (s *Service) refreshCapabilities(ctx context.Context, hasAuth bool) (*CapabilitiesView, error) {
+	rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), capabilitiesFetchWait)
+	if auth := api.ForwardedAuth(ctx); auth != "" {
+		rpcCtx = api.WithForwardedAuth(rpcCtx, auth)
+	}
+	defer cancel()
+
+	var (
+		wg     sync.WaitGroup
+		snap   *api.CapabilitiesSnapshot
+		capErr error
+		idxSt  *api.SearchIndexStatus
+		idxErr error
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		snap, capErr = s.Capabilities.ReadCapabilities(rpcCtx)
+	}()
+	if s.SearchIndex != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			idxSt, idxErr = s.SearchIndex.SearchIndexStatus(rpcCtx)
+		}()
+	}
+	wg.Wait()
+
+	if capErr != nil || snap == nil {
+		if capErr != nil {
+			s.logger().Warn("gateway：读取 data-api capabilities 失败", "error", capErr.Error())
+		}
+		if stale, ok := s.staleCapabilities(s.now()); ok {
+			s.logger().Warn("gateway：capabilities 回退使用 stale-while-revalidate 快照")
+			return stale, nil
+		}
+		return nil, failure(503, "capabilities_unavailable")
+	}
+
+	idxStatus := api.SearchIndexStatus{Available: false}
+	if s.SearchIndex != nil {
+		if idxErr != nil {
+			s.logger().Warn("gateway：读取公共检索索引状态失败，降级为 unavailable", "error", idxErr.Error())
+		} else if idxSt != nil {
+			idxStatus = *idxSt
+		}
+	}
+
+	ttl := capabilitiesCacheTTL
+	if s.SearchIndex != nil && !idxStatus.Available {
+		ttl = capabilitiesDegradedTTL
+	}
+	genAt := snap.GeneratedAt
+	if genAt.IsZero() {
+		genAt = s.now()
+	}
+	view := &CapabilitiesView{
+		GeneratedAt:     genAt,
+		CacheTTLSeconds: int(capabilitiesCacheTTL / time.Second),
+		Sources:         snap.Sources,
+		Coverage:        snap.Coverage,
+		SearchIndex:     idxStatus,
+		ExternalDomains: defaultExternalDomains(),
+		Limits:          capabilitiesLimits(),
+		OpenAPIURL:      "/v1/openapi.json",
+		Endpoints:       defaultCapabilityEndpoints(),
+	}
+	// Never let a no-Bearer or unauthorized caller poison the shared capabilities cache with SearchIndex.Available=false.
+	if !(s.SearchIndex != nil && !idxStatus.Available && (!hasAuth || errors.Is(idxErr, api.ErrSearchIndexUnauthorized))) {
+		s.storeCapabilities(view, s.now().Add(ttl))
+	}
+	return view, nil
+}
+
 func (s *Service) cachedCapabilities(now time.Time) (*CapabilitiesView, bool) {
+	v, _, ok := s.cachedCapabilitiesWithExpiry(now)
+	return v, ok
+}
+
+func (s *Service) cachedCapabilitiesWithExpiry(now time.Time) (*CapabilitiesView, time.Time, bool) {
 	s.capsCacheMu.Lock()
 	defer s.capsCacheMu.Unlock()
 	if s.capsCache == nil || !now.Before(s.capsExpires) {
-		return nil, false
+		return nil, time.Time{}, false
 	}
-	return s.capsCache, true
+	return s.capsCache, s.capsExpires, true
 }
 
 func (s *Service) storeCapabilities(view *CapabilitiesView, expires time.Time) {
+	now := s.now()
 	s.capsCacheMu.Lock()
 	defer s.capsCacheMu.Unlock()
 	s.capsCache = view
 	s.capsExpires = expires
+	if view != nil && (view.Coverage.TotalNotices > 0 || s.capsStale == nil) {
+		s.capsStale = view
+		s.capsStaleAt = now
+	}
+}
+
+func (s *Service) storeStaleCapabilities(view *CapabilitiesView, at time.Time) {
+	if view == nil {
+		return
+	}
+	s.capsCacheMu.Lock()
+	defer s.capsCacheMu.Unlock()
+	if view.Coverage.TotalNotices > 0 || s.capsStale == nil {
+		s.capsStale = view
+		s.capsStaleAt = at
+	}
+}
+
+func (s *Service) staleCapabilities(now time.Time) (*CapabilitiesView, bool) {
+	s.capsCacheMu.Lock()
+	defer s.capsCacheMu.Unlock()
+	if s.capsStale == nil || now.Sub(s.capsStaleAt) > capabilitiesMaxStale {
+		return nil, false
+	}
+	return s.capsStale, true
 }

@@ -531,3 +531,38 @@ def test_capabilities_reader_dynamic_health_status_and_placeholder_region_exclus
     assert "000000" not in provinces
     assert "100000" not in provinces
 
+
+def test_capabilities_unavailable_uses_short_retry_ttl(plane, tmp_path):
+    _, dom_db, _, _, _ = plane
+    packs_dir = _write_pack_catalog(tmp_path)
+    ctx = reqctx.Context(reqctx.Principal("svc:data", "service"), "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA", "cell-01", "interactive")
+
+    class _FlakyRights:
+        def __init__(self):
+            self.calls = 0
+
+        def health(self, active_sources, *, deadline=None):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("transient acq blip")
+            return {
+                "fetch_succeeded_7d": len(active_sources),
+                "currently_healthy": len(active_sources),
+                "degraded": 0,
+                "unavailable": 0,
+                "revoked": 0,
+                "health_status": "ok",
+                "approved_source_ids": list(active_sources),
+            }
+
+    reader = DomainCapabilitiesReader(dom_db, rights=_FlakyRights(), packs_dir=packs_dir, ttl_seconds=45.0, coverage_ttl_seconds=300.0)
+    with reqctx.use(ctx):
+        out = reader.read()
+    assert out["sources"]["health_status"] == "unavailable"
+    assert out["coverage"]["total_notices"] == 0
+    # Must NOT cache unavailable/empty response for 45s or 300s.
+    import time
+    assert reader._health_expires - time.monotonic() <= 5.5
+    assert reader._coverage_expires - time.monotonic() <= 5.5
+    assert reader._cache_expires - time.monotonic() <= 5.5
+

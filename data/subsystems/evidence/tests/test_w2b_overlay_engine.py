@@ -2042,3 +2042,118 @@ def test_w3a_audit_ambiguity_triggers_and_candidate_ranks_merge():
     }
     cleaner._apply_full_notice_overlay(composed_awd, full_awd)
     assert [b["bidder"]["name_raw"] for b in composed_awd["lots"][0]["bid_results"]] == ["甲公司"]
+
+
+def test_w3e_deficit_first_selection_and_workers_cap(pg_factory, tmp_path):
+    from datetime import datetime, timezone
+    from miaoqia.evidence.application import overlay_composer
+    from miaoqia.evidence.application.pipeline import Artifact, Pipeline
+    from miaoqia.evidence.extensions import packs as evd_packs
+    from miaoqia.kernel import db, ids, reqctx
+    from miaoqia.kernel.objectstore import FilesystemObjectStore
+
+    evd_dsns = pg_factory()
+    db.migrate(evd_dsns["owner"], EVD_MIGRATIONS)
+    evd_db = db.Database(evd_dsns["owner"])
+    store = FilesystemObjectStore(tmp_path / "obj_w3e_deficit")
+    pipeline = Pipeline(store, evd_packs.load(PACKS))
+
+    # Older snapshot missing buyer/category/location (P1 deficit)
+    p1_html = "<html><body><h1>关于某设备采购项目的通知</h1><p>详细内容请见附件</p></body></html>".encode("utf-8")
+    snap_p1 = _ingest(
+        evd_db,
+        pipeline,
+        Artifact(
+            source_id="zhejiang-government-procurement",
+            source_key="w3e-p1-deficit",
+            media_type="text/html",
+            raw=p1_html,
+            rights_tags=("public:zhejiang-government-procurement",),
+            observed_at=datetime(2026, 12, 10, 1, 0, tzinfo=timezone.utc),
+            source_url="https://example.gov.cn/w3e-p1",
+        ),
+    )
+    # Newer snapshot with complete buyer, category, and location (P2)
+    p2_html = (
+        "<html><body>"
+        "<h1>杭州市第一人民医院监护仪采购公开招标公告</h1>"
+        "<p>采购人：杭州市第一人民医院</p>"
+        "<p>预算金额：120万元</p>"
+        "<p>地点：浙江省杭州市上城区</p>"
+        "</body></html>"
+    ).encode("utf-8")
+    snap_p2 = _ingest(
+        evd_db,
+        pipeline,
+        Artifact(
+            source_id="zhejiang-government-procurement",
+            source_key="w3e-p2-complete",
+            media_type="text/html",
+            raw=p2_html,
+            rights_tags=("public:zhejiang-government-procurement",),
+            observed_at=datetime(2026, 12, 22, 1, 0, tzinfo=timezone.utc),
+            source_url="https://example.gov.cn/w3e-p2",
+        ),
+    )
+    with reqctx.use(reqctx.service("evidence")), evd_db.tx() as conn:
+        # Insert newer rule revisions (evd_extraction_revisions is append-only / immutable).
+        r1 = conn.execute(
+            text("""
+                INSERT INTO public.evd_extraction_revisions (
+                    id, snapshot_id, extractor, pack_id, pack_version,
+                    facts, quality_status, warnings, created_at
+                )
+                VALUES (
+                    :new_id, :sid, 'proc.rule-test@1.0.0', 'INF-PROC', '0.1.0',
+                    '[{"notice_type":"tender","title":{"value":"通知"},"location":{},"buyer":{},"subject_categories":[]}]'::jsonb,
+                    'ok', '[]'::jsonb, now() + interval '1 second'
+                )
+            """),
+            {"new_id": ids.new("exr"), "sid": snap_p1.snapshot_ref},
+        )
+        r2 = conn.execute(
+            text("""
+                INSERT INTO public.evd_extraction_revisions (
+                    id, snapshot_id, extractor, pack_id, pack_version,
+                    facts, quality_status, warnings, created_at
+                )
+                VALUES (
+                    :new_id, :sid, 'proc.rule-test@1.0.0', 'INF-PROC', '0.1.0',
+                    '[{"notice_type":"award","title":{"value":"杭州市第一人民医院监护仪采购中标公告"},"location":{"code":"330100"},"buyer":{"name_raw":"杭州市第一人民医院"},"award_amount":{"value":"1000000"},"subject_categories":[{"category":{"code":"medical_equipment"}}],"lots":[{"lot_key":"1","winners":[{"bidder":{"name_raw":"甲公司"}}]}]}]'::jsonb,
+                    'ok', '[]'::jsonb, now() + interval '1 second'
+                )
+            """),
+            {"new_id": ids.new("exr"), "sid": snap_p2.snapshot_ref},
+        )
+        assert r1.rowcount == 1 and r2.rowcount == 1
+
+    class _NoopProposer:
+        model = "gpt-6.1-terra-test"
+
+        def stream_structured(self, *, instructions, input_text, text_format, reasoning_effort=None):
+            return None, {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0}, 1, "skip"
+
+    # With max_snapshots=1 and dry_run=True, verify workers=24 is accepted and P1 deficit is selected before newer P2.
+    seen_sids: list[str] = []
+    orig_load = overlay_composer._load_snapshot_evidence_records
+
+    def _spy(conn, sid):
+        seen_sids.append(sid)
+        return orig_load(conn, sid)
+
+    overlay_composer._load_snapshot_evidence_records = _spy
+    try:
+        overlay_composer.run_micro_arbitration_v3(
+            evd_db,
+            store,
+            PACKS,
+            _NoopProposer(),
+            snapshot_ids=[],
+            max_snapshots=1,
+            dry_run=True,
+            workers=24,
+        )
+    finally:
+        overlay_composer._load_snapshot_evidence_records = orig_load
+
+    assert seen_sids == [snap_p1.snapshot_ref], f"expected P1 deficit first, got {seen_sids} (p2={snap_p2.snapshot_ref})"

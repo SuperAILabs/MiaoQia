@@ -240,6 +240,11 @@ func ModuleWith(adapters Adapters) runtime.Module {
 				svc.SearchIndex = idxReader
 			}
 			svc.DB, svc.Authz, svc.Meter, svc.Signals, svc.Context, svc.Log, svc.CursorKey, svc.Presets = env.DB, a, meter, signals, reader, env.Log, key, presets
+			if svc.Capabilities != nil {
+				env.Bindings.Provide("gateway.CapabilitiesWarmup", func(wctx context.Context) error {
+					return svc.WarmupCapabilities(wctx)
+				})
+			}
 			return nil
 		},
 		Routes: func(env *runtime.Env, public, internal *http.ServeMux) {

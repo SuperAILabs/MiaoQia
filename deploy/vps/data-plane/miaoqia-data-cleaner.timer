@@ -2,7 +2,7 @@
 Description=Run MiaoQia decoupled data-cleaning and LLM enrichment every 5 minutes
 
 [Timer]
-OnBootSec=2min
+OnActiveSec=1min
 OnUnitInactiveSec=1min
 AccuracySec=30s
 Persistent=true

@@ -28,6 +28,7 @@ from miaoqia.domain_intelligence.application.clusters import (
     backfill_clusters,
     split_conflicting_clusters,
     split_multi_project_clusters,
+    unify_project_clusters,
 )
 from miaoqia.evidence.application.cleaning import reextract_rule_upgrades
 from miaoqia.evidence.application.pipeline import Pipeline
@@ -355,6 +356,13 @@ class CascadeReconciler:
                 self._dom_db,
                 dry_run=dry_run,
             )
+            if not dry_run:
+                with self._dom_db.tx() as uconn:
+                    report["stages"]["unify_project_clusters"] = unify_project_clusters(
+                        uconn,
+                        emit_outbox=True,
+                        acquire_locks=True,
+                    )
         if (full or relink_pending) and not dry_run:
             if self._evd_reader is None:
                 raise RuntimeError("relink_pending_notices requires evidence extractions reader")

@@ -539,7 +539,7 @@ def run_micro_arbitration_v3(
     }
     target_sids = list(dict.fromkeys(str(s).strip() for s in snapshot_ids if str(s).strip()))
     cap = max(0, int(max_snapshots))
-    n_workers = max(1, min(16, int(workers)))
+    n_workers = max(1, min(32, int(workers)))
     src_filter = str(source_id).strip() if source_id and str(source_id).strip() else None
     base_ctx = reqctx.get() or reqctx.service(NAME)
 
@@ -563,7 +563,7 @@ def run_micro_arbitration_v3(
                         ),
                         latest_rule AS (
                             SELECT DISTINCT ON (r.snapshot_id)
-                                r.snapshot_id, r.id AS rule_rev_id
+                                r.snapshot_id, r.id AS rule_rev_id, r.facts->0 AS fact0
                             FROM public.evd_extraction_revisions r
                             JOIN latest l ON l.id = r.snapshot_id
                             WHERE r.extractor NOT LIKE 'proc.llm-cleaner@%'
@@ -579,7 +579,45 @@ def run_micro_arbitration_v3(
                         LEFT JOIN public.evd_snapshot_heads h ON h.snapshot_id = lr.snapshot_id
                         WHERE h.snapshot_id IS NULL
                            OR h.rule_revision_id IS DISTINCT FROM lr.rule_rev_id
-                        ORDER BY l.observed_at DESC, lr.snapshot_id DESC
+                        ORDER BY
+                            CASE
+                                WHEN (
+                                    (CASE WHEN jsonb_typeof(lr.fact0->'subject_categories') = 'array' THEN jsonb_array_length(lr.fact0->'subject_categories') ELSE 0 END) = 0
+                                    OR NULLIF(BTRIM(COALESCE(lr.fact0->'location'->>'code', '')), '') IS NULL
+                                    OR NULLIF(BTRIM(COALESCE(lr.fact0->'buyer'->>'name_raw', '')), '') IS NULL
+                                    OR (
+                                        lr.fact0->>'notice_type' IN ('award', 'contract')
+                                        AND (
+                                            (
+                                                NULLIF(BTRIM(COALESCE(lr.fact0->'award_amount'->>'value', '')), '') IS NULL
+                                                AND NULLIF(BTRIM(COALESCE(lr.fact0->'contract'->'amount'->>'value', '')), '') IS NULL
+                                            )
+                                            OR (
+                                                (CASE WHEN jsonb_typeof(lr.fact0->'lots') = 'array' THEN jsonb_array_length(lr.fact0->'lots') ELSE 0 END) = 0
+                                                OR NOT EXISTS (
+                                                    SELECT 1
+                                                    FROM jsonb_array_elements(
+                                                        CASE WHEN jsonb_typeof(lr.fact0->'lots') = 'array' THEN lr.fact0->'lots' ELSE '[]'::jsonb END
+                                                    ) AS lot_el
+                                                    WHERE (CASE WHEN jsonb_typeof(lot_el->'winners') = 'array' THEN jsonb_array_length(lot_el->'winners') ELSE 0 END) > 0
+                                                       OR (CASE WHEN jsonb_typeof(lot_el->'bid_results') = 'array' THEN jsonb_array_length(lot_el->'bid_results') ELSE 0 END) > 0
+                                                )
+                                            )
+                                        )
+                                    )
+                                ) THEN 1
+                                WHEN (
+                                    l.observed_at >= now() - interval '60 days'
+                                    AND (
+                                        lr.fact0->>'notice_type' IN ('award', 'contract')
+                                        OR (CASE WHEN jsonb_typeof(lr.fact0->'subject_categories') = 'array' THEN jsonb_array_length(lr.fact0->'subject_categories') ELSE 0 END) > 0
+                                    )
+                                ) THEN 2
+                                ELSE 3
+                            END ASC,
+                            CASE WHEN lr.fact0->>'notice_type' IN ('award', 'contract') THEN 0 ELSE 1 END ASC,
+                            l.observed_at DESC,
+                            lr.snapshot_id DESC
                         LIMIT :cap
                     """),
                     sql_params,

@@ -864,6 +864,105 @@ def test_db_prune_acq_process_logs_preserves_observations_and_discovery_real_pg(
             pass
 
 
+def test_db_prune_expired_discovery_pages_unblocks_attempts_real_pg(tmp_path):
+    admin = os.environ.get("MIAOQIA_TEST_PG")
+    if not admin:
+        pytest.skip("未设置 MIAOQIA_TEST_PG")
+    from miaoqia import acquisition
+
+    name = f"prndp{int(time.time()) % 100000}_{random.randint(0, 99999):05d}"
+    with psycopg.connect(admin, autocommit=True) as c:
+        c.execute(f"CREATE ROLE {name}_owner LOGIN PASSWORD 'pw'")
+        c.execute(f"CREATE DATABASE {name} OWNER {name}_owner")
+    owner_dsn = _db_url(admin, f"{name}_owner", name)
+    now = datetime.now(timezone.utc)
+    old_ts = now - timedelta(hours=72)
+    recent_exp = now - timedelta(hours=2)
+    try:
+        db.migrate(owner_dsn, acquisition.MIGRATIONS)
+        with psycopg.connect(owner_dsn) as c:
+            c.execute("INSERT INTO acq_sources(source_id, handler, access) VALUES ('src-a', 'src-a@1', '{}'::jsonb)")
+            r_old = c.execute(
+                "INSERT INTO acq_collection_runs(source_id, window_start, window_end, max_pages, refetch, started_at, finished_at, report) "
+                "VALUES ('src-a', '2026-12-01', '2026-12-01', 1, false, %s, %s, '{}'::jsonb) RETURNING id",
+                (old_ts, old_ts),
+            ).fetchone()[0]
+            h1, h2, h3, h4 = "1" * 64, "2" * 64, "3" * 64, "4" * 64
+            c.execute(
+                "INSERT INTO acq_request_tasks(task_key, run_id, kind, scope, fingerprint, state) VALUES "
+                "(%s, %s, 'list', '[]'::jsonb, %s, 'settled'), (%s, %s, 'list', '[]'::jsonb, %s, 'settled'), "
+                "(%s, %s, 'list', '[]'::jsonb, %s, 'settled'), (%s, %s, 'body', '[]'::jsonb, %s, 'settled')",
+                (h1, r_old, f"sha256:{h1}", h2, r_old, f"sha256:{h2}", h3, r_old, f"sha256:{h3}", h4, r_old, f"sha256:{h4}"),
+            )
+            a_del = c.execute(
+                "INSERT INTO acq_fetch_attempts(source_id, fingerprint, method, url, status, outcome, duration_ms, run_id) "
+                "VALUES ('src-a', %s, 'GET', 'https://example.test/l1', 200, 'ok', 10, %s) RETURNING id",
+                (f"sha256:{h1}", r_old),
+            ).fetchone()[0]
+            a_recent = c.execute(
+                "INSERT INTO acq_fetch_attempts(source_id, fingerprint, method, url, status, outcome, duration_ms, run_id) "
+                "VALUES ('src-a', %s, 'GET', 'https://example.test/l2', 200, 'ok', 10, %s) RETURNING id",
+                (f"sha256:{h2}", r_old),
+            ).fetchone()[0]
+            a_ref = c.execute(
+                "INSERT INTO acq_fetch_attempts(source_id, fingerprint, method, url, status, outcome, duration_ms, run_id) "
+                "VALUES ('src-a', %s, 'GET', 'https://example.test/l3', 200, 'ok', 10, %s) RETURNING id",
+                (f"sha256:{h3}", r_old),
+            ).fetchone()[0]
+            a_grp = c.execute(
+                "INSERT INTO acq_fetch_attempts(source_id, fingerprint, method, url, status, outcome, duration_ms, run_id) "
+                "VALUES ('src-a', %s, 'GET', 'https://example.test/g4', 200, 'ok', 10, %s) RETURNING id",
+                (f"sha256:{h4}", r_old),
+            ).fetchone()[0]
+            c.execute(
+                "INSERT INTO acq_discovery_pages(attempt_id, run_id, channel, window_start, window_end, page, response_hash, refs, has_next, expired_at) VALUES "
+                "(%s, %s, 'ch', '2026-12-01', '2026-12-01', 1, %s, '[]'::jsonb, false, %s), "
+                "(%s, %s, 'ch', '2026-12-01', '2026-12-01', 2, %s, '[]'::jsonb, false, %s), "
+                "(%s, %s, 'ch', '2026-12-01', '2026-12-01', 3, %s, '[]'::jsonb, false, %s)",
+                (a_del, r_old, f"sha256:{h1}", old_ts, a_recent, r_old, f"sha256:{h2}", recent_exp, a_ref, r_old, f"sha256:{h3}", old_ts),
+            )
+            art_id = c.execute(
+                "INSERT INTO acq_raw_artifacts(source_id, source_key, content_hash, artifact_ref, media_type, size_bytes, source_url, request_fingerprint, fetched_at) "
+                "VALUES ('src-a', 'k4', %s, %s, 'text/html', 12, 'https://example.test/g4', %s, %s) RETURNING id",
+                (f"sha256:{h4}", f"raw/{h4}", f"sha256:{h4}", old_ts),
+            ).fetchone()[0]
+            c.execute(
+                "INSERT INTO acq_group_receipts(attempt_id, task_key, list_attempt_id, run_id, source_id, group_key, artifact_id, channel, window_start, window_end, received_at, media_type, size_bytes, members) "
+                "VALUES (%s, %s, %s, %s, 'src-a', 'grp-1', %s, 'ch', '2026-12-01', '2026-12-01', %s, 'text/html', 12, '[]'::jsonb)",
+                (a_grp, h4, a_ref, r_old, art_id, old_ts),
+            )
+            c.commit()
+
+        res = run_db_prune(
+            db_dsns={"acq": owner_dsn},
+            prune_expired_discovery_pages=True,
+            expired_discovery_retention_hours=24,
+            prune_acq_process_logs=True,
+            acq_process_retention_hours=48,
+            vacuum_full_acq_logs=True,
+            execute=True,
+            heavy_disk_lock_path=tmp_path / "hd.lock",
+        )
+        t_res = res["databases"]["acq"]["tables"]
+        assert t_res["acq_discovery_pages_expired"]["eligible"] == 1
+        assert t_res["acq_discovery_pages_expired"]["deleted"] == 1
+        assert t_res["acq_fetch_attempts"]["deleted"] == 1
+        with psycopg.connect(owner_dsn) as c:
+            assert {r[0] for r in c.execute("SELECT attempt_id FROM acq_discovery_pages").fetchall()} == {a_recent, a_ref}
+            assert {r[0] for r in c.execute("SELECT id FROM acq_fetch_attempts").fetchall()} == {a_recent, a_ref, a_grp}
+    finally:
+        try:
+            with psycopg.connect(admin, autocommit=True) as c:
+                c.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+                    (name,),
+                )
+                c.execute(f"DROP DATABASE IF EXISTS {name}")
+                c.execute(f"DROP ROLE IF EXISTS {name}_owner")
+        except Exception:
+            pass
+
+
 
 
 
