@@ -29,8 +29,10 @@ import json
 import os
 import sys
 
-from miaoqia.kernel import db
+from miaoqia.kernel import db, reqctx
 from miaoqia.kernel.objectstore import open_object_store
+
+from .api import NAME
 
 from .application.cleaning import (
     DEFAULT_CLEANER_VERSION,
@@ -261,16 +263,17 @@ def main(argv: list[str] | None = None) -> int:
         database = db.Database(dsn)
         try:
             store = open_object_store(objects, read_only=True)
-            summary = run_micro_arbitration_v3(
-                database,
-                store,
-                args.packs,
-                proposer,
-                snapshot_ids=target_sids,
-                max_snapshots=limit,
-                dry_run=args.dry_run,
-                daily_token_budget=budget,
-            )
+            with reqctx.use(reqctx.service(NAME)):
+                summary = run_micro_arbitration_v3(
+                    database,
+                    store,
+                    args.packs,
+                    proposer,
+                    snapshot_ids=target_sids,
+                    max_snapshots=limit,
+                    dry_run=args.dry_run,
+                    daily_token_budget=budget,
+                )
         finally:
             database.close()
         print(json.dumps(summary, ensure_ascii=False))
