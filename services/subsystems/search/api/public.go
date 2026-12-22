@@ -78,14 +78,17 @@ type PublicQuery struct {
 	ProjectStages         []string   `json:"project_stages,omitempty"`
 	ExcludeProjectStages  []string   `json:"exclude_project_stages,omitempty"`
 	Buyer                 string     `json:"buyer,omitempty"`
+	Buyers                []string   `json:"buyers,omitempty"`
 	Agency                string     `json:"agency,omitempty"`
 	ProjectOwner          string     `json:"project_owner,omitempty"`
 	Winner                string     `json:"winner,omitempty"`
+	Winners               []string   `json:"winners,omitempty"`
 	ConsortiumRole        string     `json:"consortium_role,omitempty"`
 	Candidate             string     `json:"candidate,omitempty"`
 	SingleSourceSupplier  string     `json:"single_source_supplier,omitempty"`
 	FundingSource         string     `json:"funding_source,omitempty"`
 	Brand                 string     `json:"brand,omitempty"`
+	Brands                []string   `json:"brands,omitempty"`
 	Requirement           string     `json:"requirement,omitempty"`
 	SMEPolicy             string     `json:"sme_policy,omitempty"`
 	Tag                   string     `json:"tag,omitempty"`
@@ -355,11 +358,12 @@ type PublicAmountStats struct {
 }
 
 type PublicAnalyticsBucket struct {
-	Value        string  `json:"value"`
-	Label        string  `json:"label,omitempty"`
-	NoticeCount  int64   `json:"notice_count"`
-	ProjectCount int64   `json:"project_count"`
-	AmountSumCNY float64 `json:"amount_sum_cny"`
+	Value               string           `json:"value"`
+	Label               string           `json:"label,omitempty"`
+	NoticeCount         int64            `json:"notice_count"`
+	ProjectCount        int64            `json:"project_count"`
+	AmountSumCNY        float64          `json:"amount_sum_cny"`
+	AttributionBasisMix map[string]int64 `json:"attribution_basis_mix,omitempty"`
 }
 
 type PublicAnalyticsTrendPoint struct {
@@ -382,9 +386,10 @@ type PublicAnalyticsResponse struct {
 	TopBuyers           []PublicAnalyticsBucket     `json:"top_buyers,omitempty"`
 	TopWinners          []PublicAnalyticsBucket     `json:"top_winners,omitempty"`
 	TopCandidates       []PublicAnalyticsBucket     `json:"top_candidates,omitempty"`
-	TopAgencies         []PublicAnalyticsBucket     `json:"top_agencies,omitempty"`
-	TopBrands           []PublicAnalyticsBucket     `json:"top_brands,omitempty"`
-	TopProvinces        []PublicAnalyticsBucket     `json:"top_provinces,omitempty"`
+	TopAgencies          []PublicAnalyticsBucket     `json:"top_agencies,omitempty"`
+	TopBrands            []PublicAnalyticsBucket     `json:"top_brands,omitempty"`
+	TopBrandsMethodology string                      `json:"top_brands_methodology,omitempty"`
+	TopProvinces         []PublicAnalyticsBucket     `json:"top_provinces,omitempty"`
 	TopCities           []PublicAnalyticsBucket     `json:"top_cities,omitempty"`
 	TopCategories       []PublicAnalyticsBucket     `json:"top_categories,omitempty"`
 	TopSemanticTags     []PublicAnalyticsBucket     `json:"top_semantic_tags,omitempty"`

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Protocol, Callable
+from typing import Protocol, runtime_checkable, Callable
 
 NAME = "evidence"
 
@@ -32,6 +32,13 @@ class Revision:
     published_on: date | None = None
 
 
+@runtime_checkable
+class SnapshotURLReader(Protocol):
+    """Optional lightweight source_url lookup without loading document store bytes."""
+
+    def snapshot_source_url(self, snapshot_ref: str, *, deadline=None) -> str | None: ...
+
+
 class Extractions(Protocol):
     """解析修订的读取。修订不可变；不存在时返回 None。"""
 
@@ -51,6 +58,7 @@ class ResolvedEvidence:
     context: str | None = None
     derivation: dict | None = None
     source_url: str | None = None
+    record_key: str | None = None
 
 
 @dataclass(frozen=True)

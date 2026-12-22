@@ -229,7 +229,14 @@ func TestPublicSearchAuthenticatedRoute(t *testing.T) {
 	var callsMu sync.Mutex
 	calls := make(map[string][]int64)
 	read := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		checkSearchFixtureContext(t, r.Context())
+		if r.URL.Path == "/internal/v1/data/capabilities" {
+			rc, ok := reqctx.From(r.Context())
+			if !ok || rc.Principal.Kind != "service" || rc.Principal.ID != "svc:"+publicSearchAPI || rc.Purpose != "monitoring" {
+				t.Errorf("capabilities outbound reqctx = %+v (ok=%v)", rc, ok)
+			}
+		} else {
+			checkSearchFixtureContext(t, r.Context())
+		}
 		switch r.URL.Path {
 		case "/internal/v1/data/capabilities":
 			if ownerMode.Load() == "unexpected-peer" {

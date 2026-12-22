@@ -131,7 +131,7 @@ COMMIT;
 BEGIN;
 GRANT USAGE ON SCHEMA public TO mq_data_api_evd_ro, mq_search_export_evd_ro, mq_evidence_assess_ro;
 GRANT SELECT (receipt_seq, event_id, source_id, envelope) ON public.evd_pending_live_events TO mq_evidence_assess_ro;
-GRANT SELECT ON public.evd_snapshots, public.evd_grouped_observations, public.evd_evidence_refs,
+GRANT SELECT ON public.evd_snapshots, public.evd_snapshot_attachments, public.evd_grouped_observations, public.evd_evidence_refs,
     public.evd_requirement_sets TO mq_data_api_evd_ro, mq_search_export_evd_ro;
 GRANT SELECT (snapshot_id, is_anchor, event) ON public.evd_browser_observations
     TO mq_data_api_evd_ro, mq_search_export_evd_ro;

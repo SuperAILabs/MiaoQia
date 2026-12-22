@@ -257,6 +257,7 @@ type NoticeDetail struct {
 	ProcurementProjectID string         `json:"procurement_project_id,omitempty"`
 	Basis                Basis          `json:"basis"`
 	AsOf                 *time.Time     `json:"as_of,omitempty"`
+	SourceURL            string         `json:"source_url,omitempty"`
 	Notice               map[string]any `json:"notice"`
 	Meter                Meter          `json:"meter"`
 	Watermark            Watermark      `json:"watermark"`
@@ -539,6 +540,7 @@ func (s *Service) GetNotice(ctx context.Context, noticeID, viewName, key string)
 		Version:              int64(n.Version),
 		ProcurementProjectID: n.ProjectID,
 		Basis:                basisOut(v.basis),
+		SourceURL:            n.SourceURL,
 		Notice:               n.Notice,
 		Meter:                *m,
 		Watermark:            Watermark{TenantID: v.rc.Tenant, Member: v.rc.Principal.ID, IssuedAt: s.now()},

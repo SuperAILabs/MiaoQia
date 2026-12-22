@@ -32,6 +32,7 @@ var (
 	taxEvaluationMethods     map[string]string
 	taxProjectStages         map[string]string
 	taxSubjectAliases        map[string]string
+	taxSubjectLabels         map[string]string
 	taxSubjectSpecs          []compiledSubjectSpec
 	taxSpecByCode            map[string]compiledSubjectSpec
 	taxDisqReasonRe          *regexp.Regexp
@@ -158,6 +159,7 @@ func initTaxonomy(b *contractcanon.Bundle) {
 	taxEvaluationMethods = buildCIMap(t.EvaluationMethods.Aliases)
 	taxProjectStages = buildCIMap(t.ProjectStages.Aliases)
 	taxSubjectAliases = buildCIMap(t.SubjectCategories.Aliases)
+	taxSubjectLabels = t.SubjectCategories.Labels
 
 	taxSubjectSpecs = make([]compiledSubjectSpec, 0, len(t.SubjectCategories.Specs))
 	taxSpecByCode = make(map[string]compiledSubjectSpec, len(t.SubjectCategories.Specs))
@@ -344,6 +346,11 @@ func MapProcurementCategory(raw string) string {
 func MapSubjectCategory(raw string) string {
 	ensureInit()
 	return mapScalar(raw, taxSubjectAliases)
+}
+
+func SubjectCategoryCodeLabel(code string) string {
+	ensureInit()
+	return taxSubjectLabels[strings.TrimSpace(code)]
 }
 
 func MapMethod(raw string) string {

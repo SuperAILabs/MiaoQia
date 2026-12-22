@@ -1261,6 +1261,8 @@ const (
 	AwardItemSearchRequestSortPublishedDesc AwardItemSearchRequestSort = "published_desc"
 	AwardItemSearchRequestSortUnitPriceAsc  AwardItemSearchRequestSort = "unit_price_asc"
 	AwardItemSearchRequestSortUnitPriceDesc AwardItemSearchRequestSort = "unit_price_desc"
+	AwardItemSearchRequestSortPriceAsc      AwardItemSearchRequestSort = "price_asc"
+	AwardItemSearchRequestSortPriceDesc     AwardItemSearchRequestSort = "price_desc"
 )
 
 // AllValues returns all AwardItemSearchRequestSort values.
@@ -1269,6 +1271,8 @@ func (AwardItemSearchRequestSort) AllValues() []AwardItemSearchRequestSort {
 		AwardItemSearchRequestSortPublishedDesc,
 		AwardItemSearchRequestSortUnitPriceAsc,
 		AwardItemSearchRequestSortUnitPriceDesc,
+		AwardItemSearchRequestSortPriceAsc,
+		AwardItemSearchRequestSortPriceDesc,
 	}
 }
 
@@ -1280,6 +1284,10 @@ func (s AwardItemSearchRequestSort) MarshalText() ([]byte, error) {
 	case AwardItemSearchRequestSortUnitPriceAsc:
 		return []byte(s), nil
 	case AwardItemSearchRequestSortUnitPriceDesc:
+		return []byte(s), nil
+	case AwardItemSearchRequestSortPriceAsc:
+		return []byte(s), nil
+	case AwardItemSearchRequestSortPriceDesc:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -1297,6 +1305,12 @@ func (s *AwardItemSearchRequestSort) UnmarshalText(data []byte) error {
 		return nil
 	case AwardItemSearchRequestSortUnitPriceDesc:
 		*s = AwardItemSearchRequestSortUnitPriceDesc
+		return nil
+	case AwardItemSearchRequestSortPriceAsc:
+		*s = AwardItemSearchRequestSortPriceAsc
+		return nil
+	case AwardItemSearchRequestSortPriceDesc:
+		*s = AwardItemSearchRequestSortPriceDesc
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -3693,6 +3707,7 @@ type NoticeDetail struct {
 	ProcurementProjectID OptString          `json:"procurement_project_id"`
 	Basis                Basis              `json:"basis"`
 	AsOf                 OptDateTime        `json:"as_of"`
+	SourceURL            OptString          `json:"source_url"`
 	Notice               NoticeDetailNotice `json:"notice"`
 	Meter                MeterReceipt       `json:"meter"`
 	Watermark            Watermark          `json:"watermark"`
@@ -3721,6 +3736,11 @@ func (s *NoticeDetail) GetBasis() Basis {
 // GetAsOf returns the value of AsOf.
 func (s *NoticeDetail) GetAsOf() OptDateTime {
 	return s.AsOf
+}
+
+// GetSourceURL returns the value of SourceURL.
+func (s *NoticeDetail) GetSourceURL() OptString {
+	return s.SourceURL
 }
 
 // GetNotice returns the value of Notice.
@@ -3761,6 +3781,11 @@ func (s *NoticeDetail) SetBasis(val Basis) {
 // SetAsOf sets the value of AsOf.
 func (s *NoticeDetail) SetAsOf(val OptDateTime) {
 	s.AsOf = val
+}
+
+// SetSourceURL sets the value of SourceURL.
+func (s *NoticeDetail) SetSourceURL(val OptString) {
+	s.SourceURL = val
 }
 
 // SetNotice sets the value of Notice.

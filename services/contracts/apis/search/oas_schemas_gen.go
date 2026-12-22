@@ -578,6 +578,52 @@ func (o OptInt64) Or(d int64) int64 {
 	return d
 }
 
+// NewOptPublicAnalyticsBucketAttributionBasisMix returns new OptPublicAnalyticsBucketAttributionBasisMix with value set to v.
+func NewOptPublicAnalyticsBucketAttributionBasisMix(v PublicAnalyticsBucketAttributionBasisMix) OptPublicAnalyticsBucketAttributionBasisMix {
+	return OptPublicAnalyticsBucketAttributionBasisMix{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptPublicAnalyticsBucketAttributionBasisMix is optional PublicAnalyticsBucketAttributionBasisMix.
+type OptPublicAnalyticsBucketAttributionBasisMix struct {
+	Value PublicAnalyticsBucketAttributionBasisMix
+	Set   bool
+}
+
+// IsSet returns true if OptPublicAnalyticsBucketAttributionBasisMix was set.
+func (o OptPublicAnalyticsBucketAttributionBasisMix) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptPublicAnalyticsBucketAttributionBasisMix) Reset() {
+	var v PublicAnalyticsBucketAttributionBasisMix
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptPublicAnalyticsBucketAttributionBasisMix) SetTo(v PublicAnalyticsBucketAttributionBasisMix) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptPublicAnalyticsBucketAttributionBasisMix) Get() (v PublicAnalyticsBucketAttributionBasisMix, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptPublicAnalyticsBucketAttributionBasisMix) Or(d PublicAnalyticsBucketAttributionBasisMix) PublicAnalyticsBucketAttributionBasisMix {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptPublicAnalyticsRequestAmountField returns new OptPublicAnalyticsRequestAmountField with value set to v.
 func NewOptPublicAnalyticsRequestAmountField(v PublicAnalyticsRequestAmountField) OptPublicAnalyticsRequestAmountField {
 	return OptPublicAnalyticsRequestAmountField{
@@ -2010,11 +2056,12 @@ func (s *PublicAmountStats) SetP90Cny(val OptFloat64) {
 
 // Ref: #/components/schemas/PublicAnalyticsBucket
 type PublicAnalyticsBucket struct {
-	Value        string    `json:"value"`
-	Label        OptString `json:"label"`
-	NoticeCount  int64     `json:"notice_count"`
-	ProjectCount int64     `json:"project_count"`
-	AmountSumCny float64   `json:"amount_sum_cny"`
+	Value               string                                      `json:"value"`
+	Label               OptString                                   `json:"label"`
+	NoticeCount         int64                                       `json:"notice_count"`
+	ProjectCount        int64                                       `json:"project_count"`
+	AmountSumCny        float64                                     `json:"amount_sum_cny"`
+	AttributionBasisMix OptPublicAnalyticsBucketAttributionBasisMix `json:"attribution_basis_mix"`
 }
 
 // GetValue returns the value of Value.
@@ -2042,6 +2089,11 @@ func (s *PublicAnalyticsBucket) GetAmountSumCny() float64 {
 	return s.AmountSumCny
 }
 
+// GetAttributionBasisMix returns the value of AttributionBasisMix.
+func (s *PublicAnalyticsBucket) GetAttributionBasisMix() OptPublicAnalyticsBucketAttributionBasisMix {
+	return s.AttributionBasisMix
+}
+
 // SetValue sets the value of Value.
 func (s *PublicAnalyticsBucket) SetValue(val string) {
 	s.Value = val
@@ -2065,6 +2117,22 @@ func (s *PublicAnalyticsBucket) SetProjectCount(val int64) {
 // SetAmountSumCny sets the value of AmountSumCny.
 func (s *PublicAnalyticsBucket) SetAmountSumCny(val float64) {
 	s.AmountSumCny = val
+}
+
+// SetAttributionBasisMix sets the value of AttributionBasisMix.
+func (s *PublicAnalyticsBucket) SetAttributionBasisMix(val OptPublicAnalyticsBucketAttributionBasisMix) {
+	s.AttributionBasisMix = val
+}
+
+type PublicAnalyticsBucketAttributionBasisMix map[string]int64
+
+func (s *PublicAnalyticsBucketAttributionBasisMix) init() PublicAnalyticsBucketAttributionBasisMix {
+	m := *s
+	if m == nil {
+		m = map[string]int64{}
+		*s = m
+	}
+	return m
 }
 
 // Ref: #/components/schemas/PublicAnalyticsRequest
@@ -2432,6 +2500,9 @@ type PublicAnalyticsRequestQuery struct {
 	SingleSourceSupplier OptString                                    `json:"single_source_supplier"`
 	FundingSource        OptString                                    `json:"funding_source"`
 	Brand                OptString                                    `json:"brand"`
+	Brands               []string                                     `json:"brands"`
+	Buyers               []string                                     `json:"buyers"`
+	Winners              []string                                     `json:"winners"`
 	Requirement          OptString                                    `json:"requirement"`
 	SmePolicy            OptString                                    `json:"sme_policy"`
 	Tag                  OptString                                    `json:"tag"`
@@ -2626,6 +2697,21 @@ func (s *PublicAnalyticsRequestQuery) GetFundingSource() OptString {
 // GetBrand returns the value of Brand.
 func (s *PublicAnalyticsRequestQuery) GetBrand() OptString {
 	return s.Brand
+}
+
+// GetBrands returns the value of Brands.
+func (s *PublicAnalyticsRequestQuery) GetBrands() []string {
+	return s.Brands
+}
+
+// GetBuyers returns the value of Buyers.
+func (s *PublicAnalyticsRequestQuery) GetBuyers() []string {
+	return s.Buyers
+}
+
+// GetWinners returns the value of Winners.
+func (s *PublicAnalyticsRequestQuery) GetWinners() []string {
+	return s.Winners
 }
 
 // GetRequirement returns the value of Requirement.
@@ -2921,6 +3007,21 @@ func (s *PublicAnalyticsRequestQuery) SetFundingSource(val OptString) {
 // SetBrand sets the value of Brand.
 func (s *PublicAnalyticsRequestQuery) SetBrand(val OptString) {
 	s.Brand = val
+}
+
+// SetBrands sets the value of Brands.
+func (s *PublicAnalyticsRequestQuery) SetBrands(val []string) {
+	s.Brands = val
+}
+
+// SetBuyers sets the value of Buyers.
+func (s *PublicAnalyticsRequestQuery) SetBuyers(val []string) {
+	s.Buyers = val
+}
+
+// SetWinners sets the value of Winners.
+func (s *PublicAnalyticsRequestQuery) SetWinners(val []string) {
+	s.Winners = val
 }
 
 // SetRequirement sets the value of Requirement.
@@ -3220,22 +3321,23 @@ type PublicAnalyticsResponse struct {
 	RankBy PublicAnalyticsResponseRankBy `json:"rank_by"`
 	// Auto selects cluster_rep (or stage_rep/budget_active by filter/amount_field); project forces
 	// cluster_rep; stage forces stage_rep; raw disables deduplication.
-	DedupMode           OptPublicAnalyticsResponseDedupMode `json:"dedup_mode"`
-	AmountStats         PublicAmountStats                   `json:"amount_stats"`
-	CoverageContext     OptPublicCoverageContext            `json:"coverage_context"`
-	TopBuyers           []PublicAnalyticsBucket             `json:"top_buyers"`
-	TopWinners          []PublicAnalyticsBucket             `json:"top_winners"`
-	TopCandidates       []PublicAnalyticsBucket             `json:"top_candidates"`
-	TopAgencies         []PublicAnalyticsBucket             `json:"top_agencies"`
-	TopBrands           []PublicAnalyticsBucket             `json:"top_brands"`
-	TopProvinces        []PublicAnalyticsBucket             `json:"top_provinces"`
-	TopCities           []PublicAnalyticsBucket             `json:"top_cities"`
-	TopCategories       []PublicAnalyticsBucket             `json:"top_categories"`
-	TopSemanticTags     []PublicAnalyticsBucket             `json:"top_semantic_tags"`
-	StageBreakdown      []PublicAnalyticsBucket             `json:"stage_breakdown"`
-	NoticeTypeBreakdown []PublicAnalyticsBucket             `json:"notice_type_breakdown"`
-	TopMethods          []PublicAnalyticsBucket             `json:"top_methods"`
-	Trend               []PublicAnalyticsTrendPoint         `json:"trend"`
+	DedupMode            OptPublicAnalyticsResponseDedupMode `json:"dedup_mode"`
+	AmountStats          PublicAmountStats                   `json:"amount_stats"`
+	CoverageContext      OptPublicCoverageContext            `json:"coverage_context"`
+	TopBuyers            []PublicAnalyticsBucket             `json:"top_buyers"`
+	TopWinners           []PublicAnalyticsBucket             `json:"top_winners"`
+	TopCandidates        []PublicAnalyticsBucket             `json:"top_candidates"`
+	TopAgencies          []PublicAnalyticsBucket             `json:"top_agencies"`
+	TopBrands            []PublicAnalyticsBucket             `json:"top_brands"`
+	TopBrandsMethodology OptString                           `json:"top_brands_methodology"`
+	TopProvinces         []PublicAnalyticsBucket             `json:"top_provinces"`
+	TopCities            []PublicAnalyticsBucket             `json:"top_cities"`
+	TopCategories        []PublicAnalyticsBucket             `json:"top_categories"`
+	TopSemanticTags      []PublicAnalyticsBucket             `json:"top_semantic_tags"`
+	StageBreakdown       []PublicAnalyticsBucket             `json:"stage_breakdown"`
+	NoticeTypeBreakdown  []PublicAnalyticsBucket             `json:"notice_type_breakdown"`
+	TopMethods           []PublicAnalyticsBucket             `json:"top_methods"`
+	Trend                []PublicAnalyticsTrendPoint         `json:"trend"`
 }
 
 // GetIndexedAsOf returns the value of IndexedAsOf.
@@ -3306,6 +3408,11 @@ func (s *PublicAnalyticsResponse) GetTopAgencies() []PublicAnalyticsBucket {
 // GetTopBrands returns the value of TopBrands.
 func (s *PublicAnalyticsResponse) GetTopBrands() []PublicAnalyticsBucket {
 	return s.TopBrands
+}
+
+// GetTopBrandsMethodology returns the value of TopBrandsMethodology.
+func (s *PublicAnalyticsResponse) GetTopBrandsMethodology() OptString {
+	return s.TopBrandsMethodology
 }
 
 // GetTopProvinces returns the value of TopProvinces.
@@ -3416,6 +3523,11 @@ func (s *PublicAnalyticsResponse) SetTopAgencies(val []PublicAnalyticsBucket) {
 // SetTopBrands sets the value of TopBrands.
 func (s *PublicAnalyticsResponse) SetTopBrands(val []PublicAnalyticsBucket) {
 	s.TopBrands = val
+}
+
+// SetTopBrandsMethodology sets the value of TopBrandsMethodology.
+func (s *PublicAnalyticsResponse) SetTopBrandsMethodology(val OptString) {
+	s.TopBrandsMethodology = val
 }
 
 // SetTopProvinces sets the value of TopProvinces.
@@ -5064,6 +5176,9 @@ type PublicSearchRequestQuery struct {
 	SingleSourceSupplier OptString                                 `json:"single_source_supplier"`
 	FundingSource        OptString                                 `json:"funding_source"`
 	Brand                OptString                                 `json:"brand"`
+	Brands               []string                                  `json:"brands"`
+	Buyers               []string                                  `json:"buyers"`
+	Winners              []string                                  `json:"winners"`
 	Requirement          OptString                                 `json:"requirement"`
 	SmePolicy            OptString                                 `json:"sme_policy"`
 	Tag                  OptString                                 `json:"tag"`
@@ -5258,6 +5373,21 @@ func (s *PublicSearchRequestQuery) GetFundingSource() OptString {
 // GetBrand returns the value of Brand.
 func (s *PublicSearchRequestQuery) GetBrand() OptString {
 	return s.Brand
+}
+
+// GetBrands returns the value of Brands.
+func (s *PublicSearchRequestQuery) GetBrands() []string {
+	return s.Brands
+}
+
+// GetBuyers returns the value of Buyers.
+func (s *PublicSearchRequestQuery) GetBuyers() []string {
+	return s.Buyers
+}
+
+// GetWinners returns the value of Winners.
+func (s *PublicSearchRequestQuery) GetWinners() []string {
+	return s.Winners
 }
 
 // GetRequirement returns the value of Requirement.
@@ -5553,6 +5683,21 @@ func (s *PublicSearchRequestQuery) SetFundingSource(val OptString) {
 // SetBrand sets the value of Brand.
 func (s *PublicSearchRequestQuery) SetBrand(val OptString) {
 	s.Brand = val
+}
+
+// SetBrands sets the value of Brands.
+func (s *PublicSearchRequestQuery) SetBrands(val []string) {
+	s.Brands = val
+}
+
+// SetBuyers sets the value of Buyers.
+func (s *PublicSearchRequestQuery) SetBuyers(val []string) {
+	s.Buyers = val
+}
+
+// SetWinners sets the value of Winners.
+func (s *PublicSearchRequestQuery) SetWinners(val []string) {
+	s.Winners = val
 }
 
 // SetRequirement sets the value of Requirement.

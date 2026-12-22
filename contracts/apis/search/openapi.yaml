@@ -275,6 +275,9 @@ components:
             single_source_supplier: *queryString
             funding_source: *queryString
             brand: *queryString
+            brands: *queryStringList
+            buyers: *queryStringList
+            winners: *queryStringList
             requirement: *queryString
             sme_policy: *queryString
             tag: *queryString
@@ -521,6 +524,9 @@ components:
         notice_count: {type: integer, format: int64, minimum: 0}
         project_count: {type: integer, format: int64, minimum: 0}
         amount_sum_cny: *nonNegNumber
+        attribution_basis_mix:
+          type: object
+          additionalProperties: {type: integer, format: int64, minimum: 0}
     PublicAnalyticsTrendPoint:
       type: object
       additionalProperties: false
@@ -552,6 +558,7 @@ components:
         top_candidates: *analyticsBuckets
         top_agencies: *analyticsBuckets
         top_brands: *analyticsBuckets
+        top_brands_methodology: {type: string, maxLength: 128}
         top_provinces: *analyticsBuckets
         top_cities: *analyticsBuckets
         top_categories: *analyticsBuckets

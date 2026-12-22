@@ -3354,6 +3354,7 @@ type EvidenceReadEvidence struct {
 	Locator    NilEvidenceReadEvidenceLocator `json:"locator"`
 	Snippet    NilString                      `json:"snippet"`
 	Context    NilString                      `json:"context"`
+	RecordKey  OptNilString                   `json:"record_key"`
 	// 当前 listener 只装配文档证据。.
 	Derivation  struct{}     `json:"derivation"`
 	ObjectID    OptNilString `json:"object_id"`
@@ -3406,6 +3407,11 @@ func (s *EvidenceReadEvidence) GetSnippet() NilString {
 // GetContext returns the value of Context.
 func (s *EvidenceReadEvidence) GetContext() NilString {
 	return s.Context
+}
+
+// GetRecordKey returns the value of RecordKey.
+func (s *EvidenceReadEvidence) GetRecordKey() OptNilString {
+	return s.RecordKey
 }
 
 // GetDerivation returns the value of Derivation.
@@ -3481,6 +3487,11 @@ func (s *EvidenceReadEvidence) SetSnippet(val NilString) {
 // SetContext sets the value of Context.
 func (s *EvidenceReadEvidence) SetContext(val NilString) {
 	s.Context = val
+}
+
+// SetRecordKey sets the value of RecordKey.
+func (s *EvidenceReadEvidence) SetRecordKey(val OptNilString) {
+	s.RecordKey = val
 }
 
 // SetDerivation sets the value of Derivation.
@@ -4296,6 +4307,7 @@ type FactRead struct {
 	Fact            Fact                  `json:"fact"`
 	ProjectLink     OptFactProjectLink    `json:"project_link"`
 	NoticeTemporal  OptFactNoticeTemporal `json:"notice_temporal"`
+	SourceURL       OptNilString          `json:"source_url"`
 	RelatedProjects []RelatedProjectItem  `json:"related_projects"`
 }
 
@@ -4317,6 +4329,11 @@ func (s *FactRead) GetProjectLink() OptFactProjectLink {
 // GetNoticeTemporal returns the value of NoticeTemporal.
 func (s *FactRead) GetNoticeTemporal() OptFactNoticeTemporal {
 	return s.NoticeTemporal
+}
+
+// GetSourceURL returns the value of SourceURL.
+func (s *FactRead) GetSourceURL() OptNilString {
+	return s.SourceURL
 }
 
 // GetRelatedProjects returns the value of RelatedProjects.
@@ -4342,6 +4359,11 @@ func (s *FactRead) SetProjectLink(val OptFactProjectLink) {
 // SetNoticeTemporal sets the value of NoticeTemporal.
 func (s *FactRead) SetNoticeTemporal(val OptFactNoticeTemporal) {
 	s.NoticeTemporal = val
+}
+
+// SetSourceURL sets the value of SourceURL.
+func (s *FactRead) SetSourceURL(val OptNilString) {
+	s.SourceURL = val
 }
 
 // SetRelatedProjects sets the value of RelatedProjects.

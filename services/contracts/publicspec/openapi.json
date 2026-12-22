@@ -470,7 +470,9 @@
             "enum": [
               "published_desc",
               "unit_price_asc",
-              "unit_price_desc"
+              "unit_price_desc",
+              "price_asc",
+              "price_desc"
             ],
             "type": "string"
           },
@@ -1597,6 +1599,10 @@
             "pattern": "^pp_[0-9A-HJKMNP-TV-Z]{26}$",
             "type": "string"
           },
+          "source_url": {
+            "maxLength": 2048,
+            "type": "string"
+          },
           "version": {
             "format": "int64",
             "minimum": 1,
@@ -2072,6 +2078,14 @@
             "minimum": 0,
             "type": "number"
           },
+          "attribution_basis_mix": {
+            "additionalProperties": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "object"
+          },
           "label": {
             "maxLength": 512,
             "minLength": 1,
@@ -2158,9 +2172,27 @@
                 "maxLength": 512,
                 "type": "string"
               },
+              "brands": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
               "buyer": {
                 "maxLength": 512,
                 "type": "string"
+              },
+              "buyers": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
               },
               "candidate": {
                 "maxLength": 512,
@@ -2487,6 +2519,15 @@
               "winner": {
                 "maxLength": 512,
                 "type": "string"
+              },
+              "winners": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
               }
             },
             "type": "object"
@@ -2589,6 +2630,10 @@
             },
             "maxItems": 100,
             "type": "array"
+          },
+          "top_brands_methodology": {
+            "maxLength": 128,
+            "type": "string"
           },
           "top_buyers": {
             "items": {
@@ -3267,9 +3312,27 @@
                 "maxLength": 512,
                 "type": "string"
               },
+              "brands": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
+              },
               "buyer": {
                 "maxLength": 512,
                 "type": "string"
+              },
+              "buyers": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
               },
               "candidate": {
                 "maxLength": 512,
@@ -3596,6 +3659,15 @@
               "winner": {
                 "maxLength": 512,
                 "type": "string"
+              },
+              "winners": {
+                "items": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array"
               }
             },
             "type": "object"
@@ -5531,7 +5603,7 @@
             "name": "role",
             "required": false,
             "schema": {
-              "pattern": "^ROLE-[A-Z]+$",
+              "pattern": "^[A-Za-z_-]{2,32}$",
               "type": "string"
             }
           },

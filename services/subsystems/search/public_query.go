@@ -168,6 +168,37 @@ func openSearchSort(sort api.PublicSort, groupBy api.PublicGroupBy) []any {
 	}
 }
 
+func mergeSingleAndPlural(single string, plural []string) []string {
+	out := make([]string, 0, 1+len(plural))
+	seen := make(map[string]bool, 1+len(plural))
+	add := func(v string) {
+		t := strings.TrimSpace(v)
+		if t == "" || seen[t] {
+			return
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	if single != "" {
+		add(single)
+	}
+	for _, p := range plural {
+		add(p)
+	}
+	return out
+}
+
+func buildMultiFilterClause(vals []string, fn func(string) any) any {
+	if len(vals) == 1 {
+		return fn(vals[0])
+	}
+	should := make([]any, 0, len(vals))
+	for _, v := range vals {
+		should = append(should, fn(v))
+	}
+	return map[string]any{"bool": map[string]any{"should": should, "minimum_should_match": 1}}
+}
+
 func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSources ...[]string) map[string]any {
 	filters := []any{term("withdrawn", false)}
 	forcesNoticeKind := (defaultNoticeKind || len(q.ExcludeProjectStages) > 0 || len(q.ExcludeCategories) > 0 || len(q.ExcludeMethods) > 0 || q.ConsortiumRole != "" || q.SMEReserved != nil || q.ExcludeSMEReserved != nil) && q.Kind == ""
@@ -317,8 +348,10 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 			}
 		}
 	}
-	if q.Buyer != "" {
-		must = append(must, buildOrgFilterClause("buyer", q.Buyer))
+	if buyers := mergeSingleAndPlural(q.Buyer, q.Buyers); len(buyers) > 0 {
+		must = append(must, buildMultiFilterClause(buyers, func(v string) any {
+			return buildOrgFilterClause("buyer", v)
+		}))
 	}
 	for _, field := range []struct{ name, value string }{
 		{"agency", q.Agency},
@@ -339,8 +372,10 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 			}})
 		}
 	}
-	if q.Brand != "" {
-		must = append(must, buildBrandFilterClause(q.Brand))
+	if brands := mergeSingleAndPlural(q.Brand, q.Brands); len(brands) > 0 {
+		must = append(must, buildMultiFilterClause(brands, func(v string) any {
+			return buildBrandFilterClause(v)
+		}))
 	}
 	if q.Requirement != "" {
 		// Align OpenSearch with authority's contiguous substring semantics (cjkTokensMatchAny)
@@ -349,18 +384,23 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 			must = append(must, map[string]any{"match_phrase": map[string]any{"requirements": tok}})
 		}
 	}
+	winners := mergeSingleAndPlural(q.Winner, q.Winners)
 	if q.ConsortiumRole != "" {
 		nestedFilter := []any{term("winner_entries.consortium_role", q.ConsortiumRole)}
 		nestedBool := map[string]any{"filter": nestedFilter}
-		if q.Winner != "" {
-			nestedBool["must"] = buildOrgFilterClause("winner_entries.winner_name", q.Winner)
+		if len(winners) > 0 {
+			nestedBool["must"] = buildMultiFilterClause(winners, func(v string) any {
+				return buildOrgFilterClause("winner_entries.winner_name", v)
+			})
 		}
 		filters = append(filters, map[string]any{"nested": map[string]any{
 			"path":  "winner_entries",
 			"query": map[string]any{"bool": nestedBool},
 		}})
-	} else if q.Winner != "" {
-		must = append(must, buildOrgFilterClause("winners", q.Winner))
+	} else if len(winners) > 0 {
+		must = append(must, buildMultiFilterClause(winners, func(v string) any {
+			return buildOrgFilterClause("winners", v)
+		}))
 	}
 	if q.Candidate != "" {
 		must = append(must, buildOrgFilterClause("candidates", q.Candidate))
@@ -410,7 +450,7 @@ func facetPrecisionThreshold(q api.PublicQuery, field string) int {
 	}
 	if q.ProjectID != "" || q.Identifier != "" || q.Text != "" ||
 		len(q.KeywordsAny) > 0 || len(q.KeywordsAll) > 0 || len(q.TitleKeywords) > 0 ||
-		q.Buyer != "" || q.Winner != "" || q.Candidate != "" || q.Brand != "" ||
+		q.Buyer != "" || len(q.Buyers) > 0 || q.Winner != "" || len(q.Winners) > 0 || q.Candidate != "" || q.Brand != "" || len(q.Brands) > 0 ||
 		q.Agency != "" || q.ProjectOwner != "" || q.SingleSourceSupplier != "" ||
 		q.Region != "" || len(q.Regions) == 1 ||
 		q.SMEReserved != nil || q.ExcludeSMEReserved != nil ||
@@ -1053,6 +1093,15 @@ func trimPublicQuery(q api.PublicQuery) api.PublicQuery {
 	q.SingleSourceSupplier = strings.TrimSpace(q.SingleSourceSupplier)
 	q.FundingSource = strings.TrimSpace(q.FundingSource)
 	q.Brand = strings.TrimSpace(q.Brand)
+	for _, sp := range []*[]string{&q.Brands, &q.Buyers, &q.Winners} {
+		if len(*sp) > 0 {
+			trimmed := make([]string, len(*sp))
+			for i, s := range *sp {
+				trimmed[i] = strings.TrimSpace(s)
+			}
+			*sp = trimmed
+		}
+	}
 	q.Requirement = strings.TrimSpace(q.Requirement)
 	q.SMEPolicy = strings.TrimSpace(q.SMEPolicy)
 	q.Tag = strings.TrimSpace(q.Tag)
@@ -1257,6 +1306,7 @@ func validPublicQueryFilters(q api.PublicQuery) bool {
 	for _, list := range [][]string{
 		q.KeywordsAny, q.KeywordsAll, q.ExcludeKeywords, q.TitleKeywords,
 		q.Regions, q.NoticeTypes, q.ProcurementCategories,
+		q.Brands, q.Buyers, q.Winners,
 		q.Categories, q.ExcludeCategories, q.Methods, q.ExcludeMethods, q.TradingSystems, q.ProjectStages, q.ExcludeProjectStages, q.Tags, q.EvaluationMethods,
 	} {
 		if len(list) > maxPublicFilterItems {
@@ -1277,7 +1327,7 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 		!validPublicSortMode(request.Sort) ||
 		!validPublicGroupBy(request.GroupBy) ||
 		(request.GroupBy == api.PublicGroupByProject && q.Kind != "" && q.Kind != api.PublicNotice) ||
-		(q.ConsortiumRole != "" && q.Winner == "") {
+		(q.ConsortiumRole != "" && q.Winner == "" && len(q.Winners) == 0) {
 		return false
 	}
 	return validPublicQueryFilters(q)

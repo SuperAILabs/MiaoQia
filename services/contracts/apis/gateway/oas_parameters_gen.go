@@ -1637,7 +1637,7 @@ func decodeListSearchPresetsParams(args [0]string, argsEscaped bool, r *http.Req
 							MaxLengthSet:  false,
 							Email:         false,
 							Hostname:      false,
-							Regex:         regexMap["^ROLE-[A-Z]+$"],
+							Regex:         regexMap["^[A-Za-z_-]{2,32}$"],
 							MinNumeric:    0,
 							MinNumericSet: false,
 							MaxNumeric:    0,

@@ -26,6 +26,7 @@ var regexMap = map[string]ogenregex.Regexp{
 	"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$": ogenregex.MustCompile("^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$"),
 	"^[A-Za-z0-9_-]+$":                                        ogenregex.MustCompile("^[A-Za-z0-9_-]+$"),
 	"^[A-Za-z0-9_-]{16,128}$":                                 ogenregex.MustCompile("^[A-Za-z0-9_-]{16,128}$"),
+	"^[A-Za-z_-]{2,32}$":                                      ogenregex.MustCompile("^[A-Za-z_-]{2,32}$"),
 	"^[a-z]{2,3}_[0-9A-HJKMNP-TV-Z]{26}$":                     ogenregex.MustCompile("^[a-z]{2,3}_[0-9A-HJKMNP-TV-Z]{26}$"),
 	"^aiq_[0-9A-HJKMNP-TV-Z]{26}$":                            ogenregex.MustCompile("^aiq_[0-9A-HJKMNP-TV-Z]{26}$"),
 	"^ev_[0-9A-HJKMNP-TV-Z]{26}$":                             ogenregex.MustCompile("^ev_[0-9A-HJKMNP-TV-Z]{26}$"),

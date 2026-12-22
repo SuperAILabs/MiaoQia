@@ -171,6 +171,28 @@ func normalizePublicQuery(q searchapi.PublicQuery) (searchapi.PublicQuery, strin
 	q.Tag = strings.TrimSpace(q.Tag)
 	q.Tags = search.MapSliceAliases(q.Tags, nil)
 	q.Brand = search.NormalizeBrand(q.Brand)
+	if len(q.Brands) > 0 {
+		norm := make([]string, 0, len(q.Brands))
+		seen := make(map[string]bool, len(q.Brands))
+		for _, v := range q.Brands {
+			b := search.NormalizeBrand(v)
+			if b != "" && !seen[b] {
+				seen[b] = true
+				norm = append(norm, b)
+			}
+		}
+		q.Brands = norm
+	}
+	if len(q.Buyers) > 0 {
+		for i, v := range q.Buyers {
+			q.Buyers[i] = strings.TrimSpace(v)
+		}
+	}
+	if len(q.Winners) > 0 {
+		for i, v := range q.Winners {
+			q.Winners[i] = strings.TrimSpace(v)
+		}
+	}
 	switch strings.ToLower(strings.TrimSpace(q.ConsortiumRole)) {
 	case "牵头人", "牵头方", "主办方", "lead":
 		q.ConsortiumRole = "lead"
@@ -237,6 +259,8 @@ func normalizePublicAnalyticsRequest(req searchapi.PublicAnalyticsRequest) (sear
 	req.DedupMode = searchapi.PublicDedupMode(strings.ToLower(strings.TrimSpace(string(req.DedupMode))))
 	if req.DedupMode == "" {
 		req.DedupMode = searchapi.PublicDedupModeAuto
+	} else if req.DedupMode == "none" {
+		req.DedupMode = searchapi.PublicDedupModeRaw
 	}
 	return req, conflictDetail
 }

@@ -170,6 +170,7 @@ tier_a_brands:
   - canonical: 惠普
     aliases: [惠普, HP, HPE]
     strong_text_aliases: [惠普, HPE]
+    owner_orgs: [中国惠普有限公司]
   - canonical: 思科
     aliases: [思科, Cisco]
     strong_text_aliases: [思科, Cisco]

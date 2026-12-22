@@ -601,8 +601,64 @@ func isJunkOrgSurface(cleaned string) bool {
 			}
 		}
 	}
-	if runeCount > 80 && !orgEntityEndRe.MatchString(cleaned) {
+	hasEntityEnd := orgEntityEndRe.MatchString(cleaned)
+	if isSentenceFragmentOrg(cleaned, hasEntityEnd) {
 		return true
+	}
+	if runeCount > 80 && !hasEntityEnd {
+		return true
+	}
+	return false
+}
+
+var (
+	sentenceFragSuffixes = []string{
+		"联合体投标", "联合体参与投标", "联合体响应", "参加投标", "参与投标",
+		"参与本项目", "参加本项目", "的招标", "的采购", "的施工", "的监理",
+		"的投标", "的中标", "的成交", "的公告", "的公示", "的候选人",
+		"的投标人", "的供应商", "招标项目", "采购项目", "投标文件", "响应文件",
+	}
+	sentenceEntityMarkers = []string{
+		"有限公司", "有限责任公司", "股份有限公司", "研究院", "设计院", "研究所", "医院", "大学", "事务所",
+	}
+	sentenceTailTokens = []string{
+		"联合体投标", "参加", "参与", "负责", "承建", "组织", "进行", "组成",
+		"的招标", "的采购", "的施工", "招标", "投标", "中标", "成交", "报价",
+	}
+	sentenceLongTokens = []string{
+		"的招标", "的采购", "的施工", "联合体投标", "参加投标", "参与投标", "组成的", "关于", "以及",
+	}
+)
+
+func isSentenceFragmentOrg(cleaned string, hasEntityEnd bool) bool {
+	for _, suf := range sentenceFragSuffixes {
+		if strings.HasSuffix(cleaned, suf) {
+			return true
+		}
+	}
+	if !hasEntityEnd {
+		for _, mk := range sentenceEntityMarkers {
+			if idx := strings.Index(cleaned, mk); idx >= 0 {
+				tail := strings.TrimLeft(cleaned[idx+len(mk):], " ）)]】")
+				if utf8.RuneCountInString(tail) >= 4 {
+					for _, tok := range sentenceTailTokens {
+						if strings.Contains(tail, tok) {
+							return true
+						}
+					}
+				}
+			}
+		}
+		if utf8.RuneCountInString(cleaned) > 48 {
+			return true
+		}
+	}
+	if utf8.RuneCountInString(cleaned) > 28 {
+		for _, tok := range sentenceLongTokens {
+			if strings.Contains(cleaned, tok) {
+				return true
+			}
+		}
 	}
 	return false
 }

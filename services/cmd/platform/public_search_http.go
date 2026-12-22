@@ -256,6 +256,16 @@ func formatDecodeJSONError(err error) string {
 				return fmt.Sprintf("请求 JSON 无效: %s（提示：公共检索请使用 query.project_stage 或 query.project_stages，如 announced/awarded）", msg)
 			case "notice_types":
 				return fmt.Sprintf("请求 JSON 无效: %s（提示：单数/数组公告类型请按 OpenAPI 使用 query.notice_type 或 query.notice_types）", msg)
+			case "dedup_mode":
+				return fmt.Sprintf("请求 JSON 无效: %s（提示：公共检索请使用 group_by: project|none；dedup_mode 仅用于 /v1/search/analytics，支持 auto|project|stage|raw）", msg)
+			case "sort":
+				return fmt.Sprintf("请求 JSON 无效: %s（提示：聚合分析请使用 rank_by: count|projects|amount；检索接口支持 sort）", msg)
+			case "group_by":
+				return fmt.Sprintf("请求 JSON 无效: %s（提示：聚合分析请使用 dedup_mode: auto|project|stage|raw）", msg)
+			case "rank_by":
+				return fmt.Sprintf("请求 JSON 无效: %s（提示：公共检索请使用 sort: relevance|opportunity|research|urgent|high_value|published_desc|budget_desc|deadline_asc）", msg)
+			case "sections":
+				return fmt.Sprintf("请求 JSON 无效: %s（提示：请检查 sections 枚举值）", msg)
 			}
 		}
 	}

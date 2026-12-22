@@ -7512,6 +7512,12 @@ func (s *EvidenceReadEvidence) encodeFields(e *jx.Encoder) {
 		s.Context.Encode(e)
 	}
 	{
+		if s.RecordKey.Set {
+			e.FieldStart("record_key")
+			s.RecordKey.Encode(e)
+		}
+	}
+	{
 		_ = s.Derivation
 		e.FieldStart("derivation")
 		e.Null()
@@ -7548,7 +7554,7 @@ func (s *EvidenceReadEvidence) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfEvidenceReadEvidence = [15]string{
+var jsonFieldsNameOfEvidenceReadEvidence = [16]string{
 	0:  "id",
 	1:  "display_level",
 	2:  "snapshot_ref",
@@ -7558,12 +7564,13 @@ var jsonFieldsNameOfEvidenceReadEvidence = [15]string{
 	6:  "locator",
 	7:  "snippet",
 	8:  "context",
-	9:  "derivation",
-	10: "object_id",
-	11: "notice_id",
-	12: "region_code",
-	13: "source_title",
-	14: "source_url",
+	9:  "record_key",
+	10: "derivation",
+	11: "object_id",
+	12: "notice_id",
+	13: "region_code",
+	14: "source_title",
+	15: "source_url",
 }
 
 // Decode decodes EvidenceReadEvidence from json.
@@ -7675,8 +7682,18 @@ func (s *EvidenceReadEvidence) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"context\"")
 			}
+		case "record_key":
+			if err := func() error {
+				s.RecordKey.Reset()
+				if err := s.RecordKey.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"record_key\"")
+			}
 		case "derivation":
-			requiredBitSet[1] |= 1 << 1
+			requiredBitSet[1] |= 1 << 2
 			if err := func() error {
 				if err := d.Null(); err != nil {
 					return err
@@ -7746,7 +7763,7 @@ func (s *EvidenceReadEvidence) Decode(d *jx.Decoder) error {
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
 		0b11111111,
-		0b00000011,
+		0b00000101,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -10073,6 +10090,12 @@ func (s *FactRead) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.SourceURL.Set {
+			e.FieldStart("source_url")
+			s.SourceURL.Encode(e)
+		}
+	}
+	{
 		if s.RelatedProjects != nil {
 			e.FieldStart("related_projects")
 			e.ArrStart()
@@ -10084,12 +10107,13 @@ func (s *FactRead) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfFactRead = [5]string{
+var jsonFieldsNameOfFactRead = [6]string{
 	0: "basis",
 	1: "fact",
 	2: "project_link",
 	3: "notice_temporal",
-	4: "related_projects",
+	4: "source_url",
+	5: "related_projects",
 }
 
 // Decode decodes FactRead from json.
@@ -10140,6 +10164,16 @@ func (s *FactRead) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"notice_temporal\"")
+			}
+		case "source_url":
+			if err := func() error {
+				s.SourceURL.Reset()
+				if err := s.SourceURL.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"source_url\"")
 			}
 		case "related_projects":
 			if err := func() error {

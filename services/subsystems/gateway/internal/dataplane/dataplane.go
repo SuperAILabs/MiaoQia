@@ -93,8 +93,9 @@ func (a EvidenceAdapter) Resolve(ctx context.Context, id, _ string) (*api.Eviden
 			URL:       srcURL,
 			Reachable: reachable,
 		},
-		Snippet: truncateRunes(ev.Snippet.Or(""), 4000),
-		Context: truncateRunes(ev.Context.Or(""), 20000),
+		Snippet:   truncateRunes(ev.Snippet.Or(""), 4000),
+		Context:   truncateRunes(ev.Context.Or(""), 20000),
+		RecordKey: truncateRunes(ev.RecordKey.Or(""), 500),
 	}
 	if objID, ok := ev.ObjectID.Get(); ok && ppID.MatchString(objID) {
 		out.ObjectID = objID
@@ -207,7 +208,7 @@ var (
 
 // 采购项目概要的字段白名单（契约 procurement-project.schema.json）；版本元数据（权利标签、快照与修订引用、分级）不返回。
 var summaryFields = []string{"title", "stage", "trading_system", "method", "procurement_category", "project_code", "approval_code",
-	"investment_project_id", "buyer", "agency", "project_owner", "location", "budget", "award_amount", "first_published_at"}
+	"investment_project_id", "buyer", "agency", "project_owner", "location", "budget", "max_price", "award_amount", "first_published_at"}
 
 // 公告时间线每条的字段白名单（契约 notice.schema.json）。
 var noticeFields = []string{"notice_type", "title", "notice_code", "published_at", "observed_at",
@@ -343,6 +344,7 @@ type factRead struct {
 	Fact            json.RawMessage      `json:"fact"`
 	ProjectLink     *wireProjectLink     `json:"project_link,omitempty"`
 	NoticeTemporal  *wireNoticeTemporal  `json:"notice_temporal,omitempty"`
+	SourceURL       string               `json:"source_url,omitempty"`
 	RelatedProjects []wireRelatedProject `json:"related_projects,omitempty"`
 }
 
@@ -373,6 +375,7 @@ type fact struct {
 	at          time.Time
 	projectLink *wireProjectLink
 	temporal    *wireNoticeTemporal
+	sourceURL   string
 	cluster     *wireNoticeCluster
 	related     []wireRelatedProject
 }
@@ -480,7 +483,7 @@ func (p PublicData) readFact(ctx context.Context, id string, basis dataread.Basi
 	if basis.RecordedCutoff != nil && at.After(*basis.RecordedCutoff) {
 		return nil, fmt.Errorf("%w：记录时间晚于记录截止时点", errInvalid)
 	}
-	return &fact{meta: meta, raw: raw, at: at, projectLink: res.ProjectLink, temporal: res.NoticeTemporal, related: res.RelatedProjects}, nil
+	return &fact{meta: meta, raw: raw, at: at, projectLink: res.ProjectLink, temporal: res.NoticeTemporal, sourceURL: res.SourceURL, related: res.RelatedProjects}, nil
 }
 
 // read 读取一个事实并核对：响应口径与请求一致、事实标识与所问一致、版本与固定版本一致、记录时间不晚于记录截止时点。
@@ -886,6 +889,7 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 		Region:     reg,
 		InfoDomain: f.meta.InfoDomain,
 		AsOf:       f.at,
+		SourceURL:  f.sourceURL,
 		Notice:     notice,
 	}, nil
 }

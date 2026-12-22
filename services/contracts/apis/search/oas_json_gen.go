@@ -542,6 +542,40 @@ func (s *OptInt64) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes PublicAnalyticsBucketAttributionBasisMix as json.
+func (o OptPublicAnalyticsBucketAttributionBasisMix) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes PublicAnalyticsBucketAttributionBasisMix from json.
+func (o *OptPublicAnalyticsBucketAttributionBasisMix) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptPublicAnalyticsBucketAttributionBasisMix to nil")
+	}
+	o.Set = true
+	o.Value = make(PublicAnalyticsBucketAttributionBasisMix)
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptPublicAnalyticsBucketAttributionBasisMix) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptPublicAnalyticsBucketAttributionBasisMix) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes PublicAnalyticsRequestAmountField as json.
 func (o OptPublicAnalyticsRequestAmountField) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -1866,14 +1900,21 @@ func (s *PublicAnalyticsBucket) encodeFields(e *jx.Encoder) {
 		e.FieldStart("amount_sum_cny")
 		e.Float64(s.AmountSumCny)
 	}
+	{
+		if s.AttributionBasisMix.Set {
+			e.FieldStart("attribution_basis_mix")
+			s.AttributionBasisMix.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfPublicAnalyticsBucket = [5]string{
+var jsonFieldsNameOfPublicAnalyticsBucket = [6]string{
 	0: "value",
 	1: "label",
 	2: "notice_count",
 	3: "project_count",
 	4: "amount_sum_cny",
+	5: "attribution_basis_mix",
 }
 
 // Decode decodes PublicAnalyticsBucket from json.
@@ -1943,6 +1984,16 @@ func (s *PublicAnalyticsBucket) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"amount_sum_cny\"")
 			}
+		case "attribution_basis_mix":
+			if err := func() error {
+				s.AttributionBasisMix.Reset()
+				if err := s.AttributionBasisMix.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"attribution_basis_mix\"")
+			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
 		}
@@ -1995,6 +2046,62 @@ func (s *PublicAnalyticsBucket) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *PublicAnalyticsBucket) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s PublicAnalyticsBucketAttributionBasisMix) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields implements json.Marshaler.
+func (s PublicAnalyticsBucketAttributionBasisMix) encodeFields(e *jx.Encoder) {
+	for k, elem := range s {
+		e.FieldStart(k)
+
+		e.Int64(elem)
+	}
+}
+
+// Decode decodes PublicAnalyticsBucketAttributionBasisMix from json.
+func (s *PublicAnalyticsBucketAttributionBasisMix) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode PublicAnalyticsBucketAttributionBasisMix to nil")
+	}
+	m := s.init()
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		var elem int64
+		if err := func() error {
+			v, err := d.Int64()
+			elem = int64(v)
+			if err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			return errors.Wrapf(err, "decode field %q", k)
+		}
+		m[string(k)] = elem
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode PublicAnalyticsBucketAttributionBasisMix")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s PublicAnalyticsBucketAttributionBasisMix) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *PublicAnalyticsBucketAttributionBasisMix) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -2564,6 +2671,36 @@ func (s *PublicAnalyticsRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Brands != nil {
+			e.FieldStart("brands")
+			e.ArrStart()
+			for _, elem := range s.Brands {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.Buyers != nil {
+			e.FieldStart("buyers")
+			e.ArrStart()
+			for _, elem := range s.Buyers {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.Winners != nil {
+			e.FieldStart("winners")
+			e.ArrStart()
+			for _, elem := range s.Winners {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.Requirement.Set {
 			e.FieldStart("requirement")
 			s.Requirement.Encode(e)
@@ -2749,7 +2886,7 @@ func (s *PublicAnalyticsRequestQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicAnalyticsRequestQuery = [59]string{
+var jsonFieldsNameOfPublicAnalyticsRequestQuery = [62]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
@@ -2781,34 +2918,37 @@ var jsonFieldsNameOfPublicAnalyticsRequestQuery = [59]string{
 	28: "single_source_supplier",
 	29: "funding_source",
 	30: "brand",
-	31: "requirement",
-	32: "sme_policy",
-	33: "tag",
-	34: "tags",
-	35: "evaluation_method",
-	36: "evaluation_methods",
-	37: "consortium_allowed",
-	38: "authorization_required",
-	39: "sme_reserved",
-	40: "exclude_sme_reserved",
-	41: "min_budget_cny",
-	42: "max_budget_cny",
-	43: "min_max_price_cny",
-	44: "max_max_price_cny",
-	45: "min_award_cny",
-	46: "max_award_cny",
-	47: "min_amount_cny",
-	48: "max_amount_cny",
-	49: "from",
-	50: "before",
-	51: "deadline_from",
-	52: "deadline_before",
-	53: "doc_obtain_from",
-	54: "doc_obtain_before",
-	55: "project_id",
-	56: "project_stage",
-	57: "project_stages",
-	58: "exclude_project_stages",
+	31: "brands",
+	32: "buyers",
+	33: "winners",
+	34: "requirement",
+	35: "sme_policy",
+	36: "tag",
+	37: "tags",
+	38: "evaluation_method",
+	39: "evaluation_methods",
+	40: "consortium_allowed",
+	41: "authorization_required",
+	42: "sme_reserved",
+	43: "exclude_sme_reserved",
+	44: "min_budget_cny",
+	45: "max_budget_cny",
+	46: "min_max_price_cny",
+	47: "max_max_price_cny",
+	48: "min_award_cny",
+	49: "max_award_cny",
+	50: "min_amount_cny",
+	51: "max_amount_cny",
+	52: "from",
+	53: "before",
+	54: "deadline_from",
+	55: "deadline_before",
+	56: "doc_obtain_from",
+	57: "doc_obtain_before",
+	58: "project_id",
+	59: "project_stage",
+	60: "project_stages",
+	61: "exclude_project_stages",
 }
 
 // Decode decodes PublicAnalyticsRequestQuery from json.
@@ -3236,6 +3376,63 @@ func (s *PublicAnalyticsRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"brand\"")
+			}
+		case "brands":
+			if err := func() error {
+				s.Brands = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Brands = append(s.Brands, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brands\"")
+			}
+		case "buyers":
+			if err := func() error {
+				s.Buyers = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Buyers = append(s.Buyers, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"buyers\"")
+			}
+		case "winners":
+			if err := func() error {
+				s.Winners = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Winners = append(s.Winners, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"winners\"")
 			}
 		case "requirement":
 			if err := func() error {
@@ -3803,6 +4000,12 @@ func (s *PublicAnalyticsResponse) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.TopBrandsMethodology.Set {
+			e.FieldStart("top_brands_methodology")
+			s.TopBrandsMethodology.Encode(e)
+		}
+	}
+	{
 		if s.TopProvinces != nil {
 			e.FieldStart("top_provinces")
 			e.ArrStart()
@@ -3884,7 +4087,7 @@ func (s *PublicAnalyticsResponse) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicAnalyticsResponse = [22]string{
+var jsonFieldsNameOfPublicAnalyticsResponse = [23]string{
 	0:  "indexed_as_of",
 	1:  "total_notices",
 	2:  "total_projects",
@@ -3899,14 +4102,15 @@ var jsonFieldsNameOfPublicAnalyticsResponse = [22]string{
 	11: "top_candidates",
 	12: "top_agencies",
 	13: "top_brands",
-	14: "top_provinces",
-	15: "top_cities",
-	16: "top_categories",
-	17: "top_semantic_tags",
-	18: "stage_breakdown",
-	19: "notice_type_breakdown",
-	20: "top_methods",
-	21: "trend",
+	14: "top_brands_methodology",
+	15: "top_provinces",
+	16: "top_cities",
+	17: "top_categories",
+	18: "top_semantic_tags",
+	19: "stage_breakdown",
+	20: "notice_type_breakdown",
+	21: "top_methods",
+	22: "trend",
 }
 
 // Decode decodes PublicAnalyticsResponse from json.
@@ -4098,6 +4302,16 @@ func (s *PublicAnalyticsResponse) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"top_brands\"")
+			}
+		case "top_brands_methodology":
+			if err := func() error {
+				s.TopBrandsMethodology.Reset()
+				if err := s.TopBrandsMethodology.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"top_brands_methodology\"")
 			}
 		case "top_provinces":
 			if err := func() error {
@@ -7686,6 +7900,36 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Brands != nil {
+			e.FieldStart("brands")
+			e.ArrStart()
+			for _, elem := range s.Brands {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.Buyers != nil {
+			e.FieldStart("buyers")
+			e.ArrStart()
+			for _, elem := range s.Buyers {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.Winners != nil {
+			e.FieldStart("winners")
+			e.ArrStart()
+			for _, elem := range s.Winners {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
 		if s.Requirement.Set {
 			e.FieldStart("requirement")
 			s.Requirement.Encode(e)
@@ -7871,7 +8115,7 @@ func (s *PublicSearchRequestQuery) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicSearchRequestQuery = [59]string{
+var jsonFieldsNameOfPublicSearchRequestQuery = [62]string{
 	0:  "kind",
 	1:  "text",
 	2:  "identifier",
@@ -7903,34 +8147,37 @@ var jsonFieldsNameOfPublicSearchRequestQuery = [59]string{
 	28: "single_source_supplier",
 	29: "funding_source",
 	30: "brand",
-	31: "requirement",
-	32: "sme_policy",
-	33: "tag",
-	34: "tags",
-	35: "evaluation_method",
-	36: "evaluation_methods",
-	37: "consortium_allowed",
-	38: "authorization_required",
-	39: "sme_reserved",
-	40: "exclude_sme_reserved",
-	41: "min_budget_cny",
-	42: "max_budget_cny",
-	43: "min_max_price_cny",
-	44: "max_max_price_cny",
-	45: "min_award_cny",
-	46: "max_award_cny",
-	47: "min_amount_cny",
-	48: "max_amount_cny",
-	49: "from",
-	50: "before",
-	51: "deadline_from",
-	52: "deadline_before",
-	53: "doc_obtain_from",
-	54: "doc_obtain_before",
-	55: "project_id",
-	56: "project_stage",
-	57: "project_stages",
-	58: "exclude_project_stages",
+	31: "brands",
+	32: "buyers",
+	33: "winners",
+	34: "requirement",
+	35: "sme_policy",
+	36: "tag",
+	37: "tags",
+	38: "evaluation_method",
+	39: "evaluation_methods",
+	40: "consortium_allowed",
+	41: "authorization_required",
+	42: "sme_reserved",
+	43: "exclude_sme_reserved",
+	44: "min_budget_cny",
+	45: "max_budget_cny",
+	46: "min_max_price_cny",
+	47: "max_max_price_cny",
+	48: "min_award_cny",
+	49: "max_award_cny",
+	50: "min_amount_cny",
+	51: "max_amount_cny",
+	52: "from",
+	53: "before",
+	54: "deadline_from",
+	55: "deadline_before",
+	56: "doc_obtain_from",
+	57: "doc_obtain_before",
+	58: "project_id",
+	59: "project_stage",
+	60: "project_stages",
+	61: "exclude_project_stages",
 }
 
 // Decode decodes PublicSearchRequestQuery from json.
@@ -8358,6 +8605,63 @@ func (s *PublicSearchRequestQuery) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"brand\"")
+			}
+		case "brands":
+			if err := func() error {
+				s.Brands = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Brands = append(s.Brands, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"brands\"")
+			}
+		case "buyers":
+			if err := func() error {
+				s.Buyers = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Buyers = append(s.Buyers, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"buyers\"")
+			}
+		case "winners":
+			if err := func() error {
+				s.Winners = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.Winners = append(s.Winners, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"winners\"")
 			}
 		case "requirement":
 			if err := func() error {

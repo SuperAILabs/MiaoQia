@@ -9,7 +9,7 @@ import threading
 import time
 
 from miaoqia.acquisition.api import DISPLAYS, ID as SOURCE_ID, inputs as source_inputs
-from miaoqia.evidence.api import Unbound
+from miaoqia.evidence.api import ResolvedEvidence, SnapshotURLReader, Unbound
 from miaoqia.evidence.api.chunks import MAX_NOTICE_CHUNKS
 from miaoqia.kernel import reqctx
 from miaoqia.kernel.internal_http import INTERACTIVE, SERVICE_PURPOSES, PreparedResponse, Problem, closed
@@ -567,6 +567,14 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     raise Problem(503) from None
                 if nt is not None:
                     payload["notice_temporal"] = nt
+                snap_ref = value.fact.get("snapshot_ref")
+                if isinstance(evidence, SnapshotURLReader) and isinstance(snap_ref, str) and snap_ref.startswith("snp_"):
+                    try:
+                        s_url = evidence.snapshot_source_url(snap_ref, deadline=deadline)
+                    except (ValueError, TypeError):
+                        s_url = None
+                    if isinstance(s_url, str) and s_url.startswith(("http://", "https://")):
+                        payload["source_url"] = s_url
             return payload
 
         resp = prepare_fact(
@@ -880,6 +888,9 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 ev_payload["source_url"] = src_url
             elif isinstance(value.source_key, str) and value.source_key.startswith(("http://", "https://")):
                 ev_payload["source_url"] = value.source_key
+            rk = value.record_key if isinstance(value, ResolvedEvidence) else None
+            if isinstance(rk, str) and rk and value.display_level in ("full_text", "excerpt"):
+                ev_payload["record_key"] = rk
             return PreparedResponse({"kind": "doc", "evidence": ev_payload}, confirm)
         except (ValueError, TypeError, AttributeError):
             raise Problem(503) from None
@@ -1693,6 +1704,9 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                         ]
             if oem_ch_cnt > 0:
                 stats_obj["oem_channel_notice_count"] = int(oem_ch_cnt)
+                rb = stats_obj.setdefault("roles_breakdown", {})
+                if isinstance(rb, dict):
+                    rb["manufacturer"] = max(int(rb.get("manufacturer", 0)), int(oem_ch_cnt))
             if f_iso := _isoformat_utc(min_obs):
                 stats_obj["first_seen_at"] = f_iso
             if l_iso := _isoformat_utc(max_obs):

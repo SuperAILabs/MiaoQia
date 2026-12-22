@@ -2007,6 +2007,10 @@ func (s AwardItemSearchRequestSort) Validate() error {
 		return nil
 	case "unit_price_desc":
 		return nil
+	case "price_asc":
+		return nil
+	case "price_desc":
+		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)
 	}
@@ -5485,6 +5489,36 @@ func (s *NoticeDetail) Validate() error {
 	}(); err != nil {
 		failures = append(failures, validate.FieldError{
 			Name:  "basis",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.SourceURL.Get(); ok {
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     0,
+					MinLengthSet:  false,
+					MaxLength:     2048,
+					MaxLengthSet:  true,
+					Email:         false,
+					Hostname:      false,
+					Regex:         nil,
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(value)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "source_url",
 			Error: err,
 		})
 	}

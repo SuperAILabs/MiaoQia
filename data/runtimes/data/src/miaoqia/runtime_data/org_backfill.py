@@ -93,6 +93,10 @@ def backfill_org_profiles(
 
     cursor = after
     scanned = 0
+    if not dry_run:
+        from miaoqia.entity_graph.application.canonical_aliases import sync_curated_aliases
+        with ent_database.tx() as ent_conn:
+            sync_curated_aliases(ent_conn)
     mentions_written = 0
     pruned_stale_mentions = 0
     purged_orphans = 0
@@ -319,6 +323,10 @@ def main(argv=None) -> int:
         try:
             with reqctx.use(reqctx.service("org-profile-backfill")):
                 summary = purge_junk_org_data(ent_db, dry_run=args.dry_run)
+                if not args.dry_run:
+                    from miaoqia.entity_graph.application.canonical_aliases import sync_curated_aliases
+                    with ent_db.tx() as ent_conn:
+                        summary["synced_curated_aliases"] = sync_curated_aliases(ent_conn)
             print(json.dumps(summary, ensure_ascii=False))
             return 0
         finally:

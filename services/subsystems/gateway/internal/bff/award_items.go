@@ -3,6 +3,7 @@ package bff
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -79,8 +80,12 @@ func validateAwardItemSort(sort string) (string, error) {
 	switch s {
 	case "published_desc", "unit_price_asc", "unit_price_desc":
 		return s, nil
+	case "price_asc":
+		return "unit_price_asc", nil
+	case "price_desc":
+		return "unit_price_desc", nil
 	default:
-		return "", &Error{Status: 400, Code: "invalid_request", Detail: "不支持的 sort 排序方式"}
+		return "", &Error{Status: 400, Code: "invalid_request", Detail: "不支持的 sort 排序方式，支持: published_desc, unit_price_asc, unit_price_desc"}
 	}
 }
 
@@ -202,6 +207,16 @@ func (s *Service) SearchAwardItems(ctx context.Context, req AwardItemSearchInput
 	bVal := strings.TrimSpace(req.Brand)
 	mVal := strings.TrimSpace(req.Model)
 	cVal := strings.TrimSpace(req.Category)
+	if cVal != "" {
+		normSingle, normList, _ := canon.NormalizeCategoriesSlice(cVal, nil)
+		if normSingle == "" && len(normList) > 0 {
+			normSingle = normList[0]
+		}
+		if normSingle == "" || canon.SubjectCategoryCodeLabel(normSingle) == "" {
+			return nil, &Error{Status: 400, Code: "invalid_request", Detail: fmt.Sprintf("不支持的 category=%q", cVal)}
+		}
+		cVal = normSingle
+	}
 	buyerVal := strings.TrimSpace(req.Buyer)
 	winnerVal := strings.TrimSpace(req.Winner)
 	unitVal := strings.TrimSpace(req.Unit)

@@ -147,6 +147,7 @@ type NoticeData struct {
 	Region     string
 	InfoDomain string
 	AsOf       time.Time
+	SourceURL  string
 	Notice     map[string]any
 }
 

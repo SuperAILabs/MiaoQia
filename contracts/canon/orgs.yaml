@@ -721,6 +721,8 @@ canonical_org_aliases:
     aliases: [浙江宇视科技有限公司, 宇视科技, 宇视]
   - canonical: 超聚变数字技术有限公司
     aliases: [超聚变数字技术有限公司, 超聚变, xFusion]
+  - canonical: 中国惠普有限公司
+    aliases: [中国惠普有限公司, 惠普, HP]
   - canonical: 深圳开立生物医疗科技股份有限公司
     aliases: [深圳开立生物医疗科技股份有限公司, 开立医疗]
   - canonical: 北京万东医疗科技股份有限公司

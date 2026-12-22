@@ -570,7 +570,45 @@ def is_junk_org(raw: str | None) -> bool:
         )
     ):
         return True
-    if len(cleaned) > 80 and not c.entity_end_re.search(cleaned):
+    has_entity_end = bool(c.entity_end_re.search(cleaned))
+    if _is_sentence_fragment_org(cleaned, has_entity_end):
+        return True
+    if len(cleaned) > 80 and not has_entity_end:
+        return True
+    return False
+
+
+_SENTENCE_FRAG_SUFFIXES = (
+    "联合体投标", "联合体参与投标", "联合体响应", "参加投标", "参与投标",
+    "参与本项目", "参加本项目", "的招标", "的采购", "的施工", "的监理",
+    "的投标", "的中标", "的成交", "的公告", "的公示", "的候选人",
+    "的投标人", "的供应商", "招标项目", "采购项目", "投标文件", "响应文件",
+)
+_SENTENCE_ENTITY_MARKERS = (
+    "有限公司", "有限责任公司", "股份有限公司", "研究院", "设计院", "研究所", "医院", "大学", "事务所",
+)
+_SENTENCE_TAIL_TOKENS = (
+    "联合体投标", "参加", "参与", "负责", "承建", "组织", "进行", "组成",
+    "的招标", "的采购", "的施工", "招标", "投标", "中标", "成交", "报价",
+)
+_SENTENCE_LONG_TOKENS = (
+    "的招标", "的采购", "的施工", "联合体投标", "参加投标", "参与投标", "组成的", "关于", "以及",
+)
+
+
+def _is_sentence_fragment_org(cleaned: str, has_entity_end: bool) -> bool:
+    if cleaned.endswith(_SENTENCE_FRAG_SUFFIXES):
+        return True
+    if not has_entity_end:
+        for mk in _SENTENCE_ENTITY_MARKERS:
+            pos = cleaned.find(mk)
+            if pos >= 0:
+                tail = cleaned[pos + len(mk):].lstrip(" ）)]】")
+                if len(tail) >= 4 and any(tok in tail for tok in _SENTENCE_TAIL_TOKENS):
+                    return True
+        if len(cleaned) > 48:
+            return True
+    if len(cleaned) > 28 and any(tok in cleaned for tok in _SENTENCE_LONG_TOKENS):
         return True
     return False
 

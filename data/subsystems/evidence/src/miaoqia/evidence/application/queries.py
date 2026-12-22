@@ -38,6 +38,45 @@ def load_document(store, row, *, deadline=None):
     return document
 
 
+def _derive_table_record_key(document: dict, locator: dict) -> str | None:
+    """Derive a concise column header or left-side label for table-cell evidence spans."""
+    if not isinstance(locator, dict):
+        return None
+    row_idx = locator.get("row")
+    col_idx = locator.get("col")
+    if not isinstance(row_idx, int) or not isinstance(col_idx, int):
+        return None
+    blocks = document.get("blocks")
+    if not isinstance(blocks, list):
+        return None
+    blk_idx = locator.get("block")
+    blk = blocks[blk_idx] if isinstance(blk_idx, int) and 0 <= blk_idx < len(blocks) else None
+    if not isinstance(blk, dict) or blk.get("kind") != "table":
+        return None
+    rows = blk.get("rows")
+    if not isinstance(rows, list) or not rows:
+        return None
+    # Column header from row 0 (or nearest header:true row above row_idx)
+    hdr_text = ""
+    for r_i in range(min(row_idx, len(rows) - 1), -1, -1):
+        rr = rows[r_i]
+        if not isinstance(rr, list) or col_idx >= len(rr):
+            continue
+        cell = rr[col_idx]
+        if isinstance(cell, dict) and (cell.get("header") is True or r_i == 0):
+            cand = " ".join(str(cell.get("text") or "").split()).strip()
+            if cand and r_i != row_idx:
+                hdr_text = cand
+                break
+    if not hdr_text and col_idx > 0 and 0 <= row_idx < len(rows):
+        rr = rows[row_idx]
+        if isinstance(rr, list) and col_idx - 1 < len(rr) and isinstance(rr[col_idx - 1], dict):
+            hdr_text = " ".join(str(rr[col_idx - 1].get("text") or "").split()).strip()
+    if not hdr_text or len(hdr_text) > 120:
+        return None
+    return hdr_text
+
+
 class Resolver:
     def __init__(self, database: db.Database, store: ObjectStore,
                  display: Callable[[tuple[str, ...], str], str] | None = None, *, enrichments=None, authorize=None):
@@ -70,17 +109,29 @@ class Resolver:
                                         LEFT JOIN evd_browser_observations b ON b.snapshot_id = s.id AND b.is_anchor
                                         LEFT JOIN evd_grouped_observations g ON g.snapshot_id = s.id AND g.is_anchor
                                         LEFT JOIN LATERAL (
-                                            SELECT plo.source_url
+                                            SELECT COALESCE(
+                                                NULLIF(plo.source_url, ''),
+                                                CASE WHEN pg.snapshot_id IS NULL THEN NULLIF(pb.event->>'source_url', '') ELSE NULL END,
+                                                CASE WHEN ps.source_key LIKE 'http://%' OR ps.source_key LIKE 'https://%' THEN ps.source_key ELSE NULL END
+                                            ) AS source_url
                                             FROM evd_snapshot_attachments esa
                                             JOIN evd_snapshots ps ON ps.id = esa.snapshot_id
-                                            JOIN evd_live_observations plo ON plo.source_id = ps.source_id AND plo.stream_key = ps.source_key
+                                            LEFT JOIN evd_live_observations plo ON plo.source_id = ps.source_id AND plo.stream_key = ps.source_key
+                                            LEFT JOIN evd_browser_observations pb ON pb.snapshot_id = ps.id AND pb.is_anchor
+                                            LEFT JOIN evd_grouped_observations pg ON pg.snapshot_id = ps.id AND pg.is_anchor
                                             WHERE s.source_key LIKE 'boq:%'
+                                              AND ps.source_id = s.source_id
                                               AND EXISTS (
                                                   SELECT 1 FROM jsonb_array_elements(esa.receipts) AS rc(elem)
-                                                  WHERE rc.elem->>'sha256' = substring(s.source_key FROM 5)
+                                                  WHERE rc.elem->>'content_hash' = 'sha256:' || substring(s.source_key FROM 5)
+                                                     OR rc.elem->>'artifact_ref' = 'raw/' || substring(s.source_key FROM 5)
+                                                     OR rc.elem->>'sha256' = substring(s.source_key FROM 5)
                                               )
-                                              AND plo.source_url IS NOT NULL
-                                              AND plo.source_url <> ''
+                                              AND COALESCE(
+                                                  NULLIF(plo.source_url, ''),
+                                                  CASE WHEN pg.snapshot_id IS NULL THEN NULLIF(pb.event->>'source_url', '') ELSE NULL END,
+                                                  CASE WHEN ps.source_key LIKE 'http://%' OR ps.source_key LIKE 'https://%' THEN ps.source_key ELSE NULL END
+                                              ) IS NOT NULL
                                             ORDER BY ps.observed_at DESC
                                             LIMIT 1
                                         ) boq_parent ON (s.source_key LIKE 'boq:%')
@@ -111,7 +162,42 @@ class Resolver:
         if level == "full_text":
             loc = row["locator"]
             context = "\n".join(u.text for u in doc.units() if loc["block"] <= u.block <= loc.get("block_end", loc["block"]))
-        return ResolvedEvidence(**base, locator=row["locator"], snippet=quote if level == "full_text" else quote[:512], context=context)
+        record_key = _derive_table_record_key(document, row["locator"])
+        return ResolvedEvidence(
+            **base,
+            locator=row["locator"],
+            snippet=quote if level == "full_text" else quote[:512],
+            context=context,
+            record_key=record_key,
+        )
+
+    def snapshot_source_url(self, snapshot_ref: str, *, deadline=None) -> str | None:
+        """Lightweight read-only source_url lookup for an admitted snapshot without loading the document store."""
+        if not isinstance(snapshot_ref, str) or not snapshot_ref.startswith("snp_"):
+            return None
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            row = conn.execute(text("""
+                SELECT s.source_key,
+                       (g.snapshot_id IS NOT NULL) AS is_grouped,
+                       COALESCE(
+                           NULLIF(lo.source_url, ''),
+                           CASE WHEN g.snapshot_id IS NULL THEN NULLIF(b.event->>'source_url', '') ELSE NULL END
+                       ) AS obs_source_url
+                FROM evd_snapshots s
+                LEFT JOIN evd_live_observations lo ON lo.source_id = s.source_id AND lo.stream_key = s.source_key
+                LEFT JOIN evd_browser_observations b ON b.snapshot_id = s.id AND b.is_anchor
+                LEFT JOIN evd_grouped_observations g ON g.snapshot_id = s.id AND g.is_anchor
+                WHERE s.id = :id
+            """), {"id": snapshot_ref}).mappings().one_or_none()
+        if row is None:
+            return None
+        obs_url = row["obs_source_url"]
+        if isinstance(obs_url, str) and obs_url.startswith(("http://", "https://")):
+            return obs_url
+        if not row["is_grouped"] and isinstance(row["source_key"], str) and row["source_key"].startswith(("http://", "https://")):
+            return row["source_key"]
+        return None
 
     def _level(self, tags, closure):
         ctx = reqctx.current()

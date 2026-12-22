@@ -468,10 +468,16 @@ func offsetTime(base time.Time, days *int) *time.Time {
 func canonicalPresetRole(role string) string {
 	trimmed := strings.TrimSpace(role)
 	switch strings.ToUpper(trimmed) {
-	case "ROLE-INTEGRATOR":
+	case "ROLE-INTEGRATOR", "ROLE-BIDDER", "BIDDER", "INTEGRATOR":
 		return "ROLE-BIDDER"
+	case "ROLE-MFR", "MFR", "OEM":
+		return "ROLE-MFR"
+	case "ROLE-PRIME", "PRIME", "EPC":
+		return "ROLE-PRIME"
+	case "ROLE-DEALER", "DEALER", "CHANNEL":
+		return "ROLE-DEALER"
 	default:
-		return trimmed
+		return strings.ToUpper(trimmed)
 	}
 }
 

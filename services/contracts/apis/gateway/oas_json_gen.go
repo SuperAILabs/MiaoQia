@@ -2229,6 +2229,10 @@ func (s *AwardItemSearchRequestSort) Decode(d *jx.Decoder) error {
 		*s = AwardItemSearchRequestSortUnitPriceAsc
 	case AwardItemSearchRequestSortUnitPriceDesc:
 		*s = AwardItemSearchRequestSortUnitPriceDesc
+	case AwardItemSearchRequestSortPriceAsc:
+		*s = AwardItemSearchRequestSortPriceAsc
+	case AwardItemSearchRequestSortPriceDesc:
+		*s = AwardItemSearchRequestSortPriceDesc
 	default:
 		*s = AwardItemSearchRequestSort(v)
 	}
@@ -7725,6 +7729,12 @@ func (s *NoticeDetail) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.SourceURL.Set {
+			e.FieldStart("source_url")
+			s.SourceURL.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("notice")
 		s.Notice.Encode(e)
 	}
@@ -7738,15 +7748,16 @@ func (s *NoticeDetail) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfNoticeDetail = [8]string{
+var jsonFieldsNameOfNoticeDetail = [9]string{
 	0: "notice_id",
 	1: "version",
 	2: "procurement_project_id",
 	3: "basis",
 	4: "as_of",
-	5: "notice",
-	6: "meter",
-	7: "watermark",
+	5: "source_url",
+	6: "notice",
+	7: "meter",
+	8: "watermark",
 }
 
 // Decode decodes NoticeDetail from json.
@@ -7754,7 +7765,7 @@ func (s *NoticeDetail) Decode(d *jx.Decoder) error {
 	if s == nil {
 		return errors.New("invalid: unable to decode NoticeDetail to nil")
 	}
-	var requiredBitSet [1]uint8
+	var requiredBitSet [2]uint8
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
@@ -7812,8 +7823,18 @@ func (s *NoticeDetail) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"as_of\"")
 			}
+		case "source_url":
+			if err := func() error {
+				s.SourceURL.Reset()
+				if err := s.SourceURL.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"source_url\"")
+			}
 		case "notice":
-			requiredBitSet[0] |= 1 << 5
+			requiredBitSet[0] |= 1 << 6
 			if err := func() error {
 				if err := s.Notice.Decode(d); err != nil {
 					return err
@@ -7823,7 +7844,7 @@ func (s *NoticeDetail) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"notice\"")
 			}
 		case "meter":
-			requiredBitSet[0] |= 1 << 6
+			requiredBitSet[0] |= 1 << 7
 			if err := func() error {
 				if err := s.Meter.Decode(d); err != nil {
 					return err
@@ -7833,7 +7854,7 @@ func (s *NoticeDetail) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"meter\"")
 			}
 		case "watermark":
-			requiredBitSet[0] |= 1 << 7
+			requiredBitSet[1] |= 1 << 0
 			if err := func() error {
 				if err := s.Watermark.Decode(d); err != nil {
 					return err
@@ -7851,8 +7872,9 @@ func (s *NoticeDetail) Decode(d *jx.Decoder) error {
 	}
 	// Validate required fields.
 	var failures []validate.FieldError
-	for i, mask := range [1]uint8{
-		0b11101011,
+	for i, mask := range [2]uint8{
+		0b11001011,
+		0b00000001,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

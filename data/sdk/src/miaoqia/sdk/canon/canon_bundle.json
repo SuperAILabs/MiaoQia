@@ -630,7 +630,9 @@
         "canonical": "惠普",
         "context_aliases": {},
         "exclude_patterns": [],
-        "owner_orgs": [],
+        "owner_orgs": [
+          "中国惠普有限公司"
+        ],
         "strong_text_aliases": [
           "惠普",
           "HPE"
@@ -7744,6 +7746,14 @@
           "xFusion"
         ],
         "canonical": "超聚变数字技术有限公司"
+      },
+      {
+        "aliases": [
+          "中国惠普有限公司",
+          "惠普",
+          "HP"
+        ],
+        "canonical": "中国惠普有限公司"
       },
       {
         "aliases": [
@@ -22495,7 +22505,10 @@
     },
     "subject_categories": {
       "aliases": {
+        "IT信息化": "it_software",
+        "IT服务": "it_software",
         "IT硬件": "it_software",
+        "IT软件": "it_software",
         "IT运维": "it_software",
         "building_materials": "building_materials",
         "construction_engineering": "construction_engineering",
@@ -22529,6 +22542,7 @@
         "信创": "it_software",
         "信息化": "it_software",
         "信息化软件": "it_software",
+        "信息技术": "it_software",
         "信息系统": "it_software",
         "信息系统运维": "it_software",
         "光伏": "electrical_power",
@@ -22628,6 +22642,7 @@
         "轨道交通": "transport_logistics",
         "软件": "it_software",
         "软件开发": "it_software",
+        "软件服务": "it_software",
         "通用设备": "industrial_equipment",
         "造价审计": "consulting_design",
         "道路桥梁": "municipal_infrastructure",
@@ -22807,6 +22822,11 @@
             "云计算",
             "大数据",
             "it",
+            "IT软件",
+            "IT信息化",
+            "信息技术",
+            "IT服务",
+            "软件服务",
             "网络",
             "IT运维",
             "信息系统运维",

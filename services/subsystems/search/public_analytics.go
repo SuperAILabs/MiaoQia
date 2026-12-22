@@ -421,6 +421,31 @@ type rawNestedTermsAgg struct {
 	} `json:"active"`
 }
 
+type rawBrandNestedTermsAgg struct {
+	Active *struct {
+		Items *struct {
+			Buckets []struct {
+				Key     string `json:"key"`
+				Notices *struct {
+					DocCount     int64 `json:"doc_count"`
+					ProjectCount *struct {
+						Value int64 `json:"value"`
+					} `json:"project_count"`
+				} `json:"notices"`
+				AmountSum *struct {
+					Value *float64 `json:"value"`
+				} `json:"amount_sum"`
+				AttributionBasis *struct {
+					Buckets []struct {
+						Key      string `json:"key"`
+						DocCount int64  `json:"doc_count"`
+					} `json:"buckets"`
+				} `json:"attribution_basis"`
+			} `json:"buckets"`
+		} `json:"items"`
+	} `json:"active"`
+}
+
 func nestedActiveFilter(filters []any) map[string]any {
 	if len(filters) == 0 {
 		return map[string]any{"match_all": map[string]any{}}
@@ -447,6 +472,20 @@ func buildNestedEntityAgg(path, termField, sumField string, filters []any, size 
 		termsSpec["collect_mode"] = "breadth_first"
 		termsSpec["shard_size"] = max(fetchSize*2, analyticsMinTermsShardSize)
 	}
+	itemAggs := map[string]any{
+		"notices": map[string]any{
+			"reverse_nested": map[string]any{},
+			"aggs": map[string]any{
+				"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": analyticsPrecisionThresh}},
+			},
+		},
+		"amount_sum": map[string]any{"sum": map[string]any{"field": sumField}},
+	}
+	if path == "brand_entries" {
+		itemAggs["attribution_basis"] = map[string]any{
+			"terms": map[string]any{"field": "brand_entries.attribution_basis", "size": 8},
+		}
+	}
 	return map[string]any{
 		"nested": map[string]any{"path": path},
 		"aggs": map[string]any{
@@ -455,15 +494,7 @@ func buildNestedEntityAgg(path, termField, sumField string, filters []any, size 
 				"aggs": map[string]any{
 					"items": map[string]any{
 						"terms": termsSpec,
-						"aggs": map[string]any{
-							"notices": map[string]any{
-								"reverse_nested": map[string]any{},
-								"aggs": map[string]any{
-									"project_count": map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": analyticsPrecisionThresh}},
-								},
-							},
-							"amount_sum": map[string]any{"sum": map[string]any{"field": sumField}},
-						},
+						"aggs":  itemAggs,
 					},
 				},
 			},
@@ -525,6 +556,73 @@ func convertNestedAnalyticsBuckets(raw *rawNestedTermsAgg, rankBy api.PublicAnal
 	return out
 }
 
+func convertBrandNestedAnalyticsBuckets(raw *rawBrandNestedTermsAgg, rankBy api.PublicAnalyticsRankBy, caps ...int64) []api.PublicAnalyticsBucket {
+	if raw == nil || raw.Active == nil || raw.Active.Items == nil || len(raw.Active.Items.Buckets) == 0 {
+		return nil
+	}
+	var limit int
+	var totalProjects int64
+	if len(caps) > 0 {
+		limit = int(caps[0])
+	}
+	if len(caps) > 1 {
+		totalProjects = caps[1]
+	}
+	out := make([]api.PublicAnalyticsBucket, 0, len(raw.Active.Items.Buckets))
+	for _, b := range raw.Active.Items.Buckets {
+		if strings.TrimSpace(b.Key) == "" || b.Notices == nil || b.Notices.DocCount < 0 {
+			continue
+		}
+		var projectCount int64
+		if b.Notices.ProjectCount != nil && b.Notices.ProjectCount.Value > 0 {
+			projectCount = b.Notices.ProjectCount.Value
+		}
+		if projectCount > b.Notices.DocCount {
+			projectCount = b.Notices.DocCount
+		}
+		if totalProjects > 0 && projectCount > totalProjects {
+			projectCount = totalProjects
+		}
+		var amountSum float64
+		if b.AmountSum != nil && b.AmountSum.Value != nil {
+			if rounded, ok := roundCNY(*b.AmountSum.Value); ok {
+				amountSum = rounded
+			}
+		}
+		var mix map[string]int64
+		if b.AttributionBasis != nil && len(b.AttributionBasis.Buckets) > 0 {
+			mix = make(map[string]int64, len(b.AttributionBasis.Buckets))
+			for _, ab := range b.AttributionBasis.Buckets {
+				if ab.Key != "" && ab.DocCount > 0 {
+					mix[ab.Key] = ab.DocCount
+				}
+			}
+			if len(mix) == 0 {
+				mix = nil
+			}
+		}
+		out = append(out, api.PublicAnalyticsBucket{
+			Value:               b.Key,
+			NoticeCount:         b.Notices.DocCount,
+			ProjectCount:        projectCount,
+			AmountSumCNY:        amountSum,
+			AttributionBasisMix: mix,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	if rankBy == api.PublicRankByCount {
+		sortBucketsByNoticeCount(out)
+	} else if rankBy == api.PublicRankByProjects {
+		sortBucketsByProjectCount(out)
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
 func winnerActiveFilters(mode api.PublicDedupMode, query api.PublicQuery) []any {
 	var filters []any
 	switch mode {
@@ -543,9 +641,19 @@ func winnerActiveFilters(mode api.PublicDedupMode, query api.PublicQuery) []any 
 	if query.ConsortiumRole != "" {
 		filters = append(filters, term("winner_entries.consortium_role", query.ConsortiumRole))
 	}
-	if query.Brand != "" {
-		if aliases := ExpandBrandAliases(query.Brand, false); len(aliases) > 0 {
-			filters = append(filters, map[string]any{"terms": map[string]any{"winner_entries.brands": aliases}})
+	if brandVals := mergeSingleAndPlural(query.Brand, query.Brands); len(brandVals) > 0 {
+		var aliasSet []string
+		seen := make(map[string]bool)
+		for _, bv := range brandVals {
+			for _, al := range ExpandBrandAliases(bv, false) {
+				if !seen[al] {
+					seen[al] = true
+					aliasSet = append(aliasSet, al)
+				}
+			}
+		}
+		if len(aliasSet) > 0 {
+			filters = append(filters, map[string]any{"terms": map[string]any{"winner_entries.brands": aliasSet}})
 		}
 	}
 	return filters
@@ -651,7 +759,7 @@ type rawAnalyticsScope struct {
 	TopWinners          *rawNestedTermsAgg       `json:"top_winners"`
 	TopCandidates       *rawCandidateAgg         `json:"top_candidates"`
 	TopAgencies         *rawAnalyticsTerms       `json:"top_agencies"`
-	TopBrands           *rawNestedTermsAgg       `json:"top_brands"`
+	TopBrands           *rawBrandNestedTermsAgg  `json:"top_brands"`
 	TopProvinces        *rawAnalyticsTerms       `json:"top_provinces"`
 	TopCities           *rawAnalyticsTerms       `json:"top_cities"`
 	TopCategories       *rawAnalyticsTerms       `json:"top_categories"`
@@ -979,7 +1087,13 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		TopWinners:          convertNestedAnalyticsBuckets(ag.TopWinners, req.RankBy, int64(req.TopN), totalProjects),
 		TopCandidates:       convertCandidateAnalyticsBuckets(pickCandidates(), req.RankBy, int64(req.TopN), totalProjects),
 		TopAgencies:         finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopAgencies, ag.TopAgencies), totalProjects), req.RankBy, req.TopN),
-		TopBrands:           convertNestedAnalyticsBuckets(ag.TopBrands, req.RankBy, int64(req.TopN), totalProjects),
+		TopBrands:            convertBrandNestedAnalyticsBuckets(ag.TopBrands, req.RankBy, int64(req.TopN), totalProjects),
+		TopBrandsMethodology: func() string {
+			if ag.TopBrands != nil && ag.TopBrands.Active != nil && ag.TopBrands.Active.Items != nil && len(ag.TopBrands.Active.Items.Buckets) > 0 {
+				return "notice_brand_allocation_3tier"
+			}
+			return ""
+		}(),
 		TopProvinces:        finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopProvinces, ag.TopProvinces), totalProjects), req.RankBy, req.TopN),
 		TopCities:           finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopCities, ag.TopCities), totalProjects), req.RankBy, req.TopN),
 		TopCategories:       finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopCategories, ag.TopCategories), totalProjects), req.RankBy, req.TopN),
