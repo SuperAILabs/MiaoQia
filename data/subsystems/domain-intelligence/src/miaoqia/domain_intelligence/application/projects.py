@@ -709,19 +709,26 @@ def _merge_lot_member_fields(
     """Merge a member notice lot's descriptive fields, deadlines, and bid results into an aggregated lot entry."""
     touching.append(m)
     m_lots = [x for x in (m.get("lots") or ()) if isinstance(x, dict)]
+    _CORRECTION_TOKS = ("更正", "变更", "澄清", "答疑", "补充公告", "延期")
     if isinstance(l.get("name"), dict) and _is_valid_lot_name(l["name"].get("value") or ""):
         cand_name = str(l["name"].get("value") or "").strip()
         is_amend = m.get("notice_type") == "amendment"
-        is_correction_echo = is_amend and any(
-            tok in cand_name for tok in ("更正", "变更", "澄清", "答疑", "补充公告", "延期")
-        )
+        is_correction_echo = is_amend and any(tok in cand_name for tok in _CORRECTION_TOKS)
         m_title_val = str(((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
         echoes_title = is_amend and bool(m_title_val and cand_name == m_title_val)
+        cur_name_val = str(((entry.get("name") or {}).get("value") or "") if isinstance(entry.get("name"), dict) else "")
+        cur_is_correction_echo = bool(cur_name_val and any(tok in cur_name_val for tok in _CORRECTION_TOKS))
         has_result_state = bool(entry.get("_winners") or entry.get("_candidates") or entry.get("_contract_amts"))
-        if "name" not in entry or (is_amend and not has_result_state and not is_correction_echo and not echoes_title):
+        if (
+            ("name" not in entry and not is_correction_echo and not echoes_title)
+            or (cur_is_correction_echo and not is_correction_echo and not echoes_title)
+            or (is_amend and not has_result_state and not is_correction_echo and not echoes_title)
+        ):
             entry["name"] = l["name"]
     elif "name" not in entry and isinstance(m.get("title"), dict) and (m["title"].get("value") or "").strip():
-        entry["name"] = m["title"]
+        t_val = str(m["title"].get("value") or "").strip()
+        if not (m.get("notice_type") == "amendment" and any(tok in t_val for tok in _CORRECTION_TOKS)):
+            entry["name"] = m["title"]
     for field in (
         "procurement_category", "budget", "max_price", "consortium_allowed", "authorization_required",
         "conditions", "project_name", "project_code", "project_owner", "estimated_contract_amount",

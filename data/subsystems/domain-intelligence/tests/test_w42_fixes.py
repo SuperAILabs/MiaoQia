@@ -234,3 +234,53 @@ def test_w42_ndrc_approval_code_not_high_entropy_project_code():
         source_id="shanghai-government-procurement",
     )
     assert rec["code_high_entropy"] is False
+
+
+def test_w42_early_amendment_correction_title_does_not_stick_as_lot_name():
+    m_amend = {
+        "id": "ntc_01W420000000000000000010",
+        "version": 1,
+        "source_id": "shanghai-government-procurement",
+        "snapshot_ref": "snp_01W420000000000000000010",
+        "notice_type": "amendment",
+        "title": {"value": "自然资源“一张图”建设数据工程项目（平台建设）更正公告2", "prov": _EV},
+        "published_at": {"value": "2026-11-25T00:00:00Z", "prov": _EV},
+        "observed_at": "2026-11-25T01:00:00Z",
+        "rights_tags": ["public:shanghai-government-procurement"],
+        "classification": "public",
+        "lots": [
+            {"lot_key": "6", "name": {"value": "自然资源“一张图”建设数据工程项目（平台建设）更正公告2", "prov": _EV}},
+        ],
+    }
+    m_aw6 = {
+        "id": "ntc_01W420000000000000000011",
+        "version": 1,
+        "source_id": "shanghai-government-procurement",
+        "snapshot_ref": "snp_01W420000000000000000011",
+        "notice_type": "award",
+        "title": {"value": "自然资源“一张图”建设数据工程项目（平台建设）第6包中标结果公告", "prov": _EV},
+        "published_at": {"value": "2026-12-16T09:00:00Z", "prov": _EV},
+        "observed_at": "2026-12-16T10:00:00Z",
+        "rights_tags": ["public:shanghai-government-procurement"],
+        "classification": "public",
+        "award_amount": {"value": "2220000", "currency": "CNY", "prov": _EV},
+        "lots": [
+            {
+                "lot_key": "6",
+                "name": {"value": "数据治理平台模块", "prov": _EV},
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "乙信息技术有限公司", "prov": _EV},
+                        "price": {"value": "2220000", "currency": "CNY", "prov": _EV},
+                    }
+                ],
+            }
+        ],
+    }
+    proj = _build_project_body([m_amend, m_aw6], "pp_01W420000000000000000099")
+    lot6 = next(l for l in proj["lots"] if l["lot_key"] == "6")
+    assert lot6["name"]["value"] == "数据治理平台模块"
+    assert "更正公告" not in lot6["name"]["value"]
+    assert lot6["award_amount"]["value"] == "2220000"
