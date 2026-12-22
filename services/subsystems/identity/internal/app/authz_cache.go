@@ -3,6 +3,8 @@ package app
 import (
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -17,6 +19,7 @@ type authzCacheEntry struct {
 
 type authzCache struct {
 	mu      sync.Mutex
+	flight  singleflight.Group
 	ttl     time.Duration
 	maxSize int
 	now     func() time.Time

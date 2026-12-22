@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 func Development() bool { return os.Getenv("MIAOQIA_ENV") == "development" }
@@ -79,5 +80,11 @@ func Client() (http.RoundTripper, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &http.Transport{TLSClientConfig: cfg}, nil
+	return &http.Transport{
+		TLSClientConfig:     cfg,
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 5 * time.Second,
+	}, nil
 }

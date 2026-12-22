@@ -82,6 +82,9 @@ func newPublicSearchClient(env *runtime.Env, timeout time.Duration) (string, *ht
 	}
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 64
+	transport.MaxIdleConnsPerHost = 32
+	transport.IdleConnTimeout = 90 * time.Second
 	if u.Scheme == "https" {
 		roots, err := x509.SystemCertPool()
 		if err != nil || roots == nil {

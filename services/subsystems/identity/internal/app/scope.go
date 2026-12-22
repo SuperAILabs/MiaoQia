@@ -272,11 +272,29 @@ func (d *Directory) evaluate(ctx context.Context, s *api.Session, relation strin
 		sc.tuples = append(sc.tuples, [3]string{sc.unit(t.chain[0]), "unit", t.resource})
 		object = t.resource
 	}
-	allowed, err := d.store().Evaluate(ctx, subject, relation, object, sc.tuples)
-	if err == nil && cacheKey != "" {
-		d.cache().set(cacheKey, allowed)
+	if cacheKey != "" {
+		v, err, _ := d.cache().flight.Do(cacheKey, func() (any, error) {
+			if cachedAllowed, hit := d.cache().get(cacheKey); hit {
+				return cachedAllowed, nil
+			}
+			evalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			ok, evalErr := d.store().Evaluate(evalCtx, subject, relation, object, sc.tuples)
+			if evalErr == nil {
+				d.cache().set(cacheKey, ok)
+			}
+			return ok, evalErr
+		})
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if err != nil {
+			return false, err
+		}
+		allowed, _ := v.(bool)
+		return allowed, nil
 	}
-	return allowed, err
+	return d.store().Evaluate(ctx, subject, relation, object, sc.tuples)
 }
 
 func (d *Directory) store() Store {

@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 import re
+import threading
 
 from sqlalchemy import text
 
@@ -43,6 +44,52 @@ from ..domain.views import _LIFECYCLE_WATCH_NOTICE_TYPES, _OPPORTUNITY_NOTICE_MA
 from .facts import fact_version
 from .search_enrichments import fetch_notice_search_enrichments, overlay_notice_enrichments
 from .source_catalog import load_default_excluded_sources
+
+_PROJECT_LINK_DERIVED_LOCK = threading.Lock()
+_PROJECT_LINK_DERIVED_CACHE: dict[tuple, tuple[int, dict]] = {}
+_PROJECT_LINK_DERIVED_MAX = 4096
+
+
+def _project_link_cache_key(project_id: str, content: dict) -> tuple | None:
+    if not isinstance(project_id, str) or not project_id or not isinstance(content, dict):
+        return None
+    ver = content.get("version")
+    if type(ver) is not int or ver < 1:
+        return None
+    refs = content.get("notice_refs")
+    if not isinstance(refs, (list, tuple)):
+        return None
+    pairs: list[tuple[str, int]] = []
+    for ref in refs:
+        if (
+            not isinstance(ref, dict)
+            or not isinstance(ref.get("id"), str)
+            or type(ref.get("version")) is not int
+        ):
+            return None
+        pairs.append((ref["id"], ref["version"]))
+    return (project_id, ver, tuple(sorted(pairs)))
+
+
+def _get_cached_project_link_derived(key: tuple | None) -> tuple[int, dict] | None:
+    if key is None:
+        return None
+    with _PROJECT_LINK_DERIVED_LOCK:
+        hit = _PROJECT_LINK_DERIVED_CACHE.get(key)
+        if hit is None:
+            return None
+        return hit[0], dict(hit[1])
+
+
+def _put_cached_project_link_derived(key: tuple | None, cnt: int, extra: dict) -> None:
+    if key is None:
+        return
+    with _PROJECT_LINK_DERIVED_LOCK:
+        if key not in _PROJECT_LINK_DERIVED_CACHE and len(_PROJECT_LINK_DERIVED_CACHE) >= _PROJECT_LINK_DERIVED_MAX:
+            drop = max(1, len(_PROJECT_LINK_DERIVED_CACHE) // 2)
+            for old_key in list(_PROJECT_LINK_DERIVED_CACHE.keys())[:drop]:
+                _PROJECT_LINK_DERIVED_CACHE.pop(old_key, None)
+        _PROJECT_LINK_DERIVED_CACHE[key] = (cnt, dict(extra))
 
 _STRICT_EV_ID_RE = re.compile(r"^ev_[0-9A-HJKMNP-TV-Z]{26}$")
 
@@ -1063,6 +1110,8 @@ class Queries:
             for _nid, _pid, pcontent in pl_rows:
                 if not isinstance(pcontent, dict) or pcontent.get("classification") != "public":
                     continue
+                if _get_cached_project_link_derived(_project_link_cache_key(_pid, pcontent)) is not None:
+                    continue
                 for ref in pcontent.get("notice_refs") or ():
                     if (
                         isinstance(ref, dict)
@@ -1156,6 +1205,7 @@ class Queries:
                 )
                 SELECT res.notice_id, res.project_id,
                        jsonb_build_object(
+                           'version', pv.version,
                            'classification', pv.content->'classification',
                            'project_code', pv.content->'project_code',
                            'rights_tags', pv.content->'rights_tags',
@@ -1319,9 +1369,16 @@ class Queries:
                                'approval_code', v.content->'approval_code',
                                'source_key', v.content->'source_key',
                                'rights_tags', v.content->'rights_tags',
+                               'budget', v.content->'budget',
+                               'max_price', v.content->'max_price',
+                               'award_amount', v.content->'award_amount',
                                'lots', COALESCE(
                                    (SELECT jsonb_agg(jsonb_build_object(
                                        'lot_key', elem->'lot_key',
+                                       'budget', elem->'budget',
+                                       'max_price', elem->'max_price',
+                                       'award_amount', elem->'award_amount',
+                                       'bid_results', elem->'bid_results',
                                        'deadlines', elem->'deadlines',
                                        'conditions', CASE WHEN jsonb_typeof(elem->'conditions') = 'object'
                                                           THEN jsonb_build_object(
@@ -1373,28 +1430,37 @@ class Queries:
             member_ids = content.get("notice_ids")
             raw_cnt = max(1, len(member_ids) if isinstance(member_ids, list) else 1)
             if project_id not in project_deadlines_cache:
-                members = [
-                    member_contents[(ref["id"], ref["version"])]
-                    for ref in (content.get("notice_refs") or ())
-                    if isinstance(ref, dict)
-                    and isinstance(ref.get("id"), str)
-                    and isinstance(ref.get("version"), int)
-                    and (ref["id"], ref["version"]) in member_contents
-                ]
-                project_cnt_cache[project_id] = collapsed_project_notice_count(members) if members else raw_cnt
-                extra: dict = dict(derive_project_effective_deadlines(stage, members))
-                finer_reg = resolve_cluster_finer_region(content, members)
-                if (
-                    isinstance(finer_reg, str)
-                    and len(finer_reg) == 6
-                    and finer_reg not in ("000000", "100000")
-                    and not finer_reg.endswith("0000")
-                ):
-                    extra["project_region"] = finer_reg
-                p_eff = derive_project_effective_amount_cny(content, members)
-                if p_eff is not None:
-                    extra["project_effective_amount_cny"] = p_eff
-                project_deadlines_cache[project_id] = extra
+                ckey = _project_link_cache_key(project_id, content)
+                cached = _get_cached_project_link_derived(ckey)
+                if cached is not None:
+                    project_cnt_cache[project_id], project_deadlines_cache[project_id] = cached
+                else:
+                    nrefs = content.get("notice_refs") or ()
+                    members = [
+                        member_contents[(ref["id"], ref["version"])]
+                        for ref in nrefs
+                        if isinstance(ref, dict)
+                        and isinstance(ref.get("id"), str)
+                        and isinstance(ref.get("version"), int)
+                        and (ref["id"], ref["version"]) in member_contents
+                    ]
+                    cnt = collapsed_project_notice_count(members) if members else raw_cnt
+                    extra: dict = dict(derive_project_effective_deadlines(stage, members))
+                    finer_reg = resolve_cluster_finer_region(content, members)
+                    if (
+                        isinstance(finer_reg, str)
+                        and len(finer_reg) == 6
+                        and finer_reg not in ("000000", "100000")
+                        and not finer_reg.endswith("0000")
+                    ):
+                        extra["project_region"] = finer_reg
+                    p_eff = derive_project_effective_amount_cny(content, members)
+                    if p_eff is not None:
+                        extra["project_effective_amount_cny"] = p_eff
+                    project_cnt_cache[project_id] = cnt
+                    project_deadlines_cache[project_id] = extra
+                    if ckey is not None and len(members) == len(nrefs):
+                        _put_cached_project_link_derived(ckey, cnt, extra)
             link_entry = {"project_id": project_id, "stage": stage, "notice_count": project_cnt_cache.get(project_id, raw_cnt)}
             link_entry.update(project_deadlines_cache[project_id])
             links[notice_id] = link_entry

@@ -631,3 +631,76 @@ def test_w3e6_distinct_lot_retender_does_not_revert_contracted_single_lot():
         "lots": [{"lot_key": "1", "name": {"value": "2026年两网融合运营服务经费（一）"}}],
     }
     assert compute_project_stage([award_lot1, contract_lot1, retender_same_lot1], merged_lots=merged_lot1) == "announced"
+
+
+def test_w3e7_project_link_derived_cache_and_member_amounts_parity():
+    from miaoqia.domain_intelligence.application import queries as qmod
+
+    pid = "pp_01M9TESTW3E7CACHE000000001"
+    nid1 = "ntc_01M9TESTW3E7MEMBER0000001"
+    nid2 = "ntc_01M9TESTW3E7MEMBER0000002"
+    pdoc_v1 = {
+        "version": 1,
+        "classification": "public",
+        "stage": "awarded",
+        "title": {"value": "测试项目"},
+        "notice_ids": [nid1],
+        "notice_refs": [{"id": nid1, "version": 1}],
+        "location": {"code": "330000"},
+    }
+    member_v1 = {
+        "id": nid1,
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "测试项目招标公告"},
+        "published_at": {"value": "2026-12-01T00:00:00Z"},
+        "location": {"code": "330106"},
+        "budget": {"value": "123456.00", "currency": "CNY"},
+        "lots": [{"lot_key": "1", "budget": {"value": "123456.00", "currency": "CNY"}}],
+    }
+    qmod._PROJECT_LINK_DERIVED_CACHE.clear()
+    try:
+        out1 = qmod.Queries._finalize_project_links(
+            {nid1: (pid, pdoc_v1)},
+            {(nid1, 1): member_v1},
+        )
+        assert out1[nid1]["project_effective_amount_cny"] == 123456.0
+        assert out1[nid1]["project_region"] == "330106"
+
+        # Cache hit works even with empty member_contents dict for the exact same (pid, version, refs).
+        out1_cached = qmod.Queries._finalize_project_links(
+            {nid1: (pid, pdoc_v1)},
+            {},
+        )
+        assert out1_cached[nid1] == out1[nid1]
+
+        # New project version invalidates cleanly and picks up new member amount/region.
+        pdoc_v2 = {
+            **pdoc_v1,
+            "version": 2,
+            "notice_ids": [nid1, nid2],
+            "notice_refs": [{"id": nid1, "version": 1}, {"id": nid2, "version": 1}],
+        }
+        member_v2 = {
+            "id": nid2,
+            "version": 1,
+            "notice_type": "tender",
+            "title": {"value": "测试项目变更公告"},
+            "published_at": {"value": "2026-12-05T00:00:00Z"},
+            "location": {"code": "330106"},
+            "budget": {"value": "250000.00", "currency": "CNY"},
+        }
+        out2 = qmod.Queries._finalize_project_links(
+            {nid1: (pid, pdoc_v2)},
+            {(nid1, 1): member_v1, (nid2, 1): member_v2},
+        )
+        assert out2[nid1]["project_effective_amount_cny"] == 250000.0
+    finally:
+        qmod._PROJECT_LINK_DERIVED_CACHE.clear()
+
+    # Guard that _load_member_contents_conn SQL keeps budget/max_price/award_amount/bid_results.
+    src = open(qmod.__file__, encoding="utf-8").read()
+    idx = src.index("def _load_member_contents_conn")
+    chunk = src[idx:idx + 3500]
+    for fld in ("'budget'", "'max_price'", "'award_amount'", "'bid_results'"):
+        assert fld in chunk, f"missing {fld} in _load_member_contents_conn SQL projection"
