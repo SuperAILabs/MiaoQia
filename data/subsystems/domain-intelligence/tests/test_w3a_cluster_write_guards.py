@@ -68,6 +68,7 @@ def _insert_notice_fixture(
     notice_type: str,
     project_stage: str,
     pub_at: datetime,
+    extra: dict | None = None,
 ) -> dict:
     fact = {
         "id": fact_id,
@@ -85,6 +86,8 @@ def _insert_notice_fixture(
         "recorded_at": pub_at.isoformat().replace("+00:00", "Z"),
         "lots": [],
     }
+    if extra:
+        fact.update(extra)
     conn.execute(
         text("""
             INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version)
@@ -291,4 +294,131 @@ def test_w3a_reconcile_cluster_single_project_and_atomic_sibling_stage_sync(pg_f
         assert len(split_out["new_cluster_ids"]) == 1
         assert split_out["new_cluster_ids"][0] != cid_c
         assert res_d1["cluster_id"] != cid_c
+
+        # 4. USCC-less projects with different buyer names MUST split (never unify via missing USCC).
+        pp_e = "pp_01W3A0000000000000000000EE"
+        pp_f = "pp_01W3A0000000000000000000FF"
+        fid_e1 = "ntc_01W3A0000000000000000000E1"
+        fid_f1 = "ntc_01W3A0000000000000000000F1"
+        _insert_project_fixture(conn, project_id=pp_e, title="核磁共振采购项目", ts=t1)
+        _insert_project_fixture(conn, project_id=pp_f, title="核磁共振采购项目", ts=t2)
+        f_e1 = _insert_notice_fixture(
+            conn,
+            fact_id=fid_e1,
+            source_id="zhejiang-government-procurement",
+            source_key="k-e1",
+            project_id=pp_e,
+            project_code="NOUSCC-2026-001",
+            title="广州市第一人民医院核磁共振采购项目公开招标公告",
+            buyer_name="广州市第一人民医院",
+            buyer_uscc="",
+            notice_type="tender",
+            project_stage="announced",
+            pub_at=t1,
+        )
+        f_e1["buyer"] = {"name_raw": "广州市第一人民医院"}
+        res_e1 = cluster_notice(conn, f_e1, source_id="zhejiang-government-procurement", source_key="k-e1", project_id=pp_e)
+        cid_e = res_e1["cluster_id"]
+        f_f1 = _insert_notice_fixture(
+            conn,
+            fact_id=fid_f1,
+            source_id="zhejiang-government-procurement",
+            source_key="k-f1",
+            project_id=pp_f,
+            project_code="NOUSCC-2026-001",
+            title="深圳市人民医院核磁共振采购项目公开招标公告",
+            buyer_name="深圳市人民医院",
+            buyer_uscc="",
+            notice_type="tender",
+            project_stage="announced",
+            pub_at=t2,
+        )
+        f_f1["buyer"] = {"name_raw": "深圳市人民医院"}
+        cluster_notice(conn, f_f1, source_id="zhejiang-government-procurement", source_key="k-f1", project_id=pp_f)
+        conn.execute(
+            text("UPDATE dom_project_cluster_members SET cluster_id = :cid WHERE fact_id = :fid"),
+            {"cid": cid_e, "fid": fid_f1},
+        )
+        split_no_uscc = reconcile_cluster_single_project(conn, cluster_id=cid_e)
+        assert split_no_uscc["action"] == "split"
+        assert len(split_no_uscc["new_cluster_ids"]) == 1
+        assert split_no_uscc["new_cluster_ids"][0] != cid_e
+
+        # 5. Compatible award + contract in same cluster unify AND recompute_cluster_award_lines deduplicates active rows.
+        pp_g = "pp_01W3A0000000000000000000GG"
+        pp_h = "pp_01W3A0000000000000000000HH"
+        fid_g1 = "ntc_01W3A0000000000000000000G1"
+        fid_h1 = "ntc_01W3A0000000000000000000H1"
+        _insert_project_fixture(conn, project_id=pp_g, title="检验科设备采购项目", ts=t1)
+        _insert_project_fixture(conn, project_id=pp_h, title="检验科设备采购项目", ts=t2)
+        f_g1 = _insert_notice_fixture(
+            conn,
+            fact_id=fid_g1,
+            source_id="zhejiang-government-procurement",
+            source_key="k-g1",
+            project_id=pp_g,
+            project_code="ZJ-2026-W3A77701",
+            title="某市第二人民医院检验科设备采购项目中标公告",
+            buyer_name="某市第二人民医院",
+            buyer_uscc="91330100MA28AWDC01",
+            notice_type="award",
+            project_stage="awarded",
+            pub_at=t1,
+            extra={
+                "lots": [{
+                    "lot_key": "1",
+                    "bid_results": [{
+                        "id": "bdr_01W3A0000000000000000000G1",
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "甲医疗有限公司"},
+                        "price": {"value": "1000000", "currency": "CNY"},
+                    }],
+                }]
+            },
+        )
+        res_g1 = cluster_notice(conn, f_g1, source_id="zhejiang-government-procurement", source_key="k-g1", project_id=pp_g)
+        cid_g = res_g1["cluster_id"]
+        f_h1 = _insert_notice_fixture(
+            conn,
+            fact_id=fid_h1,
+            source_id="national-public-resources",
+            source_key="k-h1",
+            project_id=pp_h,
+            project_code="ZJ-2026-W3A77701",
+            title="某市第二人民医院检验科设备采购项目合同公告",
+            buyer_name="某市第二人民医院",
+            buyer_uscc="91330100MA28AWDC01",
+            notice_type="contract",
+            project_stage="contracted",
+            pub_at=t2,
+            extra={
+                "contract": {
+                    "id": "ctr_01W3A0000000000000000000H1",
+                    "supplier": {"name_raw": "甲医疗有限公司"},
+                    "amount": {"value": "1000000", "currency": "CNY"},
+                }
+            },
+        )
+        res_h1 = cluster_notice(conn, f_h1, source_id="national-public-resources", source_key="k-h1", project_id=pp_h)
+        assert res_h1["cluster_id"] == cid_g
+        conn.execute(
+            text("""
+                INSERT INTO dom_award_lines (
+                    line_id, cluster_id, fact_id, fact_version, source_id, notice_type,
+                    lot_key_norm, stage, stage_rank, winner_name, effective_amount_cny, project_id, project_stage,
+                    allocation_method, is_stage_active, is_project_active, is_budget_active, is_content_dup, published_at, observed_at
+                ) VALUES
+                ('awl_01W3A0000000000000000000G1', :cid, :fg, 1, 'zhejiang-government-procurement', 'award', '1', 'award', 1, '甲医疗有限公司', 1000000, :pg, 'awarded', 'explicit_line_price', true, true, false, false, :t1, :t1),
+                ('awl_01W3A0000000000000000000H1', :cid, :fh, 1, 'national-public-resources', 'contract', '1', 'contract', 2, '甲医疗有限公司', 1000000, :ph, 'contracted', 'explicit_line_price', true, true, false, false, :t2, :t2)
+            """),
+            {"cid": cid_g, "fg": fid_g1, "fh": fid_h1, "pg": pp_g, "ph": pp_h, "t1": t1, "t2": t2},
+        )
+        unify_gh = reconcile_cluster_single_project(conn, cluster_id=cid_g)
+        assert unify_gh["action"] == "unified"
+        active_rows = conn.execute(
+            text("SELECT fact_id FROM dom_award_lines WHERE cluster_id = :cid AND is_project_active = true"),
+            {"cid": cid_g},
+        ).scalars().all()
+        assert active_rows == [fid_h1]
     dom_db.close()

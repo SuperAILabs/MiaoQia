@@ -1933,6 +1933,10 @@ def reconcile_cluster_single_project(
                 SELECT m.fact_id, m.source_id, m.is_content_dup, cur.project_id,
                        k.scope, k.buyer_equiv_key, k.province_prefix, k.code_high_entropy,
                        k.subproject_token, k.effective_pub_at, k.content_dup_of,
+                       k.code_norm, k.code_base_norm, k.core_title_norm, k.title_stem_len,
+                       k.buyer_name_norm, k.stage_bucket, k.region_code,
+                       k.source_tier, k.body_sha256, k.body_simhash,
+                       cur.title AS raw_title,
                        df.current_version AS notice_version,
                        mv.revision_ref AS revision_ref,
                        mv.content AS notice_content
@@ -1975,6 +1979,76 @@ def reconcile_cluster_single_project(
 
     ordered_pids = sorted(by_pid, key=_pid_rank)
     target_pid = ordered_pids[0]
+
+    if compatible:
+        has_whole_project_parent = any(r.get("subproject_token") is None for r in rows)
+        for i in range(len(rows)):
+            if not compatible:
+                break
+            a = rows[i]
+            pa = str(a["project_id"])
+            for j in range(i + 1, len(rows)):
+                b = rows[j]
+                if pa == str(b["project_id"]):
+                    continue
+                is_aw_ctr = {a.get("stage_bucket"), b.get("stage_bucket")} == {"award", "contract"}
+                if (
+                    has_hard_cluster_conflict(a, b)
+                    or _pair_is_cluster_split_conflict(a, b, has_whole_project_parent=has_whole_project_parent)
+                    or (not is_aw_ctr and _has_conflicting_he_codes(a, b))
+                    or not _buyers_compatible(
+                        a.get("buyer_equiv_key"),
+                        b.get("buyer_equiv_key"),
+                        a.get("buyer_name_norm"),
+                        b.get("buyer_name_norm"),
+                    )
+                ):
+                    compatible = False
+                    break
+    if compatible:
+        n_rows = len(rows)
+        parent = list(range(n_rows))
+
+        def _uf_find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def _uf_union(x: int, y: int) -> None:
+            rx, ry = _uf_find(x), _uf_find(y)
+            if rx != ry:
+                parent[ry] = rx
+
+        for i in range(n_rows):
+            a = rows[i]
+            for j in range(i + 1, n_rows):
+                b = rows[j]
+                if str(a["project_id"]) == str(b["project_id"]):
+                    _uf_union(i, j)
+                    continue
+                if evaluate_cluster_match(a, b) is not None:
+                    _uf_union(i, j)
+                    continue
+                cn_a = str(a.get("code_norm") or "").strip()
+                cn_b = str(b.get("code_norm") or "").strip()
+                cb_a = str(a.get("code_base_norm") or "").strip()
+                cb_b = str(b.get("code_base_norm") or "").strip()
+                if (cn_a and cn_a == cn_b) or (cb_a and cb_a == cb_b):
+                    _uf_union(i, j)
+                    continue
+                bk_a = str(a.get("buyer_equiv_key") or "").strip()
+                bk_b = str(b.get("buyer_equiv_key") or "").strip()
+                if (
+                    {a.get("stage_bucket"), b.get("stage_bucket")} == {"award", "contract"}
+                    and bk_a
+                    and bk_a == bk_b
+                    and _buyers_compatible(bk_a, bk_b, a.get("buyer_name_norm"), b.get("buyer_name_norm"))
+                ):
+                    _uf_union(i, j)
+        roots = {_uf_find(i) for i in range(n_rows)}
+        if len(roots) > 1:
+            compatible = False
 
     if compatible:
         from .award_line_sync import AwardLineProjectSyncService
@@ -2082,6 +2156,9 @@ def reconcile_cluster_single_project(
                 project_id=target_pid,
                 project_stage=active_project.get("stage") if isinstance(active_project, dict) else None,
             )
+            from .award_lines import recompute_cluster_award_lines
+
+            recompute_cluster_award_lines(conn, cluster_id, acquire_locks=False)
             _emit_fact_upserted_outbox(conn, all_fids)
             return {
                 "action": "unified",

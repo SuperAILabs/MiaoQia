@@ -1224,6 +1224,22 @@ def diagnose_ambiguities(doc: Document, rule_fact: Mapping[str, Any]) -> list[st
     if _missing_header_cues(doc, rule_fact):
         flags.append("AMBIGUOUS_MISSING_HEADER")
 
+    # 6b. Missing amendment diff / missing location / solicitation multi-lot or requirements gap
+    if nt in ("amendment", "clarification"):
+        amd_obj = rule_fact.get("amendment")
+        if not (isinstance(amd_obj, Mapping) and amd_obj.get("changes")):
+            flags.append("AMBIGUOUS_AMENDMENT_DIFF")
+    loc_obj = rule_fact.get("location")
+    if not (isinstance(loc_obj, Mapping) and str(loc_obj.get("code") or "").strip()):
+        flags.append("AMBIGUOUS_MISSING_LOCATION")
+    if (
+        nt in _SOLICITATION_TYPES
+        and len(lots) <= 1
+        and not any(lt.get("requirements") for lt in lots)
+        and any(tok in all_text for tok in ("资格要求", "资质要求", "特定资格", "二标段", "第二包", "标包二", "包2"))
+    ):
+        flags.append("AMBIGUOUS_LOT_OR_REQUIREMENTS")
+
     # 7. Missing search/recall enrichment layer (search_keywords, decision_brief, location, amendment.summary)
     if len(all_text.strip()) >= 120 and (
         not rule_fact.get("search_keywords")
@@ -2491,6 +2507,13 @@ class ProcurementEnrichmentCleaner:
                                 if match_tb is None and len(t_brs) == 1 and len(l_lot["bid_results"]) == 1 and isinstance(t_brs[0], dict):
                                     match_tb = t_brs[0]
                                 if match_tb is None:
+                                    if (nt == "candidate" or lbr.get("stage") == "candidate") and lb_name and lb_name not in by_bname:
+                                        cand_br = copy.deepcopy(dict(lbr))
+                                        cand_br["stage"] = "candidate"
+                                        cand_br["is_winner"] = False
+                                        t_brs.append(cand_br)
+                                        by_bname[lb_name] = cand_br
+                                        applied.append("lots.bid_results.candidate_ranks")
                                     continue
                                 if "price" not in match_tb and isinstance(lbr.get("price"), Mapping):
                                     match_tb["price"] = copy.deepcopy(dict(lbr["price"]))

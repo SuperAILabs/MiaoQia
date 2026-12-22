@@ -1944,3 +1944,101 @@ def test_w3a_shared_span_no_eviction_corrupt_rule_upgrades_and_consortium_split(
     }
     cleaner._apply_full_notice_overlay(composed_mgr, {"notice_type": "award", "buyer": ctx_up.org(b_sp, confidence=0.88, method="model")})
     assert composed_mgr["buyer"]["name_raw"] == "隆回县第二中学"
+
+
+def test_w3a_audit_ambiguity_triggers_and_candidate_ranks_merge():
+    """W3-A audit fixes: diagnose_ambiguities catches amendment diff, missing location, and solicitation
+    multi-lot/requirements gaps; candidate overlay appends ranks 2/3 with is_winner=False without adding award winners."""
+    cleaner = evd_packs.load_enrichment_cleaner(PACKS)
+    assert cleaner is not None
+
+    # 1. Amendment without changes + missing location
+    doc_amd = Document({
+        "snapshot_ref": "snp_" + "N" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [{"index": 0, "kind": "paragraph", "text": "某设备采购更正公告 现将开标时间延期。"}],
+    })
+    amb_amd = cleaner.diagnose_ambiguities(
+        doc_amd,
+        {"notice_type": "amendment", "title": {"value": "某设备采购更正公告"}, "amendment": {"changes": []}},
+    )
+    assert "AMBIGUOUS_AMENDMENT_DIFF" in amb_amd
+    assert "AMBIGUOUS_MISSING_LOCATION" in amb_amd
+
+    # 2. Tender with single empty lot and multi-lot/qualification cues
+    doc_ten = Document({
+        "snapshot_ref": "snp_" + "P" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [{"index": 0, "kind": "paragraph", "text": "某采购项目招标公告 特定资格要求：具备甲级资质；第二包预算50万元。"}],
+    })
+    amb_ten = cleaner.diagnose_ambiguities(
+        doc_ten,
+        {
+            "notice_type": "tender",
+            "title": {"value": "某采购项目招标公告"},
+            "location": {"code": "330100"},
+            "lots": [{"lot_key": "1"}],
+        },
+    )
+    assert "AMBIGUOUS_LOT_OR_REQUIREMENTS" in amb_ten
+    assert "AMBIGUOUS_MISSING_LOCATION" not in amb_ten
+
+    # 3. Candidate notice merges ranks 2 and 3 with is_winner=False
+    cand_doc = Document({
+        "snapshot_ref": "snp_" + "Q" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [{"index": 0, "kind": "paragraph", "text": "第一：甲公司；第二：乙公司；第三：丙公司。"}],
+    })
+    c_ctx = ExtractionContext(cand_doc, "proc.result-notice@0.2.35")
+    sp_a = NoticeInvariantSpec.verify_quote_span(cand_doc, "甲公司")
+    sp_b = NoticeInvariantSpec.verify_quote_span(cand_doc, "乙公司")
+    sp_c = NoticeInvariantSpec.verify_quote_span(cand_doc, "丙公司")
+    assert all(x is not None for x in (sp_a, sp_b, sp_c))
+
+    composed_cand = {
+        "notice_type": "candidate",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{"id": "bdr_1", "stage": "candidate", "rank": 1, "is_winner": False, "bidder": c_ctx.org(sp_a, method="rule")}],
+        }],
+    }
+    full_cand = {
+        "notice_type": "candidate",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {"id": "bdr_1m", "stage": "candidate", "rank": 1, "is_winner": False, "bidder": c_ctx.org(sp_a, method="model")},
+                {"id": "bdr_2m", "stage": "candidate", "rank": 2, "is_winner": True, "bidder": c_ctx.org(sp_b, method="model")},
+                {"id": "bdr_3m", "stage": "candidate", "rank": 3, "is_winner": False, "bidder": c_ctx.org(sp_c, method="model")},
+            ],
+        }],
+    }
+    applied_c, _ = cleaner._apply_full_notice_overlay(composed_cand, full_cand)
+    brs_c = composed_cand["lots"][0]["bid_results"]
+    assert [b["bidder"]["name_raw"] for b in brs_c] == ["甲公司", "乙公司", "丙公司"]
+    assert all(b["is_winner"] is False and b["stage"] == "candidate" for b in brs_c)
+    assert "lots.bid_results.candidate_ranks" in applied_c
+
+    # 4. Award notice MUST NOT append extra is_winner=True rows when match_tb is None
+    composed_awd = {
+        "notice_type": "award",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{"id": "bdr_w1", "stage": "award", "is_winner": True, "bidder": c_ctx.org(sp_a, method="rule")}],
+        }],
+    }
+    full_awd = {
+        "notice_type": "award",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {"id": "bdr_w1m", "stage": "award", "is_winner": True, "bidder": c_ctx.org(sp_a, method="model")},
+                {"id": "bdr_w2m", "stage": "award", "is_winner": True, "bidder": c_ctx.org(sp_b, method="model")},
+            ],
+        }],
+    }
+    cleaner._apply_full_notice_overlay(composed_awd, full_awd)
+    assert [b["bidder"]["name_raw"] for b in composed_awd["lots"][0]["bid_results"]] == ["甲公司"]
