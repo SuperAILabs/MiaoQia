@@ -1577,7 +1577,10 @@ _APPROVAL_DOC_CODE_CUES = ("发改", "批复", "核准", "备案", "立项")
 
 
 def _is_approval_doc_code(val: str) -> bool:
+    from miaoqia.sdk.fingerprint import is_ndrc_approval_code
     s = val.strip()
+    if is_ndrc_approval_code(s):
+        return True
     return "号" in s and any(c in s for c in _APPROVAL_DOC_CODE_CUES)
 
 
@@ -1729,12 +1732,16 @@ def verify_model_extraction(
                     if sp is None or STRICT_HTML_TAG_RE.search(sp.text):
                         continue
                     if field_name == "project_code" and _is_approval_doc_code(sp.text):
-                        _warn(
-                            warnings,
-                            "UNVERIFIED_MODEL_APPROVAL_CODE",
-                            "/project_code",
-                            f"模型候选项目编号疑似立项/发改批复文号，已忽略：{sp.text!r}",
-                        )
+                        from miaoqia.sdk.fingerprint import is_ndrc_approval_code
+                        if is_ndrc_approval_code(sp.text):
+                            fact.setdefault("approval_code", staged.text(sp, confidence=confidence, method="model"))
+                        else:
+                            _warn(
+                                warnings,
+                                "UNVERIFIED_MODEL_APPROVAL_CODE",
+                                "/project_code",
+                                f"模型候选项目编号疑似立项/发改批复文号，已忽略：{sp.text!r}",
+                            )
                         continue
                     fact[field_name] = staged.text(sp, confidence=confidence, method="model")
                     continue
@@ -1743,12 +1750,16 @@ def verify_model_extraction(
             if field_name in ("project_code", "notice_code") and STRICT_HTML_TAG_RE.search(val["value"]):
                 continue
             if field_name == "project_code" and _is_approval_doc_code(val["value"]):
-                _warn(
-                    warnings,
-                    "UNVERIFIED_MODEL_APPROVAL_CODE",
-                    "/project_code",
-                    f"模型候选项目编号疑似立项/发改批复文号，已忽略：{val['value']!r}",
-                )
+                from miaoqia.sdk.fingerprint import is_ndrc_approval_code
+                if is_ndrc_approval_code(val["value"]):
+                    fact.setdefault("approval_code", val)
+                else:
+                    _warn(
+                        warnings,
+                        "UNVERIFIED_MODEL_APPROVAL_CODE",
+                        "/project_code",
+                        f"模型候选项目编号疑似立项/发改批复文号，已忽略：{val['value']!r}",
+                    )
                 continue
             fact[field_name] = val
 

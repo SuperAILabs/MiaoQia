@@ -16,6 +16,7 @@ from miaoqia.kernel.internal_http import INTERACTIVE, SERVICE_PURPOSES, Prepared
 from miaoqia.sdk.canon import brand_owner_orgs, classify_brand, expand_org_aliases, expand_org_query, extract_brands_from_text, owner_brands_exact_or_branch, strip_cjk_inner_spaces
 
 from ..api import Basis
+from .capabilities import DomainCapabilitiesReader
 from .source_catalog import load_default_excluded_sources
 
 _FACT_ID = re.compile(r"(?:ntc|pp)_[A-Za-z0-9_-]{1,128}")
@@ -518,7 +519,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         else None
     )
     excluded_sources = load_default_excluded_sources(
-        capabilities.packs_dir if capabilities is not None else None
+        capabilities.packs_dir if isinstance(capabilities, DomainCapabilitiesReader) else None
     )
 
     def _admit_checked(operation, groups, deadline):

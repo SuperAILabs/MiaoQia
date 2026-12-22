@@ -15,6 +15,8 @@ from miaoqia.sdk.fingerprint import (
     classify_project_scope,
     dice_3gram,
     extract_subproject_or_lot_token,
+    is_batch_serial_project_code,
+    is_ndrc_approval_code,
     normalize_core_title,
     normalize_project_code,
 )
@@ -1816,6 +1818,112 @@ def consolidate_split_projects(
             consolidated_projects += c_cnt
             moved_notices += m_cnt
 
+    # Pass 2c: cross-cluster pure-public high-entropy code consolidation.
+    # Handles cases where notices share an exact HE project_code across >=2 sources yet landed in
+    # separate clusters (e.g. missing province_prefix or buyer alias variance without USCC).
+    he_splits_cursor = ""
+    while limit == 0 or scanned_clusters < limit:
+        fetch = batch_size if limit == 0 else min(batch_size, limit - scanned_clusters)
+        with database.tx() as conn:
+            he_codes = conn.execute(
+                text("""
+                    SELECT k.scope, k.code_norm
+                    FROM dom_notice_canonical_keys k
+                    JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                    JOIN dom_facts df ON df.id = k.fact_id
+                    JOIN dom_facts pf ON pf.id = cur.project_id
+                    WHERE k.code_high_entropy IS TRUE
+                      AND k.code_norm IS NOT NULL
+                      AND length(k.code_norm) >= 8
+                      AND k.code_norm COLLATE "C" > :after
+                      AND cur.project_id IS NOT NULL
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                      )
+                    GROUP BY k.scope, k.code_norm
+                    HAVING count(DISTINCT cur.project_id) >= 2
+                       AND count(DISTINCT k.source_id) >= 2
+                    ORDER BY k.code_norm COLLATE "C", k.scope COLLATE "C"
+                    LIMIT :lim
+                """),
+                {"after": he_splits_cursor, "lim": fetch},
+            ).mappings().all()
+            if not he_codes:
+                break
+            scanned_clusters += len(he_codes)
+            he_splits_cursor = str(he_codes[-1]["code_norm"])
+            target_codes = sorted({
+                str(r["code_norm"]) for r in he_codes
+                if not is_ndrc_approval_code(str(r["code_norm"]))
+                and not is_batch_serial_project_code(str(r["code_norm"]))
+            })
+            if not target_codes:
+                continue
+            p2c_rows = conn.execute(
+                text("""
+                    SELECT m.cluster_id, k.source_id, k.scope, k.province_prefix, k.code_norm,
+                           k.code_base_norm, k.buyer_equiv_key, k.core_title_norm, k.body_sha256,
+                           k.code_high_entropy, k.fact_id, cur.project_id AS project_id,
+                           k.effective_pub_at, k.subproject_token, m.match_rule,
+                           df.current_version AS notice_version, mv.content AS notice_content
+                    FROM dom_notice_canonical_keys k
+                    JOIN dom_project_cluster_members m ON m.fact_id = k.fact_id
+                    JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
+                    JOIN dom_facts df ON df.id = k.fact_id
+                    JOIN dom_fact_versions mv ON mv.fact_id = df.id AND mv.version = df.current_version
+                    JOIN dom_facts pf ON pf.id = cur.project_id
+                    WHERE k.code_high_entropy IS TRUE
+                      AND k.code_norm = ANY(:codes)
+                      AND cur.project_id IS NOT NULL
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                      )
+                    ORDER BY k.scope, k.code_norm, k.fact_id
+                """),
+                {"codes": target_codes},
+            ).mappings().all()
+
+        p2c_groups: dict[tuple[str, str], list[dict]] = {}
+        for r in p2c_rows:
+            mr = dict(r)
+            p2c_groups.setdefault((mr["scope"], mr["code_norm"]), []).append(mr)
+        for (scope, _cn), rows in sorted(p2c_groups.items()):
+            distinct_pids = {str(r["project_id"]) for r in rows}
+            distinct_srcs = {str(r["source_id"]) for r in rows}
+            if len(distinct_pids) < 2 or len(distinct_srcs) < 2:
+                continue
+            usccs = {
+                str(r["buyer_equiv_key"]) for r in rows
+                if isinstance(r.get("buyer_equiv_key"), str) and r["buyer_equiv_key"].startswith("uscc:")
+            }
+            if len(usccs) >= 2:
+                continue
+            anchor_cid = sorted(str(r["cluster_id"]) for r in rows)[0]
+            elig, c_cnt, m_cnt = _consolidate_group(
+                database,
+                extractions,
+                cid=anchor_cid,
+                scope=scope,
+                rows=rows,
+                has_res=has_res,
+                dry_run=dry_run,
+                cross_source=True,
+            )
+            if elig:
+                eligible_groups += 1
+            consolidated_projects += c_cnt
+            moved_notices += m_cnt
+
     return {
         "rule": RULE,
         "dry_run": dry_run,
@@ -1823,7 +1931,7 @@ def consolidate_split_projects(
         "eligible_groups": eligible_groups,
         "consolidated_projects": consolidated_projects,
         "moved_notices": moved_notices,
-        "last_cluster_id": max((c for c in (cursor, p1b_cursor, cross_cursor, cross2b_cursor) if c), default=""),
+        "last_cluster_id": max((c for c in (cursor, p1b_cursor, cross_cursor, cross2b_cursor, he_splits_cursor) if c), default=""),
     }
 
 

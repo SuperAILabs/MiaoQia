@@ -2891,6 +2891,32 @@ def test_batch4_intracell_prior_perf_buyer_guards_and_kv_org_card_unwrap():
     assert qd_res.facts[0]["buyer"]["name_raw"] == "启东市人民医院,江苏大雅置业有限公司"
 
 
+def test_w42_item_col_lot_promotion_for_bao_rows():
+    """W4-2: When lot_col is absent and item_col contains pure atomic lot labels (包1/包2/包3), promote item_col to lot_col."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+
+    ex = ResultNoticeExtractor()
+    html = """
+    <h1>某医院设备采购项目中标（成交）结果公告</h1>
+    <table>
+      <tr><th>供应商名称</th><th>采购内容</th><th>中标金额（元）</th></tr>
+      <tr><td>甲贸易有限公司</td><td>包1</td><td>1108000</td></tr>
+      <tr><td>乙医疗有限公司</td><td>包2</td><td>956000</td></tr>
+      <tr><td>丙器械有限公司</td><td>包3</td><td>771000</td></tr>
+    </table>
+    """
+    doc = Document(prod_html(html, "snp_" + "w" * 26))
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert res.facts
+    lots = {l["lot_key"]: l for l in res.facts[0]["lots"]}
+    assert {"1", "2", "3"} <= set(lots)
+    assert lots["1"]["bid_results"][0]["price"]["value"] == "1108000"
+    assert lots["2"]["bid_results"][0]["price"]["value"] == "956000"
+    assert lots["3"]["bid_results"][0]["price"]["value"] == "771000"
+
+
+
 
 
 

@@ -511,6 +511,30 @@ def _ends_with_year_or_date_token(stem: str) -> bool:
     return False
 
 
+def is_ndrc_approval_code(raw: str | None) -> bool:
+    """Return True if raw matches the 24-digit NDRC investment approval code format XXXX-XXXXXX-XX-XX-XXXXXX."""
+    if not isinstance(raw, str):
+        return False
+    s = _canon.to_halfwidth_ascii(raw).strip()
+    s = _DASH_UNIFY_RE.sub("-", s)
+    parts = s.split("-")
+    if len(parts) != 5:
+        return False
+    if [len(p) for p in parts] != [4, 6, 2, 2, 6]:
+        return False
+    if not all(p.isascii() and p.isdigit() for p in parts):
+        return False
+    head, adm = parts[0], parts[1]
+    prov = int(adm[:2])
+    if not (11 <= prov <= 65):
+        return False
+    yyyy = int(head)
+    if 2010 <= yyyy <= 2039:
+        return True
+    yy, mm = int(head[:2]), int(head[2:])
+    return 10 <= yy <= 39 and 1 <= mm <= 12
+
+
 def normalize_project_code(raw: str | None) -> tuple[str | None, str | None, str | None, bool]:
     """Return (code_norm, code_base_norm, subproject_token, is_high_entropy)."""
     if not isinstance(raw, str):

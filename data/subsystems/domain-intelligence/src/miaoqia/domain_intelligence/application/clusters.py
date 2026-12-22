@@ -17,6 +17,7 @@ from miaoqia.sdk.fingerprint import (
     is_junk_core_title,
     normalize_buyer_equiv_name,
     normalize_core_title,
+    is_ndrc_approval_code,
     normalize_project_code,
     region_compatible,
     simhash_hamming,
@@ -1667,7 +1668,7 @@ def _find_conflicting_clusters(conn: Connection) -> list[dict]:
             if c_norm:
                 rec["code_norm"] = c_norm
                 rec["code_base_norm"] = c_base
-                rec["code_high_entropy"] = bool(is_he)
+                rec["code_high_entropy"] = bool(is_he and not is_ndrc_approval_code(c_norm))
                 if rec.get("subproject_token") is None and sub_tok is not None:
                     rec["subproject_token"] = sub_tok
         raw_title = rec.get("raw_title")
@@ -2115,15 +2116,20 @@ def reconcile_cluster_single_project(
             if written is not None:
                 _sync_notices_current_project(conn, target_pid, active_project, members=all_members)
             else:
-                all_fids_sync = sorted(seen_mids)
-                conn.execute(
-                    text("""
-                        UPDATE dom_proc_notices_current
-                        SET project_id = :tpid, project_notice_count = :cnt
-                        WHERE fact_id = ANY(:fids)
-                    """),
-                    {"tpid": target_pid, "cnt": len(all_fids_sync), "fids": all_fids_sync},
+                # Never repoint notices or retract loser projects without rewriting target_pid's
+                # pp_* body / notice_refs / lots, which would create a desynced timeline.
+                log.warning(
+                    "reconcile_multi_project_cluster: skipping target_pid=%s (cluster=%s) because revision was unavailable",
+                    target_pid,
+                    cluster_id,
                 )
+                return {
+                    "action": "skipped_missing_revision",
+                    "cluster_id": cluster_id,
+                    "target_project_id": target_pid,
+                    "retracted_project_ids": [],
+                    "moved_notices": 0,
+                }
             retracted_pids: list[str] = []
             for loser_pid in ordered_pids[1:]:
                 if retract_or_shrink_project(conn, loser_pid, reason_code="project_consolidated") == "retracted":

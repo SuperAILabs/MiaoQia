@@ -277,12 +277,20 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
         if awarded_keys and not any(l.get("status") in ("open", "candidate_published") for l in real_lots):
             return None
     awarded_explicit_lot_norms: set[str] = set()
+    has_multilot_award_member = len(real_lots) >= 2 and any(
+        l.get("status") in ("awarded", "contracted") for l in real_lots
+    )
     if not awarded_keys:
-        def _add_explicit_lot(raw_key: object, raw_name: object) -> None:
+        def _add_explicit_lot(raw_key: object, raw_name: object, raw_title: str = "") -> None:
+            if raw_title:
+                tlk = extract_explicit_lot_key(raw_title, None, None)
+                if tlk:
+                    tlk_norm = LotKeyCanonicalizer.canonical_lot_key(str(tlk))
+                    if tlk_norm and tlk_norm != "all":
+                        awarded_explicit_lot_norms.add(tlk_norm)
             key_norm = LotKeyCanonicalizer.canonical_lot_key(str(raw_key or ""))
-            if not key_norm or key_norm in ("1", "all"):
-                return
-            awarded_explicit_lot_norms.add(key_norm)
+            if key_norm and key_norm not in ("1", "all"):
+                awarded_explicit_lot_norms.add(key_norm)
             if isinstance(raw_name, dict):
                 raw_name = raw_name.get("value")
             name_norm = LotKeyCanonicalizer.canonical_lot_key(str(raw_name or ""))
@@ -295,9 +303,14 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
         for m in members:
             if effective_member_type(m) not in ("award", "contract"):
                 continue
-            for l in m.get("lots") or ():
-                if isinstance(l, dict):
-                    _add_explicit_lot(l.get("lot_key"), l.get("name"))
+            m_lots_aw = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+            if len(m_lots_aw) >= 2:
+                has_multilot_award_member = True
+            m_title_aw = str(((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "")
+            if m_title_aw:
+                _add_explicit_lot("", "", m_title_aw)
+            for l in m_lots_aw:
+                _add_explicit_lot(l.get("lot_key"), l.get("name"))
     reopen_dts: list[datetime] = []
     for m in members:
         nt = effective_member_type(m)
@@ -314,13 +327,18 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
                 continue
             if m_lk not in awarded_keys:
                 continue
-        elif awarded_explicit_lot_norms:
+        elif awarded_explicit_lot_norms or has_multilot_award_member:
             m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+            if has_multilot_award_member and len(m_lots) <= 1:
+                continue
+            m_lk = _notice_explicit_lot_key_norm(m)
+            if m_lk and awarded_explicit_lot_norms and m_lk not in awarded_explicit_lot_norms:
+                continue
             if len(m_lots) == 1:
                 raw_name = m_lots[0].get("name")
                 lot_name = raw_name.get("value") if isinstance(raw_name, dict) else raw_name
                 lot_name_norm = LotKeyCanonicalizer.canonical_lot_key(str(lot_name or ""))
-                if lot_name_norm and lot_name_norm not in ("1", "all") and lot_name_norm not in awarded_explicit_lot_norms:
+                if lot_name_norm and lot_name_norm not in ("1", "all") and awarded_explicit_lot_norms and lot_name_norm not in awarded_explicit_lot_norms:
                     continue
         if is_rebid_cand or REBID_TITLE_RE.search(title) or member_has_future_bid_deadline(m, t_res):
             reopen_dts.append(mdt)
@@ -645,7 +663,7 @@ def compute_project_stage(
                             if effective_member_type(m) in TENDER_STAGE_TYPES
                             and _notice_explicit_lot_key_norm(m) == ol_ckey
                         ]
-                        if not ol_tenders or not all(
+                        if not ol_tenders or not any(
                             REBID_TITLE_RE.search(str(((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else ""))
                             for m in ol_tenders
                         ):
@@ -854,10 +872,44 @@ def resolve_reopened_cluster_stage(
             )
             return "amended" if (latest_reopened.get("notice_type") or "") in amend_types else "announced"
     elif best_stage == "awarded":
+        award_members = [m for m in approved if stage_fn(m) == "awarded"]
         award_ts = max(
-            (pub_ts_fn(m) for m in approved if stage_fn(m) == "awarded"),
+            (pub_ts_fn(m) for m in award_members),
             default=float("-inf"),
         )
+        has_multilot_award = any(int(m.get("lot_count") or 1) >= 2 for m in award_members)
+        awarded_explicit_lots: set[str] = set()
+        for am in award_members:
+            for cand_lk in (
+                str(am.get("lot0_key") or ""),
+                str(extract_explicit_lot_key(member_title_fn(am), None, None) or ""),
+                str(extract_explicit_lot_key(str(am.get("lot0_name") or ""), None, None) or ""),
+            ):
+                cn = LotKeyCanonicalizer.canonical_lot_key(cand_lk) if cand_lk else ""
+                if cn and cn not in ("1", "all"):
+                    awarded_explicit_lots.add(cn)
+            if (am_tlk := extract_explicit_lot_key(member_title_fn(am), None, None)) is not None:
+                cn_t = LotKeyCanonicalizer.canonical_lot_key(str(am_tlk))
+                if cn_t and cn_t != "all":
+                    awarded_explicit_lots.add(cn_t)
+
+        def _retender_matches_awarded_lots(rm: dict) -> bool:
+            if has_multilot_award and int(rm.get("lot_count") or 1) <= 1:
+                return False
+            r_tlk = extract_explicit_lot_key(member_title_fn(rm), None, None)
+            r_nlk = extract_explicit_lot_key(str(rm.get("lot0_name") or ""), None, None)
+            r_raw = str(rm.get("lot0_key") or "")
+            r_cn = ""
+            if r_tlk:
+                r_cn = LotKeyCanonicalizer.canonical_lot_key(str(r_tlk))
+            elif r_nlk:
+                r_cn = LotKeyCanonicalizer.canonical_lot_key(str(r_nlk))
+            elif r_raw and r_raw not in ("1", "all"):
+                r_cn = LotKeyCanonicalizer.canonical_lot_key(r_raw)
+            if r_cn and awarded_explicit_lots and r_cn not in awarded_explicit_lots:
+                return False
+            return True
+
         retenders = [
             m
             for m in approved
@@ -868,6 +920,7 @@ def resolve_reopened_cluster_stage(
                 or (pub_ts_fn(m) == award_ts and bool(REBID_TITLE_RE.search(member_title_fn(m))))
             )
             and (bool(REBID_TITLE_RE.search(member_title_fn(m))) or has_future_bid_deadline_fn(m))
+            and _retender_matches_awarded_lots(m)
         ]
         if retenders:
             latest_retender_ts = max(pub_ts_fn(m) for m in retenders)

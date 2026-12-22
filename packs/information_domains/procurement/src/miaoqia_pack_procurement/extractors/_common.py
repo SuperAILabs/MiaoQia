@@ -1755,7 +1755,12 @@ def attach_common_metadata(
     attach_title_subject_categories(ctx, fact, title_span)
     attach_procurement_category(doc, fact, title_span)
     if (code := extract_project_code(doc)) is not None:
-        fact["project_code"] = ctx.text(code)
+        from miaoqia.sdk.fingerprint import is_ndrc_approval_code
+        if is_ndrc_approval_code(code.text):
+            fact.setdefault("approval_code", ctx.text(code))
+            code = None
+        else:
+            fact["project_code"] = ctx.text(code)
     buyer_span, agency_span = extract_buyer_and_agency(doc, title_text=(title_span.text if title_span is not None else ""))
     if buyer_span is not None:
         fact["buyer"] = ctx.org(buyer_span)

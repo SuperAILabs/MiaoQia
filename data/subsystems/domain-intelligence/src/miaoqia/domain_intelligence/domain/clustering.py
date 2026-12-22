@@ -17,6 +17,7 @@ from miaoqia.sdk.fingerprint import (
     is_batch_serial_project_code,
     normalize_buyer_equiv_name,
     normalize_core_title,
+    is_ndrc_approval_code,
     normalize_project_code,
     region_compatible,
     simhash_hamming,
@@ -206,9 +207,13 @@ def build_canonical_key_record(
     title_val = ((fact.get("title") or {}).get("value") or "").strip()
     raw_code = (fact.get("project_code") or {}).get("value")
     code_norm, code_base_norm, subproject_token, is_he = normalize_project_code(raw_code)
+    if code_norm is not None and is_ndrc_approval_code(code_norm):
+        is_he = False
     if code_norm is None:
         raw_ncode = (fact.get("notice_code") or {}).get("value")
         code_norm, code_base_norm, subproject_token, is_he = normalize_project_code(raw_ncode)
+        if code_norm is not None and is_ndrc_approval_code(code_norm):
+            is_he = False
     if subproject_token is None:
         subproject_token = extract_subproject_or_lot_token(code_norm, title_val)
 

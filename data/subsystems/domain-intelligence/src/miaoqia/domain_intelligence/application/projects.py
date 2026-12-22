@@ -27,6 +27,7 @@ from miaoqia.sdk.fingerprint import (
     is_footnote_or_junk_lot_key,
     normalize_buyer_equiv_name,
     normalize_core_title,
+    is_ndrc_approval_code,
     normalize_project_code,
     region_compatible,
 )
@@ -709,7 +710,15 @@ def _merge_lot_member_fields(
     touching.append(m)
     m_lots = [x for x in (m.get("lots") or ()) if isinstance(x, dict)]
     if isinstance(l.get("name"), dict) and _is_valid_lot_name(l["name"].get("value") or ""):
-        if "name" not in entry or m.get("notice_type") == "amendment":
+        cand_name = str(l["name"].get("value") or "").strip()
+        is_amend = m.get("notice_type") == "amendment"
+        is_correction_echo = is_amend and any(
+            tok in cand_name for tok in ("更正", "变更", "澄清", "答疑", "补充公告", "延期")
+        )
+        m_title_val = str(((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
+        echoes_title = is_amend and bool(m_title_val and cand_name == m_title_val)
+        has_result_state = bool(entry.get("_winners") or entry.get("_candidates") or entry.get("_contract_amts"))
+        if "name" not in entry or (is_amend and not has_result_state and not is_correction_echo and not echoes_title):
             entry["name"] = l["name"]
     elif "name" not in entry and isinstance(m.get("title"), dict) and (m["title"].get("value") or "").strip():
         entry["name"] = m["title"]
@@ -1375,6 +1384,28 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     )
                     continue
                 if cand_ckey == "1" and "k:1" in grouped and disc is None:
+                    # When N>=2 lots exist (multi-lot award/tender), do NOT blindly merge an unlabelled
+                    # contract into Lot 1 unless its supplier matches Lot 1's winner/candidate.
+                    if m_type == "contract" and (len(grouped) >= 2 or any_multi_lot):
+                        c_sup_keys = {
+                            _normalize_buyer_key_name(((br.get("bidder") or {}).get("name_raw") or "").strip())
+                            for br in (l.get("bid_results") or ())
+                            if isinstance(br, dict) and br.get("is_winner", True)
+                        }
+                        if isinstance(m.get("contract"), dict):
+                            sn = ((m["contract"].get("supplier") or {}).get("name_raw") or "").strip()
+                            if sn:
+                                c_sup_keys.add(_normalize_buyer_key_name(sn))
+                        c_sup_keys.discard("")
+                        k1_keys = {
+                            _normalize_buyer_key_name(((br.get("bidder") or {}).get("name_raw") or "").strip())
+                            for br in (*grouped["k:1"].get("_winners", ()), *grouped["k:1"].get("_candidates", ()))
+                            if isinstance(br, dict)
+                        }
+                        k1_keys.discard("")
+                        if k1_keys and (not c_sup_keys or not (c_sup_keys & k1_keys)):
+                            unconfirmed_single_lots.append((m, l))
+                            continue
                     m_dt = _valid_pub_dt(m)
                     term_blocks = False
                     for tm in touching["k:1"]:
@@ -1999,10 +2030,21 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                     continue
             deduped_out.append(entry)
         out = deduped_out
+    multilot_backed_keys = {
+        str(entry.get("lot_key") or "1").strip()
+        for gkey, entry in grouped.items()
+        if any(
+            isinstance(tm, dict)
+            and tm.get("notice_type") == "award"
+            and len([tl for tl in (tm.get("lots") or ()) if isinstance(tl, dict)]) >= 2
+            for tm in touching.get(gkey, ())
+        )
+    }
     redundant_idxs = set(
         ProjectLotLedger.find_redundant_unpartitioned_contract_keys(
             out,
             unpartitioned_keys=LotKeyCanonicalizer.UNPARTITIONED_LOT_KEYS,
+            protected_lot_keys=frozenset(multilot_backed_keys),
         )
     )
     if redundant_idxs:
@@ -2337,7 +2379,7 @@ def _valid_project_code_obj(obj: object) -> dict | None:
         return None
     raw = obj.get("value")
     val = raw.strip() if isinstance(raw, str) else ""
-    if not val or is_junk_project_code(val) or len(val.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
+    if not val or is_junk_project_code(val) or is_ndrc_approval_code(val) or len(val.encode("utf-8")) > MAX_PROJECT_CODE_BYTES:
         return None
     return obj
 
@@ -2438,10 +2480,16 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
 
     award_amount = _pick_project_award_amount(round_main, merged_lots)
     if stage in ("announced", "amended", "intent"):
-        # Reopened or un-awarded project must never carry stale Round-1 winners/award_amount inside lots[].
-        award_amount = None
+        # Reopened or un-awarded project must never carry stale Round-1 winners/award_amount on open lots,
+        # while preserving confirmed awarded/contracted sibling lots on multi-lot projects.
+        real_lots_for_guard = [lt for lt in merged_lots if isinstance(lt, dict) and lt.get("lot_key") != "all"]
+        keep_confirmed_lots = len(real_lots_for_guard) >= 2 and any(
+            lt.get("status") in ("awarded", "contracted") for lt in real_lots_for_guard
+        )
+        if not keep_confirmed_lots:
+            award_amount = None
         for lot in merged_lots:
-            if isinstance(lot, dict):
+            if isinstance(lot, dict) and not (keep_confirmed_lots and lot.get("status") in ("awarded", "contracted")):
                 lot.pop("winners", None)
                 lot.pop("award_amount", None)
     if award_amount is not None:
@@ -2645,24 +2693,31 @@ def _resolve_active_consolidated_project_id(conn, project_id: str | None) -> str
 
 
 def _active_project_dependency_members(conn, project_id: str, project_version: int, *, is_retracted: bool) -> list[dict]:
-    """Load current active member notices for a project, excluding retracted or moved-away notices."""
+    """Load current active member notices for a project, unioning dependencies and linked current notices."""
     if is_retracted:
         return []
     return list(
         conn.execute(
             text("""
                 SELECT v.content
-                FROM dom_project_dependencies d
-                JOIN dom_facts mf ON mf.id = d.notice_id
-                JOIN dom_fact_versions v ON v.fact_id = d.notice_id AND v.version = d.notice_version
-                LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = d.notice_id
-                WHERE d.project_id = :p
-                  AND d.project_version = :v
-                  AND (cur.fact_id IS NULL OR cur.project_id = :p)
-                  AND NOT EXISTS (
-                      SELECT 1 FROM dom_fact_retractions fr
-                      WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
-                  )
+                FROM (
+                    SELECT d.notice_id AS fact_id, d.notice_version AS fact_version
+                    FROM dom_project_dependencies d
+                    LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = d.notice_id
+                    WHERE d.project_id = :p
+                      AND d.project_version = :v
+                      AND (cur.fact_id IS NULL OR cur.project_id = :p)
+                    UNION
+                    SELECT cur.fact_id, cur.current_version AS fact_version
+                    FROM dom_proc_notices_current cur
+                    WHERE cur.project_id = :p
+                ) members
+                JOIN dom_facts mf ON mf.id = members.fact_id
+                JOIN dom_fact_versions v ON v.fact_id = members.fact_id AND v.version = members.fact_version
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM dom_fact_retractions fr
+                    WHERE fr.fact_id = mf.id AND fr.fact_version >= mf.current_version
+                )
             """),
             {"p": project_id, "v": project_version},
         ).scalars().all()

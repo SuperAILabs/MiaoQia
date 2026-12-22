@@ -1090,6 +1090,20 @@ class ResultNoticeExtractor:
             lot_col, lot_name_col = binding.lot_col, binding.lot_name_col
             uscc_col, addr_col, unit_col, role_col = binding.uscc_col, binding.addr_col, binding.unit_col, binding.role_col
             mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col, total_price_col = binding.item_cols
+            # Promote item_col -> lot_col when lot_col is absent and >=2 rows carry pure atomic lot labels (e.g. 包1/包2/包3).
+            if lot_col is None and item_col is not None and item_col != name_col:
+                from .table_grid import _LOT_KEY_STRIP_RE as _TG_LOT_KEY_STRIP_RE
+                _lot_label_hits = 0
+                for _r_chk in range(start_row, len(pgrid.rows)):
+                    _sr = pgrid.raw_spans[_r_chk]
+                    _ic = _sr[item_col] if item_col < len(_sr) else None
+                    if _ic is not None and _ic.text.strip():
+                        _compact = "".join(_ic.text.split())
+                        if _TG_LOT_KEY_STRIP_RE.fullmatch(_compact):
+                            _lot_label_hits += 1
+                if _lot_label_hits >= 2:
+                    lot_col = item_col
+                    item_col = None
             cur_header = binding.header
             cur_header_spans = pgrid.raw_spans[binding.header_rows[-1]] if not continuation else None
             cur_all_header_spans = (
@@ -1216,10 +1230,29 @@ class ResultNoticeExtractor:
                         money_fn=self._money, total_price_col=total_price_col, header_spans=cur_header_spans,
                         extra_header_spans=cur_all_header_spans,
                         doc_for_tax=doc, table_block_idx=b["index"],
-                    )) is not None and any(k in aitem for k in ("brand", "model", "spec", "manufacturer", "quantity", "unit_price", "total_price")):
-                        aitems = first_res.setdefault("awarded_items", [])
-                        if not any(_item_dedup_key(ai) == _item_dedup_key(aitem) for ai in aitems):
-                            aitems.append(aitem)
+                    )) is not None:
+                        if (
+                            "total_price" not in aitem
+                            and total_price_col is None
+                            and price_col is not None
+                            and price_col < len(row)
+                            and (p_ai := row[price_col]) is not None
+                            and p_ai.text.strip()
+                            and price_cell_refs.get((p_ai.row, p_ai.col), 0) == 1
+                            and not is_unit_rate_price(p_ai.text, header=cur_header[price_col])
+                            and not is_combined_lot_price
+                        ):
+                            _eff_u_ai = (
+                                row[unit_col].text.strip()
+                                if (unit_col is not None and unit_col < len(row) and row[unit_col] is not None and row[unit_col].text.strip() in _STRICT_CNY_UNITS)
+                                else (None if continuation else hdr_unit)
+                            )
+                            if (ai_money := self._money(ctx, p_ai, default_unit=_eff_u_ai)) is not None:
+                                aitem["total_price"] = ai_money
+                        if any(k in aitem for k in ("brand", "model", "spec", "manufacturer", "quantity", "unit_price", "total_price")):
+                            aitems = first_res.setdefault("awarded_items", [])
+                            if not any(_item_dedup_key(ai) == _item_dedup_key(aitem) for ai in aitems):
+                                aitems.append(aitem)
 
                 if price_col is None or (reused_res is not None and "price" in reused_res):
                     continue

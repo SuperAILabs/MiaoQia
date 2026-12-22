@@ -761,6 +761,13 @@ def attach_awarded_items_by_lot(
             (i for i, h in enumerate(norm_headers) if "数量" not in h and any(k in h for k in ("单价", "中标金额", "成交金额", "总价", "投标报价", "报价"))),
             None,
         )
+        if (
+            total_price_col is None
+            and price_col is not None
+            and price_col != unit_price_col
+            and any(k in norm_headers[price_col] for k in ("中标金额", "成交金额", "中标总价", "成交总价"))
+        ):
+            total_price_col = price_col
         price_scale = Decimal("10000") if (price_col is not None and "万元" in norm_headers[price_col]) else Decimal("1")
         data_start = header_rows[-1] + 1
         header_spans = pgrid.raw_spans[header_rows[-1]]

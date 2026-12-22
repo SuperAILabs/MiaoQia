@@ -103,12 +103,14 @@ class ProjectLotLedger:
         lots: Iterable[Mapping[str, object]],
         *,
         unpartitioned_keys: frozenset[str],
+        protected_lot_keys: frozenset[str] = frozenset(),
     ) -> list[int]:
         """Identify indices of synthetic unpartitioned ``contracted`` lots that duplicate named awarded lots.
 
         Used as an idempotent ledger guard when reconciling project-level ``lots`` and
         ``award_amount`` totals so historical or fallback ``lot_key="1"`` contract rows
-        cannot double-count named awarded lots.
+        cannot double-count named awarded lots. Lots backed by a real multi-lot award
+        (``protected_lot_keys``) are never deleted.
         """
         lot_list = list(lots)
         if len(lot_list) < 2:
@@ -121,9 +123,9 @@ class ProjectLotLedger:
             amt = _to_positive_decimal(lot.get("award_amount"))
             if amt is None:
                 continue
-            if lk.lower() in unpartitioned_keys and status == "contracted":
+            if lk.lower() in unpartitioned_keys and status == "contracted" and lk not in protected_lot_keys:
                 candidate_idxs.append((idx, amt))
-            elif lk.lower() not in unpartitioned_keys and status in ("awarded", "contracted"):
+            elif (lk.lower() not in unpartitioned_keys or lk in protected_lot_keys) and status in ("awarded", "contracted"):
                 named_awards.append((lk, amt))
         if not candidate_idxs or not named_awards:
             return []
