@@ -241,12 +241,14 @@ def _is_pure_ancillary_title(title: str) -> bool:
     return _canon.is_ancillary_engineering_split_title(title)
 
 
-_ELIG_CONSORTIUM_RULE_CUE_RE = re.compile(
-    r"不得|须|应当|要求|不超过|协议|具备|资质|接受联合体|不接受|联合体投标"
+_ELIG_CONSORTIUM_RULE_CUES = (
+    "不得", "须", "应当", "要求", "不超过", "协议", "具备", "资质",
+    "接受联合体", "不接受", "联合体投标",
 )
-_ELIG_ORG_ROSTER_RE = re.compile(
-    r"(?:牵头人|联合体成员|成员单位|中标人|中标单位|中标供应商)[：:]"
-    r"|(?:有限公司|有限责任公司|股份有限公司|研究院|设计院|研究所|事务所)"
+_ELIG_ORG_ROSTER_CUES = (
+    "牵头人：", "牵头人:", "联合体成员：", "联合体成员:", "成员单位：", "成员单位:",
+    "中标人：", "中标人:", "中标单位：", "中标单位:", "中标供应商：", "中标供应商:",
+    "有限公司", "有限责任公司", "股份有限公司", "研究院", "设计院", "研究所", "事务所",
 )
 _NON_ELIGIBILITY_NOTICE_TYPES = frozenset({
     "award", "candidate", "contract", "acceptance", "termination", "failure",
@@ -256,7 +258,7 @@ _NON_ELIGIBILITY_NOTICE_TYPES = frozenset({
 def _is_winning_consortium_roster(text: object) -> bool:
     if not isinstance(text, str) or not text.strip():
         return False
-    return bool(_ELIG_ORG_ROSTER_RE.search(text) and not _ELIG_CONSORTIUM_RULE_CUE_RE.search(text))
+    return any(c in text for c in _ELIG_ORG_ROSTER_CUES) and not any(c in text for c in _ELIG_CONSORTIUM_RULE_CUES)
 
 
 def _sanitize_lot_conditions(conds: object, *, notice_type: str | None) -> dict | None:

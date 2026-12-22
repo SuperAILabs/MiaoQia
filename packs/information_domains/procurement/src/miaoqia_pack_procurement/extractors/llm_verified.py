@@ -81,14 +81,10 @@ from .spec_filter import is_valid_model_or_spec
 from .llm_verification_rules import (
     AmountPlausibilityRule,
     DecisionBriefGroundingRule,
-    ORG_LABEL_PREFIX_RE,
-    PENDING_RE,
-    POSITIVE_DECIMAL_RE,
     SUBJECT_CATEGORY_CODES,
     SUPPORTED_NOTICE_TYPES,
     StageCompatibilityRule,
     TableRowLocalityRule,
-    USCC_RE,
     VALID_CONDITION_FIELDS,
     VALID_CONTACT_ROLES,
     VALID_DEADLINE_TYPES,
@@ -103,8 +99,12 @@ from .llm_verification_rules import (
     VerificationChain,
     VerificationRule,
     VerificationState,
-    _AGENCY_FEE_CONTEXT_RE,
-    _AWARD_MONEY_CONTEXT_RE,
+    _is_agency_fee_context,
+    _is_award_money_context,
+    _has_pending_attachment_cue,
+    _is_positive_decimal,
+    _is_valid_uscc,
+    _strip_org_label_prefix,
     _BRIEF_MONEY_UNITS,
     _BRIEF_NUMERIC_TOLERANCE,
     _LEVEL2_WARN_CODES,
@@ -221,7 +221,47 @@ def _span_followed_by_unit_price(doc: Document, span) -> bool:
     return bool(UNIT_RATE_SUFFIX_RE.match(tail))
 
 
-_BARE_NUMBER_RE = re.compile(r"^\s*[0-9][0-9,]*(?:\s*\.\s*[0-9]+)?\s*$")
+def _is_bare_number_str(text: str) -> bool:
+    s = text.strip()
+    if not s or not s[0].isdigit():
+        return False
+    seen_dot = False
+    for ch in s:
+        if ch.isdigit() or ch == ",":
+            continue
+        if ch == "." and not seen_dot:
+            seen_dot = True
+            continue
+        if ch.isspace() and not seen_dot:
+            continue
+        if ch.isspace() and seen_dot:
+            continue
+        return False
+    parts = s.split(".")
+    if len(parts) > 2:
+        return False
+    if len(parts) == 2 and (not parts[1].strip().isdigit()):
+        return False
+    return parts[0].strip().replace(",", "").isdigit()
+
+
+_NON_MONEY_COL_HEADERS = frozenset({
+    "序号", "编号", "数量", "单位", "品目", "品目名称", "品目编码", "规格",
+    "型号", "品牌", "名称", "备注", "比例", "占比", "税率", "折扣", "费率", "工期", "交货期",
+})
+_RATE_SCORE_CONTEXT_CUES = (
+    "费率", "下浮", "折扣", "优惠率", "让利率", "报价率", "取费率", "收费率",
+    "得分", "评标得分", "评审得分", "系数", "比率",
+)
+_AMENDMENT_TITLE_CUES = ("更正公告", "变更公告", "延期公告", "补充公告", "修正公告")
+_CLARIFICATION_TITLE_CUES = ("澄清公告", "答疑公告")
+_TERMINATION_OR_FAILURE_TITLE_CUES = ("终止", "废标", "流标")
+_SOE_ORG_TITLE_CUES = (
+    "中国铁塔", "铁塔能源", "中国电信", "中国移动", "中国联通", "南方电网", "国家电网",
+    "中国石油", "中国石化", "中海油", "中国邮政", "光大环保", "中国中铁", "中国铁建",
+    "中国建筑", "中国交建",
+)
+_GOV_PROC_CUES = ("政府采购", "采购意向", "政采")
 _FORWARD_DEADLINE_TYPES = frozenset({
     "registration_end",
     "doc_obtain_end",
@@ -255,11 +295,6 @@ _HEADER_UNIT_RE = re.compile(
     r"|(?:单位|计价|货币|币种)\s*[：:]\s*(?:人民币\s*)?(亿元|万元|(?<![万亿])元)"
     r"|(?:金额|总价|预算|限价|单价|报价|保证金|工本费)\s*(?:[（(]\s*人民币\s*[)）])?\s*(亿元|万元|(?<![万亿])元)(?:\s*$|[)）\s：:])"
 )
-_NON_MONEY_COL_HEADER_RE = re.compile(
-    r"^(?:序号|编号|数量|单位|品目|品目名称|品目编码|规格|型号|品牌|名称|备注|比例|占比|税率|折扣|费率|工期|交货期)$"
-)
-
-
 def _extract_header_money_unit(text: str) -> str | None:
     if _FOREIGN_CURRENCY_RE.search(text):
         return None
@@ -272,7 +307,7 @@ def _extract_header_money_unit(text: str) -> str | None:
 def _infer_table_money_unit(doc: Document, span) -> str | None:
     """When a cell quotes a bare decimal in a table, infer CNY currency unit strictly from unambiguous headers."""
     stripped = (span.text or "").strip()
-    if not _BARE_NUMBER_RE.fullmatch(stripped):
+    if not _is_bare_number_str(stripped):
         return None
     block_idx = getattr(span, "block", None)
     row_idx = getattr(span, "row", None)
@@ -300,7 +335,7 @@ def _infer_table_money_unit(doc: Document, span) -> str | None:
                         return None
                     if (u := _extract_header_money_unit(clean_h)) is not None:
                         return u
-                    if _NON_MONEY_COL_HEADER_RE.search(re.sub(r"\s+", "", clean_h)):
+                    if re.sub(r"\s+", "", clean_h) in _NON_MONEY_COL_HEADERS:
                         has_non_money_col_header = True
         if has_non_money_col_header:
             return None
@@ -401,7 +436,7 @@ def _span_followed_by_rate_marker(doc: Document, span) -> bool:
         return True
     if not any(u in span.text for u in ("元", "万元", "亿元", "￥", "¥")):
         prefix = _span_prefix_text(doc, span)
-        if _RATE_SCORE_CONTEXT_RE.search(prefix):
+        if any(cue in prefix for cue in _RATE_SCORE_CONTEXT_CUES):
             return True
         if block.get("kind") == "table":
             row, col = getattr(span, "row", None), getattr(span, "col", None)
@@ -410,14 +445,9 @@ def _span_followed_by_rate_marker(doc: Document, span) -> bool:
                 for r in range(row - 1, max(-1, row - 4), -1):
                     if 0 <= col < len(rows[r]):
                         ht = (rows[r][col].get("text") or "").strip()
-                        if ht and _RATE_SCORE_CONTEXT_RE.search(ht) and not any(u in ht for u in ("元", "万元", "亿元")):
+                        if ht and any(cue in ht for cue in _RATE_SCORE_CONTEXT_CUES) and not any(u in ht for u in ("元", "万元", "亿元")):
                             return True
     return False
-
-
-_RATE_SCORE_CONTEXT_RE = re.compile(
-    r"费率|下浮|折扣|优惠率|让利率|报价率|取费率|收费率|得分|评标得分|评审得分|系数|比率"
-)
 
 
 
@@ -624,12 +654,12 @@ def _verify_org(
     quote, hb = _unwrap_quote(raw_name, name_hint)
     if quote is None:
         return None
-    if PENDING_RE.search(quote):
+    if _has_pending_attachment_cue(quote):
         _warn(warnings, "RESULT_DETAILS_PENDING", field_path,
               f"组织字段标注为详见附件，未伪造组织实体：{quote!r}")
         return None
     # Strip accidental label prefix (e.g. "招标人：某公司") while still verifying verbatim in doc.
-    stripped = ORG_LABEL_PREFIX_RE.sub("", quote).strip()
+    stripped = _strip_org_label_prefix(quote).strip()
     span = verify_quote_span(doc, stripped, hint_block=hb) if stripped else None
     if span is None and stripped != quote:
         span = verify_quote_span(doc, quote, hint_block=hb)
@@ -655,7 +685,7 @@ def _verify_org(
             if uscc_span is None:
                 _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"{field_path}/uscc",
                       f"模型候选统一社会信用代码未在原文逐字命中：{uscc_quote!r}")
-            elif not USCC_RE.fullmatch(uscc_span.text):
+            elif not _is_valid_uscc(uscc_span.text):
                 _warn(warnings, "UNVERIFIED_MODEL_USCC", f"{field_path}/uscc",
                       f"模型候选统一社会信用代码格式不合法：{uscc_span.text!r}")
             else:
@@ -1279,19 +1309,6 @@ _SEARCH_KEYWORD_STOPWORDS = frozenset({
 })
 
 
-_AMENDMENT_TITLE_RE = re.compile(r"(?:更正|变更|延期|补充|修正)公告")
-_CLARIFICATION_TITLE_RE = re.compile(r"(?:澄清|答疑)公告")
-_TERMINATION_OR_FAILURE_TITLE_RE = re.compile(r"(?:终止|废标|流标)")
-_SOE_ORG_TITLE_RE = re.compile(
-    r"(?:中国铁塔|铁塔能源|中国电信|中国移动|中国联通|南方电网|国家电网|中国石油|中国石化|中海油|中国邮政|光大环保|中国中铁|中国铁建|中国建筑|中国交建)"
-)
-_GOV_PROC_CUE_RE = re.compile(r"政府采购|采购意向|政采")
-
-
-
-
-
-
 def _to_halfwidth_ascii(s: str) -> str:
     return _canon.to_halfwidth_ascii(s)
 
@@ -1488,13 +1505,13 @@ def verify_model_extraction(
         if (
             notice_type in ("amendment", "clarification", "tender")
             and cand_nt in ("termination", "failure")
-            and (body_term is not None or _TERMINATION_OR_FAILURE_TITLE_RE.search(base_title_txt))
+            and (body_term is not None or any(c in base_title_txt for c in _TERMINATION_OR_FAILURE_TITLE_CUES))
         ):
             notice_type = cand_nt
-        elif notice_type == "tender" and not _TERMINATION_OR_FAILURE_TITLE_RE.search(base_title_txt):
-            if _CLARIFICATION_TITLE_RE.search(base_title_txt) and not _AMENDMENT_TITLE_RE.search(base_title_txt):
+        elif notice_type == "tender" and not any(c in base_title_txt for c in _TERMINATION_OR_FAILURE_TITLE_CUES):
+            if any(c in base_title_txt for c in _CLARIFICATION_TITLE_CUES) and not any(c in base_title_txt for c in _AMENDMENT_TITLE_CUES):
                 notice_type = "clarification"
-            elif _AMENDMENT_TITLE_RE.search(base_title_txt):
+            elif any(c in base_title_txt for c in _AMENDMENT_TITLE_CUES):
                 notice_type = "amendment"
     else:
         notice_type = candidate.get("notice_type")
@@ -1512,16 +1529,16 @@ def verify_model_extraction(
         fact["title"] = title
         if not enrichment_mode and notice_type == "tender":
             tval = title["value"]
-            if _TERMINATION_OR_FAILURE_TITLE_RE.search(tval) or body_term is not None:
+            if any(c in tval for c in _TERMINATION_OR_FAILURE_TITLE_CUES) or body_term is not None:
                 if body_term is not None and body_term[0] in ("failed_bid", "voided"):
                     notice_type = "failure"
                 else:
                     notice_type = "failure" if ("废标" in tval or "流标" in tval or "失败" in tval) else "termination"
                 fact["notice_type"] = notice_type
-            elif _CLARIFICATION_TITLE_RE.search(tval) and not _AMENDMENT_TITLE_RE.search(tval):
+            elif any(c in tval for c in _CLARIFICATION_TITLE_CUES) and not any(c in tval for c in _AMENDMENT_TITLE_CUES):
                 notice_type = "clarification"
                 fact["notice_type"] = notice_type
-            elif _AMENDMENT_TITLE_RE.search(tval):
+            elif any(c in tval for c in _AMENDMENT_TITLE_CUES):
                 notice_type = "amendment"
                 fact["notice_type"] = notice_type
 
@@ -1737,8 +1754,8 @@ def verify_model_extraction(
             title_txt = (fact.get("title") or {}).get("value", "")
             buyer_txt = (fact.get("buyer") or {}).get("name_raw", "")
             if (
-                (_SOE_ORG_TITLE_RE.search(title_txt) or _SOE_ORG_TITLE_RE.search(buyer_txt))
-                and not _GOV_PROC_CUE_RE.search(doc_full_text)
+                (any(c in title_txt for c in _SOE_ORG_TITLE_CUES) or any(c in buyer_txt for c in _SOE_ORG_TITLE_CUES))
+                and not any(c in doc_full_text for c in _GOV_PROC_CUES)
             ):
                 trading_sys = "soe_procurement"
         fact["trading_system"] = trading_sys
@@ -1853,7 +1870,7 @@ def verify_model_extraction(
         candidate.get("result_details_pending_quote"), _hint_block(candidate, "result_details_pending")
     )
     if pending_quote is not None and notice_type in ("award", "candidate"):
-        if PENDING_RE.search(pending_quote) and verify_quote_span(doc, pending_quote, hint_block=pending_hint) is not None:
+        if _has_pending_attachment_cue(pending_quote) and verify_quote_span(doc, pending_quote, hint_block=pending_hint) is not None:
             fact["result_details_pending"] = True
             _warn(warnings, "RESULT_DETAILS_PENDING", "/result_details_pending", "模型定位到正文标注结果详见附件")
         else:
@@ -2052,7 +2069,7 @@ def verify_model_extraction(
                     )
                     if bidder_quote is None:
                         continue
-                    if PENDING_RE.search(bidder_quote):
+                    if _has_pending_attachment_cue(bidder_quote):
                         if notice_type in ("award", "candidate"):
                             fact["result_details_pending"] = True
                             _warn(warnings, "RESULT_DETAILS_PENDING", f"{br_path}/bidder",
@@ -2125,14 +2142,14 @@ def verify_model_extraction(
                             m_quote, m_hb = _unwrap_quote(raw_member, _hint_block(raw_br, "consortium_member"))
                             if m_quote is None:
                                 continue
-                            if PENDING_RE.search(m_quote):
+                            if _has_pending_attachment_cue(m_quote):
                                 if notice_type in ("award", "candidate"):
                                     fact["result_details_pending"] = True
                                     _warn(warnings, "RESULT_DETAILS_PENDING",
                                           f"{br_path}/consortium_members/{m_idx}",
                                           "联合体成员标注为详见附件，未伪造组织实体")
                                 continue
-                            m_stripped = ORG_LABEL_PREFIX_RE.sub("", m_quote).strip()
+                            m_stripped = _strip_org_label_prefix(m_quote).strip()
                             m_span = verify_quote_span(doc, m_stripped, hint_block=m_hb) if m_stripped else None
                             if m_span is None and m_stripped != m_quote:
                                 m_span = verify_quote_span(doc, m_quote, hint_block=m_hb)

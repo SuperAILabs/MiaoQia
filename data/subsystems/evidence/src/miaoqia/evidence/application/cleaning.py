@@ -39,7 +39,14 @@ from ..api import EXTRACTION_RETRACTED, EXTRACTION_REVISED, NAME
 from ..domain.snapshot import OBJECT_READ_MAX, quality_status
 from ..extensions import packs
 from ..infrastructure.llm_proposer import ProposalOutcome, _sanitize_exception_label, select_prompt_blocks
+from .budget import (
+    _daily_tokens_used,
+    _release_daily_budget,
+    _reserve_daily_budget,
+    _settle_daily_budget,
+)
 from .live import root_traceparent
+from .overlay_composer import recompose_snapshot_with_active_overlays
 from .pipeline import (
     DOCX_MEDIA_TYPE,
     PDF_MEDIA_TYPE,
@@ -124,26 +131,6 @@ def _normalize_facts_for_diff(facts: list[dict] | None) -> list[dict]:
     if not isinstance(facts, list):
         return []
     return [_strip_volatile_fact_meta(item) for item in facts if isinstance(item, dict)]
-
-
-@dataclass
-class RestoreOverlaySummary:
-    scanned: int = 0
-    restored: int = 0
-    unchanged: int = 0
-    skipped: int = 0
-    errors: int = 0
-    revisions: list[str] = field(default_factory=list)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "scanned": self.scanned,
-            "restored": self.restored,
-            "unchanged": self.unchanged,
-            "skipped": self.skipped,
-            "errors": self.errors,
-            "revisions": list(self.revisions),
-        }
 
 
 def _load_snapshot_evidence(conn: Connection, snap_id: str) -> dict[str, dict]:
@@ -353,140 +340,6 @@ def reextract_legacy_snapshots(
     return summary
 
 
-def _preview_head_differs_from_llm(
-    conn: Connection,
-    *,
-    snap_id: str,
-    doc: Document,
-    rule_fact: dict,
-    prior_llm_fact: dict,
-    cleaner: packs.PackCleaner,
-) -> bool:
-    """Return True if re-applying current cleaner.overlay/merge atop rule_fact produces a head distinct from prior_llm_fact."""
-    import copy
-    import inspect
-
-    snap_ev = _load_snapshot_evidence(conn, snap_id)
-    overlay_kwargs: dict[str, Any] = {"doc": doc}
-    if callable(cleaner.overlay):
-        if "llm_evidence" in inspect.signature(cleaner.overlay).parameters:
-            overlay_kwargs["llm_evidence"] = snap_ev
-        overlay = cleaner.overlay(prior_llm_fact, rule_fact, **overlay_kwargs)
-    else:
-        overlay = {}
-    if overlay:
-        merged_fact, _, fields_added = cleaner.merge(
-            copy.deepcopy(rule_fact),
-            snap_ev,
-            overlay,
-            snap_ev,
-            doc=doc,
-        )
-        if callable(cleaner.normalize_category):
-            if cleaner.normalize_category(merged_fact) and "procurement_category" not in fields_added:
-                fields_added.append("procurement_category")
-        candidate_head = merged_fact if fields_added else rule_fact
-    else:
-        candidate_head = copy.deepcopy(rule_fact)
-        if callable(cleaner.normalize_category):
-            cleaner.normalize_category(candidate_head)
-    return _normalize_facts_for_diff([candidate_head]) != _normalize_facts_for_diff([prior_llm_fact])
-
-
-def _sanitize_llm_only_revision(
-    conn: Connection,
-    *,
-    snap_id: str,
-    src_id: str,
-    src_key: str,
-    rights_tags: list[str],
-    doc: Document,
-    head_row: Any,
-    cleaner: packs.PackCleaner | None,
-    attachments: tuple[Attachment, ...],
-    unchanged_ver: str | None,
-) -> tuple[bool, int, int]:
-    """Re-verify an LLM-only snapshot when no deterministic rule extractor applies."""
-    if (
-        head_row is None
-        or not str(head_row[1]).startswith("proc.llm-cleaner@")
-        or head_row[3] == "suspect"
-        or not isinstance(head_row[2], list)
-        or len(head_row[2]) != 1
-        or cleaner is None
-        or not callable(cleaner.sanitize_llm_only)
-    ):
-        return False, 0, 0
-
-    prior_fact = head_row[2][0]
-    snap_ev = _load_snapshot_evidence(conn, snap_id)
-    sanitized, pruned_ev, changed_fields = cleaner.sanitize_llm_only(
-        prior_fact,
-        doc=doc,
-        llm_evidence=snap_ev,
-    )
-    if not changed_fields or _normalize_facts_for_diff([sanitized]) == _normalize_facts_for_diff([prior_fact]):
-        if unchanged_ver:
-            conn.execute(
-                text("""
-                    INSERT INTO evd_cleaning_runs (
-                        snapshot_id, cleaner_version, status, run_mode, revision_id
-                    )
-                    VALUES (:sid, :ver, 'unchanged', 'prod', :rev_id)
-                    ON CONFLICT (snapshot_id, cleaner_version) DO NOTHING
-                """),
-                {"sid": snap_id, "ver": unchanged_ver, "rev_id": head_row[0]},
-            )
-        return False, 0, 1
-    if not cleaner.is_complete(sanitized):
-        return False, 0, 0
-
-    rev_warnings = list((sanitized.get("quality") or {}).get("warnings") or [])
-    if any(part.required and part.status == "pending" for part in attachments):
-        if not any(isinstance(w, dict) and w.get("code") == "REQUIRED_ATTACHMENT_PENDING" for w in rev_warnings):
-            rev_warnings.append({"code": "REQUIRED_ATTACHMENT_PENDING", "message": "来源声明的必需附件待补采"})
-    errors = validate_extraction(doc, [sanitized], pruned_ev, semantic_validator=cleaner.semantic_validator)
-    q_status = quality_status(errors, rev_warnings, [sanitized])
-    if errors or q_status == "suspect":
-        return False, 0, 0
-
-    head_ts = head_row[4]
-    if head_ts.tzinfo is None:
-        head_ts = head_ts.replace(tzinfo=timezone.utc)
-    max_ts = conn.execute(
-        text("SELECT MAX(created_at) FROM evd_extraction_revisions WHERE snapshot_id = :s"),
-        {"s": snap_id},
-    ).scalar_one_or_none()
-    if max_ts is not None and max_ts.tzinfo is None:
-        max_ts = max_ts.replace(tzinfo=timezone.utc)
-    san_ts = max(
-        datetime.now(timezone.utc),
-        head_ts + timedelta(milliseconds=1),
-        (max_ts + timedelta(milliseconds=1)) if max_ts is not None else head_ts + timedelta(milliseconds=1),
-    )
-    san_ver = _next_overlay_version(conn, snap_id)
-    new_rev = _persist_cleaned_revision(
-        conn,
-        snapshot_id=snap_id,
-        source_id=src_id,
-        source_key=src_key,
-        rights_tags=rights_tags,
-        cleaner_version=san_ver,
-        run_mode="prod",
-        cleaner=cleaner,
-        final_fact=sanitized,
-        final_evidence=pruned_ev,
-        q_status=q_status,
-        rev_warnings=rev_warnings,
-        fields_added=changed_fields,
-        outcome=ProposalOutcome(candidate=None, status="ok", model="llm-sanitize"),
-        created_at=san_ts,
-    )
-    if new_rev is None:
-        return False, 0, 0
-    return False, 1, 0
-
-
 def reextract_rule_upgrades(
     database: db.Database,
     store: ObjectStore,
@@ -503,10 +356,9 @@ def reextract_rule_upgrades(
 ) -> ReextractSummary:
     """阶段 0 确定性规则补跑（零 Token）：对现有最新快照中尚未运行当前规则版本的快照执行确定性提取。
 
-    当 ``include_unmatched=False`` 时，仅扫描已有非 LLM（确定性规则）历史修订、需要升级到新版规则的快照，
-    跳过 0 修订或仅含 ``proc.llm-cleaner@*`` 修订的历史无匹配快照；直接读取既有规范化文档并追加新修订，
-    无需重抓原件、无需新建快照、消耗零 Token。若提供 ``packs_dir`` 且快照此前存在有效
-    ``proc.llm-cleaner@*`` 修订，自动以零 Token 保留并重建其 ``method='model'`` 增强覆层。
+    当 ``include_unmatched=False`` 时，仅扫描已有非 LLM（确定性规则）历史修订、需要升级到新版规则的快照；
+    若提供 ``packs_dir`` 且快照在 ``evd_enrichment_overlays`` 中存在 ``status='active'`` 的叠加层，
+    则自动以零 Token 经 ``recompose_snapshot_with_active_overlays`` 重合成并更新 ``evd_snapshot_heads``。
     当 ``only_if_changed=True``（默认）时，若同族历史规则修订的规范语义值与当前规则完全一致，仅在
     ``evd_cleaning_runs`` 记录轻量级 ``unchanged`` 检查点，不写入重复修订或下游衍生版本。
     """
@@ -518,9 +370,7 @@ def reextract_rule_upgrades(
         return summary
     clean_notice_types = sorted({str(t).strip() for t in (notice_types or ()) if str(t).strip()})
 
-    cleaner = packs.load_llm_cleaner(packs_dir) if packs_dir is not None else None
-    if cleaner is not None and not callable(cleaner.overlay):
-        cleaner = None
+    enrichment_cleaner = packs.load_enrichment_cleaner(packs_dir) if packs_dir is not None else None
 
     current_refs = [pe.ref for pe in pipeline.extractors]
     scan_cap = max_scan if max_scan is not None else max(limit * 20, 5000)
@@ -536,18 +386,18 @@ def reextract_rule_upgrades(
                     text("""
                         WITH latest AS (
                             SELECT s.id, s.source_id, s.source_key, s.document_ref,
-                                   s.media_type, s.rights_tags, s.observed_at
+                                   s.media_type, s.rights_tags, s.observed_at, s.pipeline_version
                             FROM evd_snapshots s
                             WHERE CAST(:sids AS text[]) IS NOT NULL
                               AND (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
                               AND s.id = ANY(CAST(:sids AS text[]))
                             UNION ALL
                             SELECT d.id, d.source_id, d.source_key, d.document_ref,
-                                   d.media_type, d.rights_tags, d.observed_at
+                                   d.media_type, d.rights_tags, d.observed_at, d.pipeline_version
                             FROM (
                                 SELECT DISTINCT ON (s.source_id, s.source_key)
                                     s.id, s.source_id, s.source_key, s.document_ref,
-                                    s.media_type, s.rights_tags, s.observed_at
+                                    s.media_type, s.rights_tags, s.observed_at, s.pipeline_version
                                 FROM evd_snapshots s
                                 WHERE CAST(:sids AS text[]) IS NULL
                                   AND (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
@@ -556,50 +406,36 @@ def reextract_rule_upgrades(
                         ),
                         pending AS (
                             SELECT l.id, l.source_id, l.source_key, l.document_ref, l.media_type,
-                                   l.rights_tags, l.observed_at,
+                                   l.rights_tags, l.observed_at, l.pipeline_version,
                                    CASE WHEN EXISTS (
                                        SELECT 1 FROM evd_extraction_revisions r0
                                        WHERE r0.snapshot_id = l.id
                                          AND r0.extractor NOT LIKE 'proc.llm-cleaner@%'
+                                         AND r0.extractor NOT LIKE 'proc.overlay-v3.%'
+                                         AND r0.extractor NOT LIKE 'proc.retract.%'
                                    ) THEN 0 ELSE 1 END AS prio
                             FROM latest l
-                            WHERE (
-                                (
-                                    NOT EXISTS (
-                                        SELECT 1 FROM evd_extraction_revisions r
-                                        WHERE r.snapshot_id = l.id AND r.extractor = ANY(:refs)
-                                    )
-                                    AND (
-                                        NOT :only_if_changed
-                                        OR NOT EXISTS (
-                                            SELECT 1 FROM evd_cleaning_runs cr
-                                            WHERE cr.snapshot_id = l.id
-                                              AND cr.cleaner_version = ANY(:refs)
-                                              AND cr.status IN ('unchanged', 'skipped')
-                                        )
-                                    )
-                                )
-                                OR (
-                                    :has_cleaner
-                                    AND (CAST(:sids AS text[]) IS NOT NULL OR NOT :only_if_changed)
-                                    AND EXISTS (
-                                        SELECT 1 FROM (
-                                            SELECT r_head.extractor
-                                            FROM evd_extraction_revisions r_head
-                                            WHERE r_head.snapshot_id = l.id
-                                            ORDER BY r_head.created_at DESC, r_head.id DESC
-                                            LIMIT 1
-                                        ) rh
-                                        WHERE rh.extractor LIKE 'proc.llm-cleaner@%'
-                                    )
-                                )
+                            WHERE NOT EXISTS (
+                                SELECT 1 FROM evd_extraction_revisions r
+                                WHERE r.snapshot_id = l.id AND r.extractor = ANY(:refs)
                             )
+                              AND (
+                                  NOT :only_if_changed
+                                  OR NOT EXISTS (
+                                      SELECT 1 FROM evd_cleaning_runs cr
+                                      WHERE cr.snapshot_id = l.id
+                                        AND cr.cleaner_version = ANY(:refs)
+                                        AND cr.status IN ('unchanged', 'skipped')
+                                  )
+                              )
                               AND (
                                   :include_unmatched
                                   OR EXISTS (
                                       SELECT 1 FROM evd_extraction_revisions r0
                                       WHERE r0.snapshot_id = l.id
                                         AND r0.extractor NOT LIKE 'proc.llm-cleaner@%'
+                                        AND r0.extractor NOT LIKE 'proc.overlay-v3.%'
+                                        AND r0.extractor NOT LIKE 'proc.retract.%'
                                   )
                               )
                               AND (
@@ -608,7 +444,8 @@ def reextract_rule_upgrades(
                                       SELECT 1 FROM evd_extraction_revisions r_nt
                                       WHERE r_nt.snapshot_id = l.id
                                         AND (
-                                            r_nt.extractor NOT LIKE 'proc.llm-cleaner@%'
+                                            (r_nt.extractor NOT LIKE 'proc.llm-cleaner@%'
+                                             AND r_nt.extractor NOT LIKE 'proc.overlay-v3.%')
                                             OR :include_unmatched
                                         )
                                         AND (r_nt.facts->0->>'notice_type') = ANY(CAST(:ntypes AS text[]))
@@ -619,11 +456,12 @@ def reextract_rule_upgrades(
                                           SELECT 1 FROM evd_extraction_revisions r_any
                                           WHERE r_any.snapshot_id = l.id
                                             AND r_any.extractor NOT LIKE 'proc.llm-cleaner@%'
+                                            AND r_any.extractor NOT LIKE 'proc.overlay-v3.%'
                                       )
                                   )
                               )
                         )
-                        SELECT id, source_id, source_key, document_ref, media_type, rights_tags, observed_at, prio
+                        SELECT id, source_id, source_key, document_ref, media_type, rights_tags, observed_at, pipeline_version, prio
                         FROM pending
                         WHERE (
                             CAST(:c_prio AS integer) IS NULL
@@ -640,7 +478,6 @@ def reextract_rule_upgrades(
                         "refs": current_refs,
                         "include_unmatched": include_unmatched,
                         "only_if_changed": only_if_changed,
-                        "has_cleaner": cleaner is not None,
                         "ntypes": clean_notice_types if clean_notice_types else None,
                         "c_prio": cursor_prio,
                         "c_obs": cursor_obs,
@@ -652,7 +489,7 @@ def reextract_rule_upgrades(
             if not rows:
                 break
 
-            for snap_id, src_id, src_key, document_ref, media_type, rights_tags, observed_at, prio in rows:
+            for snap_id, src_id, src_key, document_ref, media_type, rights_tags, observed_at, pipeline_version, prio in rows:
                 cursor_prio, cursor_obs, cursor_id = prio, observed_at, snap_id
                 if summary.reextracted >= limit or summary.scanned >= scan_cap:
                     break
@@ -674,6 +511,9 @@ def reextract_rule_upgrades(
 
                 source = {"source_id": src_id, "source_url": doc_dict.get("source_url")}
                 applicable = [pe for pe in pipeline.extractors if pe.extractor.applies(doc, source)]
+                if not applicable:
+                    summary.skipped += 1
+                    continue
 
                 token = otel_context.attach(tracing.context_from(root_traceparent()))
                 try:
@@ -689,32 +529,6 @@ def reextract_rule_upgrades(
                         created_local = 0
                         unchanged_local = 0
                         attachments = _load_attachments(conn, snap_id)
-                        head_row = conn.execute(
-                            text("""
-                                SELECT id, extractor, facts, quality_status, created_at
-                                FROM evd_extraction_revisions
-                                WHERE snapshot_id = :s
-                                ORDER BY created_at DESC, id DESC
-                                LIMIT 1
-                            """),
-                            {"s": snap_id},
-                        ).first()
-                        head_is_llm = head_row is not None and str(head_row[1]).startswith("proc.llm-cleaner@")
-
-                        if not applicable:
-                            return _sanitize_llm_only_revision(
-                                conn,
-                                snap_id=snap_id,
-                                src_id=src_id,
-                                src_key=src_key,
-                                rights_tags=list(tags),
-                                doc=doc,
-                                head_row=head_row,
-                                cleaner=cleaner,
-                                attachments=attachments,
-                                unchanged_ver=current_refs[0] if current_refs else None,
-                            )
-
                         art = Artifact(
                             source_id=src_id,
                             source_key=src_key,
@@ -726,44 +540,16 @@ def reextract_rule_upgrades(
                             attachments=attachments,
                         )
                         last_rule_rev_id: str | None = None
-                        existing_rule_rev_id: str | None = None
-                        prior_llm_fact: dict | None = None
-                        if cleaner is not None:
-                            prior_row = conn.execute(
-                                text("""
-                                    SELECT facts, quality_status
-                                    FROM evd_extraction_revisions
-                                    WHERE snapshot_id = :s
-                                      AND extractor LIKE 'proc.llm-cleaner@%'
-                                    ORDER BY created_at DESC, id DESC
-                                    LIMIT 1
-                                """),
-                                {"s": snap_id},
-                            ).first()
-                            if (
-                                prior_row is not None
-                                and prior_row[1] != "suspect"
-                                and isinstance(prior_row[0], list)
-                                and len(prior_row[0]) == 1
-                            ):
-                                prior_llm_fact = prior_row[0][0]
+                        last_rule_pe = None
                         for pe in applicable:
                             exists_row = conn.execute(
                                 text("""
-                                    SELECT id, facts, quality_status
-                                    FROM evd_extraction_revisions
+                                    SELECT id FROM evd_extraction_revisions
                                     WHERE snapshot_id = :s AND extractor = :e
                                 """),
                                 {"s": snap_id, "e": pe.ref},
                             ).first()
                             if exists_row is not None:
-                                if (
-                                    head_is_llm
-                                    and exists_row[2] != "suspect"
-                                    and isinstance(exists_row[1], list)
-                                    and len(exists_row[1]) == 1
-                                ):
-                                    existing_rule_rev_id = str(exists_row[0])
                                 continue
                             if only_if_changed or clean_notice_types:
                                 fam_prefix = pe.ref.split("@", 1)[0] + "@%"
@@ -792,139 +578,64 @@ def reextract_rule_upgrades(
                                     and eval_status == prior_same_fam[2]
                                     and _normalize_facts_for_diff(eval_res.facts) == _normalize_facts_for_diff(prior_same_fam[1])
                                 ):
-                                    head_differs = (
-                                        head_is_llm
-                                        and prior_llm_fact is not None
-                                        and cleaner is not None
-                                        and eval_status != "suspect"
-                                        and isinstance(eval_res.facts, list)
-                                        and len(eval_res.facts) == 1
-                                        and _preview_head_differs_from_llm(
-                                            conn,
-                                            snap_id=snap_id,
-                                            doc=doc,
-                                            rule_fact=eval_res.facts[0],
-                                            prior_llm_fact=prior_llm_fact,
-                                            cleaner=cleaner,
-                                        )
+                                    conn.execute(
+                                        text("""
+                                            INSERT INTO evd_cleaning_runs (
+                                                snapshot_id, cleaner_version, status, run_mode, revision_id
+                                            )
+                                            VALUES (:sid, :ver, 'unchanged', 'prod', :rev_id)
+                                            ON CONFLICT (snapshot_id, cleaner_version) DO NOTHING
+                                        """),
+                                        {"sid": snap_id, "ver": pe.ref, "rev_id": prior_same_fam[0]},
                                     )
-                                    if not head_differs:
-                                        conn.execute(
-                                            text("""
-                                                INSERT INTO evd_cleaning_runs (
-                                                    snapshot_id, cleaner_version, status, run_mode, revision_id
-                                                )
-                                                VALUES (:sid, :ver, 'unchanged', 'prod', :rev_id)
-                                                ON CONFLICT (snapshot_id, cleaner_version) DO NOTHING
-                                            """),
-                                            {"sid": snap_id, "ver": pe.ref, "rev_id": prior_same_fam[0]},
-                                        )
-                                        unchanged_local += 1
-                                        continue
+                                    unchanged_local += 1
+                                    continue
                             rev_id = pipeline._extract(conn, doc, art, pe)
                             if rev_id is not None:
                                 created_local += 1
                                 last_rule_rev_id = rev_id
-                        base_rule_rev_id = last_rule_rev_id or existing_rule_rev_id
-                        overlay_handled = False
-                        if (
-                            base_rule_rev_id is not None
-                            and prior_llm_fact is not None
-                            and cleaner is not None
-                            and (created_local > 0 or head_is_llm)
-                        ):
+                                last_rule_pe = pe
+
+                        if last_rule_rev_id is not None and last_rule_pe is not None:
                             rule_row = conn.execute(
-                                text("SELECT facts, quality_status, created_at FROM evd_extraction_revisions WHERE id = :id"),
-                                {"id": base_rule_rev_id},
+                                text("SELECT facts, quality_status FROM evd_extraction_revisions WHERE id = :id"),
+                                {"id": last_rule_rev_id},
                             ).first()
+                            recomposed_rev: str | None = None
                             if (
-                                rule_row is not None
+                                enrichment_cleaner is not None
+                                and rule_row is not None
                                 and rule_row[1] != "suspect"
                                 and isinstance(rule_row[0], list)
                                 and len(rule_row[0]) == 1
                             ):
-                                overlay_handled = True
-                                rule_ts = rule_row[2]
-                                if rule_ts.tzinfo is None:
-                                    rule_ts = rule_ts.replace(tzinfo=timezone.utc)
-                                head_ts = head_row[4] if head_row is not None else rule_ts
-                                if head_ts.tzinfo is None:
-                                    head_ts = head_ts.replace(tzinfo=timezone.utc)
-                                overlay_ts = max(
-                                    datetime.now(timezone.utc),
-                                    rule_ts + timedelta(milliseconds=1),
-                                    head_ts + timedelta(milliseconds=1),
-                                )
-                                overlay_ver = _next_overlay_version(conn, snap_id)
-                                o_status, o_rev = _merge_and_persist_overlay(
+                                recomposed_rev = recompose_snapshot_with_active_overlays(
                                     conn,
-                                    snap_id=snap_id,
-                                    src_id=src_id,
-                                    src_key=src_key,
-                                    rights_tags=list(tags),
-                                    doc=doc,
+                                    snapshot_id=snap_id,
+                                    pipeline_version=str(pipeline_version),
+                                    rule_revision_id=last_rule_rev_id,
                                     rule_fact=rule_row[0][0],
-                                    llm_fact=prior_llm_fact,
-                                    cleaner=cleaner,
-                                    overlay_version=overlay_ver,
-                                    attachments=attachments,
-                                    created_at=overlay_ts,
+                                    doc=doc,
+                                    cleaner_port=enrichment_cleaner,
+                                    pack_id=last_rule_pe.pack_id,
+                                    pack_version=last_rule_pe.pack_version,
+                                    source_id=src_id,
+                                    source_key=src_key,
+                                    rights_tags=list(tags),
                                 )
-                                if o_status == "restored" and o_rev is not None:
-                                    created_local += 1
-                                elif (
-                                    o_status == "unchanged"
-                                    and head_is_llm
-                                    and _normalize_facts_for_diff(rule_row[0]) != _normalize_facts_for_diff([prior_llm_fact])
-                                    and cleaner.is_complete(rule_row[0][0])
-                                ):
-                                    rule_fact0 = rule_row[0][0]
-                                    snap_ev = _load_snapshot_evidence(conn, snap_id)
-                                    used_refs = {ref for _, ref in evidence_links([rule_fact0])}
-                                    pruned_ev = {k: v for k, v in snap_ev.items() if k in used_refs}
-                                    rev_warnings = list((rule_fact0.get("quality") or {}).get("warnings") or [])
-                                    if any(part.required and part.status == "pending" for part in attachments):
-                                        if not any(isinstance(w, dict) and w.get("code") == "REQUIRED_ATTACHMENT_PENDING" for w in rev_warnings):
-                                            rev_warnings.append({"code": "REQUIRED_ATTACHMENT_PENDING", "message": "来源声明的必需附件待补采"})
-                                    r_errors = validate_extraction(doc, [rule_fact0], pruned_ev, semantic_validator=cleaner.semantic_validator)
-                                    r_qstatus = quality_status(r_errors, rev_warnings, [rule_fact0])
-                                    if not r_errors and r_qstatus != "suspect":
-                                        pruned_rev = _persist_cleaned_revision(
-                                            conn,
-                                            snapshot_id=snap_id,
-                                            source_id=src_id,
-                                            source_key=src_key,
-                                            rights_tags=list(tags),
-                                            cleaner_version=overlay_ver,
-                                            run_mode="prod",
-                                            cleaner=cleaner,
-                                            final_fact=rule_fact0,
-                                            final_evidence=pruned_ev,
-                                            q_status=r_qstatus,
-                                            rev_warnings=rev_warnings,
-                                            fields_added=["overlay_pruned"],
-                                            outcome=ProposalOutcome(candidate=None, status="ok", model="overlay-prune"),
-                                            created_at=overlay_ts,
-                                        )
-                                        if pruned_rev is not None:
-                                            created_local += 1
-                                elif head_is_llm and o_status == "unchanged" and created_local == 0:
-                                    unchanged_local += 1
-                        if not overlay_handled and head_is_llm and cleaner is not None:
-                            _, san_created, san_unchanged = _sanitize_llm_only_revision(
-                                conn,
-                                snap_id=snap_id,
-                                src_id=src_id,
-                                src_key=src_key,
-                                rights_tags=list(tags),
-                                doc=doc,
-                                head_row=head_row,
-                                cleaner=cleaner,
-                                attachments=attachments,
-                                unchanged_ver=current_refs[0] if current_refs else None,
-                            )
-                            created_local += san_created
-                            unchanged_local += san_unchanged
+                            if recomposed_rev is not None:
+                                created_local += 1
+                            else:
+                                conn.execute(
+                                    text("""
+                                        UPDATE public.evd_snapshot_heads
+                                        SET rule_revision_id = :rrev,
+                                            effective_revision_id = :rrev,
+                                            updated_at = now()
+                                        WHERE snapshot_id = :sid
+                                    """),
+                                    {"rrev": last_rule_rev_id, "sid": snap_id},
+                                )
                         return False, created_local, unchanged_local
 
                     with database.tx() as conn:
@@ -947,17 +658,6 @@ def reextract_rule_upgrades(
     return summary
 
 
-def _daily_tokens_used(conn: Connection) -> int:
-    val = conn.execute(
-        text("""
-            SELECT coalesce(sum(prompt_tokens + completion_tokens), 0)
-            FROM evd_cleaning_runs
-            WHERE cleaned_at >= date_trunc('day', now())
-        """)
-    ).scalar_one()
-    return int(val)
-
-
 def _normalize_selective_mode(selective: bool | str | None) -> str:
     if selective is False or selective is None:
         return "off"
@@ -978,122 +678,6 @@ def _doc_block_chars(block: dict) -> int:
             if isinstance(cell, dict) and not cell.get("covered_by")
         )
     return len(str(block.get("text") or ""))
-
-
-def _reserve_daily_budget(
-    conn: Connection,
-    *,
-    daily_token_budget: int,
-    snapshot_id: str,
-    cleaner_version: str,
-    owner_id: str,
-    estimated_tokens: int = DEFAULT_ESTIMATED_TOKENS_PER_CALL,
-    ttl_seconds: int = DEFAULT_LEASE_TTL_SECONDS,
-    allow_partial: bool = False,
-) -> tuple[str | None, int]:
-    """Atomically reserve tokens for today's daily_token_budget under PG advisory xact lock."""
-    conn.execute(
-        text(
-            "SELECT pg_advisory_xact_lock("
-            "  hashtext('evd:daily-budget'),"
-            "  (CURRENT_DATE - DATE '2000-01-01')::integer"
-            ")"
-        )
-    )
-    conn.execute(
-        text("""
-            UPDATE evd_cleaning_budget_reservations
-            SET status = 'released', settled_at = now()
-            WHERE budget_day = CURRENT_DATE
-              AND status = 'reserved'
-              AND expires_at <= now()
-        """)
-    )
-    used = _daily_tokens_used(conn)
-    inflight = int(
-        conn.execute(
-            text("""
-                SELECT coalesce(sum(reserved_tokens), 0)
-                FROM evd_cleaning_budget_reservations
-                WHERE budget_day = CURRENT_DATE
-                  AND status = 'reserved'
-                  AND expires_at > now()
-            """)
-        ).scalar_one()
-    )
-    need = max(1, int(estimated_tokens))
-    remaining = int(daily_token_budget) - (used + inflight)
-    if remaining <= 0:
-        return None, 0
-    if remaining < need:
-        settled_today = int(
-            conn.execute(
-                text("""
-                    SELECT count(*)
-                    FROM evd_cleaning_budget_reservations
-                    WHERE budget_day = CURRENT_DATE
-                      AND status = 'settled'
-                """)
-            ).scalar_one()
-        )
-        if not (allow_partial and inflight == 0 and settled_today == 0):
-            return None, 0
-        reserve_amt = remaining
-    else:
-        reserve_amt = need
-    reservation_id = f"bdg_{uuid.uuid4().hex[:26]}"
-    conn.execute(
-        text("""
-            INSERT INTO evd_cleaning_budget_reservations (
-                reservation_id, budget_day, snapshot_id, cleaner_version, owner_id,
-                reserved_tokens, status, expires_at
-            )
-            VALUES (
-                :rid, CURRENT_DATE, :sid, :ver, :owner,
-                :amt, 'reserved', now() + make_interval(secs => :ttl)
-            )
-        """),
-        {
-            "rid": reservation_id,
-            "sid": snapshot_id,
-            "ver": cleaner_version,
-            "owner": owner_id,
-            "amt": reserve_amt,
-            "ttl": max(30, int(ttl_seconds)),
-        },
-    )
-    return reservation_id, reserve_amt
-
-
-def _settle_daily_budget(conn: Connection, reservation_id: str | None, *, actual_tokens: int) -> None:
-    if not reservation_id:
-        return
-    conn.execute(
-        text("""
-            UPDATE evd_cleaning_budget_reservations
-            SET status = 'settled',
-                actual_tokens = :actual,
-                settled_at = now()
-            WHERE reservation_id = :rid
-              AND status = 'reserved'
-        """),
-        {"rid": reservation_id, "actual": max(0, int(actual_tokens))},
-    )
-
-
-def _release_daily_budget(conn: Connection, reservation_id: str | None) -> None:
-    if not reservation_id:
-        return
-    conn.execute(
-        text("""
-            UPDATE evd_cleaning_budget_reservations
-            SET status = 'released',
-                settled_at = now()
-            WHERE reservation_id = :rid
-              AND status = 'reserved'
-        """),
-        {"rid": reservation_id},
-    )
 
 
 def _invoke_proposer(
@@ -1777,7 +1361,8 @@ def _claim_candidates(
                           AND (
                               CAST(:snapshot_ids AS text[]) IS NOT NULL
                               OR (
-                                  COALESCE(lr.extractor, '') NOT LIKE '%+retract.%'
+                                  COALESCE(lr.extractor, '') NOT LIKE 'proc.retract.%'
+                                  AND COALESCE(lr.extractor, '') NOT LIKE '%+retract.%'
                                   AND NOT EXISTS (
                                       SELECT 1 FROM jsonb_array_elements(
                                           CASE WHEN jsonb_typeof(lr.warnings) = 'array' THEN lr.warnings ELSE '[]'::jsonb END
@@ -2554,258 +2139,6 @@ def clean_snapshots_with_llm(
     return summary
 
 
-def _next_overlay_version(conn: Connection, snap_id: str) -> str:
-    """Select an unused strict-semver <name>@<major>.<minor>.<patch> tag derived from DEFAULT_CLEANER_VERSION."""
-    name_part, _, ver_part = DEFAULT_CLEANER_VERSION.partition("@")
-    ver_parts = ver_part.split(".")
-    major_minor = f"{ver_parts[0]}.{ver_parts[1]}" if len(ver_parts) >= 2 else "0.9"
-    prefix = f"{name_part}@{major_minor}."
-    existing = {
-        str(r[0])
-        for r in conn.execute(
-            text("""
-                SELECT extractor FROM evd_extraction_revisions
-                WHERE snapshot_id = :s AND extractor LIKE :p
-                UNION
-                SELECT cleaner_version FROM evd_cleaning_runs
-                WHERE snapshot_id = :s AND cleaner_version LIKE :p
-            """),
-            {"s": snap_id, "p": f"{name_part}@%"},
-        ).all()
-    }
-    patch = 1
-    while f"{prefix}{patch}" in existing:
-        patch += 1
-    return f"{prefix}{patch}"
-
-
-def _merge_and_persist_overlay(
-    conn: Connection,
-    *,
-    snap_id: str,
-    src_id: str,
-    src_key: str,
-    rights_tags: list[str],
-    doc: Document,
-    rule_fact: dict,
-    llm_fact: dict,
-    cleaner: packs.PackCleaner,
-    overlay_version: str,
-    attachments: tuple[Attachment, ...],
-    created_at: datetime | None = None,
-) -> tuple[str, str | None]:
-    """Zero-token overlay build + merge + strict validation + persistence inside an open transaction."""
-    import inspect
-
-    snap_ev = _load_snapshot_evidence(conn, snap_id)
-    overlay_kwargs: dict[str, Any] = {"doc": doc}
-    if "llm_evidence" in inspect.signature(cleaner.overlay).parameters:
-        overlay_kwargs["llm_evidence"] = snap_ev
-    overlay = cleaner.overlay(llm_fact, rule_fact, **overlay_kwargs)
-    if not overlay:
-        _record_cleaning_run(
-            conn, snapshot_id=snap_id, cleaner_version=overlay_version,
-            status="unchanged", run_mode="prod", model="overlay-restore",
-        )
-        return "unchanged", None
-
-    final_fact, final_evidence, fields_added = cleaner.merge(
-        rule_fact,
-        snap_ev,
-        overlay,
-        snap_ev,
-        doc=doc,
-    )
-    if callable(cleaner.normalize_category):
-        if cleaner.normalize_category(final_fact) and "procurement_category" not in fields_added:
-            fields_added.append("procurement_category")
-
-    if not fields_added:
-        _record_cleaning_run(
-            conn, snapshot_id=snap_id, cleaner_version=overlay_version,
-            status="unchanged", run_mode="prod", model="overlay-restore",
-        )
-        return "unchanged", None
-    if not cleaner.is_complete(final_fact):
-        _record_cleaning_run(
-            conn, snapshot_id=snap_id, cleaner_version=overlay_version,
-            status="skipped", run_mode="prod", model="overlay-restore",
-            error="incomplete_notice_fact",
-        )
-        return "skipped", None
-
-    rev_warnings = list((final_fact.get("quality") or {}).get("warnings") or [])
-    if any(part.required and part.status == "pending" for part in attachments):
-        if not any(isinstance(w, dict) and w.get("code") == "REQUIRED_ATTACHMENT_PENDING" for w in rev_warnings):
-            rev_warnings.append({"code": "REQUIRED_ATTACHMENT_PENDING", "message": "来源声明的必需附件待补采"})
-
-    errors = validate_extraction(
-        doc, [final_fact], final_evidence, semantic_validator=cleaner.semantic_validator
-    )
-    q_status = quality_status(errors, rev_warnings, [final_fact])
-    if errors or q_status == "suspect":
-        log.warning("overlay validation failed snapshot=%s errors=%s", snap_id, errors[:3])
-        _record_cleaning_run(
-            conn, snapshot_id=snap_id, cleaner_version=overlay_version,
-            status="error", run_mode="prod", model="overlay-restore",
-            error="validation_failed: " + "; ".join(errors[:3]),
-        )
-        return "error", None
-
-    new_rev = _persist_cleaned_revision(
-        conn,
-        snapshot_id=snap_id,
-        source_id=src_id,
-        source_key=src_key,
-        rights_tags=rights_tags,
-        cleaner_version=overlay_version,
-        run_mode="prod",
-        cleaner=cleaner,
-        final_fact=final_fact,
-        final_evidence=final_evidence,
-        q_status=q_status,
-        rev_warnings=rev_warnings,
-        fields_added=fields_added,
-        outcome=ProposalOutcome(candidate=None, status="ok", model="overlay-restore"),
-        created_at=created_at,
-    )
-    if new_rev is None:
-        return "skipped", None
-    return "restored", new_rev
-
-
-def restore_llm_overlays(
-    database: db.Database,
-    store: ObjectStore,
-    packs_dir: str | Path,
-    *,
-    limit: int = 0,
-    batch_size: int = 200,
-    source_id: str | None = None,
-    snapshot_ids: list[str] | tuple[str, ...] | None = None,
-    overlay_version: str = "proc.llm-cleaner@0.7.1",
-) -> RestoreOverlaySummary:
-    """零 Token 恢复被规则升级覆盖的历史 LLM 增强叠层（严格仅提取 method='model' 字段并经当前核验门）。"""
-    if limit < 0:
-        raise ValueError("limit must be >= 0")
-    if not 1 <= batch_size <= 500:
-        raise ValueError("batch_size must be in 1..500")
-    if not str(overlay_version).startswith("proc.llm-cleaner@"):
-        raise ValueError("overlay_version must start with proc.llm-cleaner@")
-
-    summary = RestoreOverlaySummary()
-    cleaner = packs.load_llm_cleaner(packs_dir)
-    if cleaner is None or not callable(cleaner.overlay):
-        raise RuntimeError(f"无法加载领域包 LLM overlay 函数：{packs_dir}")
-    target_sids = list(dict.fromkeys(str(s).strip() for s in (snapshot_ids or ()) if str(s).strip()))
-    if snapshot_ids is not None and not target_sids:
-        return summary
-
-    cursor = ""
-    with reqctx.use(reqctx.service(NAME)):
-        while limit == 0 or summary.scanned < limit:
-            fetch = batch_size if limit == 0 else min(batch_size, limit - summary.scanned)
-            with database.tx() as conn:
-                rows = conn.execute(
-                    text("""
-                        SELECT s.id, s.source_id, s.source_key, s.document_ref, s.rights_tags,
-                               lr.facts, lr.quality_status,
-                               ll.facts AS llm_facts, ll.quality_status AS llm_q
-                        FROM evd_snapshots s
-                        CROSS JOIN LATERAL (
-                            SELECT r.extractor, r.facts, r.quality_status
-                            FROM evd_extraction_revisions r
-                            WHERE r.snapshot_id = s.id
-                            ORDER BY r.created_at DESC, r.id DESC
-                            LIMIT 1
-                        ) lr
-                        CROSS JOIN LATERAL (
-                            SELECT r.facts, r.quality_status
-                            FROM evd_extraction_revisions r
-                            WHERE r.snapshot_id = s.id
-                              AND r.extractor LIKE 'proc.llm-cleaner@%'
-                            ORDER BY r.created_at DESC, r.id DESC
-                            LIMIT 1
-                        ) ll
-                        WHERE s.id > :after
-                          AND (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
-                          AND (CAST(:sids AS text[]) IS NULL OR s.id = ANY(CAST(:sids AS text[])))
-                          AND lr.extractor NOT LIKE 'proc.llm-cleaner@%'
-                          AND lr.quality_status <> 'suspect'
-                          AND jsonb_typeof(lr.facts) = 'array' AND jsonb_array_length(lr.facts) = 1
-                          AND ll.quality_status <> 'suspect'
-                          AND jsonb_typeof(ll.facts) = 'array' AND jsonb_array_length(ll.facts) = 1
-                          AND NOT EXISTS (
-                              SELECT 1 FROM evd_extraction_revisions rx
-                              WHERE rx.snapshot_id = s.id AND rx.extractor = :overlay_ver
-                          )
-                          AND NOT EXISTS (
-                              SELECT 1 FROM evd_cleaning_runs crx
-                              WHERE crx.snapshot_id = s.id AND crx.cleaner_version = :overlay_ver
-                          )
-                        ORDER BY s.id
-                        LIMIT :lim
-                    """),
-                    {
-                        "after": cursor,
-                        "source_id": source_id,
-                        "sids": target_sids if snapshot_ids is not None else None,
-                        "overlay_ver": overlay_version,
-                        "lim": fetch,
-                    },
-                ).all()
-
-            if not rows:
-                break
-            cursor = str(rows[-1][0])
-
-            for snap_id, src_id, src_key, document_ref, rights_tags, rule_facts, _rq, llm_facts, _lq in rows:
-                summary.scanned += 1
-                try:
-                    raw_doc = store.get(document_ref, max_bytes=OBJECT_READ_MAX)
-                    doc_dict = json.loads(raw_doc.decode("utf-8"))
-                    doc_dict["snapshot_ref"] = snap_id
-                    doc = Document(doc_dict)
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("overlay read failed snapshot=%s error=%s", snap_id, exc)
-                    summary.errors += 1
-                    continue
-
-                token = otel_context.attach(tracing.context_from(root_traceparent()))
-                try:
-                    with database.tx() as conn:
-                        attachments = _load_attachments(conn, snap_id)
-                        o_status, new_rev = _merge_and_persist_overlay(
-                            conn,
-                            snap_id=snap_id,
-                            src_id=src_id,
-                            src_key=src_key,
-                            rights_tags=list(rights_tags or []),
-                            doc=doc,
-                            rule_fact=rule_facts[0],
-                            llm_fact=llm_facts[0],
-                            cleaner=cleaner,
-                            overlay_version=overlay_version,
-                            attachments=attachments,
-                        )
-                    if o_status == "restored" and new_rev is not None:
-                        summary.restored += 1
-                        summary.revisions.append(new_rev)
-                    elif o_status == "unchanged":
-                        summary.unchanged += 1
-                    elif o_status == "skipped":
-                        summary.skipped += 1
-                    else:
-                        summary.errors += 1
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("overlay persist failed snapshot=%s error=%s", snap_id, exc)
-                    summary.errors += 1
-                finally:
-                    otel_context.detach(token)
-
-    return summary
-
-
 def cleaning_stats(database: db.Database, *, legacy_pipeline: str = LEGACY_PIPELINE_VERSION) -> dict[str, Any]:
     """统计清洗作业运行情况、活跃租约数与历史试点快照积压。"""
     with reqctx.use(reqctx.service(NAME)), database.tx() as conn:
@@ -3307,7 +2640,7 @@ def retract_snapshot(
             {"s": snapshot_id, "e": cleaner_version},
         ).first()
         if existing_for_ver is not None:
-            effective_ver = f"{cleaner_version}+retract.{uuid.uuid4().hex[:8]}"
+            effective_ver = f"proc.retract.{uuid.uuid4().hex[:8]}@1.0.0"
 
         rev_id = _persist_non_procurement_supersession(
             conn,

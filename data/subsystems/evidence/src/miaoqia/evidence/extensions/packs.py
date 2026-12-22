@@ -51,13 +51,21 @@ class PackEnrichmentCleanerPort(Protocol):
     def select_micro_arbiters(self, ambiguities: Sequence[str]) -> list[str]:
         ...
 
-    def field_tier(self, field_name: str, field_value: object) -> str:
+    def field_tier(
+        self,
+        field_name: str,
+        field_value: object,
+        *,
+        ambiguities: Sequence[str] = (),
+    ) -> str:
         ...
 
     def apply_overlay(
         self,
         composed: dict[str, Any],
         overlay_facts: Mapping[str, Any],
+        *,
+        ambiguities: Sequence[str] = (),
     ) -> tuple[list[str], list[str]]:
         ...
 

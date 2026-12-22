@@ -33,10 +33,12 @@ from miaoqia.sdk import Document, ExtractionContext
 from miaoqia_pack_procurement.extractors.micro_arbiters import (
     AmountAndLotOutcomeMicroSchema,
     AmountRoleDecision,
+    LotOutcomeDecision,
     MicroSubjectCategory,
     SkuDetailDecision,
     StructuredDetailMicroSchema,
     TaxonomyAndPolicyMicroSchema,
+    verify_amount_lot_micro,
     verify_sku_detail_micro,
     verify_taxonomy_micro,
 )
@@ -343,7 +345,7 @@ def test_evd_0010_roundtrip_overlay_composer_inv01_and_version_compact(pg_factor
         "blocks": [{
             "index": 0,
             "kind": "paragraph",
-            "text": "采购人：某市第一人民医院 预算金额：120万元 监护仪采购 专门面向中小企业采购 含税价 交付并安装调试",
+            "text": "采购人：某市第一人民医院 预算金额：120万元 监护仪采购 专门面向中小企业采购 含税价 交付并安装调试 本项目有效投标人不足三家，作流标处理",
         }],
     })
     ctx = ExtractionContext(doc, "proc.test@1.0.0")
@@ -389,7 +391,7 @@ def test_evd_0010_roundtrip_overlay_composer_inv01_and_version_compact(pg_factor
                     corrected_item_name_quote=None,
                     brand_quote=None,
                     model_quote=None,
-                    unit_quote=None,
+                    unit_quote="台",
                     tax_regime="tax_included",
                     tax_quote="含税价",
                     delivery_scope="delivered_and_installed",
@@ -398,6 +400,24 @@ def test_evd_0010_roundtrip_overlay_composer_inv01_and_version_compact(pg_factor
             ]
         ),
     )
+    # [W2-Bug-1] Failed lot uses valid ending_section (never illegal lot["status"]) and source_field on categories.
+    amt_ov, _amt_refs, _amt_rep = verify_amount_lot_micro(
+        doc,
+        ctx,
+        AmountAndLotOutcomeMicroSchema(
+            amount_role_decisions=[],
+            lot_outcomes=[
+                LotOutcomeDecision(
+                    lot_key="1",
+                    status="failed",
+                    status_quote="本项目有效投标人不足三家，作流标处理",
+                    winner_name_quote=None,
+                    award_amount_quote=None,
+                )
+            ],
+        ),
+        rule_fact,
+    )
     comp = overlay_composer.compose(
         doc,
         rule_fact,
@@ -405,6 +425,7 @@ def test_evd_0010_roundtrip_overlay_composer_inv01_and_version_compact(pg_factor
             {"buyer": {"name_raw": "篡改医院"}, "budget": {"value": "999999", "currency": "CNY"}},
             tax_ov,
             sku_ov,
+            amt_ov,
         ],
         cleaner_port=cleaner,
         rule_evidence=ctx.evidence,
@@ -417,9 +438,15 @@ def test_evd_0010_roundtrip_overlay_composer_inv01_and_version_compact(pg_factor
     assert "budget" in comp.blocked_tier_a_fields
     assert comp.composed_fact["procurement_category"] == "goods"
     assert comp.composed_fact["subject_categories"][0]["category"]["code"] == "medical_equipment"
+    assert comp.composed_fact["subject_categories"][0]["source_field"] == "/title/value"
     assert comp.composed_fact["lots"][0]["conditions"]["sme_policy"]["value"] == "专门面向中小企业采购"
+    assert "status" not in comp.composed_fact["lots"][0]
+    assert comp.composed_fact["lots"][0]["ending"]["ending_type"] == "failed_bid"
+    assert comp.composed_fact["lots"][0]["ending"]["reason"]["value"] == "本项目有效投标人不足三家，作流标处理"
     item_after = comp.composed_fact["lots"][0]["bid_results"][0]["awarded_items"][0]
+    assert "unit" not in item_after
     assert item_after["tax_regime"] == "tax_included"
+    assert "tax_regime_prov" in item_after
     assert item_after["delivery_scope"]["value"] == "交付并安装调试"
 
     # Verify version_compact protects head refs AND all overlay base_rule_revision_id rows (incl. superseded)
@@ -444,3 +471,212 @@ def test_evd_0010_roundtrip_overlay_composer_inv01_and_version_compact(pg_factor
 
     evd_db.close()
     dom_db.close()
+
+
+def test_w2c_bug2_bug3_bug4_regressions(pg_factory, tmp_path):
+    """Verify [W2-Bug-2] Tier-A scoping & macro award_amount exclusion, [W2-Bug-3] non-empty false-positive taxonomy diagnosis, and [W2-Bug-4] multi-round composition + budget ledger."""
+    from miaoqia_pack_procurement.extractors.micro_arbiters import (
+        diagnose_ambiguities,
+    )
+
+    cleaner = evd_packs.load_enrichment_cleaner(PACKS)
+    assert cleaner is not None
+
+    # [W2-Bug-2] Franchise notice where 总投资34.1亿元 leaked into rule award_amount & lot budget
+    doc_ppp = Document({
+        "snapshot_ref": "snp_" + "P" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [{"index": 0, "kind": "paragraph", "text": "采购人：某市住建局 中标人：某建设集团 某市特许经营项目总投资：34.1亿元，本次招标预算金额：120万元。"}],
+    })
+    ctx_ppp = ExtractionContext(doc_ppp, "proc.test@1.0.0")
+    ppp_buyer_sp = NoticeInvariantSpec.verify_quote_span(doc_ppp, "某市住建局")
+    ppp_bidder_sp = NoticeInvariantSpec.verify_quote_span(doc_ppp, "某建设集团")
+    inv_sp = NoticeInvariantSpec.verify_quote_span(doc_ppp, "34.1亿元")
+    bgt_sp = NoticeInvariantSpec.verify_quote_span(doc_ppp, "120万元")
+    assert ppp_buyer_sp is not None and ppp_bidder_sp is not None and inv_sp is not None and bgt_sp is not None
+    ppp_rule_fact = {
+        "id": "ntc_" + "2" * 26,
+        "notice_type": "award",
+        "title": ctx_ppp.text(doc_ppp.block_span(0), method="rule"),
+        "buyer": {"name_raw": "某市住建局", "prov": {**ctx_ppp.prov(ppp_buyer_sp, 1.0, method="rule"), "source_tier": "cms_envelope"}},
+        "budget": {"value": "3410000000", "currency": "CNY", "prov": ctx_ppp.prov(inv_sp, 1.0, method="rule")},
+        "award_amount": {"value": "3410000000", "currency": "CNY", "prov": ctx_ppp.prov(inv_sp, 1.0, method="rule")},
+        "lots": [{
+            "lot_key": "1",
+            "budget": {"value": "3410000000", "currency": "CNY", "prov": ctx_ppp.prov(inv_sp, 1.0, method="rule")},
+            "bid_results": [{
+                "id": "bdr_" + "3" * 26,
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "某建设集团", "prov": ctx_ppp.prov(ppp_bidder_sp, 1.0, method="rule")},
+                "price": {"value": "3410000000", "currency": "CNY", "prov": ctx_ppp.prov(inv_sp, 1.0, method="rule")},
+            }],
+        }],
+    }
+    ppp_amb = diagnose_ambiguities(doc_ppp, ppp_rule_fact)
+    assert "AMBIGUOUS_AMOUNT_SCOPE" in ppp_amb
+    amt_ov, _, _ = verify_amount_lot_micro(
+        doc_ppp,
+        ctx_ppp,
+        AmountAndLotOutcomeMicroSchema(
+            amount_role_decisions=[
+                AmountRoleDecision(role="total_investment", lot_key=None, amount_quote="34.1亿元", unit_hint="亿元"),
+                AmountRoleDecision(role="tender_budget", lot_key=None, amount_quote="120万元", unit_hint="万元"),
+            ],
+            lot_outcomes=[],
+        ),
+        ppp_rule_fact,
+    )
+    comp_ppp = overlay_composer.compose(
+        doc_ppp,
+        ppp_rule_fact,
+        [amt_ov, {"buyer": {"name_raw": "篡改买方"}}],
+        cleaner_port=cleaner,
+        rule_evidence=ctx_ppp.evidence,
+        overlay_evidence=ctx_ppp.evidence,
+        ambiguities=ppp_amb,
+    )
+    assert comp_ppp.fell_back_to_rule is False, comp_ppp.validation_errors
+    assert "award_amount" not in comp_ppp.composed_fact
+    assert "budget" not in comp_ppp.composed_fact["lots"][0]
+    assert "price" not in comp_ppp.composed_fact["lots"][0]["bid_results"][0]
+    assert comp_ppp.composed_fact["budget"]["value"] == "1200000"
+    assert comp_ppp.composed_fact["buyer"]["name_raw"] == "某市住建局"
+    assert "buyer" in comp_ppp.blocked_tier_a_fields
+
+    # [W2-Bug-3] Non-empty false-positive taxonomy cases trigger AMBIGUOUS_TAXONOMY (official catalog code suppresses it)
+    for title, buyer_name, code in (
+        ("手术室4K摄像头采购公告", "某市第一人民医院", "security_weak_current"),
+        ("电梯采购及安装项目", "某省纤维检验局", "medical_equipment"),
+        ("运动服采购项目", "某市体育局", "it_software"),
+    ):
+        d = Document({
+            "snapshot_ref": "snp_" + "T" * 26,
+            "pipeline_version": "doc.html@1.0.0",
+            "media_type": "text/html",
+            "blocks": [{"index": 0, "kind": "heading", "text": title}],
+        })
+        rf = {
+            "notice_type": "tender",
+            "procurement_category": "goods",
+            "title": {"value": title},
+            "buyer": {"name_raw": buyer_name},
+            "subject_categories": [{"category": {"code": code}, "prov": {"method": "rule"}}],
+        }
+        assert "AMBIGUOUS_TAXONOMY" in diagnose_ambiguities(d, rf), title
+        rf_official = {
+            **rf,
+            "subject_categories": [{"category": {"code": code}, "prov": {"method": "rule", "source_tier": "official_catalog_code"}}],
+        }
+        assert "AMBIGUOUS_TAXONOMY" not in diagnose_ambiguities(d, rf_official), title
+
+    # [W2-Bug-4] Multi-round additive overlay composition + atomic daily budget ledger
+    evd_dsns = pg_factory()
+    db.migrate(evd_dsns["owner"], EVD_MIGRATIONS)
+    evd_db = db.Database(evd_dsns["owner"])
+    store = FilesystemObjectStore(tmp_path / "obj_multi")
+    pipeline = Pipeline(store, evd_packs.load(PACKS))
+    html = (
+        "<html><body>"
+        "<h1>某市第一人民医院监护仪采购公开招标公告</h1>"
+        "<p>采购人：某市第一人民医院</p>"
+        "<p>预算金额：120万元；专门面向中小企业采购。</p>"
+        "<p>交货期：合同签订后30日内交付并安装调试；报价为含税价。</p>"
+        "</body></html>"
+    ).encode("utf-8")
+    snap = _ingest(
+        evd_db,
+        pipeline,
+        Artifact(
+            source_id="zhejiang-government-procurement",
+            source_key="w2c-multi-overlay-1",
+            media_type="text/html",
+            raw=html,
+            rights_tags=("public:zhejiang-government-procurement",),
+            observed_at=datetime(2026, 12, 22, 1, 0, tzinfo=timezone.utc),
+            source_url="https://example.gov.cn/w2c-1",
+        ),
+    )
+    sid = snap.snapshot_ref
+
+    class _MultiProposer:
+        model = "gpt-6.1-terra-test"
+
+        def stream_structured(self, *, instructions, input_text, text_format, reasoning_effort=None):
+            if text_format is TaxonomyAndPolicyMicroSchema:
+                return (
+                    TaxonomyAndPolicyMicroSchema(
+                        is_procurement_notice=True,
+                        procurement_category="goods",
+                        subject_categories=[MicroSubjectCategory(code="medical_equipment", evidence_quote="监护仪采购")],
+                        sme_reserved="exclusive",
+                        sme_quote="专门面向中小企业采购",
+                        requires_oem_auth="unknown",
+                        auth_quote=None,
+                    ),
+                    {"input_tokens": 100, "output_tokens": 30, "reasoning_tokens": 5},
+                    10,
+                    None,
+                )
+            return (
+                StructuredDetailMicroSchema(
+                    sku_details=[
+                        SkuDetailDecision(
+                            item_name_quote="监护仪",
+                            corrected_item_name_quote=None,
+                            brand_quote=None,
+                            model_quote=None,
+                            unit_quote="台",
+                            tax_regime="tax_included",
+                            tax_quote="含税价",
+                            delivery_scope="delivered_and_installed",
+                            delivery_quote="交付并安装调试",
+                        )
+                    ]
+                ),
+                {"input_tokens": 110, "output_tokens": 40, "reasoning_tokens": 5},
+                12,
+                None,
+            )
+
+    mp = _MultiProposer()
+    with reqctx.use(reqctx.service("evidence")):
+        r1 = overlay_composer.run_micro_arbitration_v3(
+            evd_db, store, PACKS, mp,
+            snapshot_ids=[sid],
+            kinds_override=["taxonomy_and_policy"],
+            daily_token_budget=500,
+            reserve_tokens_per_call=200,
+        )
+        assert r1["overlays_persisted"] == 1 and r1["heads_updated"] == 1 and not r1["budget_exhausted"]
+        r2 = overlay_composer.run_micro_arbitration_v3(
+            evd_db, store, PACKS, mp,
+            snapshot_ids=[sid],
+            kinds_override=["structured_detail"],
+            daily_token_budget=500,
+            reserve_tokens_per_call=200,
+        )
+        assert r2["overlays_persisted"] == 1 and r2["heads_updated"] == 1 and not r2["budget_exhausted"]
+        r3 = overlay_composer.run_micro_arbitration_v3(
+            evd_db, store, PACKS, mp,
+            snapshot_ids=[sid],
+            kinds_override=["amount_and_lot_outcome"],
+            daily_token_budget=250,
+            reserve_tokens_per_call=200,
+        )
+        assert r3["budget_exhausted"] is True and r3["overlays_persisted"] == 0
+
+    with psycopg.connect(evd_dsns["owner"]) as conn:
+        active_ids, eff_rev = conn.execute(
+            "SELECT active_overlay_ids, effective_revision_id FROM evd_snapshot_heads WHERE snapshot_id = %s",
+            (sid,),
+        ).fetchone()
+        assert len(active_ids) == 2
+        eff_ext, eff_facts = conn.execute(
+            "SELECT extractor, facts FROM evd_extraction_revisions WHERE id = %s",
+            (eff_rev,),
+        ).fetchone()
+        assert eff_ext.startswith("proc.overlay-v3.") and eff_ext.endswith("@3.0.0")
+        assert eff_facts[0]["lots"][0]["conditions"]["sme_policy"]["value"] == "专门面向中小企业采购"
+    evd_db.close()

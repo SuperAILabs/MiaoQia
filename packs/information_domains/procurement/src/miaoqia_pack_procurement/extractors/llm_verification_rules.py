@@ -134,12 +134,75 @@ VALID_CONDITION_FIELDS = (
 SUBJECT_CATEGORY_CODES = tuple(
     spec["code"] for spec in _canon.load_bundle()["taxonomy"]["subject_categories"]["specs"]
 )
-USCC_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
-POSITIVE_DECIMAL_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
-PENDING_RE = re.compile(r"详见(?:PDF|pdf)?附件|见(?:PDF|pdf)?附件")
-ORG_LABEL_PREFIX_RE = re.compile(
-    r"^(?:采购人|采购单位|招标人|招标单位|发包人|招标代理机构|采购代理机构|代理机构|中标人|中标供应商|成交供应商|供应商|建设单位|项目业主|需求单位)\s*[：:]\s*"
+_USCC_CHARS = frozenset("0123456789ABCDEFGHJKLMNPQRTUWXY")
+_ORG_LABEL_PREFIXES = (
+    "采购人", "采购单位", "招标人", "招标单位", "发包人", "招标代理机构", "采购代理机构",
+    "代理机构", "中标人", "中标供应商", "成交供应商", "供应商", "建设单位", "项目业主", "需求单位",
 )
+
+
+def _is_valid_uscc(value: object) -> bool:
+    if not isinstance(value, str) or len(value) != 18:
+        return False
+    return (
+        all(ch in _USCC_CHARS for ch in value[:2])
+        and value[2:8].isascii()
+        and value[2:8].isdigit()
+        and all(ch in _USCC_CHARS for ch in value[8:])
+    )
+
+
+def _is_positive_decimal(value: object) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    parts = value.split(".")
+    if len(parts) > 2:
+        return False
+    return all(p.isascii() and p.isdigit() for p in parts)
+
+
+def _has_pending_attachment_cue(text: str) -> bool:
+    return (
+        "详见附件" in text or "见附件" in text
+        or "详见PDF附件" in text or "详见pdf附件" in text
+        or "见PDF附件" in text or "见pdf附件" in text
+    )
+
+
+def _strip_org_label_prefix(text: str) -> str:
+    for pfx in _ORG_LABEL_PREFIXES:
+        if text.startswith(pfx):
+            rest = text[len(pfx):].lstrip()
+            if rest and rest[0] in ("：", ":"):
+                return rest[1:].lstrip()
+    return text
+
+
+_AGENCY_FEE_CONTEXT_CUES = (
+    "代理服务收费", "代理服务费", "招标代理费", "采购代理费", "服务收费",
+    "收费金额", "保证金", "工本费", "标书费", "文件售价",
+)
+_AWARD_MONEY_CONTEXT_CUES = (
+    "中标金额", "成交金额", "中标价", "成交价", "中标（成交）金额",
+    "中标(成交)金额", "合同金额", "中标总价",
+)
+_ELIG_CONSORTIUM_RULE_CUES = (
+    "不得", "须", "应当", "要求", "不超过", "协议", "具备", "资质",
+    "接受联合体", "不接受", "联合体投标",
+)
+_ELIG_ORG_ROSTER_CUES = (
+    "牵头人：", "牵头人:", "联合体成员：", "联合体成员:", "成员单位：", "成员单位:",
+    "中标人：", "中标人:", "中标单位：", "中标单位:", "中标供应商：", "中标供应商:",
+    "有限公司", "有限责任公司", "股份有限公司", "研究院", "设计院", "研究所", "事务所",
+)
+
+
+def _is_agency_fee_context(text: str) -> bool:
+    return any(c in text for c in _AGENCY_FEE_CONTEXT_CUES)
+
+
+def _is_award_money_context(text: str) -> bool:
+    return any(c in text for c in _AWARD_MONEY_CONTEXT_CUES)
 
 _MERGEABLE_SCALAR_FIELDS = (
     "project_code",
@@ -171,12 +234,6 @@ _MERGEABLE_LOT_FIELDS = (
     "conditions",
 )
 
-_AGENCY_FEE_CONTEXT_RE = re.compile(
-    r"(?:代理服务收费|代理服务费|招标代理费|采购代理费|服务收费|收费金额|保证金|工本费|标书费|文件售价)"
-)
-_AWARD_MONEY_CONTEXT_RE = re.compile(
-    r"(?:中标金额|成交金额|中标价|成交价|中标（成交）金额|中标\(成交\)金额|合同金额|中标总价)"
-)
 _NON_IT_PRIMARY_TITLE_CATS = frozenset({
     "medical_equipment",
     "medical_consumables",
@@ -215,13 +272,6 @@ _PARA_LOT_HEAD_RE = re.compile(
 )
 
 _is_disqualification_reason = _is_disqualification_reason_text
-_ELIG_CONSORTIUM_RULE_CUE_RE = re.compile(
-    r"不得|须|应当|要求|不超过|协议|具备|资质|接受联合体|不接受|联合体投标"
-)
-_ELIG_ORG_ROSTER_RE = re.compile(
-    r"(?:牵头人|联合体成员|成员单位|中标人|中标单位|中标供应商)[：:]"
-    r"|(?:有限公司|有限责任公司|股份有限公司|研究院|设计院|研究所|事务所)"
-)
 _MONEY_MENTION_RE = re.compile(
     r"(?<![0-9.])([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)\s*(亿元|万元|元|(?:亿|万)(?![人次平立吨千克米公里条份台套辆户家亩]))"
 )
@@ -490,7 +540,7 @@ def _locator_is_title_only(loc: dict | None, anchor_title_locator: dict | None) 
 def _is_winning_consortium_roster(value: object) -> bool:
     if not isinstance(value, str) or not value.strip():
         return False
-    return bool(_ELIG_ORG_ROSTER_RE.search(value) and not _ELIG_CONSORTIUM_RULE_CUE_RE.search(value))
+    return any(c in value for c in _ELIG_ORG_ROSTER_CUES) and not any(c in value for c in _ELIG_CONSORTIUM_RULE_CUES)
 
 
 def _body_cat_blocked_by_primary_title(code: str, source_field: str, title_text: str, quoted: str = "") -> bool:
@@ -588,13 +638,13 @@ def _locator_is_agency_fee_context(doc: Document, locator: object, quote_text: s
     except Exception:
         span_text = ""
     combined = f"{prefix} {span_text} {quote_text}".strip()
-    if _AGENCY_FEE_CONTEXT_RE.search(combined) and not _AWARD_MONEY_CONTEXT_RE.search(combined):
+    if _is_agency_fee_context(combined) and not _is_award_money_context(combined):
         return True
-    if block_idx > 0 and not _AWARD_MONEY_CONTEXT_RE.search(combined):
+    if block_idx > 0 and not _is_award_money_context(combined):
         prev_block = doc.blocks[block_idx - 1]
         if isinstance(prev_block, dict) and prev_block.get("kind") != "table":
             prev_text = str(prev_block.get("text") or "")
-            if _AGENCY_FEE_CONTEXT_RE.search(prev_text) and not _AWARD_MONEY_CONTEXT_RE.search(prev_text):
+            if _is_agency_fee_context(prev_text) and not _is_award_money_context(prev_text):
                 return True
     return False
 

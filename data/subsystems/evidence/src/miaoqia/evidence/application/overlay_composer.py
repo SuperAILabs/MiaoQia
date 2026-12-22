@@ -17,11 +17,12 @@ from sqlalchemy import Connection, text
 
 from miaoqia.kernel import ids, outbox, payloads
 from miaoqia.sdk import Document
-from miaoqia.sdk.validation import evidence_links
+from miaoqia.sdk.validation import evidence_links, validate_extraction
 
 from ..api import EXTRACTION_REVISED, NAME
 from ..extensions import packs as evd_packs
 from ..extensions.packs import PackEnrichmentCleanerPort, StructuredLLMProposerPort
+from .budget import release_daily_budget, reserve_daily_budget, settle_daily_budget
 
 
 @dataclass
@@ -55,6 +56,12 @@ def _prune_evidence(fact: dict[str, Any], evidence_pool: Mapping[str, dict[str, 
     return {ev_id: dict(rec) for ev_id, rec in evidence_pool.items() if ev_id in referenced}
 
 
+def _overlay_extractor_ref(overlay_ids: Sequence[str]) -> str:
+    """Return a strict-semver extractor ref uniquely keyed by the active overlay set."""
+    sig = hashlib.sha256("|".join(sorted(set(overlay_ids))).encode("utf-8")).hexdigest()[:12]
+    return f"proc.overlay-v3.{sig}@3.0.0"
+
+
 def compose(
     doc: Document,
     rule_fact: Mapping[str, Any],
@@ -63,12 +70,14 @@ def compose(
     cleaner_port: PackEnrichmentCleanerPort,
     rule_evidence: Mapping[str, dict[str, Any]] | None = None,
     overlay_evidence: Mapping[str, dict[str, Any]] | None = None,
+    ambiguities: Sequence[str] = (),
 ) -> ComposedNoticeResult:
     """Compose `rule_fact` with verified overlays enforcing `Tier-A > Tier-B > Tier-C`.
 
     - Tier-A (`rule_authoritative`) fields are never overwritten by model overlays
-      (domain-specific safety exclusions are delegated to ``cleaner_port.apply_overlay``).
-    - Tier-C (`rule_heuristic` or missing) fields are upgraded by verified Tier-B overlays.
+      (domain-specific safety exclusions and ambiguity scoping are delegated to
+      ``cleaner_port.apply_overlay``).
+    - Tier-C (`rule_heuristic`, ambiguous, or missing) fields are upgraded by verified Tier-B overlays.
     - Unreferenced `ev_*` entries are pruned so zero orphan refs ever leave compose().
     """
     composed = copy.deepcopy(dict(rule_fact))
@@ -84,12 +93,12 @@ def compose(
     for ov in overlay_facts_list:
         if not isinstance(ov, Mapping):
             continue
-        ov_applied, ov_blocked = cleaner_port.apply_overlay(composed, ov)
+        ov_applied, ov_blocked = cleaner_port.apply_overlay(composed, ov, ambiguities=ambiguities)
         applied.extend(ov_applied)
         blocked_tier_a.extend(ov_blocked)
 
     pruned_ev = _prune_evidence(composed, pool)
-    errors = list(cleaner_port.semantic_validator(doc, [composed], pruned_ev) or ())
+    errors = validate_extraction(doc, [composed], pruned_ev, semantic_validator=cleaner_port.semantic_validator)
     if errors:
         fallback_fact = copy.deepcopy(dict(rule_fact))
         fallback_ev = _prune_evidence(fallback_fact, rule_evidence or {})
@@ -152,6 +161,65 @@ def _insert_evidence_refs(
             ).scalar_one()
             if not same:
                 raise ValueError(f"证据引用冲突：{ev_id}")
+
+
+def _load_snapshot_evidence_records(conn: Connection, snapshot_id: str) -> dict[str, dict[str, Any]]:
+    return {
+        str(r["id"]): {
+            "id": str(r["id"]),
+            "snapshot_ref": str(r["snapshot_id"]),
+            "pipeline_version": str(r["pipeline_version"]),
+            "locator": r["locator"],
+            "quote_hash": r["quote_hash"],
+        }
+        for r in conn.execute(
+            text("""
+                SELECT id, snapshot_id, pipeline_version, locator, quote_hash
+                FROM public.evd_evidence_refs
+                WHERE snapshot_id = :sid
+            """),
+            {"sid": snapshot_id},
+        ).mappings().all()
+    }
+
+
+def _load_active_overlays(
+    conn: Connection,
+    snapshot_id: str,
+    *,
+    exclude_kinds: Sequence[str] = (),
+) -> tuple[list[str], list[dict[str, Any]]]:
+    excl = list(exclude_kinds)
+    if excl:
+        rows = conn.execute(
+            text("""
+                SELECT overlay_id, overlay_facts
+                FROM public.evd_enrichment_overlays
+                WHERE snapshot_id = :sid
+                  AND status = 'active'
+                  AND NOT (micro_schema_kind = ANY(CAST(:excl AS text[])))
+                ORDER BY created_at ASC, overlay_id ASC
+            """),
+            {"sid": snapshot_id, "excl": excl},
+        ).all()
+    else:
+        rows = conn.execute(
+            text("""
+                SELECT overlay_id, overlay_facts
+                FROM public.evd_enrichment_overlays
+                WHERE snapshot_id = :sid
+                  AND status = 'active'
+                ORDER BY created_at ASC, overlay_id ASC
+            """),
+            {"sid": snapshot_id},
+        ).all()
+    oids: list[str] = []
+    facts_list: list[dict[str, Any]] = []
+    for oid, ofacts in rows:
+        oids.append(str(oid))
+        if isinstance(ofacts, dict) and ofacts:
+            facts_list.append(ofacts)
+    return oids, facts_list
 
 
 def persist_enrichment_overlay(
@@ -281,8 +349,10 @@ def materialize_composed_head(
     rights_tags: Sequence[str],
     gap_class: str = "none",
     ambiguous_flags: Sequence[str] = (),
+    overlay_id: str | None = None,
+    active_overlay_ids: Sequence[str] | None = None,
 ) -> str:
-    """Persist composed revision cleanly (no fake @0.9.1 / +1ms forgery) and update head pointer."""
+    """Persist composed revision cleanly (no fake @0.9.1 / +1ms forgery) and preserve head overlay pointers."""
     _insert_evidence_refs(conn, snapshot_id, pipeline_version, evidence_records)
     rev_id = ids.new("exr")
     inserted = conn.execute(
@@ -320,17 +390,21 @@ def materialize_composed_head(
         )
     else:
         rev_id = str(inserted)
+    active_json = json.dumps(list(active_overlay_ids), ensure_ascii=False) if active_overlay_ids is not None else None
     conn.execute(
         text("""
             INSERT INTO public.evd_snapshot_heads (
-                snapshot_id, rule_revision_id, effective_revision_id,
-                gap_class, ambiguous_flags, updated_at
+                snapshot_id, rule_revision_id, overlay_id, active_overlay_ids,
+                effective_revision_id, gap_class, ambiguous_flags, updated_at
             )
             VALUES (
-                :sid, :rule_rev, :eff_rev, :gap, CAST(:flags AS jsonb), now()
+                :sid, :rule_rev, :oid, COALESCE(CAST(:active_ids AS jsonb), '[]'::jsonb),
+                :eff_rev, :gap, CAST(:flags AS jsonb), now()
             )
             ON CONFLICT (snapshot_id) DO UPDATE SET
                 rule_revision_id = EXCLUDED.rule_revision_id,
+                overlay_id = COALESCE(:oid, evd_snapshot_heads.overlay_id),
+                active_overlay_ids = COALESCE(CAST(:active_ids AS jsonb), evd_snapshot_heads.active_overlay_ids),
                 effective_revision_id = EXCLUDED.effective_revision_id,
                 gap_class = EXCLUDED.gap_class,
                 ambiguous_flags = EXCLUDED.ambiguous_flags,
@@ -339,6 +413,8 @@ def materialize_composed_head(
         {
             "sid": snapshot_id,
             "rule_rev": rule_revision_id,
+            "oid": overlay_id,
+            "active_ids": active_json,
             "eff_rev": rev_id,
             "gap": gap_class,
             "flags": json.dumps(list(ambiguous_flags), ensure_ascii=False),
@@ -366,6 +442,61 @@ def materialize_composed_head(
     return rev_id
 
 
+def recompose_snapshot_with_active_overlays(
+    conn: Connection,
+    *,
+    snapshot_id: str,
+    pipeline_version: str,
+    rule_revision_id: str,
+    rule_fact: Mapping[str, Any],
+    doc: Document,
+    cleaner_port: PackEnrichmentCleanerPort,
+    pack_id: str,
+    pack_version: str,
+    source_id: str,
+    source_key: str,
+    rights_tags: Sequence[str],
+) -> str | None:
+    """Zero-token recomposition of all active `evd_enrichment_overlays` onto a new rule revision."""
+    active_oids, ov_facts_list = _load_active_overlays(conn, snapshot_id)
+    if not active_oids:
+        return None
+    if not ov_facts_list:
+        return None
+    existing_evs = _load_snapshot_evidence_records(conn, snapshot_id)
+    ambiguities = cleaner_port.diagnose_ambiguities(doc, rule_fact)
+    composed = compose(
+        doc,
+        rule_fact,
+        ov_facts_list,
+        cleaner_port=cleaner_port,
+        rule_evidence=existing_evs,
+        overlay_evidence=existing_evs,
+        ambiguities=ambiguities,
+    )
+    if composed.fell_back_to_rule:
+        return None
+    ext_ref = _overlay_extractor_ref(active_oids)
+    return materialize_composed_head(
+        conn,
+        snapshot_id=snapshot_id,
+        pipeline_version=pipeline_version,
+        rule_revision_id=rule_revision_id,
+        composed_fact=composed.composed_fact,
+        evidence_records=composed.evidence,
+        pack_id=pack_id,
+        pack_version=pack_version,
+        extractor_ref=ext_ref,
+        source_id=source_id,
+        source_key=source_key,
+        rights_tags=rights_tags,
+        gap_class="none" if not ambiguities else "arbitrated",
+        ambiguous_flags=ambiguities,
+        overlay_id=active_oids[-1],
+        active_overlay_ids=active_oids,
+    )
+
+
 def run_micro_arbitration_v3(
     database: Any,
     object_store: Any,
@@ -375,6 +506,9 @@ def run_micro_arbitration_v3(
     snapshot_ids: Sequence[str],
     max_snapshots: int = 50,
     dry_run: bool = False,
+    kinds_override: Sequence[str] | None = None,
+    daily_token_budget: int | None = None,
+    reserve_tokens_per_call: int = 2000,
 ) -> dict[str, Any]:
     """3-phase decoupled micro-arbitration (ZERO LLM HTTP calls inside PG transactions)."""
     cleaner_port = evd_packs.load_enrichment_cleaner(packs_dir)
@@ -390,9 +524,12 @@ def run_micro_arbitration_v3(
         "input_tokens": 0,
         "output_tokens": 0,
         "reasoning_tokens": 0,
+        "budget_exhausted": False,
         "dry_run": dry_run,
     }
     for sid in list(snapshot_ids)[: max(0, int(max_snapshots))]:
+        if summary["budget_exhausted"]:
+            break
         summary["scanned"] += 1
         # Phase 1: short read-only PG tx
         with database.tx() as conn:
@@ -413,7 +550,9 @@ def run_micro_arbitration_v3(
                     FROM public.evd_extraction_revisions
                     WHERE snapshot_id = :sid
                       AND extractor NOT LIKE 'proc.llm-cleaner@%'
+                      AND extractor NOT LIKE 'proc.overlay-v3.%'
                       AND extractor NOT LIKE '%.overlay-v3@%'
+                      AND extractor NOT LIKE 'proc.retract.%'
                       AND jsonb_array_length(facts) > 0
                     ORDER BY created_at DESC, id DESC
                     LIMIT 1
@@ -422,40 +561,52 @@ def run_micro_arbitration_v3(
             ).mappings().first()
             if rule_rev is None:
                 continue
-            existing_evs = {
-                str(r["id"]): {
-                    "id": str(r["id"]),
-                    "snapshot_ref": str(r["snapshot_id"]),
-                    "pipeline_version": str(r["pipeline_version"]),
-                    "locator": r["locator"],
-                    "quote_hash": r["quote_hash"],
-                }
-                for r in conn.execute(
-                    text("""
-                        SELECT id, snapshot_id, pipeline_version, locator, quote_hash
-                        FROM public.evd_evidence_refs
-                        WHERE snapshot_id = :sid
-                    """),
-                    {"sid": sid},
-                ).mappings().all()
-            }
+            existing_evs = _load_snapshot_evidence_records(conn, sid)
 
         doc_bytes = object_store.get(str(snap["document_ref"]))
-        doc = Document(json.loads(doc_bytes.decode("utf-8")))
+        doc_dict = json.loads(doc_bytes.decode("utf-8"))
+        doc_dict["snapshot_ref"] = sid
+        doc = Document(doc_dict)
         rule_fact = dict(rule_rev["facts"][0])
         ambiguities = cleaner_port.diagnose_ambiguities(doc, rule_fact)
-        kinds = cleaner_port.select_micro_arbiters(ambiguities)
+        if kinds_override is not None:
+            kinds = [str(k).strip() for k in kinds_override if str(k).strip()]
+        else:
+            kinds = cleaner_port.select_micro_arbiters(ambiguities)
         if not kinds:
             continue
 
-        # Phase 2: ZERO PG transaction open during LLM calls
+        # Phase 2: ZERO PG transaction open during LLM calls; atomic budget reserve -> settle/release
         results: list[dict[str, Any]] = []
         for kind in kinds:
+            reservation_id: str | None = None
+            if not dry_run and daily_token_budget is not None:
+                with database.tx() as conn:
+                    reservation_id, _ = reserve_daily_budget(
+                        conn,
+                        daily_token_budget=daily_token_budget,
+                        snapshot_id=sid,
+                        cleaner_version=f"proc.overlay-v3.{kind.replace('_', '-')}@3.0.0",
+                        owner_id="overlay-v3",
+                        estimated_tokens=reserve_tokens_per_call,
+                    )
+                if reservation_id is None:
+                    summary["budget_exhausted"] = True
+                    break
             out = cleaner_port.arbitrate_micro(kind, doc, rule_fact, proposer)
             u = out.get("usage") or {}
-            summary["input_tokens"] += int(u.get("input_tokens") or 0)
-            summary["output_tokens"] += int(u.get("output_tokens") or 0)
-            summary["reasoning_tokens"] += int(u.get("reasoning_tokens") or 0)
+            in_tok = int(u.get("input_tokens") or 0)
+            out_tok = int(u.get("output_tokens") or 0)
+            reas_tok = int(u.get("reasoning_tokens") or 0)
+            summary["input_tokens"] += in_tok
+            summary["output_tokens"] += out_tok
+            summary["reasoning_tokens"] += reas_tok
+            if reservation_id is not None:
+                with database.tx() as conn:
+                    if out.get("status") == "ok":
+                        settle_daily_budget(conn, reservation_id, actual_tokens=max(0, in_tok + out_tok))
+                    else:
+                        release_daily_budget(conn, reservation_id)
             if out.get("status") == "ok":
                 results.append(out)
             elif out.get("status") == "error":
@@ -467,9 +618,14 @@ def run_micro_arbitration_v3(
         if dry_run:
             continue
 
-        # Phase 3: short write PG tx
-        merged_ov_ev: dict[str, dict[str, Any]] = {}
-        ov_facts_list: list[Mapping[str, Any]] = []
+        # Phase 3: load prior active overlays of OTHER kinds so multi-round arbitration composes additively
+        new_kinds = [str(out["micro_schema_kind"]) for out in results]
+        pipeline_version = str(snap["pipeline_version"])
+        with database.tx() as conn:
+            prior_oids, prior_ov_facts = _load_active_overlays(conn, sid, exclude_kinds=new_kinds)
+
+        merged_ov_ev: dict[str, dict[str, Any]] = dict(existing_evs)
+        ov_facts_list: list[Mapping[str, Any]] = list(prior_ov_facts)
         for out in results:
             merged_ov_ev.update(out.get("evidence") or {})
             if out.get("overlay_facts"):
@@ -482,8 +638,8 @@ def run_micro_arbitration_v3(
             cleaner_port=cleaner_port,
             rule_evidence=existing_evs,
             overlay_evidence=merged_ov_ev,
+            ambiguities=ambiguities,
         )
-        pipeline_version = str(snap["pipeline_version"])
         with database.tx() as conn:
             persisted_oids: list[str] = []
             for out in results:
@@ -509,7 +665,7 @@ def run_micro_arbitration_v3(
                 persisted_oids.append(oid)
                 summary["overlays_persisted"] += 1
             if not composed.fell_back_to_rule:
-                sig = hashlib.sha256("|".join(sorted(persisted_oids)).encode("utf-8")).hexdigest()[:12]
+                all_active_oids = [*prior_oids, *persisted_oids]
                 materialize_composed_head(
                     conn,
                     snapshot_id=sid,
@@ -519,12 +675,14 @@ def run_micro_arbitration_v3(
                     evidence_records=composed.evidence,
                     pack_id=str(rule_rev["pack_id"]),
                     pack_version=str(rule_rev["pack_version"]),
-                    extractor_ref=f"proc.overlay-v3@3.0.0+{sig}",
+                    extractor_ref=_overlay_extractor_ref(all_active_oids),
                     source_id=str(snap["source_id"]),
                     source_key=str(snap["source_key"]),
                     rights_tags=list(snap["rights_tags"] or ()),
                     gap_class="none" if not ambiguities else "arbitrated",
                     ambiguous_flags=ambiguities,
+                    overlay_id=all_active_oids[-1],
+                    active_overlay_ids=all_active_oids,
                 )
                 summary["heads_updated"] += 1
     return summary

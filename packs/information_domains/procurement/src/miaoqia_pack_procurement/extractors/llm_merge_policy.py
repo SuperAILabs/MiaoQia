@@ -34,8 +34,8 @@ from .llm_verification_rules import (
     VALID_METHODS,
     VALID_PROCUREMENT_CATEGORIES,
     VALID_TRADING_SYSTEMS,
-    _AGENCY_FEE_CONTEXT_RE,
-    _AWARD_MONEY_CONTEXT_RE,
+    _is_agency_fee_context,
+    _is_award_money_context,
     _LEVEL2_WARN_CODES,
     _LEVEL3_WARN_CODES,
     _MERGEABLE_LOT_FIELDS,
@@ -907,7 +907,7 @@ def extract_model_only_overlay(
             continue
         if sf == "award_amount":
             aw_raw = str(val.get("raw") or "")
-            if _AGENCY_FEE_CONTEXT_RE.search(aw_raw) and not _AWARD_MONEY_CONTEXT_RE.search(aw_raw):
+            if _is_agency_fee_context(aw_raw) and not _is_award_money_context(aw_raw):
                 continue
             ev_ref = (val.get("prov") or {}).get("evidence_ref") if isinstance(val.get("prov"), dict) else None
             ev_obj = llm_evidence.get(ev_ref) if (isinstance(llm_evidence, dict) and isinstance(ev_ref, str)) else None
@@ -1235,7 +1235,7 @@ def sanitize_llm_only_fact(
         aw_raw = str(sanitized["award_amount"].get("raw") or "")
         ev_ref = (sanitized["award_amount"].get("prov") or {}).get("evidence_ref") if isinstance(sanitized["award_amount"].get("prov"), dict) else None
         ev_obj = llm_evidence.get(ev_ref) if (isinstance(llm_evidence, dict) and isinstance(ev_ref, str)) else None
-        if (_AGENCY_FEE_CONTEXT_RE.search(aw_raw) and not _AWARD_MONEY_CONTEXT_RE.search(aw_raw)) or (
+        if (_is_agency_fee_context(aw_raw) and not _is_award_money_context(aw_raw)) or (
             doc is not None and isinstance(ev_obj, dict) and _locator_is_agency_fee_context(doc, ev_obj.get("locator"), aw_raw)
         ):
             sanitized.pop("award_amount", None)

@@ -806,16 +806,17 @@ _OBJECTION_DEPT_LABELS = [
     "质疑受理部门",
     "投诉受理部门",
 ]
-_NON_BUYER_OBJECTION_ORG_RE = re.compile(
-    r"监督|监管|财政局|财政厅|财政部|发改|发展和改革|住建|住房和城乡|交通运输(?:局|厅|委)|"
-    r"水利(?:局|厅)|水务|农业农村|政务服务|公共资源交易|交易中心|纪检|监察|审计|"
-    r"招标代理|代理机构|招投标管理|招标办|采购办"
+_NON_BUYER_OBJECTION_ORG_CUES = (
+    "监督", "监管", "财政局", "财政厅", "财政部", "发改", "发展和改革", "住建", "住房和城乡",
+    "交通运输局", "交通运输厅", "交通运输委", "水利局", "水利厅", "水务", "农业农村",
+    "政务服务", "公共资源交易", "交易中心", "纪检", "监察", "审计", "招标代理", "代理机构",
+    "招投标管理", "招标办", "采购办",
 )
 _CORP_WITH_DEPT_TAIL_RE = re.compile(
     r"^(.*?(?:有限责任公司|股份有限公司|集团有限公司|有限公司|集团公司|集团))"
     r"(?:[（(][^）)\n]{1,16}[）)])?(?:[\s\-/]*[一-龥A-Za-z0-9]{1,12}(?:部|室|科|处|办|办公室|中心|小组))?$"
 )
-_CORP_SUFFIX_RE = re.compile(r"(?:有限责任公司|股份有限公司|集团有限公司|有限公司|集团公司|集团)$")
+_CORP_SUFFIXES = ("有限责任公司", "股份有限公司", "集团有限公司", "有限公司", "集团公司", "集团")
 
 
 def extract_objection_dept_corporate_buyer(
@@ -829,7 +830,7 @@ def extract_objection_dept_corporate_buyer(
         if raw_cand.block_end is not None:
             continue
         txt = raw_cand.text
-        if not txt or _NON_BUYER_OBJECTION_ORG_RE.search(txt):
+        if not txt or any(c in txt for c in _NON_BUYER_OBJECTION_ORG_CUES):
             continue
         sub_span = raw_cand
         if (m := _CORP_WITH_DEPT_TAIL_RE.match(txt.strip())) and m.group(1):
@@ -847,11 +848,11 @@ def extract_objection_dept_corporate_buyer(
         cleaned = clean_org_span(sub_span)
         if cleaned is None:
             continue
-        if is_buyer_header_noise(cleaned.text) or _NON_BUYER_OBJECTION_ORG_RE.search(cleaned.text):
+        if is_buyer_header_noise(cleaned.text) or any(c in cleaned.text for c in _NON_BUYER_OBJECTION_ORG_CUES):
             continue
         if len(cleaned.text.strip().encode("utf-8")) > MAX_ORG_NAME_BYTES:
             continue
-        if not _CORP_SUFFIX_RE.search(cleaned.text):
+        if not cleaned.text.endswith(_CORP_SUFFIXES):
             continue
         if ag_norm:
             cand_norm = clean_org_name(cleaned.text)
@@ -1026,7 +1027,19 @@ _PLAIN_NUMBER_MATCH_RE = re.compile(
     r"^(?:共|约|人民币|￥|¥|RMB|包\s*[0-9一二三四五六七八九十A-Za-z]+\s*[-—:：]\s*|第\s*[0-9一二三四五六七八九十]+\s*[包标段]\s*[-—:：]\s*)*"
     r"(?<![0-9.])([0-9][0-9,]*(?:\s*\.\s*[0-9]+)?)(?=$|[\s(（，,。；;/]|亿元|万元|元|人民币|%)"
 )
-_EXPLICIT_UNIT_RE = re.compile(r"(?:亿元|万元|元)")
+_EXPLICIT_UNITS = ("亿元", "万元", "元")
+
+
+def _has_qual_threshold_fwd(text: str) -> bool:
+    s = text.lstrip()
+    if not s:
+        return False
+    if s.startswith(("及以上", "以上", "及以下", "以下", "以内")):
+        return True
+    if s[0] in ("~", "～", "至", "-"):
+        rest = s[1:].lstrip()
+        return bool(rest and rest[0].isdigit())
+    return False
 _AFTER_NUM_EXPLICIT_UNIT_RE = re.compile(r"^\s*(?:\(\s*(?:人民币)?\s*(?:亿元|万元|元)\s*\)|亿元|万元|元)")
 _INLINE_LOT_ALLOC_RE = re.compile(
     r"(?:^|[\s(（，,;；。.:：其中各包分包及、])\s*"
@@ -1214,7 +1227,7 @@ def _narrow_money_span(
             if not after.startswith(("%", "％", "/")) and not is_unit_rate_price(raw_tail, num_rel_end):
                 sub = unit.span(tail_start + num_rel_start, tail_start + num_rel_end)
                 if parse_money(sub.text, default_unit=header_unit) is not None:
-                    eff_unit = None if _EXPLICIT_UNIT_RE.search(sub.text) else header_unit
+                    eff_unit = None if any(u in sub.text for u in _EXPLICIT_UNITS) else header_unit
                     return sub, eff_unit
 
     full_span = unit.span(tail_start, tail_end)
@@ -1226,7 +1239,6 @@ def _narrow_money_span(
 _QUAL_THRESHOLD_BACK_RE = re.compile(
     r"(?:完成过|类似业绩|业绩|单项合同|合同额|不低于|不少于|超过|达到)\S{0,10}$"
 )
-_QUAL_THRESHOLD_FWD_RE = re.compile(r"^\s*(?:及?以上|及?以下|以内|[~～至-]\s*[0-9])")
 
 
 def find_labeled_money(
@@ -1291,7 +1303,7 @@ def find_labeled_money(
                 )
                 if found is not None:
                     fwd_ctx = unit.text[found.char_end : min(len(unit.text), found.char_end + 12)]
-                    if _QUAL_THRESHOLD_FWD_RE.match(fwd_ctx):
+                    if _has_qual_threshold_fwd(fwd_ctx):
                         continue
                     return found, eff_unit
             elif allow_next_block and unit.row is None:
@@ -1346,7 +1358,7 @@ def find_labeled_money(
                     )
                     if found is not None:
                         fwd_ctx = ntext[found.char_end : min(len(ntext), found.char_end + 12)]
-                        if _QUAL_THRESHOLD_FWD_RE.match(fwd_ctx):
+                        if _has_qual_threshold_fwd(fwd_ctx):
                             break
                         return found, eff_unit
                     break
@@ -1368,7 +1380,7 @@ def find_labeled_money(
                 "亿元" if "亿元" in compact else ("万元" if "万元" in compact else ("元" if "元" in compact else None))
             )
             val = val_cell.span
-            eff_unit = None if _EXPLICIT_UNIT_RE.search(val.text) else header_unit
+            eff_unit = None if any(u in val.text for u in _EXPLICIT_UNITS) else header_unit
             if not is_unit_rate_price(val.text, header=cell.text) and parse_money(val.text, default_unit=eff_unit) is not None:
                 return val, eff_unit
     return None, None
@@ -1459,9 +1471,32 @@ _BARE_USCC_LABEL_BLOCK_RE = re.compile(
 _PAREN_USCC_RE = re.compile(
     rf"[（(]\s*(?:{_USCC_LABEL_PART}\s*[：:]\s*)?({_USCC_EXACT_PAT})\s*[）)]"
 )
-_USCC_STOP_HEADING_RE = re.compile(
-    r"(?:采购人信息|招标人信息|代理机构信息|采购代理机构|招标代理机构|供应商信息|中标人|成交人|候选人|项目联系方式|联系方法|地址[：:]|开户行|银行账号|账号[：:])"
+_USCC_STOP_HEADINGS = (
+    "采购人信息", "招标人信息", "代理机构信息", "采购代理机构", "招标代理机构",
+    "供应商信息", "中标人", "成交人", "候选人", "项目联系方式", "联系方法",
+    "地址：", "地址:", "开户行", "银行账号", "账号：", "账号:",
 )
+_ROLE_BOUNDARY_PREFIXES = (
+    "名称", "单位名称", "采购人", "招标人", "代理机构", "采购代理", "招标代理",
+    "供应商", "中标人", "成交人", "候选人", "第",
+)
+
+
+def _find_uscc_stop_pos(text: str) -> int | None:
+    best: int | None = None
+    for tok in _USCC_STOP_HEADINGS:
+        pos = text.find(tok)
+        if pos >= 0 and (best is None or pos < best):
+            best = pos
+    return best
+
+
+def _is_role_boundary_label(compact_label: str) -> bool:
+    if not compact_label:
+        return False
+    if compact_label.startswith(_ROLE_BOUNDARY_PREFIXES[:-1]):
+        return True
+    return len(compact_label) >= 2 and compact_label[0] == "第" and compact_label[1] in "一二三四五六七八九十0123456789"
 
 
 def attach_org_uscc(
@@ -1529,20 +1564,17 @@ def attach_org_uscc(
         # Check following KV rows in 2-col or 4-col side-by-side contact tables (scoped to this org's label/value column pair)
         lbl_col_cand = span.col - 1 if span.col >= 1 else 0
         if len(row_cells) in (2, 4) and lbl_col_cand + 1 == span.col:
-            _role_boundary_re = re.compile(
-                r"^(?:名称|单位名称|采购人|招标人|代理机构|采购代理|招标代理|供应商|中标人|成交人|候选人|第[一二三四五六七八九十\d]+)"
-            )
             for nr in range(span.row + 1, min(len(grid), span.row + 5)):
                 if span.col >= len(grid[nr]):
                     break
                 if len(row_cells) == 4 and span.col == 3:
                     left_c = grid[nr][0]
                     left_compact = re.sub(r"\s+", "", left_c.text) if left_c is not None else ""
-                    if left_compact and _role_boundary_re.search(left_compact):
+                    if _is_role_boundary_label(left_compact):
                         break
                 lbl_c, val_c = grid[nr][lbl_col_cand], grid[nr][span.col]
                 lbl_compact = re.sub(r"\s+", "", lbl_c.text) if lbl_c is not None else ""
-                if lbl_compact and _role_boundary_re.search(lbl_compact):
+                if _is_role_boundary_label(lbl_compact):
                     break
                 if lbl_c is not None and val_c is not None and re.search(_USCC_LABEL_PART, lbl_c.text):
                     raw_vt = rows[val_c.row][val_c.col]["text"]
@@ -1553,8 +1585,8 @@ def attach_org_uscc(
     blk = doc.blocks[span.block]
     blk_text = blk.get("text", "")
     tail = blk_text[span.char_end:]
-    stop_m = _USCC_STOP_HEADING_RE.search(tail)
-    lim = span.char_end + (stop_m.start() if stop_m else min(len(tail), 220))
+    stop_pos = _find_uscc_stop_pos(tail)
+    lim = span.char_end + (stop_pos if stop_pos is not None else min(len(tail), 220))
     if _try_attach(span.block, blk_text, span.char_start, lim):
         return True
     if not allow_next_blocks:
@@ -1574,11 +1606,11 @@ def attach_org_uscc(
         if _BARE_USCC_LABEL_BLOCK_RE.match(ntext):
             pending_bare_label = True
             continue
-        if _USCC_STOP_HEADING_RE.search(ntext) and not _LABELED_USCC_RE.search(ntext):
+        if _find_uscc_stop_pos(ntext) is not None and not _LABELED_USCC_RE.search(ntext):
             break
         if _try_attach(nxt_idx, ntext, 0, min(len(ntext), 240)):
             return True
-        if _USCC_STOP_HEADING_RE.search(ntext):
+        if _find_uscc_stop_pos(ntext) is not None:
             break
     return False
 

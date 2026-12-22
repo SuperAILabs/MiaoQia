@@ -77,6 +77,7 @@ class AmountRoleDecision:
 class LotOutcomeDecision:
     lot_key: str
     status: Literal["open", "awarded", "contracted", "failed", "terminated"]
+    status_quote: str | None
     winner_name_quote: str | None
     award_amount_quote: str | None
 
@@ -260,29 +261,112 @@ def _has_cny_money(obj: object) -> Decimal | None:
     return d if d is not None and d > 0 else None
 
 
+_TIER_A_SOURCE_TIERS = frozenset({"cms_envelope", "official_catalog_code", "uscc_checksum", "verified_grid"})
+_OFFICIAL_CATALOG_PREFIXES = (
+    "A02", "A05", "A07", "A08",
+    "B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08",
+    "C02", "C07", "C11", "C14", "C15", "C16", "C18", "C19", "C20", "C21", "C22", "C23",
+)
+_MEDICAL_BUYER_CUES = ("医院", "卫生院", "疾控", "妇幼保健", "血站", "医学中心", "中医院", "人民医院")
+_EXPLICIT_IT_TITLE_ANCHORS = (
+    "软件", "信息系统", "信息化", "HIS", "PACS", "LIS", "EMR", "电子病历",
+    "云平台", "服务器", "网络安全", "等保", "数据库",
+)
+_NON_MEDICAL_BUYER_CUES = (
+    "纤维检验", "纤检", "特种设备检验", "特检", "质检", "计量", "市场监督",
+    "公安", "司法", "消防", "体育", "大学", "学院", "中学", "小学",
+)
+_POLYSEMOUS_HEADWORDS = ("摄像头", "摄像机", "检验", "检测", "管理系统", "数据库", "监控", "运动服", "服装", "电梯")
+_ORG_TAIL_NOISE_TOKENS = ("电话", "地址", "联系", "邮箱", "统一社会信用代码")
+
+
+def _has_official_catalog_code(rule_fact: Mapping[str, Any]) -> bool:
+    for sc in rule_fact.get("subject_categories") or ():
+        if isinstance(sc, Mapping):
+            prov = sc.get("prov")
+            if isinstance(prov, Mapping) and prov.get("source_tier") == "official_catalog_code":
+                return True
+    for lot in rule_fact.get("lots") or ():
+        if not isinstance(lot, Mapping):
+            continue
+        for it in lot.get("items") or ():
+            if not isinstance(it, Mapping):
+                continue
+            code_obj = it.get("catalog_code") or it.get("code")
+            code_val = str(code_obj.get("value") if isinstance(code_obj, Mapping) else (code_obj or "")).strip().upper()
+            if code_val and any(code_val.startswith(pfx) for pfx in _OFFICIAL_CATALOG_PREFIXES):
+                return True
+    return False
+
+
+def _subject_cat_codes(rule_fact: Mapping[str, Any]) -> set[str]:
+    codes: set[str] = set()
+    for sc in rule_fact.get("subject_categories") or ():
+        if isinstance(sc, Mapping):
+            cat = sc.get("category")
+            if isinstance(cat, Mapping) and isinstance(cat.get("code"), str):
+                codes.add(cat["code"])
+    return codes
+
+
 def diagnose_ambiguities(doc: Document, rule_fact: Mapping[str, Any]) -> list[str]:
     """Emit structured AMBIGUOUS_* flags deciding which micro-arbiters to invoke."""
     flags: list[str] = []
-    # 1. Taxonomy ambiguity
+    title = _title_text(doc, rule_fact)
+    buyer = rule_fact.get("buyer")
+    buyer_name = str(buyer.get("name_raw") or "").strip() if isinstance(buyer, Mapping) else ""
+    # 1. Taxonomy ambiguity (missing OR non-empty false-positive risk without official catalog code)
     scats = rule_fact.get("subject_categories") or ()
     pcat = rule_fact.get("procurement_category")
-    if not scats or not pcat:
+    cat_codes = _subject_cat_codes(rule_fact)
+    tax_ambiguous = not scats or not pcat
+    if not tax_ambiguous and not _has_official_catalog_code(rule_fact):
+        is_med_buyer = any(tok in buyer_name for tok in _MEDICAL_BUYER_CUES) or any(
+            tok in title for tok in _MEDICAL_BUYER_CUES
+        )
+        is_non_med_buyer = not is_med_buyer and any(tok in buyer_name or tok in title for tok in _NON_MEDICAL_BUYER_CUES)
+        if is_med_buyer and (
+            "security_weak_current" in cat_codes
+            or (
+                "it_software" in cat_codes
+                and not any(anc.lower() in title.lower() for anc in _EXPLICIT_IT_TITLE_ANCHORS)
+            )
+        ):
+            tax_ambiguous = True
+        elif is_non_med_buyer and bool(cat_codes & {"medical_equipment", "medical_consumables"}):
+            tax_ambiguous = True
+        elif (
+            any(hw in title for hw in _POLYSEMOUS_HEADWORDS)
+            and bool(cat_codes & {"security_weak_current", "it_software", "medical_equipment", "medical_consumables"})
+        ):
+            tax_ambiguous = True
+        elif len(cat_codes) >= 2 and (
+            ("medical_equipment" in cat_codes and bool(cat_codes & {"security_weak_current", "industrial_equipment", "it_software"}))
+            or ("it_software" in cat_codes and bool(cat_codes & {"construction_engineering", "office_supplies"}))
+        ):
+            tax_ambiguous = True
+    if tax_ambiguous:
         flags.append("AMBIGUOUS_TAXONOMY")
-    # 2. Amount scope / macro total investment / ceiling > 1.2x budget
+    # 2. Amount scope / macro total investment / ceiling > 1.2x budget (top-level or lot-level)
     doc_text = " ".join(
         str(b.get("text") or "") for b in doc.blocks if isinstance(b, dict) and b.get("kind") != "table"
     )
+    lots = [lt for lt in (rule_fact.get("lots") or ()) if isinstance(lt, Mapping)]
     bgt = _has_cny_money(rule_fact.get("budget"))
     mp = _has_cny_money(rule_fact.get("max_price"))
+    lot_mp_violation = any(
+        NoticeInvariantSpec.check_max_price_vs_budget(_has_cny_money(lt.get("budget")), _has_cny_money(lt.get("max_price"))) is not None
+        for lt in lots
+    )
+    amount_text = f"{title}\n{doc_text}"
     if (
         NoticeInvariantSpec.check_max_price_vs_budget(bgt, mp) is not None
-        or "总投资" in doc_text
-        or "特许经营" in doc_text
+        or lot_mp_violation
+        or any(tok in amount_text for tok in ("总投资", "特许经营", "PPP"))
     ):
         flags.append("AMBIGUOUS_AMOUNT_SCOPE")
     # 3. Lot outcome ambiguity
     nt = str(rule_fact.get("notice_type") or "").strip()
-    lots = [lt for lt in (rule_fact.get("lots") or ()) if isinstance(lt, Mapping)]
     if nt in ("award", "contract") and (
         not lots
         or any(
@@ -293,11 +377,8 @@ def diagnose_ambiguities(doc: Document, rule_fact: Mapping[str, Any]) -> list[st
     ):
         flags.append("AMBIGUOUS_LOT_OUTCOME")
     # 4. Org-name tail / buyer noise
-    buyer = rule_fact.get("buyer")
-    if isinstance(buyer, Mapping):
-        bn = str(buyer.get("name_raw") or "").strip()
-        if any(tok in bn for tok in ("电话", "地址", "联系", "邮箱", "统一社会信用代码")):
-            flags.append("AMBIGUOUS_ORG_TAIL")
+    if buyer_name and any(tok in buyer_name for tok in _ORG_TAIL_NOISE_TOKENS):
+        flags.append("AMBIGUOUS_ORG_TAIL")
     # 5. SKU detail gap on priced/awarded items
     needs_sku = False
     for lt in lots:
@@ -362,6 +443,7 @@ def verify_taxonomy_micro(
         seen_codes.add(sc.code)
         prov = ctx.prov(sp, 0.88, method="model")
         ev_refs.append(prov["evidence_ref"])
+        src_field = "/title/value" if sp.block == 0 else "/body"
         verified_cats.append({
             "category": {
                 "scheme": "miaoqia:procurement-subject",
@@ -370,6 +452,7 @@ def verify_taxonomy_micro(
                 "confidence": 0.88,
             },
             "scope": "notice_subject",
+            "source_field": src_field,
             "prov": prov,
         })
     if verified_cats:
@@ -455,6 +538,20 @@ def verify_amount_lot_micro(
     verified_outcomes: list[dict[str, Any]] = []
     for out in parsed.lot_outcomes:
         entry: dict[str, Any] = {"lot_key": out.lot_key, "status": out.status}
+        if out.status in ("failed", "terminated"):
+            if out.status_quote:
+                sp = NoticeInvariantSpec.verify_quote_span(doc, out.status_quote)
+                if sp is not None:
+                    prov = ctx.prov(sp, 0.88, method="model")
+                    entry["ending"] = {
+                        "ending_type": "failed_bid" if out.status == "failed" else "terminated",
+                        "reason": {"value": sp.text, "prov": prov},
+                    }
+                    ev_refs.append(prov["evidence_ref"])
+                else:
+                    repairs.append(f"dropped_ungrounded_lot_status:{out.lot_key}")
+            else:
+                repairs.append(f"dropped_ungrounded_lot_status:{out.lot_key}")
         if out.winner_name_quote:
             sp = NoticeInvariantSpec.verify_quote_span(doc, out.winner_name_quote)
             if sp is not None:
@@ -564,23 +661,49 @@ class ProcurementEnrichmentCleaner:
             selected.append("structured_detail")
         return selected
 
-    def field_tier(self, field_name: str, field_value: object) -> str:
-        """Return `'tier_a'` (authoritative rule) or `'tier_c'` (heuristic/missing)."""
+    def field_tier(
+        self,
+        field_name: str,
+        field_value: object,
+        *,
+        ambiguities: Sequence[str] = (),
+    ) -> str:
+        """Return `'tier_a'` (strictly authoritative source) or `'tier_c'` (heuristic/ambiguous/missing)."""
         if field_value is None:
             return "tier_c"
-        if field_name in ("project_code", "notice_code", "buyer", "published_at", "award_amount", "lots"):
-            if isinstance(field_value, Mapping):
-                prov = field_value.get("prov")
-                if isinstance(prov, Mapping) and prov.get("method") == "rule":
-                    return "tier_a"
-            elif isinstance(field_value, list) and field_value:
-                return "tier_a"
-        if field_name in ("budget", "max_price") and isinstance(field_value, Mapping):
+        if isinstance(field_value, Mapping):
             prov = field_value.get("prov")
-            if isinstance(prov, Mapping) and prov.get("method") == "rule" and _has_cny_money(field_value) is not None:
+            if isinstance(prov, Mapping) and prov.get("source_tier") in _TIER_A_SOURCE_TIERS:
                 return "tier_a"
-        if field_name in ("subject_categories", "procurement_category", "sme_policy", "authorization_policy", "sku_details"):
+        amb = set(ambiguities)
+        if field_name in ("project_code", "notice_code", "published_at") and isinstance(field_value, Mapping):
+            prov = field_value.get("prov")
+            if isinstance(prov, Mapping) and prov.get("method") == "rule":
+                return "tier_a"
+        if field_name == "buyer" and isinstance(field_value, Mapping):
+            prov = field_value.get("prov")
+            bn = str(field_value.get("name_raw") or "")
+            if (
+                isinstance(prov, Mapping)
+                and prov.get("method") == "rule"
+                and "AMBIGUOUS_ORG_TAIL" not in amb
+                and not any(tok in bn for tok in _ORG_TAIL_NOISE_TOKENS)
+            ):
+                return "tier_a"
             return "tier_c"
+        if field_name in ("budget", "max_price", "award_amount") and isinstance(field_value, Mapping):
+            prov = field_value.get("prov")
+            if (
+                isinstance(prov, Mapping)
+                and prov.get("method") == "rule"
+                and _has_cny_money(field_value) is not None
+                and "AMBIGUOUS_AMOUNT_SCOPE" not in amb
+                and "AMBIGUOUS_LOT_OUTCOME" not in amb
+            ):
+                return "tier_a"
+            return "tier_c"
+        if field_name == "lots" and isinstance(field_value, list) and field_value:
+            return "tier_c" if "AMBIGUOUS_LOT_OUTCOME" in amb else "tier_a"
         return "tier_c"
 
     def _apply_sku_details_overlay(self, fact: dict[str, Any], sku_details: Sequence[Mapping[str, Any]]) -> None:
@@ -604,13 +727,23 @@ class ProcurementEnrichmentCleaner:
                     continue
                 if "corrected_item_name" in sd:
                     it["name"] = copy.deepcopy(sd["corrected_item_name"])
-                for k in ("brand", "model", "unit", "delivery_scope"):
+                for k in ("brand", "model", "delivery_scope"):
                     if k in sd and k not in it:
                         it[k] = copy.deepcopy(sd[k])
-                if "tax_regime" in sd and (not it.get("tax_regime") or it.get("tax_regime") == "unknown"):
+                if "unit" in sd and isinstance(sd["unit"], Mapping):
+                    if "unit_price" in it and "unit_price_unit" not in it:
+                        it["unit_price_unit"] = copy.deepcopy(sd["unit"])
+                    qty = it.get("quantity")
+                    unit_val = sd["unit"].get("value")
+                    if isinstance(qty, dict) and qty.get("unit") in (None, "", "unknown") and unit_val:
+                        qty["unit"] = unit_val
+                if (
+                    "tax_regime" in sd
+                    and "tax_regime_prov" in sd
+                    and it.get("tax_regime") in (None, "", "unknown")
+                ):
                     it["tax_regime"] = sd["tax_regime"]
-                    if "tax_regime_prov" in sd and "tax_regime_prov" not in it:
-                        it["tax_regime_prov"] = copy.deepcopy(sd["tax_regime_prov"])
+                    it["tax_regime_prov"] = copy.deepcopy(sd["tax_regime_prov"])
 
         for lot in fact.get("lots") or ():
             if not isinstance(lot, dict):
@@ -634,29 +767,60 @@ class ProcurementEnrichmentCleaner:
             lot = by_key.get(lk)
             if lot is None:
                 continue
-            if out.get("award_amount") and "award_amount" not in lot:
-                lot["award_amount"] = copy.deepcopy(out["award_amount"])
-            if out.get("status") in ("failed", "terminated") and "status" not in lot:
-                lot["status"] = out["status"]
+            ending_obj = out.get("ending")
+            if (
+                isinstance(ending_obj, Mapping)
+                and "ending" not in lot
+                and not any(
+                    isinstance(br, Mapping) and br.get("is_winner")
+                    for br in (lot.get("bid_results") or ())
+                )
+            ):
+                lot["ending"] = copy.deepcopy(dict(ending_obj))
+            if out.get("award_amount"):
+                winners = [
+                    br for br in (lot.get("bid_results") or ())
+                    if isinstance(br, dict) and br.get("is_winner")
+                ]
+                if len(winners) == 1 and "price" not in winners[0]:
+                    winners[0]["price"] = copy.deepcopy(out["award_amount"])
+                elif len(lots) == 1 and "award_amount" not in fact:
+                    fact["award_amount"] = copy.deepcopy(out["award_amount"])
 
     def apply_overlay(
         self,
         composed: dict[str, Any],
         overlay_facts: Mapping[str, Any],
+        *,
+        ambiguities: Sequence[str] = (),
     ) -> tuple[list[str], list[str]]:
         """Merge one verified Tier-B procurement overlay into ``composed`` respecting Tier-A precedence."""
         applied: list[str] = []
         blocked_tier_a: list[str] = []
 
-        # Special safety rule: macro total investment exclusion removes a misclassified rule budget/max_price.
+        # Macro total investment exclusion removes misclassified budget/max_price/award_amount at top and lot levels.
         excl_list = overlay_facts.get("macro_total_investment_excluded")
         if isinstance(excl_list, list) and excl_list:
             excl_vals = {str(x.get("value")) for x in excl_list if isinstance(x, Mapping) and x.get("value")}
-            for money_key in ("budget", "max_price"):
+            for money_key in ("budget", "max_price", "award_amount"):
                 cur_m = composed.get(money_key)
                 if isinstance(cur_m, Mapping) and str(cur_m.get("value") or "") in excl_vals:
                     composed.pop(money_key, None)
                     applied.append(f"excluded_macro_total_investment:{money_key}")
+            for lot in composed.get("lots") or ():
+                if not isinstance(lot, dict):
+                    continue
+                for money_key in ("budget", "max_price", "estimated_contract_amount"):
+                    cur_m = lot.get(money_key)
+                    if isinstance(cur_m, Mapping) and str(cur_m.get("value") or "") in excl_vals:
+                        lot.pop(money_key, None)
+                        applied.append(f"excluded_macro_total_investment:lot.{money_key}")
+                for br in lot.get("bid_results") or ():
+                    if isinstance(br, dict):
+                        cur_p = br.get("price")
+                        if isinstance(cur_p, Mapping) and str(cur_p.get("value") or "") in excl_vals:
+                            br.pop("price", None)
+                            applied.append("excluded_macro_total_investment:bid_result.price")
 
         for field_name, ov_val in overlay_facts.items():
             if field_name in ("is_procurement_notice", "macro_total_investment_excluded"):
@@ -699,7 +863,7 @@ class ProcurementEnrichmentCleaner:
                 applied.append("lot_outcomes")
                 continue
             cur_val = composed.get(field_name)
-            tier = self.field_tier(field_name, cur_val)
+            tier = self.field_tier(field_name, cur_val, ambiguities=ambiguities)
             if cur_val is not None and tier == "tier_a":
                 blocked_tier_a.append(field_name)
                 continue
@@ -777,7 +941,7 @@ class ProcurementEnrichmentCleaner:
                 "error": err or "invalid_json_content",
             }
 
-        ctx = ExtractionContext(doc, f"proc.micro-arbiter.{kind}@{prompt_ver}")
+        ctx = ExtractionContext(doc, f"proc.micro-arbiter.{kind.replace('_', '-')}@3.0.0")
         if kind == "taxonomy_and_policy":
             overlay_facts, ev_refs, repairs = verify_taxonomy_micro(doc, ctx, parsed)  # type: ignore[arg-type]
         elif kind == "amount_and_lot_outcome":

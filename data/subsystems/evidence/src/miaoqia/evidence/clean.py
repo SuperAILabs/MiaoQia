@@ -50,9 +50,9 @@ from .application.cleaning import (
     reextract_legacy_snapshots,
     reextract_rule_upgrades,
     replay_snapshot,
-    restore_llm_overlays,
     retract_snapshot,
 )
+from .application.overlay_composer import run_micro_arbitration_v3
 from .application.pipeline import Pipeline
 from .extensions import packs
 from .infrastructure.llm_proposer import build_cleaner_proposer_from_env
@@ -94,8 +94,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="Stage 0A: deterministically re-normalize and re-extract doc.html-dev@0.1.0 snapshots (0 tokens)")
     ap.add_argument("--reextract-rules", action="store_true",
                     help="Stage 0B: run newly added/updated deterministic extractors on existing snapshots (0 tokens)")
-    ap.add_argument("--restore-overlays", action="store_true",
-                    help="Stage 0C: deterministically restore model-only enrichments overwritten by rule upgrades (0 tokens)")
+    ap.add_argument("--micro-arbitrate", action="store_true",
+                    help="Stage 2 (v3): run 3-micro-schema layered overlay arbitration via OpenAI Responses API")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="With --micro-arbitrate, skip persisting overlays/heads")
     ap.add_argument("--include-unmatched", action="store_true",
                     help="With --reextract-rules, also scan snapshots without prior deterministic rule revisions")
     ap.add_argument("--force-all", action="store_true",
@@ -123,15 +125,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="Print JSON telemetry summary of evd_cleaning_runs and legacy snapshot backlog")
     ap.add_argument("--limit", type=int, help="Maximum snapshots to process in this run (0 means unlimited for --restore-overlays)")
     ap.add_argument("--source-id", help="Optional source_id filter")
-    ap.add_argument("--snapshot-ids", help="Optional comma-separated snapshot_id allowlist (for targeted --reextract-legacy / --reextract-rules / --restore-overlays)")
+    ap.add_argument("--snapshot-ids", help="Optional comma-separated snapshot_id allowlist (for targeted --reextract-legacy / --reextract-rules / --micro-arbitrate)")
     ap.add_argument("--retry-errors", action="store_true",
                     help="With --clean-llm, also retry snapshots previously recorded with status='error'")
     ap.add_argument("--cleaner-version", default=DEFAULT_CLEANER_VERSION,
                     help=f"Extractor version tag for LLM cleaning revisions (default: {DEFAULT_CLEANER_VERSION})")
-    ap.add_argument("--overlay-version", default="proc.llm-cleaner@0.7.1",
-                    help="Extractor version tag for restored overlay revisions (default: proc.llm-cleaner@0.7.1)")
-    ap.add_argument("--overlay-batch-size", type=int, default=200,
-                    help="Batch size per scan page for --restore-overlays (1..500, default: 200)")
     ap.add_argument("--mode", choices=VALID_CLEAN_MODES, default=_env_clean_mode(),
                     help="LLM cleaning routing mode: dev (budget-capped sampling) or prod (full coverage)")
     ap.add_argument("--daily-token-budget", type=int, default=None,
@@ -144,11 +142,11 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     modes = sum(map(bool, (
-        args.reextract_legacy, args.reextract_rules, args.restore_overlays,
+        args.reextract_legacy, args.reextract_rules, args.micro_arbitrate,
         args.clean_llm, args.stats, args.preview, args.replay, args.retract,
     )))
     if modes != 1:
-        ap.error("specify exactly one of --reextract-legacy, --reextract-rules, --restore-overlays, --clean-llm, --preview, --replay, --retract, or --stats")
+        ap.error("specify exactly one of --reextract-legacy, --reextract-rules, --micro-arbitrate, --clean-llm, --preview, --replay, --retract, or --stats")
 
     dsn = os.environ.get("MIAOQIA_EVIDENCE_DB_DSN")
     if not dsn:
@@ -243,31 +241,39 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(summary.to_dict(), ensure_ascii=False))
         return 0
 
-    if args.restore_overlays:
-        limit = args.limit if args.limit is not None else 0
+    if args.micro_arbitrate:
+        limit = args.limit if args.limit is not None else 50
         if limit < 0:
-            ap.error("--limit for --restore-overlays must be >= 0")
+            ap.error("--limit for --micro-arbitrate must be >= 0")
         target_sids = (
             [s.strip() for s in args.snapshot_ids.split(",") if s.strip()]
             if args.snapshot_ids is not None
-            else None
+            else []
         )
+        proposer = build_cleaner_proposer_from_env()
+        if proposer is None:
+            print(
+                "未启用或未完整配置 MIAOQIA_LLM_CLEAN_ENABLED / BASE_URL / MODEL",
+                file=sys.stderr,
+            )
+            return 2
+        budget = args.daily_token_budget if args.daily_token_budget is not None else _env_daily_budget(args.mode)
         database = db.Database(dsn)
         try:
             store = open_object_store(objects, read_only=True)
-            summary = restore_llm_overlays(
+            summary = run_micro_arbitration_v3(
                 database,
                 store,
                 args.packs,
-                limit=limit,
-                batch_size=args.overlay_batch_size,
-                source_id=args.source_id,
+                proposer,
                 snapshot_ids=target_sids,
-                overlay_version=args.overlay_version,
+                max_snapshots=limit,
+                dry_run=args.dry_run,
+                daily_token_budget=budget,
             )
         finally:
             database.close()
-        print(json.dumps(summary.to_dict(), ensure_ascii=False))
+        print(json.dumps(summary, ensure_ascii=False))
         return 0
 
     if args.preview:
