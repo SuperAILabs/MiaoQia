@@ -564,3 +564,33 @@ def test_w3e3_unbalanced_paren_folds_even_with_contract_pricing():
     assert len(rows) == 2
     assert sum(1 for r in rows if r["is_lead"]) == 1
     assert sum(1 for r in rows if r["winner_role"] == "consortium_member") == 1
+
+
+def test_w3e4_lot_scoped_failure_keeps_sibling_future_deadline_tender_announced():
+    from miaoqia.domain_intelligence.domain.lifecycle import compute_project_stage
+
+    tender_m = {
+        "id": "ntc_01M9SV7H9HNE5B9HGPKQ2G533V",
+        "notice_type": "tender",
+        "title": {"value": "[公开招标]中国铁塔股份有限公司辽宁省分公司2026年第三批次室分疑难站址施工服务采购项目招标公告"},
+        "published_at": {"value": "2026-12-14T01:00:00Z"},
+        "observed_at": "2026-12-14T02:00:00Z",
+        "lots": [
+            {
+                "lot_key": "1",
+                "deadlines": [
+                    {"type": "doc_obtain_end", "at": {"value": "2026-12-21T08:30:00Z"}},
+                    {"type": "bid_submission", "at": {"value": "2027-01-06T01:00:00Z"}},
+                ],
+            }
+        ],
+    }
+    fail_lot2 = {
+        "id": "ntc_01MAEZ4J46W7SEGX0J3V7DCGZ3",
+        "notice_type": "failure",
+        "title": {"value": "中国铁塔股份有限公司辽宁省分公司2026年第三批次室分疑难站址施工服务采购项目（标段二）招标失败公示"},
+        "published_at": {"value": "2026-12-22T01:00:00Z"},
+        "observed_at": "2026-12-22T02:00:00Z",
+        "lots": [{"lot_key": "2"}],
+    }
+    assert compute_project_stage([tender_m, fail_lot2], merged_lots=[{"lot_key": "2", "status": "failed"}]) == "announced"
