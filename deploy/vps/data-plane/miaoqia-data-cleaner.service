@@ -1,0 +1,28 @@
+[Unit]
+Description=MiaoQia decoupled async data-cleaning and LLM enrichment batch (OpenAI Responses API)
+After=network-online.target postgresql.service miaoqia-seaweedfs.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=mqdp-cleaner
+WorkingDirectory=/opt/miaoqia-data-plane/current/src
+Environment=MIAOQIA_PACKS_DIR=/opt/miaoqia-data-plane/current/src/packs
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 AWS_EC2_METADATA_DISABLED=true
+EnvironmentFile=/etc/miaoqia/data-plane/runtime/data-consumer.env
+EnvironmentFile=/etc/miaoqia/infra/llm-cleaning.env
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LimitCORE=0
+ExecStart=/opt/miaoqia-data-plane/current/bin/evidence-clean --reextract-legacy --limit 300
+ExecStart=/opt/miaoqia-data-plane/current/bin/evidence-clean --reextract-rules --limit 500
+ExecStart=/opt/miaoqia-data-plane/current/bin/evidence-clean --micro-arbitrate --mode prod --limit 120 --workers 4 --lease-ttl-seconds 1200
+TimeoutStartSec=2400
