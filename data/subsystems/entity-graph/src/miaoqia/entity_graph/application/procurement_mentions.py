@@ -8,7 +8,14 @@ from sqlalchemy import Connection
 
 from miaoqia.domain_intelligence import api as domain_api
 from miaoqia.kernel import reqctx
-from miaoqia.sdk.canon import brand_owner_orgs, classify_brand, expand_org_aliases, expand_org_query, extract_brands_from_text
+from miaoqia.sdk.canon import (
+    brand_owner_orgs,
+    classify_brand,
+    expand_org_aliases,
+    expand_org_query,
+    extract_brands_from_text,
+    is_conglomerate_shared_brand,
+)
 
 from .canonical_aliases import record_unverified_brand_candidates
 from ..domain.canonical_aliases import normalize_alias_key
@@ -338,6 +345,13 @@ class OrganizationProfileReader:
         r"|分|子|总|[（(])"
     )
     _SOE_TWO_CHAR_PREFIX_STEMS = frozenset({"中建", "中交"})
+    _MEDICAL_QUERY_QUALS = ("医疗", "医学", "健康", "healthcare")
+    _MEDICAL_ORG_CUES = ("医疗", "医学", "健康", "器械", "诊断", "影像", "医院")
+    _NON_MEDICAL_CONGLOMERATE_CUES = (
+        "工业", "自动化", "软件", "家电", "照明", "能源", "电梯", "电机", "机电",
+        "轨道", "交通", "通讯", "电子", "风电", "发电", "电力", "电网", "燃气", "涡轮", "输变电",
+    )
+    _CONGLOMERATE_MEDICAL_OWNER_EXACT = frozenset({"飞利浦(中国)投资有限公司", "飞利浦（中国）投资有限公司"})
 
     @classmethod
     def _filter_lookup_candidates(
@@ -356,6 +370,7 @@ class OrganizationProfileReader:
             cls._HOSPITAL_INTENT_RE.search(surface)
             or (exact_names and cls._HOSPITAL_INTENT_RE.search(exact_names[0]))
         )
+        med_qual_intent = any(q in surface.lower() for q in cls._MEDICAL_QUERY_QUALS)
         exact_lower = {t.lower() for t in exact_names if t}
         long_terms = [
             t.lower() for t in (*exact_names, *prefix_names, *contains_queries) if t and len(t) >= 3
@@ -374,6 +389,13 @@ class OrganizationProfileReader:
             p_low = p_check.lower()
             if hospital_intent and not cls._MEDICAL_PROFILE_CUE_RE.search(p_norm or p.display_name):
                 continue
+            if med_qual_intent:
+                dname = p.display_name or ""
+                if (
+                    any(nm in dname for nm in cls._NON_MEDICAL_CONGLOMERATE_CUES)
+                    and not any(m in dname for m in cls._MEDICAL_ORG_CUES)
+                ):
+                    continue
             if norm_excludes and not (
                 p_low in exact_lower
                 or any(lt in p_low for lt in long_terms)
@@ -412,13 +434,23 @@ class OrganizationProfileReader:
         cls, conn, surface: str
     ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
         """Collect normalized exact aliases, prefix boosts, <=32 safe contains patterns, and query excludes."""
+        exact, prefix, contains, excludes, _db_aliases = cls._expand_lookup_terms_with_db_aliases(conn, surface)
+        return exact, prefix, contains, excludes
+
+    @classmethod
+    def _expand_lookup_terms_with_db_aliases(
+        cls, conn, surface: str
+    ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+        """Collect normalized exact aliases, prefix boosts, <=32 safe contains patterns, query excludes, and DB aliases."""
         exact_set: dict[str, None] = {}
         prefix_list: list[str] = []
         prefix_seen: set[str] = set()
         contains_list: list[str] = []
         contains_seen: set[str] = set()
         excludes_seen: dict[str, None] = {}
+        db_alias_list: list[str] = []
         surface_norm = normalize_org_name(surface)
+        has_med_qual = any(q in surface.lower() for q in cls._MEDICAL_QUERY_QUALS)
         surface_geo_tags = (
             tuple(g for g in cls._HOSPITAL_GEO_PREFIXES if g in surface_norm)
             if cls._HOSPITAL_INTENT_RE.search(surface_norm)
@@ -486,9 +518,17 @@ class OrganizationProfileReader:
         surf_norm = normalize_org_name(surface)
         for cb in canon_brands:
             owners = brand_owner_orgs(cb)
+            med_scoped = has_med_qual and is_conglomerate_shared_brand(cb)
+            if med_scoped:
+                owners = tuple(
+                    o for o in owners
+                    if any(c in o for c in cls._MEDICAL_ORG_CUES) or o in cls._CONGLOMERATE_MEDICAL_OWNER_EXACT
+                )
             for owner in owners:
                 _add(owner, as_prefix=True)
                 _add_with_org_aliases(owner)
+            if med_scoped:
+                continue
             cb_norm = normalize_org_name(cb)
             # Avoid expanding generic short brand canonicals (e.g. "新产业" from "新产业生物")
             # into broad substring LIKE scans when owner_orgs exist or the query is more specific.
@@ -504,8 +544,9 @@ class OrganizationProfileReader:
             seen_alias_keys.add(ak)
             for db_alias in store.list_org_aliases(conn, name_norm=ak):
                 _add(db_alias, as_prefix=True)
+                db_alias_list.append(db_alias)
 
-        return tuple(exact_set.keys()), tuple(prefix_list), tuple(contains_list), tuple(excludes_seen.keys())
+        return tuple(exact_set.keys()), tuple(prefix_list), tuple(contains_list), tuple(excludes_seen.keys()), tuple(db_alias_list)
 
     def lookup_profiles(
         self,
@@ -527,11 +568,11 @@ class OrganizationProfileReader:
         fetch_limit = max(limit * 2 + 4, 24)
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(store.text("SET TRANSACTION READ ONLY"))
-            exact_names, prefix_names, contains_queries, query_excludes = (
-                self._expand_lookup_terms(conn, surface) if use_surface else ((), (), (), ())
+            exact_names, prefix_names, contains_queries, query_excludes, db_aliases = (
+                self._expand_lookup_terms_with_db_aliases(conn, surface) if use_surface else ((), (), (), (), ())
             )
             direct_exact, direct_prefixes, umbrella_exact, umbrella_prefixes = self._split_direct_vs_umbrella(
-                surface, exact_names, prefix_names
+                surface, exact_names, prefix_names, db_aliases=db_aliases
             )
             profiles = store.lookup_profiles(
                 conn,
@@ -562,11 +603,13 @@ class OrganizationProfileReader:
         surface: str,
         exact_names: tuple[str, ...],
         prefix_names: tuple[str, ...],
+        *,
+        db_aliases: tuple[str, ...] = (),
     ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
         """Separate direct surface/alias terms (Tiers 1-2) from umbrella/brand-expanded terms (Tier 3)."""
         direct_alias_norms = {
             normalize_org_name(a).lower()
-            for a in (surface, *expand_org_aliases(surface))
+            for a in (surface, *expand_org_aliases(surface), *db_aliases)
             if isinstance(a, str) and normalize_org_name(a)
         }
         direct_exact = tuple(n for n in exact_names if n.lower() in direct_alias_norms)
@@ -598,11 +641,11 @@ class OrganizationProfileReader:
         fetch_limit = max(limit * 2 + 4, 24)
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(store.text("SET TRANSACTION READ ONLY"))
-            exact_names, prefix_names, contains_queries, query_excludes = (
-                self._expand_lookup_terms(conn, surface) if use_surface else ((), (), (), ())
+            exact_names, prefix_names, contains_queries, query_excludes, db_aliases = (
+                self._expand_lookup_terms_with_db_aliases(conn, surface) if use_surface else ((), (), (), (), ())
             )
             direct_exact, direct_prefixes, umbrella_exact, umbrella_prefixes = self._split_direct_vs_umbrella(
-                surface, exact_names, prefix_names
+                surface, exact_names, prefix_names, db_aliases=db_aliases
             )
             profiles = store.lookup_profiles(
                 conn,

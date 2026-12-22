@@ -1169,6 +1169,15 @@ components:
         last_seen_at:
           type: string
           format: date-time
+        roles:
+          type: array
+          maxItems: 8
+          items:
+            type: string
+            enum: [buyer, winner, supplier, candidate, agency, manufacturer, consortium_member, project_owner]
+        match_type:
+          type: string
+          enum: [uscc, exact, prefix, alias, contains]
     BrandLookupMatch:
       type: object
       additionalProperties: false

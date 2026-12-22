@@ -14157,6 +14157,39 @@ func (s *OptOrganizationHistoryItemConsortiumRole) UnmarshalJSON(data []byte) er
 	return s.Decode(d)
 }
 
+// Encode encodes OrganizationLookupItemMatchType as json.
+func (o OptOrganizationLookupItemMatchType) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes OrganizationLookupItemMatchType from json.
+func (o *OptOrganizationLookupItemMatchType) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptOrganizationLookupItemMatchType to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptOrganizationLookupItemMatchType) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptOrganizationLookupItemMatchType) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes OrganizationRegistrationInfo as json.
 func (o OptOrganizationRegistrationInfo) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -15783,6 +15816,22 @@ func (s *OrganizationLookupItem) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Roles != nil {
+			e.FieldStart("roles")
+			e.ArrStart()
+			for _, elem := range s.Roles {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.MatchType.Set {
+			e.FieldStart("match_type")
+			s.MatchType.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("rights_tags")
 		e.ArrStart()
 		for _, elem := range s.RightsTags {
@@ -15792,7 +15841,7 @@ func (s *OrganizationLookupItem) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfOrganizationLookupItem = [11]string{
+var jsonFieldsNameOfOrganizationLookupItem = [13]string{
 	0:  "org_id",
 	1:  "name",
 	2:  "uscc",
@@ -15803,7 +15852,9 @@ var jsonFieldsNameOfOrganizationLookupItem = [11]string{
 	7:  "award_count",
 	8:  "buyer_count",
 	9:  "last_seen_at",
-	10: "rights_tags",
+	10: "roles",
+	11: "match_type",
+	12: "rights_tags",
 }
 
 // Decode decodes OrganizationLookupItem from json.
@@ -15927,8 +15978,35 @@ func (s *OrganizationLookupItem) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"last_seen_at\"")
 			}
+		case "roles":
+			if err := func() error {
+				s.Roles = make([]OrganizationLookupItemRolesItem, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem OrganizationLookupItemRolesItem
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.Roles = append(s.Roles, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"roles\"")
+			}
+		case "match_type":
+			if err := func() error {
+				s.MatchType.Reset()
+				if err := s.MatchType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"match_type\"")
+			}
 		case "rights_tags":
-			requiredBitSet[1] |= 1 << 2
+			requiredBitSet[1] |= 1 << 4
 			if err := func() error {
 				s.RightsTags = make([]string, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -15958,7 +16036,7 @@ func (s *OrganizationLookupItem) Decode(d *jx.Decoder) error {
 	var failures []validate.FieldError
 	for i, mask := range [2]uint8{
 		0b11110011,
-		0b00000101,
+		0b00010001,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -16040,6 +16118,104 @@ func (s OrganizationLookupItemIdentityBasis) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OrganizationLookupItemIdentityBasis) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes OrganizationLookupItemMatchType as json.
+func (s OrganizationLookupItemMatchType) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes OrganizationLookupItemMatchType from json.
+func (s *OrganizationLookupItemMatchType) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode OrganizationLookupItemMatchType to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch OrganizationLookupItemMatchType(v) {
+	case OrganizationLookupItemMatchTypeUscc:
+		*s = OrganizationLookupItemMatchTypeUscc
+	case OrganizationLookupItemMatchTypeExact:
+		*s = OrganizationLookupItemMatchTypeExact
+	case OrganizationLookupItemMatchTypePrefix:
+		*s = OrganizationLookupItemMatchTypePrefix
+	case OrganizationLookupItemMatchTypeAlias:
+		*s = OrganizationLookupItemMatchTypeAlias
+	case OrganizationLookupItemMatchTypeContains:
+		*s = OrganizationLookupItemMatchTypeContains
+	default:
+		*s = OrganizationLookupItemMatchType(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OrganizationLookupItemMatchType) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OrganizationLookupItemMatchType) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes OrganizationLookupItemRolesItem as json.
+func (s OrganizationLookupItemRolesItem) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes OrganizationLookupItemRolesItem from json.
+func (s *OrganizationLookupItemRolesItem) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode OrganizationLookupItemRolesItem to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch OrganizationLookupItemRolesItem(v) {
+	case OrganizationLookupItemRolesItemBuyer:
+		*s = OrganizationLookupItemRolesItemBuyer
+	case OrganizationLookupItemRolesItemWinner:
+		*s = OrganizationLookupItemRolesItemWinner
+	case OrganizationLookupItemRolesItemSupplier:
+		*s = OrganizationLookupItemRolesItemSupplier
+	case OrganizationLookupItemRolesItemCandidate:
+		*s = OrganizationLookupItemRolesItemCandidate
+	case OrganizationLookupItemRolesItemAgency:
+		*s = OrganizationLookupItemRolesItemAgency
+	case OrganizationLookupItemRolesItemManufacturer:
+		*s = OrganizationLookupItemRolesItemManufacturer
+	case OrganizationLookupItemRolesItemConsortiumMember:
+		*s = OrganizationLookupItemRolesItemConsortiumMember
+	case OrganizationLookupItemRolesItemProjectOwner:
+		*s = OrganizationLookupItemRolesItemProjectOwner
+	default:
+		*s = OrganizationLookupItemRolesItem(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OrganizationLookupItemRolesItem) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OrganizationLookupItemRolesItem) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

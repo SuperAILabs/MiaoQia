@@ -4187,6 +4187,16 @@ func (p PublicData) LookupOrganizationsDetailed(ctx context.Context, query, name
 			utc := t.UTC()
 			entry.LastSeenAt = &utc
 		}
+		if len(it.Roles) > 0 {
+			roles := make([]string, 0, len(it.Roles))
+			for _, r := range it.Roles {
+				roles = append(roles, string(r))
+			}
+			entry.Roles = roles
+		}
+		if mt, ok := it.MatchType.Get(); ok && string(mt) != "" {
+			entry.MatchType = string(mt)
+		}
 		out = append(out, entry)
 	}
 	var brands []api.BrandLookupMatch

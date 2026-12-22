@@ -1796,6 +1796,16 @@
             "format": "date-time",
             "type": "string"
           },
+          "match_type": {
+            "enum": [
+              "uscc",
+              "exact",
+              "prefix",
+              "alias",
+              "contains"
+            ],
+            "type": "string"
+          },
           "mention_count": {
             "format": "int64",
             "minimum": 0,
@@ -1812,6 +1822,23 @@
           },
           "registry_confirmed": {
             "type": "boolean"
+          },
+          "roles": {
+            "items": {
+              "enum": [
+                "buyer",
+                "winner",
+                "supplier",
+                "candidate",
+                "agency",
+                "manufacturer",
+                "consortium_member",
+                "project_owner"
+              ],
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
           },
           "uscc": {
             "pattern": "^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$",

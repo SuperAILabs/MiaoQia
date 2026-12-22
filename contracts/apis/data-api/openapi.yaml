@@ -954,6 +954,15 @@ components:
         award_count: {type: integer, format: int64, minimum: 0}
         buyer_count: {type: integer, format: int64, minimum: 0}
         last_seen_at: {type: string, format: date-time}
+        roles:
+          type: array
+          maxItems: 8
+          items:
+            type: string
+            enum: [buyer, winner, supplier, candidate, agency, manufacturer, consortium_member, project_owner]
+        match_type:
+          type: string
+          enum: [uscc, exact, prefix, alias, contains]
         rights_tags: *publicSourceTags
     BrandLookupMatch:
       type: object

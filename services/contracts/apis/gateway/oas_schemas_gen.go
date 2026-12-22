@@ -5125,6 +5125,52 @@ func (o OptObjectRef) Or(d ObjectRef) ObjectRef {
 	return d
 }
 
+// NewOptOrganizationLookupItemMatchType returns new OptOrganizationLookupItemMatchType with value set to v.
+func NewOptOrganizationLookupItemMatchType(v OrganizationLookupItemMatchType) OptOrganizationLookupItemMatchType {
+	return OptOrganizationLookupItemMatchType{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptOrganizationLookupItemMatchType is optional OrganizationLookupItemMatchType.
+type OptOrganizationLookupItemMatchType struct {
+	Value OrganizationLookupItemMatchType
+	Set   bool
+}
+
+// IsSet returns true if OptOrganizationLookupItemMatchType was set.
+func (o OptOrganizationLookupItemMatchType) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptOrganizationLookupItemMatchType) Reset() {
+	var v OrganizationLookupItemMatchType
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptOrganizationLookupItemMatchType) SetTo(v OrganizationLookupItemMatchType) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptOrganizationLookupItemMatchType) Get() (v OrganizationLookupItemMatchType, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptOrganizationLookupItemMatchType) Or(d OrganizationLookupItemMatchType) OrganizationLookupItemMatchType {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptQuotaSnapshot returns new OptQuotaSnapshot with value set to v.
 func NewOptQuotaSnapshot(v QuotaSnapshot) OptQuotaSnapshot {
 	return OptQuotaSnapshot{
@@ -5504,6 +5550,8 @@ type OrganizationLookupItem struct {
 	AwardCount        int64                               `json:"award_count"`
 	BuyerCount        int64                               `json:"buyer_count"`
 	LastSeenAt        OptDateTime                         `json:"last_seen_at"`
+	Roles             []OrganizationLookupItemRolesItem   `json:"roles"`
+	MatchType         OptOrganizationLookupItemMatchType  `json:"match_type"`
 }
 
 // GetOrgID returns the value of OrgID.
@@ -5551,6 +5599,16 @@ func (s *OrganizationLookupItem) GetLastSeenAt() OptDateTime {
 	return s.LastSeenAt
 }
 
+// GetRoles returns the value of Roles.
+func (s *OrganizationLookupItem) GetRoles() []OrganizationLookupItemRolesItem {
+	return s.Roles
+}
+
+// GetMatchType returns the value of MatchType.
+func (s *OrganizationLookupItem) GetMatchType() OptOrganizationLookupItemMatchType {
+	return s.MatchType
+}
+
 // SetOrgID sets the value of OrgID.
 func (s *OrganizationLookupItem) SetOrgID(val string) {
 	s.OrgID = val
@@ -5596,6 +5654,16 @@ func (s *OrganizationLookupItem) SetLastSeenAt(val OptDateTime) {
 	s.LastSeenAt = val
 }
 
+// SetRoles sets the value of Roles.
+func (s *OrganizationLookupItem) SetRoles(val []OrganizationLookupItemRolesItem) {
+	s.Roles = val
+}
+
+// SetMatchType sets the value of MatchType.
+func (s *OrganizationLookupItem) SetMatchType(val OptOrganizationLookupItemMatchType) {
+	s.MatchType = val
+}
+
 type OrganizationLookupItemIdentityBasis string
 
 const (
@@ -5631,6 +5699,151 @@ func (s *OrganizationLookupItemIdentityBasis) UnmarshalText(data []byte) error {
 		return nil
 	case OrganizationLookupItemIdentityBasisNameOnly:
 		*s = OrganizationLookupItemIdentityBasisNameOnly
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type OrganizationLookupItemMatchType string
+
+const (
+	OrganizationLookupItemMatchTypeUscc     OrganizationLookupItemMatchType = "uscc"
+	OrganizationLookupItemMatchTypeExact    OrganizationLookupItemMatchType = "exact"
+	OrganizationLookupItemMatchTypePrefix   OrganizationLookupItemMatchType = "prefix"
+	OrganizationLookupItemMatchTypeAlias    OrganizationLookupItemMatchType = "alias"
+	OrganizationLookupItemMatchTypeContains OrganizationLookupItemMatchType = "contains"
+)
+
+// AllValues returns all OrganizationLookupItemMatchType values.
+func (OrganizationLookupItemMatchType) AllValues() []OrganizationLookupItemMatchType {
+	return []OrganizationLookupItemMatchType{
+		OrganizationLookupItemMatchTypeUscc,
+		OrganizationLookupItemMatchTypeExact,
+		OrganizationLookupItemMatchTypePrefix,
+		OrganizationLookupItemMatchTypeAlias,
+		OrganizationLookupItemMatchTypeContains,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrganizationLookupItemMatchType) MarshalText() ([]byte, error) {
+	switch s {
+	case OrganizationLookupItemMatchTypeUscc:
+		return []byte(s), nil
+	case OrganizationLookupItemMatchTypeExact:
+		return []byte(s), nil
+	case OrganizationLookupItemMatchTypePrefix:
+		return []byte(s), nil
+	case OrganizationLookupItemMatchTypeAlias:
+		return []byte(s), nil
+	case OrganizationLookupItemMatchTypeContains:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrganizationLookupItemMatchType) UnmarshalText(data []byte) error {
+	switch OrganizationLookupItemMatchType(data) {
+	case OrganizationLookupItemMatchTypeUscc:
+		*s = OrganizationLookupItemMatchTypeUscc
+		return nil
+	case OrganizationLookupItemMatchTypeExact:
+		*s = OrganizationLookupItemMatchTypeExact
+		return nil
+	case OrganizationLookupItemMatchTypePrefix:
+		*s = OrganizationLookupItemMatchTypePrefix
+		return nil
+	case OrganizationLookupItemMatchTypeAlias:
+		*s = OrganizationLookupItemMatchTypeAlias
+		return nil
+	case OrganizationLookupItemMatchTypeContains:
+		*s = OrganizationLookupItemMatchTypeContains
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type OrganizationLookupItemRolesItem string
+
+const (
+	OrganizationLookupItemRolesItemBuyer            OrganizationLookupItemRolesItem = "buyer"
+	OrganizationLookupItemRolesItemWinner           OrganizationLookupItemRolesItem = "winner"
+	OrganizationLookupItemRolesItemSupplier         OrganizationLookupItemRolesItem = "supplier"
+	OrganizationLookupItemRolesItemCandidate        OrganizationLookupItemRolesItem = "candidate"
+	OrganizationLookupItemRolesItemAgency           OrganizationLookupItemRolesItem = "agency"
+	OrganizationLookupItemRolesItemManufacturer     OrganizationLookupItemRolesItem = "manufacturer"
+	OrganizationLookupItemRolesItemConsortiumMember OrganizationLookupItemRolesItem = "consortium_member"
+	OrganizationLookupItemRolesItemProjectOwner     OrganizationLookupItemRolesItem = "project_owner"
+)
+
+// AllValues returns all OrganizationLookupItemRolesItem values.
+func (OrganizationLookupItemRolesItem) AllValues() []OrganizationLookupItemRolesItem {
+	return []OrganizationLookupItemRolesItem{
+		OrganizationLookupItemRolesItemBuyer,
+		OrganizationLookupItemRolesItemWinner,
+		OrganizationLookupItemRolesItemSupplier,
+		OrganizationLookupItemRolesItemCandidate,
+		OrganizationLookupItemRolesItemAgency,
+		OrganizationLookupItemRolesItemManufacturer,
+		OrganizationLookupItemRolesItemConsortiumMember,
+		OrganizationLookupItemRolesItemProjectOwner,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrganizationLookupItemRolesItem) MarshalText() ([]byte, error) {
+	switch s {
+	case OrganizationLookupItemRolesItemBuyer:
+		return []byte(s), nil
+	case OrganizationLookupItemRolesItemWinner:
+		return []byte(s), nil
+	case OrganizationLookupItemRolesItemSupplier:
+		return []byte(s), nil
+	case OrganizationLookupItemRolesItemCandidate:
+		return []byte(s), nil
+	case OrganizationLookupItemRolesItemAgency:
+		return []byte(s), nil
+	case OrganizationLookupItemRolesItemManufacturer:
+		return []byte(s), nil
+	case OrganizationLookupItemRolesItemConsortiumMember:
+		return []byte(s), nil
+	case OrganizationLookupItemRolesItemProjectOwner:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrganizationLookupItemRolesItem) UnmarshalText(data []byte) error {
+	switch OrganizationLookupItemRolesItem(data) {
+	case OrganizationLookupItemRolesItemBuyer:
+		*s = OrganizationLookupItemRolesItemBuyer
+		return nil
+	case OrganizationLookupItemRolesItemWinner:
+		*s = OrganizationLookupItemRolesItemWinner
+		return nil
+	case OrganizationLookupItemRolesItemSupplier:
+		*s = OrganizationLookupItemRolesItemSupplier
+		return nil
+	case OrganizationLookupItemRolesItemCandidate:
+		*s = OrganizationLookupItemRolesItemCandidate
+		return nil
+	case OrganizationLookupItemRolesItemAgency:
+		*s = OrganizationLookupItemRolesItemAgency
+		return nil
+	case OrganizationLookupItemRolesItemManufacturer:
+		*s = OrganizationLookupItemRolesItemManufacturer
+		return nil
+	case OrganizationLookupItemRolesItemConsortiumMember:
+		*s = OrganizationLookupItemRolesItemConsortiumMember
+		return nil
+	case OrganizationLookupItemRolesItemProjectOwner:
+		*s = OrganizationLookupItemRolesItemProjectOwner
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)

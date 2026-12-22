@@ -6119,6 +6119,60 @@ func (s *OrganizationLookupItem) Validate() error {
 			Error: err,
 		})
 	}
+	if err := func() error {
+		if s.Roles == nil {
+			return nil // optional
+		}
+		if err := (validate.Array{
+			MinLength:    0,
+			MinLengthSet: false,
+			MaxLength:    8,
+			MaxLengthSet: true,
+		}).ValidateLength(len(s.Roles)); err != nil {
+			return errors.Wrap(err, "array")
+		}
+		var failures []validate.FieldError
+		for i, elem := range s.Roles {
+			if err := func() error {
+				if err := elem.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				failures = append(failures, validate.FieldError{
+					Name:  fmt.Sprintf("[%d]", i),
+					Error: err,
+				})
+			}
+		}
+		if len(failures) > 0 {
+			return &validate.Error{Fields: failures}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "roles",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.MatchType.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "match_type",
+			Error: err,
+		})
+	}
 	if len(failures) > 0 {
 		return &validate.Error{Fields: failures}
 	}
@@ -6130,6 +6184,46 @@ func (s OrganizationLookupItemIdentityBasis) Validate() error {
 	case "uscc":
 		return nil
 	case "name_only":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s OrganizationLookupItemMatchType) Validate() error {
+	switch s {
+	case "uscc":
+		return nil
+	case "exact":
+		return nil
+	case "prefix":
+		return nil
+	case "alias":
+		return nil
+	case "contains":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s OrganizationLookupItemRolesItem) Validate() error {
+	switch s {
+	case "buyer":
+		return nil
+	case "winner":
+		return nil
+	case "supplier":
+		return nil
+	case "candidate":
+		return nil
+	case "agency":
+		return nil
+	case "manufacturer":
+		return nil
+	case "consortium_member":
+		return nil
+	case "project_owner":
 		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)

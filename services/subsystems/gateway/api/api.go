@@ -166,6 +166,8 @@ type OrganizationLookupItem struct {
 	AwardCount        int64      `json:"award_count"`
 	BuyerCount        int64      `json:"buyer_count"`
 	LastSeenAt        *time.Time `json:"last_seen_at,omitempty"`
+	Roles             []string   `json:"roles,omitempty"`
+	MatchType         string     `json:"match_type,omitempty"`
 }
 
 // BrandLookupMatch 是组织检索词同时命中招采品牌时返回的聚合摘要。

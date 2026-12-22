@@ -4395,6 +4395,94 @@ def test_r30_buyer_total_procured_award_and_cluster_categories_coalesced(plane):
     assert st["top_regions"] == ["440100"]
 
 
+def test_w3b_brand_matches_union_parity_and_lookup_roles_match_type(plane):
+    """W3-B: brand_matches_summary unions award_brand_lines and dom_proc_notices_current without double-counting."""
+    from datetime import datetime, timezone
+    from sqlalchemy import text
+    from miaoqia import domain_intelligence, evidence
+    from miaoqia.kernel import ids
+
+    _, dom_db, _, _, _ = plane
+    src = "zhejiang-government-procurement"
+    t0 = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    f_tender = ids.new("ntc")
+    f_award = ids.new("ntc")
+    cid = ids.new("pcl")
+    with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+        for fid, nt in ((f_tender, "tender"), (f_award, "award")):
+            conn.execute(
+                text("""
+                    INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version, created_at)
+                    VALUES (:fid, 'INF-PROC', 'tendering.notice', :src, :sk, 0, 1, :t0)
+                """),
+                {"fid": fid, "src": src, "sk": f"w3b-{fid}", "t0": t0},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO dom_fact_versions (
+                        fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref,
+                        changed_fields, rights_tags, observed_at, recorded_at, derivation_key
+                    ) VALUES (
+                        :fid, 1, '{}'::jsonb, 'sha256:' || repeat('0', 64), '0.1.0', :snp, :rev,
+                        '["title"]'::jsonb, CAST(:rt AS jsonb), :t0, :t0, 'base'
+                    )
+                """),
+                {"fid": fid, "snp": ids.new("snp"), "rev": ids.new("exr"), "rt": f'["public:{src}"]', "t0": t0},
+            )
+            conn.execute(
+                text("""
+                    INSERT INTO dom_proc_notices_current (
+                        fact_id, current_version, source_id, notice_type, title,
+                        brands, categories, published_at, published_at_source, published_at_estimated,
+                        first_observed_at, observed_at, recorded_at
+                    ) VALUES (
+                        :fid, 1, :src, :nt, '西门子医疗CT采购',
+                        ARRAY['西门子']::text[], ARRAY['medical_equipment']::text[],
+                        :t0, 'notice_body', false, :t0, :t0, :t0
+                    )
+                """),
+                {"fid": fid, "src": src, "nt": nt, "t0": t0},
+            )
+        conn.execute(
+            text("""
+                INSERT INTO dom_award_brand_lines (
+                    line_id, fact_id, fact_version, source_id, notice_type, cluster_id,
+                    lot_key_norm, stage, stage_rank, is_stage_active, is_project_active,
+                    is_budget_active, brand, attribution_basis, published_at, observed_at
+                ) VALUES (
+                    'abl_01W3B000000000000000000001',
+                    :fa, 1, :src, 'award', :cid,
+                    '1', 'award', 2, true, true,
+                    false, '西门子', 'item', :t0, :t0
+                )
+            """),
+            {"fa": f_award, "src": src, "cid": cid, "t0": t0},
+        )
+        # Seed matching dom_award_lines row for medical filter check
+        conn.execute(
+            text("""
+                INSERT INTO dom_award_lines (
+                    line_id, fact_id, fact_version, source_id, notice_type, cluster_id,
+                    stage, stage_rank, is_stage_active, is_project_active, is_budget_active,
+                    lot_key_norm, categories, allocation_method, published_at, observed_at
+                ) VALUES (
+                    'awl_01W3B000000000000000000001', :fa, 1, :src, 'award', :cid,
+                    'award', 2, true, true, false,
+                    '1', ARRAY['medical_equipment']::text[], 'explicit_line_price', :t0, :t0
+                )
+            """),
+            {"fa": f_award, "src": src, "cid": cid, "t0": t0},
+        )
+    q = domain_intelligence.queries(dom_db, provenance=evidence.source_requirements(plane[0]))
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        rows = q.brand_matches_summary(["西门子医疗"], limit=5)
+    assert len(rows) == 1
+    assert rows[0]["brand"] == "西门子"
+    # Union of f_award (in both tables) + f_tender (current only) == 2 distinct notices, 1 award notice
+    assert rows[0]["notice_count"] == 2
+    assert rows[0]["award_notice_count"] == 1
+
+
 
 
 

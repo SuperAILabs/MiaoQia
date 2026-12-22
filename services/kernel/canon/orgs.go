@@ -528,6 +528,36 @@ func isBareRegionBranchStub(cleaned string) bool {
 	return strippedAny && (rem == "" || orgBareBranchAdminTailRe.MatchString(rem))
 }
 
+func stripTrailingParen(s string) string {
+	if utf8.RuneCountInString(s) < 4 {
+		return s
+	}
+	if !strings.HasSuffix(s, ")") && !strings.HasSuffix(s, "）") {
+		return s
+	}
+	idx := strings.LastIndex(s, "(")
+	if idx2 := strings.LastIndex(s, "（"); idx2 > idx {
+		idx = idx2
+	}
+	if idx <= 0 {
+		return s
+	}
+	openSize := len("(")
+	if strings.HasPrefix(s[idx:], "（") {
+		openSize = len("（")
+	}
+	closeSize := len(")")
+	if strings.HasSuffix(s, "）") {
+		closeSize = len("）")
+	}
+	inner := s[idx+openSize : len(s)-closeSize]
+	innerRunes := utf8.RuneCountInString(inner)
+	if innerRunes >= 1 && innerRunes <= 16 {
+		return s[:idx]
+	}
+	return s
+}
+
 func isJunkOrgSurface(cleaned string) bool {
 	if utf8.RuneCountInString(cleaned) < 2 || len(cleaned) > MaxOrgNameBytes {
 		return true
@@ -545,7 +575,8 @@ func isJunkOrgSurface(cleaned string) bool {
 		return true
 	}
 	compact := orgSpaceColonRe.ReplaceAllString(cleaned, "")
-	if orgJunkHeaders[compact] || orgNonOrgLegalSuffixes[compact] {
+	compactBase := stripTrailingParen(compact)
+	if orgJunkHeaders[compact] || orgNonOrgLegalSuffixes[compact] || orgJunkHeaders[compactBase] || orgNonOrgLegalSuffixes[compactBase] {
 		return true
 	}
 	runeCount := utf8.RuneCountInString(cleaned)

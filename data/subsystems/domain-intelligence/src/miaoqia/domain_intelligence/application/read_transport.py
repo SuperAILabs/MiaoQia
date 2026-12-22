@@ -1722,7 +1722,12 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         umbrella_exact_lower: set[str] = set()
         umbrella_prefixes_list: list[str] = []
         umbrella_prefixes_seen: set[str] = set()
+        from miaoqia.sdk.canon import is_conglomerate_shared_brand, owner_brands_for_org
+        _med_org_cues = ("医疗", "医学", "健康", "器械", "诊断", "影像", "医院")
+        _med_quals = ("医疗", "医学", "健康", "healthcare")
+        _med_owner_exact = frozenset({"飞利浦(中国)投资有限公司", "飞利浦（中国）投资有限公司"})
         for raw_term in search_terms:
+            has_med_qual = any(q in raw_term.lower() for q in _med_quals)
             for de in [raw_term, *expand_org_aliases(raw_term)]:
                 low = strip_cjk_inner_spaces(de).lower()
                 if low:
@@ -1754,8 +1759,14 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             raw_term_norm = strip_cjk_inner_spaces(raw_term).lower()
             for cb in b_cands:
                 owners = brand_owner_orgs(cb)
+                med_scoped = has_med_qual and is_conglomerate_shared_brand(cb)
+                if med_scoped:
+                    owners = tuple(
+                        o for o in owners
+                        if any(c in o for c in _med_org_cues) or o in _med_owner_exact
+                    )
                 cb_norm = strip_cjk_inner_spaces(cb).lower()
-                expand_list = list(owners) if (owners and len(cb_norm) < len(raw_term_norm)) else [*owners, cb]
+                expand_list = list(owners) if (med_scoped or (owners and len(cb_norm) < len(raw_term_norm))) else [*owners, cb]
                 for src_org in expand_list:
                     for exp in [src_org, *expand_org_aliases(src_org)]:
                         low = strip_cjk_inner_spaces(exp).lower()
@@ -1900,6 +1911,21 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 rank_tier = 3
             else:
                 rank_tier = 4
+            match_type = {0: "uscc", 1: "exact", 2: "prefix", 3: "alias", 4: "contains"}[rank_tier]
+            item["match_type"] = match_type
+            roles_out: list[str] = []
+            if a_cnt > 0:
+                roles_out.append("winner")
+            if b_cnt > 0:
+                roles_out.append("buyer")
+            if owner_brands_for_org(profile.display_name):
+                roles_out.append("manufacturer")
+            if m_cnt > a_cnt + b_cnt and not roles_out:
+                roles_out.append("agency")
+            elif m_cnt > a_cnt + b_cnt and "agency" not in roles_out:
+                roles_out.append("agency")
+            if roles_out:
+                item["roles"] = roles_out
             last_ts = last_dt.timestamp() if last_dt is not None else 0.0
             sort_key = (
                 rank_tier,

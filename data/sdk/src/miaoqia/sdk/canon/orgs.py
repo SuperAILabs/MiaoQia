@@ -510,6 +510,16 @@ def is_bare_region_branch_stub(raw: str | None) -> bool:
     return False
 
 
+def _strip_trailing_paren(s: str) -> str:
+    if len(s) >= 4 and s[-1] in (")", "）"):
+        idx = max(s.rfind("("), s.rfind("（"))
+        if idx > 0:
+            inner_len = len(s) - idx - 2
+            if 1 <= inner_len <= 16:
+                return s[:idx]
+    return s
+
+
 def is_junk_org(raw: str | None) -> bool:
     if not isinstance(raw, str):
         return True
@@ -529,7 +539,13 @@ def is_junk_org(raw: str | None) -> bool:
     if c.person_contact_re.fullmatch(cleaned):
         return True
     compact = re.sub(r"[\s：:]+", "", cleaned)
-    if compact in c.junk_headers or compact in c.non_org_legal_suffixes:
+    compact_base = _strip_trailing_paren(compact)
+    if (
+        compact in c.junk_headers
+        or compact in c.non_org_legal_suffixes
+        or compact_base in c.junk_headers
+        or compact_base in c.non_org_legal_suffixes
+    ):
         return True
     if len(cleaned) <= 16 and not c.real_org_suffix_re.search(cleaned) and c.field_label_suffix_re.search(cleaned):
         return True

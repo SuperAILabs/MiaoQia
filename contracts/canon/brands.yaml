@@ -434,6 +434,7 @@ tier_a_brands:
     aliases: [新产业, 新产业生物, Snibe]
     strong_text_aliases: [新产业生物, Snibe]
     owner_orgs: [深圳市新产业生物医学工程股份有限公司]
+    exclude_patterns: ["(?:高|创|新兴)?新产业(?:园|园区|科技园|基地|投资|集团|基金|发展|开发|控股|能源)"]
   - canonical: 迪瑞
     aliases: [迪瑞, 迪瑞医疗, Dirui]
     strong_text_aliases: [迪瑞医疗, Dirui]

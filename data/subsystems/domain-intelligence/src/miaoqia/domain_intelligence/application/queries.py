@@ -2648,7 +2648,7 @@ class Queries:
     _CONGLOMERATE_MEDICAL_OWNER_ORGS = frozenset({"飞利浦(中国)投资有限公司", "飞利浦（中国）投资有限公司"})
     _MEDICAL_SUBSIDIARY_ORG_RE = re.compile(r"医疗|医学|健康|生命科学|器械|诊断|影像")
     _MEDICAL_TERM_QUALIFIER_RE = re.compile(r"医疗|医学|健康|healthcare", re.IGNORECASE)
-    _NON_MEDICAL_SUBSIDIARY_ORG_RE = re.compile(r"工业|自动化|软件|家电|照明|能源|电梯|电机|机电|轨道|交通|通讯|电子")
+    _NON_MEDICAL_SUBSIDIARY_ORG_RE = re.compile(r"工业|自动化|软件|家电|照明|能源|电梯|电机|机电|轨道|交通|通讯|电子|风电|发电|电力|电网|燃气|涡轮|输变电")
 
     @staticmethod
     def _rank_and_filter_categories(
@@ -3568,61 +3568,54 @@ class Queries:
 
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            abl_rows = conn.execute(
+            rows = conn.execute(
                 text(f"""
-                    SELECT
-                        abl.brand AS brand,
-                        abl.source_id AS source_id,
-                        count(DISTINCT abl.fact_id)::bigint AS notice_count,
-                        count(DISTINCT abl.fact_id) FILTER (
-                            WHERE abl.is_project_active = true
-                              AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
-                        )::bigint AS award_notice_count,
-                        max(abl.published_at) AS latest_at,
-                        (array_agg(abl.fact_id ORDER BY abl.published_at DESC, abl.fact_id DESC))[1] AS sample_notice_id,
-                        jsonb_agg(COALESCE(al_cats.cats, '{{}}'::text[])) AS cat_lists
-                    FROM dom_award_brand_lines abl
-                    LEFT JOIN LATERAL (
-                        SELECT al.categories AS cats FROM dom_award_lines al WHERE al.fact_id = abl.fact_id LIMIT 1
-                    ) al_cats ON true
-                    WHERE abl.brand = ANY(CAST(:brands AS text[]))
-                      AND abl.is_stage_active = true
-                      {abl_med_sql}
-                    GROUP BY abl.brand, abl.source_id
-                    ORDER BY notice_count DESC, abl.brand ASC, abl.source_id ASC
-                """),
-                q_params,
-            ).mappings().all()
-            seen_abl_brands = {str(r["brand"]) for r in abl_rows if isinstance(r.get("brand"), str)}
-            missing_brands = [b for b in matched_brands if b not in seen_abl_brands]
-            fb_params = {"brands": missing_brands}
-            if med_brands:
-                fb_params["med_brands"] = med_brands
-            fallback_rows = (
-                conn.execute(
-                    text(f"""
+                    WITH unified AS (
+                        SELECT
+                            abl.brand AS brand,
+                            abl.source_id AS source_id,
+                            abl.fact_id AS fact_id,
+                            (
+                                abl.is_project_active = true
+                                AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
+                            ) AS is_award,
+                            abl.published_at AS published_at,
+                            COALESCE(al_cats.cats, '{{}}'::text[]) AS cats
+                        FROM dom_award_brand_lines abl
+                        LEFT JOIN LATERAL (
+                            SELECT al.categories AS cats FROM dom_award_lines al WHERE al.fact_id = abl.fact_id LIMIT 1
+                        ) al_cats ON true
+                        WHERE abl.brand = ANY(CAST(:brands AS text[]))
+                          AND abl.is_stage_active = true
+                          {abl_med_sql}
+                        UNION
                         SELECT
                             b.brand AS brand,
                             c.source_id AS source_id,
-                            count(DISTINCT c.fact_id)::bigint AS notice_count,
-                            count(DISTINCT c.fact_id) FILTER (WHERE c.notice_type IN ('award', 'contract'))::bigint AS award_notice_count,
-                            max(COALESCE(c.published_at, c.observed_at)) AS latest_at,
-                            (array_agg(c.fact_id ORDER BY COALESCE(c.published_at, c.observed_at) DESC, c.fact_id DESC))[1] AS sample_notice_id,
-                            jsonb_agg(c.categories) FILTER (WHERE cardinality(c.categories) > 0) AS cat_lists
+                            c.fact_id AS fact_id,
+                            (c.notice_type IN ('award', 'contract', 'single_source')) AS is_award,
+                            COALESCE(c.published_at, c.observed_at) AS published_at,
+                            COALESCE(c.categories, '{{}}'::text[]) AS cats
                         FROM dom_proc_notices_current c
                         CROSS JOIN LATERAL unnest(c.brands) AS b(brand)
                         WHERE c.brands && CAST(:brands AS text[])
                           AND b.brand = ANY(CAST(:brands AS text[]))
                           {fb_med_sql}
-                        GROUP BY b.brand, c.source_id
-                        ORDER BY notice_count DESC, b.brand ASC, c.source_id ASC
-                    """),
-                    fb_params,
-                ).mappings().all()
-                if missing_brands
-                else []
-            )
-            rows = [*abl_rows, *fallback_rows]
+                    )
+                    SELECT
+                        u.brand AS brand,
+                        u.source_id AS source_id,
+                        count(DISTINCT u.fact_id)::bigint AS notice_count,
+                        count(DISTINCT u.fact_id) FILTER (WHERE u.is_award)::bigint AS award_notice_count,
+                        max(u.published_at) AS latest_at,
+                        (array_agg(u.fact_id ORDER BY u.published_at DESC, u.fact_id DESC))[1] AS sample_notice_id,
+                        jsonb_agg(u.cats) FILTER (WHERE cardinality(u.cats) > 0) AS cat_lists
+                    FROM unified u
+                    GROUP BY u.brand, u.source_id
+                    ORDER BY notice_count DESC, u.brand ASC, u.source_id ASC
+                """),
+                q_params,
+            ).mappings().all()
 
         out: list[dict] = []
         for row in rows:
