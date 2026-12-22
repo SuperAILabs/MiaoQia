@@ -30,11 +30,28 @@ _ASCII_ALNUM_RE = re.compile(r"[A-Za-z0-9]")
 _MAX_MODEL_LEN = 80
 _MAX_SPEC_LEN = 100
 
+_NON_SKU_CATEGORY_EXACT = frozenset({
+    "货物", "服务", "工程", "施工", "监理", "勘察", "设计", "采购", "招标", "其他",
+    "设计施工总承包", "施工总承包", "工程总承包", "总承包", "EPC", "EPC总承包",
+    "运维服务", "维保服务", "物业服务", "保洁服务", "保安服务", "咨询服务",
+})
+_PROSE_SUBSTRINGS = (
+    "核心产品为", "核心产品：", "核心产品:", "承诺提供", "承诺", "规定", "清单中",
+    "服务内容", "服务范围", "施工范围", "采购内容", "采购范围", "采购需求",
+    "生产的", "公司生产", "投标人", "供应商", "采购人", "招标人",
+)
+_SERVICE_CONTRACT_SUFFIXES = (
+    "服务", "工程", "总承包", "施工", "监理", "咨询", "运维", "维护", "培训",
+    "保洁", "保安", "物业", "采购", "项目",
+)
+
 
 def is_valid_model_or_spec(raw: str | None, *, is_model: bool) -> bool:
     """Return True when raw text looks like a concrete SKU model/spec rather than construction prose or boilerplate."""
     txt = re.sub(r"\s+", " ", raw or "").strip()
     if not txt:
+        return False
+    if txt in _NON_SKU_CATEGORY_EXACT:
         return False
     if _PLACEHOLDER_SPEC_RE.fullmatch(txt):
         return False
@@ -45,10 +62,14 @@ def is_valid_model_or_spec(raw: str | None, *, is_model: bool) -> bool:
         return False
     if _NUMBERED_CLAUSES_RE.search(txt):
         return False
-    if txt.count("。") >= 2 or (txt.endswith("。") and len(txt) > 24):
+    if "。" in txt:
+        return False
+    if any(tok in txt for tok in _PROSE_SUBSTRINGS):
+        return False
+    if txt.endswith(_SERVICE_CONTRACT_SUFFIXES) and not any(ch.isdigit() for ch in txt):
         return False
     if _CONSTRUCTION_OR_SERVICE_PROSE_RE.search(txt):
         return False
-    if is_model and len(txt) > 28 and not _ASCII_ALNUM_RE.search(txt):
+    if len(txt) > 14 and not _ASCII_ALNUM_RE.search(txt):
         return False
     return True

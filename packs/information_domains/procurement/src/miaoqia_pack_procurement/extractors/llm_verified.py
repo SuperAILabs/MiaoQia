@@ -1529,6 +1529,35 @@ def _verify_search_keywords(
 
 
 
+_APPROVAL_DOC_CODE_CUES = ("发改", "批复", "核准", "备案", "立项")
+
+
+def _is_approval_doc_code(val: str) -> bool:
+    s = val.strip()
+    return "号" in s and any(c in s for c in _APPROVAL_DOC_CODE_CUES)
+
+
+def _evidence_span_locator(evidence_map: dict[str, dict], obj: object) -> tuple[int, int, int] | None:
+    if not isinstance(obj, dict):
+        return None
+    prov = obj.get("prov")
+    if not isinstance(prov, dict):
+        return None
+    ref = prov.get("evidence_ref")
+    if not isinstance(ref, str) or ref not in evidence_map:
+        return None
+    ev = evidence_map[ref]
+    loc = ev.get("locator") if isinstance(ev, dict) else None
+    if not isinstance(loc, dict):
+        return None
+    blk = loc.get("block")
+    cs = loc.get("char_start")
+    ce = loc.get("char_end")
+    if isinstance(blk, int) and isinstance(cs, int) and isinstance(ce, int):
+        return (blk, cs, ce)
+    return None
+
+
 def _synthesize_llm_amendment_changes(fact: dict, ctx: ExtractionContext) -> list[dict]:
     """Synthesize grounded schema-valid amendment changes from verified deadlines/money when empty."""
     changes: list[dict] = []
@@ -1655,11 +1684,28 @@ def verify_model_extraction(
                     sp = narrow_code_span(sp)
                     if sp is None or STRICT_HTML_TAG_RE.search(sp.text):
                         continue
+                    if field_name == "project_code" and _is_approval_doc_code(sp.text):
+                        _warn(
+                            warnings,
+                            "UNVERIFIED_MODEL_APPROVAL_CODE",
+                            "/project_code",
+                            f"模型候选项目编号疑似立项/发改批复文号，已忽略：{sp.text!r}",
+                        )
+                        continue
                     fact[field_name] = staged.text(sp, confidence=confidence, method="model")
                     continue
         if (val := _verify_text(doc, staged, raw_fld, fld_hb,
                                 f"/{field_name}", confidence, warnings)) is not None:
             if field_name in ("project_code", "notice_code") and STRICT_HTML_TAG_RE.search(val["value"]):
+                continue
+            if field_name == "project_code" and _is_approval_doc_code(val["value"]):
+                staged.evidence.pop((val.get("prov") or {}).get("evidence_ref"), None)
+                _warn(
+                    warnings,
+                    "UNVERIFIED_MODEL_APPROVAL_CODE",
+                    "/project_code",
+                    f"模型候选项目编号疑似立项/发改批复文号，已忽略：{val['value']!r}",
+                )
                 continue
             fact[field_name] = val
 
@@ -2276,9 +2322,43 @@ def verify_model_extraction(
 
             if bid_results:
                 lot_obj["bid_results"] = _fold_same_rank_candidate_consortiums_facts(bid_results)
+            if notice_type in ("award", "contract") and lot_obj.get("items"):
+                has_awarded_items = any(
+                    isinstance(br, dict) and bool(br.get("awarded_items"))
+                    for br in (lot_obj.get("bid_results") or ())
+                ) or (isinstance(fact.get("contract"), dict) and bool(fact["contract"].get("items")))
+                if has_awarded_items:
+                    lot_obj.pop("items", None)
             lots.append(lot_obj)
 
     fact["lots"] = lots or [{"lot_key": "1"}]
+    if notice_type in ("award", "contract") and isinstance(fact.get("budget"), dict):
+        b_loc = _evidence_span_locator(staged.evidence, fact["budget"])
+        if b_loc is not None:
+            award_locs: set[tuple[int, int, int]] = set()
+            for top_obj in (
+                fact.get("award_amount"),
+                (fact.get("contract") or {}).get("amount") if isinstance(fact.get("contract"), dict) else None,
+            ):
+                loc = _evidence_span_locator(staged.evidence, top_obj)
+                if loc is not None:
+                    award_locs.add(loc)
+            for lt in fact["lots"]:
+                if not isinstance(lt, dict):
+                    continue
+                for br in lt.get("bid_results") or ():
+                    if isinstance(br, dict):
+                        loc = _evidence_span_locator(staged.evidence, br.get("price"))
+                        if loc is not None:
+                            award_locs.add(loc)
+            if b_loc in award_locs:
+                fact.pop("budget", None)
+                _warn(
+                    warnings,
+                    "UNVERIFIED_MODEL_BUDGET_EQUALS_AWARD_SPAN",
+                    "/budget",
+                    "终局公告候选预算与中标/合同金额指向同一原文跨度，已忽略",
+                )
     if isinstance(fact.get("amendment"), dict) and not fact["amendment"].get("changes"):
         if syn_changes := _synthesize_llm_amendment_changes(fact, staged):
             fact["amendment"]["changes"] = syn_changes

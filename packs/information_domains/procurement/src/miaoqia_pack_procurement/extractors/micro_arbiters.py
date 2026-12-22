@@ -2118,6 +2118,27 @@ class ProcurementEnrichmentCleaner:
             changed = True
         return changed
 
+    def _find_fuzzy_item_match(
+        self,
+        nk: str,
+        by_norm: Mapping[str, dict[str, Any]],
+        base_items: Sequence[Any],
+        llm_items: Sequence[Any],
+    ) -> dict[str, Any] | None:
+        existing = by_norm.get(nk)
+        if existing is not None:
+            return existing
+        if len(base_items) == 1 and len(llm_items) == 1 and isinstance(base_items[0], dict):
+            return base_items[0]
+        if len(nk) >= 4:
+            sub_hits = [
+                obj for k_ex, obj in by_norm.items()
+                if len(k_ex) >= 4 and (nk in k_ex or k_ex in nk)
+            ]
+            if len(sub_hits) == 1:
+                return sub_hits[0]
+        return None
+
     def _merge_awarded_item_lists(self, base_items: list[dict[str, Any]], llm_items: Sequence[Mapping[str, Any]]) -> bool:
         changed = False
         by_norm: dict[str, dict[str, Any]] = {}
@@ -2134,7 +2155,7 @@ class ProcurementEnrichmentCleaner:
             nk = _norm_sku_match_key(nm)
             if not nk:
                 continue
-            existing = by_norm.get(nk)
+            existing = self._find_fuzzy_item_match(nk, by_norm, base_items, llm_items)
             if existing is not None:
                 if self._merge_awarded_item_attrs(existing, li):
                     changed = True
@@ -2165,7 +2186,7 @@ class ProcurementEnrichmentCleaner:
             nk = _norm_sku_match_key(nm)
             if not nk:
                 continue
-            existing = by_norm.get(nk)
+            existing = self._find_fuzzy_item_match(nk, by_norm, base_items, llm_items)
             if existing is not None:
                 for k in ("brand_required", "model_required", "spec", "quantity", "unit_price", "unit_price_unit"):
                     if k in li and k not in existing:
@@ -2228,6 +2249,16 @@ class ProcurementEnrichmentCleaner:
             if fname == "award_amount" and nt not in ("award", "candidate", "contract"):
                 continue
             cur_val = composed.get(fname)
+            if fname == "budget" and nt == "contract" and cur_val is None:
+                b_dec = _has_cny_money(full_fact.get("budget"))
+                if b_dec is not None:
+                    ctr_amts = [
+                        _has_cny_money(ctr_obj.get("amount"))
+                        for ctr_obj in (composed.get("contract"), full_fact.get("contract"))
+                        if isinstance(ctr_obj, Mapping)
+                    ]
+                    if any(ca is not None and ca == b_dec for ca in ctr_amts):
+                        continue
             if cur_val is not None:
                 if fname == "project_code":
                     cur_pc = str(cur_val.get("value") or "") if isinstance(cur_val, Mapping) else ""
@@ -2395,10 +2426,6 @@ class ProcurementEnrichmentCleaner:
                     ):
                         target["requirements"] = copy.deepcopy(l_lot["requirements"])
                         applied.append("lots.requirements")
-                    if isinstance(l_lot.get("items"), list) and l_lot["items"]:
-                        t_items = target.setdefault("items", [])
-                        if isinstance(t_items, list) and self._merge_sol_item_lists(t_items, l_lot["items"]):
-                            applied.append("lots.items")
                     if isinstance(l_lot.get("bid_results"), list) and l_lot["bid_results"]:
                         t_brs = target.get("bid_results")
                         if not isinstance(t_brs, list) or not t_brs:
@@ -2444,6 +2471,44 @@ class ProcurementEnrichmentCleaner:
                                     m_ai = match_tb.setdefault("awarded_items", [])
                                     if isinstance(m_ai, list) and self._merge_awarded_item_lists(m_ai, lbr["awarded_items"]):
                                         applied.append("lots.bid_results.awarded_items")
+                    award_items_present: list[Mapping[str, Any]] = []
+                    if nt in ("award", "contract"):
+                        for tb in target.get("bid_results") or ():
+                            if isinstance(tb, Mapping):
+                                for ai in tb.get("awarded_items") or ():
+                                    if isinstance(ai, Mapping):
+                                        award_items_present.append(ai)
+                        ctr_obj = composed.get("contract")
+                        if isinstance(ctr_obj, Mapping):
+                            for ci in ctr_obj.get("items") or ():
+                                if isinstance(ci, Mapping):
+                                    award_items_present.append(ci)
+                    if award_items_present:
+                        existing_lot_items = target.get("items")
+                        if isinstance(existing_lot_items, list) and existing_lot_items:
+                            aw_norms = {
+                                _norm_sku_match_key(str((ai.get("name") or {}).get("value") or ""))
+                                for ai in award_items_present
+                                if isinstance(ai.get("name"), Mapping)
+                            } - {""}
+                            aw_prices = {
+                                _has_cny_money(ai.get("unit_price"))
+                                for ai in award_items_present
+                            } - {None}
+                            kept_items = [
+                                it for it in existing_lot_items
+                                if isinstance(it, dict)
+                                and _norm_sku_match_key(str((it.get("name") or {}).get("value") or "")) not in aw_norms
+                                and _has_cny_money(it.get("unit_price")) not in aw_prices
+                            ]
+                            if kept_items:
+                                target["items"] = kept_items
+                            else:
+                                target.pop("items", None)
+                    elif isinstance(l_lot.get("items"), list) and l_lot["items"]:
+                        t_items = target.setdefault("items", [])
+                        if isinstance(t_items, list) and self._merge_sol_item_lists(t_items, l_lot["items"]):
+                            applied.append("lots.items")
 
         return list(dict.fromkeys(applied)), list(dict.fromkeys(blocked_tier_a))
 

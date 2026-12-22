@@ -1646,3 +1646,173 @@ def test_w3a_full_notice_enrichment_overlay_e2e(pg_factory, tmp_path):
         used_evs = {ref for _, ref in _ev_links([eff_fact])}
         assert used_evs and used_evs.issubset(stored_evs)
     evd_db.close()
+
+
+def test_w3a_precision_guards_approval_code_unit_price_dedup_and_contract_budget():
+    """W3-A precision guards: reject approval doc codes from project_code, prevent duplicate
+    lot.items/awarded_items unit_price, fuzzy-merge 1-to-1/substring items, and block contract.amount as budget."""
+    from miaoqia_pack_procurement.extractors.llm_verified import verify_model_extraction
+
+    cleaner = evd_packs.load_enrichment_cleaner(PACKS)
+    assert cleaner is not None
+
+    # (a) Approval doc code rejected from project_code; finance plan code accepted
+    doc_code_1 = Document({
+        "snapshot_ref": "snp_" + "F" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "某工程招标公告 批准文号：江发改【2025】335号 财政计划号：新田财项[2026]第00159号"},
+        ],
+    })
+    ctx_1 = ExtractionContext(doc_code_1, "proc.overlay-v3.full-notice@3.0.0")
+    res_rej = verify_model_extraction(
+        doc_code_1,
+        ctx_1,
+        {
+            "notice_type": "tender",
+            "title_quote": "某工程招标公告",
+            "project_code_quote": "江发改【2025】335号",
+        },
+        pure_invariant_mode=True,
+    )
+    assert res_rej.facts and "project_code" not in res_rej.facts[0]
+    assert any(w.get("code") == "UNVERIFIED_MODEL_APPROVAL_CODE" for w in res_rej.warnings)
+
+    ctx_2 = ExtractionContext(doc_code_1, "proc.overlay-v3.full-notice@3.0.0")
+    res_acc = verify_model_extraction(
+        doc_code_1,
+        ctx_2,
+        {
+            "notice_type": "tender",
+            "title_quote": "某工程招标公告",
+            "project_code_quote": "新田财项[2026]第00159号",
+        },
+        pure_invariant_mode=True,
+    )
+    assert res_acc.facts and res_acc.facts[0]["project_code"]["value"] == "新田财项[2026]第00159号"
+
+    # (b) Award notice with both lot.items and bid_results[].awarded_items keeps awarded_items only (single unit_price)
+    doc_awd = Document({
+        "snapshot_ref": "snp_" + "G" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "某设备采购中标公告 采购人：甲医院 中标人：乙公司 标的：高端彩超 数量：2台 单价：475000元"},
+            {"index": 1, "kind": "paragraph", "text": "中标金额：950000元"},
+        ],
+    })
+    ctx_awd = ExtractionContext(doc_awd, "proc.overlay-v3.full-notice@3.0.0")
+    res_awd = verify_model_extraction(
+        doc_awd,
+        ctx_awd,
+        {
+            "notice_type": "award",
+            "title_quote": "某设备采购中标公告",
+            "buyer_quote": "甲医院",
+            "budget_quote": "950000元",
+            "award_amount_quote": "950000元",
+            "lots": [{
+                "lot_key": "1",
+                "items": [{
+                    "name_quote": "高端彩超",
+                    "quantity_quote": "2",
+                    "unit_quote": "台",
+                    "unit_price_quote": "475000元",
+                    "unit_price_unit_quote": "台",
+                }],
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "bidder_quote": "乙公司",
+                    "price_quote": "950000元",
+                    "awarded_items": [{
+                        "name_quote": "高端彩超",
+                        "quantity_quote": "2",
+                        "unit_quote": "台",
+                        "unit_price_quote": "475000元",
+                        "unit_price_unit_quote": "台",
+                    }],
+                }],
+            }],
+        },
+        pure_invariant_mode=True,
+    )
+    assert res_awd.facts
+    f_awd = res_awd.facts[0]
+    assert "items" not in f_awd["lots"][0]
+    assert len(f_awd["lots"][0]["bid_results"][0]["awarded_items"]) == 1
+    assert "budget" not in f_awd
+    assert any(w.get("code") == "UNVERIFIED_MODEL_BUDGET_EQUALS_AWARD_SPAN" for w in res_awd.warnings)
+
+    # (c) _merge_awarded_item_lists merges 1-to-1 and unique substring items without duplicating unit_price
+    base_1 = [{"name": {"value": "彩色多普勒超声诊断仪"}, "unit_price": {"value": "950000", "currency": "CNY"}, "unit_price_unit": {"value": "台"}}]
+    llm_1 = [{"name": {"value": "彩色多普勒超声诊断系统"}, "brand": {"value": "迈瑞"}, "unit_price": {"value": "950000", "currency": "CNY"}, "unit_price_unit": {"value": "台"}}]
+    assert cleaner._merge_awarded_item_lists(base_1, llm_1) is True
+    assert len(base_1) == 1
+    assert base_1[0]["brand"]["value"] == "迈瑞"
+
+    base_sub = [
+        {"name": {"value": "全自动生化分析仪（核心）"}, "unit_price": {"value": "500000", "currency": "CNY"}, "unit_price_unit": {"value": "台"}},
+        {"name": {"value": "医用离心机"}, "unit_price": {"value": "20000", "currency": "CNY"}, "unit_price_unit": {"value": "台"}},
+    ]
+    llm_sub = [
+        {"name": {"value": "全自动生化分析仪"}, "model": {"value": "BS-2000M"}},
+        {"name": {"value": "血球分析仪"}, "unit_price": {"value": "180000", "currency": "CNY"}, "unit_price_unit": {"value": "台"}},
+    ]
+    assert cleaner._merge_awarded_item_lists(base_sub, llm_sub) is True
+    assert len(base_sub) == 3
+    assert base_sub[0]["model"]["value"] == "BS-2000M"
+
+    # (d) Contract overlay blocks budget == contract.amount and prunes duplicated rule lot.items
+    doc_ctr = Document({
+        "snapshot_ref": "snp_" + "H" * 26,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "某设备采购合同公告 合同金额：10012194.9元 标的：服务器 数量：1台 单价：950000元"},
+        ],
+    })
+    ctx_ctr = ExtractionContext(doc_ctr, "proc.contract-notice@0.2.0")
+    t_sp = NoticeInvariantSpec.verify_quote_span(doc_ctr, "某设备采购合同公告")
+    a_sp = NoticeInvariantSpec.verify_quote_span(doc_ctr, "10012194.9元")
+    n_sp = NoticeInvariantSpec.verify_quote_span(doc_ctr, "服务器")
+    p_sp = NoticeInvariantSpec.verify_quote_span(doc_ctr, "950000元")
+    u_sp = NoticeInvariantSpec.verify_quote_span(doc_ctr, "台")
+    assert all(x is not None for x in (t_sp, a_sp, n_sp, p_sp, u_sp))
+    composed_ctr = {
+        "id": "ntc_" + "H" * 26,
+        "notice_type": "contract",
+        "title": ctx_ctr.text(t_sp, method="rule"),
+        "contract": {
+            "amount": {"value": "10012194.9", "currency": "CNY", "raw": a_sp.text, "prov": ctx_ctr.prov(a_sp, 0.9, method="rule")},
+            "items": [{
+                "name": ctx_ctr.text(n_sp, method="rule"),
+                "unit_price": {"value": "950000", "currency": "CNY", "raw": p_sp.text, "prov": ctx_ctr.prov(p_sp, 0.9, method="rule")},
+                "unit_price_unit": ctx_ctr.text(u_sp, method="rule"),
+            }],
+        },
+        "lots": [{
+            "lot_key": "1",
+            "items": [{
+                "name": ctx_ctr.text(n_sp, method="rule"),
+                "unit_price": {"value": "950000", "currency": "CNY", "raw": p_sp.text, "prov": ctx_ctr.prov(p_sp, 0.9, method="rule")},
+                "unit_price_unit": ctx_ctr.text(u_sp, method="rule"),
+            }],
+        }],
+    }
+    full_ctr = {
+        "notice_type": "contract",
+        "budget": {"value": "10012194.9", "currency": "CNY", "raw": a_sp.text, "prov": ctx_ctr.prov(a_sp, 0.88, method="model")},
+        "lots": [{
+            "lot_key": "1",
+            "items": [{
+                "name": ctx_ctr.text(n_sp, method="model"),
+                "unit_price": {"value": "950000", "currency": "CNY", "raw": p_sp.text, "prov": ctx_ctr.prov(p_sp, 0.88, method="model")},
+                "unit_price_unit": ctx_ctr.text(u_sp, method="model"),
+            }],
+        }],
+    }
+    cleaner._apply_full_notice_overlay(composed_ctr, full_ctr)
+    assert "budget" not in composed_ctr
+    assert "items" not in composed_ctr["lots"][0]

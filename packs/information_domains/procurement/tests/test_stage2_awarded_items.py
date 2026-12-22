@@ -37,6 +37,13 @@ def test_spec_filter_rejects_stage0b_noise_and_preserves_real_skus() -> None:
         "国产化改造升级",
         "/",
         "无",
+        "核心产品为：交换机4。",
+        "承诺提供的服务符合兰溪市规定",
+        "设计施工总承包",
+        "货物",
+        "机房UPS电池备电服务",
+        "现有存储、虚拟化设备清单中光纤交换机",
+        "X线球管为GE公司生产的球管（型号：2216500/D2801A）",
     ]
     for sample in noise_samples:
         assert not is_valid_model_or_spec(sample, is_model=True), f"expected model reject: {sample}"
@@ -53,6 +60,11 @@ def test_spec_filter_rejects_stage0b_noise_and_preserves_real_skus() -> None:
         "400克",
         "全生物降解地膜",
         "10 条/盒",
+        "无级变速：0-15000/min",
+        "10kVA塔式在线式UPS",
+        "35kV",
+        "2216500/D2801A",
+        "SN3000B FC Switch",
     ]
     for sample in valid_models:
         assert is_valid_model_or_spec(sample, is_model=True), f"expected model valid: {sample}"
