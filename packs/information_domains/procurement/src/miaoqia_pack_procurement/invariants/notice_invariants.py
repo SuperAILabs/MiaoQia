@@ -146,9 +146,8 @@ class NoticeInvariantSpec:
     ) -> list[str]:
         """Drop corrupt lot-level and notice-level ``max_price`` values exceeding ``budget * 1.2``."""
         repairs: list[str] = []
-        for idx, lot in enumerate(fact.get("lots") or ()):
-            if not isinstance(lot, dict):
-                continue
+        lots = [lot for lot in (fact.get("lots") or ()) if isinstance(lot, dict)]
+        for idx, lot in enumerate(lots):
             l_bgt = _cny_money_decimal(lot.get("budget"))
             l_mp = _cny_money_decimal(lot.get("max_price"))
             code = cls.check_max_price_vs_budget(l_bgt, l_mp, ratio_limit=ratio_limit)
@@ -157,10 +156,68 @@ class NoticeInvariantSpec:
                 lk = str(lot.get("lot_key") or idx + 1)
                 repairs.append(f"dropped_lot_max_price:{lk}:{code}")
 
-        n_bgt = _cny_money_decimal(fact.get("budget"))
+        # Compute effective budget: prefer top-level, else sum non-"all" lot budgets (mirrors projection).
+        eff_bgt = _cny_money_decimal(fact.get("budget"))
+        if eff_bgt is None:
+            real_lots = [lot for lot in lots if lot.get("lot_key") != "all"]
+            lot_bgts: list[Decimal] = []
+            all_valid = bool(real_lots)
+            for lot in real_lots:
+                lb = _cny_money_decimal(lot.get("budget"))
+                if lb is None:
+                    all_valid = False
+                    break
+                lot_bgts.append(lb)
+            if all_valid and lot_bgts:
+                eff_bgt = sum(lot_bgts, Decimal(0))
+
         n_mp = _cny_money_decimal(fact.get("max_price"))
-        code = cls.check_max_price_vs_budget(n_bgt, n_mp, ratio_limit=ratio_limit)
+        code = cls.check_max_price_vs_budget(eff_bgt, n_mp, ratio_limit=ratio_limit)
         if code is not None:
             fact.pop("max_price", None)
             repairs.append(f"dropped_notice_max_price:{code}")
+
+        # Lot-sum ceiling check when effective budget exists and top-level max_price is absent.
+        if eff_bgt is not None and fact.get("max_price") is None:
+            # Pass (a): drop individual unbudgeted lot max_price exceeding notice effective budget.
+            for idx, lot in enumerate(lots):
+                if lot.get("lot_key") == "all" or lot.get("budget") is not None:
+                    continue
+                l_mp = _cny_money_decimal(lot.get("max_price"))
+                if l_mp is None:
+                    continue
+                l_code = cls.check_max_price_vs_budget(eff_bgt, l_mp, ratio_limit=ratio_limit)
+                if l_code is not None:
+                    lot.pop("max_price", None)
+                    lk = str(lot.get("lot_key") or idx + 1)
+                    repairs.append(f"dropped_lot_max_price_vs_notice_budget:{lk}:{l_code}")
+
+            # Pass (b): detect summary/total-row double-count or excessive multi-lot max_price sum.
+            def _remaining_lot_mps() -> list[tuple[int, dict[str, Any], Decimal]]:
+                out: list[tuple[int, dict[str, Any], Decimal]] = []
+                for idx, lot in enumerate(lots):
+                    if lot.get("lot_key") == "all":
+                        continue
+                    l_mp = _cny_money_decimal(lot.get("max_price"))
+                    if l_mp is not None:
+                        out.append((idx, lot, l_mp))
+                return out
+
+            rem_mps = _remaining_lot_mps()
+            if len(rem_mps) >= 2 and sum((x[2] for x in rem_mps), Decimal(0)) > eff_bgt * ratio_limit:
+                bgt_tol = max(Decimal("1"), eff_bgt * Decimal("0.02"))
+                total_mp = sum((x[2] for x in rem_mps), Decimal(0))
+                for idx, lot, l_mp in list(rem_mps):
+                    if abs(l_mp - eff_bgt) <= bgt_tol and (total_mp - l_mp) <= eff_bgt * Decimal("1.05"):
+                        lot.pop("max_price", None)
+                        lk = str(lot.get("lot_key") or idx + 1)
+                        repairs.append(f"dropped_lot_summary_max_price_dup:{lk}")
+                        total_mp -= l_mp
+                        break
+                rem_mps = _remaining_lot_mps()
+                if len(rem_mps) >= 2 and sum((x[2] for x in rem_mps), Decimal(0)) > eff_bgt * ratio_limit:
+                    for idx, lot, _ in rem_mps:
+                        lot.pop("max_price", None)
+                        lk = str(lot.get("lot_key") or idx + 1)
+                        repairs.append(f"dropped_lot_max_price_sum_exceeds_budget:{lk}")
         return repairs

@@ -147,3 +147,74 @@ def test_queries_short_english_sku_boundary_excludes_model_prefix():
     assert "q.model_norm" not in sql
     assert "q.model_raw" not in sql
     assert "q.spec_raw" not in sql
+
+
+def test_w2c2b_lot_sum_ceiling_and_sku_center_suffix():
+    from miaoqia.sdk.sku_hygiene import is_org_name_column_shift
+    from miaoqia_pack_procurement.invariants import NoticeInvariantSpec
+
+    # 1. Summary/total lot row double-count: [188679.25, 188679.24, 377358.49] vs budget 377358.49
+    fact_dup = {
+        "budget": {"value": "377358.49", "currency": "CNY"},
+        "lots": [
+            {"lot_key": "1", "max_price": {"value": "188679.25", "currency": "CNY"}},
+            {"lot_key": "2", "max_price": {"value": "188679.24", "currency": "CNY"}},
+            {"lot_key": "3", "max_price": {"value": "377358.49", "currency": "CNY"}},
+        ],
+    }
+    rep_dup = NoticeInvariantSpec.enforce_notice_money_invariants(fact_dup)
+    assert "dropped_lot_summary_max_price_dup:3" in rep_dup
+    assert "max_price" not in fact_dup["lots"][2]
+    assert fact_dup["lots"][0]["max_price"]["value"] == "188679.25"
+    assert fact_dup["lots"][1]["max_price"]["value"] == "188679.24"
+
+    # 2. Top-level max_price exceeding single-lot budget sum (e.g. snp_01M86JA17)
+    fact_lot_bgt = {
+        "max_price": {"value": "3623900", "currency": "CNY"},
+        "lots": [{"lot_key": "3", "budget": {"value": "165100", "currency": "CNY"}}],
+    }
+    rep_lb = NoticeInvariantSpec.enforce_notice_money_invariants(fact_lot_bgt)
+    assert any(r.startswith("dropped_notice_max_price:") for r in rep_lb)
+    assert "max_price" not in fact_lot_bgt
+
+    # 3. Excessive multi-lot sum with no summary match drops all lot max_price
+    fact_excess = {
+        "budget": {"value": "100000", "currency": "CNY"},
+        "lots": [
+            {"lot_key": "1", "max_price": {"value": "70000", "currency": "CNY"}},
+            {"lot_key": "2", "max_price": {"value": "80000", "currency": "CNY"}},
+        ],
+    }
+    rep_ex = NoticeInvariantSpec.enforce_notice_money_invariants(fact_excess)
+    assert "dropped_lot_max_price_sum_exceeds_budget:1" in rep_ex
+    assert "dropped_lot_max_price_sum_exceeds_budget:2" in rep_ex
+    assert "max_price" not in fact_excess["lots"][0] and "max_price" not in fact_excess["lots"][1]
+
+    # 4. sku_hygiene: institutional centers rejected; machining/surgical centers preserved
+    assert is_org_name_column_shift("上海铂仕医疗科技有限公司") is True
+    assert is_org_name_column_shift("警察局") is True
+    assert is_org_name_column_shift("某市疾控中心") is True
+    assert is_org_name_column_shift("高速高精五轴联动加工中心") is False
+    assert is_org_name_column_shift("骨科微创手术中心") is False
+    assert is_org_name_column_shift("AI多模态资源中心") is False
+
+
+def test_w2c2b_tender_notice_extracts_caigou_xiangmu_yusuan():
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia_pack_procurement.extractors.tender_notice import TenderNoticeExtractor
+
+    doc = Document({
+        "snapshot_ref": "snp_01TEST00000000000000000001",
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "level": 1, "text": "某卫生院医疗设备采购项目公开招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：某市卫生院"},
+            {"index": 2, "kind": "paragraph", "text": "4、采购项目预算：960000元（其中包1：449600元 包2：510400元）"},
+        ],
+    })
+    ext = TenderNoticeExtractor()
+    ctx = ExtractionContext(doc, f"proc.tender-notice@{ext.version}")
+    res = ext.extract(doc, ctx)
+    assert len(res.facts) == 1
+    assert res.facts[0]["budget"]["value"] == "960000"

@@ -352,15 +352,26 @@ def diagnose_ambiguities(doc: Document, rule_fact: Mapping[str, Any]) -> list[st
         str(b.get("text") or "") for b in doc.blocks if isinstance(b, dict) and b.get("kind") != "table"
     )
     lots = [lt for lt in (rule_fact.get("lots") or ()) if isinstance(lt, Mapping)]
+    real_lots = [lt for lt in lots if lt.get("lot_key") != "all"]
     bgt = _has_cny_money(rule_fact.get("budget"))
+    eff_bgt = bgt
+    if eff_bgt is None and real_lots:
+        lb_vals = [_has_cny_money(lt.get("budget")) for lt in real_lots]
+        if all(v is not None for v in lb_vals):
+            eff_bgt = sum((v for v in lb_vals if v is not None), Decimal(0))
     mp = _has_cny_money(rule_fact.get("max_price"))
+    eff_mp = mp
+    if eff_mp is None and real_lots:
+        lm_vals = [_has_cny_money(lt.get("max_price")) for lt in real_lots]
+        if all(v is not None for v in lm_vals):
+            eff_mp = sum((v for v in lm_vals if v is not None), Decimal(0))
     lot_mp_violation = any(
         NoticeInvariantSpec.check_max_price_vs_budget(_has_cny_money(lt.get("budget")), _has_cny_money(lt.get("max_price"))) is not None
         for lt in lots
     )
     amount_text = f"{title}\n{doc_text}"
     if (
-        NoticeInvariantSpec.check_max_price_vs_budget(bgt, mp) is not None
+        NoticeInvariantSpec.check_max_price_vs_budget(eff_bgt, eff_mp) is not None
         or lot_mp_violation
         or any(tok in amount_text for tok in ("总投资", "特许经营", "PPP"))
     ):
@@ -869,6 +880,10 @@ class ProcurementEnrichmentCleaner:
                 continue
             composed[field_name] = copy.deepcopy(ov_val)
             applied.append(field_name)
+
+        inv_repairs = NoticeInvariantSpec.enforce_notice_money_invariants(composed)
+        if inv_repairs:
+            applied.extend(inv_repairs)
 
         return applied, blocked_tier_a
 

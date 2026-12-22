@@ -90,10 +90,15 @@ def compose(
     applied: list[str] = []
     blocked_tier_a: list[str] = []
 
-    for ov in overlay_facts_list:
-        if not isinstance(ov, Mapping):
-            continue
-        ov_applied, ov_blocked = cleaner_port.apply_overlay(composed, ov, ambiguities=ambiguities)
+    if overlay_facts_list:
+        for ov in overlay_facts_list:
+            if not isinstance(ov, Mapping):
+                continue
+            ov_applied, ov_blocked = cleaner_port.apply_overlay(composed, ov, ambiguities=ambiguities)
+            applied.extend(ov_applied)
+            blocked_tier_a.extend(ov_blocked)
+    else:
+        ov_applied, ov_blocked = cleaner_port.apply_overlay(composed, {}, ambiguities=ambiguities)
         applied.extend(ov_applied)
         blocked_tier_a.extend(ov_blocked)
 
@@ -559,6 +564,22 @@ def run_micro_arbitration_v3(
                 """),
                 {"sid": sid},
             ).mappings().first()
+            if rule_rev is None:
+                # Fallback for legacy proc.llm-cleaner@* snapshots that never matched a deterministic rule heading.
+                rule_rev = conn.execute(
+                    text("""
+                        SELECT id, pack_id, pack_version, extractor, facts
+                        FROM public.evd_extraction_revisions
+                        WHERE snapshot_id = :sid
+                          AND extractor NOT LIKE 'proc.overlay-v3.%'
+                          AND extractor NOT LIKE '%.overlay-v3@%'
+                          AND extractor NOT LIKE 'proc.retract.%'
+                          AND jsonb_array_length(facts) > 0
+                        ORDER BY created_at DESC, id DESC
+                        LIMIT 1
+                    """),
+                    {"sid": sid},
+                ).mappings().first()
             if rule_rev is None:
                 continue
             existing_evs = _load_snapshot_evidence_records(conn, sid)

@@ -31,7 +31,7 @@ def test_tender_notice_kv_table_filters_schedule_url_and_submission_slots():
     """
     doc = Document(html_to_document(html, snapshot_ref="snp_01J00000000000000000000077"))
     extractor = TenderNoticeExtractor()
-    assert extractor.version == "0.5.28"
+    assert extractor.version == "0.5.29"
     assert extractor.applies(doc, {}) is True
     ctx = ExtractionContext(doc, f"{extractor.id}@{extractor.version}")
     res = extractor.extract(doc, ctx)

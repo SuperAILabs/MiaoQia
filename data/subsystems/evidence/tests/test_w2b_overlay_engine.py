@@ -680,3 +680,134 @@ def test_w2c_bug2_bug3_bug4_regressions(pg_factory, tmp_path):
         assert eff_ext.startswith("proc.overlay-v3.") and eff_ext.endswith("@3.0.0")
         assert eff_facts[0]["lots"][0]["conditions"]["sme_policy"]["value"] == "专门面向中小企业采购"
     evd_db.close()
+
+
+def test_w2c2b_compose_empty_overlay_and_legacy_llm_fallback(pg_factory, tmp_path):
+    """compose() enforces NoticeInvariantSpec even with empty overlays, and v3 falls back to legacy LLM revs."""
+    evd_dsns = pg_factory()
+    db.migrate(evd_dsns["owner"], EVD_MIGRATIONS)
+    evd_db = db.Database(evd_dsns["owner"])
+    store = FilesystemObjectStore(tmp_path / "obj")
+    doc_dict = {
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [{
+            "index": 0,
+            "kind": "paragraph",
+            "text": "某软件服务项目 采购估算金额为 154000元（含税）。最高响应限价为145283.02万元（不含税）。",
+        }],
+    }
+    import hashlib
+
+    raw_doc = json.dumps(doc_dict, ensure_ascii=False).encode("utf-8")
+    doc_sha = hashlib.sha256(raw_doc).hexdigest()
+    doc_ref = f"normalized/doc/html/1.0.0/{doc_sha}.json"
+    store.put(doc_ref, raw_doc)
+    raw_ref = f"raw/{doc_sha}"
+    store.put(raw_ref, raw_doc)
+    sid = "snp_" + "9" * 26
+    doc = Document({**doc_dict, "snapshot_ref": sid})
+    ctx = ExtractionContext(doc, "proc.llm-cleaner@0.6.0")
+    t_sp = NoticeInvariantSpec.verify_quote_span(doc, "某软件服务项目")
+    b_sp = NoticeInvariantSpec.verify_quote_span(doc, "154000元")
+    m_sp = NoticeInvariantSpec.verify_quote_span(doc, "145283.02万元")
+    assert t_sp is not None and b_sp is not None and m_sp is not None
+    legacy_fact = {
+        "id": "ntc_" + "9" * 26,
+        "notice_type": "tender",
+        "title": ctx.text(t_sp, method="model"),
+        "budget": {"value": "154000", "currency": "CNY", "raw": b_sp.text, "prov": ctx.prov(b_sp, 0.85, method="model")},
+        "max_price": {"value": "1452830200", "currency": "CNY", "raw": m_sp.text, "prov": ctx.prov(m_sp, 0.85, method="model")},
+        "procurement_category": "services",
+        "subject_categories": [{
+            "category": {"scheme": "miaoqia.procurement.subject", "scheme_version": "0.1.0", "code": "it_software"},
+            "source_field": "/title/value",
+            "prov": ctx.prov(t_sp, 0.85, method="model"),
+        }],
+    }
+
+    # 1. Pure compose() with empty overlay still drops corrupt max_price > budget * 1.2
+    cleaner = evd_packs.load_enrichment_cleaner(PACKS)
+    assert cleaner is not None
+    comp = overlay_composer.compose(
+        doc,
+        legacy_fact,
+        [],
+        cleaner_port=cleaner,
+        rule_evidence=ctx.evidence,
+    )
+    assert comp.fell_back_to_rule is False, comp.validation_errors
+    assert "max_price" not in comp.composed_fact
+    assert any(r.startswith("dropped_notice_max_price:") for r in comp.applied_fields)
+
+    # 2. run_micro_arbitration_v3 falls back to proc.llm-cleaner@0.6.0 when no rule revision exists
+    with reqctx.use(reqctx.service("evidence")), evd_db.tx() as conn:
+        conn.execute(
+            text("""
+                INSERT INTO evd_snapshots
+                    (id, seq, source_id, source_key, normalized_hash, raw_sha256, artifact_ref, document_ref,
+                     media_type, pipeline_version, rights_tags, observed_at)
+                VALUES
+                    (:id, 1, 'test-src', 'k9', :nh, :nh, :aref, :dref,
+                     'text/html', 'doc.html@1.0.0', '["public"]'::jsonb, now())
+            """),
+            {"id": sid, "nh": f"sha256:{doc_sha}", "aref": raw_ref, "dref": doc_ref},
+        )
+        conn.execute(
+            text("""
+                INSERT INTO evd_extraction_revisions
+                    (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
+                VALUES
+                    (:id, :sid, 'proc.llm-cleaner@0.6.0', 'INF-PROC', '0.1.0', CAST(:facts AS jsonb), 'ok', '[]'::jsonb)
+            """),
+            {"id": "exr_" + "9" * 26, "sid": sid, "facts": json.dumps([legacy_fact], ensure_ascii=False)},
+        )
+        for ev_id, ev_rec in ctx.evidence.items():
+            conn.execute(
+                text("""
+                    INSERT INTO evd_evidence_refs
+                        (id, snapshot_id, pipeline_version, locator, quote_hash)
+                    VALUES
+                        (:id, :sid, 'doc.html@1.0.0', CAST(:loc AS jsonb), :qh)
+                """),
+                {
+                    "id": ev_id,
+                    "sid": sid,
+                    "loc": json.dumps(ev_rec["locator"], ensure_ascii=False),
+                    "qh": str(ev_rec["quote_hash"]),
+                },
+            )
+
+    class _EmptyAmountProposer:
+        model = "gpt-6.1-terra"
+
+        def stream_structured(self, *, instructions, input_text, text_format, reasoning_effort):
+            return (
+                AmountAndLotOutcomeMicroSchema(amount_role_decisions=[], lot_outcomes=[]),
+                {"input_tokens": 50, "output_tokens": 20, "reasoning_tokens": 0},
+                10,
+                None,
+            )
+
+    with reqctx.use(reqctx.service("evidence")):
+        res = overlay_composer.run_micro_arbitration_v3(
+            evd_db, store, PACKS, _EmptyAmountProposer(),
+            snapshot_ids=[sid],
+            kinds_override=["amount_and_lot_outcome"],
+            daily_token_budget=1000,
+            reserve_tokens_per_call=200,
+        )
+    assert res["scanned"] == 1
+    assert res["overlays_persisted"] == 1, res
+    assert res["heads_updated"] == 1
+    with psycopg.connect(evd_dsns["owner"]) as conn:
+        eff_rev = conn.execute(
+            "SELECT effective_revision_id FROM evd_snapshot_heads WHERE snapshot_id = %s",
+            (sid,),
+        ).fetchone()[0]
+        eff_facts = conn.execute(
+            "SELECT facts FROM evd_extraction_revisions WHERE id = %s",
+            (eff_rev,),
+        ).fetchone()[0]
+        assert "max_price" not in eff_facts[0]
+    evd_db.close()

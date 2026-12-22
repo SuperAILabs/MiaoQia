@@ -76,7 +76,7 @@ NOTICE_CODE_LABELS = ["招标编号", "项目编号", "采购编号"]
 TIER1_BUDGET_LABELS = [
     "本次招标建安工程造价", "本次招标预算金额", "本次招标预算", "本次招标估算价", "本次招标概算",
     "本次采购预算", "本标段概算投资", "标段概算投资",
-    "含税采购预算金额", "不含税采购预算金额", "采购预算金额", "招标预算金额", "项目预算金额",
+    "含税采购预算金额", "不含税采购预算金额", "采购项目预算", "采购预算金额", "招标预算金额", "项目预算金额",
     "预算总金额", "预算金额", "采购预算", "项目预算", "预算价", "发包价",
     "预估含税总金额", "预估不含税总金额",
     "合同估算价", "招标估算价", "招标建安工程造价",
@@ -194,7 +194,7 @@ def _extract_money_or_multi_lot(ctx: ExtractionContext, span: Span, default_unit
 
 class TenderNoticeExtractor:
     id = "proc.tender-notice"
-    version = "0.5.28"
+    version = "0.5.29"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:
