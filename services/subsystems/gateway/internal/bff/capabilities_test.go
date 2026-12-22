@@ -272,8 +272,12 @@ func TestCapabilitiesNoBearerDoesNotPoisonCache(t *testing.T) {
 func TestWarmupCapabilitiesAndStaleFallback(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	var failRead atomic.Bool
+	var sawValidServiceCtx atomic.Bool
 	caps := &stubCapReader{
-		fn: func(context.Context) (*api.CapabilitiesSnapshot, error) {
+		fn: func(ctx context.Context) (*api.CapabilitiesSnapshot, error) {
+			if rc, ok := reqctx.From(ctx); ok && rc.Validate() == nil && rc.Principal.Kind == "service" {
+				sawValidServiceCtx.Store(true)
+			}
 			if failRead.Load() {
 				return nil, errors.New("data-api timeout")
 			}
@@ -292,6 +296,9 @@ func TestWarmupCapabilitiesAndStaleFallback(t *testing.T) {
 	}
 	if err := svc.WarmupCapabilities(context.Background()); err != nil {
 		t.Fatalf("WarmupCapabilities failed: %v", err)
+	}
+	if !sawValidServiceCtx.Load() {
+		t.Fatal("expected WarmupCapabilities to attach a valid service reqctx when missing")
 	}
 	failRead.Store(true)
 	userCtx := reqctx.With(api.WithForwardedAuth(context.Background(), "Bearer tok-1"), reqctx.Context{

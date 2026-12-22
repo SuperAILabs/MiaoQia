@@ -440,7 +440,11 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 	query := buildPublicBoolQuery(q, defaultNoticeKind, srcFilter)
 	size := maxPublicCandidates
 	if pageSize > 0 {
-		size = min(maxPublicCandidates, max(pageSize*2, 64))
+		if groupBy == api.PublicGroupByProject {
+			size = min(maxPublicCandidates, max(pageSize+16, 40))
+		} else {
+			size = min(maxPublicCandidates, max(pageSize*2, 64))
+		}
 	}
 	if groupBy == api.PublicGroupByProject {
 		size = min(size, maxCollapseWindow-from)

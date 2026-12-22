@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/superailabs/miaoqia/services/contracts/publicspec"
+	"github.com/superailabs/miaoqia/services/kernel/reqctx"
 	"github.com/superailabs/miaoqia/services/subsystems/gateway/api"
 )
 
@@ -212,6 +213,12 @@ func (s *Service) GetCapabilities(ctx context.Context) (*CapabilitiesView, error
 func (s *Service) WarmupCapabilities(ctx context.Context) error {
 	if s.Capabilities == nil {
 		return nil
+	}
+	if _, ok := reqctx.From(ctx); !ok {
+		ctx = reqctx.With(ctx, reqctx.Context{
+			Principal: reqctx.Principal{ID: "svc:gateway", Kind: "service"},
+			Purpose:   "background",
+		})
 	}
 	snap, err := s.Capabilities.ReadCapabilities(ctx)
 	if err != nil || snap == nil {
