@@ -2160,6 +2160,9 @@ def check_inv06_rights_access_and_watches(
     opensearch_url: str | None = None,
     opensearch_index: str = "mq-public-procurement-current",
     opensearch_ssl: ssl.SSLContext | None = None,
+    gateway_url: str | None = None,
+    bearer: str | None = None,
+    gateway_ssl: ssl.SSLContext | None = None,
 ) -> dict[str, Any]:
     """INV-06 (P0): Zero revoked/staged source leaks, clean deferred_access_review discovery, zero stale watches."""
     _active_sources, staged_sources = load_source_catalog_sets(packs_dir)
@@ -2251,7 +2254,72 @@ def check_inv06_rights_access_and_watches(
                 if not probes.get("recheck_after"):
                     discovery_violations.append({"portal_id": pid, "issue": "missing recheck_after"})
 
-    passed = not leaked_os_sources and not leaked_aiq_sources and not stale_watches and not discovery_violations
+    direct_read_403_leaks: list[dict[str, Any]] = []
+    direct_read_probed = 0
+    if gateway_url and bearer and dom_db is not None and forbidden_sources:
+        gw_base = gateway_url.rstrip("/")
+        gw_headers = {"Authorization": f"Bearer {bearer}"}
+        samples_to_probe: list[tuple[str, str, str | None, str | None]] = []
+        with reqctx.use(reqctx.service("detection")), dom_db.tx() as dconn:
+            dconn.execute(text("SET TRANSACTION READ ONLY"))
+            for sid in forbidden_sources:
+                if len(samples_to_probe) >= 5:
+                    break
+                row = dconn.execute(
+                    text("""
+                        SELECT n.fact_id, n.project_id,
+                               v.content->'title'->'prov'->>'evidence_ref' AS title_ev
+                        FROM dom_proc_notices_current n
+                        JOIN dom_fact_versions v ON v.fact_id = n.fact_id AND v.version = n.current_version
+                        WHERE n.source_id = :sid
+                        ORDER BY n.published_at DESC NULLS LAST
+                        LIMIT 1
+                    """),
+                    {"sid": sid},
+                ).first()
+                if row is not None:
+                    samples_to_probe.append((sid, str(row[0]), row[1], row[2]))
+        for sid, fid, pid, ev_id in samples_to_probe:
+            direct_read_probed += 1
+            st_n, body_n = http_json("GET", f"{gw_base}/v1/notices/{fid}", headers=gw_headers, ssl_context=gateway_ssl)
+            code_n = body_n.get("code") if isinstance(body_n, dict) else None
+            if st_n != 403 or code_n != "source_rights_denied":
+                direct_read_403_leaks.append({"source_id": sid, "endpoint": f"/v1/notices/{fid}", "status": st_n, "code": code_n})
+            if ev_id and isinstance(ev_id, str) and ev_id.startswith("ev_"):
+                st_e, body_e = http_json("GET", f"{gw_base}/v1/evidence/{ev_id}", headers=gw_headers, ssl_context=gateway_ssl)
+                code_e = body_e.get("code") if isinstance(body_e, dict) else None
+                if st_e != 403 or code_e != "source_rights_denied":
+                    direct_read_403_leaks.append({"source_id": sid, "endpoint": f"/v1/evidence/{ev_id}", "status": st_e, "code": code_e})
+                st_b, body_b = http_json(
+                    "POST",
+                    f"{gw_base}/v1/evidence/resolve",
+                    payload={"evidence_ids": [ev_id]},
+                    headers=gw_headers,
+                    ssl_context=gateway_ssl,
+                )
+                items_b = body_b.get("items") if isinstance(body_b, dict) else None
+                first_b = items_b[0] if isinstance(items_b, list) and items_b else {}
+                if st_b != 200 or first_b.get("status") != "forbidden" or first_b.get("reason_code") != "source_rights_denied":
+                    direct_read_403_leaks.append({
+                        "source_id": sid,
+                        "endpoint": "/v1/evidence/resolve",
+                        "status": st_b,
+                        "item_status": first_b.get("status"),
+                        "reason_code": first_b.get("reason_code"),
+                    })
+            if pid and isinstance(pid, str) and pid.startswith("pp_"):
+                st_p, body_p = http_json("GET", f"{gw_base}/v1/objects/{pid}", headers=gw_headers, ssl_context=gateway_ssl)
+                code_p = body_p.get("code") if isinstance(body_p, dict) else None
+                if st_p != 403 or code_p != "source_rights_denied":
+                    direct_read_403_leaks.append({"source_id": sid, "endpoint": f"/v1/objects/{pid}", "status": st_p, "code": code_p})
+
+    passed = (
+        not leaked_os_sources
+        and not leaked_aiq_sources
+        and not stale_watches
+        and not discovery_violations
+        and not direct_read_403_leaks
+    )
     return {
         "id": "INV-06",
         "severity": "P0",
@@ -2264,12 +2332,15 @@ def check_inv06_rights_access_and_watches(
             "stale_test_watches": len(stale_watches),
             "deferred_access_review_portals": deferred_count,
             "discovery_violations": len(discovery_violations),
+            "direct_read_probed_sources": direct_read_probed,
+            "direct_read_403_leaks": len(direct_read_403_leaks),
         },
         "samples": {
             "leaked_os_sources": leaked_os_sources,
             "leaked_award_item_quotes_sources": leaked_aiq_sources,
             "stale_watches": stale_watches,
             "discovery_violations": discovery_violations[:20],
+            "direct_read_403_leaks": direct_read_403_leaks[:20],
         },
     }
 
@@ -5026,6 +5097,9 @@ def run_invariant_gate(
                     opensearch_url=opensearch_url,
                     opensearch_index=opensearch_index,
                     opensearch_ssl=opensearch_ssl,
+                    gateway_url=gateway_url,
+                    bearer=_fresh_bearer(),
+                    gateway_ssl=gateway_ssl,
                 ),
                 check_inv07_parity_replay_and_smoke(
                     dom_db,

@@ -510,6 +510,26 @@ def _public_organization(bind, admit):
 
 def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_public_organizations=None, org_profiles=None, capabilities=None):
     """Authorize a frozen fact DTO or a fixed evidence handle, then confirm before sending."""
+    _raw_admit = admit
+    _read_authz = (
+        getattr(_raw_admit, "__self__", None)
+        if isinstance(getattr(_raw_admit, "__self__", None), ReadAuthorization)
+        and getattr(_raw_admit, "__func__", None) is ReadAuthorization.prepare
+        else None
+    )
+    excluded_sources = load_default_excluded_sources(
+        capabilities.packs_dir if capabilities is not None else None
+    )
+
+    def _admit_checked(operation, groups, deadline):
+        if excluded_sources and groups:
+            for g in groups:
+                sid = g.get("source_id") if isinstance(g, dict) else getattr(g, "source_id", None)
+                if sid and sid in excluded_sources:
+                    raise PermissionError(f"source excluded: {sid}")
+        return _raw_admit(operation, groups, deadline)
+
+    admit = _admit_checked
 
     def prepare_fact(operation, select, dto, deadline):
         try:
@@ -968,13 +988,6 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             raise Problem(503)
         return (read_res, admitted_groups), source_confirmation
 
-    _read_authz = (
-        getattr(admit, "__self__", None)
-        if isinstance(getattr(admit, "__self__", None), ReadAuthorization)
-        and getattr(admit, "__func__", None) is ReadAuthorization.prepare
-        else None
-    )
-
     def _admit_sources_batched(
         operation: str,
         candidate_sources: set[str],
@@ -982,14 +995,25 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         *,
         current_verified: bool = False,
     ) -> tuple[dict[str, bool], list]:
-        if _read_authz is not None:
-            return _read_authz.prepare_subset(
-                operation, candidate_sources, deadline, check_current=not current_verified,
-            )
         if not candidate_sources:
             return {}, []
+        excluded_map: dict[str, bool] = {}
+        if excluded_sources:
+            excluded_hit = candidate_sources & excluded_sources
+            if excluded_hit:
+                excluded_map = {sid: False for sid in excluded_hit}
+                candidate_sources = candidate_sources - excluded_hit
+                if not candidate_sources:
+                    return excluded_map, []
+        if _read_authz is not None:
+            admit_map, fns = _read_authz.prepare_subset(
+                operation, candidate_sources, deadline, check_current=not current_verified,
+            )
+            if excluded_map:
+                admit_map = {**excluded_map, **admit_map}
+            return admit_map, fns
         ordered = sorted(candidate_sources)
-        admit_map: dict[str, bool] = {}
+        admit_map: dict[str, bool] = dict(excluded_map)
         fns: list = []
         for start in range(0, len(ordered), _MAX_RIGHTS_INPUTS):
             chunk_sids = ordered[start:start + _MAX_RIGHTS_INPUTS]

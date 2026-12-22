@@ -3510,3 +3510,91 @@ def test_inv09_same_notice_award_conservation(gate_dbs):
         assert [v["fact_id"] for v in bad_hits] == [bad_fid]
     finally:
         dom_db.close()
+
+
+def test_w41_inv06_direct_read_403_gate(tmp_path):
+    """W4-1: INV-06 must probe direct-read gateway routes for forbidden sources and fail on any non-403 leak."""
+    from miaoqia.runtime_data.invariant_gate import check_inv06_rights_access_and_watches
+
+    pack_dir = tmp_path / "information_domains" / "procurement"
+    pack_dir.mkdir(parents=True)
+    (pack_dir / "sources.yaml").write_text(
+        "sources:\n  - source_id: staged-src\n    admission: staged\n",
+        encoding="utf-8",
+    )
+
+    class _FakeResult:
+        def __init__(self, row):
+            self._row = row
+
+        def first(self):
+            return self._row
+
+        def all(self):
+            return []
+
+    class _FakeConn:
+        def execute(self, stmt, params=None):
+            s = str(stmt)
+            if "FROM dom_proc_notices_current" in s:
+                return _FakeResult(("ntc_01W41000000000000000000001", "pp_01W41000000000000000000001", "ev_01W41000000000000000000001"))
+            return _FakeResult(None)
+
+    class _FakeTx:
+        def __enter__(self):
+            return _FakeConn()
+
+        def __exit__(self, *args):
+            return False
+
+    class _FakeDB:
+        def tx(self):
+            return _FakeTx()
+
+    state = {"leak": False}
+
+    class _GWHandler(BaseHTTPRequestHandler):
+        def _send(self, code, payload):
+            body = json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if state["leak"] and self.path.startswith("/v1/notices/"):
+                self._send(200, {"notice_id": "leaked"})
+            else:
+                self._send(403, {"code": "source_rights_denied"})
+
+        def do_POST(self):
+            if self.path == "/v1/evidence/resolve":
+                length = int(self.headers.get("Content-Length") or "0")
+                _ = self.rfile.read(length)
+                self._send(200, {"items": [{"evidence_id": "ev_01W41000000000000000000001", "status": "forbidden", "reason_code": "source_rights_denied"}]})
+            else:
+                self._send(404, {})
+
+        def log_message(self, *_args):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _GWHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        gw_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        res_ok = check_inv06_rights_access_and_watches(packs_dir=tmp_path, dom_db=_FakeDB(), gateway_url=gw_url, bearer="tok")
+        assert res_ok["status"] == "PASS"
+        assert res_ok["metrics"]["direct_read_probed_sources"] == 1
+        assert res_ok["metrics"]["direct_read_403_leaks"] == 0
+
+        state["leak"] = True
+        res_bad = check_inv06_rights_access_and_watches(packs_dir=tmp_path, dom_db=_FakeDB(), gateway_url=gw_url, bearer="tok")
+        assert res_bad["status"] == "FAIL"
+        assert res_bad["metrics"]["direct_read_403_leaks"] == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=5)
+

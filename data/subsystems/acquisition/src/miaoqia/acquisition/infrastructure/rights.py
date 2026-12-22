@@ -118,8 +118,11 @@ class Snapshot:
         if source_ids is not None:
             targets = sorted(set(str(s) for s in source_ids if s))
             if not targets:
+                revoked = int(self.conn.execute(
+                    text("SELECT COUNT(*)::bigint FROM acq_rights.public_source_state WHERE revoked = true")
+                ).scalar_one())
                 return {
-                    "revoked": 0,
+                    "revoked": revoked,
                     "fetch_succeeded_7d": 0,
                     "currently_healthy": 0,
                     "degraded": 0,
@@ -133,7 +136,7 @@ class Snapshot:
                         SELECT unnest(CAST(:sources AS text[])) AS source_id
                     )
                     SELECT
-                        COUNT(*) FILTER (WHERE COALESCE(r.revoked, false))::bigint AS revoked,
+                        (SELECT COUNT(*)::bigint FROM acq_rights.public_source_state WHERE revoked = true) AS revoked,
                         COUNT(*) FILTER (
                             WHERE COALESCE(s.state, 'active') = 'active'
                               AND NOT COALESCE(r.revoked, false)
@@ -184,7 +187,7 @@ class Snapshot:
             row = self.conn.execute(
                 text("""
                     SELECT
-                        COUNT(*) FILTER (WHERE COALESCE(r.revoked, false))::bigint AS revoked,
+                        (SELECT COUNT(*)::bigint FROM acq_rights.public_source_state WHERE revoked = true) AS revoked,
                         COUNT(*) FILTER (
                             WHERE s.state = 'active' AND NOT COALESCE(r.revoked, false)
                               AND h.last_success_at >= now() - interval '7 days'

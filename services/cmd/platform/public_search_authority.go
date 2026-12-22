@@ -117,6 +117,12 @@ func (c *sourceHealthCache) recordFailure(now time.Time, negTTL time.Duration) (
 	return &cp, 0
 }
 
+const sourceHealthEmptyRetryTTL = 2 * time.Second
+
+func isDegradedSourceHealth(s *searchapi.PublicCoverageSourceHealth) bool {
+	return s == nil || s.ConfiguredActive == 0 || s.HealthStatus == "unavailable"
+}
+
 func (a publicSearchAuthority) refreshSourceHealth(ctx context.Context, fetchTimeout time.Duration) (*searchapi.PublicCoverageSourceHealth, int) {
 	capReader, ok := a.reader.(dataread.CapabilitiesReader)
 	if !ok || capReader == nil {
@@ -165,8 +171,12 @@ func (a publicSearchAuthority) refreshSourceHealth(ctx context.Context, fetchTim
 		}
 		summary, cfgActive, err := fetch()
 		nowAfter := a.healthCache.clockNow()
-		if err != nil {
-			resSummary, resCfg := a.healthCache.recordFailure(nowAfter, min(a.healthCache.ttl, 15*time.Second))
+		if err != nil || isDegradedSourceHealth(summary) {
+			negTTL := min(a.healthCache.ttl, 15*time.Second)
+			if err == nil {
+				negTTL = sourceHealthEmptyRetryTTL
+			}
+			resSummary, resCfg := a.healthCache.recordFailure(nowAfter, negTTL)
 			return healthRes{summary: resSummary, cfgActive: resCfg}, nil
 		}
 		a.healthCache.setWithWindows(summary, cfgActive, nowAfter, a.healthCache.ttl, a.healthCache.staleTTL)
@@ -205,7 +215,7 @@ func (a publicSearchAuthority) SourceHealth(ctx context.Context) (*searchapi.Pub
 		return nil, 0
 	}
 	if a.healthCache == nil {
-		return a.refreshSourceHealth(ctx, 4*time.Second)
+		return a.refreshSourceHealth(sourceHealthServiceCtx(context.Background()), 4*time.Second)
 	}
 	if cached, cfgActive, hit, stale := a.healthCache.getWithStale(a.healthCache.clockNow()); hit {
 		if stale && a.healthCache.refreshing.CompareAndSwap(false, true) {
@@ -222,7 +232,7 @@ func (a publicSearchAuthority) SourceHealth(ctx context.Context) (*searchapi.Pub
 	}
 	ch := make(chan healthRes, 1)
 	go func() {
-		summary, cfgActive := a.refreshSourceHealth(ctx, 4*time.Second)
+		summary, cfgActive := a.refreshSourceHealth(sourceHealthServiceCtx(context.Background()), 4*time.Second)
 		ch <- healthRes{summary: summary, cfgActive: cfgActive}
 	}()
 	timer := time.NewTimer(450 * time.Millisecond)

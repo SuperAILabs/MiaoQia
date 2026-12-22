@@ -275,3 +275,94 @@ func TestPublicSearchAuthoritySourceHealthStaleWhileRevalidateAndColdBound(t *te
 		t.Fatalf("expected warmed cache on retry, got %+v c2=%d", s2, c2)
 	})
 }
+
+func TestPublicSearchAuthoritySourceHealthServiceCtxAndDegradedGuard(t *testing.T) {
+	userCtx := reqctx.With(context.Background(), reqctx.Context{
+		Tenant:    "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA",
+		Cell:      "cell-01",
+		Purpose:   "interactive",
+		Principal: reqctx.Principal{ID: "usr_1", Kind: "user"},
+	})
+
+	t.Run("cold_miss_uses_service_reqctx", func(t *testing.T) {
+		var gotRC reqctx.Context
+		var okRC bool
+		auth := publicSearchAuthority{
+			authorizer: &waveADenyAuthorizer{allow: true},
+			reader: stubAuthorityCapabilitiesReader{
+				capFn: func(ctx context.Context) (*dataapi.CapabilitiesRead, error) {
+					gotRC, okRC = reqctx.From(ctx)
+					return &dataapi.CapabilitiesRead{
+						Sources: dataapi.CapabilitiesReadSources{
+							ConfiguredActive: 48,
+							CurrentlyHealthy: 45,
+							HealthStatus:     dataapi.NewOptString("ok"),
+						},
+					}, nil
+				},
+			},
+			healthCache: newSourceHealthCache(45 * time.Second),
+		}
+		s, c := auth.SourceHealth(userCtx)
+		if s == nil || c != 48 || s.CurrentlyHealthy != 45 {
+			t.Fatalf("unexpected source health: %+v c=%d", s, c)
+		}
+		if !okRC || gotRC.Principal.Kind != "service" || gotRC.Principal.ID != "svc:"+publicSearchAPI || gotRC.Purpose != "monitoring" {
+			t.Fatalf("expected service monitoring reqctx, got ok=%v rc=%+v", okRC, gotRC)
+		}
+	})
+
+	t.Run("degraded_http200_preserves_stale_and_uses_short_retry_when_cold", func(t *testing.T) {
+		var calls atomic.Int32
+		now := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+		cache := newSourceHealthCache(45 * time.Second)
+		cache.now = func() time.Time { return now }
+		auth := publicSearchAuthority{
+			authorizer: &waveADenyAuthorizer{allow: true},
+			reader: stubAuthorityCapabilitiesReader{
+				capFn: func(context.Context) (*dataapi.CapabilitiesRead, error) {
+					n := calls.Add(1)
+					if n == 1 {
+						return &dataapi.CapabilitiesRead{
+							Sources: dataapi.CapabilitiesReadSources{
+								ConfiguredActive: 0,
+								HealthStatus:     dataapi.NewOptString("unavailable"),
+							},
+						}, nil
+					}
+					if n == 2 {
+						return &dataapi.CapabilitiesRead{
+							Sources: dataapi.CapabilitiesReadSources{
+								ConfiguredActive: 52,
+								CurrentlyHealthy: 50,
+								HealthStatus:     dataapi.NewOptString("ok"),
+							},
+						}, nil
+					}
+					return &dataapi.CapabilitiesRead{
+						Sources: dataapi.CapabilitiesReadSources{
+							ConfiguredActive: 0,
+							HealthStatus:     dataapi.NewOptString("unavailable"),
+						},
+					}, nil
+				},
+			},
+			healthCache: cache,
+		}
+
+		s1, c1 := auth.SourceHealth(userCtx)
+		if s1 == nil || s1.HealthStatus != "unavailable" || c1 != 0 {
+			t.Fatalf("expected unavailable cold response, got %+v c1=%d", s1, c1)
+		}
+		now = now.Add(3 * time.Second)
+		s2, c2 := auth.SourceHealth(userCtx)
+		if s2 == nil || s2.HealthStatus != "ok" || c2 != 52 || s2.CurrentlyHealthy != 50 {
+			t.Fatalf("expected cache recovery after 3s retry TTL, got %+v c2=%d", s2, c2)
+		}
+		now = now.Add(60 * time.Second)
+		res, cfg := auth.refreshSourceHealth(sourceHealthServiceCtx(context.Background()), time.Second)
+		if res == nil || res.HealthStatus != "ok" || cfg != 52 || res.CurrentlyHealthy != 50 {
+			t.Fatalf("expected healthy stale preserved on degraded HTTP 200, got %+v cfg=%d", res, cfg)
+		}
+	})
+}

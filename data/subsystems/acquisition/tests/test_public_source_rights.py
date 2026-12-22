@@ -63,7 +63,52 @@ def cli(dsns, *args, role="operator"):
     )
 
 
+def test_w41_source_health_summary_counts_global_revoked_sources():
+    """W4-1: source_health_summary(active_ids) must report globally revoked count even when revoked sources are staged."""
+    from miaoqia.acquisition.infrastructure.rights import Snapshot
+
+    executed_sqls: list[str] = []
+
+    class _FakeMapRes:
+        def mappings(self):
+            return self
+
+        def one(self):
+            return {
+                "revoked": 2,
+                "fetch_succeeded_7d": 1,
+                "currently_healthy": 1,
+                "degraded": 0,
+                "unavailable": 0,
+                "approved_source_ids": ["active-src"],
+            }
+
+        def all(self):
+            return []
+
+    class _FakeScalarRes:
+        def scalar_one(self):
+            return 2
+
+    class _FakeConn:
+        def execute(self, stmt, params=None):
+            s = str(stmt)
+            executed_sqls.append(s)
+            if "scalar" in s or "SELECT COUNT(*)::bigint FROM acq_rights.public_source_state WHERE revoked = true" in s and "targets" not in s:
+                return _FakeScalarRes()
+            return _FakeMapRes()
+
+    snap = Snapshot(_FakeConn(), 1)
+    out = snap.source_health_summary(["active-src"])
+    assert out["revoked"] == 2
+    assert any("SELECT COUNT(*)::bigint FROM acq_rights.public_source_state WHERE revoked = true" in s for s in executed_sqls)
+
+    out_empty = snap.source_health_summary([])
+    assert out_empty["revoked"] == 2
+
+
 def test_only_operator_command_can_mutate_public_rights(registry):
+
     read, write, dsns = registry
     declare_public(dsns, SYNTHETIC)
     assert (

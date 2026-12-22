@@ -33,6 +33,7 @@ def _load_default_excluded_sources_cached(packs_key: str) -> frozenset[str]:
         return frozenset()
     excluded: set[str] = set()
     declared_ids: set[str] = set()
+    active_ids: set[str] = set()
     sources_path = pack_dir / "sources.yaml"
     if sources_path.is_file():
         data = yaml.safe_load(sources_path.read_text(encoding="utf-8")) or {}
@@ -45,6 +46,8 @@ def _load_default_excluded_sources_cached(packs_key: str) -> frozenset[str]:
             declared_ids.add(sid)
             if entry.get("admission", "active") != "active" or entry.get("reference_access_mode", "public") != "public":
                 excluded.add(sid)
+            else:
+                active_ids.add(sid)
     inv_path = pack_dir / "source-inventory.yaml"
     if inv_path.is_file():
         inv = yaml.safe_load(inv_path.read_text(encoding="utf-8")) or {}
@@ -56,6 +59,19 @@ def _load_default_excluded_sources_cached(packs_key: str) -> frozenset[str]:
                 continue
             if (declared_ids and sid not in declared_ids) or entry.get("reference_access_mode", "public") != "public":
                 excluded.add(sid)
+    discovery_dir = pack_dir / "discovery"
+    if discovery_dir.is_dir():
+        for yml in sorted(discovery_dir.glob("*.yaml")):
+            loaded = yaml.safe_load(yml.read_text(encoding="utf-8")) or {}
+            for entry in loaded.get("portals") or loaded.get("entries") or ():
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("status") not in ("deferred_access_review", "decommissioned"):
+                    continue
+                for key in ("linked_source_id", "source_id", "portal_id"):
+                    sid = str(entry.get(key) or "").strip()
+                    if sid and sid not in active_ids:
+                        excluded.add(sid)
     return frozenset(excluded)
 
 

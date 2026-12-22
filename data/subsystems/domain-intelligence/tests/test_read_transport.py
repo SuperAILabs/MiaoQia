@@ -2276,7 +2276,7 @@ def test_wave16e_multi_winner_supplied_brands_isolated_per_winner():
     """Wave 16E: in multi-winner awards with per-winner awarded_items brands, each winner sees only its own brands."""
     import time
 
-    src = "guangxi-government-procurement"
+    src = "shanghai-government-procurement"
     t0 = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
     f_multi = "ntc_01W16EM0000000000000000001"
     pp_multi = "pp_01W16EM0000000000000000001"
@@ -4016,7 +4016,7 @@ def test_batch_e4_conglomerate_guard_brand_summary_parity_and_mfr_union():
     class _UnionProfiles:
         def get_profile_with_sibling(self, org_id, *, deadline=None):
             if org_id == p_oem.public_org_id:
-                return p_oem, None, {"ccgp-central-public-tenders"}, set()
+                return p_oem, None, {"shanghai-government-procurement"}, set()
             return None, None, set(), set()
 
         def role_fact_ids(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
@@ -4481,6 +4481,68 @@ def test_w3b_brand_matches_union_parity_and_lookup_roles_match_type(plane):
     # Union of f_award (in both tables) + f_tender (current only) == 2 distinct notices, 1 award notice
     assert rows[0]["notice_count"] == 2
     assert rows[0]["award_notice_count"] == 1
+
+
+def test_w41_staged_and_deferred_sources_fail_closed():
+    """W4-1: staged/deferred sources must be rejected with PermissionError on direct reads and subset authz."""
+    import time
+    from types import SimpleNamespace
+
+    from miaoqia.domain_intelligence.api import Basis
+    from miaoqia.domain_intelligence.application.source_catalog import load_default_excluded_sources
+
+    excluded = load_default_excluded_sources()
+    assert "m2-bid-list" in excluded
+    assert "guangxi-government-procurement" in excluded
+    assert "chnenergy-bidding" in excluded
+
+    class _FakeFacts:
+        def prepare_read(self, select, *, deadline=None):
+            return SimpleNamespace(basis=Basis("current", None), fact={"id": "ntc_01W41000000000000000000001"}), [
+                {"source_id": "m2-bid-list", "tags": ["public:m2-bid-list"]}
+            ]
+
+    class _FakeEvidence:
+        def resolve(self, ev_id, *, deadline=None):
+            return SimpleNamespace(
+                snapshot_ref="snp_01W41000000000000000000001",
+                source_id="guangxi-government-procurement",
+                source_key="https://example.invalid/a",
+                locator={},
+                snippet="x",
+                context="x",
+                retracted=False,
+                source_url=None,
+                saved_at=None,
+            )
+
+    admit_calls = []
+
+    def _allow_admit(op, groups, deadline):
+        admit_calls.append((op, groups))
+        return lambda dl: None
+
+    handlers = routes(
+        _FakeFacts(),
+        _FakeEvidence(),
+        admit=_allow_admit,
+        evidence_groups=lambda ref, deadline: [{"source_id": "guangxi-government-procurement", "tags": ["public:guangxi-government-procurement"]}],
+    )
+    dl = time.monotonic() + 10.0
+    user_ctx = reqctx.Context(reqctx.Principal("u_w41", "user"), "tenant", "cell", "interactive")
+    with reqctx.use(user_ctx):
+        with pytest.raises(PermissionError, match="m2-bid-list"):
+            handlers["/internal/v1/data/get-fact"][1](
+                {"fact_id": "ntc_01W41000000000000000000001", "basis": {"view": "current", "recorded_cutoff": None}, "version": None},
+                dl,
+            )
+        with pytest.raises(PermissionError, match="guangxi-government-procurement"):
+            handlers["/internal/v1/data/resolve-evidence"][1](
+                {"evidence_ref": "ev_01W41000000000000000000001"},
+                dl,
+            )
+    assert admit_calls == []
+
 
 
 
