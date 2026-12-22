@@ -2916,6 +2916,50 @@ def test_w42_item_col_lot_promotion_for_bao_rows():
     assert lots["3"]["bid_results"][0]["price"]["value"] == "771000"
 
 
+def test_w42_hunan_ccgp_lot_heading_and_amount_paren():
+    """Hunan CCGP uses '包名称：N' headings and '中标（成交金额）：X 元' (closing paren after 金额)."""
+    from miaoqia.sdk.testing import html_to_document as prod_html
+
+    ex = ResultNoticeExtractor()
+    html = """
+    <h1>衡阳市中心医院心电监护仪等一批设备采购项目中标结果公告</h1>
+    <p>四、中标（成交）供应商及主要标的信息</p>
+    <p>包名称：1</p>
+    <p>中标供应商名称：湖南安尔特贸易有限公司</p>
+    <p>中标（成交金额）：1,089,300 元</p>
+    <table>
+      <tr><th>名称</th><th>品牌</th><th>规格型号</th><th>数量</th><th>单价</th></tr>
+      <tr><td>包1</td><td>深圳迈瑞等</td><td>BeneVision N15等</td><td>1.00</td><td>1,089,300</td></tr>
+    </table>
+    <p>包名称：2</p>
+    <p>中标供应商名称：衡阳晶旭贸易有限责任公司</p>
+    <p>中标（成交金额）：598,900 元</p>
+    <table>
+      <tr><th>名称</th><th>品牌</th><th>规格型号</th><th>数量</th><th>单价</th></tr>
+      <tr><td>包2</td><td>上海光电等</td><td>EEG-1260等</td><td>1.00</td><td>598,900</td></tr>
+    </table>
+    <p>包名称：3</p>
+    <p>中标供应商名称：衡阳市欣亿医疗器械有限公司</p>
+    <p>中标（成交金额）：1,106,000 元</p>
+    <table>
+      <tr><th>名称</th><th>品牌</th><th>规格型号</th><th>数量</th><th>单价</th></tr>
+      <tr><td>包3</td><td>东丽医疗等</td><td>TQS-88等</td><td>1.00</td><td>1,106,000</td></tr>
+    </table>
+    """
+    doc = Document(prod_html(html, "snp_" + "h" * 26))
+    ctx = ExtractionContext(doc, f"{ex.id}@{ex.version}")
+    res = ex.extract(doc, ctx)
+    assert res.facts
+    lots = {l["lot_key"]: l for l in res.facts[0]["lots"]}
+    assert set(lots) == {"1", "2", "3"}
+    assert lots["1"]["bid_results"][0]["bidder"]["name_raw"] == "湖南安尔特贸易有限公司"
+    assert lots["1"]["bid_results"][0]["price"]["value"] == "1089300"
+    assert lots["2"]["bid_results"][0]["bidder"]["name_raw"] == "衡阳晶旭贸易有限责任公司"
+    assert lots["2"]["bid_results"][0]["price"]["value"] == "598900"
+    assert lots["3"]["bid_results"][0]["bidder"]["name_raw"] == "衡阳市欣亿医疗器械有限公司"
+    assert lots["3"]["bid_results"][0]["price"]["value"] == "1106000"
+
+
 
 
 
