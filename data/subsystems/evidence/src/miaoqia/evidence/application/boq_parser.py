@@ -616,21 +616,29 @@ def parse_attachment_boq(
             {"sha": attachment_sha256, "pv": BOQ_PARSER_VERSION},
         ).mappings().one_or_none()
         if cached is not None:
-            return BoQParseResult(
-                attachment_sha256=attachment_sha256,
-                parser_version=BOQ_PARSER_VERSION,
-                status=str(cached["status"]),
-                parse_mode=str(cached["parse_mode"]),
-                cached_hit=True,
-                attachment_snapshot_id=cached["attachment_snapshot_id"],
-                revision_id=cached["revision_id"],
-                extracted_items=list(cached["extracted_rows"] or []),
-                model=cached["model"],
-                input_tokens=int(cached["input_tokens"] or 0),
-                output_tokens=int(cached["output_tokens"] or 0),
-                reasoning_tokens=int(cached["reasoning_tokens"] or 0),
-                latency_ms=int(cached["latency_ms"] or 0),
-            )
+            # When allow_llm=True, bypass deterministic no_boq_table rows so previously budget-capped
+            # PDFs (which only yield paragraph blocks) get a real LLM fallback attempt.
+            if not (
+                allow_llm
+                and proposer is not None
+                and str(cached["status"]) == "no_boq_table"
+                and str(cached["parse_mode"]) == "deterministic"
+            ):
+                return BoQParseResult(
+                    attachment_sha256=attachment_sha256,
+                    parser_version=BOQ_PARSER_VERSION,
+                    status=str(cached["status"]),
+                    parse_mode=str(cached["parse_mode"]),
+                    cached_hit=True,
+                    attachment_snapshot_id=cached["attachment_snapshot_id"],
+                    revision_id=cached["revision_id"],
+                    extracted_items=list(cached["extracted_rows"] or []),
+                    model=cached["model"],
+                    input_tokens=int(cached["input_tokens"] or 0),
+                    output_tokens=int(cached["output_tokens"] or 0),
+                    reasoning_tokens=int(cached["reasoning_tokens"] or 0),
+                    latency_ms=int(cached["latency_ms"] or 0),
+                )
 
     # Outside TX: fetch raw attachment bytes & normalize.
     try:
@@ -768,6 +776,14 @@ def parse_attachment_boq(
                 input_tokens=usage["input_tokens"], output_tokens=usage["output_tokens"],
                 reasoning_tokens=usage["reasoning_tokens"], latency_ms=latency_ms,
             )
+
+    # Never poison evd_boq_parse_runs with no_boq_table when LLM cues matched but LLM was deferred/capped.
+    if not allow_llm and _BOQ_CUE_RE.search(full_text):
+        return BoQParseResult(
+            attachment_sha256=attachment_sha256, parser_version=BOQ_PARSER_VERSION,
+            status="llm_deferred", parse_mode="deterministic", cached_hit=False,
+            attachment_snapshot_id=None, revision_id=None, extracted_items=[],
+        )
 
     _persist_parse_result(
         evd_db, store,

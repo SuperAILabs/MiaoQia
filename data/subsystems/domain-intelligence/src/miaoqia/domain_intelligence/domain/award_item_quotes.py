@@ -532,6 +532,13 @@ def _resolve_single_brand_canonical(
     )
     if brands:
         return brands[0]
+    inferred = _canon.infer_brand_from_model(model_raw, is_medical=is_medical)
+    if inferred:
+        return inferred
+    if item_name:
+        inferred_item = _canon.infer_brand_from_model(item_name, is_medical=is_medical)
+        if inferred_item:
+            return inferred_item
     for cand in (brand_raw, model_raw):
         if (gm := _match_glued_series_brand_model(cand)) is not None:
             return gm[0]
@@ -1029,9 +1036,40 @@ def extract_body_item_quotes(
                         _clean_uscc(bidder_obj.get("uscc")),
                     )
                     w_ev = _valid_ev_ref(bidder_obj)
-                    for aitem in br.get("awarded_items") or ():
-                        if not isinstance(aitem, dict):
-                            continue
+                    br_items = [x for x in (br.get("awarded_items") or ()) if isinstance(x, dict)]
+                    br_price = br.get("price") if isinstance(br.get("price"), dict) else None
+                    for aitem in br_items:
+                        eff_item = aitem
+                        # Recover explicit inline "单价：X ... 总价：Y" from br.price.raw when arithmetic verifies qty*X==Y (ZERO division!).
+                        if (
+                            len(br_items) == 1
+                            and "unit_price" not in aitem
+                            and isinstance(br_price, dict)
+                            and isinstance(br_price.get("raw"), str)
+                            and "单价" in br_price["raw"]
+                            and "总价" in br_price["raw"]
+                        ):
+                            raw_pr = br_price["raw"]
+                            idx_up = raw_pr.find("单价")
+                            idx_tp = raw_pr.find("总价")
+                            if 0 <= idx_up < idx_tp:
+                                from miaoqia.sdk.zh import parse_money as _pm
+                                up_parsed = _pm(raw_pr[idx_up:idx_tp])
+                                tp_parsed = _pm(raw_pr[idx_tp:])
+                                qty_val, _qr = _qty_decimal(aitem.get("quantity"))
+                                if up_parsed and tp_parsed and qty_val is not None and qty_val > 0:
+                                    up_dec = parse_strict_grouped_decimal(up_parsed[0])
+                                    tp_dec = parse_strict_grouped_decimal(tp_parsed[0])
+                                    if (
+                                        up_dec is not None and up_dec > 0
+                                        and tp_dec is not None and tp_dec > 0
+                                        and abs(qty_val * up_dec - tp_dec) / tp_dec <= Decimal("0.015")
+                                    ):
+                                        eff_item = dict(aitem)
+                                        pr_prov = br_price.get("prov")
+                                        eff_item["unit_price"] = {"value": str(up_dec), "currency": "CNY", "prov": pr_prov}
+                                        if "total_price" not in eff_item:
+                                            eff_item["total_price"] = {"value": str(tp_dec), "currency": "CNY", "prov": pr_prov}
                         row = build_item_quote_row(
                             fact_id=fact_id,
                             fact_version=fact_version,
@@ -1044,7 +1082,7 @@ def extract_body_item_quotes(
                             lot_key_norm=lk_norm,
                             quote_source="body_item",
                             row_ordinal=ordinal,
-                            item_dict=aitem,
+                            item_dict=eff_item,
                             winner_name=w_name,
                             winner_org_id=w_org_id,
                             winner_evidence_ref=w_ev,

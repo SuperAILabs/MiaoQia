@@ -130,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, help="Maximum snapshots to process in this run (0 means unlimited for --restore-overlays)")
     ap.add_argument("--source-id", help="Optional source_id filter")
     ap.add_argument("--snapshot-ids", help="Optional comma-separated snapshot_id allowlist (for targeted --reextract-legacy / --reextract-rules / --micro-arbitrate)")
+    ap.add_argument("--snapshot-ids-file", help="Optional file containing one snapshot_id per line (for large targeted --micro-arbitrate runs)")
     ap.add_argument("--retry-errors", action="store_true",
                     help="With --clean-llm, also retry snapshots previously recorded with status='error'")
     ap.add_argument("--cleaner-version", default=DEFAULT_CLEANER_VERSION,
@@ -246,17 +247,29 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.micro_arbitrate:
-        limit = args.limit if args.limit is not None else 50
+        target_sids_list: list[str] = []
+        seen_sids: set[str] = set()
+        if args.snapshot_ids is not None:
+            for s in args.snapshot_ids.split(","):
+                t = s.strip()
+                if t and t not in seen_sids:
+                    seen_sids.add(t)
+                    target_sids_list.append(t)
+        if args.snapshot_ids_file:
+            from pathlib import Path
+            for line in Path(args.snapshot_ids_file).read_text(encoding="utf-8").splitlines():
+                t = line.strip()
+                if not t or t.startswith("#") or t in seen_sids:
+                    continue
+                seen_sids.add(t)
+                target_sids_list.append(t)
+        target_sids = target_sids_list
+        limit = args.limit if args.limit is not None else (len(target_sids) if target_sids else 50)
         if limit < 0:
             ap.error("--limit for --micro-arbitrate must be >= 0")
         workers = args.workers if args.workers is not None else _env_workers(args.mode)
         if not 1 <= workers <= MAX_CLEANER_WORKERS:
             ap.error(f"--workers must be between 1 and {MAX_CLEANER_WORKERS}")
-        target_sids = (
-            [s.strip() for s in args.snapshot_ids.split(",") if s.strip()]
-            if args.snapshot_ids is not None
-            else []
-        )
         proposer = build_cleaner_proposer_from_env()
         if proposer is None:
             print(

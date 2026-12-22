@@ -11,9 +11,12 @@ import copy
 from dataclasses import dataclass, field
 import hashlib
 import json
+import logging
 from pathlib import Path
 import threading
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 from sqlalchemy import Connection, text
 
@@ -862,5 +865,9 @@ def run_micro_arbitration_v3(
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
             futs = [pool.submit(_process_one, sid) for sid in batch]
             for fut in as_completed(futs):
-                fut.result()
+                try:
+                    fut.result()
+                except Exception as exc:  # noqa: BLE001
+                    _bump(errors=1)
+                    log.warning("micro_arbitrate worker error: %s: %s", type(exc).__name__, str(exc)[:200])
     return summary

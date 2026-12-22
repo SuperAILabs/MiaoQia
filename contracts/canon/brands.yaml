@@ -39,28 +39,38 @@ tier_a_brands:
     aliases: [迈瑞, 迈瑞医疗, 深圳迈瑞, 迈瑞生物, Mindray]
     strong_text_aliases: [迈瑞, 迈瑞医疗, 深圳迈瑞, 迈瑞生物, Mindray]
     owner_orgs: [深圳迈瑞生物医疗电子股份有限公司]
+    context_model_prefixes:
+      medical: [Resona, Consona, Nuewa, BeneVision, BeneHeart]
   - canonical: 联影
     aliases: [联影, 联影医疗, 上海联影, UIH]
     strong_text_aliases: [联影, 联影医疗, 上海联影]
     owner_orgs: [上海联影医疗科技股份有限公司]
+    model_prefixes: [uCT, uMR, uMI, uDR, uAngio]
   - canonical: 西门子
     aliases: [西门子, 西门子医疗, Siemens]
     strong_text_aliases: [西门子, 西门子医疗, Siemens]
     owner_orgs: [西门子医疗系统有限公司, "西门子(中国)有限公司"]
+    model_prefixes: [YSIO, ACUSON, SOMATOM, MAGNETOM, ARTIS, Multix]
   - canonical: 飞利浦
     aliases: [飞利浦, 飞利浦医疗, Philips]
     strong_text_aliases: [飞利浦, 飞利浦医疗, Philips]
     owner_orgs: ["飞利浦(中国)投资有限公司"]
+    context_model_prefixes:
+      medical: [EPIQ, Affiniti, Ingenia, Incisive, Azurion, Brilliance, DigitalDiagnost]
   - canonical: GE
     aliases: [GE, GE医疗, 通用电气, 通用电气医疗, "GE Healthcare"]
     strong_text_aliases: [GE医疗, 通用电气, 通用电气医疗, "GE Healthcare"]
     owner_orgs: ["通用电气医疗系统贸易发展(上海)有限公司", "通用电气医疗系统(中国)有限公司"]
     context_aliases:
       medical: [GE]
+    context_model_prefixes:
+      medical: [Revolution, Voluson, LOGIQ, Vivid, SIGNA, "Optima CT", "Optima MR", "Optima IGS"]
   - canonical: 奥林巴斯
     aliases: [奥林巴斯, Olympus]
     strong_text_aliases: [奥林巴斯, Olympus]
     owner_orgs: ["奥林巴斯(北京)销售服务有限公司"]
+    context_model_prefixes:
+      medical: [BX53, BX43, CX23, CX33, CX43, IX73, EVIS, CV-290, CV-1500]
   - canonical: 富士
     aliases: [富士, 富士胶片, Fujifilm]
     strong_text_aliases: [富士胶片, Fujifilm]
@@ -88,6 +98,7 @@ tier_a_brands:
     owner_orgs: [东软医疗系统股份有限公司]
     context_aliases:
       medical: [东软, Neusoft]
+    model_prefixes: [NeuVision, NeuViz, NeuMR, NeuAngio]
   - canonical: 海康威视
     aliases: [海康威视, 海康, 杭州海康, Hikvision]
     strong_text_aliases: [海康威视, 杭州海康, Hikvision]
@@ -195,6 +206,8 @@ tier_a_brands:
     aliases: [贝克曼, 贝克曼库尔特, Beckman]
     strong_text_aliases: [贝克曼库尔特]
     owner_orgs: ["贝克曼库尔特商贸(中国)有限公司", "贝克曼库尔特实验系统(苏州)有限公司"]
+    context_model_prefixes:
+      medical: ["Optima -XE", "Optima XE"]
   - canonical: 希森美康
     aliases: [希森美康, Sysmex]
     strong_text_aliases: [希森美康, Sysmex]
@@ -215,6 +228,8 @@ tier_a_brands:
     aliases: [万东, 万东医疗, Wandong]
     strong_text_aliases: [万东医疗, Wandong]
     owner_orgs: [北京万东医疗科技股份有限公司]
+    context_model_prefixes:
+      medical: [新东方1000, 新东方]
   - canonical: 新华医疗
     aliases: [新华医疗, Shinva]
     strong_text_aliases: [新华医疗, Shinva]
@@ -232,6 +247,8 @@ tier_a_brands:
   - canonical: 徕卡
     aliases: [徕卡, Leica]
     strong_text_aliases: [徕卡, Leica]
+    context_model_prefixes:
+      medical: [DM750, DM500, DM2500, DM3000, STELLARIS]
   - canonical: 蔡司
     aliases: [蔡司, 卡尔蔡司, Zeiss, "Carl Zeiss"]
     strong_text_aliases: [蔡司, 卡尔蔡司, Zeiss, "Carl Zeiss"]
@@ -298,6 +315,8 @@ tier_a_brands:
   - canonical: 三星
     aliases: [三星, Samsung]
     strong_text_aliases: [Samsung]
+    context_model_prefixes:
+      medical: [HERA, RS85]
   - canonical: 苹果
     aliases: [苹果, Apple]
     strong_text_aliases: [Apple]
@@ -594,6 +613,24 @@ tier_a_brands:
   - canonical: 金牛管业
     aliases: [金牛管业, 武汉金牛]
     strong_text_aliases: [金牛管业]
+  - canonical: 普爱医疗
+    aliases: [普爱医疗, 普爱, 南京普爱, Perlove]
+    strong_text_aliases: [普爱医疗, 南京普爱, Perlove]
+    context_model_prefixes:
+      medical: [PLD]
+  - canonical: 海德堡
+    aliases: [海德堡, "Heidelberg Engineering"]
+    strong_text_aliases: ["Heidelberg Engineering"]
+    context_model_prefixes:
+      medical: [SpectralisHRA, Spectralis]
+  - canonical: 内特斯
+    aliases: [尼高力, Nicolet, 内特斯, Natus]
+    strong_text_aliases: [尼高力, Nicolet, 内特斯, Natus]
+    model_prefixes: [Nicolet]
+  - canonical: 赛诺龙
+    aliases: [赛诺龙, Candela, "Syneron Candela"]
+    strong_text_aliases: [赛诺龙, Candela, "Syneron Candela"]
+    model_prefixes: [Vbeam, PicoWay, GentleMax]
 
 tier_b_noise:
   auto_include_regions: true

@@ -22,6 +22,13 @@ type compiledBrandAlias struct {
 	needRight bool
 }
 
+type compiledModelPrefix struct {
+	low         string
+	canonical   string
+	medicalOnly bool
+	runeLen     int
+}
+
 type compiledBrandSpec struct {
 	canonical             string
 	aliases               []compiledBrandAlias
@@ -38,6 +45,7 @@ var (
 	brandOwnersByOrgKey     map[string][]string
 	brandConglomerateShared map[string]bool
 	brandSpecs              []compiledBrandSpec
+	brandModelPrefixes      []compiledModelPrefix
 	brandNoiseExactFolded   map[string]bool
 	brandNoiseSubstrings    []string
 	brandNoisePatterns      []*regexp.Regexp
@@ -179,6 +187,7 @@ func initBrands(b *contractcanon.Bundle) {
 	brandOwnerOrgsByCan = make(map[string][]string, len(cfg.TierABrands))
 	brandOwnersByOrgKey = make(map[string][]string, len(cfg.TierABrands))
 	brandSpecs = make([]compiledBrandSpec, 0, len(cfg.TierABrands))
+	brandModelPrefixes = brandModelPrefixes[:0]
 
 	for _, item := range cfg.TierABrands {
 		if len(item.OwnerOrgs) > 0 {
@@ -230,7 +239,25 @@ func initBrands(b *contractcanon.Bundle) {
 			excludeRes:            excludes,
 			medicalContextAliases: compileBrandAliases(medCtx),
 		})
+		for _, mp := range item.ModelPrefixes {
+			low := strings.ToLower(StripCJKInnerSpaces(ToHalfwidthASCII(mp)))
+			if low != "" {
+				brandModelPrefixes = append(brandModelPrefixes, compiledModelPrefix{low: low, canonical: item.Canonical, medicalOnly: false, runeLen: utf8.RuneCountInString(low)})
+			}
+		}
+		for _, mp := range item.ContextModelPrefixes["medical"] {
+			low := strings.ToLower(StripCJKInnerSpaces(ToHalfwidthASCII(mp)))
+			if low != "" {
+				brandModelPrefixes = append(brandModelPrefixes, compiledModelPrefix{low: low, canonical: item.Canonical, medicalOnly: true, runeLen: utf8.RuneCountInString(low)})
+			}
+		}
 	}
+	slices.SortStableFunc(brandModelPrefixes, func(a, b compiledModelPrefix) int {
+		if a.runeLen != b.runeLen {
+			return b.runeLen - a.runeLen
+		}
+		return 0
+	})
 
 	brandNoiseExactFolded = make(map[string]bool, len(cfg.TierBNoiseExact))
 	for _, x := range cfg.TierBNoiseExact {
@@ -429,6 +456,46 @@ func ExpandBrandAliases(raw string, isMedical bool) []string {
 		return append([]string(nil), aliases...)
 	}
 	return []string{cleaned}
+}
+
+// InferBrandFromModel infers a canonical Tier A brand from curated model/series prefixes without polluting aliases.
+func InferBrandFromModel(text string, isMedical bool) string {
+	ensureInit()
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	hayLow := strings.ToLower(StripCJKInnerSpaces(ToHalfwidthASCII(text)))
+	hlen := len(hayLow)
+	for _, mp := range brandModelPrefixes {
+		if mp.medicalOnly && !isMedical {
+			continue
+		}
+		plen := len(mp.low)
+		start := 0
+		for start <= hlen-plen {
+			rel := strings.Index(hayLow[start:], mp.low)
+			if rel < 0 {
+				break
+			}
+			idx := start + rel
+			okLeft := idx == 0 || !isASCIIAlnum(hayLow[idx-1])
+			end := idx + plen
+			var okRight bool
+			if end == hlen {
+				okRight = true
+			} else {
+				nxt := hayLow[end]
+				lastRune, _ := utf8.DecodeLastRuneInString(mp.low)
+				isAlphaOrNonASCII := (lastRune >= 'a' && lastRune <= 'z') || (lastRune >= 'A' && lastRune <= 'Z') || lastRune > 127
+				okRight = !isASCIIAlnum(nxt) || ((nxt >= '0' && nxt <= '9') && isAlphaOrNonASCII)
+			}
+			if okLeft && okRight {
+				return mp.canonical
+			}
+			start = idx + 1
+		}
+	}
+	return ""
 }
 
 // BrandOwnerOrgs returns curated OEM legal entity names owning a Tier A brand.

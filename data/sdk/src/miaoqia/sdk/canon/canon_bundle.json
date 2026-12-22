@@ -35,7 +35,9 @@
         ],
         "canonical": "华为",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "华为技术有限公司",
           "华为终端有限公司",
@@ -59,7 +61,17 @@
         ],
         "canonical": "迈瑞",
         "context_aliases": {},
+        "context_model_prefixes": {
+          "medical": [
+            "Resona",
+            "Consona",
+            "Nuewa",
+            "BeneVision",
+            "BeneHeart"
+          ]
+        },
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "深圳迈瑞生物医疗电子股份有限公司"
         ],
@@ -80,7 +92,15 @@
         ],
         "canonical": "联影",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [
+          "uCT",
+          "uMR",
+          "uMI",
+          "uDR",
+          "uAngio"
+        ],
         "owner_orgs": [
           "上海联影医疗科技股份有限公司"
         ],
@@ -98,7 +118,16 @@
         ],
         "canonical": "西门子",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [
+          "YSIO",
+          "ACUSON",
+          "SOMATOM",
+          "MAGNETOM",
+          "ARTIS",
+          "Multix"
+        ],
         "owner_orgs": [
           "西门子医疗系统有限公司",
           "西门子(中国)有限公司"
@@ -117,7 +146,19 @@
         ],
         "canonical": "飞利浦",
         "context_aliases": {},
+        "context_model_prefixes": {
+          "medical": [
+            "EPIQ",
+            "Affiniti",
+            "Ingenia",
+            "Incisive",
+            "Azurion",
+            "Brilliance",
+            "DigitalDiagnost"
+          ]
+        },
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "飞利浦(中国)投资有限公司"
         ],
@@ -141,7 +182,20 @@
             "GE"
           ]
         },
+        "context_model_prefixes": {
+          "medical": [
+            "Revolution",
+            "Voluson",
+            "LOGIQ",
+            "Vivid",
+            "SIGNA",
+            "Optima CT",
+            "Optima MR",
+            "Optima IGS"
+          ]
+        },
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "通用电气医疗系统贸易发展(上海)有限公司",
           "通用电气医疗系统(中国)有限公司"
@@ -160,7 +214,21 @@
         ],
         "canonical": "奥林巴斯",
         "context_aliases": {},
+        "context_model_prefixes": {
+          "medical": [
+            "BX53",
+            "BX43",
+            "CX23",
+            "CX33",
+            "CX43",
+            "IX73",
+            "EVIS",
+            "CV-290",
+            "CV-1500"
+          ]
+        },
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "奥林巴斯(北京)销售服务有限公司"
         ],
@@ -177,10 +245,12 @@
         ],
         "canonical": "富士",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [
           "富士(?:施乐|胶片商业创新)",
           "(?:富士胶片|FUJIFILM|Fujifilm|fujifilm)[\\s/\\-]*(?:商业创新|Apeos|DocuPrint|DocuCentre)"
         ],
+        "model_prefixes": [],
         "owner_orgs": [
           "富士胶片(中国)投资有限公司"
         ],
@@ -202,7 +272,9 @@
         ],
         "canonical": "富士施乐",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "富士胶片商业创新(中国)有限公司"
         ],
@@ -224,7 +296,9 @@
         ],
         "canonical": "爱普生",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "爱普生(中国)有限公司"
         ],
@@ -240,7 +314,9 @@
         ],
         "canonical": "理光",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "理光(中国)投资有限公司"
         ],
@@ -256,7 +332,9 @@
         ],
         "canonical": "柯尼卡美能达",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "柯尼卡美能达办公系统(中国)有限公司"
         ],
@@ -278,7 +356,14 @@
             "Neusoft"
           ]
         },
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [
+          "NeuVision",
+          "NeuViz",
+          "NeuMR",
+          "NeuAngio"
+        ],
         "owner_orgs": [
           "东软医疗系统股份有限公司"
         ],
@@ -297,9 +382,11 @@
         ],
         "canonical": "海康威视",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [
           "海康(?:路|街|道|巷|桥|村|镇|乡|区|县|市|园|苑|广场|大厦|小区)"
         ],
+        "model_prefixes": [],
         "owner_orgs": [
           "杭州海康威视数字技术股份有限公司"
         ],
@@ -318,7 +405,9 @@
         ],
         "canonical": "大华",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "浙江大华技术股份有限公司"
         ],
@@ -336,7 +425,9 @@
         ],
         "canonical": "新华三",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "新华三技术有限公司"
         ],
@@ -354,7 +445,9 @@
         ],
         "canonical": "锐捷",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "锐捷网络股份有限公司"
         ],
@@ -370,7 +463,9 @@
         ],
         "canonical": "浪潮",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "浪潮电子信息产业股份有限公司",
           "浪潮软件科技有限公司"
@@ -387,9 +482,11 @@
         ],
         "canonical": "曙光",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [
           "曙光(?:[路街道巷桥村镇乡区县市园苑]|医院|社区|[小中]学|学校|大学|[农林]场|水库|电站|大厦|广场|小区|新村|花园|门诊|院区)"
         ],
+        "model_prefixes": [],
         "owner_orgs": [
           "曙光信息产业股份有限公司"
         ],
@@ -405,7 +502,9 @@
         ],
         "canonical": "超聚变",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "超聚变数字技术有限公司"
         ],
@@ -421,7 +520,9 @@
         ],
         "canonical": "深信服",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "深信服科技股份有限公司"
         ],
@@ -436,7 +537,9 @@
         ],
         "canonical": "奇安信",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "奇安信网神信息技术(北京)股份有限公司",
           "奇安信科技集团股份有限公司"
@@ -451,7 +554,9 @@
         ],
         "canonical": "启明星辰",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "启明星辰信息技术集团股份有限公司"
         ],
@@ -466,7 +571,9 @@
         ],
         "canonical": "绿盟",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "绿盟科技集团股份有限公司",
           "北京神州绿盟科技有限公司"
@@ -481,7 +588,9 @@
         ],
         "canonical": "天融信",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "天融信科技集团股份有限公司",
           "北京天融信网络安全技术有限公司"
@@ -496,7 +605,9 @@
         ],
         "canonical": "山石网科",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "山石网科"
@@ -509,7 +620,9 @@
         ],
         "canonical": "迪普",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "迪普科技"
@@ -522,7 +635,9 @@
         ],
         "canonical": "安恒",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "杭州安恒信息技术股份有限公司"
         ],
@@ -541,7 +656,9 @@
         ],
         "canonical": "联想",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "联想(北京)有限公司"
         ],
@@ -559,7 +676,9 @@
         ],
         "canonical": "奔图",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "奔图",
@@ -573,7 +692,9 @@
         ],
         "canonical": "立思辰",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "立思辰",
@@ -587,7 +708,9 @@
         ],
         "canonical": "得实",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "DASCOM"
@@ -600,7 +723,9 @@
         ],
         "canonical": "光电通",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "光电通",
@@ -614,7 +739,9 @@
         ],
         "canonical": "戴尔",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "戴尔",
@@ -629,7 +756,9 @@
         ],
         "canonical": "惠普",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "中国惠普有限公司"
         ],
@@ -645,7 +774,9 @@
         ],
         "canonical": "思科",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "思科",
@@ -660,7 +791,9 @@
         ],
         "canonical": "宇视",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "浙江宇视科技有限公司"
         ],
@@ -676,7 +809,9 @@
         ],
         "canonical": "佳能",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "佳能",
@@ -690,7 +825,9 @@
         ],
         "canonical": "岛津",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "岛津",
@@ -704,7 +841,9 @@
         ],
         "canonical": "罗氏",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "罗氏诊断产品(上海)有限公司",
           "上海罗氏制药有限公司"
@@ -721,7 +860,9 @@
         ],
         "canonical": "雅培",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "雅培",
@@ -736,7 +877,14 @@
         ],
         "canonical": "贝克曼",
         "context_aliases": {},
+        "context_model_prefixes": {
+          "medical": [
+            "Optima -XE",
+            "Optima XE"
+          ]
+        },
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "贝克曼库尔特商贸(中国)有限公司",
           "贝克曼库尔特实验系统(苏州)有限公司"
@@ -752,7 +900,9 @@
         ],
         "canonical": "希森美康",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "希森美康",
@@ -766,7 +916,9 @@
         ],
         "canonical": "鱼跃",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Yuwell"
@@ -782,7 +934,9 @@
         ],
         "canonical": "开立",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "深圳开立生物医疗科技股份有限公司"
         ],
@@ -799,7 +953,9 @@
         ],
         "canonical": "理邦",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "理邦医疗",
@@ -813,7 +969,9 @@
         ],
         "canonical": "威高",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Weigao"
@@ -827,7 +985,14 @@
         ],
         "canonical": "万东",
         "context_aliases": {},
+        "context_model_prefixes": {
+          "medical": [
+            "新东方1000",
+            "新东方"
+          ]
+        },
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "北京万东医疗科技股份有限公司"
         ],
@@ -843,7 +1008,9 @@
         ],
         "canonical": "新华医疗",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "山东新华医疗器械股份有限公司"
         ],
@@ -859,7 +1026,9 @@
         ],
         "canonical": "美敦力",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "美敦力(上海)管理有限公司"
         ],
@@ -875,7 +1044,9 @@
         ],
         "canonical": "史赛克",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "史赛克",
@@ -891,7 +1062,9 @@
         ],
         "canonical": "卡尔史托斯",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "卡尔史托斯",
@@ -906,7 +1079,17 @@
         ],
         "canonical": "徕卡",
         "context_aliases": {},
+        "context_model_prefixes": {
+          "medical": [
+            "DM750",
+            "DM500",
+            "DM2500",
+            "DM3000",
+            "STELLARIS"
+          ]
+        },
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "徕卡",
@@ -922,7 +1105,9 @@
         ],
         "canonical": "蔡司",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "蔡司",
@@ -938,7 +1123,9 @@
         ],
         "canonical": "施耐德",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "施耐德",
@@ -952,7 +1139,9 @@
         ],
         "canonical": "伊顿",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Eaton"
@@ -965,7 +1154,9 @@
         ],
         "canonical": "维谛",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "维谛",
@@ -982,7 +1173,9 @@
         ],
         "canonical": "麒麟",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "麒麟软件有限公司"
         ],
@@ -1002,7 +1195,9 @@
         ],
         "canonical": "统信",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "统信软件技术有限公司"
         ],
@@ -1018,7 +1213,9 @@
         ],
         "canonical": "达梦",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "武汉达梦数据库股份有限公司"
         ],
@@ -1032,7 +1229,9 @@
         ],
         "canonical": "人大金仓",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "北京人大金仓信息技术股份有限公司"
         ],
@@ -1049,7 +1248,9 @@
         ],
         "canonical": "格力",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "GREE格力",
@@ -1063,7 +1264,9 @@
         ],
         "canonical": "美的",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Midea"
@@ -1078,7 +1281,9 @@
         ],
         "canonical": "海尔",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Haier",
@@ -1093,9 +1298,11 @@
         ],
         "canonical": "兄弟",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [
           "兄弟(?:单位|公司|院校|省份|市|县|医院)"
         ],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Brother"
@@ -1107,7 +1314,9 @@
         ],
         "canonical": "ABB",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": []
       },
@@ -1118,7 +1327,9 @@
         ],
         "canonical": "霍尼韦尔",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "霍尼韦尔",
@@ -1132,7 +1343,9 @@
         ],
         "canonical": "博世",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Bosch"
@@ -1145,10 +1358,12 @@
         ],
         "canonical": "大金",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [
           "人大金仓",
           "大金(?:额|库|山|湖|龙|钟|河|沟|坪|村|镇|路|街)"
         ],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Daikin"
@@ -1161,7 +1376,9 @@
         ],
         "canonical": "特灵",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Trane"
@@ -1174,7 +1391,9 @@
         ],
         "canonical": "约克",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": []
       },
@@ -1186,7 +1405,9 @@
         ],
         "canonical": "开利",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "开利空调"
@@ -1199,7 +1420,14 @@
         ],
         "canonical": "三星",
         "context_aliases": {},
+        "context_model_prefixes": {
+          "medical": [
+            "HERA",
+            "RS85"
+          ]
+        },
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Samsung"
@@ -1212,7 +1440,9 @@
         ],
         "canonical": "苹果",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Apple"
@@ -1225,7 +1455,9 @@
         ],
         "canonical": "索尼",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "索尼",
@@ -1239,7 +1471,9 @@
         ],
         "canonical": "松下",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "松下",
@@ -1253,7 +1487,9 @@
         ],
         "canonical": "东芝",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "东芝",
@@ -1267,7 +1503,9 @@
         ],
         "canonical": "日立",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "日立",
@@ -1283,7 +1521,9 @@
         ],
         "canonical": "三菱",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "三菱电机",
@@ -1299,7 +1539,9 @@
         ],
         "canonical": "海信",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "海信",
@@ -1313,7 +1555,9 @@
         ],
         "canonical": "TCL",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": []
       },
@@ -1324,7 +1568,9 @@
         ],
         "canonical": "京东方",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "京东方"
@@ -1338,7 +1584,9 @@
         ],
         "canonical": "中兴",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "中兴通讯",
@@ -1353,7 +1601,9 @@
         ],
         "canonical": "烽火",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "烽火通信",
@@ -1366,7 +1616,9 @@
         ],
         "canonical": "神州数码",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "神州数码"
@@ -1380,7 +1632,9 @@
         ],
         "canonical": "宝德",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "宝德计算",
@@ -1394,7 +1648,9 @@
         ],
         "canonical": "同方",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "清华同方"
@@ -1407,7 +1663,9 @@
         ],
         "canonical": "中国长城",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "中国长城",
@@ -1421,7 +1679,9 @@
         ],
         "canonical": "飞腾",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Phytium"
@@ -1434,7 +1694,9 @@
         ],
         "canonical": "鲲鹏",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Kunpeng"
@@ -1447,7 +1709,9 @@
         ],
         "canonical": "海光",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Hygon"
@@ -1461,7 +1725,9 @@
         ],
         "canonical": "龙芯",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "龙芯中科",
@@ -1475,7 +1741,9 @@
         ],
         "canonical": "兆芯",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "兆芯",
@@ -1490,7 +1758,9 @@
         ],
         "canonical": "金蝶",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "金蝶软件",
@@ -1505,7 +1775,9 @@
         ],
         "canonical": "用友",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "用友网络科技股份有限公司"
         ],
@@ -1521,7 +1793,9 @@
         ],
         "canonical": "金山办公",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "北京金山办公软件股份有限公司"
         ],
@@ -1536,7 +1810,9 @@
         ],
         "canonical": "科大讯飞",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "科大讯飞股份有限公司"
         ],
@@ -1552,7 +1828,9 @@
         ],
         "canonical": "阿里云",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "阿里云"
@@ -1565,7 +1843,9 @@
         ],
         "canonical": "腾讯云",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "腾讯云"
@@ -1580,7 +1860,9 @@
         ],
         "canonical": "大疆",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "深圳市大疆创新科技有限公司"
         ],
@@ -1598,7 +1880,9 @@
         ],
         "canonical": "正泰",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "正泰电器",
@@ -1612,7 +1896,9 @@
         ],
         "canonical": "德力西",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "德力西",
@@ -1627,7 +1913,9 @@
         ],
         "canonical": "南瑞",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "国电南瑞",
@@ -1641,7 +1929,9 @@
         ],
         "canonical": "特变电工",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "特变电工",
@@ -1655,7 +1945,9 @@
         ],
         "canonical": "阳光电源",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "阳光电源",
@@ -1669,7 +1961,9 @@
         ],
         "canonical": "宁德时代",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "宁德时代",
@@ -1683,7 +1977,9 @@
         ],
         "canonical": "比亚迪",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "比亚迪",
@@ -1698,7 +1994,9 @@
         ],
         "canonical": "宇通",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "宇通客车",
@@ -1713,7 +2011,9 @@
         ],
         "canonical": "三一",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "三一重工",
@@ -1728,7 +2028,9 @@
         ],
         "canonical": "徐工",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "徐工机械",
@@ -1742,7 +2044,9 @@
         ],
         "canonical": "中联重科",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "中联重科",
@@ -1756,7 +2060,9 @@
         ],
         "canonical": "奥的斯",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "奥的斯",
@@ -1771,7 +2077,9 @@
         ],
         "canonical": "通力",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "通力电梯",
@@ -1786,7 +2094,9 @@
         ],
         "canonical": "迅达",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "迅达电梯",
@@ -1801,7 +2111,9 @@
         ],
         "canonical": "蒂森克虏伯",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "蒂森克虏伯",
@@ -1816,7 +2128,9 @@
         ],
         "canonical": "安图",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "安图生物",
@@ -1831,9 +2145,11 @@
         ],
         "canonical": "新产业",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [
           "(?:高|创|新兴)?新产业(?:园|园区|科技园|基地|投资|集团|基金|发展|开发|控股|能源)"
         ],
+        "model_prefixes": [],
         "owner_orgs": [
           "深圳市新产业生物医学工程股份有限公司"
         ],
@@ -1850,7 +2166,9 @@
         ],
         "canonical": "迪瑞",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "迪瑞医疗科技股份有限公司"
         ],
@@ -1866,7 +2184,9 @@
         ],
         "canonical": "迈克生物",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [
           "迈克生物股份有限公司"
         ],
@@ -1882,7 +2202,9 @@
         ],
         "canonical": "华大基因",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "华大基因"
@@ -1895,7 +2217,9 @@
         ],
         "canonical": "华大智造",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "华大智造"
@@ -1908,7 +2232,9 @@
         ],
         "canonical": "圣湘生物",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "圣湘生物",
@@ -1922,7 +2248,9 @@
         ],
         "canonical": "乐普医疗",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "乐普医疗"
@@ -1935,7 +2263,9 @@
         ],
         "canonical": "微创医疗",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "微创医疗",
@@ -1949,7 +2279,9 @@
         ],
         "canonical": "蓝帆医疗",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "蓝帆医疗"
@@ -1962,7 +2294,9 @@
         ],
         "canonical": "澳华内镜",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "澳华内镜"
@@ -1976,7 +2310,9 @@
         ],
         "canonical": "科曼",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "科曼医疗",
@@ -1994,7 +2330,9 @@
         ],
         "canonical": "赛默飞",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "赛默飞",
@@ -2012,7 +2350,9 @@
         ],
         "canonical": "安捷伦",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "安捷伦",
@@ -2026,7 +2366,9 @@
         ],
         "canonical": "沃特世",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "沃特世",
@@ -2040,7 +2382,9 @@
         ],
         "canonical": "珀金埃尔默",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "珀金埃尔默",
@@ -2055,7 +2399,9 @@
         ],
         "canonical": "梅特勒托利多",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "梅特勒托利多",
@@ -2069,7 +2415,9 @@
         ],
         "canonical": "赛多利斯",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "赛多利斯",
@@ -2083,7 +2431,9 @@
         ],
         "canonical": "艾本德",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "艾本德",
@@ -2097,7 +2447,9 @@
         ],
         "canonical": "伯乐",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Bio-Rad"
@@ -2110,7 +2462,9 @@
         ],
         "canonical": "凯杰",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "QIAGEN"
@@ -2123,7 +2477,9 @@
         ],
         "canonical": "因美纳",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "因美纳",
@@ -2138,7 +2494,9 @@
         ],
         "canonical": "碧迪",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "碧迪医疗"
@@ -2152,7 +2510,9 @@
         ],
         "canonical": "生物梅里埃",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "生物梅里埃",
@@ -2166,7 +2526,9 @@
         ],
         "canonical": "波士顿科学",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "波士顿科学",
@@ -2181,7 +2543,9 @@
         ],
         "canonical": "强生",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Johnson & Johnson"
@@ -2195,7 +2559,9 @@
         ],
         "canonical": "贝朗",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "贝朗医疗",
@@ -2209,7 +2575,9 @@
         ],
         "canonical": "费森尤斯",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "费森尤斯",
@@ -2224,7 +2592,9 @@
         ],
         "canonical": "百特",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "百特医疗",
@@ -2238,7 +2608,9 @@
         ],
         "canonical": "德尔格",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "德尔格",
@@ -2252,7 +2624,9 @@
         ],
         "canonical": "迈柯唯",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "迈柯唯",
@@ -2266,7 +2640,9 @@
         ],
         "canonical": "瓦里安",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "瓦里安",
@@ -2280,7 +2656,9 @@
         ],
         "canonical": "医科达",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "医科达",
@@ -2294,7 +2672,9 @@
         ],
         "canonical": "尼康",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "尼康",
@@ -2309,7 +2689,9 @@
         ],
         "canonical": "宾得",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "宾得医疗",
@@ -2323,7 +2705,9 @@
         ],
         "canonical": "京瓷",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "京瓷",
@@ -2337,7 +2721,9 @@
         ],
         "canonical": "夏普",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Sharp"
@@ -2351,7 +2737,9 @@
         ],
         "canonical": "震旦",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "震旦办公"
@@ -2364,7 +2752,9 @@
         ],
         "canonical": "斑马",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "Zebra"
@@ -2377,7 +2767,9 @@
         ],
         "canonical": "晨光",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": []
       },
@@ -2388,7 +2780,9 @@
         ],
         "canonical": "得力",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": []
       },
@@ -2399,7 +2793,9 @@
         ],
         "canonical": "齐心",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "COMIX"
@@ -2412,7 +2808,9 @@
         ],
         "canonical": "华硕",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "华硕",
@@ -2426,7 +2824,9 @@
         ],
         "canonical": "宏碁",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "宏碁",
@@ -2440,7 +2840,9 @@
         ],
         "canonical": "飞塔",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "飞塔",
@@ -2454,7 +2856,9 @@
         ],
         "canonical": "亚信安全",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "亚信安全"
@@ -2466,7 +2870,9 @@
         ],
         "canonical": "北信源",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "北信源"
@@ -2479,7 +2885,9 @@
         ],
         "canonical": "卫士通",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "卫士通",
@@ -2494,7 +2902,9 @@
         ],
         "canonical": "三六零",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "360政企",
@@ -2508,7 +2918,9 @@
         ],
         "canonical": "壳牌",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "壳牌",
@@ -2524,7 +2936,9 @@
         ],
         "canonical": "联塑",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "联塑",
@@ -2539,7 +2953,9 @@
         ],
         "canonical": "中财管道",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "中财管道"
@@ -2552,7 +2968,9 @@
         ],
         "canonical": "顾地",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "顾地科技"
@@ -2565,10 +2983,99 @@
         ],
         "canonical": "金牛管业",
         "context_aliases": {},
+        "context_model_prefixes": {},
         "exclude_patterns": [],
+        "model_prefixes": [],
         "owner_orgs": [],
         "strong_text_aliases": [
           "金牛管业"
+        ]
+      },
+      {
+        "aliases": [
+          "普爱医疗",
+          "普爱",
+          "南京普爱",
+          "Perlove"
+        ],
+        "canonical": "普爱医疗",
+        "context_aliases": {},
+        "context_model_prefixes": {
+          "medical": [
+            "PLD"
+          ]
+        },
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [],
+        "strong_text_aliases": [
+          "普爱医疗",
+          "南京普爱",
+          "Perlove"
+        ]
+      },
+      {
+        "aliases": [
+          "海德堡",
+          "Heidelberg Engineering"
+        ],
+        "canonical": "海德堡",
+        "context_aliases": {},
+        "context_model_prefixes": {
+          "medical": [
+            "SpectralisHRA",
+            "Spectralis"
+          ]
+        },
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [],
+        "strong_text_aliases": [
+          "Heidelberg Engineering"
+        ]
+      },
+      {
+        "aliases": [
+          "尼高力",
+          "Nicolet",
+          "内特斯",
+          "Natus"
+        ],
+        "canonical": "内特斯",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [
+          "Nicolet"
+        ],
+        "owner_orgs": [],
+        "strong_text_aliases": [
+          "尼高力",
+          "Nicolet",
+          "内特斯",
+          "Natus"
+        ]
+      },
+      {
+        "aliases": [
+          "赛诺龙",
+          "Candela",
+          "Syneron Candela"
+        ],
+        "canonical": "赛诺龙",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [
+          "Vbeam",
+          "PicoWay",
+          "GentleMax"
+        ],
+        "owner_orgs": [],
+        "strong_text_aliases": [
+          "赛诺龙",
+          "Candela",
+          "Syneron Candela"
         ]
       }
     ],

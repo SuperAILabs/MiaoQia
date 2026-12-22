@@ -51,6 +51,8 @@ def _load_notice_meta_batch(
     *,
     notice_types: list[str],
     source_id: str | None,
+    categories: list[str] | None = None,
+    procurement_category: str | None = None,
     excluded_sources: frozenset[str] = frozenset(),
     snapshot_refs: list[str] | None = None,
     limit: int,
@@ -77,6 +79,12 @@ def _load_notice_meta_batch(
         if excluded_sources:
             sql += " AND c.source_id <> ALL(CAST(:excl AS text[]))"
             params["excl"] = sorted(excluded_sources)
+        if categories:
+            sql += " AND c.categories && CAST(:cats AS text[])"
+            params["cats"] = list(categories)
+        if procurement_category:
+            sql += " AND c.procurement_category = :pcat"
+            params["pcat"] = procurement_category
         if snapshot_refs is not None:
             sql += " AND dv.snapshot_ref = ANY(CAST(:snp_refs AS text[]))"
             params["snp_refs"] = list(snapshot_refs)
@@ -97,6 +105,8 @@ def run_boq_parse_batch(
     proposer=None,
     notice_types: tuple[str, ...] = ("award", "contract"),
     source_id: str | None = None,
+    categories: list[str] | None = None,
+    procurement_category: str | None = None,
     packs_dir: str | Path | None = None,
     limit: int = 600,
     allow_llm: bool = False,
@@ -144,6 +154,8 @@ def run_boq_parse_batch(
         dom_db,
         notice_types=nts,
         source_id=source_id,
+        categories=categories,
+        procurement_category=procurement_category,
         excluded_sources=frozenset(excluded_sources),
         snapshot_refs=sorted(att_by_snp.keys()),
         limit=limit,
@@ -257,6 +269,9 @@ def run_boq_parse_batch(
                 stats["cached_hits"] += 1
             if res.parse_mode == "llm_fallback" and not res.cached_hit:
                 stats["llm_calls_used"] += 1
+            if res.status == "llm_deferred":
+                stats["llm_deferred"] = stats.get("llm_deferred", 0) + 1
+                continue
             stats[res.status if res.status in stats else "errors"] += 1
 
             if res.extracted_items and res.attachment_snapshot_id and res.revision_id:
@@ -291,15 +306,173 @@ def run_boq_parse_batch(
                         attachment_name=str(rec.get("name") or rec.get("part_key") or "")[:256] or None,
                         parser_version=BOQ_PARSER_VERSION,
                     )
-                    if qrow is not None:
+                    if qrow is None:
+                        stats["quotes_dropped_by_guard"] = stats.get("quotes_dropped_by_guard", 0) + 1
+                    else:
+                        if not qrow.get("is_comparable_unit_price"):
+                            rsn = str(qrow.get("comparability_reason") or "unknown")
+                            nc_map = stats.setdefault("quotes_non_comparable_by_reason", {})
+                            nc_map[rsn] = nc_map.get(rsn, 0) + 1
                         quote_rows.append(qrow)
                 if quote_rows:
+                    try:
+                        with dom_db.tx() as dconn:
+                            stats["quotes_written"] += upsert_boq_item_quotes(
+                                dconn, fact_id=fid, attachment_sha256=att_sha, quote_rows=quote_rows,
+                            )
+                            if ntc.get("cluster_id"):
+                                recompute_cluster_quote_state(dconn, str(ntc["cluster_id"]))
+                    except Exception:
+                        stats["errors"] += 1
+    return stats
+
+
+def materialize_cached_boq_runs(
+    *,
+    dom_db,
+    evd_db,
+    packs_dir: str | Path | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Replay parsed evd_boq_parse_runs into dom_award_item_quotes with full drop/comparability telemetry."""
+    excluded_sources = set(load_default_excluded_sources(packs_dir))
+    if packs_dir and str(packs_dir).strip():
+        _act, staged = load_source_catalog_sets(str(packs_dir).strip())
+        excluded_sources.update(staged)
+    stats: dict[str, Any] = {
+        "parser_version": BOQ_PARSER_VERSION,
+        "runs_loaded": 0,
+        "runs_unmatched_notice": 0,
+        "quotes_written": 0,
+        "quotes_dropped_by_guard": 0,
+        "quotes_non_comparable_by_reason": {},
+        "errors": 0,
+    }
+    runs: list[dict[str, Any]] = []
+    sha_to_parents: dict[str, list[tuple[str, str]]] = {}
+    with evd_db.tx() as econn:
+        econn.execute(text("SET TRANSACTION READ ONLY"))
+        for r in econn.execute(
+            text("""
+                SELECT attachment_sha256, status, attachment_snapshot_id, revision_id, extracted_rows
+                FROM evd_boq_parse_runs
+                WHERE parser_version = :pv
+                  AND status IN ('parsed_deterministic', 'parsed_llm')
+                  AND extracted_rows IS NOT NULL
+                  AND jsonb_array_length(extracted_rows) > 0
+                ORDER BY attachment_sha256
+            """),
+            {"pv": BOQ_PARSER_VERSION},
+        ).mappings().all():
+            runs.append(dict(r))
+        if not runs:
+            return stats
+        shas = [str(r["attachment_sha256"]) for r in runs]
+        sha_set = set(shas)
+        for ar in econn.execute(
+            text("""
+                SELECT a.snapshot_id, a.receipts
+                FROM evd_snapshot_attachments a
+            """)
+        ).mappings().all():
+            snp_id = str(ar["snapshot_id"])
+            for rc in (ar["receipts"] or ()):
+                if not isinstance(rc, dict):
+                    continue
+                ch = str(rc.get("content_hash") or "")
+                ref = str(rc.get("artifact_ref") or "")
+                sha = ch[7:] if ch.startswith("sha256:") else (ref[4:] if ref.startswith("raw/") else "")
+                if sha in sha_set:
+                    nm = str(rc.get("name") or rc.get("part_key") or "")[:256]
+                    sha_to_parents.setdefault(sha, []).append((snp_id, nm))
+    stats["runs_loaded"] = len(runs)
+    all_parent_snps = sorted({snp for pairs in sha_to_parents.values() for snp, _ in pairs})
+    if not all_parent_snps:
+        stats["runs_unmatched_notice"] = len(runs)
+        return stats
+    meta_rows = _load_notice_meta_batch(
+        dom_db,
+        notice_types=["award", "contract"],
+        source_id=None,
+        excluded_sources=frozenset(excluded_sources),
+        snapshot_refs=all_parent_snps,
+        limit=max(100, len(all_parent_snps) * 2),
+    )
+    meta_by_snp: dict[str, dict[str, Any]] = {str(m["snapshot_ref"]): m for m in meta_rows}
+    for run in runs:
+        sha = str(run["attachment_sha256"])
+        att_snp = run["attachment_snapshot_id"]
+        att_rev = run["revision_id"]
+        items = list(run["extracted_rows"] or [])
+        parents = sha_to_parents.get(sha) or []
+        matched_any = False
+        for parent_snp, att_name in parents:
+            ntc = meta_by_snp.get(parent_snp)
+            if ntc is None or not att_snp or not att_rev:
+                continue
+            matched_any = True
+            fid = str(ntc["fact_id"])
+            fv = int(ntc["current_version"])
+            src_id = str(ntc["source_id"])
+            nt = str(ntc["notice_type"])
+            fact = ntc["content"] if isinstance(ntc.get("content"), dict) else {}
+            proj = extract_search_metadata_fields(fact, source_id=src_id)
+            cats = list(proj.get("categories") or [])
+            is_medical = bool(set(cats) & {"medical_equipment", "medical_consumables"})
+            buyer_name, buyer_org_id, winner_name, winner_org_id, winner_ev, lk_norm = _extract_notice_party_context(fact)
+            pub_at = ntc.get("published_at")
+            obs_at = ntc.get("first_observed_at") or pub_at
+            quote_rows: list[dict[str, Any]] = []
+            for idx_row, item_dict in enumerate(items):
+                qrow = build_item_quote_row(
+                    fact_id=fid,
+                    fact_version=fv,
+                    snapshot_ref=str(att_snp),
+                    revision_ref=str(att_rev),
+                    source_id=src_id,
+                    notice_type=nt,
+                    project_id=str(ntc["project_id"]) if ntc.get("project_id") else None,
+                    cluster_id=str(ntc["cluster_id"]) if ntc.get("cluster_id") else (str(ntc["project_id"]) if ntc.get("project_id") else fid),
+                    lot_key_norm=lk_norm,
+                    quote_source="boq_attachment",
+                    row_ordinal=idx_row,
+                    item_dict=item_dict,
+                    winner_name=winner_name,
+                    winner_org_id=winner_org_id,
+                    winner_evidence_ref=winner_ev,
+                    buyer_name=buyer_name,
+                    buyer_org_id=buyer_org_id,
+                    region_code=proj.get("region_code"),
+                    province_code=proj.get("province_code"),
+                    categories=cats,
+                    published_at=pub_at,
+                    observed_at=obs_at,
+                    is_medical=is_medical,
+                    is_content_dup=bool(ntc.get("is_content_dup")),
+                    attachment_sha256=sha,
+                    attachment_name=att_name or None,
+                    parser_version=BOQ_PARSER_VERSION,
+                )
+                if qrow is None:
+                    stats["quotes_dropped_by_guard"] += 1
+                else:
+                    if not qrow.get("is_comparable_unit_price"):
+                        rsn = str(qrow.get("comparability_reason") or "unknown")
+                        nc_map = stats["quotes_non_comparable_by_reason"]
+                        nc_map[rsn] = nc_map.get(rsn, 0) + 1
+                    quote_rows.append(qrow)
+            if quote_rows and not dry_run:
+                try:
                     with dom_db.tx() as dconn:
                         stats["quotes_written"] += upsert_boq_item_quotes(
-                            dconn, fact_id=fid, attachment_sha256=att_sha, quote_rows=quote_rows,
+                            dconn, fact_id=fid, attachment_sha256=sha, quote_rows=quote_rows,
                         )
                         if ntc.get("cluster_id"):
                             recompute_cluster_quote_state(dconn, str(ntc["cluster_id"]))
+                except Exception:
+                    stats["errors"] += 1
+        if not matched_any:
+            stats["runs_unmatched_notice"] += 1
     return stats
 
 
@@ -310,6 +483,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--object-store-dir", default=os.environ.get("MIAOQIA_EVIDENCE_OBJECT_STORE_DIR") or "")
     ap.add_argument("--notice-type", default="award,contract")
     ap.add_argument("--source-id", default=None)
+    ap.add_argument("--categories", default="", help="Comma-separated subject category codes filter")
+    ap.add_argument("--procurement-category", default=None, help="Optional goods/works/services filter")
+    ap.add_argument("--materialize-cached", action="store_true", help="Replay parsed evd_boq_parse_runs into dom_award_item_quotes")
     ap.add_argument("--packs", default=os.environ.get("MIAOQIA_PACKS_DIR", ""), help="Path to packs directory")
     ap.add_argument("--limit", type=int, default=600)
     ap.add_argument("--allow-llm", action="store_true")
@@ -329,9 +505,24 @@ def main(argv: list[str] | None = None) -> int:
 
     dom_db = open_pg_database(dom_dsn)
     evd_db = open_pg_database(evd_dsn)
+    if args.materialize_cached:
+        try:
+            with reqctx.use(reqctx.service("mq-boq-parse")):
+                out = materialize_cached_boq_runs(
+                    dom_db=dom_db,
+                    evd_db=evd_db,
+                    packs_dir=args.packs or None,
+                    dry_run=bool(args.dry_run),
+                )
+            print(json.dumps(out, ensure_ascii=False))
+            return 0
+        finally:
+            dom_db.close()
+            evd_db.close()
     store = open_object_store(obj_dir)
     proposer = build_cleaner_proposer_from_env() if args.allow_llm else None
     nts = tuple(x.strip() for x in args.notice_type.split(",") if x.strip())
+    cats_arg = [x.strip() for x in args.categories.split(",") if x.strip()] or None
     try:
         with reqctx.use(reqctx.service("mq-boq-parse")):
             out = run_boq_parse_batch(
@@ -341,6 +532,8 @@ def main(argv: list[str] | None = None) -> int:
                 proposer=proposer,
                 notice_types=nts,
                 source_id=args.source_id,
+                categories=cats_arg,
+                procurement_category=args.procurement_category,
                 packs_dir=args.packs or None,
                 limit=args.limit,
                 allow_llm=bool(args.allow_llm),

@@ -183,9 +183,26 @@ def compile_canon_bundle(repo: Repo) -> dict:
     }
 
     tier_a_brands = []
+    seen_model_prefixes: dict[str, str] = {}
     for item in brands_doc.get("tier_a_brands") or ():
         canonical = str(item["canonical"])
         aliases = [str(a) for a in (item.get("aliases") or ())]
+        model_prefixes = [str(p) for p in (item.get("model_prefixes") or ())]
+        context_model_prefixes = {
+            str(ctx_k): [str(v) for v in ctx_vals]
+            for ctx_k, ctx_vals in (item.get("context_model_prefixes") or {}).items()
+        }
+        for mp in model_prefixes:
+            key = ("*", mp.strip().lower())
+            if key in seen_model_prefixes and seen_model_prefixes[key] != canonical:
+                raise ValueError(f"brands.yaml model_prefixes collision on {mp!r}: {seen_model_prefixes[key]} vs {canonical}")
+            seen_model_prefixes[key] = canonical
+        for ctx_k, vals in context_model_prefixes.items():
+            for mp in vals:
+                key = (ctx_k, mp.strip().lower())
+                if key in seen_model_prefixes and seen_model_prefixes[key] != canonical:
+                    raise ValueError(f"brands.yaml context_model_prefixes[{ctx_k}] collision on {mp!r}: {seen_model_prefixes[key]} vs {canonical}")
+                seen_model_prefixes[key] = canonical
         tier_a_brands.append({
             "canonical": canonical,
             "aliases": aliases,
@@ -196,6 +213,8 @@ def compile_canon_bundle(repo: Repo) -> dict:
                 str(ctx_k): [str(v) for v in ctx_vals]
                 for ctx_k, ctx_vals in (item.get("context_aliases") or {}).items()
             },
+            "model_prefixes": model_prefixes,
+            "context_model_prefixes": context_model_prefixes,
         })
 
     brands_out = {

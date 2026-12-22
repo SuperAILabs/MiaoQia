@@ -8,6 +8,7 @@ from .brands import (
     clean_model_surface,
     expand_brand_aliases,
     extract_brands_from_text,
+    infer_brand_from_model,
     is_conglomerate_shared_brand,
     is_junk_brand,
     normalize_brand,

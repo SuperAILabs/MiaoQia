@@ -10,6 +10,7 @@ from miaoqia.sdk.canon import is_junk_brand
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.zh import parse_strict_grouped_decimal
 
+from ._common import EXPLICIT_TOTAL_PRICE_LABEL_RE, UNIT_RATE_PREFIX_RE
 from .spec_filter import is_valid_model_or_spec
 from .table_grid import (
     DOMTableGridParser,
@@ -586,11 +587,24 @@ def extract_table_awarded_item(
             up_unit_span = banner_unit_span
         if up_unit_span is not None:
             up_money_span = up_cell
-            if (slash_m := re.search(r"[/／]\s*[A-Za-z\u4e00-\u9fa5²³]{1,10}\s*$", up_cell.text)) is not None:
-                prefix = up_cell.text[:slash_m.start()].strip()
+            if UNIT_RATE_PREFIX_RE.search(up_cell.text):
+                if (tot_m := EXPLICIT_TOTAL_PRICE_LABEL_RE.search(up_cell.text)) is not None:
+                    prefix_up = up_cell.text[:tot_m.start()].rstrip(" ,，;；、")
+                    if prefix_up:
+                        p_off = up_cell.text.find(prefix_up)
+                        up_money_span = _subspan(up_cell, p_off, p_off + len(prefix_up))
+                    if total_price_col is None and "total_price" not in entry:
+                        t_off = tot_m.start(1)
+                        t_end = tot_m.end(1)
+                        if t_off >= 0 and t_end > t_off:
+                            tp_sub = _subspan(up_cell, t_off, t_end)
+                            if (tp_m := _parse_money_with_optional_deng(ctx, tp_sub, money_fn=money_fn)) is not None:
+                                entry["total_price"] = tp_m
+            if (slash_m := re.search(r"[/／]\s*[A-Za-z\u4e00-\u9fa5²³]{1,10}\s*$", up_money_span.text)) is not None:
+                prefix = up_money_span.text[:slash_m.start()].strip()
                 if prefix:
-                    p_off = up_cell.text.find(prefix)
-                    up_money_span = _subspan(up_cell, p_off, p_off + len(prefix))
+                    p_off = up_money_span.text.find(prefix)
+                    up_money_span = _subspan(up_money_span, p_off, p_off + len(prefix))
             default_unit = _money_unit_from_label(up_hdr_txt) or fallback_money_unit
             if (up_money := _parse_money_with_optional_deng(ctx, up_money_span, money_fn=money_fn, default_unit=default_unit)) is not None:
                 entry["unit_price"] = up_money
@@ -776,9 +790,17 @@ def attach_awarded_items_by_lot(
         ]
         expected_compact = tuple(re.sub(r"\s+", "", h) for h in header)
         table_banner_unit_span: Span | None = None
-        for bi in (b["index"] - 1, b["index"] + 1):
-            if 0 <= bi < len(doc.blocks) and doc.blocks[bi].get("kind") != "table":
-                btxt = doc.blocks[bi].get("text") or ""
+        for step_dir in (-1, 1):
+            for offset in range(1, 7):
+                bi = b["index"] + step_dir * offset
+                if not (0 <= bi < len(doc.blocks)):
+                    break
+                blk = doc.blocks[bi]
+                if blk.get("kind") == "table":
+                    break
+                btxt = blk.get("text") or ""
+                if offset > 1 and is_major_section_reset(btxt):
+                    break
                 if bm := _BANNER_DISCRETE_UNIT_RE.search(btxt):
                     table_banner_unit_span = Span(
                         text=bm.group(1),
@@ -787,6 +809,8 @@ def attach_awarded_items_by_lot(
                         char_end=bm.end(1),
                     )
                     break
+            if table_banner_unit_span is not None:
+                break
 
         valid_rows: list[tuple[int, list[Span | None], Span]] = []
         for r in range(data_start, len(pgrid.rows)):

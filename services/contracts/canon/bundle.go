@@ -48,12 +48,14 @@ type RegionsBundle struct {
 
 // BrandSpec describes one canonical Tier A brand and its aliases/context rules.
 type BrandSpec struct {
-	Canonical         string              `json:"canonical"`
-	Aliases           []string            `json:"aliases"`
-	StrongTextAliases []string            `json:"strong_text_aliases"`
-	ExcludePatterns   []string            `json:"exclude_patterns"`
-	OwnerOrgs         []string            `json:"owner_orgs"`
-	ContextAliases    map[string][]string `json:"context_aliases"`
+	Canonical            string              `json:"canonical"`
+	Aliases              []string            `json:"aliases"`
+	StrongTextAliases    []string            `json:"strong_text_aliases"`
+	ExcludePatterns      []string            `json:"exclude_patterns"`
+	OwnerOrgs            []string            `json:"owner_orgs"`
+	ContextAliases       map[string][]string `json:"context_aliases"`
+	ModelPrefixes        []string            `json:"model_prefixes"`
+	ContextModelPrefixes map[string][]string `json:"context_model_prefixes"`
 }
 
 // TierCPolicy bounds candidate unverified brand strings.

@@ -35,6 +35,7 @@ class _CompiledBrands:
     owner_brands_by_org_key: dict[str, tuple[str, ...]]
     conglomerate_shared: frozenset[str]
     specs: tuple[_BrandPatternSpec, ...]
+    model_prefixes: tuple[tuple[str, str, bool], ...]
     noise_exact_folded: frozenset[str]
     noise_substrings: tuple[str, ...]
     noise_patterns: tuple[re.Pattern[str], ...]
@@ -138,6 +139,7 @@ def _compiled() -> _CompiledBrands:
     owner_orgs_by_can: dict[str, tuple[str, ...]] = {}
     owner_brands_tmp: dict[str, list[str]] = {}
     specs: list[_BrandPatternSpec] = []
+    model_prefixes_tmp: list[tuple[str, str, bool]] = []
 
     for item in cfg["tier_a_brands"]:
         canonical = item["canonical"]
@@ -169,6 +171,14 @@ def _compiled() -> _CompiledBrands:
         for ma in med_ctx:
             folded = strip_cjk_inner_spaces(ma).lower()
             tier_a_medical_exact[folded] = canonical
+        for mp in (item.get("model_prefixes") or ()):
+            mp_low = strip_cjk_inner_spaces(to_halfwidth_ascii(str(mp))).lower()
+            if mp_low:
+                model_prefixes_tmp.append((mp_low, canonical, False))
+        for mp in ((item.get("context_model_prefixes") or {}).get("medical") or ()):
+            mp_low = strip_cjk_inner_spaces(to_halfwidth_ascii(str(mp))).lower()
+            if mp_low:
+                model_prefixes_tmp.append((mp_low, canonical, True))
         specs.append(
             _BrandPatternSpec(
                 canonical=canonical,
@@ -195,6 +205,7 @@ def _compiled() -> _CompiledBrands:
             str(x).strip() for x in (cfg.get("conglomerate_shared_brands") or ()) if str(x).strip()
         ),
         specs=tuple(specs),
+        model_prefixes=tuple(sorted(model_prefixes_tmp, key=lambda t: len(t[0]), reverse=True)),
         noise_exact_folded=noise_folded,
         noise_substrings=tuple(x.lower() for x in cfg["tier_b_noise_substrings"]),
         noise_patterns=tuple(re.compile(p, re.IGNORECASE) for p in cfg["tier_b_noise_patterns"]),
@@ -321,6 +332,40 @@ def expand_brand_aliases(raw: str, *, is_medical: bool = False) -> list[str]:
     if canonical in c.tier_a_aliases_by_canonical:
         return list(c.tier_a_aliases_by_canonical[canonical])
     return [cleaned]
+
+
+def _is_ascii_alpha(ch: str) -> bool:
+    return ("a" <= ch <= "z") or ("A" <= ch <= "Z")
+
+
+def infer_brand_from_model(text: str | None, *, is_medical: bool = False) -> str | None:
+    """Infer canonical Tier A brand from curated model/series prefixes without modifying aliases."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    hay_low = strip_cjk_inner_spaces(to_halfwidth_ascii(text)).lower()
+    hlen = len(hay_low)
+    for prefix_low, canonical, medical_only in _compiled().model_prefixes:
+        if medical_only and not is_medical:
+            continue
+        plen = len(prefix_low)
+        start = 0
+        while True:
+            idx = hay_low.find(prefix_low, start)
+            if idx < 0:
+                break
+            ok_left = idx == 0 or not _is_ascii_alnum(hay_low[idx - 1])
+            end = idx + plen
+            if end == hlen:
+                ok_right = True
+            else:
+                nxt = hay_low[end]
+                last_ch = prefix_low[-1]
+                # Allow glued digits after ASCII letter or CJK (e.g. PLD7600XD, 新东方1000N2, uCT760).
+                ok_right = (not _is_ascii_alnum(nxt)) or (("0" <= nxt <= "9") and (_is_ascii_alpha(last_ch) or ord(last_ch) > 127))
+            if ok_left and ok_right:
+                return canonical
+            start = idx + 1
+    return None
 
 
 def brand_owner_orgs(brand_name: str | None, *, is_medical: bool = True) -> tuple[str, ...]:
