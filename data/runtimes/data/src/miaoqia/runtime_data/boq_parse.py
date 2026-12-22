@@ -46,6 +46,45 @@ def _load_env_file(path: str | Path) -> None:
             os.environ[k] = v
 
 
+def _extract_notice_party_context(
+    fact_in: dict[str, Any],
+    nt: str,
+    proj: dict[str, Any],
+) -> tuple[str | None, str | None, str | None, str | None, str | None, str]:
+    buyer_obj = fact_in.get("buyer") if isinstance(fact_in.get("buyer"), dict) else {}
+    buyer_name = (buyer_obj.get("name_raw") or "").strip() or proj.get("buyer_name")
+    buyer_org_id = (buyer_obj.get("org_id") or "").strip() or None
+    winner_name = None
+    winner_org_id = None
+    winner_ev = None
+    lk_norm = "1"
+    if nt == "award":
+        uniq_winners: list[tuple[str, str, str | None, str | None]] = []
+        seen_uw: set[tuple[str, str]] = set()
+        for lot in fact_in.get("lots") or ():
+            if not isinstance(lot, dict):
+                continue
+            l_norm = canonical_lot_key(lot.get("lot_key"))
+            for br in list(lot.get("bid_results") or ()) + list(lot.get("winners") or ()):
+                if isinstance(br, dict) and br.get("is_winner") is True:
+                    bo = br.get("bidder") if isinstance(br.get("bidder"), dict) else {}
+                    wn = _safe_org_names(bo)
+                    if wn and (l_norm, wn[0]) not in seen_uw:
+                        seen_uw.add((l_norm, wn[0]))
+                        uniq_winners.append((l_norm, wn[0], (bo.get("org_id") or "").strip() or None, _valid_ev_ref(bo)))
+        if len(uniq_winners) == 1:
+            lk_norm, winner_name, winner_org_id, winner_ev = uniq_winners[0]
+        elif len(uniq_winners) > 1:
+            lk_norm = "all"
+    elif nt == "contract" and isinstance(fact_in.get("contract"), dict):
+        supp = fact_in["contract"].get("supplier") or {}
+        sn = _safe_org_names(supp)
+        winner_name = sn[0] if sn else None
+        winner_org_id = (supp.get("org_id") or "").strip() or None
+        winner_ev = _valid_ev_ref(supp)
+    return buyer_name, buyer_org_id, winner_name, winner_org_id, winner_ev, lk_norm
+
+
 def _load_notice_meta_batch(
     dom_db,
     *,
@@ -192,44 +231,11 @@ def run_boq_parse_batch(
         proj = extract_notice_current(fact_in, source_id=src_id, first_observed_at=ntc.get("first_observed_at"))
         cats = list(proj.get("categories") or ())
         is_medical = "medical_equipment" in cats or "medical_consumables" in cats
-        buyer_obj = fact_in.get("buyer") if isinstance(fact_in.get("buyer"), dict) else {}
-        buyer_name = (buyer_obj.get("name_raw") or "").strip() or proj.get("buyer_name")
-        buyer_org_id = (buyer_obj.get("org_id") or "").strip() or None
+        buyer_name, buyer_org_id, winner_name, winner_org_id, winner_ev, lk_norm = _extract_notice_party_context(
+            fact_in, nt, proj,
+        )
         pub_at = ntc.get("published_at") or proj.get("published_at")
         obs_at = proj.get("observed_at") or datetime.now(timezone.utc)
-
-        winner_name = None
-        winner_org_id = None
-        winner_ev = None
-        lk_norm = "1"
-        if nt == "award":
-            uniq_winners: list[tuple[str, str, str | None, str | None]] = []
-            seen_uw: set[tuple[str, str]] = set()
-            for lot in fact_in.get("lots") or ():
-                if not isinstance(lot, dict):
-                    continue
-                l_norm = canonical_lot_key(lot.get("lot_key"))
-                for br in list(lot.get("bid_results") or ()) + list(lot.get("winners") or ()):
-                    if isinstance(br, dict) and br.get("is_winner") is True:
-                        bo = br.get("bidder") if isinstance(br.get("bidder"), dict) else {}
-                        wn = _safe_org_names(bo)
-                        if wn and (l_norm, wn[0]) not in seen_uw:
-                            seen_uw.add((l_norm, wn[0]))
-                            uniq_winners.append((l_norm, wn[0], (bo.get("org_id") or "").strip() or None, _valid_ev_ref(bo)))
-            if len(uniq_winners) == 1:
-                lk_norm, winner_name, winner_org_id, winner_ev = uniq_winners[0]
-            elif len(uniq_winners) > 1:
-                # Never bind multi-lot/multi-winner BoQ SKUs arbitrarily to the first lot or first winner.
-                lk_norm = "all"
-                winner_name = None
-                winner_org_id = None
-                winner_ev = None
-        elif nt == "contract" and isinstance(fact_in.get("contract"), dict):
-            supp = fact_in["contract"].get("supplier") or {}
-            sn = _safe_org_names(supp)
-            winner_name = sn[0] if sn else None
-            winner_org_id = (supp.get("org_id") or "").strip() or None
-            winner_ev = _valid_ev_ref(supp)
 
         for rec in att_by_snp[snp_ref]:
             stats["attachments_seen"] += 1
@@ -415,13 +421,18 @@ def materialize_cached_boq_runs(
             fv = int(ntc["current_version"])
             src_id = str(ntc["source_id"])
             nt = str(ntc["notice_type"])
-            fact = ntc["content"] if isinstance(ntc.get("content"), dict) else {}
-            proj = extract_search_metadata_fields(fact, source_id=src_id)
+            fact_in = dict(ntc["content"]) if isinstance(ntc.get("content"), dict) else {}
+            fact_in.setdefault("id", fid)
+            if not fact_in.get("recorded_at"):
+                fact_in["recorded_at"] = fact_in.get("observed_at") or datetime.now(timezone.utc).isoformat()
+            proj = extract_notice_current(fact_in, source_id=src_id, first_observed_at=ntc.get("first_observed_at"))
             cats = list(proj.get("categories") or [])
             is_medical = bool(set(cats) & {"medical_equipment", "medical_consumables"})
-            buyer_name, buyer_org_id, winner_name, winner_org_id, winner_ev, lk_norm = _extract_notice_party_context(fact)
-            pub_at = ntc.get("published_at")
-            obs_at = ntc.get("first_observed_at") or pub_at
+            buyer_name, buyer_org_id, winner_name, winner_org_id, winner_ev, lk_norm = _extract_notice_party_context(
+                fact_in, nt, proj,
+            )
+            pub_at = ntc.get("published_at") or proj.get("published_at")
+            obs_at = proj.get("observed_at") or ntc.get("first_observed_at") or datetime.now(timezone.utc)
             quote_rows: list[dict[str, Any]] = []
             for idx_row, item_dict in enumerate(items):
                 qrow = build_item_quote_row(
