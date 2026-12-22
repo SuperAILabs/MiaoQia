@@ -276,6 +276,28 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
                 awarded_keys.add(LotKeyCanonicalizer.canonical_lot_key(str(l.get("lot_key") or "1")))
         if awarded_keys and not any(l.get("status") in ("open", "candidate_published") for l in real_lots):
             return None
+    awarded_explicit_lot_norms: set[str] = set()
+    if not awarded_keys:
+        def _add_explicit_lot(raw_key: object, raw_name: object) -> None:
+            key_norm = LotKeyCanonicalizer.canonical_lot_key(str(raw_key or ""))
+            if not key_norm or key_norm in ("1", "all"):
+                return
+            awarded_explicit_lot_norms.add(key_norm)
+            if isinstance(raw_name, dict):
+                raw_name = raw_name.get("value")
+            name_norm = LotKeyCanonicalizer.canonical_lot_key(str(raw_name or ""))
+            if name_norm and name_norm not in ("1", "all"):
+                awarded_explicit_lot_norms.add(name_norm)
+
+        for l in real_lots:
+            if l.get("status") in ("awarded", "contracted"):
+                _add_explicit_lot(l.get("lot_key"), l.get("name"))
+        for m in members:
+            if effective_member_type(m) not in ("award", "contract"):
+                continue
+            for l in m.get("lots") or ():
+                if isinstance(l, dict):
+                    _add_explicit_lot(l.get("lot_key"), l.get("name"))
     reopen_dts: list[datetime] = []
     for m in members:
         nt = effective_member_type(m)
@@ -292,6 +314,14 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
                 continue
             if m_lk not in awarded_keys:
                 continue
+        elif awarded_explicit_lot_norms:
+            m_lots = [l for l in (m.get("lots") or ()) if isinstance(l, dict)]
+            if len(m_lots) == 1:
+                raw_name = m_lots[0].get("name")
+                lot_name = raw_name.get("value") if isinstance(raw_name, dict) else raw_name
+                lot_name_norm = LotKeyCanonicalizer.canonical_lot_key(str(lot_name or ""))
+                if lot_name_norm and lot_name_norm not in ("1", "all") and lot_name_norm not in awarded_explicit_lot_norms:
+                    continue
         if is_rebid_cand or REBID_TITLE_RE.search(title) or member_has_future_bid_deadline(m, t_res):
             reopen_dts.append(mdt)
     if not reopen_dts:

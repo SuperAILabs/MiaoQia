@@ -216,8 +216,10 @@ func (s *Service) WarmupCapabilities(ctx context.Context) error {
 	}
 	if _, ok := reqctx.From(ctx); !ok {
 		ctx = reqctx.With(ctx, reqctx.Context{
+			Tenant:    "system",
+			Cell:      "c1",
 			Principal: reqctx.Principal{ID: "svc:gateway", Kind: "service"},
-			Purpose:   "background",
+			Purpose:   "monitoring",
 		})
 	}
 	snap, err := s.Capabilities.ReadCapabilities(ctx)

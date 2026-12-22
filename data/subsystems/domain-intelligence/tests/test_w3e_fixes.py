@@ -594,3 +594,40 @@ def test_w3e4_lot_scoped_failure_keeps_sibling_future_deadline_tender_announced(
         "lots": [{"lot_key": "2"}],
     }
     assert compute_project_stage([tender_m, fail_lot2], merged_lots=[{"lot_key": "2", "status": "failed"}]) == "announced"
+
+
+def test_w3e6_distinct_lot_retender_does_not_revert_contracted_single_lot():
+    from miaoqia.domain_intelligence.domain.lifecycle import compute_project_stage
+
+    award_lot1 = {
+        "id": "ntc_01MA355QRCKJNA7Z9BAYDSKBA9",
+        "notice_type": "award",
+        "title": {"value": "金海街道2026年度两网融合运营项目的中标（成交）结果公告"},
+        "published_at": {"value": "2026-12-02T05:23:54Z"},
+        "observed_at": "2026-12-02T06:00:00Z",
+        "lots": [{"lot_key": "2026年两网融合运营服务经费（一）", "name": {"value": "2026年两网融合运营服务经费（一）"}}],
+    }
+    contract_lot1 = {
+        "id": "ntc_01MA2P1YDGSD5H8R5A9HGAWT4Q",
+        "notice_type": "contract",
+        "title": {"value": "金海街道2026年度两网融合运营项目的合同公告"},
+        "published_at": {"value": "2026-12-04T01:36:25Z"},
+        "observed_at": "2026-12-04T02:00:00Z",
+        "lots": [{"lot_key": "1"}],
+    }
+    retender_lot2 = {
+        "id": "ntc_01M9BBT51CM4H3R430PEPBZVAG",
+        "notice_type": "tender",
+        "title": {"value": "金海街道2026年度两网融合运营项目第1次再次采购的公开招标公告"},
+        "published_at": {"value": "2026-12-09T00:00:00Z"},
+        "observed_at": "2026-12-09T01:00:00Z",
+        "lots": [{"lot_key": "1", "name": {"value": "2026年两网融合运营服务经费（二）"}}],
+    }
+    merged_lot1 = [{"lot_key": "2026年两网融合运营服务经费（一）", "name": {"value": "2026年两网融合运营服务经费（一）"}, "status": "awarded"}]
+    assert compute_project_stage([award_lot1, contract_lot1, retender_lot2], merged_lots=merged_lot1) == "contracted"
+
+    retender_same_lot1 = {
+        **retender_lot2,
+        "lots": [{"lot_key": "1", "name": {"value": "2026年两网融合运营服务经费（一）"}}],
+    }
+    assert compute_project_stage([award_lot1, contract_lot1, retender_same_lot1], merged_lots=merged_lot1) == "announced"

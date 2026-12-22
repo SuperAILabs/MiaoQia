@@ -180,11 +180,20 @@ func (a publicSearchAuthority) refreshSourceHealth(ctx context.Context, fetchTim
 	return &cp, out.cfgActive
 }
 
+func sourceHealthServiceCtx(ctx context.Context) context.Context {
+	return reqctx.With(ctx, reqctx.Context{
+		Tenant:    "system",
+		Cell:      "c1",
+		Principal: reqctx.Principal{ID: "svc:" + publicSearchAPI, Kind: "service"},
+		Purpose:   "monitoring",
+	})
+}
+
 func (a publicSearchAuthority) WarmSourceHealth(ctx context.Context) {
 	if _, ok := a.reader.(dataread.CapabilitiesReader); !ok || a.reader == nil {
 		return
 	}
-	a.refreshSourceHealth(reqctx.Service(ctx, publicSearchAPI), 5*time.Second)
+	a.refreshSourceHealth(sourceHealthServiceCtx(ctx), 5*time.Second)
 }
 
 func (a publicSearchAuthority) SourceHealth(ctx context.Context) (*searchapi.PublicCoverageSourceHealth, int) {
@@ -202,7 +211,7 @@ func (a publicSearchAuthority) SourceHealth(ctx context.Context) (*searchapi.Pub
 		if stale && a.healthCache.refreshing.CompareAndSwap(false, true) {
 			go func() {
 				defer a.healthCache.refreshing.Store(false)
-				a.refreshSourceHealth(reqctx.Service(context.Background(), publicSearchAPI), 4*time.Second)
+				a.refreshSourceHealth(sourceHealthServiceCtx(context.Background()), 4*time.Second)
 			}()
 		}
 		return cached, cfgActive
@@ -462,13 +471,7 @@ var (
 )
 var publicDiscoverySource = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,95}$`)
 
-func (a publicSearchAuthority) AllowedPublicSources(ctx context.Context) ([]string, error) {
-	if err := checkCanSearchPublic(ctx, a.authorizer); err != nil {
-		return nil, err
-	}
-	if a.reader == nil || a.discovery == nil {
-		return nil, searchapi.ErrPublicUnavailable
-	}
+func (a publicSearchAuthority) discoverySourceIDs() []string {
 	sources := make([]string, 0, len(a.discovery))
 	for tag, ok := range a.discovery {
 		if ok && strings.HasPrefix(tag, "public:") {
@@ -476,7 +479,17 @@ func (a publicSearchAuthority) AllowedPublicSources(ctx context.Context) ([]stri
 		}
 	}
 	sort.Strings(sources)
-	return sources, nil
+	return sources
+}
+
+func (a publicSearchAuthority) AllowedPublicSources(ctx context.Context) ([]string, error) {
+	if err := checkCanSearchPublic(ctx, a.authorizer); err != nil {
+		return nil, err
+	}
+	if a.reader == nil || a.discovery == nil {
+		return nil, searchapi.ErrPublicUnavailable
+	}
+	return a.discoverySourceIDs(), nil
 }
 
 func publicDiscoverySources(input string) (map[string]bool, error) {
@@ -579,7 +592,7 @@ func (a publicSearchAuthority) AuthorizePublicSearchDetailed(ctx context.Context
 			linksByID := make(map[string]dataapi.FactProjectLink)
 			temporalsByID := make(map[string]dataapi.FactNoticeTemporal)
 			clustersByID := make(map[string]dataapi.FactNoticeCluster)
-			allowedSources, _ := a.AllowedPublicSources(ctx)
+			allowedSources := a.discoverySourceIDs()
 			const maxBatch = 64
 			for start := 0; start < len(factSlots) && work.Err() == nil; start += maxBatch {
 				end := min(start+maxBatch, len(factSlots))

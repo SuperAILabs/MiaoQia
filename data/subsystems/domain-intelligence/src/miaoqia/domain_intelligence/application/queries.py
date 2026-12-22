@@ -1058,6 +1058,24 @@ class Queries:
                 fetch_notice_search_enrichments(conn, [f["id"] for f in notices])
                 if notices else {}
             )
+            seed_keys = {(f["id"], f["version"]) for f in notices}
+            member_ref_pairs: set[tuple[str, int]] = set()
+            for _nid, _pid, pcontent in pl_rows:
+                if not isinstance(pcontent, dict) or pcontent.get("classification") != "public":
+                    continue
+                for ref in pcontent.get("notice_refs") or ():
+                    if (
+                        isinstance(ref, dict)
+                        and isinstance(ref.get("id"), str)
+                        and isinstance(ref.get("version"), int)
+                    ):
+                        pair = (ref["id"], ref["version"])
+                        if pair not in seed_keys:
+                            member_ref_pairs.add(pair)
+            preloaded_members = (
+                self._load_member_contents_conn(conn, member_ref_pairs)
+                if member_ref_pairs else {}
+            )
         prepared = self._resolve_batch_closures(matched, req_by_key, deadline=deadline)
         if enrich_by_fid:
             prepared = [
@@ -1069,7 +1087,7 @@ class Queries:
                 )
                 for f, groups in prepared
             ]
-        return prepared, cluster_sibs, pl_sources, self._format_notice_temporals(temp_rows), (pl_rows, cluster_rows)
+        return prepared, cluster_sibs, pl_sources, self._format_notice_temporals(temp_rows), (pl_rows, cluster_rows, preloaded_members)
 
     def _resolve_project_link_rows(self, conn, notices: list[dict]) -> list:
         """Resolve latest confirmed/fallback ProcurementProject content rows for a batch of notice facts."""
@@ -1277,7 +1295,50 @@ class Queries:
             m_vers = [pair[1] for pair in sorted_missing]
             m_rows = conn.execute(
                 text("""
-                    SELECT v.fact_id, v.version, v.content, cur.observed_at, cm.cluster_id, cm.is_content_dup
+                    SELECT v.fact_id, v.version,
+                           jsonb_build_object(
+                               'id', v.content->'id',
+                               'version', v.content->'version',
+                               'notice_type', v.content->'notice_type',
+                               'title', v.content->'title',
+                               'published_at', v.content->'published_at',
+                               'observed_at', v.content->'observed_at',
+                               'recorded_at', v.content->'recorded_at',
+                               'location', v.content->'location',
+                               'buyer', CASE WHEN jsonb_typeof(v.content->'buyer') = 'object'
+                                             THEN jsonb_build_object('name_raw', v.content->'buyer'->'name_raw', 'uscc', v.content->'buyer'->'uscc')
+                                             ELSE NULL END,
+                               'project_owner', CASE WHEN jsonb_typeof(v.content->'project_owner') = 'object'
+                                                     THEN jsonb_build_object('name_raw', v.content->'project_owner'->'name_raw', 'uscc', v.content->'project_owner'->'uscc')
+                                                     ELSE NULL END,
+                               'decision_brief', CASE WHEN jsonb_typeof(v.content->'decision_brief') = 'object'
+                                                      THEN jsonb_build_object('summary', v.content->'decision_brief'->'summary')
+                                                      ELSE NULL END,
+                               'project_code', v.content->'project_code',
+                               'notice_code', v.content->'notice_code',
+                               'approval_code', v.content->'approval_code',
+                               'source_key', v.content->'source_key',
+                               'rights_tags', v.content->'rights_tags',
+                               'lots', COALESCE(
+                                   (SELECT jsonb_agg(jsonb_build_object(
+                                       'lot_key', elem->'lot_key',
+                                       'deadlines', elem->'deadlines',
+                                       'conditions', CASE WHEN jsonb_typeof(elem->'conditions') = 'object'
+                                                          THEN jsonb_build_object(
+                                                              'delivery_location', elem->'conditions'->'delivery_location',
+                                                              'submission_place', elem->'conditions'->'submission_place',
+                                                              'opening_place', elem->'conditions'->'opening_place'
+                                                          )
+                                                          ELSE NULL END
+                                   ))
+                                   FROM jsonb_array_elements(
+                                       CASE WHEN jsonb_typeof(v.content->'lots') = 'array'
+                                            THEN v.content->'lots' ELSE '[]'::jsonb END
+                                   ) elem),
+                                   '[]'::jsonb
+                               )
+                           ),
+                           cur.observed_at, cm.cluster_id, cm.is_content_dup
                     FROM unnest(CAST(:mids AS text[]), CAST(:mvers AS integer[])) AS req(fid, ver)
                     JOIN dom_fact_versions v ON v.fact_id = req.fid AND v.version = req.ver
                     LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = req.fid
@@ -1658,7 +1719,11 @@ class Queries:
         project_links: dict[str, dict] = {}
         cluster_rows: list = []
         if preloaded_extras is not None:
-            pl_rows, cluster_rows = preloaded_extras
+            if len(preloaded_extras) == 3:
+                pl_rows, cluster_rows, preloaded_members = preloaded_extras
+            else:
+                pl_rows, cluster_rows = preloaded_extras
+                preloaded_members = None
             if need_project_links and pl_rows:
                 eligible_projects, member_ref_pairs = self._filter_eligible_project_links(
                     notices, pl_rows, approved_sources=approved_sources
@@ -1669,6 +1734,10 @@ class Queries:
                         for f in notices
                         if isinstance(f.get("version"), int)
                     }
+                    if preloaded_members:
+                        for pair, mcontent in preloaded_members.items():
+                            if pair not in seed_members:
+                                seed_members[pair] = mcontent
                     if member_ref_pairs - set(seed_members):
                         with self.database.tx(deadline=deadline) as conn:
                             conn.execute(text("SET TRANSACTION READ ONLY"))

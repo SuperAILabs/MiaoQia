@@ -214,3 +214,24 @@ def test_canonical_float_fast_path_matches_rfc8785():
         assert _is_fast_rfc8785(non_finite) is False
 
 
+def test_canonical_integral_float_fast_prepare_matches_rfc8785():
+    import rfc8785
+
+    samples = [
+        -0.0,
+        0.0,
+        1.0,
+        -1.0,
+        1.5,
+        True,
+        False,
+        {"a": -0.0, "b": 1.0, "c": [0.0, 2.0, 1.5, True, False, None, {"nested": 42.0}]},
+        {"big": 1e20, "tiny": 1e-5, "ok": 3.0},
+        {"a": 1.0, "中文键": 2.0},
+    ]
+    for sample in samples:
+        assert canonical(sample) == rfc8785.dumps(sample)
+    with pytest.raises(ValueError):
+        canonical(float("nan"))
+
+

@@ -275,7 +275,10 @@ func TestWarmupCapabilitiesAndStaleFallback(t *testing.T) {
 	var sawValidServiceCtx atomic.Bool
 	caps := &stubCapReader{
 		fn: func(ctx context.Context) (*api.CapabilitiesSnapshot, error) {
-			if rc, ok := reqctx.From(ctx); ok && rc.Validate() == nil && rc.Principal.Kind == "service" {
+			if rc, ok := reqctx.From(ctx); ok && rc.Validate() == nil &&
+				rc.Tenant != "" && rc.Cell != "" &&
+				rc.Purpose == "monitoring" &&
+				rc.Principal.Kind == "service" && rc.Principal.ID == "svc:gateway" {
 				sawValidServiceCtx.Store(true)
 			}
 			if failRead.Load() {

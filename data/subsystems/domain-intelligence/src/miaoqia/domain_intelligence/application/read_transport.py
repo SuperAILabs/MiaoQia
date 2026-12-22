@@ -725,31 +725,44 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             confirm = admit("data.get_facts_batch", [], deadline)
             return PreparedResponse({"basis": _basis_dto(basis), "items": []}, confirm)
 
-        confirmations = [
-            admit("data.get_facts_batch", unique_groups[i:i + 64], deadline)
-            for i in range(0, len(unique_groups), 64)
-        ]
+        admitted_public_sources = {
+            g["source_id"]
+            for g in unique_groups
+            if set(g.get("tags", ())) == {f"public:{g['source_id']}"}
+        }
+        candidate_extra = set(bundled_extra_sources) - admitted_public_sources
+        if requested_approved is not None:
+            candidate_extra &= requested_approved
+
+        extra_fut = None
+        if loaded and candidate_extra:
+            extra_fut = _submit_with_ctx(
+                _admit_sources_batched,
+                "data.get_facts_batch",
+                candidate_extra,
+                deadline,
+                current_verified=True,
+            )
+        try:
+            confirmations = [
+                admit("data.get_facts_batch", unique_groups[i:i + 64], deadline)
+                for i in range(0, len(unique_groups), 64)
+            ]
+        except Exception:
+            if extra_fut is not None:
+                extra_fut.cancel()
+            raise
 
         loaded_facts = [fact for fact, _ in loaded]
         notice_temporals: dict[str, dict] = bundled_temps
         project_links: dict[str, dict] = {}
         notice_clusters: dict[str, dict] = {}
         if loaded:
-            admitted_public_sources = {
-                g["source_id"]
-                for g in unique_groups
-                if set(g.get("tags", ())) == {f"public:{g['source_id']}"}
-            }
             verified_sources = set(admitted_public_sources)
             if requested_approved is not None:
                 verified_sources &= requested_approved
-            candidate_extra = set(bundled_extra_sources) - admitted_public_sources
-            if requested_approved is not None:
-                candidate_extra &= requested_approved
-            if candidate_extra:
-                extra_admit_map, extra_confirms = _admit_sources_batched(
-                    "data.get_facts_batch", candidate_extra, deadline, current_verified=True,
-                )
+            if extra_fut is not None:
+                extra_admit_map, extra_confirms = extra_fut.result()
                 confirmations.extend(extra_confirms)
                 verified_sources.update(sid for sid, ok in extra_admit_map.items() if ok)
 

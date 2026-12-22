@@ -476,13 +476,16 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 	} else if len(after) != 0 {
 		request["search_after"] = after
 	}
+	skipProcCatCard := groupBy == api.PublicGroupByProject && q.ProcurementCategory != ""
+	skipNoticeTypeCard := groupBy == api.PublicGroupByProject && q.NoticeType != ""
+	skipProjectStageCard := groupBy == api.PublicGroupByProject && q.ProjectStage != ""
 	if isFirstPage {
-		facetTerms := func(field string, size int, excludePattern string) map[string]any {
+		facetTerms := func(field string, size int, excludePattern string, skipProjectCard bool) map[string]any {
 			termsSpec := map[string]any{"field": field, "size": size}
 			if excludePattern != "" {
 				termsSpec["exclude"] = excludePattern
 			}
-			if groupBy != api.PublicGroupByProject {
+			if groupBy != api.PublicGroupByProject || skipProjectCard {
 				return map[string]any{"terms": termsSpec}
 			}
 			termsSpec["collect_mode"] = "breadth_first"
@@ -494,12 +497,12 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 			}
 		}
 		aggs := map[string]any{
-			"regions":                facetTerms("region", 32, syntheticMunicipalityCityExcludePattern+"|[0-9]{2}9000"),
-			"notice_types":           facetTerms("notice_type", 16, ""),
-			"procurement_categories": facetTerms("procurement_category", 8, ""),
-			"categories":             facetTerms("categories", 24, ""),
-			"project_stages":         facetTerms("project_stage", 16, ""),
-			"semantic_tags":          facetTerms("semantic_tags.raw", 20, ""),
+			"regions":                facetTerms("region", 32, syntheticMunicipalityCityExcludePattern+"|[0-9]{2}9000", false),
+			"notice_types":           facetTerms("notice_type", 16, "", skipNoticeTypeCard),
+			"procurement_categories": facetTerms("procurement_category", 8, "", skipProcCatCard),
+			"categories":             facetTerms("categories", 24, "", false),
+			"project_stages":         facetTerms("project_stage", 16, "", skipProjectStageCard),
+			"semantic_tags":          facetTerms("semantic_tags.raw", 20, "", false),
 		}
 		if groupBy == api.PublicGroupByProject {
 			aggs["project_groups"] = map[string]any{"cardinality": map[string]any{"field": "project_group_key", "precision_threshold": 40000}}
@@ -622,7 +625,7 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 		}
 	}
 	if aggs := result.Aggregations; aggs != nil {
-		convertBuckets := func(raw *rawAggBuckets, skipSyntheticMunicipality bool) []api.PublicFacetBucket {
+		convertBuckets := func(raw *rawAggBuckets, skipSyntheticMunicipality bool, singleFilterExact bool) []api.PublicFacetBucket {
 			if raw == nil || len(raw.Buckets) == 0 {
 				return nil
 			}
@@ -635,20 +638,24 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 					continue
 				}
 				count := b.DocCount
-				if groupBy == api.PublicGroupByProject && b.ProjectCount != nil && b.ProjectCount.Value >= 0 {
-					count = min(b.ProjectCount.Value, b.DocCount)
+				if groupBy == api.PublicGroupByProject {
+					if b.ProjectCount != nil && b.ProjectCount.Value >= 0 {
+						count = min(b.ProjectCount.Value, b.DocCount)
+					} else if singleFilterExact && len(raw.Buckets) == 1 && aggs.ProjectGroups != nil && aggs.ProjectGroups.Value >= 0 {
+						count = min(aggs.ProjectGroups.Value, b.DocCount)
+					}
 				}
 				buckets = append(buckets, api.PublicFacetBucket{Value: b.Key, Count: count})
 			}
 			return buckets
 		}
 		facets := &api.PublicSearchFacets{
-			Regions:               convertBuckets(aggs.Regions, true),
-			NoticeTypes:           convertBuckets(aggs.NoticeTypes, false),
-			ProcurementCategories: convertBuckets(aggs.ProcurementCategories, false),
-			Categories:            convertBuckets(aggs.Categories, false),
-			ProjectStages:         convertBuckets(aggs.ProjectStages, false),
-			SemanticTags:          convertBuckets(aggs.SemanticTags, false),
+			Regions:               convertBuckets(aggs.Regions, true, false),
+			NoticeTypes:           convertBuckets(aggs.NoticeTypes, false, skipNoticeTypeCard),
+			ProcurementCategories: convertBuckets(aggs.ProcurementCategories, false, skipProcCatCard),
+			Categories:            convertBuckets(aggs.Categories, false, false),
+			ProjectStages:         convertBuckets(aggs.ProjectStages, false, skipProjectStageCard),
+			SemanticTags:          convertBuckets(aggs.SemanticTags, false, false),
 		}
 		if len(facets.Regions) > 0 || len(facets.NoticeTypes) > 0 || len(facets.ProcurementCategories) > 0 ||
 			len(facets.Categories) > 0 || len(facets.ProjectStages) > 0 || len(facets.SemanticTags) > 0 {

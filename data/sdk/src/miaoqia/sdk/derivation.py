@@ -34,10 +34,63 @@ def _is_fast_rfc8785(value) -> bool:
     return False
 
 
+_FAST_FALLBACK = object()
+
+
+def _fast_rfc8785_prepare(value):
+    """Prepare value for C-accelerated RFC 8785 JSON serialization, converting safe integral floats to int."""
+    t = type(value)
+    if t is str or t is bool or value is None:
+        return value
+    if t is int:
+        return value if abs(value) <= _MAX_SAFE_INT else _FAST_FALLBACK
+    if t is float:
+        if not math.isfinite(value):
+            return _FAST_FALLBACK
+        if value.is_integer():
+            return int(value) if abs(value) <= _MAX_SAFE_INT else _FAST_FALLBACK
+        ax = abs(value)
+        return value if 1e-4 <= ax < 1e15 else _FAST_FALLBACK
+    if t is list:
+        out = None
+        for idx, item in enumerate(value):
+            prep = _fast_rfc8785_prepare(item)
+            if prep is _FAST_FALLBACK:
+                return _FAST_FALLBACK
+            if prep is not item:
+                if out is None:
+                    out = value[:idx]
+                out.append(prep)
+            elif out is not None:
+                out.append(prep)
+        return out if out is not None else value
+    if t is dict:
+        out = None
+        for k, v in value.items():
+            if type(k) is not str or not k.isascii():
+                return _FAST_FALLBACK
+            prep = _fast_rfc8785_prepare(v)
+            if prep is _FAST_FALLBACK:
+                return _FAST_FALLBACK
+            if prep is not v:
+                if out is None:
+                    out = {}
+                    for prev_k, prev_v in value.items():
+                        if prev_k == k:
+                            break
+                        out[prev_k] = prev_v
+                out[k] = prep
+            elif out is not None:
+                out[k] = prep
+        return out if out is not None else value
+    return _FAST_FALLBACK
+
+
 def canonical(value):
-    if _is_fast_rfc8785(value):
+    prepared = _fast_rfc8785_prepare(value)
+    if prepared is not _FAST_FALLBACK:
         try:
-            return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            return json.dumps(prepared, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         except (UnicodeEncodeError, ValueError, TypeError):
             pass
     return rfc8785.dumps(value)
