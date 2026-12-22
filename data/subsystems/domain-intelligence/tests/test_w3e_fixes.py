@@ -704,3 +704,148 @@ def test_w3e7_project_link_derived_cache_and_member_amounts_parity():
     chunk = src[idx:idx + 3500]
     for fld in ("'budget'", "'max_price'", "'award_amount'", "'bid_results'"):
         assert fld in chunk, f"missing {fld} in _load_member_contents_conn SQL projection"
+
+
+def test_w3e8_umbrella_unlabelled_award_winner_subbuckets():
+    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
+
+    rows = [
+        {
+            "line_id": "al_w1_old", "fact_id": "ntc_1", "source_id": "zjgp", "notice_type": "award",
+            "stage": "award", "stage_rank": 2, "lot_key_norm": "1", "lot_name": None, "fact_lot_count": 1,
+            "is_lead": True, "winner_name": "嘉兴健资医疗器械有限公司",
+            "title": "海宁市紧密型医共体医疗设备项目中标(成交)结果公告",
+            "lot_amount_cny": Decimal("560000"), "pro_rata_amount_cny": Decimal("560000"),
+            "effective_amount_cny": Decimal("560000"),
+            "published_at": datetime(2026, 10, 22, 11, 13, tzinfo=timezone.utc),
+        },
+        {
+            "line_id": "al_w1_new", "fact_id": "ntc_2", "source_id": "zjgp", "notice_type": "award",
+            "stage": "award", "stage_rank": 2, "lot_key_norm": "1", "lot_name": None, "fact_lot_count": 1,
+            "is_lead": True, "winner_name": "嘉兴健资医疗器械有限公司",
+            "title": "海宁市紧密型医共体医疗设备项目中标(成交)结果公告",
+            "lot_amount_cny": Decimal("7873000"), "pro_rata_amount_cny": Decimal("7873000"),
+            "effective_amount_cny": Decimal("7873000"),
+            "published_at": datetime(2026, 11, 4, 11, 16, tzinfo=timezone.utc),
+        },
+        {
+            "line_id": "al_w2", "fact_id": "ntc_3", "source_id": "zjgp", "notice_type": "award",
+            "stage": "award", "stage_rank": 2, "lot_key_norm": "1", "lot_name": None, "fact_lot_count": 1,
+            "is_lead": True, "winner_name": "杭州轩柏贸易有限公司",
+            "title": "海宁市紧密型医共体医疗设备项目中标(成交)结果公告",
+            "lot_amount_cny": Decimal("3775000"), "pro_rata_amount_cny": Decimal("3775000"),
+            "effective_amount_cny": Decimal("3775000"),
+            "published_at": datetime(2026, 11, 23, 10, 55, tzinfo=timezone.utc),
+        },
+        {
+            "line_id": "al_w3", "fact_id": "ntc_4", "source_id": "zjgp", "notice_type": "award",
+            "stage": "award", "stage_rank": 2, "lot_key_norm": "1", "lot_name": None, "fact_lot_count": 1,
+            "is_lead": True, "winner_name": "浙江省医疗健康集团医药有限公司",
+            "title": "海宁市紧密型医共体医疗设备项目中标(成交)结果公告",
+            "lot_amount_cny": Decimal("11600000"), "pro_rata_amount_cny": Decimal("11600000"),
+            "effective_amount_cny": Decimal("11600000"),
+            "published_at": datetime(2026, 11, 23, 10, 55, 41, tzinfo=timezone.utc),
+        },
+    ]
+    res = resolve_cluster_line_activity(rows)
+    by_id = {r["line_id"]: r for r in res}
+    assert by_id["al_w1_old"]["is_project_active"] is False
+    assert by_id["al_w1_old"]["superseded_reason"] == "same_stage_duplicate"
+    assert by_id["al_w1_new"]["is_project_active"] is True
+    assert by_id["al_w2"]["is_project_active"] is True
+    assert by_id["al_w3"]["is_project_active"] is True
+    for lid in ("al_w1_new", "al_w2", "al_w3"):
+        assert by_id[lid]["lot_key_norm"].startswith("1::w:")
+    active_sum = sum(r["pro_rata_amount_cny"] for r in res if r["is_project_active"])
+    assert active_sum == Decimal("23248000")
+
+
+def test_w3e8_umbrella_subbuckets_skip_amendment_correction_and_termination():
+    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
+
+    base = [
+        {
+            "line_id": "al_1", "fact_id": "ntc_1", "source_id": "s", "notice_type": "award",
+            "stage": "award", "stage_rank": 2, "lot_key_norm": "1", "lot_name": None, "fact_lot_count": 1,
+            "is_lead": True, "winner_name": "供应商甲有限公司", "title": "某设备采购结果公告",
+            "lot_amount_cny": Decimal("100000"), "pro_rata_amount_cny": Decimal("100000"),
+            "effective_amount_cny": Decimal("100000"),
+            "published_at": datetime(2026, 11, 1, 1, 0, tzinfo=timezone.utc),
+        },
+        {
+            "line_id": "al_2", "fact_id": "ntc_2", "source_id": "s", "notice_type": "award",
+            "stage": "award", "stage_rank": 2, "lot_key_norm": "1", "lot_name": None, "fact_lot_count": 1,
+            "is_lead": True, "winner_name": "供应商乙有限公司", "title": "某设备采购结果公告",
+            "lot_amount_cny": Decimal("120000"), "pro_rata_amount_cny": Decimal("120000"),
+            "effective_amount_cny": Decimal("120000"),
+            "published_at": datetime(2026, 11, 5, 1, 0, tzinfo=timezone.utc),
+        },
+    ]
+
+    # Amendment must keep default slot '1' supersession.
+    amend_case = [dict(base[0]), {**base[1], "notice_type": "amendment"}]
+    out_amend = resolve_cluster_line_activity(amend_case)
+    assert sum(int(r["is_project_active"]) for r in out_amend) == 1
+    assert all(r["lot_key_norm"] == "1" for r in out_amend)
+
+    # Correction title must keep default slot '1' supersession.
+    corr_case = [dict(base[0]), {**base[1], "title": "某设备采购结果更正公告"}]
+    out_corr = resolve_cluster_line_activity(corr_case)
+    assert sum(int(r["is_project_active"]) for r in out_corr) == 1
+    assert all(r["lot_key_norm"] == "1" for r in out_corr)
+
+    # Default-slot termination blocks winner sub-bucketing.
+    term_case = [
+        dict(base[0]),
+        dict(base[1]),
+        {
+            "line_id": "al_term", "fact_id": "ntc_3", "source_id": "s", "notice_type": "termination",
+            "stage": "other", "stage_rank": 0, "lot_key_norm": "1", "lot_name": None, "fact_lot_count": 1,
+            "is_lead": True, "winner_name": None, "title": "某设备采购终止公告",
+            "published_at": datetime(2026, 11, 10, 1, 0, tzinfo=timezone.utc),
+        },
+    ]
+    out_term = {r["line_id"]: r for r in resolve_cluster_line_activity(term_case)}
+    assert out_term["al_1"]["is_project_active"] is False
+    assert out_term["al_2"]["is_project_active"] is False
+    assert out_term["al_term"]["is_project_active"] is True
+
+
+def test_w3e8_cross_stage_contract_supersedes_matching_winner_subbucket_only():
+    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
+
+    rows = [
+        {
+            "line_id": "al_a1", "fact_id": "ntc_a1", "source_id": "zjgp", "notice_type": "award",
+            "stage": "award", "stage_rank": 2, "lot_key_norm": "1", "lot_name": None, "fact_lot_count": 1,
+            "is_lead": True, "winner_name": "供应商甲有限公司", "title": "某医疗设备项目中标公告",
+            "lot_amount_cny": Decimal("200000"), "pro_rata_amount_cny": Decimal("200000"),
+            "effective_amount_cny": Decimal("200000"),
+            "published_at": datetime(2026, 11, 1, 1, 0, tzinfo=timezone.utc),
+        },
+        {
+            "line_id": "al_a2", "fact_id": "ntc_a2", "source_id": "zjgp", "notice_type": "award",
+            "stage": "award", "stage_rank": 2, "lot_key_norm": "1", "lot_name": None, "fact_lot_count": 1,
+            "is_lead": True, "winner_name": "供应商乙有限公司", "title": "某医疗设备项目中标公告",
+            "lot_amount_cny": Decimal("350000"), "pro_rata_amount_cny": Decimal("350000"),
+            "effective_amount_cny": Decimal("350000"),
+            "published_at": datetime(2026, 11, 2, 1, 0, tzinfo=timezone.utc),
+        },
+        {
+            "line_id": "al_c1", "fact_id": "ntc_c1", "source_id": "zjgp", "notice_type": "contract",
+            "stage": "contract", "stage_rank": 3, "lot_key_norm": "1", "lot_name": None, "fact_lot_count": 1,
+            "is_lead": True, "winner_name": "供应商甲有限公司", "title": "某医疗设备项目合同公告",
+            "lot_amount_cny": Decimal("200000"), "pro_rata_amount_cny": Decimal("200000"),
+            "effective_amount_cny": Decimal("200000"),
+            "published_at": datetime(2026, 11, 10, 1, 0, tzinfo=timezone.utc),
+        },
+    ]
+    res = resolve_cluster_line_activity(rows)
+    by_id = {r["line_id"]: r for r in res}
+    assert by_id["al_a1"]["is_project_active"] is False
+    assert by_id["al_a1"]["superseded_reason"] == "higher_stage"
+    assert by_id["al_c1"]["is_project_active"] is True
+    assert by_id["al_a2"]["is_project_active"] is True
+    assert by_id["al_c1"]["lot_key_norm"] == by_id["al_a1"]["lot_key_norm"]
+    assert by_id["al_c1"]["lot_key_norm"].startswith("1::w:")
+    assert sum(r["pro_rata_amount_cny"] for r in res if r["is_project_active"]) == Decimal("550000")

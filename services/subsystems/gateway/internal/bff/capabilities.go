@@ -15,12 +15,21 @@ import (
 )
 
 const (
-	capabilitiesCacheTTL     = 45 * time.Second
-	capabilitiesDegradedTTL  = 10 * time.Second
-	capabilitiesFetchWait    = 12 * time.Second
-	capabilitiesMaxStale     = 15 * time.Minute
-	capabilitiesRefreshAhead = 10 * time.Second
+	capabilitiesCacheTTL      = 45 * time.Second
+	capabilitiesDegradedTTL   = 10 * time.Second
+	capabilitiesEmptyRetryTTL = 2 * time.Second
+	capabilitiesFetchWait     = 12 * time.Second
+	capabilitiesMaxStale      = 15 * time.Minute
+	capabilitiesRefreshAhead  = 10 * time.Second
 )
+
+func isDegradedCapabilitiesSnapshot(snap *api.CapabilitiesSnapshot) bool {
+	return snap == nil || snap.Coverage.TotalNotices == 0 || snap.Sources.HealthStatus == "unavailable"
+}
+
+func isHealthyCapabilitiesView(view *CapabilitiesView) bool {
+	return view != nil && view.Coverage.TotalNotices > 0 && view.Sources.HealthStatus != "unavailable"
+}
 
 // ExternalDomainCapability 描述外部信息域在本实例上的实时连通状态。
 type ExternalDomainCapability struct {
@@ -229,6 +238,9 @@ func (s *Service) WarmupCapabilities(ctx context.Context) error {
 		}
 		return errors.New("empty capabilities snapshot")
 	}
+	if isDegradedCapabilitiesSnapshot(snap) {
+		return errors.New("degraded empty capabilities snapshot")
+	}
 	genAt := snap.GeneratedAt
 	if genAt.IsZero() {
 		genAt = s.now()
@@ -287,6 +299,14 @@ func (s *Service) refreshCapabilities(ctx context.Context, hasAuth bool) (*Capab
 		return nil, failure(503, "capabilities_unavailable")
 	}
 
+	degradedSnap := isDegradedCapabilitiesSnapshot(snap)
+	if degradedSnap {
+		if stale, ok := s.staleCapabilities(s.now()); ok && isHealthyCapabilitiesView(stale) {
+			s.logger().Warn("gateway：capabilities 上游返回空或不可用快照，回退使用非空 stale 快照")
+			return stale, nil
+		}
+	}
+
 	idxStatus := api.SearchIndexStatus{Available: false}
 	if s.SearchIndex != nil {
 		if idxErr != nil {
@@ -297,7 +317,9 @@ func (s *Service) refreshCapabilities(ctx context.Context, hasAuth bool) (*Capab
 	}
 
 	ttl := capabilitiesCacheTTL
-	if s.SearchIndex != nil && !idxStatus.Available {
+	if degradedSnap {
+		ttl = capabilitiesEmptyRetryTTL
+	} else if s.SearchIndex != nil && !idxStatus.Available {
 		ttl = capabilitiesDegradedTTL
 	}
 	genAt := snap.GeneratedAt
@@ -342,22 +364,20 @@ func (s *Service) storeCapabilities(view *CapabilitiesView, expires time.Time) {
 	defer s.capsCacheMu.Unlock()
 	s.capsCache = view
 	s.capsExpires = expires
-	if view != nil && (view.Coverage.TotalNotices > 0 || s.capsStale == nil) {
+	if isHealthyCapabilitiesView(view) {
 		s.capsStale = view
 		s.capsStaleAt = now
 	}
 }
 
 func (s *Service) storeStaleCapabilities(view *CapabilitiesView, at time.Time) {
-	if view == nil {
+	if !isHealthyCapabilitiesView(view) {
 		return
 	}
 	s.capsCacheMu.Lock()
 	defer s.capsCacheMu.Unlock()
-	if view.Coverage.TotalNotices > 0 || s.capsStale == nil {
-		s.capsStale = view
-		s.capsStaleAt = at
-	}
+	s.capsStale = view
+	s.capsStaleAt = at
 }
 
 func (s *Service) staleCapabilities(now time.Time) (*CapabilitiesView, bool) {

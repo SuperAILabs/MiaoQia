@@ -1615,7 +1615,24 @@ def _best_fact_id(fact_groups: dict[str, list[dict]]) -> str:
     )
 
 
-def _intra_stage_lot_buckets(stage_lines: list[dict]) -> dict[str, list[dict]]:
+_CORRECTION_TITLE_TOKENS = ("更正", "变更", "废标", "重招", "重新招标", "重新采购", "质疑", "投诉")
+
+
+def _norm_winner_token(val: object) -> str:
+    raw = str(val or "").strip()
+    if not raw:
+        return ""
+    cleaned = (_canon.clean_org_name(raw) or raw).strip()
+    for ch in (" ", "\t", "\n", "\r", "\u3000", "(", ")", "（", "）"):
+        cleaned = cleaned.replace(ch, "")
+    return cleaned.lower()
+
+
+def _intra_stage_lot_buckets(
+    stage_lines: list[dict],
+    *,
+    block_winner_subbuckets: bool = False,
+) -> dict[str, list[dict]]:
     """Group eligible lines within one stage into effective deduplication buckets, persisting disambiguated 1::lot keys."""
     buckets: dict[str, list[dict]] = {}
     default_slot_lines: list[dict] = []
@@ -1671,6 +1688,38 @@ def _intra_stage_lot_buckets(stage_lines: list[dict]) -> dict[str, list[dict]]:
             if len(set(sub_key_by_fact.values())) >= 2:
                 for row in default_slot_lines:
                     bkey = sub_key_by_fact[str(row["fact_id"])]
+                    row["lot_key_norm"] = bkey
+                    buckets.setdefault(bkey, []).append(row)
+                return buckets
+
+        # W3-E8: Disambiguate umbrella single-lot unlabelled award/contract notices by normalized winner set
+        # so parallel package awards to distinct winners are preserved while mirrors for the same winner dedup.
+        if (
+            not block_winner_subbuckets
+            and all(str(r.get("stage") or "") in ("award", "contract") for r in default_slot_lines)
+            and not any(str(r.get("notice_type") or "") == "amendment" for r in default_slot_lines)
+            and not any(any(tok in str(r.get("title") or "") for tok in _CORRECTION_TITLE_TOKENS) for r in default_slot_lines)
+        ):
+            explicit_fids = {str(r["fact_id"]) for bl in buckets.values() for r in bl}
+            winner_sigs_by_fact: dict[str, tuple[str, ...]] = {}
+            all_valid_winners = True
+            for fid, frows in by_fact.items():
+                if fid in explicit_fids or int(frows[0].get("fact_lot_count") or 1) > 1:
+                    all_valid_winners = False
+                    break
+                fsum = sum(
+                    _to_dec(r.get("pro_rata_amount_cny") or r.get("effective_amount_cny") or r.get("lot_amount_cny"))
+                    for r in frows
+                )
+                w_toks = tuple(sorted({w for r in frows if (w := _norm_winner_token(r.get("winner_name")))}))
+                if int(round(float(fsum))) <= 0 or not w_toks:
+                    all_valid_winners = False
+                    break
+                winner_sigs_by_fact[fid] = w_toks
+            if all_valid_winners and len(set(winner_sigs_by_fact.values())) >= 2:
+                for row in default_slot_lines:
+                    w_toks = winner_sigs_by_fact[str(row["fact_id"])]
+                    bkey = f"1::w:{'+'.join(w_toks)}"[:256]
                     row["lot_key_norm"] = bkey
                     buckets.setdefault(bkey, []).append(row)
                 return buckets
@@ -1885,7 +1934,10 @@ def resolve_cluster_line_activity(
     stage_buckets_count_by_stage: dict[str, int] = {}
 
     for (stg, stg_kind), stg_lines in by_stage.items():
-        eff_buckets = _intra_stage_lot_buckets(stg_lines)
+        eff_buckets = _intra_stage_lot_buckets(
+            stg_lines,
+            block_winner_subbuckets=("1" in lot_max_term_dt or "1" in lot_reopen_dt_after_award),
+        )
         stage_winners_by_bucket: dict[str, tuple[str, list[dict]]] = {}
         for bkey, blines in eff_buckets.items():
             by_f: dict[str, list[dict]] = {}
@@ -2154,6 +2206,14 @@ def resolve_cluster_line_activity(
         and sb.startswith("1::")
     }
     has_sublot_buckets_in_1 = len(existing_sublot_buckets) >= 2
+    active_winners_by_fact: dict[str, tuple[str, ...]] = {}
+    if has_sublot_buckets_in_1:
+        _w_sets: dict[str, set[str]] = {}
+        for r in active_stage_lines:
+            if r.get("stage") in ("award", "contract"):
+                if w := _norm_winner_token(r.get("winner_name")):
+                    _w_sets.setdefault(str(r.get("fact_id") or ""), set()).add(w)
+        active_winners_by_fact = {fid: tuple(sorted(ws)) for fid, ws in _w_sets.items() if ws}
 
     def _cross_stage_lot_bucket(r: dict) -> str:
         lk = str(r.get("lot_key_norm") or "1")
@@ -2169,6 +2229,13 @@ def resolve_cluster_line_activity(
                 if cand in existing_sublot_buckets:
                     r["lot_key_norm"] = cand
                     return cand
+            if r.get("stage") in ("award", "contract"):
+                w_toks = active_winners_by_fact.get(str(r.get("fact_id") or ""))
+                if w_toks:
+                    cand_w = f"1::w:{'+'.join(w_toks)}"[:256]
+                    if cand_w in existing_sublot_buckets:
+                        r["lot_key_norm"] = cand_w
+                        return cand_w
         return "1"
 
     def _lot_qualifies_as_higher_stage(r: dict, lot_peers: list[dict]) -> bool:

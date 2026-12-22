@@ -322,3 +322,111 @@ func TestWarmupCapabilitiesAndStaleFallback(t *testing.T) {
 		t.Fatal("expected auth failure even with stale capabilities snapshot")
 	}
 }
+
+func TestCapabilitiesDegradedEmptySnapshotUsesStaleAndNeverPoisons45sCache(t *testing.T) {
+	now := time.Date(2026, 12, 23, 3, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	curNow := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	var mode atomic.Int32 // 0 = empty/unavailable, 1 = healthy, 2 = zero notices ok, 3 = nonzero unavailable
+	caps := &stubCapReader{
+		fn: func(_ context.Context) (*api.CapabilitiesSnapshot, error) {
+			switch mode.Load() {
+			case 0:
+				return &api.CapabilitiesSnapshot{
+					GeneratedAt: curNow(),
+					Sources:     api.CapabilitiesSources{HealthStatus: "unavailable"},
+					Coverage:    api.CapabilitiesCoverage{TotalNotices: 0},
+				}, nil
+			case 2:
+				return &api.CapabilitiesSnapshot{
+					GeneratedAt: curNow(),
+					Sources:     api.CapabilitiesSources{HealthStatus: "ok"},
+					Coverage:    api.CapabilitiesCoverage{TotalNotices: 0},
+				}, nil
+			case 3:
+				return &api.CapabilitiesSnapshot{
+					GeneratedAt: curNow(),
+					Sources:     api.CapabilitiesSources{HealthStatus: "unavailable"},
+					Coverage:    api.CapabilitiesCoverage{TotalNotices: 179386},
+				}, nil
+			default:
+				return &api.CapabilitiesSnapshot{
+					GeneratedAt: curNow(),
+					Sources:     api.CapabilitiesSources{HealthStatus: "ok", ConfiguredActive: 50, CurrentlyHealthy: 40},
+					Coverage:    api.CapabilitiesCoverage{TotalNotices: 179386, TotalProjects: 123301},
+				}, nil
+			}
+		},
+	}
+	svc := &Service{
+		Authz:        decider(func(authz.Request) (bool, error) { return true, nil }),
+		Capabilities: caps,
+		Now:          curNow,
+	}
+	userCtx := reqctx.With(api.WithForwardedAuth(context.Background(), "Bearer tok-1"), reqctx.Context{
+		Tenant:    "tnt_01JAAAAAAAAAAAAAAAAAAAAAAA",
+		Cell:      "cell-01",
+		Principal: reqctx.Principal{ID: "usr_01JAAAAAAAAAAAAAAAAAAAAAAA", Kind: "user"},
+	})
+
+	// 1. WarmupCapabilities rejects degraded/empty snapshots and does NOT populate capsStale.
+	mode.Store(0)
+	if err := svc.WarmupCapabilities(context.Background()); err == nil {
+		t.Fatal("expected WarmupCapabilities to reject empty/unavailable snapshot")
+	}
+	if _, ok := svc.staleCapabilities(curNow()); ok {
+		t.Fatal("expected capsStale to remain empty after degraded warmup")
+	}
+	mode.Store(3)
+	if err := svc.WarmupCapabilities(context.Background()); err == nil {
+		t.Fatal("expected WarmupCapabilities to reject unavailable health_status")
+	}
+
+	// 2. Cold empty/unavailable snapshot must NOT be cached for 45s (expires in <= 3s).
+	mode.Store(0)
+	vEmpty, err := svc.GetCapabilities(userCtx)
+	if err != nil {
+		t.Fatalf("cold empty call failed: %v", err)
+	}
+	if vEmpty.Coverage.TotalNotices != 0 || vEmpty.Sources.HealthStatus != "unavailable" {
+		t.Fatalf("unexpected cold empty view: %+v", vEmpty)
+	}
+	advance(3 * time.Second)
+	mode.Store(1)
+	vHealthy, err := svc.GetCapabilities(userCtx)
+	if err != nil {
+		t.Fatalf("refresh after 3s failed: %v", err)
+	}
+	if vHealthy.Coverage.TotalNotices != 179386 || vHealthy.Sources.HealthStatus != "ok" {
+		t.Fatalf("expected healthy recovery after 3s, got notices=%d status=%s", vHealthy.Coverage.TotalNotices, vHealthy.Sources.HealthStatus)
+	}
+
+	// 3. Once healthy stale exists, subsequent empty or unavailable upstream returns non-empty stale.
+	advance(50 * time.Second)
+	mode.Store(2)
+	vStale1, err := svc.GetCapabilities(userCtx)
+	if err != nil || vStale1.Coverage.TotalNotices != 179386 || vStale1.Sources.HealthStatus != "ok" {
+		t.Fatalf("expected non-empty stale on TotalNotices=0, got %+v err=%v", vStale1, err)
+	}
+	mode.Store(3)
+	vStale2, err := svc.GetCapabilities(userCtx)
+	if err != nil || vStale2.Coverage.TotalNotices != 179386 || vStale2.Sources.HealthStatus != "ok" {
+		t.Fatalf("expected non-empty stale on HealthStatus=unavailable, got %+v err=%v", vStale2, err)
+	}
+	// Stale snapshot itself remains intact and upstream recovery works cleanly.
+	mode.Store(1)
+	vRecovered, err := svc.GetCapabilities(userCtx)
+	if err != nil || vRecovered.Coverage.TotalNotices != 179386 || vRecovered.Sources.HealthStatus != "ok" {
+		t.Fatalf("expected clean recovery after degraded blip, got %+v err=%v", vRecovered, err)
+	}
+}
