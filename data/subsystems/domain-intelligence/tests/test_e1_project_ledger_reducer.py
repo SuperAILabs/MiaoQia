@@ -26,6 +26,7 @@ from miaoqia.domain_intelligence.domain.typed_project_codes import (
 )
 from miaoqia.sdk.canon.amount_policy import is_specialty_subpackage_title
 from miaoqia.sdk.canon.taxonomy import is_epc_material_goods_title
+from test_facts import plane  # noqa: F401
 
 
 def test_typed_code_4_classes_and_pass8_refinements():
@@ -245,3 +246,54 @@ def test_gbp01_to_gbp07_parity_fixes():
     # GBP-07: whole-project EPC exempted from _SPECIALTY_SUBPACKAGE_RE unless explicit 分包
     assert is_specialty_subpackage_title("某医院智能化工程EPC总承包招标公告") is False
     assert is_specialty_subpackage_title("某医院智能化工程专业分包招标公告") is True
+
+
+def test_recompute_cluster_award_lines_fetches_jsonb_once_per_fact_real_pg(plane):
+    """Regression test: 60 award-line rows on 1 fact must recompute cleanly without N×JSONB join amplification."""
+    import copy
+    import dataclasses
+    from sqlalchemy import text
+    from miaoqia.domain_intelligence.application.award_lines import recompute_cluster_award_lines
+    from miaoqia.kernel import ids, reqctx
+    from test_projects import _materialize, _revisions
+
+    _, dom_db, _, _, _ = plane
+    _tender, award = _revisions(plane)
+    f = copy.deepcopy(award.facts[0])
+    f["notice_type"] = "candidate"
+    prov = f["title"]["prov"]
+    lot0 = f["lots"][0]
+    lot0["bid_results"] = [
+        {
+            "id": ids.new("bdr"),
+            "bidder": {"name_raw": f"候选供应商第{i}有限公司", "prov": prov},
+            "rank": i + 1,
+            "stage": "candidate",
+            "is_winner": False,
+        }
+        for i in range(60)
+    ]
+    cand_rev = dataclasses.replace(award, facts=(f,))
+    aw_id = _materialize(plane, cand_rev)[0]["id"]
+
+    with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+        cid = conn.execute(
+            text("SELECT cluster_id FROM dom_award_lines WHERE fact_id = :fid LIMIT 1"),
+            {"fid": aw_id},
+        ).scalar_one()
+        row_cnt = conn.execute(
+            text("SELECT count(*) FROM dom_award_lines WHERE cluster_id = :cid"),
+            {"cid": cid},
+        ).scalar_one()
+        assert row_cnt == 60
+        conn.execute(
+            text("UPDATE dom_award_lines SET projection_rule_ver = NULL WHERE cluster_id = :cid"),
+            {"cid": cid},
+        )
+        n_chg = recompute_cluster_award_lines(conn, str(cid), excluded_sources=frozenset())
+        assert n_chg == 60
+        vers = conn.execute(
+            text("SELECT DISTINCT projection_rule_ver FROM dom_award_lines WHERE cluster_id = :cid"),
+            {"cid": cid},
+        ).scalars().all()
+        assert vers == [PROJECTION_RULE_VER]

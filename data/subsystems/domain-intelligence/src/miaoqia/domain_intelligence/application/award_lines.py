@@ -110,16 +110,8 @@ def recompute_cluster_award_lines(
                    a.budget_cny, a.max_price_cny,
                    a.lot_amount_cny, a.full_lot_award_cny, a.pro_rata_amount_cny, a.effective_amount_cny,
                    a.allocation_method, a.attribution_scope, a.projection_rule_ver,
-                   a.published_at, a.amount_evidence_ref, a.item_name, a.model_spec,
-                   n.title, n.first_observed_at AS observed_at, n.bid_submission_at,
-                   dv.content AS fact_content,
-                   k.source_tier AS source_tier,
-                   jsonb_array_length(COALESCE(dv.content->'lots', '[]'::jsonb)) AS fact_lot_count
+                   a.published_at, a.amount_evidence_ref, a.item_name, a.model_spec
             FROM dom_award_lines a
-            LEFT JOIN dom_proc_notices_current n ON n.fact_id = a.fact_id
-            LEFT JOIN dom_notice_canonical_keys k ON k.fact_id = a.fact_id
-            LEFT JOIN dom_facts df ON df.id = a.fact_id
-            LEFT JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
             WHERE a.cluster_id = :cid
             ORDER BY a.line_id COLLATE "C" ASC
         """),
@@ -130,59 +122,61 @@ def recompute_cluster_award_lines(
     eff_excluded = _load_default_excluded_sources() if excluded_sources is None else frozenset(excluded_sources)
     raw_lines = [dict(r) for r in rows]
 
-    # Build eligible deduplicated ledger records from cluster member contents (fallback to raw_lines' facts).
+    # Build eligible deduplicated ledger records by fetching dv.content ONCE per distinct fact_id
+    # (never joined directly onto dom_award_lines, which amplifies JSONB memory N× on multi-winner lots).
     ledger_by_fid: dict[str, dict] = {}
     dup_by_fid: dict[str, bool] = {}
     src_by_fid: dict[str, str] = {}
     for r in raw_lines:
         fid_s = str(r["fact_id"])
-        src_s = str(r.get("source_id") or "")
-        src_by_fid[fid_s] = src_s
+        src_by_fid[fid_s] = str(r.get("source_id") or "")
         dup_by_fid[fid_s] = bool(r.get("is_content_dup"))
-        if fid_s in ledger_by_fid or (eff_excluded and src_s in eff_excluded):
-            continue
-        content = r.get("fact_content")
-        if isinstance(content, dict):
-            ledger_by_fid[fid_s] = notice_fact_to_ledger_record(
-                fid_s,
-                src_s,
-                content,
-                source_tier=int(r.get("source_tier") or 3),
-                observed_at=r.get("observed_at"),
-            )
-    # Also include non-retracted cluster members that may have zero award lines (e.g. tender/failure/termination).
-    extra_members = conn.execute(
+    raw_fids = sorted(src_by_fid.keys())
+
+    # Fetch JSONB content once per distinct fact_id across raw_lines UNION non-retracted cluster members.
+    fact_rows = conn.execute(
         text("""
-            SELECT m.fact_id, m.source_id, m.is_content_dup,
-                   k.source_tier, cur.first_observed_at AS observed_at,
+            WITH target_fids AS (
+                SELECT unnest(CAST(:fids AS text[])) AS fact_id
+                UNION
+                SELECT m.fact_id
+                FROM dom_project_cluster_members m
+                JOIN dom_facts df0 ON df0.id = m.fact_id
+                WHERE m.cluster_id = :cid
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dom_fact_retractions fr
+                      WHERE fr.fact_id = df0.id AND fr.fact_version >= df0.current_version
+                  )
+            )
+            SELECT df.id AS fact_id,
+                   COALESCE(m.source_id, df.source_id) AS source_id,
+                   m.is_content_dup,
+                   k.source_tier,
+                   cur.first_observed_at AS observed_at,
                    dv.content AS fact_content
-            FROM dom_project_cluster_members m
-            JOIN dom_facts df ON df.id = m.fact_id
+            FROM target_fids tf
+            JOIN dom_facts df ON df.id = tf.fact_id
             JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
-            LEFT JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
-            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
-            WHERE m.cluster_id = :cid
-              AND NOT EXISTS (
-                  SELECT 1 FROM dom_fact_retractions fr
-                  WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
-              )
+            LEFT JOIN dom_project_cluster_members m ON m.fact_id = df.id AND m.cluster_id = :cid
+            LEFT JOIN dom_notice_canonical_keys k ON k.fact_id = df.id
+            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = df.id
+            ORDER BY df.id COLLATE "C" ASC
         """),
-        {"cid": cluster_id},
+        {"cid": cluster_id, "fids": raw_fids},
     ).mappings().all()
-    for em in extra_members:
-        fid_s = str(em["fact_id"])
-        src_s = str(em.get("source_id") or "")
-        src_by_fid.setdefault(fid_s, src_s)
-        dup_by_fid.setdefault(fid_s, bool(em.get("is_content_dup")))
+    for fr in fact_rows:
+        fid_s = str(fr["fact_id"])
+        src_s = src_by_fid.setdefault(fid_s, str(fr.get("source_id") or ""))
+        dup_by_fid.setdefault(fid_s, bool(fr.get("is_content_dup")))
         if fid_s in ledger_by_fid or (eff_excluded and src_s in eff_excluded):
             continue
-        if isinstance(em.get("fact_content"), dict):
+        if isinstance(fr.get("fact_content"), dict):
             ledger_by_fid[fid_s] = notice_fact_to_ledger_record(
                 fid_s,
                 src_s,
-                em["fact_content"],
-                source_tier=int(em.get("source_tier") or 3),
-                observed_at=em.get("observed_at"),
+                fr["fact_content"],
+                source_tier=int(fr.get("source_tier") or 3),
+                observed_at=fr.get("observed_at"),
             )
 
     # Filter content_dup records unless no non-dup record exists for that notice_type
