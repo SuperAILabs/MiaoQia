@@ -606,8 +606,6 @@ def _is_sentence_fragment_org(cleaned: str, has_entity_end: bool) -> bool:
                 tail = cleaned[pos + len(mk):].lstrip(" ）)]】")
                 if len(tail) >= 4 and any(tok in tail for tok in _SENTENCE_TAIL_TOKENS):
                     return True
-        if len(cleaned) > 48:
-            return True
     if len(cleaned) > 28 and any(tok in cleaned for tok in _SENTENCE_LONG_TOKENS):
         return True
     return False

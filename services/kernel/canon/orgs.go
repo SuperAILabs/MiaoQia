@@ -649,9 +649,6 @@ func isSentenceFragmentOrg(cleaned string, hasEntityEnd bool) bool {
 				}
 			}
 		}
-		if utf8.RuneCountInString(cleaned) > 48 {
-			return true
-		}
 	}
 	if utf8.RuneCountInString(cleaned) > 28 {
 		for _, tok := range sentenceLongTokens {

@@ -24,3 +24,25 @@ func TestW44InferBrandFromModel(t *testing.T) {
 		}
 	}
 }
+
+func TestW45MultiPlaqueGovBuyerPreserved(t *testing.T) {
+	kept := []string{
+		"上海市临港新片区城市建设交通运输事务中心(上海市临港新片区住房保障事务中心、上海市临港新片区建设工程质量安全监督站)",
+		"上海市普陀区城市运行管理中心(上海市普陀区城市网格化综合管理中心、上海市普陀区政务服务中心、上海市普陀区大数据中心)",
+		"中国建筑第八工程局有限公司",
+	}
+	for _, s := range kept {
+		if IsJunkOrg(s) {
+			t.Fatalf("expected valid multi-plaque gov buyer to be preserved, got junk: %q", s)
+		}
+	}
+	rejected := []string{
+		"中国建筑第八工程局有限公司和北京市丰房建筑工程有限公司的招标",
+		"中国建筑第八工程局有限公司联合体投标",
+	}
+	for _, s := range rejected {
+		if !IsJunkOrg(s) {
+			t.Fatalf("expected sentence fragment to be rejected: %q", s)
+		}
+	}
+}

@@ -2262,12 +2262,26 @@ def check_inv06_rights_access_and_watches(
         samples_to_probe: list[tuple[str, str, str | None, str | None]] = []
         with reqctx.use(reqctx.service("detection")), dom_db.tx() as dconn:
             dconn.execute(text("SET TRANSACTION READ ONLY"))
+            forbid_list = sorted(forbidden_sources)
             for sid in forbidden_sources:
                 if len(samples_to_probe) >= 5:
                     break
                 row = dconn.execute(
                     text("""
-                        SELECT n.fact_id, n.project_id,
+                        SELECT n.fact_id,
+                               (
+                                   SELECT np.project_id
+                                   FROM dom_proc_notices_current np
+                                   WHERE np.source_id = :sid
+                                     AND np.project_id IS NOT NULL
+                                     AND NOT EXISTS (
+                                         SELECT 1 FROM dom_proc_notices_current n2
+                                         WHERE n2.project_id = np.project_id
+                                           AND n2.source_id <> ALL(:forbidden)
+                                     )
+                                   ORDER BY np.published_at DESC NULLS LAST
+                                   LIMIT 1
+                               ) AS excl_project_id,
                                v.content->'title'->'prov'->>'evidence_ref' AS title_ev
                         FROM dom_proc_notices_current n
                         JOIN dom_fact_versions v ON v.fact_id = n.fact_id AND v.version = n.current_version
@@ -2275,7 +2289,7 @@ def check_inv06_rights_access_and_watches(
                         ORDER BY n.published_at DESC NULLS LAST
                         LIMIT 1
                     """),
-                    {"sid": sid},
+                    {"sid": sid, "forbidden": forbid_list},
                 ).first()
                 if row is not None:
                     samples_to_probe.append((sid, str(row[0]), row[1], row[2]))
