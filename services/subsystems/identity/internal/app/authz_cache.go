@@ -8,7 +8,10 @@ import (
 )
 
 const (
-	defaultAuthzCacheTTL = 60 * time.Second
+	// Tenant/org_unit checks (t.resource == "") evaluate purely over live PostgreSQL
+	// session tuples (TenantVersion/MemberVersion/Roles/UnitRoles/chain), so any mutation
+	// invalidates the cache key instantly while avoiding 60s cross-Pacific OpenFGA TLS stalls.
+	defaultAuthzCacheTTL = 15 * time.Minute
 	defaultAuthzCacheMax = 4096
 )
 
