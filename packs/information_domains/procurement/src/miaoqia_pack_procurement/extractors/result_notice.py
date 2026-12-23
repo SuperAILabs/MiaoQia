@@ -415,8 +415,15 @@ class ResultNoticeExtractor:
 
     # ---------- 通用 ----------
     @staticmethod
+    def _is_degenerate_title(text: str) -> bool:
+        s = (text or "").strip()
+        if len(s) < 4 or s.isdigit():
+            return True
+        return not any("\u4e00" <= ch <= "\u9fff" or ch.isalpha() for ch in s)
+
+    @staticmethod
     def _project_name_title(doc: Document) -> Span | None:
-        for b in doc.blocks[:10]:
+        for b in doc.blocks[:20]:
             if b["kind"] == "table":
                 continue
             text = b.get("text", "")
@@ -426,18 +433,23 @@ class ResultNoticeExtractor:
                 if (m := BODY_PROJECT_NAME.match(line)):
                     raw_val = m.group(1)
                     val = raw_val.strip()
-                    if val:
+                    if val and not ResultNoticeExtractor._is_degenerate_title(val):
                         s = m.start(1) + (len(raw_val) - len(raw_val.lstrip()))
                         e = s + len(val)
                         return TextUnit(text, b["index"]).span(offset + s, offset + e)
                 offset += len(raw_line)
-        labeled = doc.find_labeled(["采购项目名称", "项目名称", "标段名称"])
-        if labeled is not None and labeled.text.strip() and not UI_BANNER_LINE.match(labeled.text.strip()):
+        labeled = doc.find_labeled(["采购项目名称", "项目名称", "标段名称"], skip_horizontal_table_headers=True)
+        if (
+            labeled is not None
+            and labeled.text.strip()
+            and not UI_BANNER_LINE.match(labeled.text.strip())
+            and not ResultNoticeExtractor._is_degenerate_title(labeled.text.strip())
+        ):
             return labeled
         return None
 
     def _title(self, doc: Document) -> Span | None:
-        """明确的采购结果公告标题优先；避开前端按钮横幅与纯类型标题时取“采购项目名称”；其他格式取首块首行。"""
+        """明确的采购结果公告标题优先；避开前端按钮横幅、纯数字序号伪标题与纯类型标题时取“采购项目名称”；其他格式取首块首行。"""
         candidates = sorted(doc.blocks[:3], key=lambda b: not b.get("text", "").endswith("采购的结果公告"))
         first_span: Span | None = None
         saw_banner = False
@@ -452,16 +464,23 @@ class ResultNoticeExtractor:
             if end <= start:
                 continue
             cand = unit.span(start, end)
-            if UI_BANNER_LINE.match(cand.text.strip()):
+            if UI_BANNER_LINE.match(cand.text.strip()) or self._is_degenerate_title(cand.text.strip()):
                 saw_banner = True
                 if first_span is None:
                     first_span = cand
                 continue
             first_span = cand
             break
-        if first_span is not None and (saw_banner or UI_BANNER_LINE.match(first_span.text.strip()) or _GENERIC_RESULT_TITLE_RE.fullmatch(first_span.text.strip())):
+        if first_span is not None and (
+            saw_banner
+            or UI_BANNER_LINE.match(first_span.text.strip())
+            or _GENERIC_RESULT_TITLE_RE.fullmatch(first_span.text.strip())
+            or self._is_degenerate_title(first_span.text.strip())
+        ):
             if (proj := self._project_name_title(doc)) is not None:
                 return proj
+            if self._is_degenerate_title(first_span.text.strip()):
+                return None
         return first_span
 
     def _first(self, doc: Document, pattern: re.Pattern, group: int = 1) -> Span | None:

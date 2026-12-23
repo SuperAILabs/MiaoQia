@@ -621,7 +621,8 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 		!strings.Contains(string(dslProject), `"field":"active_award_amount_cny"`) {
 		t.Fatalf("expected cluster_rep + active_award_amount_cny override, got %s", dslProject)
 	}
-	// 4b. explicit project WITH stage filter (notice_type=tender) uses stage_rep + active_award_amount_cny so filtered stage counts match stage_rep.
+	// 4b. explicit project WITH single-stage filter (notice_type=tender) uses stage_rep + stage-scoped award_amount_cny
+	// so superseded projects are not silently dropped from single-stage totals (matching auto/stage semantics).
 	_, err = analyzer.Analyze(ctx, api.PublicAnalyticsRequest{
 		Query:       api.PublicQuery{Region: "340000", NoticeType: "tender"},
 		AmountField: api.PublicAmountAward,
@@ -632,8 +633,9 @@ func TestCommit3BAnalyticsDedupModesAndScopedAggs(t *testing.T) {
 	}
 	dslProjectStage, _ := json.Marshal(lastReq)
 	if !strings.Contains(string(dslProjectStage), `"dedup_roles":"stage_rep"`) ||
-		!strings.Contains(string(dslProjectStage), `"field":"active_award_amount_cny"`) {
-		t.Fatalf("expected stage_rep + active_award_amount_cny override under stage filter, got %s", dslProjectStage)
+		!strings.Contains(string(dslProjectStage), `"field":"award_amount_cny"`) ||
+		strings.Contains(string(dslProjectStage), `"field":"active_award_amount_cny"`) {
+		t.Fatalf("expected stage_rep + stage-scoped award_amount_cny under single-stage filter, got %s", dslProjectStage)
 	}
 
 	// 5. raw -> excludes is_content_dup=true without dedup_scope wrapper.

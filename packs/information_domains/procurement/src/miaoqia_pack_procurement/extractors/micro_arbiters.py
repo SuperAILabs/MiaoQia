@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from miaoqia.sdk import Document, ExtractionContext
 from miaoqia.sdk.canon import clean_org_name, is_junk_org
+from miaoqia.sdk.canon.brands import is_junk_brand as _canon_is_junk_brand
 from miaoqia.sdk.canon.amount_policy import is_macro_total_investment_context
 from miaoqia.sdk.extraction import _ulid_like
 from miaoqia.sdk.fingerprint import is_junk_project_code
@@ -1559,6 +1560,14 @@ def verify_sku_detail_micro(
             if quote_val:
                 sp = NoticeInvariantSpec.verify_quote_span(doc, quote_val)
                 if sp is not None:
+                    if attr == "brand" and _canon_is_junk_brand(sp.text):
+                        repairs.append("dropped_junk_sku_brand")
+                        continue
+                    if attr == "model":
+                        cur_nm = (row.get("name") or {}).get("value") if isinstance(row.get("name"), dict) else ""
+                        if isinstance(cur_nm, str) and cur_nm.strip() and sp.text.strip().replace(" ", "").lower() == cur_nm.strip().replace(" ", "").lower():
+                            repairs.append("dropped_echo_sku_model")
+                            continue
                     prov = ctx.prov(sp, 0.86, method="model")
                     row[attr] = {"value": sp.text, "prov": prov}
                     ev_refs.append(prov["evidence_ref"])

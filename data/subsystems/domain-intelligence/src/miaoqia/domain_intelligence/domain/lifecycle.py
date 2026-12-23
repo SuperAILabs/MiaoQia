@@ -237,8 +237,13 @@ def member_has_future_bid_deadline(m: dict, ref_dt: datetime) -> bool:
 def _notice_has_explicit_lot(n: dict) -> bool:
     t_title = (((n.get("title") or {}).get("value") or "") if isinstance(n.get("title"), dict) else "")
     t_lots = [l for l in (n.get("lots") or ()) if isinstance(l, dict)]
+    ending = n.get("ending") if isinstance(n.get("ending"), dict) else {}
+    if ending.get("lot_keys"):
+        return True
+    if "部分" in t_title and any(k in t_title for k in ("流标", "废标", "终止", "失败")):
+        return True
     return (
-        bool(re.search(r"(?:第?\s*0*[1-9]\s*(?:标段|标包|采购包|包件|分包|包)|(?:标段|标包|采购包|包件|分包|包)\s*0*[1-9])", t_title))
+        extract_explicit_lot_key(t_title, None, None) is not None
         or any(str(l.get("lot_key") or "1").strip() not in ("", "1", "all") for l in t_lots)
     )
 
@@ -246,7 +251,10 @@ def _notice_has_explicit_lot(n: dict) -> bool:
 def _notice_explicit_lot_key_norm(n: dict) -> str | None:
     t_title = (((n.get("title") or {}).get("value") or "") if isinstance(n.get("title"), dict) else "")
     t_lots = [l for l in (n.get("lots") or ()) if isinstance(l, dict)]
+    ending = n.get("ending") if isinstance(n.get("ending"), dict) else {}
     k = extract_explicit_lot_key(t_title, None, None)
+    if not k and isinstance(ending.get("lot_keys"), list) and len(ending["lot_keys"]) == 1:
+        k = str(ending["lot_keys"][0] or "").strip() or None
     if not k and len(t_lots) == 1:
         raw_lk = str(t_lots[0].get("lot_key") or "").strip()
         if raw_lk and raw_lk.lower() not in ("1", "0", "all", "default", "unpartitioned"):

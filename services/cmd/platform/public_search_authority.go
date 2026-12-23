@@ -3041,6 +3041,15 @@ func (f publicFactFields) hasEvaluationMethod(method string) bool {
 			return true
 		}
 	}
+	for _, st := range f.SemanticTags {
+		t := strings.TrimSpace(st.Tag)
+		if method == "comprehensive_scoring" && (strings.Contains(t, "综合评分") || strings.Contains(t, "综合评估")) {
+			return true
+		}
+		if method == "lowest_price" && (strings.Contains(t, "最低评标价") || strings.Contains(t, "最低投标价")) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -3703,6 +3712,10 @@ func (f *publicFactFields) semanticTags() []string {
 		return f.cachedSemanticTagsVal
 	}
 	tags := deriveITSubcategoryTags(f.Title.Value, f.uniqueItemNamesForTags(), f.categoryCodes(), f.effectiveProcurementCategory())
+	if strings.Contains(f.Title.Value, "特许经营") || strings.Contains(f.Title.Value, "投资人招标") ||
+		strings.Contains(f.Title.Value, "社会资本方") || strings.Contains(f.Title.Value, "PPP项目") {
+		tags = append(tags, "特许经营/投资人")
+	}
 	for _, st := range f.SemanticTags {
 		if t := strings.TrimSpace(st.Tag); t != "" {
 			tags = append(tags, t)
@@ -3769,6 +3782,22 @@ func (f *publicFactFields) firstEvaluationMethod() string {
 				f.cachedEvalMethodOK = true
 			}
 			return m
+		}
+	}
+	for _, st := range f.SemanticTags {
+		t := strings.TrimSpace(st.Tag)
+		var mapped string
+		if strings.Contains(t, "综合评分") || strings.Contains(t, "综合评估") {
+			mapped = "comprehensive_scoring"
+		} else if strings.Contains(t, "最低评标价") || strings.Contains(t, "最低投标价") {
+			mapped = "lowest_price"
+		}
+		if mapped != "" {
+			if f.memoizeCanon {
+				f.cachedEvalMethodVal = mapped
+				f.cachedEvalMethodOK = true
+			}
+			return mapped
 		}
 	}
 	if f.memoizeCanon {
@@ -4546,6 +4575,9 @@ func (f publicFactFields) brandQueryMatches(rawQuery string) bool {
 	add(trimmed)
 	add(canon.ToHalfwidthASCII(trimmed))
 	for _, a := range search.ExpandBrandAliases(trimmed, false) {
+		add(a)
+	}
+	for _, a := range search.ExpandBrandAliases(trimmed, true) {
 		add(a)
 	}
 	fBrands := f.brands()

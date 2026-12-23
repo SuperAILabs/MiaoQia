@@ -384,7 +384,9 @@ class SjtuCg:
                 cat_label = "工程"
             elif tender_no.startswith("招服"):
                 cat_label = "服务"
-        parts = [f"<h1>{escape(subject)}</h1>"]
+        parts: list[str] = []
+        if len(subject) >= 4 and not subject.isdigit() and any("\u4e00" <= c <= "\u9fff" or c.isalpha() for c in subject):
+            parts.append(f"<h1>{escape(subject)}</h1>")
         if tender_no:
             parts.append(f"<p>项目编号：{escape(tender_no)}</p>")
         if cat_label:

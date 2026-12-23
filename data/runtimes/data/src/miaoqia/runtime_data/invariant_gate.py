@@ -1884,6 +1884,41 @@ def check_inv04_canon_and_org_dossiers(
         gw_org_checks += 1
         if st_404 != 404:
             gw_errors.append(f"GET unknown org_* expected 404, got {st_404}")
+        # W5-1: Lookup -> Dossier 0x404 closure and agency role parity.
+        for lk_q in ("迈瑞", "GE", "戴尔", "飞利浦", "中建八局", "浙大一院"):
+            st_lk, lk_body = http_json(
+                "GET",
+                f"{gateway_url.rstrip('/')}/v1/organizations/lookup?q={url_quote(lk_q, safe='')}&limit=5",
+                headers=headers,
+                ssl_context=gateway_ssl,
+            )
+            gw_org_checks += 1
+            if st_lk != 200 or not isinstance(lk_body, dict):
+                gw_errors.append(f"lookup q={lk_q} HTTP {st_lk}")
+                continue
+            for item in (lk_body.get("items") or [])[:3]:
+                if not isinstance(item, dict):
+                    continue
+                oid = str(item.get("org_id") or "")
+                if not oid.startswith("org_"):
+                    continue
+                st_obj, obj_body = http_json(
+                    "GET",
+                    f"{gateway_url.rstrip('/')}/v1/objects/{oid}?sections=statistics",
+                    headers=headers,
+                    ssl_context=gateway_ssl,
+                )
+                gw_org_checks += 1
+                if st_obj != 200:
+                    gw_errors.append(f"lookup({lk_q}) -> GET /v1/objects/{oid} HTTP {st_obj}")
+                    continue
+                roles = item.get("roles") if isinstance(item.get("roles"), list) else []
+                secs = obj_body.get("sections") if isinstance(obj_body, dict) and isinstance(obj_body.get("sections"), dict) else {}
+                stats_sec = secs.get("statistics") if isinstance(secs.get("statistics"), dict) else {}
+                stats_items = stats_sec.get("items") if isinstance(stats_sec.get("items"), list) else []
+                ag_cnt = int((stats_items[0].get("agency_count") if stats_items and isinstance(stats_items[0], dict) else 0) or 0)
+                if ("agency" in roles) != (ag_cnt > 0):
+                    gw_errors.append(f"agency role mismatch on {oid} ({item.get('name')}): lookup_roles={roles} vs agency_count={ag_cnt}")
 
     all_errors = [*ent_errors, *gw_errors]
     passed = (
@@ -4663,6 +4698,51 @@ def check_inv10_metamorphic_cross_surface(
                 break
         if gw_published_desc_top100_null_project_id > 0:
             failures.append(f"gw_published_desc_top100_null_project_id={gw_published_desc_top100_null_project_id}")
+
+        # W5-2: Single-stage tender analytics dedup_mode=project must match auto/stage amount_sum_cny.
+        tender_mode_sums: dict[str, float] = {}
+        for dm in ("auto", "stage", "project"):
+            st_tm, tm_body = _gw_http_json(
+                "POST",
+                f"{base_url}/v1/search/analytics",
+                payload={
+                    "query": {"kind": "notice", "region": "330000", "category": "medical_equipment", "notice_type": "tender"},
+                    "amount_field": "effective",
+                    "dedup_mode": dm,
+                },
+                headers=headers,
+                bearer_file=bearer_file,
+                ssl_context=gateway_ssl,
+            )
+            if st_tm == 200 and isinstance(tm_body, dict):
+                tender_mode_sums[dm] = float(((tm_body.get("amount_stats") or {}).get("sum_cny")) or 0.0)
+        if len(tender_mode_sums) == 3:
+            ref_auto = tender_mode_sums["auto"]
+            if ref_auto > 0 and (
+                abs(tender_mode_sums["project"] - ref_auto) > max(1.0, ref_auto * 0.01)
+                or abs(tender_mode_sums["stage"] - ref_auto) > max(1.0, ref_auto * 0.01)
+            ):
+                failures.append(f"tender_dedup_mode_amount_drift={tender_mode_sums}")
+
+    # W5-2: No active stage='award' award_lines on clusters poisoned to project_stage='failed'.
+    with dom_db.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        failed_active_awards = int(
+            conn.execute(
+                text(f"""
+                    SELECT COUNT(*)
+                    FROM dom_award_lines al
+                    WHERE al.is_project_active = true
+                      AND al.stage = 'award'
+                      AND al.project_stage = 'failed'
+                      AND {_active_source_filter(excluded_sources, alias="al")[0]}
+                """),
+                _active_source_filter(excluded_sources, alias="al")[1],
+            ).scalar()
+            or 0
+        )
+    if failed_active_awards > 0:
+        failures.append(f"failed_cluster_active_award_lines={failed_active_awards}")
 
     passed = not failures
     return {

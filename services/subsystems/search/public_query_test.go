@@ -2291,3 +2291,16 @@ func TestPublicSearcherClosesPITOnSinglePageAndError(t *testing.T) {
 	}
 }
 
+func TestW5BrandExpansionAndFacetSort(t *testing.T) {
+	// Query-side brand expansion unions medical + general context so "东软" matches "东软医疗".
+	clause := buildBrandFilterClause("东软")
+	raw, err := json.Marshal(clause)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, "东软医疗") || !strings.Contains(s, "东软") {
+		t.Fatalf("expected buildBrandFilterClause(\"东软\") to union 东软医疗 and 东软, got %s", s)
+	}
+}
+

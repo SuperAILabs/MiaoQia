@@ -661,6 +661,11 @@ def extract_award_lines(
             ))
             return rows
 
+        if notice_award_cny is not None and notice_award_cny > 0 and len(winning_entries) == 1:
+            e0 = winning_entries[0]
+            if e0[6] is not None and e0[6] > notice_award_cny * Decimal("1.05"):
+                winning_entries = [(*e0[:6], notice_award_cny, award_ev_fallback or e0[7])]
+
         if notice_award_cny is not None and notice_award_cny > 0 and len(winning_entries) >= 2:
             def _norm_lead(entry: tuple) -> str:
                 nm = entry[5][0][0]
@@ -852,8 +857,14 @@ def extract_award_lines(
         members: list[tuple[str, str | None, str | None, bool]] = [
             (nm, us, ev, idx == 0) for idx, (nm, us, ev) in enumerate(members_raw)
         ]
-        c_amt = _cny_decimal(contract.get("amount")) or notice_award_cny
-        c_amt_ev = _valid_ev_ref(contract.get("amount")) or award_ev_fallback
+        c_kind = str(contract.get("amount_kind") or "").strip().lower()
+        c_raw_amt = None if c_kind in ("ceiling", "estimated") else _cny_decimal(contract.get("amount"))
+        if notice_award_cny is not None:
+            c_amt = notice_award_cny
+            c_amt_ev = award_ev_fallback or _valid_ev_ref(contract.get("amount"))
+        else:
+            c_amt = c_raw_amt
+            c_amt_ev = _valid_ev_ref(contract.get("amount")) or award_ev_fallback
         if c_amt is not None and (_is_implausible_small_facility_amount(c_amt, title) or _is_implausible_tiny_unit_rate(c_amt, title, allow_emall=True)):
             c_amt = None
             c_amt_ev = None
@@ -1967,6 +1978,16 @@ def resolve_cluster_line_activity(
                 }
                 if multi_lot_fids and len(multi_lot_fids) < len(win_candidates):
                     win_candidates = {fid: win_candidates[fid] for fid in multi_lot_fids}
+                else:
+                    # Prefer explicit Lot 1 (1包/第1标段) over unlabelled single-lot notice when both land in bkey='1'.
+                    exp_lot1_fids = {
+                        fid
+                        for fid, frows in win_candidates.items()
+                        if any(_is_explicit_lot1_name(x.get("lot_name")) for x in frows)
+                        or any(extract_explicit_lot_key(str(x.get("title") or ""), None, None) == "1" for x in frows)
+                    }
+                    if exp_lot1_fids and len(exp_lot1_fids) < len(win_candidates):
+                        win_candidates = {fid: win_candidates[fid] for fid in exp_lot1_fids}
             if stg_kind == "normal" and stg in ("award", "contract", "candidate", "tender"):
                 _tdt = lot_max_term_dt.get(bkey)
                 if _tdt is not None:
@@ -2487,14 +2508,28 @@ def resolve_cluster_line_activity(
             _row_fact_lot_count(r) >= 2 and r["stage"] == "award"
             for r in active_stage_lines
         )
-        # Protect a multi-lot award's Lot 1 from being blindly superseded by an unpartitioned
+        has_explicit_lot1_award = any(
+            r["stage"] == "award"
+            and (
+                _row_fact_lot_count(r) >= 2
+                or _is_explicit_lot1_name(r.get("lot_name"))
+                or extract_explicit_lot_key(str(r.get("title") or ""), None, None) == "1"
+            )
+            for r in active_eval_rows
+        )
+        # Protect a multi-lot or explicit Lot-1 award from being blindly superseded by an unpartitioned
         # single-lot contract|1 whose winner does not match Lot 1 (route it to Step 2b instead).
         protected_lot1_award_ids: set[str] = set()
         deferred_unlabelled_contract_ids: set[str] = set()
-        if lk == "1" and has_multilot_award_in_cluster:
+        if lk == "1" and (has_multilot_award_in_cluster or has_explicit_lot1_award):
             ml_lot1_awards = [
                 r for r in active_eval_rows
-                if r["stage"] == "award" and _row_fact_lot_count(r) >= 2
+                if r["stage"] == "award"
+                and (
+                    _row_fact_lot_count(r) >= 2
+                    or _is_explicit_lot1_name(r.get("lot_name"))
+                    or extract_explicit_lot_key(str(r.get("title") or ""), None, None) == "1"
+                )
             ]
             unlab_contracts = [
                 r for r in active_eval_rows

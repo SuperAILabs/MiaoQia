@@ -271,39 +271,57 @@ def recompute_cluster_quote_state(conn: Connection, cluster_id: str) -> int:
     )
     dedup_res = conn.execute(
         text("""
-            WITH ranked AS (
+            WITH scope_projects AS (
+                SELECT DISTINCT project_id
+                FROM dom_award_item_quotes
+                WHERE cluster_id = :cid AND project_id IS NOT NULL
+            ),
+            ranked AS (
                 SELECT quote_id,
                        ROW_NUMBER() OVER (
                            PARTITION BY
-                               item_name_norm,
-                               COALESCE(brand_canonical, ''),
+                               CASE
+                                   WHEN model_norm IS NOT NULL AND model_norm <> ''
+                                   THEN COALESCE(lower(brand_canonical), '')
+                                   ELSE item_name_norm
+                               END,
                                COALESCE(model_norm, ''),
+                               COALESCE(unit_price_unit_norm, 'unknown'),
                                COALESCE(unit_price_cny, total_price_cny, -1),
-                               COALESCE(winner_org_id, winner_name, '')
+                               COALESCE(NULLIF(lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(winner_org_id, ''), '')
                            ORDER BY
-                               (CASE WHEN notice_type = 'contract' THEN 0 ELSE 1 END) ASC,
+                               (CASE quote_source WHEN 'boq_attachment' THEN 0 WHEN 'contract_item' THEN 1 ELSE 2 END) ASC,
                                (CASE WHEN is_comparable_unit_price THEN 0 ELSE 1 END) ASC,
+                               (CASE WHEN tax_regime <> 'unknown' THEN 0 ELSE 1 END) ASC,
                                published_at ASC NULLS LAST,
                                quote_id ASC
                        ) AS rn,
                        MIN(fact_id) OVER (
                            PARTITION BY
-                               item_name_norm,
-                               COALESCE(brand_canonical, ''),
+                               CASE
+                                   WHEN model_norm IS NOT NULL AND model_norm <> ''
+                                   THEN COALESCE(lower(brand_canonical), '')
+                                   ELSE item_name_norm
+                               END,
                                COALESCE(model_norm, ''),
+                               COALESCE(unit_price_unit_norm, 'unknown'),
                                COALESCE(unit_price_cny, total_price_cny, -1),
-                               COALESCE(winner_org_id, winner_name, '')
+                               COALESCE(NULLIF(lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(winner_org_id, ''), '')
                        ) AS min_fid,
                        MAX(fact_id) OVER (
                            PARTITION BY
-                               item_name_norm,
-                               COALESCE(brand_canonical, ''),
+                               CASE
+                                   WHEN model_norm IS NOT NULL AND model_norm <> ''
+                                   THEN COALESCE(lower(brand_canonical), '')
+                                   ELSE item_name_norm
+                               END,
                                COALESCE(model_norm, ''),
+                               COALESCE(unit_price_unit_norm, 'unknown'),
                                COALESCE(unit_price_cny, total_price_cny, -1),
-                               COALESCE(winner_org_id, winner_name, '')
+                               COALESCE(NULLIF(lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(winner_org_id, ''), '')
                        ) AS max_fid
                 FROM dom_award_item_quotes
-                WHERE cluster_id = :cid
+                WHERE (cluster_id = :cid OR project_id IN (SELECT project_id FROM scope_projects))
                   AND is_project_active = true
                   AND is_stage_active = true
                   AND NOT is_content_dup

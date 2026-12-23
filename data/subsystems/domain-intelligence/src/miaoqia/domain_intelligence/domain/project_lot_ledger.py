@@ -90,11 +90,18 @@ class ProjectLotLedger:
             d = _to_positive_decimal(lot_award_amounts.get(lk))
             if d is not None:
                 priced_lots.append((lk, d))
+        if len(priced_lots) == 1:
+            if _within_tolerance(target, priced_lots[0][1]):
+                return [priced_lots[0][0]]
+            return []
         if len(priced_lots) < 2:
             return []
         full_sum = sum((amt for _, amt in priced_lots), Decimal(0))
         if _within_tolerance(target, full_sum):
             return [lk for lk, _ in priced_lots]
+        exact_single = [lk for lk, amt in priced_lots if _within_tolerance(target, amt)]
+        if len(exact_single) == 1:
+            return exact_single
         subset = _find_unique_subset_match(target, priced_lots)
         return subset if subset is not None else []
 
@@ -116,23 +123,44 @@ class ProjectLotLedger:
         if len(lot_list) < 2:
             return []
         named_awards: list[tuple[str, Decimal]] = []
-        candidate_idxs: list[tuple[int, Decimal]] = []
+        named_winner_amts: list[tuple[frozenset[str], Decimal]] = []
+        candidate_idxs: list[tuple[int, Decimal, frozenset[str]]] = []
+
+        def _winner_set(lot: Mapping[str, object]) -> frozenset[str]:
+            ws = lot.get("winners")
+            if not isinstance(ws, Sequence) or isinstance(ws, (str, bytes)):
+                return frozenset()
+            out: set[str] = set()
+            for w in ws:
+                if isinstance(w, Mapping):
+                    nm = str(w.get("name_raw") or w.get("name") or "").strip().lower().replace(" ", "")
+                    if nm:
+                        out.add(nm)
+            return frozenset(out)
+
         for idx, lot in enumerate(lot_list):
             lk = str(lot.get("lot_key") or "1").strip()
             status = str(lot.get("status") or "").strip()
             amt = _to_positive_decimal(lot.get("award_amount"))
             if amt is None:
                 continue
+            wset = _winner_set(lot)
             if lk.lower() in unpartitioned_keys and status == "contracted" and lk not in protected_lot_keys:
-                candidate_idxs.append((idx, amt))
+                candidate_idxs.append((idx, amt, wset))
             elif (lk.lower() not in unpartitioned_keys or lk in protected_lot_keys) and status in ("awarded", "contracted"):
                 named_awards.append((lk, amt))
+                named_winner_amts.append((wset, amt))
         if not candidate_idxs or not named_awards:
             return []
         named_sum = sum((amt for _, amt in named_awards), Decimal(0))
         redundant: list[int] = []
-        for idx, c_amt in candidate_idxs:
+        for idx, c_amt, c_wset in candidate_idxs:
             if _within_tolerance(c_amt, named_sum):
+                redundant.append(idx)
+            elif c_wset and any(
+                nwset and (c_wset & nwset) and _within_tolerance(c_amt, namt)
+                for nwset, namt in named_winner_amts
+            ):
                 redundant.append(idx)
             elif len(named_awards) >= 2 and _find_unique_subset_match(c_amt, named_awards) is not None:
                 redundant.append(idx)

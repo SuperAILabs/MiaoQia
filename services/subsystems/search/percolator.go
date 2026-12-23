@@ -1448,6 +1448,9 @@ func matchExpandedBrandFilter(brands []string, want string) bool {
 	for _, a := range ExpandBrandAliases(trimmed, false) {
 		add(a)
 	}
+	for _, a := range ExpandBrandAliases(trimmed, true) {
+		add(a)
+	}
 	if IsTierABrand(trimmed) {
 		for _, t := range terms {
 			if anyEqualFold(brands, t) {

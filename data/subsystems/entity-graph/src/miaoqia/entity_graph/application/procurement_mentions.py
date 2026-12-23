@@ -257,6 +257,23 @@ class OrganizationProfileReader:
                 roles=roles,
             )
 
+    def profiles_roles_batch(
+        self,
+        profiles: list[PublicOrgProfile],
+        *,
+        allowed_sources: frozenset[str],
+        deadline=None,
+    ) -> dict[str, set[str]]:
+        if not profiles or not allowed_sources:
+            return {p.profile_key: set() for p in profiles}
+        with self.database.tx(deadline=deadline) as conn:
+            conn.execute(store.text("SET TRANSACTION READ ONLY"))
+            return store.list_profile_roles_batch(
+                conn,
+                profiles,
+                allowed_sources=allowed_sources,
+            )
+
     def role_fact_ids(
         self,
         profile: PublicOrgProfile,

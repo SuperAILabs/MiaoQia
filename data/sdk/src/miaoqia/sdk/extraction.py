@@ -95,7 +95,55 @@ def verify_quote_span_lenient(doc: Document, quote: str, *, hint_block: int | No
     if isinstance(hint_block, int) and not isinstance(hint_block, bool):
         if (found := _find_lenient(u for u in all_units if u.block == hint_block)) is not None:
             return found
-    return _find_lenient(all_units)
+    if (found := _find_lenient(all_units)) is not None:
+        return found
+    # Bounded cross-block fallback for PDF wrapped table cells (up to 4 consecutive non-table blocks on same page).
+    para_blocks = [
+        b for b in doc.blocks
+        if b.get("kind") != "table" and isinstance(b.get("text"), str) and b["text"].strip()
+    ]
+    n_pb = len(para_blocks)
+    for i in range(n_pb):
+        b0 = para_blocks[i]
+        b0_idx = b0.get("index")
+        if not isinstance(b0_idx, int):
+            continue
+        p0 = b0.get("page")
+        win_norm: list[str] = []
+        win_map: list[tuple[int, int]] = []
+        last_idx = b0_idx
+        for j in range(i, min(i + 4, n_pb)):
+            bj = para_blocks[j]
+            bj_idx = bj.get("index")
+            if not isinstance(bj_idx, int):
+                break
+            if j > i and bj_idx != last_idx + 1:
+                break
+            if p0 is not None and bj.get("page") != p0:
+                break
+            last_idx = bj_idx
+            nb, mb = _lenient_norm_with_map(bj["text"])
+            if nb:
+                win_norm.append(nb)
+                win_map.extend((bj_idx, ci) for ci in mb)
+            if j == i:
+                continue
+            joined = "".join(win_norm)
+            pos = joined.find(norm_quote)
+            if pos >= 0:
+                sb, sc = win_map[pos]
+                eb, ec = win_map[pos + len(norm_quote) - 1]
+                ec += 1
+                loc = {"block": sb, "char_start": sc, "char_end": ec}
+                if eb != sb:
+                    loc["block_end"] = eb
+                try:
+                    qtxt = doc.quote(loc)
+                except Exception:
+                    continue
+                if qtxt:
+                    return Span(text=qtxt, block=sb, char_start=sc, char_end=ec, block_end=(eb if eb != sb else None))
+    return None
 
 
 def _ulid_like(prefix: str, seed: str) -> str:

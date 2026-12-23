@@ -24,7 +24,7 @@ from ._common import (
 )
 
 CLARIFICATION_ONLY = re.compile(r"(?:澄清|答疑)")
-AMENDMENT_STRONG = re.compile(r"(?:更正|变更|修改|延期)")
+AMENDMENT_STRONG = re.compile(r"(?:更正|变更|修改|延期|暂停)")
 URL_RE = re.compile(r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'*+,;=%-]+")
 ORIG_REF_LABELS = [
     "原公告的采购项目名称",
@@ -45,6 +45,8 @@ SUMMARY_LABELS = [
     "补充内容",
     "补遗内容",
     "修改内容",
+    "暂停原因",
+    "暂停内容",
 ]
 SUMMARY_SECTION_HEAD = re.compile(
     r"(?:更正内容|变更内容|更正信息|变更信息|澄清内容|答疑内容|补充内容|补遗内容|修改内容)"

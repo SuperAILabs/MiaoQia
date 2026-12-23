@@ -409,7 +409,13 @@ class TenderNoticeExtractor:
             if not text or "：" in text or ":" in text or SECTION.match(text):
                 break
             end = b["index"]
-        return doc.join_blocks(mark + 1, end) if end > mark else None
+        if end <= mark:
+            return None
+        sp = doc.join_blocks(mark + 1, end)
+        st = (sp.text or "").strip() if sp is not None else ""
+        if len(st) < 4 or st.isdigit() or not any("\u4e00" <= ch <= "\u9fff" or ch.isalpha() for ch in st):
+            return None
+        return sp
 
     def _owner(self, doc: Document) -> Span | None:
         eligible = _eligible_buyer_block_indices(doc)
@@ -1221,8 +1227,30 @@ class TenderNoticeExtractor:
                 answers.add(False)
         return answers.pop() if len(answers) == 1 else None
 
+    @staticmethod
+    def _evaluation_method(doc: Document) -> str | None:
+        from miaoqia.sdk.canon.taxonomy import map_evaluation_method
+
+        answers: set[str] = set()
+        for sp in iter_labeled(doc, ["评标方法", "评标办法", "评审方法", "评审办法", "定标办法"]):
+            val = (sp.text or "").strip()
+            if not val:
+                continue
+            mapped = map_evaluation_method(val)
+            if mapped in ("comprehensive_scoring", "lowest_price"):
+                answers.add(mapped)
+        if not answers:
+            for unit in doc.units():
+                t = unit.text or ""
+                if any(k in t for k in ("综合评分法", "综合评估法")):
+                    answers.add("comprehensive_scoring")
+                if any(k in t for k in ("最低评标价法", "经评审的最低投标价法", "最低投标价法", "合理低价法", "最低价法")):
+                    answers.add("lowest_price")
+        return answers.pop() if len(answers) == 1 else None
+
     def _lots(self, doc: Document, ctx: ExtractionContext, res: ExtractionResult) -> list[dict]:
         consortium = self._consortium_allowed(doc)
+        eval_method = self._evaluation_method(doc)
         lots: dict[str, dict] = {}
         for b in doc.blocks:
             if b["kind"] != "table":
@@ -1485,6 +1513,8 @@ class TenderNoticeExtractor:
         for key, lot in lots.items():
             if consortium is not None:
                 lot["consortium_allowed"] = consortium
+            if eval_method is not None and not lot.get("evaluation_method"):
+                lot["evaluation_method"] = eval_method
             if (dl := self._deadlines(doc, ctx, key)):
                 lot["deadlines"] = dl
             if (rq := self._requirements(doc, ctx, key, lot)):

@@ -550,23 +550,23 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 return None
             payload = {"basis": _basis_dto(value.basis), "fact": value.fact}
             if (
-                basis.view == "current"
-                and isinstance(value.fact, dict)
+                isinstance(value.fact, dict)
                 and isinstance(value.fact.get("id"), str)
                 and value.fact["id"].startswith("ntc_")
             ):
-                try:
-                    pl = facts.project_links_batch([value.fact], deadline=deadline).get(value.fact["id"])
-                except (ValueError, TypeError):
-                    raise Problem(503) from None
-                if pl is not None:
-                    payload["project_link"] = pl
-                try:
-                    nt = facts.notice_temporal_for_fact(value.fact, deadline=deadline)
-                except (ValueError, TypeError):
-                    raise Problem(503) from None
-                if nt is not None:
-                    payload["notice_temporal"] = nt
+                if basis.view == "current":
+                    try:
+                        pl = facts.project_links_batch([value.fact], deadline=deadline).get(value.fact["id"])
+                    except (ValueError, TypeError):
+                        raise Problem(503) from None
+                    if pl is not None:
+                        payload["project_link"] = pl
+                    try:
+                        nt = facts.notice_temporal_for_fact(value.fact, deadline=deadline)
+                    except (ValueError, TypeError):
+                        raise Problem(503) from None
+                    if nt is not None:
+                        payload["notice_temporal"] = nt
                 snap_ref = value.fact.get("snapshot_ref")
                 if isinstance(evidence, SnapshotURLReader) and isinstance(snap_ref, str) and snap_ref.startswith("snp_"):
                     try:
@@ -1255,18 +1255,19 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         )
 
         if section in ("summary", "registration") and reg_info is None and not summary_meta.get("has_rows"):
-            has_agency_rows = False
+            has_any_mention = False
             if cutoff is None and profile is not None and admitted_sources:
-                has_agency_rows = bool(
-                    org_profiles.role_fact_ids(
+                has_any_mention = bool(
+                    org_profiles.profile_mentions(
                         profile,
-                        role="agency",
                         allowed_sources=frozenset(admitted_sources),
+                        recorded_cutoff=cutoff,
+                        limit=1,
                         include_name_only=include_name_only_sibling,
                         deadline=deadline,
                     )
                 )
-            if not has_agency_rows:
+            if not has_any_mention:
                 return PreparedResponse(None, confirm_all)
 
         as_of_dt = summary_meta.get("latest_recorded_at")
@@ -1916,9 +1917,34 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                         )
                     )
 
+        all_role_profiles: list = []
+        seen_role_keys: set[str] = set()
+        all_eff_sources: set[str] = set()
+        for profile, sib_profile, include_sib, _raw_union, eff_sources, _cid in prepared_candidates:
+            all_eff_sources.update(eff_sources)
+            if profile.profile_key not in seen_role_keys:
+                seen_role_keys.add(profile.profile_key)
+                all_role_profiles.append(profile)
+            if include_sib and sib_profile is not None and sib_profile.profile_key not in seen_role_keys:
+                seen_role_keys.add(sib_profile.profile_key)
+                all_role_profiles.append(sib_profile)
+        roles_by_key = (
+            org_profiles.profiles_roles_batch(
+                all_role_profiles,
+                allowed_sources=frozenset(all_eff_sources),
+                deadline=deadline,
+            )
+            if all_role_profiles and all_eff_sources
+            else {}
+        )
+
         scored_items: list[tuple[tuple[int, int, int, int, float, str], dict]] = []
         for profile, sib_profile, include_sib, raw_union, eff_sources, cid in prepared_candidates:
             a_cnt, b_cnt = reconciled_counts.get(cid, (0, 0))
+            observed_roles: set[str] = set(roles_by_key.get(profile.profile_key, ()))
+            if include_sib and sib_profile is not None:
+                observed_roles.update(roles_by_key.get(sib_profile.profile_key, ()))
+            owner_mfr = bool(owner_brands_exact_or_branch(profile.display_name, allow_branch_strip=True))
             if eff_sources == raw_union:
                 if include_sib and sib_profile is not None:
                     m_cnt = int(profile.mention_count) + int(sib_profile.mention_count)
@@ -1927,19 +1953,25 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                     m_cnt = int(profile.mention_count)
                     last_dt = profile.last_seen_at
             else:
-                agency_cnt = int(
-                    org_profiles.count_role_facts(
-                        profile,
-                        role="agency",
-                        allowed_sources=frozenset(eff_sources),
-                        include_name_only=include_sib,
-                        deadline=deadline,
+                has_eff_agency = "agency" in observed_roles
+                agency_cnt = (
+                    int(
+                        org_profiles.count_role_facts(
+                            profile,
+                            role="agency",
+                            allowed_sources=frozenset(eff_sources),
+                            include_name_only=include_sib,
+                            deadline=deadline,
+                        )
+                        or 0
                     )
-                    or 0
+                    if has_eff_agency
+                    else 0
                 )
-                if a_cnt + b_cnt + agency_cnt == 0:
+                extra_roles = observed_roles - {"winner", "buyer", "agency"}
+                if a_cnt + b_cnt + agency_cnt == 0 and not extra_roles and not owner_mfr:
                     continue
-                m_cnt = a_cnt + b_cnt + agency_cnt
+                m_cnt = max(a_cnt + b_cnt + agency_cnt, len(extra_roles))
                 last_dt = profile.last_seen_at
             item: dict = {
                 "org_id": cid,
@@ -1969,16 +2001,17 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             match_type = {0: "uscc", 1: "exact", 2: "prefix", 3: "alias", 4: "contains"}[rank_tier]
             item["match_type"] = match_type
             roles_out: list[str] = []
-            if a_cnt > 0:
+            if a_cnt > 0 or "winner" in observed_roles:
                 roles_out.append("winner")
-            if b_cnt > 0:
+            if b_cnt > 0 or "buyer" in observed_roles:
                 roles_out.append("buyer")
-            if owner_brands_for_org(profile.display_name):
+            if owner_mfr or "manufacturer" in observed_roles:
                 roles_out.append("manufacturer")
-            if m_cnt > a_cnt + b_cnt and not roles_out:
+            if "agency" in observed_roles:
                 roles_out.append("agency")
-            elif m_cnt > a_cnt + b_cnt and "agency" not in roles_out:
-                roles_out.append("agency")
+            for extra_role in ("candidate", "supplier", "project_owner", "consortium_member"):
+                if extra_role in observed_roles and extra_role not in roles_out:
+                    roles_out.append(extra_role)
             if roles_out:
                 item["roles"] = roles_out
             last_ts = last_dt.timestamp() if last_dt is not None else 0.0

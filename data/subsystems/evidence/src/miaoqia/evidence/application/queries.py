@@ -293,23 +293,32 @@ class Resolver:
         )
 
     def snapshot_source_url(self, snapshot_ref: str, *, deadline=None) -> str | None:
-        """Lightweight read-only source_url lookup for an admitted snapshot without loading the document store."""
+        """Lightweight read-only source_url lookup for an admitted snapshot, falling back to stored document JSON."""
         if not isinstance(snapshot_ref, str) or not snapshot_ref.startswith("snp_"):
             return None
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             row = conn.execute(text("""
                 SELECT s.source_key,
+                       s.document_ref,
+                       s.normalized_hash,
                        (g.snapshot_id IS NOT NULL) AS is_grouped,
                        COALESCE(
                            NULLIF(lo.source_url, ''),
                            CASE WHEN g.snapshot_id IS NULL THEN NULLIF(b.event->>'source_url', '') ELSE NULL END
                        ) AS obs_source_url
                 FROM evd_snapshots s
-                LEFT JOIN evd_live_observations lo ON lo.source_id = s.source_id AND lo.stream_key = s.source_key
+                LEFT JOIN LATERAL (
+                    SELECT lo0.source_url
+                    FROM evd_live_observations lo0
+                    WHERE lo0.source_id = s.source_id AND lo0.stream_key = s.source_key
+                    ORDER BY (lo0.source_url IS NOT NULL AND lo0.source_url <> '') DESC
+                    LIMIT 1
+                ) lo ON TRUE
                 LEFT JOIN evd_browser_observations b ON b.snapshot_id = s.id AND b.is_anchor
                 LEFT JOIN evd_grouped_observations g ON g.snapshot_id = s.id AND g.is_anchor
                 WHERE s.id = :id
+                LIMIT 1
             """), {"id": snapshot_ref}).mappings().one_or_none()
         if row is None:
             return None
@@ -318,6 +327,14 @@ class Resolver:
             return obs_url
         if not row["is_grouped"] and isinstance(row["source_key"], str) and row["source_key"].startswith(("http://", "https://")):
             return row["source_key"]
+        if not row["is_grouped"] and row["document_ref"] and self.store is not None:
+            try:
+                doc = load_document(self.store, row, deadline=deadline)
+            except Exception:
+                doc = None
+            doc_url = doc.get("source_url") if isinstance(doc, dict) else None
+            if isinstance(doc_url, str) and doc_url.startswith(("http://", "https://")):
+                return doc_url
         return None
 
     def _level(self, tags, closure):

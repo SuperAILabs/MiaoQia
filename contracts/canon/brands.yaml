@@ -54,7 +54,7 @@ tier_a_brands:
   - canonical: 飞利浦
     aliases: [飞利浦, 飞利浦医疗, Philips]
     strong_text_aliases: [飞利浦, 飞利浦医疗, Philips]
-    owner_orgs: ["飞利浦(中国)投资有限公司"]
+    owner_orgs: ["飞利浦(中国)投资有限公司", "飞利浦医疗(苏州)有限公司"]
     context_model_prefixes:
       medical: [EPIQ, Affiniti, Ingenia, Incisive, Azurion, Brilliance, DigitalDiagnost]
   - canonical: GE
@@ -178,6 +178,7 @@ tier_a_brands:
   - canonical: 戴尔
     aliases: [戴尔, Dell]
     strong_text_aliases: [戴尔, Dell]
+    owner_orgs: ["戴尔(中国)有限公司"]
   - canonical: 惠普
     aliases: [惠普, HP, HPE]
     strong_text_aliases: [惠普, HPE]
@@ -779,6 +780,13 @@ tier_b_noise:
     - "Mcs+"
   substrings:
     - 按附件
+    - 按采购文件
+    - 按招标文件
+    - 按合同
+    - 现场情况
+    - 定制施工
+    - 按要求
+    - 详见技术
     - 提供授权
     - 注明品牌
     - 品牌要求

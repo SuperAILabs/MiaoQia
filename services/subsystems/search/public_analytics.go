@@ -630,7 +630,11 @@ func winnerActiveFilters(mode api.PublicDedupMode, query api.PublicQuery) []any 
 	case api.PublicDedupModeStage:
 		filters = append(filters, term("winner_entries.is_stage_active", true))
 	case api.PublicDedupModeProject:
-		filters = append(filters, term("winner_entries.is_project_active", true))
+		if query.NoticeType != "" || len(query.NoticeTypes) == 1 {
+			filters = append(filters, term("winner_entries.is_stage_active", true))
+		} else {
+			filters = append(filters, term("winner_entries.is_project_active", true))
+		}
 	default:
 		if query.NoticeType != "" || len(query.NoticeTypes) > 0 {
 			filters = append(filters, term("winner_entries.is_stage_active", true))
@@ -645,10 +649,12 @@ func winnerActiveFilters(mode api.PublicDedupMode, query api.PublicQuery) []any 
 		var aliasSet []string
 		seen := make(map[string]bool)
 		for _, bv := range brandVals {
-			for _, al := range ExpandBrandAliases(bv, false) {
-				if !seen[al] {
-					seen[al] = true
-					aliasSet = append(aliasSet, al)
+			for _, isMed := range []bool{false, true} {
+				for _, al := range ExpandBrandAliases(bv, isMed) {
+					if !seen[al] {
+						seen[al] = true
+						aliasSet = append(aliasSet, al)
+					}
 				}
 			}
 		}
@@ -682,7 +688,11 @@ func nestedBuyerOrBrandAgg(size int, path, termField, amountOSField string, amou
 	case api.PublicDedupModeStage:
 		filters = append(filters, term(path+".is_stage_active", true))
 	case api.PublicDedupModeProject:
-		filters = append(filters, term(path+".is_project_active", true))
+		if query.NoticeType != "" || len(query.NoticeTypes) == 1 {
+			filters = append(filters, term(path+".is_stage_active", true))
+		} else {
+			filters = append(filters, term(path+".is_project_active", true))
+		}
 	default:
 		if query.NoticeType != "" || len(query.NoticeTypes) > 0 || amountField == api.PublicAmountCandidateBid {
 			filters = append(filters, term(path+".is_stage_active", true))
@@ -771,7 +781,8 @@ type rawAnalyticsScope struct {
 }
 
 func dedupScopeAmountOSField(dedupMode api.PublicDedupMode, amountField api.PublicAmountField, query api.PublicQuery, amountOSField string) string {
-	useActive := dedupMode == api.PublicDedupModeProject ||
+	singleStageFilter := query.NoticeType != "" || len(query.NoticeTypes) == 1
+	useActive := (dedupMode == api.PublicDedupModeProject && !singleStageFilter) ||
 		(dedupMode == api.PublicDedupModeAuto && query.NoticeType == "" && len(query.NoticeTypes) == 0 && amountField != api.PublicAmountCandidateBid)
 	if !useActive {
 		return amountOSField
@@ -1196,7 +1207,10 @@ func (a *publicAnalyzer) Analyze(ctx context.Context, request api.PublicAnalytic
 	}
 
 	res.IndexedAt = current.IndexedAt
-	withheldAny := (detailedAuth && rightsDeniedOrStale) || len(verified) < len(probeRefs)
+	withheldAny := rightsDeniedOrStale
+	if !detailedAuth {
+		withheldAny = len(verified) < len(probeRefs)
+	}
 	if res.CoverageContext == nil {
 		res.CoverageContext = buildBaseCoverageContext(current, allowedSources, nil, nil, 0, nil)
 	} else {

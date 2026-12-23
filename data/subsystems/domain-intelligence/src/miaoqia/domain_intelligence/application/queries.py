@@ -1146,12 +1146,16 @@ class Queries:
         res_expr = (
             "(SELECT r.project_id FROM dom_notice_link_resolutions r "
             "WHERE r.notice_id = t.notice_id AND r.notice_version = t.notice_version "
-            "AND r.status = 'confirmed' ORDER BY r.recorded_at DESC LIMIT 1)"
+            "AND r.status = 'confirmed' "
+            "AND NOT EXISTS (SELECT 1 FROM dom_fact_retractions rf WHERE rf.fact_id = r.project_id) "
+            "ORDER BY r.recorded_at DESC LIMIT 1)"
             if has_res else "CAST(NULL AS text)"
         )
         curr_expr = (
             "(SELECT c.project_id FROM dom_proc_notices_current c "
-            "WHERE c.fact_id = t.notice_id AND c.project_id IS NOT NULL LIMIT 1)"
+            "WHERE c.fact_id = t.notice_id AND c.project_id IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM dom_fact_retractions rf WHERE rf.fact_id = c.project_id) "
+            "LIMIT 1)"
             if has_curr else "CAST(NULL AS text)"
         )
         same_src_sibling_pp_expr = (
@@ -1194,11 +1198,13 @@ class Queries:
                 resolved AS (
                     SELECT t.notice_id,
                            COALESCE(
+                               {curr_expr},
                                {res_expr},
                                (SELECT l.project_id FROM dom_notice_links l
                                 WHERE l.notice_id = t.notice_id AND l.notice_version = t.notice_version
-                                  AND l.status = 'confirmed' LIMIT 1),
-                               {curr_expr},
+                                  AND l.status = 'confirmed'
+                                  AND NOT EXISTS (SELECT 1 FROM dom_fact_retractions rf WHERE rf.fact_id = l.project_id)
+                                LIMIT 1),
                                {sibling_pp_expr}
                            ) AS project_id
                     FROM targets t
@@ -1372,6 +1378,7 @@ class Queries:
                                'budget', v.content->'budget',
                                'max_price', v.content->'max_price',
                                'award_amount', v.content->'award_amount',
+                               'contract', v.content->'contract',
                                'lots', COALESCE(
                                    (SELECT jsonb_agg(jsonb_build_object(
                                        'lot_key', elem->'lot_key',
@@ -4199,7 +4206,7 @@ class Queries:
                         SELECT DISTINCT ON (
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm
@@ -4211,7 +4218,7 @@ class Queries:
                         ORDER BY
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,
@@ -4271,7 +4278,7 @@ class Queries:
                         SELECT DISTINCT ON (
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm
@@ -4283,7 +4290,7 @@ class Queries:
                         ORDER BY
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,
@@ -4311,7 +4318,7 @@ class Queries:
                         SELECT DISTINCT ON (
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm
@@ -4323,7 +4330,7 @@ class Queries:
                         ORDER BY
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,
@@ -4351,7 +4358,7 @@ class Queries:
                         SELECT DISTINCT ON (
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm
@@ -4380,7 +4387,7 @@ class Queries:
                         ORDER BY
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,
@@ -4446,7 +4453,7 @@ class Queries:
                         SELECT DISTINCT ON (
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm
@@ -4458,7 +4465,7 @@ class Queries:
                         ORDER BY
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
+                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,

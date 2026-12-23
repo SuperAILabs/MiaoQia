@@ -650,6 +650,16 @@ class _FakeOrgProfiles:
     def count_role_facts(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
         return len(self.role_fact_ids(profile, role=role, allowed_sources=allowed_sources, include_name_only=include_name_only, deadline=deadline))
 
+    def profiles_roles_batch(self, profiles, *, allowed_sources, deadline=None):
+        out = {}
+        for p in profiles:
+            roles = set()
+            for r in ("buyer", "winner", "agency", "manufacturer", "candidate", "supplier", "project_owner", "consortium_member"):
+                if self.role_fact_ids(p, role=r, allowed_sources=allowed_sources, deadline=deadline):
+                    roles.add(r)
+            out[p.profile_key] = roles
+        return out
+
 
 class _OrgFacts(Facts):
     """Test stub implementing the B2 dom_award_lines query contract over in-memory org mentions + fact_meta."""
@@ -1769,6 +1779,9 @@ def test_wave14c_lookup_organizations_brand_matches_and_fail_closed(plane):
         def count_role_facts(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
             return 0
 
+        def profiles_roles_batch(self, profiles, *, allowed_sources, deadline=None):
+            return {p.profile_key: set() for p in profiles}
+
     facts_obj = domain_intelligence.queries(plane[1], provenance=evidence.source_requirements(plane[0]))
     denied: set[str] = set()
 
@@ -2698,6 +2711,9 @@ def test_wave17c1_lookup_organizations_resorts_after_sibling_consolidation_and_p
 
         def count_role_facts(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
             return 0
+
+        def profiles_roles_batch(self, profiles, *, allowed_sources, deadline=None):
+            return {p.profile_key: set() for p in profiles}
 
     class _EmptyBrandFacts(Facts):
         def brand_matches_summary(self, terms, *, limit=5, deadline=None):
@@ -3721,6 +3737,9 @@ def test_prepare_subset_warm_denied_hints_restoration_and_heterogeneous_counts()
         def count_role_facts(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
             return 0
 
+        def profiles_roles_batch(self, profiles, *, allowed_sources, deadline=None):
+            return {p.profile_key: set() for p in profiles}
+
     class _HetFacts(Facts):
         def __init__(self):
             self.by_sources_calls = []
@@ -3966,6 +3985,9 @@ def test_wave20_direct_admitted_sources_5tier_ranking_and_brand_award_count():
         def role_fact_ids(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
             return set()
 
+        def profiles_roles_batch(self, profiles, *, allowed_sources, deadline=None):
+            return {p.profile_key: set() for p in profiles}
+
         def get_profile_sources(self, pk, *, deadline=None):
             return {"zhejiang-zfcg"}
 
@@ -3974,6 +3996,9 @@ def test_wave20_direct_admitted_sources_5tier_ranking_and_brand_award_count():
 
         def count_role_facts(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
             return 0
+
+        def profiles_roles_batch(self, profiles, *, allowed_sources, deadline=None):
+            return {p.profile_key: set() for p in profiles}
 
         def lookup_profiles_with_siblings(self, **kwargs):
             return [
@@ -4292,6 +4317,9 @@ def test_r30_oem_channel_notice_count_in_statistics():
 
         def role_fact_ids(self, profile, *, role, allowed_sources, include_name_only=False, deadline=None):
             return set()
+
+        def profiles_roles_batch(self, profiles, *, allowed_sources, deadline=None):
+            return {p.profile_key: set() for p in profiles}
 
         def org_aliases(self, profile, *, deadline=None):
             return []

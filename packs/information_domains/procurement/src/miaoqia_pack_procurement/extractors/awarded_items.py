@@ -349,11 +349,12 @@ def _attach_delivery_scope(
                 return
     if doc is None:
         return
-    cand_idxs = (
-        [i for i in (table_block_idx - 1, table_block_idx + 1, table_block_idx - 2, table_block_idx + 2) if 0 <= i < len(doc.blocks)]
-        if table_block_idx is not None
-        else list(range(len(doc.blocks)))
-    )
+    if table_block_idx is not None:
+        near = [i for i in (table_block_idx - 1, table_block_idx + 1, table_block_idx - 2, table_block_idx + 2) if 0 <= i < len(doc.blocks)]
+        near_set = set(near)
+        cand_idxs = near + [i for i in range(len(doc.blocks)) if i not in near_set]
+    else:
+        cand_idxs = list(range(len(doc.blocks)))
     for bi in cand_idxs:
         if bi == 0:
             continue

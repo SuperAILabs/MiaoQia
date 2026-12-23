@@ -160,7 +160,8 @@
         "exclude_patterns": [],
         "model_prefixes": [],
         "owner_orgs": [
-          "飞利浦(中国)投资有限公司"
+          "飞利浦(中国)投资有限公司",
+          "飞利浦医疗(苏州)有限公司"
         ],
         "strong_text_aliases": [
           "飞利浦",
@@ -742,7 +743,9 @@
         "context_model_prefixes": {},
         "exclude_patterns": [],
         "model_prefixes": [],
-        "owner_orgs": [],
+        "owner_orgs": [
+          "戴尔(中国)有限公司"
+        ],
         "strong_text_aliases": [
           "戴尔",
           "Dell"
@@ -6886,6 +6889,13 @@
     ],
     "tier_b_noise_substrings": [
       "按附件",
+      "按采购文件",
+      "按招标文件",
+      "按合同",
+      "现场情况",
+      "定制施工",
+      "按要求",
+      "详见技术",
       "提供授权",
       "注明品牌",
       "品牌要求",
@@ -20261,16 +20271,12 @@
       {
         "prefix": "A0708",
         "procurement_category": "goods",
-        "subject_categories": [
-          "building_materials"
-        ]
+        "subject_categories": []
       },
       {
         "prefix": "A0709",
         "procurement_category": "goods",
-        "subject_categories": [
-          "building_materials"
-        ]
+        "subject_categories": []
       },
       {
         "prefix": "A0706",
@@ -20604,9 +20610,12 @@
         "other": "other",
         "其他": "other",
         "其他评标法": "other",
+        "合理低价法": "lowest_price",
         "最低价法": "lowest_price",
+        "最低投标价法": "lowest_price",
         "最低评标价": "lowest_price",
         "最低评标价法": "lowest_price",
+        "经评审的最低投标价法": "lowest_price",
         "综合评估法": "comprehensive_scoring",
         "综合评分": "comprehensive_scoring",
         "综合评分法": "comprehensive_scoring"

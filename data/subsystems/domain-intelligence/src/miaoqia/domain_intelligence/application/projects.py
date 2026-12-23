@@ -2336,14 +2336,21 @@ def _pick_project_award_amount(round_main: list[dict], merged_lots: list[dict]) 
         if m.get("notice_type") == "award" and isinstance(m.get("award_amount"), dict):
             return _repair_spaced_decimal_money(m["award_amount"]) or m["award_amount"]
     contract_amts: list[tuple[dict, Decimal]] = []
-    contract_seen: set[tuple[object, str]] = set()
+    contract_seen: set[tuple[str, object, str]] = set()
     for m in chron_main:
         contract = m.get("contract")
         if m.get("notice_type") == "contract" and isinstance(contract, dict) and contract.get("amount_kind") not in ("ceiling", "estimated"):
             c_amt = contract.get("amount")
             c_dec = _cny_decimal(c_amt)
             if isinstance(c_amt, dict) and c_dec is not None and c_dec > Decimal(0):
-                akey = (c_amt.get("currency"), _format_decimal_str(c_dec))
+                sup_raw = contract.get("supplier")
+                if isinstance(sup_raw, dict):
+                    sup_nm = _normalize_buyer_key_name(str(sup_raw.get("name_raw") or sup_raw.get("name") or ""))
+                elif isinstance(sup_raw, list) and sup_raw and isinstance(sup_raw[0], dict):
+                    sup_nm = _normalize_buyer_key_name(str(sup_raw[0].get("name_raw") or sup_raw[0].get("name") or ""))
+                else:
+                    sup_nm = ""
+                akey = (sup_nm, c_amt.get("currency"), _format_decimal_str(c_dec))
                 if akey not in contract_seen:
                     contract_seen.add(akey)
                     contract_amts.append((c_amt, c_dec))
@@ -3453,7 +3460,21 @@ def _is_project_compatible_for_stitch(
         return False
     prev_sub = extract_subproject_or_lot_token(prev_code, prev_title)
     if prev_sub and notice_sub and prev_sub != notice_sub:
-        return False
+        p_cn_s, p_cb_s, _, p_he_s = normalize_project_code(prev_code)
+        n_raw_s = ((notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value") or "").strip()
+        n_cn_s, n_cb_s, _, n_he_s = normalize_project_code(n_raw_s)
+        same_seg_he = bool(
+            prev_sub.startswith("seg:")
+            and notice_sub.startswith("seg:")
+            and p_he_s
+            and n_he_s
+            and (
+                (p_cn_s and p_cn_s == n_cn_s)
+                or (p_cb_s and len(p_cb_s) >= 8 and p_cb_s == n_cb_s)
+            )
+        )
+        if not same_seg_he:
+            return False
     prev_seq = _extract_sequence_batch_token(normalize_core_title(prev_title))
     new_title_val = ((notice.get("title") or {}).get("value") or "").strip()
     new_seq = _extract_sequence_batch_token(normalize_core_title(new_title_val))
@@ -3512,6 +3533,12 @@ def _is_project_compatible_for_stitch(
     new_uscc = (new_buyer.get("uscc") or "").strip()
     if prev_uscc and new_uscc and prev_uscc != new_uscc:
         return False
+    p_reg = effective_region_code(prev)
+    n_reg = effective_region_code(notice)
+    p_cn, _, _, p_he = normalize_project_code(prev_code)
+    n_raw_c = ((notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value") or "").strip()
+    n_cn, _, _, n_he = normalize_project_code(n_raw_c)
+    exact_he_match = bool(p_he and n_he and p_cn and len(p_cn) >= 8 and p_cn == n_cn)
     if allow_cross_source_public:
         same_uscc = bool(prev_uscc and new_uscc and prev_uscc == new_uscc)
         if not same_uscc:
@@ -3528,13 +3555,8 @@ def _is_project_compatible_for_stitch(
                 p_bn = normalize_buyer_equiv_name(p_raw)
                 n_bn = normalize_buyer_equiv_name(n_raw)
                 if p_bn and n_bn and p_bn != n_bn and p_bn not in n_bn and n_bn not in p_bn and dice_3gram(p_bn, n_bn) < 0.55:
-                    return False
-    p_reg = effective_region_code(prev)
-    n_reg = effective_region_code(notice)
-    p_cn, _, _, p_he = normalize_project_code(prev_code)
-    n_raw_c = ((notice.get("project_code") or {}).get("value") or (notice.get("notice_code") or {}).get("value") or "").strip()
-    n_cn, _, _, n_he = normalize_project_code(n_raw_c)
-    exact_he_match = bool(p_he and n_he and p_cn and len(p_cn) >= 8 and p_cn == n_cn)
+                    if not (exact_he_match and dice_3gram(normalize_core_title(prev_title), normalize_core_title(new_title_val)) >= 0.70):
+                        return False
     if not region_compatible(
         p_reg,
         n_reg,
@@ -3793,7 +3815,7 @@ def _resolve_fallback_project_id(
                     ]
                 if (pid := _pick_unique(list(base_pids), max_days=365.0, require_whole_vs_lot_base=True)) is not None:
                     return pid, "project_code", 0.93, "tier2_same_source_he_code_base"
-            if use_ck and len(code_norm) >= 8 and province_prefix:
+            if use_ck and len(code_norm) >= 8:
                 cross_pids = [
                     pid_c
                     for pid_c in conn.execute(
@@ -3802,7 +3824,12 @@ def _resolve_fallback_project_id(
                             FROM dom_notice_canonical_keys k
                             LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = k.fact_id
                             WHERE k.source_id <> :sid
-                              AND k.province_prefix = :prov
+                              AND (
+                                  :prov = ''
+                                  OR :prov = '10'
+                                  OR k.province_prefix IN ('', '10')
+                                  OR k.province_prefix = :prov
+                              )
                               AND COALESCE(k.project_id, cur.project_id) IS NOT NULL
                               AND k.fact_id <> :fid
                               AND k.scope = :scope
@@ -3812,7 +3839,7 @@ def _resolve_fallback_project_id(
                         """),
                         {
                             "sid": source_id,
-                            "prov": province_prefix,
+                            "prov": province_prefix or "",
                             "fid": fid,
                             "scope": notice_scope,
                             "cn": code_norm,
@@ -5057,11 +5084,10 @@ def aggregate_notice(
                     and (prev_core in core_title_n or core_title_n in prev_core)
                 )
                 same_source_he_code_adopt = bool(
-                    buyer_equiv_ok
+                    (buyer_equiv_ok or (not prev_b_norm or not cur_b_norm))
                     and prev_he
                     and is_he_n
-                    and days_diff is not None
-                    and days_diff <= 365.0
+                    and (days_diff is None or days_diff <= 365.0)
                     and (
                         (
                             cand_rule in (
@@ -5080,7 +5106,11 @@ def aggregate_notice(
                             and code_base_norm_n
                             and len(prev_cb) >= 8
                             and prev_cb == code_base_norm_n
-                            and (prev_cn == prev_cb or code_norm_n == code_base_norm_n)
+                            and (
+                                prev_cn == prev_cb
+                                or code_norm_n == code_base_norm_n
+                                or (t_dice_he >= 0.80)
+                            )
                             and (b_dice >= 0.65 or prev_b_norm in cur_b_norm or cur_b_norm in prev_b_norm or t_dice_he >= 0.60 or t_cont_he)
                         )
                     )

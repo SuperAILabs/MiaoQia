@@ -680,6 +680,62 @@ def list_profile_sources_batch(conn: Connection, profiles: list[PublicOrgProfile
     return out
 
 
+def list_profile_roles_batch(
+    conn: Connection,
+    profiles: list[PublicOrgProfile],
+    *,
+    allowed_sources: frozenset[str],
+) -> dict[str, set[str]]:
+    """Batch-fetch distinct persisted mention roles for multiple profiles over admitted latest-version rows."""
+    if not profiles or not allowed_sources:
+        return {p.profile_key: set() for p in profiles}
+    usccs = sorted({p.uscc for p in profiles if p.uscc is not None})
+    name_norms = sorted({p.name_norm for p in profiles if p.uscc is None})
+    out: dict[str, set[str]] = {p.profile_key: set() for p in profiles}
+    if not usccs and not name_norms:
+        return out
+    rows = conn.execute(
+        text("""
+            WITH candidate_facts AS MATERIALIZED (
+                SELECT DISTINCT m.fact_id
+                FROM ent_public_org_mentions m
+                WHERE m.source_id = ANY(:sources)
+                  AND (
+                      (cardinality(CAST(:usccs AS text[])) > 0 AND m.uscc = ANY(:usccs))
+                      OR (cardinality(CAST(:name_norms AS text[])) > 0 AND m.uscc IS NULL AND m.name_norm = ANY(:name_norms))
+                  )
+            ),
+            latest_versions AS (
+                SELECT m.fact_id, max(m.fact_version) AS fact_version
+                FROM ent_public_org_mentions m
+                JOIN candidate_facts cf ON cf.fact_id = m.fact_id
+                WHERE m.source_id = ANY(:sources)
+                GROUP BY m.fact_id
+            )
+            SELECT DISTINCT
+                CASE WHEN m.uscc IS NOT NULL THEN 'uscc:' || m.uscc ELSE 'name:' || m.name_norm END AS pkey,
+                m.role
+            FROM ent_public_org_mentions m
+            JOIN latest_versions lv
+              ON lv.fact_id = m.fact_id AND lv.fact_version = m.fact_version
+            WHERE m.source_id = ANY(:sources)
+              AND (
+                  (cardinality(CAST(:usccs AS text[])) > 0 AND m.uscc = ANY(:usccs))
+                  OR (cardinality(CAST(:name_norms AS text[])) > 0 AND m.uscc IS NULL AND m.name_norm = ANY(:name_norms))
+              )
+        """),
+        {
+            "usccs": usccs,
+            "name_norms": name_norms,
+            "sources": sorted(allowed_sources),
+        },
+    ).all()
+    for r in rows:
+        if r.pkey in out and isinstance(r.role, str) and r.role:
+            out[r.pkey].add(r.role)
+    return out
+
+
 def list_profile_mentions_batch(
     conn: Connection,
     profiles: list[PublicOrgProfile],

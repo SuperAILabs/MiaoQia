@@ -137,7 +137,7 @@ evaluation_methods:
     aliases: [综合评分法, 综合评分, 综合评估法]
   - code: lowest_price
     label: 最低评标价法
-    aliases: [最低评标价法, 最低价法, 最低评标价]
+    aliases: [最低评标价法, 经评审的最低投标价法, 最低投标价法, 合理低价法, 最低价法, 最低评标价]
   - code: other
     label: 其他评标法
     aliases: [其他评标法, 其他]
@@ -776,8 +776,8 @@ catalog_code_mappings:
   - {prefix: A0234, procurement_category: goods, subject_categories: [industrial_equipment]}
   - {prefix: A0237, procurement_category: goods, subject_categories: [industrial_equipment]}
   - {prefix: A0246, procurement_category: goods, subject_categories: [education_research]}
-  - {prefix: A0708, procurement_category: goods, subject_categories: [building_materials]}
-  - {prefix: A0709, procurement_category: goods, subject_categories: [building_materials]}
+  - {prefix: A0708, procurement_category: goods, subject_categories: []}
+  - {prefix: A0709, procurement_category: goods, subject_categories: []}
   - {prefix: A0706, procurement_category: goods, subject_categories: [food_catering]}
   - {prefix: A, procurement_category: goods, subject_categories: []}
   - {prefix: B01, procurement_category: works, subject_categories: [construction_engineering]}

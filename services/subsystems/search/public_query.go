@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	stdsort "sort"
 	"strconv"
 	"strings"
 	"time"
@@ -687,6 +688,14 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 				}
 				buckets = append(buckets, api.PublicFacetBucket{Value: b.Key, Count: count})
 			}
+			if groupBy == api.PublicGroupByProject {
+				stdsort.Slice(buckets, func(i, j int) bool {
+					if buckets[i].Count != buckets[j].Count {
+						return buckets[i].Count > buckets[j].Count
+					}
+					return buckets[i].Value < buckets[j].Value
+				})
+			}
 			return buckets
 		}
 		facets := &api.PublicSearchFacets{
@@ -887,8 +896,9 @@ func keywordMatchClauseRaw(kw string) map[string]any {
 
 func buildBrandFilterClause(raw string) map[string]any {
 	aliases := ExpandBrandAliases(raw, false)
-	seen := make(map[string]bool, len(aliases)+2)
-	terms := make([]string, 0, len(aliases)+2)
+	medAliases := ExpandBrandAliases(raw, true)
+	seen := make(map[string]bool, len(aliases)+len(medAliases)+2)
+	terms := make([]string, 0, len(aliases)+len(medAliases)+2)
 	add := func(s string) {
 		s = strings.TrimSpace(s)
 		if s == "" {
@@ -903,6 +913,9 @@ func buildBrandFilterClause(raw string) map[string]any {
 	add(raw)
 	add(ToHalfwidthASCII(raw))
 	for _, a := range aliases {
+		add(a)
+	}
+	for _, a := range medAliases {
 		add(a)
 	}
 	rawLow := strings.ToLower(strings.TrimSpace(ToHalfwidthASCII(raw)))

@@ -344,13 +344,32 @@ def _same_exact_he_code(target: dict, candidate: dict) -> bool:
     )
 
 
+def _same_he_project_sibling_lots(target: dict, candidate: dict) -> bool:
+    """Allow sibling package tokens (seg:N, never XM*/phase:*/codeless) sharing an exact HE code or HE code base + high subject overlap."""
+    t_sub = str(target.get("subproject_token") or "")
+    c_sub = str(candidate.get("subproject_token") or "")
+    if not (t_sub.startswith("seg:") and c_sub.startswith("seg:") and t_sub != c_sub):
+        return False
+    if _same_exact_he_code(target, candidate):
+        return True
+    t_base = str(target.get("code_base_norm") or "")
+    c_base = str(candidate.get("code_base_norm") or "")
+    return bool(
+        target.get("code_high_entropy")
+        and candidate.get("code_high_entropy")
+        and len(t_base) >= 8
+        and t_base == c_base
+        and _subject_title_dice(target, candidate) >= 0.80
+    )
+
+
 def has_hard_cluster_conflict(target: dict, candidate: dict) -> bool:
     """Return True when two canonical key records have incompatible scope, subproject, sequence round, or USCC."""
     if target.get("scope") != candidate.get("scope"):
         return True
     t_sub = target.get("subproject_token")
     c_sub = candidate.get("subproject_token")
-    if t_sub and c_sub and t_sub != c_sub:
+    if t_sub and c_sub and t_sub != c_sub and not _same_he_project_sibling_lots(target, candidate):
         return True
     t_seq = _extract_sequence_batch_token(target.get("core_title_norm"))
     c_seq = _extract_sequence_batch_token(candidate.get("core_title_norm"))
@@ -522,8 +541,8 @@ def evaluate_cluster_match(target: dict, candidate: dict) -> tuple[int, str, flo
             and c_base
             and len(t_base) >= 8
             and t_base == c_base
-            and (t_code == t_base or c_code == c_base)
-            and not (t_sub and c_sub and t_sub != c_sub)
+            and ((t_code == t_base or c_code == c_base) or _same_he_project_sibling_lots(target, candidate))
+            and not (t_sub and c_sub and t_sub != c_sub and not _same_he_project_sibling_lots(target, candidate))
             and same_reg
             and (pub_days is None or pub_days <= 365.0)
             and he_coherent
@@ -757,12 +776,28 @@ def elect_cluster_representatives(
     if best_stage in ("awarded", "terminated", "failed") and any(
         _stage_rank_for_member(m) == "awarded" for m in approved
     ) and any(_stage_rank_for_member(m) in ("terminated", "failed") for m in approved):
-        award_ts = max((_pub_ts(m) for m in approved if _stage_rank_for_member(m) == "awarded"), default=float("-inf"))
-        end_ts = max(
-            (_pub_ts(m) for m in approved if _stage_rank_for_member(m) in ("terminated", "failed")),
-            default=float("-inf"),
-        )
+        def _member_has_lot_scope(m: dict) -> bool:
+            if m.get("lot0_key") or m.get("lot0_name"):
+                return True
+            t = str(m.get("title") or "")
+            if "部分" in t and any(k in t for k in ("流标", "废标", "终止", "失败")):
+                return True
+            return extract_explicit_lot_key(t, None, None) is not None
+
+        award_members = [m for m in approved if _stage_rank_for_member(m) == "awarded"]
+        end_members = [m for m in approved if _stage_rank_for_member(m) in ("terminated", "failed")]
+        award_ts = max((_pub_ts(m) for m in award_members), default=float("-inf"))
+        end_ts = max((_pub_ts(m) for m in end_members), default=float("-inf"))
+        all_end_lot_scoped = all(_member_has_lot_scope(m) for m in end_members)
         if award_ts > end_ts:
+            best_stage = "awarded"
+        elif all_end_lot_scoped and award_members:
+            # Lot-scoped failure/termination on a multi-lot cluster must not poison awarded lots.
+            best_stage = "awarded"
+        elif award_ts == end_ts and not any(
+            not _member_has_lot_scope(m) and _stage_rank_for_member(m) == "terminated"
+            for m in end_members
+        ):
             best_stage = "awarded"
 
     now_ts = (now or datetime.now(timezone.utc)).timestamp()

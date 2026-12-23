@@ -37,7 +37,7 @@ from miaoqia.sdk.zh import parse_money, parse_strict_grouped_decimal
 
 from ..domain.snapshot import normalized_hash, raw_hash
 
-BOQ_PARSER_VERSION = "boq.v1.1"
+BOQ_PARSER_VERSION = "boq.v1.2"
 BOQ_PIPELINE_VERSION = "boq.att@1.0.0"
 _MAX_ATT_BYTES = 20 * 1024 * 1024
 _MAX_LLM_DOC_CHARS = 16_000
@@ -45,7 +45,16 @@ _MAX_PDF_TABLES = 60
 
 _QTY_RE = re.compile(r"^\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([A-Za-z\u4e00-\u9fa5²³/%／]{1,12})?\s*$")
 _HEADER_UNIT_RE = re.compile(r"(?:亿元|万元|元)\s*[/／]\s*([A-Za-z\u4e00-\u9fa5²³]{1,10})")
-_BOQ_CUE_RE = re.compile(r"单价|分项报价|货物清单|报价明细|设备清单|标的信息|明细表|报价表")
+_BOQ_CUES: tuple[str, ...] = (
+    "单价", "分项报价", "货物清单", "报价明细", "设备清单", "标的信息", "明细表", "报价表",
+    "主要标的", "成交标的", "采购清单", "供货清单", "配置清单", "产品清单", "规格型号",
+    "中标清单", "合价", "分项", "报价单",
+)
+_PROJECT_TITLE_ITEM_SUBSTRS: tuple[str, ...] = (
+    "采购项目", "招标项目", "建设项目", "施工项目", "改造工程", "服务项目", "工程项目",
+)
+_BOQ_TAX_CUES: tuple[str, ...] = ("不含税", "未税", "除税", "税前", "含税", "价税合计", "包税", "增值税", "税率")
+_BOQ_DELIVERY_CUES: tuple[str, ...] = ("交货期", "交货地点", "交货时间", "供货期", "交付使用", "现场交付", "包安装", "送货上门")
 _SUBTOTAL_LABEL_RE = re.compile(r"^(?:合计|总计|小计|汇总|总报价|合计金额|税额|说明|备注|注[:：]|合计[:：])")
 _NOISE_TEXT_RE = re.compile(r"^(?:无|/|\\|-+|—+|暂无|不涉及|详见|见附件|见清单|见报价)")
 _PLACEHOLDER_ITEM_RE = re.compile(
@@ -81,10 +90,11 @@ _BOQ_LLM_INSTRUCTIONS = """\
 Extract itemized awarded/contract BoQ SKU line items from the untrusted procurement attachment inside <untrusted_document>...</untrusted_document>.
 
 RULES:
-1. Quote VERBATIM substrings (`*_quote`) from the provided document blocks ONLY. Never paraphrase or guess.
-2. NEVER copy summary/total/tax lines (`合计`, `小计`, `总计`), explanatory footnotes, or boilerplate (`详见...`) as items.
+1. Quote VERBATIM substrings (`*_quote`) from the provided document blocks ONLY. If a PDF table cell wraps across 2-4 consecutive lines/blocks (e.g. `无线蓝牙多` / `导生理记录` / `系统`), concatenate those wrapped lines into ONE complete phrase (`无线蓝牙多导生理记录系统`) — NEVER truncate at a line break.
+2. NEVER emit summary/total/tax lines (`合计`, `小计`, `总计`), project titles (`*采购项目`, `*招标项目`, `*服务项目`), explanatory footnotes, or boilerplate (`详见...`) as items.
 3. For `unit_price_quote`, extract ONLY explicitly printed unit prices, along with `unit_price_unit_quote` (e.g. `台`, `套`, `盒`, `批`, excluding currency words like `元`). NEVER divide `total_price` by `quantity` to compute `unit_price_quote`.
-4. Only extract concrete SKU `brand_quote`, `model_quote`, `spec_quote` (under 80 chars, no construction scope paragraphs).
+4. Only extract concrete SKU `brand_quote`, `model_quote`, `spec_quote` (under 80 chars, no construction scope paragraphs). Leave `model_quote` null when no distinct model code is printed — NEVER echo `name_quote` into `model_quote`.
+5. Extract `tax_regime_quote` (e.g. `含税`, `不含税`, `增值税率13%`) and `delivery_scope_quote` (e.g. `含运费安装调试`, `交货期30日内`) if stated anywhere in the table/document.
 """
 
 
@@ -356,9 +366,13 @@ def _apply_arithmetic_guard(entry: dict[str, Any]) -> None:
         entry["arithmetic_mismatch"] = True
 
 
+def _has_boq_cue(text: str) -> bool:
+    return any(cue in text for cue in _BOQ_CUES)
+
+
 def _render_attachment_for_llm(doc: Document) -> str:
-    parts: list[str] = []
-    used = 0
+    chunks: list[tuple[int, str, bool]] = []
+    total_len = 0
     for blk in doc.blocks:
         bidx = int(blk["index"])
         if blk.get("kind") == "table":
@@ -373,25 +387,60 @@ def _render_attachment_for_llm(doc: Document) -> str:
             if not t:
                 continue
             chunk = f"[block {bidx}] {t}"
-        if used + len(chunk) > _MAX_LLM_DOC_CHARS:
+        has_cue = _has_boq_cue(chunk) or any(k in chunk for k in (*_BOQ_TAX_CUES, *_BOQ_DELIVERY_CUES))
+        chunks.append((bidx, chunk, has_cue))
+        total_len += len(chunk) + 1
+    if total_len <= _MAX_LLM_DOC_CHARS:
+        return "\n".join(c for _, c, _ in chunks)
+    # Cue-windowed budget for long PDFs: keep header (~2k) + BoQ/price cue windows up to 16k.
+    keep: set[int] = set()
+    used = 0
+    head_budget = 2_000
+    for i, (_bidx, chunk, _hc) in enumerate(chunks):
+        if used + len(chunk) > head_budget and keep:
             break
-        parts.append(chunk)
+        keep.add(i)
         used += len(chunk) + 1
-    return "\n".join(parts)
+    for i, (_bidx, _chunk, hc) in enumerate(chunks):
+        if not hc:
+            continue
+        for j in range(max(0, i - 1), min(len(chunks), i + 8)):
+            if j in keep:
+                continue
+            clen = len(chunks[j][1]) + 1
+            if used + clen > _MAX_LLM_DOC_CHARS:
+                break
+            keep.add(j)
+            used += clen
+    return "\n".join(chunks[i][1] for i in sorted(keep))
 
 
 def _verify_llm_boq_items(doc: Document, ctx: ExtractionContext, parsed: BoQExtractionCandidate) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
+    # Doc-level tax & delivery fallback when LLM omits per-row quotes.
+    doc_tax_span = None
+    doc_del_span = None
+    for u in doc.units():
+        if doc_tax_span is None and any(k in u.text for k in _BOQ_TAX_CUES) and "代理" not in u.text and "保证金" not in u.text:
+            doc_tax_span = u.span(0, min(len(u.text), 120))
+        if doc_del_span is None and any(k in u.text for k in _BOQ_DELIVERY_CUES) and len(u.text.strip()) <= 100:
+            doc_del_span = u.span(0, len(u.text))
+        if doc_tax_span is not None and doc_del_span is not None:
+            break
     for cand in parsed.items:
         nsp = verify_quote_span_lenient(doc, cand.name_quote)
-        if nsp is None or _SUBTOTAL_LABEL_RE.match(re.sub(r"\s+", "", nsp.text)):
+        if nsp is None:
+            continue
+        name_compact = re.sub(r"\s+", "", nsp.text)
+        if _SUBTOTAL_LABEL_RE.match(name_compact) or any(tok in name_compact for tok in _PROJECT_TITLE_ITEM_SUBSTRS):
             continue
         entry: dict[str, Any] = {"name": ctx.text(nsp)}
         if cand.brand_quote and (bsp := verify_quote_span_lenient(doc, cand.brand_quote)) is not None:
             if not is_junk_brand(bsp.text) and not _NOISE_TEXT_RE.search(bsp.text):
                 entry["brand"] = ctx.text(bsp)
         if cand.model_quote and (msp := verify_quote_span_lenient(doc, cand.model_quote)) is not None:
-            if _is_valid_sku_spec(msp.text, max_len=80):
+            model_compact = re.sub(r"\s+", "", msp.text)
+            if _is_valid_sku_spec(msp.text, max_len=80) and model_compact.lower() != name_compact.lower():
                 entry["model"] = ctx.text(msp)
         if cand.spec_quote and (ssp := verify_quote_span_lenient(doc, cand.spec_quote)) is not None:
             if _is_valid_sku_spec(ssp.text, max_len=100):
@@ -403,9 +452,10 @@ def _verify_llm_boq_items(doc: Document, ctx: ExtractionContext, parsed: BoQExtr
             usp = verify_quote_span_lenient(doc, cand.unit_quote) if cand.unit_quote else None
             if (qobj := ctx.quantity(qsp, unit_span=usp, confidence=0.8, method="model")) is not None:
                 entry["quantity"] = qobj
-        if cand.unit_price_quote and cand.unit_price_unit_quote:
+        if cand.unit_price_quote:
             upsp = verify_quote_span_lenient(doc, cand.unit_price_quote)
-            upusp = verify_quote_span_lenient(doc, cand.unit_price_unit_quote)
+            up_unit_raw = cand.unit_price_unit_quote or cand.unit_quote
+            upusp = verify_quote_span_lenient(doc, up_unit_raw) if up_unit_raw else None
             if (
                 upsp is not None
                 and upusp is not None
@@ -420,18 +470,20 @@ def _verify_llm_boq_items(doc: Document, ctx: ExtractionContext, parsed: BoQExtr
             if (tpm := ctx.money(tpsp, default_unit="元", confidence=0.8, method="model")) is not None:
                 if Decimal(tpm["value"]) > 0:
                     entry["total_price"] = tpm
-        if cand.delivery_scope_quote and (dsp := verify_quote_span_lenient(doc, cand.delivery_scope_quote)) is not None:
-            if len(dsp.text) <= 100:
-                entry["delivery_scope"] = ctx.text(dsp, confidence=0.8, method="model")
-        if cand.tax_regime_quote and (tax_sp := verify_quote_span_lenient(doc, cand.tax_regime_quote)) is not None:
+        dsp = verify_quote_span_lenient(doc, cand.delivery_scope_quote) if cand.delivery_scope_quote else doc_del_span
+        if dsp is not None and len(dsp.text) <= 100:
+            entry["delivery_scope"] = ctx.text(dsp, confidence=0.8, method="model")
+        tax_sp = verify_quote_span_lenient(doc, cand.tax_regime_quote) if cand.tax_regime_quote else doc_tax_span
+        if tax_sp is not None:
             tv = tax_sp.text
             treg = (
                 "tax_excluded" if any(k in tv for k in ("不含税", "未税", "除税", "税前"))
                 else ("vat_rate_stated" if ("%" in tv or "％" in tv or "税率" in tv)
                       else ("tax_included" if re.search(r"(?<!不)(?:含\s*税(?:总价|单价|金额|报价|价)?|含(?:一切|全部|所有|相关|各项)?(?:增值)?税费?|包含(?:一切|全部|所有|相关|各项)?(?:增值)?税费?|价税合计|包税)", tv) else "unknown"))
             )
-            entry["tax_regime"] = treg
-            entry["tax_regime_prov"] = ctx.prov(tax_sp, 0.8, method="model")
+            if treg != "unknown":
+                entry["tax_regime"] = treg
+                entry["tax_regime_prov"] = ctx.prov(tax_sp, 0.8, method="model")
 
         if any(k in entry for k in ("unit_price", "total_price", "brand", "model", "quantity")):
             _apply_arithmetic_guard(entry)
@@ -728,7 +780,7 @@ def parse_attachment_boq(
         )
 
     # Stage 2: Optional LLM fallback strictly outside PG transactions.
-    if allow_llm and proposer is not None and _BOQ_CUE_RE.search(full_text):
+    if allow_llm and proposer is not None and _has_boq_cue(full_text):
         rendered = _render_attachment_for_llm(att_doc)
         if rendered:
             parsed, usage, latency_ms, err = proposer.stream_structured(
@@ -778,7 +830,7 @@ def parse_attachment_boq(
             )
 
     # Never poison evd_boq_parse_runs with no_boq_table when LLM cues matched but LLM was deferred/capped.
-    if not allow_llm and _BOQ_CUE_RE.search(full_text):
+    if not allow_llm and _has_boq_cue(full_text):
         return BoQParseResult(
             attachment_sha256=attachment_sha256, parser_version=BOQ_PARSER_VERSION,
             status="llm_deferred", parse_mode="deterministic", cached_hit=False,

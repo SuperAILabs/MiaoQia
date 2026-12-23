@@ -198,6 +198,40 @@ def is_discrete_unit(unit_norm: str) -> bool:
     return bool(unit_norm and unit_norm in _DISCRETE_UNIT_CANONICAL)
 
 
+_PROJECT_TITLE_SUBSTRS: tuple[str, ...] = (
+    "采购项目", "招标项目", "建设项目", "施工项目", "改造工程", "服务项目", "工程项目",
+)
+_NON_SKU_WELFARE_SUBSTRS: tuple[str, ...] = (
+    "生日蛋糕", "蛋糕券", "提货券", "慰问品", "月饼券",
+)
+_APPAREL_OR_AGRI_SUBSTRS: tuple[str, ...] = (
+    "有机肥", "化肥", "复合肥", "农药", "种子", "凉鞋", "皮鞋", "衬衣", "衬衫",
+    "制服", "被装", "工作服", "校服", "工装", "鞋帽", "服装",
+)
+_BUILDING_MATERIAL_CUES: tuple[str, ...] = (
+    "水泥", "钢筋", "混凝土", "砂石", "管材", "沥青", "瓷砖", "型材", "建材", "涂料", "防水", "保温", "玻璃", "钢材",
+)
+_TIER_C_BAD_BRAND_SUFFIXES: tuple[str, ...] = (
+    "平台", "系统", "软件", "设备", "仪器", "施工", "工程", "服务", "项目", "方案",
+)
+
+
+def _infer_tax_regime_from_texts(texts: Sequence[str | None]) -> str:
+    for raw in texts:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        t = raw.strip()
+        if "代理" in t or "保证金" in t:
+            continue
+        if any(k in t for k in ("不含税", "未税", "除税", "税前")):
+            return "tax_excluded"
+        if ("%" in t or "％" in t) and ("增值税" in t or "税率" in t):
+            return "vat_rate_stated"
+        if any(k in t for k in ("含税", "价税合计", "包税", "含增值税", "含一切税", "含全部税")):
+            return "tax_included"
+    return "unknown"
+
+
 def _is_invalid_item_name(raw: str | None) -> bool:
     if not isinstance(raw, str):
         return True
@@ -205,6 +239,11 @@ def _is_invalid_item_name(raw: str | None) -> bool:
     if not txt or txt in _INVALID_ITEM_HEADERS:
         return True
     if _PROJECT_TITLE_ITEM_SUFFIX_RE.search(txt):
+        return True
+    stripped_tail = txt.rstrip(")）").strip()
+    if any(tok in stripped_tail for tok in _PROJECT_TITLE_SUBSTRS):
+        return True
+    if any(tok in txt for tok in _NON_SKU_WELFARE_SUBSTRS):
         return True
     return bool(_ORDINAL_ITEM_RE.fullmatch(txt))
 
@@ -233,6 +272,20 @@ def _is_multi_model(raw: str | None) -> bool:
     txt = unicodedata.normalize("NFKC", raw).strip()
     parts = [p.strip() for p in _MULTI_MODEL_SPLIT_RE.split(txt) if p.strip()]
     if len(parts) < 2:
+        # Reject multi-component colon-labeled bundles (e.g. '主机:YZYT74094显示器:YZYD24009').
+        if txt.count(":") >= 2:
+            cjk_colon_segments = sum(
+                1 for seg in txt.split(":")[:-1]
+                if seg and ("\u4e00" <= seg[-1] <= "\u9fff")
+            )
+            if cjk_colon_segments >= 2:
+                codes = {
+                    re.sub(r"[\s\-_]", "", m.group(0).upper())
+                    for m in _MODEL_SINGLE_CODE_RE.finditer(txt)
+                    if any(ch.isdigit() for ch in m.group(0))
+                }
+                if len(codes) >= 2:
+                    return True
         # Also catch explicit slash-separated multi-models where both sides look like full model codes (e.g. 'N15/N17').
         slash_parts = [p.strip() for p in re.split(r"\s*[/／]\s*", txt) if p.strip()]
         if (
@@ -544,7 +597,14 @@ def _resolve_single_brand_canonical(
             return gm[0]
     if brand_raw and not _canon.is_junk_brand(brand_raw, is_medical=is_medical):
         norm = _canon.normalize_brand(brand_raw, is_medical=is_medical)
-        return norm or brand_raw.strip()
+        cand_b = norm or brand_raw.strip()
+        if _canon.classify_brand(cand_b, is_medical=is_medical).tier == "A":
+            return cand_b
+        if item_name and cand_b.replace(" ", "").lower() == item_name.replace(" ", "").lower():
+            return None
+        if cand_b.endswith(_TIER_C_BAD_BRAND_SUFFIXES):
+            return None
+        return cand_b
     return None
 
 
@@ -728,6 +788,7 @@ def _resolve_brand_and_model(
                 normalize_model(brand_canonical),
                 normalize_model(eff_brand_raw),
                 normalize_model(brand_raw),
+                normalize_model(item_name),
             ) if x
         }
         if model_norm in b_fold:
@@ -903,11 +964,26 @@ def build_item_quote_row(
     tax_reg = str(item_dict.get("tax_regime") or "unknown").strip()
     if tax_reg not in ("tax_included", "tax_excluded", "vat_rate_stated", "unknown"):
         tax_reg = "unknown"
+    if tax_reg == "unknown":
+        up_raw_txt = item_dict.get("unit_price", {}).get("raw") if isinstance(item_dict.get("unit_price"), dict) else None
+        tp_raw_txt = item_dict.get("total_price", {}).get("raw") if isinstance(item_dict.get("total_price"), dict) else None
+        tax_reg = _infer_tax_regime_from_texts([
+            up_raw_txt, tp_raw_txt, model_raw, spec_raw,
+            _text_value(item_dict.get("unit_price_unit")),
+            _text_value(item_dict.get("delivery_scope")),
+        ])
     delivery_scope = canonicalize_delivery_scope(
         _text_value(item_dict.get("delivery_scope")),
         spec_raw=spec_raw,
         item_name=item_name,
     )
+    eff_categories = list(categories)
+    if (
+        "building_materials" in eff_categories
+        and any(tok in item_name for tok in _APPAREL_OR_AGRI_SUBSTRS)
+        and not any(cue in item_name for cue in _BUILDING_MATERIAL_CUES)
+    ):
+        eff_categories = [c for c in eff_categories if c != "building_materials"]
 
     return {
         "quote_id": deterministic_quote_id(
@@ -943,7 +1019,7 @@ def build_item_quote_row(
         "region_code": region_code,
         "province_code": (province_code.strip() if isinstance(province_code, str) and province_code.strip() else None)
         or derive_province_code(region_code),
-        "categories": list(categories),
+        "categories": eff_categories,
         "published_at": published_at,
         "observed_at": observed_at,
         "quantity_value": qty_val,
@@ -1014,12 +1090,38 @@ def extract_body_item_quotes(
     rows: list[dict[str, Any]] = []
     ordinal = 0
 
+    fact_tax_raws: list[str | None] = []
+    if isinstance(fact.get("award_amount"), dict):
+        fact_tax_raws.append(fact["award_amount"].get("raw"))
+    if isinstance(fact.get("contract"), dict) and isinstance(fact["contract"].get("amount"), dict):
+        fact_tax_raws.append(fact["contract"]["amount"].get("raw"))
+    fact_tax_fallback = _infer_tax_regime_from_texts(fact_tax_raws)
+
+    def _cond_delivery_text(cond: object) -> str | None:
+        if not isinstance(cond, dict):
+            return None
+        parts = [
+            _text_value(cond.get(k))
+            for k in ("scope", "delivery_period", "delivery_location")
+        ]
+        joined = " ".join(p for p in parts if p)
+        return joined or None
+
     if nt == "award":
         seen_quote_sigs: set[tuple[str, str, str, str, str]] = set()
         for lot in fact.get("lots") or ():
             if not isinstance(lot, dict):
                 continue
             lk_norm = canonical_lot_key(lot.get("lot_key"))
+            lot_cond = lot.get("conditions") if isinstance(lot.get("conditions"), dict) else {}
+            lot_tax_raws = [
+                lot["award_amount"].get("raw") if isinstance(lot.get("award_amount"), dict) else None,
+                _text_value(lot_cond.get("contract_pricing")),
+                _text_value(lot_cond.get("payment_terms")),
+                _text_value(lot_cond.get("scope")),
+            ]
+            lot_tax = _infer_tax_regime_from_texts(lot_tax_raws)
+            lot_del = _cond_delivery_text(lot_cond)
             for key in ("bid_results", "winners"):
                 for br in lot.get(key) or ():
                     if not isinstance(br, dict):
@@ -1070,6 +1172,15 @@ def extract_body_item_quotes(
                                         eff_item["unit_price"] = {"value": str(up_dec), "currency": "CNY", "prov": pr_prov}
                                         if "total_price" not in eff_item:
                                             eff_item["total_price"] = {"value": str(tp_dec), "currency": "CNY", "prov": pr_prov}
+                        if "tax_regime" not in eff_item or eff_item.get("tax_regime") in (None, "unknown"):
+                            br_tax = _infer_tax_regime_from_texts([br_price.get("raw") if isinstance(br_price, dict) else None])
+                            eff_tax = br_tax if br_tax != "unknown" else (lot_tax if lot_tax != "unknown" else fact_tax_fallback)
+                            if eff_tax != "unknown":
+                                eff_item = dict(eff_item) if eff_item is aitem else eff_item
+                                eff_item["tax_regime"] = eff_tax
+                        if not _text_value(eff_item.get("delivery_scope")) and lot_del:
+                            eff_item = dict(eff_item) if eff_item is aitem else eff_item
+                            eff_item["delivery_scope"] = lot_del
                         row = build_item_quote_row(
                             fact_id=fact_id,
                             fact_version=fact_version,
@@ -1121,9 +1232,26 @@ def extract_body_item_quotes(
         s_ev = _valid_ev_ref(supp_obj)
         lots = [l for l in (fact.get("lots") or ()) if isinstance(l, dict)]
         lk_norm = canonical_lot_key(lots[0].get("lot_key")) if len(lots) == 1 else "1"
+        ctr_cond = ctr.get("conditions") if isinstance(ctr.get("conditions"), dict) else {}
+        ctr_tax = _infer_tax_regime_from_texts([
+            ctr["amount"].get("raw") if isinstance(ctr.get("amount"), dict) else None,
+            _text_value(ctr_cond.get("contract_pricing")),
+            _text_value(ctr_cond.get("payment_terms")),
+            _text_value(ctr_cond.get("scope")),
+        ])
+        if ctr_tax == "unknown":
+            ctr_tax = fact_tax_fallback
+        ctr_del = _cond_delivery_text(ctr_cond)
         for citem in ctr.get("items") or ():
             if not isinstance(citem, dict):
                 continue
+            eff_citem = citem
+            if ("tax_regime" not in citem or citem.get("tax_regime") in (None, "unknown")) and ctr_tax != "unknown":
+                eff_citem = dict(eff_citem)
+                eff_citem["tax_regime"] = ctr_tax
+            if not _text_value(citem.get("delivery_scope")) and ctr_del:
+                eff_citem = dict(eff_citem)
+                eff_citem["delivery_scope"] = ctr_del
             row = build_item_quote_row(
                 fact_id=fact_id,
                 fact_version=fact_version,
@@ -1136,7 +1264,7 @@ def extract_body_item_quotes(
                 lot_key_norm=lk_norm,
                 quote_source="contract_item",
                 row_ordinal=ordinal,
-                item_dict=citem,
+                item_dict=eff_citem,
                 winner_name=s_name,
                 winner_org_id=s_org_id,
                 winner_evidence_ref=s_ev,

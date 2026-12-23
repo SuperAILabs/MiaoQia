@@ -2377,6 +2377,14 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 	var candidates []any
 	seenCandidates := map[string]bool{}
 	var lotAwards []map[string]any
+	var lotAwardEvs []string
+	seenAwardEv := map[string]bool{}
+	addAwardEv := func(ev string) {
+		if ev != "" && !seenAwardEv[ev] {
+			seenAwardEv[ev] = true
+			lotAwardEvs = append(lotAwardEvs, ev)
+		}
+	}
 	var lotMaxPrices []map[string]any
 	allLotsHaveMaxPrice := true
 	for _, l := range lots {
@@ -2387,10 +2395,14 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 		}
 		lkRaw, _ := lot["lot_key"].(string)
 		lotKey := strings.TrimSpace(lkRaw)
+		if isFootnoteLotKey(lotKey) {
+			continue
+		}
 		lotName := extractLotNameText(lot["name"])
 		dupMultiWinnerLot := false
+		var dedupedLotWinners []any
 		if lotWinners, ok := lot["winners"].([]any); ok {
-			dedupedLotWinners := dedupeSingleLotWinners(lotWinners)
+			dedupedLotWinners = dedupeSingleLotWinners(lotWinners)
 			if sig, isMulti := multiWinnerTableSignature(dedupedLotWinners); isMulti {
 				if seenMultiWinnerSigs[sig] {
 					dupMultiWinnerLot = true
@@ -2410,6 +2422,24 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 		if !dupMultiWinnerLot {
 			if aw, ok := lot["award_amount"].(map[string]any); ok && isPositiveMoneyMap(aw) {
 				lotAwards = append(lotAwards, aw)
+				beforeLen := len(lotAwardEvs)
+				if pm, ok := aw["prov"].(map[string]any); ok {
+					if ev, _ := pm["evidence_ref"].(string); ev != "" {
+						addAwardEv(ev)
+					}
+				}
+				if len(lotAwardEvs) == beforeLen {
+					for _, wr := range dedupedLotWinners {
+						wm, _ := wr.(map[string]any)
+						if pr, ok := wm["price"].(map[string]any); ok {
+							if pm, ok := pr["prov"].(map[string]any); ok {
+								if ev, _ := pm["evidence_ref"].(string); ev != "" {
+									addAwardEv(ev)
+								}
+							}
+						}
+					}
+				}
 			}
 		}
 		if mp, ok := lot["max_price"].(map[string]any); ok {
@@ -2432,7 +2462,9 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 			if len(lotAwards) >= 2 {
 				summed["derived_sum"] = true
 				summed["contributing_lot_count"] = len(lotAwards)
-				if refs := collectLotAwardEvidenceRefs(lotAwards); len(refs) > 0 {
+				if len(lotAwardEvs) > 0 {
+					summed["contributing_evidence_refs"] = lotAwardEvs
+				} else if refs := collectLotAwardEvidenceRefs(lotAwards); len(refs) > 0 {
 					summed["contributing_evidence_refs"] = refs
 				}
 			}
@@ -2452,7 +2484,11 @@ func enrichSummaryFromLots(item map[string]any, rawLots any) {
 					}
 				}
 				if exceedsAllLots {
-					if refs := collectLotAwardEvidenceRefs(lotAwards); len(refs) > 0 {
+					refs := lotAwardEvs
+					if len(refs) == 0 {
+						refs = collectLotAwardEvidenceRefs(lotAwards)
+					}
+					if len(refs) > 0 {
 						annotated := cloneMoneyWithDerivedProv(existingAw)
 						annotated["derived_sum"] = true
 						annotated["contributing_lot_count"] = len(lotAwards)

@@ -1355,6 +1355,8 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
     merged_semantic_tags: list[str] = list(
         derive_it_subcategory_tags(title_str, item_names, categories, norm_proc_cat)
     )
+    if any(tok in title_str for tok in ("特许经营", "投资人招标", "社会资本方", "PPP项目")):
+        merged_semantic_tags.append("特许经营/投资人")
     seen_sem_tags: set[str] = set(merged_semantic_tags)
     for st in (fact.get("semantic_tags") or []):
         if isinstance(st, dict) and isinstance(st.get("tag"), str) and st["tag"].strip():
@@ -1362,6 +1364,11 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
             if sv not in seen_sem_tags:
                 seen_sem_tags.add(sv)
                 merged_semantic_tags.append(sv)
+    if not evaluation_methods:
+        if any("综合评分" in t or "综合评估" in t for t in merged_semantic_tags):
+            _add_unique(evaluation_methods, seen_eval_methods, "comprehensive_scoring")
+        elif any("最低评标价" in t or "最低投标价" in t for t in merged_semantic_tags):
+            _add_unique(evaluation_methods, seen_eval_methods, "lowest_price")
     eff_winner_names = list(winner_names)
     if (
         fact.get("notice_type") == "single_source"
@@ -2607,7 +2614,13 @@ def extract_fact_amounts_cny(fact: dict, *, norm_proc_cat: str | None = None) ->
     if cand_rank1_val is not None:
         out["candidate_rank1_amount_cny"] = cand_rank1_val
 
-    is_awarded_project = fact.get("notice_type") is None and fact.get("stage") in ("awarded", "contracted")
+    is_awarded_project = fact.get("notice_type") is None and fact.get("stage") in (
+        "awarded",
+        "contracted",
+        "accepted",
+        "partially_accepted",
+        "acceptance_failed",
+    )
     if (fact.get("notice_type") in ("award", "contract") or is_awarded_project) and award_val is not None:
         effective_val = award_val
     else:
@@ -2635,8 +2648,8 @@ def derive_project_effective_amount_cny(
     """Resolve project-level effective CNY amount consistently across search projection and data-api.
 
     Precedence matches extract_fact_amounts_cny:
-    project doc effective_amount_cny > member budget_cny > max_price_cny >
-    candidate_rank1_amount_cny (only when project stage == 'candidate_published').
+    project doc effective_amount_cny > member summed awards/contracts (if awarded/contracted) >
+    member budget_cny > max_price_cny > candidate_rank1_amount_cny (only when candidate_published).
     """
     p_eff = _valid_project_cny(extract_fact_amounts_cny(project_doc).get("effective_amount_cny"))
     if p_eff is not None or not member_contents:
@@ -2648,6 +2661,20 @@ def derive_project_effective_amount_cny(
         key=notice_timeline_sort_key,
     )
     m_metas = [extract_fact_amounts_cny(mc) for mc in sorted_members]
+    if project_doc.get("stage") in (
+        "awarded",
+        "contracted",
+        "accepted",
+        "partially_accepted",
+        "acceptance_failed",
+    ):
+        aw_vals = [
+            v for mc, mm in zip(sorted_members, m_metas)
+            if mc.get("notice_type") in ("award", "contract")
+            and (v := _valid_project_cny(mm.get("award_amount_cny"))) is not None
+        ]
+        if aw_vals:
+            return aw_vals[-1]
     pref_keys = (
         ("budget_cny", "max_price_cny", "candidate_rank1_amount_cny")
         if project_doc.get("stage") == "candidate_published"

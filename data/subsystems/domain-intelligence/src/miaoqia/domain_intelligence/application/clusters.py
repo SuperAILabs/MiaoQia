@@ -31,6 +31,7 @@ from ..domain.clustering import (
     _has_conflicting_he_codes,
     _pub_days_diff,
     build_canonical_key_record,
+    _same_he_project_sibling_lots,
     elect_cluster_representatives,
     evaluate_cluster_match,
     has_hard_cluster_conflict,
@@ -1633,6 +1634,7 @@ def _pair_is_cluster_split_conflict(a: dict, b: dict, *, has_whole_project_paren
         and sub1 != sub2
         and a.get("match_rule") != "same_source_repeated_award_table"
         and b.get("match_rule") != "same_source_repeated_award_table"
+        and not _same_he_project_sibling_lots(a, b)
     ):
         if sub1.startswith("XM") or sub2.startswith("XM") or not has_whole_project_parent:
             return True
@@ -1975,7 +1977,16 @@ def reconcile_cluster_single_project(
     scopes = {str(r["scope"]) for r in rows if r.get("scope")}
     usccs = {str(r["buyer_equiv_key"]) for r in rows if isinstance(r.get("buyer_equiv_key"), str) and r["buyer_equiv_key"].startswith("uscc:")}
     subs = {str(r["subproject_token"]) for r in rows if r.get("subproject_token")}
-    compatible = len(scopes) <= 1 and len(usccs) <= 1 and len(subs) <= 1
+    all_seg_he_siblings = (
+        len(subs) > 1
+        and all(s.startswith("seg:") for s in subs)
+        and all(
+            _same_he_project_sibling_lots(rows[0], r)
+            for r in rows[1:]
+            if r.get("subproject_token") and r.get("subproject_token") != rows[0].get("subproject_token")
+        )
+    )
+    compatible = len(scopes) <= 1 and len(usccs) <= 1 and (len(subs) <= 1 or all_seg_he_siblings)
 
     def _pid_rank(p: str) -> tuple[int, str, str]:
         grp = by_pid[p]
@@ -1997,16 +2008,27 @@ def reconcile_cluster_single_project(
                 if pa == str(b["project_id"]):
                     continue
                 is_aw_ctr = {a.get("stage_bucket"), b.get("stage_bucket")} == {"award", "contract"}
+                exact_he_cross = bool(
+                    a.get("code_high_entropy")
+                    and b.get("code_high_entropy")
+                    and a.get("code_norm")
+                    and len(str(a.get("code_norm"))) >= 8
+                    and a.get("code_norm") == b.get("code_norm")
+                )
+                buyer_ok = _buyers_compatible(
+                    a.get("buyer_equiv_key"),
+                    b.get("buyer_equiv_key"),
+                    a.get("buyer_name_norm"),
+                    b.get("buyer_name_norm"),
+                ) or (
+                    exact_he_cross
+                    and (not a.get("buyer_name_norm") or not b.get("buyer_name_norm"))
+                )
                 if (
                     has_hard_cluster_conflict(a, b)
                     or _pair_is_cluster_split_conflict(a, b, has_whole_project_parent=has_whole_project_parent)
                     or (not is_aw_ctr and _has_conflicting_he_codes(a, b))
-                    or not _buyers_compatible(
-                        a.get("buyer_equiv_key"),
-                        b.get("buyer_equiv_key"),
-                        a.get("buyer_name_norm"),
-                        b.get("buyer_name_norm"),
-                    )
+                    or not buyer_ok
                 ):
                     compatible = False
                     break
