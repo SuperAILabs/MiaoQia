@@ -260,13 +260,12 @@ _CORE_TITLE_STAGE_SUFFIX_RE = re.compile(
     r"(?:的)?"
     r"(?:非政府采购|政府采购)?"
     r"(?:公开|邀请|重新|二次|三次)?"
-    r"(?:竞争性磋商|竞争性谈判|单一来源|资格预审|拟中标|中标[（(]?成交[）)]?候选人|中标候选人|成交候选人|候选人"
+    r"(?:竞争性磋商|竞争性谈判|单一来源|资格预审|最高投标限价|招标控制价|控制价|限价|拟中标|中标[（(]?成交[）)]?候选人|中标候选人|成交候选人|候选人"
     r"|中标[（(]?成交[）)]?(?:结果)?|中标结果|成交结果|评标结果|定标结果|合同(?:备案|订立|履行|签署|公告)?|采购结果|招标结果|结果|招标|采购|询价|磋商|谈判|更正|变更|澄清|补遗|答疑|延期|废标|流标|终止|中标|成交|验收|采购意向|意向公开)"
     r"(?:结果|备案)?"
     r"(?:公告|公示|通知书|通知|函|信息)?$"
     r"|的$"
 )
-_CORE_TITLE_LEAD_RE = re.compile(r"^关于")
 _PUNCT_SPACE_RE = re.compile(r"[\s\-—–_（）()【】\[\]、，,。.：:;；/／·•\"'“”‘’《》]+")
 
 _LOT_TOKEN_MAP = {
@@ -739,7 +738,7 @@ def normalize_core_title(title: str | None) -> str:
         return ""
     s = _canon.to_halfwidth_ascii((title or "").strip())
     s = _CORE_TITLE_BRACKET_RE.sub("", s).strip()
-    s = _CORE_TITLE_LEAD_RE.sub("", s).strip()
+    s = s.removeprefix("关于").strip()
     for sep_m in reversed(list(_COMPOUND_TAIL_SPLIT_RE.finditer(s))):
         head = s[: sep_m.start()].strip()
         tail = s[sep_m.end() :].strip()

@@ -7,7 +7,11 @@ import os
 import sys
 
 from miaoqia.domain_intelligence.api import NAME
-from miaoqia.domain_intelligence.application.clusters import backfill_clusters, split_conflicting_clusters
+from miaoqia.domain_intelligence.application.clusters import (
+    backfill_clusters,
+    bridge_approval_code_clusters,
+    split_conflicting_clusters,
+)
 from miaoqia.kernel import db, reqctx
 from miaoqia.kernel.runtime import env_key
 
@@ -27,6 +31,11 @@ def main(argv=None) -> int:
         action="store_true",
         help="Detect and re-cluster multi-member clusters with sequence/subproject/scope/USCC conflicts",
     )
+    parser.add_argument(
+        "--bridge-approvals",
+        action="store_true",
+        help="Bridge split clusters sharing an INVESTMENT_APPROVAL_CODE (keyset-chunked)",
+    )
     args = parser.parse_args(argv)
 
     dom_dsn = os.environ.get(env_key(NAME, "DB_DSN"))
@@ -38,7 +47,9 @@ def main(argv=None) -> int:
     try:
         with reqctx.use(reqctx.service(NAME)):
             if args.split_conflicts:
-                summary = split_conflicting_clusters(database, dry_run=args.dry_run)
+                summary = split_conflicting_clusters(database, dry_run=args.dry_run, batch_size=args.batch_size)
+            elif args.bridge_approvals:
+                summary = bridge_approval_code_clusters(database, batch_size=args.batch_size, dry_run=args.dry_run)
             else:
                 summary = backfill_clusters(
                     database,

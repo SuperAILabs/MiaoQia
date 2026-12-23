@@ -26,6 +26,7 @@ from miaoqia.domain_intelligence.application.backfill import (
 )
 from miaoqia.domain_intelligence.application.clusters import (
     backfill_clusters,
+    bridge_approval_code_clusters,
     split_conflicting_clusters,
     split_multi_project_clusters,
     unify_project_clusters,
@@ -343,6 +344,12 @@ class CascadeReconciler:
                 raise RuntimeError("consolidate_split_projects requires evidence extractions reader")
             report["stages"]["split_conflicting_clusters"] = split_conflicting_clusters(
                 self._dom_db,
+                dry_run=dry_run,
+                batch_size=min(max(batch_size, 1), 500),
+            )
+            report["stages"]["bridge_approval_code_clusters"] = bridge_approval_code_clusters(
+                self._dom_db,
+                batch_size=min(max(batch_size, 1), 500),
                 dry_run=dry_run,
             )
             report["stages"]["consolidate_split_projects"] = consolidate_split_projects(

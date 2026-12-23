@@ -22,7 +22,12 @@ from miaoqia.sdk.fingerprint import (
 )
 
 from .source import validate_source
-from ..domain.clustering import region_compatible
+from ..domain.clustering import (
+    _SHORT_LOT_RE,
+    _TITLE_CODE_RE,
+    region_compatible,
+)
+from ..domain.lifecycle import REBID_TITLE_RE as _REBID_MARK_RE
 from ..domain.notice_projection import effective_region_code, extract_search_metadata_fields
 from ..domain.versions import META
 from .award_line_sync import AwardLineProjectSyncService
@@ -843,11 +848,6 @@ def refresh_projects(
         "stage_changed": stage_changed,
         "last_project_id": cursor,
     }
-
-
-_TITLE_CODE_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2,}[A-Za-z0-9\-_/]{4,}[0-9](?![A-Za-z0-9])")
-_REBID_MARK_RE = re.compile(r"(?:第?[2-9二三四五六七八九]次|重新(?:招标|采购)|二次|三次|四次)")
-_SHORT_LOT_RE = re.compile(r"(?:施工|采购|监理|设计|第)?([0-9]+|[一二三四五六七八九十]+|[A-Za-z])(?:标段|标包|标|包)(?![准志明识的])")
 
 
 def _is_same_project_for_consolidation(

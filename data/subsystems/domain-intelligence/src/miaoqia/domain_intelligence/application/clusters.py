@@ -37,6 +37,16 @@ from ..domain.clustering import (
     has_hard_cluster_conflict,
 )
 from ..domain.notice_projection import _cny_decimal, _instant_dt, extract_search_metadata_fields
+from ..domain.project_ledger_reducer import (
+    extract_ordinals_from_text,
+    notice_fact_to_ledger_record,
+    parse_lot_ref,
+)
+from ..domain.typed_project_codes import (
+    bridge_by_investment_approval_code,
+    extract_notice_code_profile,
+    partition_cluster_by_typed_codes,
+)
 
 log = logging.getLogger("miaoqia.domain_intelligence.clusters")
 
@@ -788,7 +798,7 @@ def cluster_notice(
                         elif amt_match_1pct:
                             ev = (3, "cross_portal_codeless_mirror", 0.91)
         if (
-            ev is None
+            (ev is None or ev[1] in ("simhash_near_dup", "high_entropy_code"))
             and rec["notice_type"] == "award"
             and cand.get("notice_type") == "award"
             and cand.get("source_id") == rec["source_id"]
@@ -1641,47 +1651,11 @@ def _pair_is_cluster_split_conflict(a: dict, b: dict, *, has_whole_project_paren
     return False
 
 
-def _find_conflicting_clusters(conn: Connection) -> list[dict]:
+def _find_conflicting_clusters(conn: Connection, *, batch_size: int = 200) -> list[dict]:
     from .source_catalog import load_default_excluded_sources
 
     excl_set = set(load_default_excluded_sources())
-    rows = conn.execute(
-        text("""
-            SELECT m.cluster_id, m.match_rule, m.is_content_dup,
-                   k.fact_id, k.source_id, k.source_tier, k.stage_bucket, k.scope,
-                   k.region_code, k.province_prefix, k.code_norm, k.code_base_norm,
-                   k.subproject_token, k.code_high_entropy, k.buyer_equiv_key, k.buyer_name_norm,
-                   k.core_title_norm, k.title_stem_len, k.body_sha256, k.body_simhash,
-                   k.effective_pub_at, k.orig_ref_code, k.orig_ref_title, k.project_id,
-                   cur.title AS raw_title
-            FROM dom_project_cluster_members m
-            JOIN dom_project_clusters c ON c.cluster_id = m.cluster_id
-            JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
-            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
-            WHERE c.member_count > 1
-            ORDER BY m.cluster_id COLLATE "C" ASC, k.fact_id COLLATE "C" ASC
-        """)
-    ).mappings().all()
-    by_cid: dict[str, list[dict]] = {}
-    for raw_r in rows:
-        rec = dict(raw_r)
-        if rec.get("code_norm"):
-            c_norm, c_base, sub_tok, is_he = normalize_project_code(rec["code_norm"])
-            if c_norm:
-                rec["code_norm"] = c_norm
-                rec["code_base_norm"] = c_base
-                rec["code_high_entropy"] = bool(is_he and not is_ndrc_approval_code(c_norm))
-                if rec.get("subproject_token") is None and sub_tok is not None:
-                    rec["subproject_token"] = sub_tok
-        raw_title = rec.get("raw_title")
-        if isinstance(raw_title, str) and raw_title.strip():
-            new_core = normalize_core_title(raw_title)
-            rec["core_title_norm"] = new_core or None
-            rec["title_stem_len"] = len(new_core)
-        elif rec.get("core_title_norm") and is_junk_core_title(rec["core_title_norm"]):
-            rec["core_title_norm"] = None
-            rec["title_stem_len"] = 0
-        by_cid.setdefault(rec["cluster_id"], []).append(rec)
+    step = max(1, min(int(batch_size or 200), 500))
 
     def _uscc_conflict(a: dict, b: dict) -> bool:
         b1, b2 = a.get("buyer_equiv_key"), b.get("buyer_equiv_key")
@@ -1710,74 +1684,292 @@ def _find_conflicting_clusters(conn: Connection) -> list[dict]:
         return False
 
     conflicting: list[dict] = []
-    for cid, members in by_cid.items():
-        n = len(members)
-        if n < 2:
-            continue
-        has_whole_project_parent = any(m.get("subproject_token") is None for m in members)
-        hard_conflict = False
-        for i in range(n):
-            for j in range(i + 1, n):
-                if _pair_is_cluster_split_conflict(
-                    members[i], members[j], has_whole_project_parent=has_whole_project_parent
-                ):
-                    hard_conflict = True
+    cursor = ""
+    while True:
+        batch_cids = [
+            str(r)
+            for r in conn.execute(
+                text("""
+                    SELECT cluster_id
+                    FROM dom_project_clusters
+                    WHERE member_count > 1
+                      AND cluster_id COLLATE "C" > :cursor
+                    ORDER BY cluster_id COLLATE "C" ASC
+                    LIMIT :lim
+                """),
+                {"cursor": cursor, "lim": step},
+            ).scalars().all()
+        ]
+        if not batch_cids:
+            break
+        cursor = batch_cids[-1]
+
+        rows = conn.execute(
+            text("""
+                SELECT m.cluster_id, m.match_rule, m.is_content_dup,
+                       k.fact_id, k.source_id, k.source_tier, k.stage_bucket, k.scope,
+                       k.region_code, k.province_prefix, k.code_norm, k.code_base_norm,
+                       k.subproject_token, k.code_high_entropy, k.buyer_equiv_key, k.buyer_name_norm,
+                       k.core_title_norm, k.title_stem_len, k.body_sha256, k.body_simhash,
+                       k.effective_pub_at, k.orig_ref_code, k.orig_ref_title, k.project_id,
+                       cur.title AS raw_title,
+                       cur.first_observed_at AS observed_at,
+                       dv.content AS fact_content
+                FROM dom_project_cluster_members m
+                JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                LEFT JOIN dom_facts df ON df.id = m.fact_id
+                LEFT JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                WHERE m.cluster_id = ANY(:cids)
+                ORDER BY m.cluster_id COLLATE "C" ASC, k.fact_id COLLATE "C" ASC
+            """),
+            {"cids": batch_cids},
+        ).mappings().all()
+        by_cid: dict[str, list[dict]] = {}
+        for raw_r in rows:
+            rec = dict(raw_r)
+            if rec.get("code_norm"):
+                c_norm, c_base, sub_tok, is_he = normalize_project_code(rec["code_norm"])
+                if c_norm:
+                    rec["code_norm"] = c_norm
+                    rec["code_base_norm"] = c_base
+                    rec["code_high_entropy"] = bool(is_he and not is_ndrc_approval_code(c_norm))
+                    if rec.get("subproject_token") is None and sub_tok is not None:
+                        rec["subproject_token"] = sub_tok
+            raw_title = rec.get("raw_title")
+            if isinstance(raw_title, str) and raw_title.strip():
+                new_core = normalize_core_title(raw_title)
+                rec["core_title_norm"] = new_core or None
+                rec["title_stem_len"] = len(new_core)
+            elif rec.get("core_title_norm") and is_junk_core_title(rec["core_title_norm"]):
+                rec["core_title_norm"] = None
+                rec["title_stem_len"] = 0
+            by_cid.setdefault(rec["cluster_id"], []).append(rec)
+
+        for cid, members in by_cid.items():
+            n = len(members)
+            if n < 2:
+                continue
+            has_whole_project_parent = any(m.get("subproject_token") is None for m in members)
+            hard_conflict = False
+            for i in range(n):
+                for j in range(i + 1, n):
+                    if _pair_is_cluster_split_conflict(
+                        members[i], members[j], has_whole_project_parent=has_whole_project_parent
+                    ):
+                        hard_conflict = True
+                        break
+                if hard_conflict:
                     break
-            if hard_conflict:
-                break
 
-        parent = list(range(n))
+            parent = list(range(n))
 
-        def _find(x: int) -> int:
-            while parent[x] != x:
-                parent[x] = parent[parent[x]]
-                x = parent[x]
-            return x
+            def _find(x: int) -> int:
+                while parent[x] != x:
+                    parent[x] = parent[parent[x]]
+                    x = parent[x]
+                return x
 
-        for i in range(n):
-            for j in range(i + 1, n):
-                ri, rj = _find(i), _find(j)
-                if ri == rj:
-                    continue
-                if _members_connected(members[i], members[j]):
-                    parent[rj] = ri
+            for i in range(n):
+                for j in range(i + 1, n):
+                    ri, rj = _find(i), _find(j)
+                    if ri == rj:
+                        continue
+                    if _members_connected(members[i], members[j]):
+                        parent[rj] = ri
 
-        comp_count = len({_find(i) for i in range(n)})
-        if hard_conflict or comp_count > 1:
-            reason = "hard_conflict" if hard_conflict else "disconnected_components"
-            titles = [str(m.get("raw_title") or m.get("core_title_norm") or "") for m in members if (m.get("raw_title") or m.get("core_title_norm"))]
-            codes = [str(m["code_norm"]) for m in members if m.get("code_norm")]
-            conflicting.append(
-                {
-                    "cluster_id": cid,
-                    "member_count": n,
-                    "reason": reason,
-                    "component_count": comp_count,
-                    "sample_titles": titles[:5],
-                    "sample_codes": list(dict.fromkeys(codes))[:5],
-                }
+            comp_count = len({_find(i) for i in range(n)})
+            if hard_conflict or comp_count > 1:
+                reason = "hard_conflict" if hard_conflict else "disconnected_components"
+                titles = [str(m.get("raw_title") or m.get("core_title_norm") or "") for m in members if (m.get("raw_title") or m.get("core_title_norm"))]
+                codes = [str(m["code_norm"]) for m in members if m.get("code_norm")]
+                conflicting.append(
+                    {
+                        "cluster_id": cid,
+                        "member_count": n,
+                        "reason": reason,
+                        "component_count": comp_count,
+                        "sample_titles": titles[:5],
+                        "sample_codes": list(dict.fromkeys(codes))[:5],
+                    }
+                )
+                continue
+
+            dual_code_mirror_rules = (
+                "buyer_title_exact_dual_code",
+                "same_source_stage_dual_code",
+                "award_contract_dual_code",
+                "same_source_repeated_award_table",
             )
+            if any(str(m.get("match_rule") or "") in dual_code_mirror_rules for m in members):
+                continue
+
+            typed_recs = []
+            for m in members:
+                content = m.get("fact_content")
+                if isinstance(content, dict):
+                    lr = notice_fact_to_ledger_record(
+                        str(m["fact_id"]),
+                        str(m.get("source_id") or ""),
+                        content,
+                        source_tier=int(m.get("source_tier") or 3),
+                        observed_at=m.get("observed_at"),
+                    )
+                    if m.get("body_sha256") and not lr["ck"].get("bsha"):
+                        lr["ck"]["bsha"] = m.get("body_sha256")
+                    typed_recs.append(lr)
+            if len(typed_recs) == n:
+                parts = partition_cluster_by_typed_codes(typed_recs)
+                if len(parts) > 1:
+                    titles = [str(m.get("raw_title") or m.get("core_title_norm") or "") for m in members if (m.get("raw_title") or m.get("core_title_norm"))]
+                    codes = [str(m["code_norm"]) for m in members if m.get("code_norm")]
+                    conflicting.append(
+                        {
+                            "cluster_id": cid,
+                            "member_count": n,
+                            "reason": "typed_code_partition",
+                            "component_count": len(parts),
+                            "partition_fids": [sorted(str(x["fid"]) for x in p) for p in parts],
+                            "sample_titles": titles[:5],
+                            "sample_codes": list(dict.fromkeys(codes))[:5],
+                        }
+                    )
     return conflicting
 
 
-def _find_conflicting_cluster_ids(conn: Connection) -> list[str]:
-    return [c["cluster_id"] for c in _find_conflicting_clusters(conn)]
+def _find_conflicting_cluster_ids(conn: Connection, *, batch_size: int = 200) -> list[str]:
+    return [c["cluster_id"] for c in _find_conflicting_clusters(conn, batch_size=batch_size)]
 
 
-def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
-    """Detect and re-cluster existing multi-member clusters with hard conflicts or disconnected components."""
+def split_conflicting_clusters(database, *, dry_run: bool = False, batch_size: int = 200) -> dict:
+    """Detect and re-cluster existing multi-member clusters with typed-code/hard conflicts or disconnected components."""
     with database.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        conflicting_items = _find_conflicting_clusters(conn)
+        conflicting_items = _find_conflicting_clusters(conn, batch_size=batch_size)
     conflicting_cids = [c["cluster_id"] for c in conflicting_items]
 
     clusters_split = 0
     notices_reclustered = 0
     outbox_events_emitted = 0
     if not dry_run:
-        for cid in conflicting_cids:
+        for item in conflicting_items:
+            cid = item["cluster_id"]
+            part_fids = item.get("partition_fids")
             with database.tx() as conn:
                 _advisory_lock_keys(conn, "pcl:", [cid])
+                if part_fids and len(part_fids) >= 2:
+                    ordered_parts = sorted(
+                        (sorted(set(p)) for p in part_fids if p),
+                        key=lambda p: (-len(p), p[0]),
+                    )
+                    if len(ordered_parts) < 2:
+                        continue
+                    meta_rows = {
+                        str(r.fact_id): r
+                        for r in conn.execute(
+                            text("""
+                                SELECT k.fact_id, k.scope, k.province_prefix, k.code_high_entropy
+                                FROM dom_project_cluster_members m
+                                JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                                WHERE m.cluster_id = :cid
+                            """),
+                            {"cid": cid},
+                        ).all()
+                    }
+                    affected_cids: list[str] = [cid]
+                    emit_fids: set[str] = set()
+                    moved_any = False
+                    for grp_fids in ordered_parts[1:]:
+                        g_fids = [f for f in grp_fids if f in meta_rows]
+                        if not g_fids:
+                            continue
+                        new_cid = ids.new("pcl")
+                        first_m = meta_rows[g_fids[0]]
+                        g_scope = str(first_m.scope or "main")
+                        g_prov = str(first_m.province_prefix or "00")
+                        g_he = any(bool(meta_rows[f].code_high_entropy) for f in g_fids)
+                        conn.execute(
+                            text(
+                                "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) "
+                                "VALUES (:cid, :ck, :sc, :pp, :he, :cnt, :rep)"
+                            ),
+                            {
+                                "cid": new_cid,
+                                "ck": f"{g_scope}|pcl:{new_cid}",
+                                "sc": g_scope,
+                                "pp": g_prov,
+                                "he": g_he,
+                                "cnt": len(g_fids),
+                                "rep": g_fids[0],
+                            },
+                        )
+                        conn.execute(
+                            text(
+                                "UPDATE dom_project_cluster_members "
+                                "SET cluster_id = :new_cid, is_content_dup = false "
+                                "WHERE cluster_id = :old_cid AND fact_id = ANY(:fids)"
+                            ),
+                            {"new_cid": new_cid, "old_cid": cid, "fids": g_fids},
+                        )
+                        conn.execute(
+                            text("""
+                                UPDATE dom_notice_canonical_keys
+                                SET is_content_dup = false, content_dup_of = NULL, updated_at = now()
+                                WHERE fact_id = ANY(:fids)
+                                  AND is_content_dup
+                                  AND (content_dup_of IS NULL OR NOT (content_dup_of = ANY(:fids)))
+                            """),
+                            {"fids": g_fids},
+                        )
+                        conn.execute(
+                            text("UPDATE dom_award_lines SET cluster_id = :new_cid, is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids)"),
+                            {"new_cid": new_cid, "fids": g_fids},
+                        )
+                        conn.execute(
+                            text("UPDATE dom_award_brand_lines SET cluster_id = :new_cid, is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids)"),
+                            {"new_cid": new_cid, "fids": g_fids},
+                        )
+                        conn.execute(
+                            text("UPDATE dom_award_item_quotes SET cluster_id = :new_cid, is_content_dup = false, updated_at = now() WHERE fact_id = ANY(:fids)"),
+                            {"new_cid": new_cid, "fids": g_fids},
+                        )
+                        _log_cluster_event(
+                            conn,
+                            event_type="created",
+                            cluster_id=new_cid,
+                            merged_from_cluster_id=cid,
+                            fact_id=g_fids[0],
+                            match_rule="typed_code_partition",
+                            details={"member_count": len(g_fids), "split_from": cid},
+                        )
+                        affected_cids.append(new_cid)
+                        emit_fids.update(g_fids)
+                        notices_reclustered += len(g_fids)
+                        moved_any = True
+                    if moved_any:
+                        kept_fids = [f for f in ordered_parts[0] if f in meta_rows]
+                        if kept_fids:
+                            conn.execute(
+                                text("""
+                                    UPDATE dom_notice_canonical_keys
+                                    SET is_content_dup = false, content_dup_of = NULL, updated_at = now()
+                                    WHERE fact_id = ANY(:fids)
+                                      AND is_content_dup
+                                      AND (content_dup_of IS NULL OR NOT (content_dup_of = ANY(:fids)))
+                                """),
+                                {"fids": kept_fids},
+                            )
+                            emit_fids.update(kept_fids)
+                        from .award_lines import recompute_cluster_award_lines
+
+                        for ac in sorted(set(affected_cids)):
+                            if _recompute_or_delete_cluster(conn, ac) is not None:
+                                recompute_cluster_award_lines(conn, ac, acquire_locks=True)
+                        notices_reclustered = notices_reclustered + len(kept_fids)
+                        outbox_events_emitted += _emit_fact_upserted_outbox(conn, sorted(emit_fids))
+                        clusters_split += 1
+                    continue
+
                 member_rows = conn.execute(
                     text("""
                         SELECT f.id, f.source_id, f.source_key, v.content,
@@ -1871,7 +2063,7 @@ def split_conflicting_clusters(database, *, dry_run: bool = False) -> dict:
 
     with database.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        remaining = _find_conflicting_clusters(conn)
+        remaining = _find_conflicting_clusters(conn, batch_size=batch_size)
         summary = _collect_cluster_summary(conn, top_n=20)
 
     return {
@@ -3156,9 +3348,264 @@ def backfill_clusters(
     }
 
 
+def bridge_approval_code_clusters(
+    database,
+    *,
+    batch_size: int = 200,
+    dry_run: bool = False,
+) -> dict:
+    """Keyset-chunked pass bridging split clusters that share an INVESTMENT_APPROVAL_CODE."""
+    from .source_catalog import load_default_excluded_sources
+
+    eff_excluded = load_default_excluded_sources()
+    step = max(1, min(int(batch_size or 200), 500))
+    ac_to_cids: dict[str, set[str]] = {}
+    scanned_clusters = 0
+
+    with database.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        cursor = ""
+        while True:
+            rows = conn.execute(
+                text("""
+                    SELECT m.cluster_id, k.fact_id, k.source_id,
+                           dv.content->>'notice_type' AS nt,
+                           dv.content->'project_code'->>'value' AS pc,
+                           dv.content->'notice_code'->>'value' AS nc,
+                           dv.content->'approval_code'->>'value' AS ac
+                    FROM (
+                        SELECT cluster_id
+                        FROM dom_project_clusters
+                        WHERE cluster_id COLLATE "C" > :cursor
+                        ORDER BY cluster_id COLLATE "C" ASC
+                        LIMIT :lim
+                    ) c
+                    JOIN dom_project_cluster_members m ON m.cluster_id = c.cluster_id
+                    JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                    JOIN dom_facts df ON df.id = m.fact_id
+                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                    WHERE NOT (k.source_id = ANY(:excl))
+                    ORDER BY m.cluster_id COLLATE "C" ASC
+                """),
+                {"cursor": cursor, "lim": step, "excl": sorted(eff_excluded)},
+            ).mappings().all()
+            if not rows:
+                c_last = conn.execute(
+                    text("""
+                        SELECT max(cluster_id COLLATE "C") FROM (
+                            SELECT cluster_id FROM dom_project_clusters
+                            WHERE cluster_id COLLATE "C" > :cursor
+                            ORDER BY cluster_id COLLATE "C" ASC LIMIT :lim
+                        ) s
+                    """),
+                    {"cursor": cursor, "lim": step},
+                ).scalar_one_or_none()
+                if not c_last:
+                    break
+                cursor = str(c_last)
+                continue
+            seen_cids = sorted({str(r["cluster_id"]) for r in rows})
+            max_cid = conn.execute(
+                text("""
+                    SELECT max(cluster_id COLLATE "C") FROM (
+                        SELECT cluster_id FROM dom_project_clusters
+                        WHERE cluster_id COLLATE "C" > :cursor
+                        ORDER BY cluster_id COLLATE "C" ASC LIMIT :lim
+                    ) s
+                """),
+                {"cursor": cursor, "lim": step},
+            ).scalar_one_or_none()
+            cursor = str(max_cid or seen_cids[-1])
+            scanned_clusters += len(seen_cids)
+            for r in rows:
+                if not (r["ac"] or r["pc"] or r["nc"]):
+                    continue
+                prof = extract_notice_code_profile(
+                    {"nt": r["nt"], "pc": r["pc"], "nc": r["nc"], "ac": r["ac"]}
+                )
+                for ac_val in prof.approval_codes:
+                    ac_to_cids.setdefault(ac_val, set()).add(str(r["cluster_id"]))
+
+    multi_cids_by_ac = {ac: sorted(cs) for ac, cs in ac_to_cids.items() if len(cs) >= 2}
+    if not multi_cids_by_ac:
+        return {
+            "dry_run": dry_run,
+            "clusters_scanned": scanned_clusters,
+            "candidate_approval_codes": 0,
+            "merges_applied": 0,
+            "outbox_events_emitted": 0,
+            "merge_samples": [],
+        }
+
+    # Build connected components of candidate clusters across shared approval codes.
+    comp_parent: dict[str, str] = {}
+
+    def _cfind(x: str) -> str:
+        comp_parent.setdefault(x, x)
+        while comp_parent[x] != x:
+            comp_parent[x] = comp_parent[comp_parent[x]]
+            x = comp_parent[x]
+        return x
+
+    def _cunion(a: str, b: str) -> None:
+        ra, rb = sorted((_cfind(a), _cfind(b)))
+        if ra != rb:
+            comp_parent[rb] = ra
+
+    for cs in multi_cids_by_ac.values():
+        for i in range(1, len(cs)):
+            _cunion(cs[0], cs[i])
+
+    comps: dict[str, list[str]] = {}
+    for cid in comp_parent:
+        comps.setdefault(_cfind(cid), []).append(cid)
+
+    merges_applied = 0
+    outbox_events_emitted = 0
+    merge_samples: list[dict] = []
+
+    for comp_cids in comps.values():
+        if len(comp_cids) < 2:
+            continue
+        sorted_cids = sorted(comp_cids)
+        cand_clusters: dict[str, list[dict]] = {}
+        with database.tx() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            rows = conn.execute(
+                text("""
+                    SELECT m.cluster_id, k.fact_id, k.source_id, k.source_tier,
+                           cur.first_observed_at AS observed_at,
+                           dv.content AS fact_content
+                    FROM dom_project_cluster_members m
+                    JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                    LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                    JOIN dom_facts df ON df.id = m.fact_id
+                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                    WHERE m.cluster_id = ANY(:cids)
+                      AND NOT (k.source_id = ANY(:excl))
+                    ORDER BY m.cluster_id COLLATE "C" ASC, k.fact_id COLLATE "C" ASC
+                """),
+                {"cids": sorted_cids, "excl": sorted(eff_excluded)},
+            ).mappings().all()
+            for r in rows:
+                content = r["fact_content"]
+                if not isinstance(content, dict):
+                    continue
+                lr = notice_fact_to_ledger_record(
+                    str(r["fact_id"]),
+                    str(r["source_id"] or ""),
+                    content,
+                    source_tier=int(r["source_tier"] or 3),
+                    observed_at=r["observed_at"],
+                )
+                cand_clusters.setdefault(str(r["cluster_id"]), []).append(lr)
+
+        if len(cand_clusters) < 2:
+            continue
+        merged_map, merge_list = bridge_by_investment_approval_code(
+            cand_clusters,
+            extract_ordinals_fn=extract_ordinals_from_text,
+            parse_lot_ref_fn=parse_lot_ref,
+        )
+        if not merge_list:
+            continue
+        if dry_run:
+            merges_applied += len(merge_list)
+            if len(merge_samples) < 20:
+                merge_samples.extend(merge_list[: 20 - len(merge_samples)])
+            continue
+
+        # Map original cluster -> target cluster using merged_map membership.
+        fid_to_orig = {
+            str(n["fid"]): oc for oc, nlist in cand_clusters.items() for n in nlist
+        }
+        groups_to_merge: list[list[str]] = []
+        for _root_cid, nlist in merged_map.items():
+            orig_cids = sorted({fid_to_orig[str(n["fid"])] for n in nlist if str(n["fid"]) in fid_to_orig})
+            if len(orig_cids) >= 2:
+                groups_to_merge.append(orig_cids)
+
+        for grp_cids in groups_to_merge:
+            with database.tx() as conn:
+                _advisory_lock_keys(conn, "pcl:", grp_cids)
+                live_rows = conn.execute(
+                    text("""
+                        SELECT cluster_id, rep_fact_id, member_count
+                        FROM dom_project_clusters
+                        WHERE cluster_id = ANY(:cids)
+                        ORDER BY member_count DESC, cluster_id COLLATE "C" ASC
+                    """),
+                    {"cids": grp_cids},
+                ).mappings().all()
+                if len(live_rows) < 2:
+                    continue
+                target_cid = str(live_rows[0]["cluster_id"])
+                for other_r in live_rows[1:]:
+                    other_cid = str(other_r["cluster_id"])
+                    _apply_cluster_merge(
+                        conn,
+                        target_cid=target_cid,
+                        other_cid=other_cid,
+                        trigger_fact_id=other_r["rep_fact_id"],
+                        match_rule="approval_code_bridge",
+                        match_tier=2,
+                        details={"tier": 2, "source": "investment_approval_code"},
+                    )
+                    merges_applied += 1
+                _recompute_or_delete_cluster(conn, target_cid)
+                from .award_lines import recompute_cluster_award_lines
+
+                recompute_cluster_award_lines(conn, target_cid, excluded_sources=eff_excluded, acquire_locks=True)
+                conn.execute(
+                    text("""
+                        UPDATE dom_proc_notices_current c
+                        SET project_stage = pcl.cluster_stage
+                        FROM dom_project_cluster_members m
+                        JOIN dom_project_clusters pcl ON pcl.cluster_id = m.cluster_id
+                        WHERE m.cluster_id = :cid
+                          AND c.fact_id = m.fact_id
+                          AND pcl.cluster_stage IS NOT NULL
+                          AND c.project_stage IS DISTINCT FROM pcl.cluster_stage
+                    """),
+                    {"cid": target_cid},
+                )
+                conn.execute(
+                    text("""
+                        UPDATE dom_award_lines al
+                        SET project_stage = pcl.cluster_stage, updated_at = now()
+                        FROM dom_project_clusters pcl
+                        WHERE pcl.cluster_id = :cid
+                          AND al.cluster_id = :cid
+                          AND pcl.cluster_stage IS NOT NULL
+                          AND al.project_stage IS DISTINCT FROM pcl.cluster_stage
+                    """),
+                    {"cid": target_cid},
+                )
+                target_fids = [
+                    str(f)
+                    for f in conn.execute(
+                        text("SELECT fact_id FROM dom_project_cluster_members WHERE cluster_id = :cid ORDER BY fact_id"),
+                        {"cid": target_cid},
+                    ).scalars().all()
+                ]
+                outbox_events_emitted += _emit_fact_upserted_outbox(conn, target_fids)
+        if len(merge_samples) < 20:
+            merge_samples.extend(merge_list[: 20 - len(merge_samples)])
+
+    return {
+        "dry_run": dry_run,
+        "clusters_scanned": scanned_clusters,
+        "candidate_approval_codes": len(multi_cids_by_ac),
+        "merges_applied": merges_applied,
+        "outbox_events_emitted": outbox_events_emitted,
+        "merge_samples": merge_samples[:20],
+    }
+
+
 __all__ = [
     "MAX_NO_CODE_CLUSTER_SIZE",
     "backfill_clusters",
+    "bridge_approval_code_clusters",
     "cluster_notice",
     "resolve_buyer_uscc",
     "split_conflicting_clusters",

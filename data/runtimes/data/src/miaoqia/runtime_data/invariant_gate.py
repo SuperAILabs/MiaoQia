@@ -5122,6 +5122,376 @@ def run_stress_gate(
     }
 
 
+def _law_result(law_id: str, title: str, violations: int, *, samples: list[dict[str, Any]] | None = None, detail: dict[str, Any] | None = None) -> dict[str, Any]:
+    metrics: dict[str, Any] = {"violations": int(violations)}
+    if detail:
+        metrics.update(detail)
+    return {
+        "id": law_id,
+        "title": title,
+        "severity": "P0",
+        "status": "PASS" if int(violations) == 0 else "FAIL",
+        "metrics": metrics,
+        "samples": (samples or [])[:10],
+    }
+
+
+def check_conservation_laws(
+    dom_db: db.Database,
+    *,
+    excluded_sources: set[str] | frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
+    """Run pure-SQL declarative Universal Conservation Laws (LAW-01..10) inside SET TRANSACTION READ ONLY.
+
+    Zero calls to ProjectLedgerReducer or any write-side projection functions.
+    """
+    excl = sorted(str(s) for s in excluded_sources if s)
+    with dom_db.tx() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+
+        # LAW-01: Cross-lot (cluster_id, winner_key) simultaneous is_project_active in award AND contract
+        # (matching exact amount or overlapping lot_key_norm -> contract must suppress award).
+        law01_rows = conn.execute(
+            text("""
+                WITH active_aw AS (
+                    SELECT cluster_id, fact_id, lot_key_norm, stage,
+                           COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk,
+                           COALESCE(pro_rata_amount_cny, effective_amount_cny) AS amt
+                    FROM dom_award_lines
+                    WHERE is_project_active = true
+                      AND NOT is_content_dup
+                      AND stage IN ('award', 'contract')
+                      AND COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name)), '') <> ''
+                )
+                SELECT a.cluster_id, a.wk, a.lot_key_norm AS aw_lot, c.lot_key_norm AS ctr_lot,
+                       a.amt AS aw_amt, c.amt AS ctr_amt
+                FROM active_aw a
+                JOIN active_aw c
+                  ON c.cluster_id = a.cluster_id
+                 AND c.wk = a.wk
+                 AND a.stage = 'award'
+                 AND c.stage = 'contract'
+                 AND (
+                     a.lot_key_norm = c.lot_key_norm
+                     OR (a.amt IS NOT NULL AND c.amt IS NOT NULL AND a.amt > 0 AND c.amt > 0
+                         AND abs(a.amt - c.amt) <= greatest(1.0, greatest(a.amt, c.amt) * 0.005))
+                 )
+                LIMIT 20
+            """)
+        ).mappings().all()
+        law01_cnt = int(
+            conn.execute(
+                text("""
+                    WITH active_aw AS (
+                        SELECT cluster_id, fact_id, lot_key_norm, stage,
+                               COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk,
+                               COALESCE(pro_rata_amount_cny, effective_amount_cny) AS amt
+                        FROM dom_award_lines
+                        WHERE is_project_active = true
+                          AND NOT is_content_dup
+                          AND stage IN ('award', 'contract')
+                          AND COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name)), '') <> ''
+                    )
+                    SELECT count(*)::int
+                    FROM active_aw a
+                    JOIN active_aw c
+                      ON c.cluster_id = a.cluster_id
+                     AND c.wk = a.wk
+                     AND a.stage = 'award'
+                     AND c.stage = 'contract'
+                     AND (
+                         a.lot_key_norm = c.lot_key_norm
+                         OR (a.amt IS NOT NULL AND c.amt IS NOT NULL AND a.amt > 0 AND c.amt > 0
+                             AND abs(a.amt - c.amt) <= greatest(1.0, greatest(a.amt, c.amt) * 0.005))
+                     )
+                """)
+            ).scalar_one()
+        )
+
+        # LAW-02: Cross-lot (cluster_id, winner_key) stage='award' same-amount / duplicate 2x overlap.
+        law02_cnt = int(
+            conn.execute(
+                text("""
+                    WITH aw AS (
+                        SELECT cluster_id, fact_id, lot_key_norm,
+                               COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk,
+                               COALESCE(pro_rata_amount_cny, effective_amount_cny) AS amt
+                        FROM dom_award_lines
+                        WHERE is_project_active = true
+                          AND NOT is_content_dup
+                          AND stage = 'award'
+                          AND COALESCE(pro_rata_amount_cny, effective_amount_cny) > 0
+                          AND COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name)), '') <> ''
+                    )
+                    SELECT count(*)::int
+                    FROM aw a
+                    JOIN aw b
+                      ON b.cluster_id = a.cluster_id
+                     AND b.wk = a.wk
+                     AND (a.fact_id, a.lot_key_norm) < (b.fact_id, b.lot_key_norm)
+                     AND (
+                         a.lot_key_norm = b.lot_key_norm
+                         OR abs(a.amt - b.amt) <= greatest(1.0, greatest(a.amt, b.amt) * 0.005)
+                     )
+                """)
+            ).scalar_one()
+        )
+
+        # LAW-03: Zero '%::w:%' synthetic lot_key_norm in active dom_award_lines.
+        law03_cnt = int(
+            conn.execute(
+                text("""
+                    SELECT count(*)::int
+                    FROM dom_award_lines
+                    WHERE (is_project_active = true OR is_stage_active = true)
+                      AND lot_key_norm LIKE '%::w:%'
+                """)
+            ).scalar_one()
+        )
+
+        # LAW-04: Intra-(fact_id, lot_key_norm) conservation (4a pro_rata <= 1.05*full_lot, 4b single allocation_method, 4c unique winner).
+        law04_row = conn.execute(
+            text("""
+                WITH active_flk AS (
+                    SELECT fact_id, lot_key_norm,
+                           COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk,
+                           allocation_method, full_lot_award_cny, pro_rata_amount_cny
+                    FROM dom_award_lines
+                    WHERE is_project_active = true
+                      AND NOT is_content_dup
+                      AND stage IN ('award', 'contract')
+                ),
+                grp AS (
+                    SELECT fact_id, lot_key_norm,
+                           sum(COALESCE(pro_rata_amount_cny, 0)) AS sum_pr,
+                           max(COALESCE(full_lot_award_cny, 0)) AS max_fl,
+                           count(DISTINCT allocation_method) FILTER (WHERE pro_rata_amount_cny IS NOT NULL) AS am_cnt
+                    FROM active_flk
+                    GROUP BY fact_id, lot_key_norm
+                ),
+                dup_w AS (
+                    SELECT fact_id, lot_key_norm, wk
+                    FROM active_flk
+                    WHERE COALESCE(wk, '') <> ''
+                    GROUP BY fact_id, lot_key_norm, wk
+                    HAVING count(*) > 1
+                )
+                SELECT
+                    (SELECT count(*)::int FROM grp WHERE max_fl > 0 AND sum_pr > max_fl * 1.05) AS over_fl,
+                    (SELECT count(*)::int FROM grp WHERE am_cnt > 1) AS multi_am,
+                    (SELECT count(*)::int FROM dup_w) AS dup_winner
+            """)
+        ).mappings().one()
+        law04_cnt = int(law04_row["over_fl"]) + int(law04_row["multi_am"]) + int(law04_row["dup_winner"])
+
+        # LAW-05: Monotonic stage lattice — no member_count >= 2 cluster stuck at 'announced' with active award/contract
+        # without a strictly later tender/re-tender/failure/termination notice.
+        law05_cnt = int(
+            conn.execute(
+                text("""
+                    WITH stuck AS (
+                        SELECT c.cluster_id,
+                               max(a.published_at) AS max_aw_pub
+                        FROM dom_project_clusters c
+                        JOIN dom_award_lines a ON a.cluster_id = c.cluster_id
+                        WHERE c.member_count >= 2
+                          AND c.cluster_stage = 'announced'
+                          AND a.is_project_active = true
+                          AND NOT a.is_content_dup
+                          AND a.stage IN ('award', 'contract')
+                          AND (
+                              COALESCE(a.pro_rata_amount_cny, a.effective_amount_cny) > 0
+                              OR COALESCE(NULLIF(a.winner_name, ''), '') <> ''
+                          )
+                        GROUP BY c.cluster_id
+                    )
+                    SELECT count(*)::int
+                    FROM stuck s
+                    WHERE NOT EXISTS (
+                        SELECT 1
+                        FROM dom_project_cluster_members m
+                        JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                        WHERE m.cluster_id = s.cluster_id
+                          AND cur.notice_type IN ('tender', 'inquiry', 'consultation', 'negotiation', 'failure', 'termination')
+                          AND cur.published_at > s.max_aw_pub
+                    )
+                """)
+            ).scalar_one()
+        )
+
+        # LAW-06: Statutory tender code non-collision — no cluster merging >=2 distinct HE code_base_norm
+        # not justified by orig_ref_code, shared dom_project_approval_codes, GGZY 20/23-char section, or rebid suffix.
+        law06_cnt = int(
+            conn.execute(
+                text("""
+                    WITH he AS (
+                        SELECT DISTINCT m.cluster_id, k.code_base_norm, k.orig_ref_code, k.project_id
+                        FROM dom_project_cluster_members m
+                        JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+                        WHERE k.code_high_entropy = true
+                          AND k.code_base_norm IS NOT NULL
+                          AND btrim(k.code_base_norm) <> ''
+                    ),
+                    pairs AS (
+                        SELECT a.cluster_id, a.code_base_norm AS c1, b.code_base_norm AS c2
+                        FROM he a
+                        JOIN he b
+                          ON b.cluster_id = a.cluster_id
+                         AND a.code_base_norm < b.code_base_norm
+                        WHERE COALESCE(a.orig_ref_code, '') <> b.code_base_norm
+                          AND COALESCE(b.orig_ref_code, '') <> a.code_base_norm
+                          AND NOT (
+                              length(a.code_base_norm) >= 18 AND length(b.code_base_norm) = length(a.code_base_norm) + 3
+                              AND starts_with(b.code_base_norm, a.code_base_norm)
+                              AND right(b.code_base_norm, 3) ~ '^[0-9]{3}$'
+                          )
+                          AND NOT (
+                              length(b.code_base_norm) >= 18 AND length(a.code_base_norm) = length(b.code_base_norm) + 3
+                              AND starts_with(a.code_base_norm, b.code_base_norm)
+                              AND right(a.code_base_norm, 3) ~ '^[0-9]{3}$'
+                          )
+                          AND NOT (
+                              length(a.code_base_norm) >= 15
+                              AND b.code_base_norm IN (a.code_base_norm || '1', a.code_base_norm || '2', a.code_base_norm || '-1', a.code_base_norm || '-2')
+                          )
+                          AND NOT (
+                              length(a.code_base_norm) >= 16 AND length(a.code_base_norm) = length(b.code_base_norm)
+                              AND left(a.code_base_norm, length(a.code_base_norm) - 2) = left(b.code_base_norm, length(b.code_base_norm) - 2)
+                              AND right(a.code_base_norm, 2) ~ '^[0-9]{2}$'
+                              AND right(b.code_base_norm, 2) ~ '^[0-9]{2}$'
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_project_approval_codes ac
+                              WHERE ac.project_id = a.project_id AND a.project_id IS NOT NULL
+                          )
+                    )
+                    SELECT count(DISTINCT cluster_id)::int FROM pairs
+                """)
+            ).scalar_one()
+        )
+
+        # LAW-07: Zero active award/contract/candidate lines on failed/terminated clusters.
+        law07_cnt = int(
+            conn.execute(
+                text("""
+                    SELECT count(*)::int
+                    FROM dom_award_lines a
+                    JOIN dom_project_clusters c ON c.cluster_id = a.cluster_id
+                    WHERE c.cluster_stage IN ('failed', 'terminated')
+                      AND a.is_project_active = true
+                      AND NOT a.is_content_dup
+                      AND a.stage IN ('award', 'contract', 'candidate')
+                """)
+            ).scalar_one()
+        )
+
+        # LAW-08: Budget conservation — (8a) no umbrella + >=2 sublots both is_budget_active;
+        # (8b) no duplicate is_budget_active on same (cluster_id, lot_key_norm).
+        law08_row = conn.execute(
+            text("""
+                WITH b_act AS (
+                    SELECT cluster_id, fact_id, lot_key_norm, attribution_scope,
+                           COALESCE(budget_cny, max_price_cny) AS amt
+                    FROM dom_award_lines
+                    WHERE is_budget_active = true
+                      AND NOT is_content_dup
+                ),
+                dup_lot AS (
+                    SELECT cluster_id, lot_key_norm
+                    FROM b_act
+                    GROUP BY cluster_id, lot_key_norm
+                    HAVING count(*) > 1
+                ),
+                umb_plus AS (
+                    SELECT a.cluster_id
+                    FROM b_act a
+                    WHERE a.attribution_scope = 'project_envelope'
+                      AND (SELECT count(*) FROM b_act s WHERE s.cluster_id = a.cluster_id AND s.attribution_scope = 'lot_exact') >= 2
+                )
+                SELECT
+                    (SELECT count(*)::int FROM umb_plus) AS umb_sub,
+                    (SELECT count(*)::int FROM dup_lot) AS dup_lot
+            """)
+        ).mappings().one()
+        law08_cnt = int(law08_row["umb_sub"]) + int(law08_row["dup_lot"])
+
+        # LAW-09: Cross-surface parity — (9a) member_count drift, (9b) unclustered active notices,
+        # (9c) dom_award_lines cluster_id/project_id drift, (9d) project_stage vs cluster_stage drift.
+        law09_row = conn.execute(
+            text("""
+                SELECT
+                    (SELECT count(*)::int
+                     FROM dom_project_clusters c
+                     WHERE c.member_count <> (SELECT count(*) FROM dom_project_cluster_members m WHERE m.cluster_id = c.cluster_id)
+                    ) AS mc_drift,
+                    (SELECT count(*)::int
+                     FROM dom_proc_notices_current cur
+                     JOIN dom_facts df ON df.id = cur.fact_id
+                     WHERE NOT (cur.source_id = ANY(:excl))
+                       AND NOT EXISTS (
+                           SELECT 1 FROM dom_fact_retractions fr
+                           WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1 FROM dom_project_cluster_members m WHERE m.fact_id = cur.fact_id
+                       )
+                    ) AS unclustered,
+                    (SELECT count(*)::int
+                     FROM dom_award_lines a
+                     JOIN dom_project_cluster_members m ON m.fact_id = a.fact_id
+                     WHERE a.cluster_id IS DISTINCT FROM m.cluster_id
+                    ) AS al_cid_drift,
+                    (SELECT count(*)::int
+                     FROM dom_proc_notices_current cur
+                     JOIN dom_project_cluster_members m ON m.fact_id = cur.fact_id
+                     JOIN dom_project_clusters c ON c.cluster_id = m.cluster_id
+                     WHERE c.cluster_stage IS NOT NULL
+                       AND cur.project_stage IS DISTINCT FROM c.cluster_stage
+                    ) AS stage_drift
+            """),
+            {"excl": excl},
+        ).mappings().one()
+        law09_cnt = (
+            int(law09_row["mc_drift"])
+            + int(law09_row["unclustered"])
+            + int(law09_row["al_cid_drift"])
+            + int(law09_row["stage_drift"])
+        )
+
+        # LAW-10: Zero boq:* phantom lines/quotes + zero active lines/quotes from excluded_sources.
+        law10_row = conn.execute(
+            text("""
+                SELECT
+                    (SELECT count(*)::int FROM dom_award_lines WHERE starts_with(source_id, 'boq:')) AS boq_al,
+                    (SELECT count(*)::int FROM dom_award_item_quotes WHERE starts_with(source_id, 'boq:')) AS boq_q,
+                    (SELECT count(*)::int FROM dom_award_lines WHERE is_project_active = true AND source_id = ANY(:excl)) AS excl_al,
+                    (SELECT count(*)::int FROM dom_award_brand_lines WHERE is_project_active = true AND source_id = ANY(:excl)) AS excl_abl,
+                    (SELECT count(*)::int FROM dom_award_item_quotes WHERE NOT is_content_dup AND source_id = ANY(:excl)) AS excl_q
+            """),
+            {"excl": excl},
+        ).mappings().one()
+        law10_cnt = (
+            int(law10_row["boq_al"])
+            + int(law10_row["boq_q"])
+            + int(law10_row["excl_al"])
+            + int(law10_row["excl_abl"])
+            + int(law10_row["excl_q"])
+        )
+
+    return [
+        _law_result("LAW-01", "Cross-lot winner award+contract mutual exclusion", law01_cnt, samples=[dict(r) for r in law01_rows]),
+        _law_result("LAW-02", "Cross-lot award same-amount 2x zero overlap", law02_cnt),
+        _law_result("LAW-03", "Zero synthetic ::w: lot_key_norm on active lines", law03_cnt),
+        _law_result("LAW-04", "Intra-(fact, lot) share/method/winner conservation", law04_cnt, detail=dict(law04_row)),
+        _law_result("LAW-05", "Monotonic stage lattice (no stuck announced)", law05_cnt),
+        _law_result("LAW-06", "Statutory tender code non-collision", law06_cnt),
+        _law_result("LAW-07", "Zero active award/contract/candidate on terminal clusters", law07_cnt),
+        _law_result("LAW-08", "Disjoint budget/max_price cover conservation", law08_cnt, detail=dict(law08_row)),
+        _law_result("LAW-09", "Cross-surface cluster/stage/line parity", law09_cnt, detail=dict(law09_row)),
+        _law_result("LAW-10", "Zero boq:* phantom or excluded_sources active rows", law10_cnt, detail=dict(law10_row)),
+    ]
+
+
 def run_invariant_gate(
     *,
     dom_dsn: str,
@@ -5152,6 +5522,7 @@ def run_invariant_gate(
     strict_all: bool = False,
     include_extreme_values: bool | None = None,
     include_metamorphic: bool | None = None,
+    include_laws: bool | None = None,
     include_stress: bool | None = None,
     stress_workers: int = 4,
     stress_requests: int = 80,
@@ -5268,6 +5639,9 @@ def run_invariant_gate(
                         require_180d_depth=bool(strict_all),
                     )
                 )
+            law_results: list[dict[str, Any]] | None = None
+            if include_laws if include_laws is not None else strict_all:
+                law_results = check_conservation_laws(dom_db, excluded_sources=excluded)
             stress_report: dict[str, Any] | None = None
             should_run_stress = include_stress if include_stress is not None else strict_all
             stress_bearer = _fresh_bearer()
@@ -5291,6 +5665,8 @@ def run_invariant_gate(
                 d.close()
 
     failed = [r["id"] for r in results if r["status"] == "FAIL"]
+    if law_results is not None:
+        failed.extend(r["id"] for r in law_results if r["status"] == "FAIL")
     if stress_report is not None and stress_report.get("verdict") != "PASS":
         failed.append("STRESS-TEST")
     skipped = [r["id"] for r in results if r["status"] == "SKIP"]
@@ -5308,6 +5684,8 @@ def run_invariant_gate(
         "skipped_invariants": skipped,
         "invariants": results,
     }
+    if law_results is not None:
+        out["conservation_laws"] = law_results
     if stress_report is not None:
         out["stress_test"] = stress_report
     return out
@@ -5324,9 +5702,20 @@ def render_markdown(report: dict[str, Any]) -> str:
         "| ID | Severity | Status | Key Metrics |",
         "| :--- | :--- | :--- | :--- |",
     ]
-    for inv in report["invariants"]:
+    for inv in report.get("invariants") or ():
         metrics_str = ", ".join(f"{k}={v}" for k, v in list((inv.get("metrics") or {}).items())[:6])
         lines.append(f"| `{inv['id']}` | {inv['severity']} | **{inv['status']}** | {metrics_str} |")
+    if report.get("conservation_laws"):
+        lines.extend([
+            "",
+            "## Conservation Laws (LAW-01..10)",
+            "",
+            "| ID | Title | Status | Metrics |",
+            "| :--- | :--- | :--- | :--- |",
+        ])
+        for lw in report["conservation_laws"]:
+            m_str = ", ".join(f"{k}={v}" for k, v in list((lw.get("metrics") or {}).items())[:6])
+            lines.append(f"| `{lw['id']}` | {lw['title']} | **{lw['status']}** | {m_str} |")
     return "\n".join(lines) + "\n"
 
 
@@ -5362,6 +5751,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--strict-all", action="store_true")
     ap.add_argument("--extreme-values", action="store_true")
     ap.add_argument("--include-metamorphic", action="store_true")
+    ap.add_argument("--include-laws", action="store_true")
+    ap.add_argument("--laws-only", action="store_true")
     ap.add_argument("--stress-test", action="store_true")
     ap.add_argument("--stress-workers", type=int, default=4)
     ap.add_argument("--stress-requests", type=int, default=80)
@@ -5402,6 +5793,49 @@ def main(argv: list[str] | None = None) -> int:
         print(rendered)
         return 0 if rep["verdict"] == "PASS" else 1
 
+    if args.laws_only:
+        if not args.dom_dsn:
+            print("--dom-dsn (or MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN) is required for --laws-only", file=sys.stderr)
+            return 2
+        laws_dom_db = open_pg_database(args.dom_dsn)
+        laws_acq_db = open_pg_database(args.acq_dsn) if args.acq_dsn else None
+        try:
+            with reqctx.use(reqctx.service("mq-invariant-gate")):
+                _active, staged_sources = load_source_catalog_sets(args.packs)
+                revoked_sources: set[str] = set()
+                if laws_acq_db is not None:
+                    with laws_acq_db.tx() as acq_conn:
+                        acq_conn.execute(text("SET TRANSACTION READ ONLY"))
+                        revoked_sources = {
+                            r[0]
+                            for r in acq_conn.execute(
+                                text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
+                            ).all()
+                        }
+                laws = check_conservation_laws(laws_dom_db, excluded_sources=staged_sources | revoked_sources)
+        finally:
+            laws_dom_db.close()
+            if laws_acq_db is not None:
+                laws_acq_db.close()
+        failed_laws = [r["id"] for r in laws if r["status"] == "FAIL"]
+        rep = {
+            "verdict": "PASS" if not failed_laws else "FAIL",
+            "peak_rss_mb": peak_rss_mb(),
+            "failed_invariants": failed_laws,
+            "skipped_invariants": [],
+            "invariants": [],
+            "conservation_laws": laws,
+        }
+        rendered = json.dumps(rep, ensure_ascii=False, indent=2, default=str)
+        if args.json_out:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(rendered + "\n", encoding="utf-8")
+        if args.markdown_out:
+            args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
+            args.markdown_out.write_text(render_markdown(rep), encoding="utf-8")
+        print(rendered)
+        return 0 if rep["verdict"] == "PASS" else 1
+
     if not args.dom_dsn or not args.evd_dsn:
         print("--dom-dsn and --evd-dsn (or env vars) are required", file=sys.stderr)
         return 2
@@ -5435,6 +5869,7 @@ def main(argv: list[str] | None = None) -> int:
             strict_all=args.strict_all,
             include_extreme_values=True if args.extreme_values else None,
             include_metamorphic=True if args.include_metamorphic else None,
+            include_laws=True if args.include_laws else None,
             stress_workers=args.stress_workers,
             stress_requests=args.stress_requests,
             stress_max_search_p95_ms=args.stress_max_search_p95_ms,

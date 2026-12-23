@@ -3637,3 +3637,84 @@ def test_w45b_reopened_or_terminated_winner_leaks_partial_multilot(gate_dbs):
     finally:
         dom_db.close()
 
+
+def test_e1_pure_sql_conservation_laws_positive_and_negative(gate_dbs, tmp_path):
+    """Pure-SQL LAW-01..10 pass on clean corpus and catch injected violations via --laws-only."""
+    from miaoqia.kernel import reqctx
+    from miaoqia.runtime_data.invariant_gate import check_conservation_laws, main as cli_main
+
+    _seed_clean_corpus(gate_dbs)
+    dom_db = db.Database(gate_dbs["dom"], pool_size=1)
+    try:
+        with reqctx.use(reqctx.service("test")):
+            clean = check_conservation_laws(dom_db, excluded_sources={"staged-src"})
+        assert [r["id"] for r in clean] == [f"LAW-{i:02d}" for i in range(1, 11)]
+        assert all(r["status"] == "PASS" for r in clean), clean
+
+        # Inject synthetic ::w: (LAW-03), cross-lot award+contract overlap (LAW-01),
+        # intra-lot method/over_fl (LAW-04), boq:* phantom (LAW-10), and excluded active row (LAW-10).
+        now = datetime(2026, 12, 10, 0, 0, tzinfo=timezone.utc)
+        cid = ids.new("pcl")
+        f_aw = ids.new("ntc")
+        f_ct = ids.new("ntc")
+        with psycopg.connect(gate_dbs["dom"]) as c:
+            c.execute(
+                "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, cluster_stage) "
+                "VALUES (%s, %s, 'goods', '33', false, 2, 'contracted')",
+                (cid, f"law-{cid}"),
+            )
+            for fid, sk, nt, lk, stg, sid in [
+                (f_aw, "law_aw", "award", "1::w:bad", "award", "shenzhen-ggzy"),
+                (f_ct, "law_ct", "contract", "1", "contract", "shenzhen-ggzy"),
+            ]:
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', %s, %s, 0, 1)",
+                    (fid, sid, sk),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, '{}'::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (fid, "sha256:" + "a" * 64, ids.new("snp"), ids.new("exr"), now, now),
+                )
+                c.execute(
+                    "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, is_content_dup, confidence) "
+                    "VALUES (%s, %s, %s, 1, 'title', false, 0.9)",
+                    (cid, fid, sid),
+                )
+                c.execute(
+                    "INSERT INTO dom_award_lines("
+                    "line_id, fact_id, fact_version, source_id, notice_type, cluster_id, is_content_dup, "
+                    "lot_key_norm, stage, stage_rank, is_stage_active, is_project_active, is_budget_active, "
+                    "winner_name, full_lot_award_cny, pro_rata_amount_cny, effective_amount_cny, allocation_method, "
+                    "published_at, observed_at, rights_tags"
+                    ") VALUES (%s, %s, 1, %s, %s, %s, false, %s, %s, 2, true, true, false, '甲公司', 1000, 1000, 1000, 'lot_total', %s, %s, ARRAY['public:shenzhen-ggzy']::text[])",
+                    (f"awl_{ids.new('ntc')[4:]}", fid, sid, nt, cid, lk, stg, now, now),
+                )
+            # LAW-10 boq:* phantom row
+            c.execute(
+                "INSERT INTO dom_award_lines("
+                "line_id, fact_id, fact_version, source_id, notice_type, cluster_id, is_content_dup, "
+                "lot_key_norm, stage, stage_rank, is_stage_active, is_project_active, is_budget_active, "
+                "allocation_method, published_at, observed_at, rights_tags"
+                ") VALUES (%s, %s, 1, 'boq:bad', 'award', %s, false, '1', 'award', 2, false, false, false, 'unallocated', %s, %s, ARRAY[]::text[])",
+                (f"awl_{ids.new('ntc')[4:]}", f_aw, cid, now, now),
+            )
+            c.commit()
+
+        json_out = tmp_path / "laws.json"
+        rc = cli_main([
+            "--dom-dsn", gate_dbs["dom"],
+            "--packs", str(PACKS_DIR),
+            "--laws-only",
+            "--json-out", str(json_out),
+        ])
+        assert rc == 1
+        rep = json.loads(json_out.read_text(encoding="utf-8"))
+        assert rep["verdict"] == "FAIL"
+        failed = set(rep["failed_invariants"])
+        assert {"LAW-01", "LAW-03", "LAW-10"} <= failed, failed
+    finally:
+        dom_db.close()
+
+

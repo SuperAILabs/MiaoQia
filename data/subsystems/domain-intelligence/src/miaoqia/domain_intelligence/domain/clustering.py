@@ -9,6 +9,7 @@ import re
 
 from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.fingerprint import (
+    _SUBJECT_STRIP_RE as _LOT_NAME_STRIP_RE,
     ProjectCodeEntropyAndCoherencePolicy,
     body_fingerprint_from_notice,
     classify_project_scope,
@@ -34,6 +35,10 @@ from .notice_projection import (
     derive_fallback_project_stage,
     effective_region_code,
     extract_search_metadata_fields,
+)
+from .typed_project_codes import (
+    CodeClass,
+    classify_code,
 )
 
 _MUNICIPAL_SOURCE_PREFIXES = (
@@ -93,7 +98,6 @@ _SEQUENCE_BATCH_RE = re.compile(r"第([0-9]+|[一二三四五六七八九十百]
 _REBID_SEQ_NUMS = frozenset({"1", "2", "3", "4", "5", "一", "二", "三", "四", "五"})
 _REBID_AFTER_RE = re.compile(r"^(?:公开)?(?:招标|采购|公示|公告|询价|磋商|谈判|比选|更正|变更|澄清|答疑|补遗|延期|第[1-5一二三四五]次)")
 _FRAMEWORK_SHORTLIST_RE = re.compile(r"框架协议|入围结果|入围公告|入围公示")
-_LOT_NAME_STRIP_RE = re.compile(r"[\s\-—–_·:：()（）【】\[\]/／、,，。]+")
 
 
 def _norm_lot_name(raw: object) -> str:
@@ -206,13 +210,28 @@ def build_canonical_key_record(
 ) -> dict:
     """Build deterministic canonical key & LSH fingerprint record for dom_notice_canonical_keys."""
     title_val = ((fact.get("title") or {}).get("value") or "").strip()
+    notice_type = (fact.get("notice_type") or "tender").strip()
     raw_code = (fact.get("project_code") or {}).get("value")
+    pc_cls = classify_code(raw_code, notice_type=notice_type, is_contract_field=False)
     code_norm, code_base_norm, subproject_token, is_he = normalize_project_code(raw_code)
+    if pc_cls.code_class in (
+        CodeClass.INVESTMENT_APPROVAL_CODE,
+        CodeClass.BATCH_OR_SERIAL_CODE,
+        CodeClass.CONTRACT_FILING_CODE,
+    ):
+        is_he = False
     if code_norm is not None and is_ndrc_approval_code(code_norm):
         is_he = False
     if code_norm is None:
         raw_ncode = (fact.get("notice_code") or {}).get("value")
+        nc_cls = classify_code(raw_ncode, notice_type=notice_type, is_contract_field=False)
         code_norm, code_base_norm, subproject_token, is_he = normalize_project_code(raw_ncode)
+        if nc_cls.code_class in (
+            CodeClass.INVESTMENT_APPROVAL_CODE,
+            CodeClass.BATCH_OR_SERIAL_CODE,
+            CodeClass.CONTRACT_FILING_CODE,
+        ):
+            is_he = False
         if code_norm is not None and is_ndrc_approval_code(code_norm):
             is_he = False
     if subproject_token is None:
@@ -245,7 +264,6 @@ def build_canonical_key_record(
         or datetime.now(timezone.utc)
     )
     orig_ref_code, orig_ref_title = _extract_orig_ref_hints(fact)
-    notice_type = (fact.get("notice_type") or "tender").strip()
     return {
         "fact_id": fact["id"],
         "fact_version": int(fact.get("version") or 1),

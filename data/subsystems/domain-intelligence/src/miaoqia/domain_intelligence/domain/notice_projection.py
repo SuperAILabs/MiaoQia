@@ -15,11 +15,20 @@ import re
 
 from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.canon.amount_policy import is_specialty_subpackage_title
-from miaoqia.sdk.fingerprint import extract_subproject_or_lot_token, is_junk_project_code
+from miaoqia.sdk.fingerprint import (
+    _PUNCT_SPACE_RE as _COLLAPSE_TITLE_STRIP_RE,
+    extract_subproject_or_lot_token,
+    is_junk_project_code,
+)
 from miaoqia.sdk.normalize import STRICT_HTML_TAG_RE, clean_project_code_surface, strip_html_tags
+from miaoqia.sdk.title_parser import strip_portal_echo_tail
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
-from .lifecycle import stage_from_notice_type
+from .lifecycle import (
+    REBID_TITLE_RE as _DEADLINE_REBID_TITLE_RE,
+    RESULT_AMEND_TITLE_RE as _RESULT_AMEND_TITLE_RE,
+    stage_from_notice_type,
+)
 
 _CHINA_TZ = timezone(timedelta(hours=8))
 
@@ -57,13 +66,11 @@ from miaoqia.sdk.canon.amount_policy import (
     is_implausible_service_budget as _sdk_is_implausible_service_budget,
     should_prefer_max_price as _sdk_should_prefer_max_price,
 )
-_RESULT_AMEND_TITLE_RE = re.compile(r"(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告")
 _LOT1_OR_UNIT_RAW_RE = re.compile(r"^\s*(?:标包|包|标段|分包|第)\s*[1一]|单价")
 _SMALL_FACILITY_TITLE_RE = re.compile(r"学校|中学|小学|幼儿园|运动场|操场|村|社区|厕所|公厕|路灯|食堂|宿舍")
 _MAJOR_INFRA_EXEMPT_RE = re.compile(
     r"城中村|片区|高速|铁路|地铁|轨道交通|机场|港口|跨海|特大桥|核电|电站|水库|产业园|城市更新|EPC总承包|工程总承包"
 )
-_TINY_UNIT_RATE_TITLE_RE = re.compile(r"推土机|挖掘机|装载机|机械|地块平整|土地平整|高标准农田|土方|工程|施工|租[赁用]|清运|养护|维修")
 _EMALL_SMALL_ORDER_RE = re.compile(
     r"网上超市|电子卖场|政采云超市|徽采商城|徽采云|商城直购|定点直购|竞价超市|电子商城|网上商城"
 )
@@ -172,7 +179,6 @@ TERMINAL_DEADLINE_NOTICE_TYPES = frozenset({
 })
 
 
-_DEADLINE_REBID_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重招|再次")
 _DEADLINE_ACTIVE_REOPEN_TYPES = frozenset({
     "tender", "prequalification", "inquiry", "consultation",
     "negotiation", "single_source", "framework", "price_limit",
@@ -689,12 +695,6 @@ def _derive_budget_cny(fact: dict) -> Decimal | None:
         if not _LOT1_OR_UNIT_RAW_RE.search(_raw_money_text(raw_mp)):
             if _TOTAL_INVEST_RAW_RE.search(raw_b_text) and val > max_price * Decimal("1.05"):
                 return None
-            if (
-                _TOTAL_INVEST_RAW_RE.search(raw_b_text)
-                and not re.search(r"本次招标|本标段|本包", raw_b_text)
-                and val > max_price * Decimal("2")
-            ):
-                return None
             if (_is_pure_ancillary_title(title) or is_specialty_subpackage_title(title)) and val >= max_price * Decimal("2"):
                 return None
             if (not isinstance(lots, list) or len(lots) <= 1) and val >= max_price * Decimal("10"):
@@ -1018,9 +1018,11 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
     evaluation_methods: list[str] = []
     seen_eval_methods: set[str] = set()
     lot_proc_categories: set[str] = set()
+    catalog_proc_categories: set[str] = set()
     consortium_vals: set[bool] = set()
     auth_vals: set[bool] = set()
-    sme_reserved_vals: set[bool] = set()
+    cond_sme_vals: set[bool] = set()
+    req_sme_vals: set[bool] = set()
 
     for sc in fact.get("subject_categories") or []:
         if isinstance(sc, dict):
@@ -1028,6 +1030,8 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
             if isinstance(cat, dict):
                 _add_unique(categories, seen_categories, cat.get("code"))
 
+    raw_item_names: list[str] = []
+    seen_raw_item_names: set[str] = set()
     raw_brand_parts: list[str] = []
     raw_model_parts: list[str] = []
     aw_brand_parts: list[str] = []
@@ -1036,6 +1040,9 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
 
     def _collect_item_fields(item: dict, *, is_awarded: bool) -> None:
         item_name_val = _text_value(item.get("name"))
+        if item_name_val and item_name_val not in seen_raw_item_names:
+            seen_raw_item_names.add(item_name_val)
+            raw_item_names.append(item_name_val)
         _add_bounded_unique(item_names, seen_item_names, item_names_bytes, item_name_val)
         _add_bounded_unique(item_specs, seen_item_specs, item_specs_bytes, _text_value(item.get("spec")))
         if is_awarded:
@@ -1069,7 +1076,7 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
                 if cat.get("scheme") == "gov-procurement-catalog" and isinstance(code_val, str):
                     pcat_mapped, subj_mapped = _canon.classify_catalog_code(code_val)
                     if pcat_mapped:
-                        lot_proc_categories.add(pcat_mapped)
+                        catalog_proc_categories.add(pcat_mapped)
                     for sc_mapped in subj_mapped:
                         _add_unique(categories, seen_categories, sc_mapped)
 
@@ -1083,7 +1090,7 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
         raw_sme = _text_value(cond.get("sme_policy"))
         sme_res = _classify_sme_reserved(raw_sme)
         if sme_res is not None:
-            sme_reserved_vals.add(sme_res)
+            cond_sme_vals.add(sme_res)
         sme_val = _clean_sme_policy(raw_sme)
         if sme_val and not _is_negated_sme_policy(sme_val):
             _add_bounded_unique(sme_policies, seen_sme_policies, sme_policies_bytes, sme_val)
@@ -1131,8 +1138,8 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
                         if not isinstance(lot.get("consortium_allowed"), bool):
                             if (ca := _derive_consortium_from_text(rtext)) is not None:
                                 consortium_vals.add(ca)
-                        if (rsme := _classify_sme_reserved(rtext)) is not None and not sme_reserved_vals:
-                            sme_reserved_vals.add(rsme)
+                        if (rsme := _classify_sme_reserved(rtext)) is not None:
+                            req_sme_vals.add(rsme)
                     if req.get("kind") == "authorization" and rtext:
                         oem_req, has_sig = _canon.extract_oem_auth_required((rtext,))
                         if has_sig and oem_req:
@@ -1219,12 +1226,15 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
     if extra_identifiers:
         out["extra_identifiers"] = extra_identifiers[:64]
 
-    title_str = _text_value(fact.get("title")) or ""
+    title_str = strip_html_tags(_text_value(fact.get("title")) or "").strip()
     categories = _filter_blocked_categories(categories, title_str)
 
     raw_proc_cat = fact.get("procurement_category")
-    if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()) and len(lot_proc_categories) == 1:
-        raw_proc_cat = next(iter(lot_proc_categories))
+    if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()):
+        if len(lot_proc_categories) == 1:
+            raw_proc_cat = next(iter(lot_proc_categories))
+        elif len(catalog_proc_categories) == 1:
+            raw_proc_cat = next(iter(catalog_proc_categories))
     norm_proc_cat = _normalize_procurement_category(raw_proc_cat, title_str, categories)
     if norm_proc_cat is not None:
         out["procurement_category"] = norm_proc_cat
@@ -1233,14 +1243,15 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
         val = fact.get(key)
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()
-    ts_val = derive_trading_system(fact, source_id=source_id, procurement_category=norm_proc_cat)
-    if ts_val:
-        out["trading_system"] = ts_val
     if (
         ("method" not in out or out["method"] in ("comparison", "inquiry", "other", "direct"))
         and _EMALL_SMALL_ORDER_RE.search(title_str)
     ):
         out["method"] = "e_mall"
+    ts_fact = {**fact, "method": out["method"]} if "method" in out else fact
+    ts_val = derive_trading_system(ts_fact, source_id=source_id, procurement_category=norm_proc_cat)
+    if ts_val:
+        out["trading_system"] = ts_val
 
     categories = _filter_blocked_categories(categories, title_str, procurement_category=norm_proc_cat)
     if not categories and norm_proc_cat != "works":
@@ -1256,6 +1267,15 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
                     for ai in br.get("awarded_items") or ():
                         if isinstance(ai, dict) and (nm := _text_value(ai.get("name"))):
                             fallback_texts.append(nm)
+            for win in lot.get("winners") or ():
+                if isinstance(win, dict):
+                    for ai in win.get("awarded_items") or ():
+                        if isinstance(ai, dict) and (nm := _text_value(ai.get("name"))):
+                            fallback_texts.append(nm)
+        if isinstance(contract, dict):
+            for ci in contract.get("items") or ():
+                if isinstance(ci, dict) and (nm := _text_value(ci.get("name"))):
+                    fallback_texts.append(nm)
         fb_cats: list[str] = []
         seen_fb: set[str] = set()
         for ft in fallback_texts:
@@ -1267,7 +1287,7 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
             _MED_BRANDS = frozenset({"迈瑞", "联影", "GE医疗", "西门子医疗", "飞利浦医疗", "美敦力", "迈克生物", "新产业", "迪瑞", "卡尔史托斯"})
             probe_brands, _ = collect_canonical_brands_from_parts(
                 raw_brand_parts=raw_brand_parts,
-                item_names=item_names,
+                item_names=raw_item_names,
                 raw_model_parts=raw_model_parts,
                 is_medical=True,
             )
@@ -1322,7 +1342,7 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
             _add_bounded_unique(brands, seen_brands, brands_bytes, parent, max_item_bytes=512)
     canon_brands, canon_specs = collect_canonical_brands_from_parts(
         raw_brand_parts=raw_brand_parts,
-        item_names=item_names,
+        item_names=raw_item_names,
         raw_model_parts=raw_model_parts,
         is_medical=is_medical,
     )
@@ -1364,11 +1384,10 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
             if sv not in seen_sem_tags:
                 seen_sem_tags.add(sv)
                 merged_semantic_tags.append(sv)
-    if not evaluation_methods:
-        if any("综合评分" in t or "综合评估" in t for t in merged_semantic_tags):
-            _add_unique(evaluation_methods, seen_eval_methods, "comprehensive_scoring")
-        elif any("最低评标价" in t or "最低投标价" in t for t in merged_semantic_tags):
-            _add_unique(evaluation_methods, seen_eval_methods, "lowest_price")
+    if any("综合评分" in t or "综合评估" in t for t in merged_semantic_tags):
+        _add_unique(evaluation_methods, seen_eval_methods, "comprehensive_scoring")
+    if any("最低评标价" in t or "最低投标价" in t for t in merged_semantic_tags):
+        _add_unique(evaluation_methods, seen_eval_methods, "lowest_price")
     eff_winner_names = list(winner_names)
     if (
         fact.get("notice_type") == "single_source"
@@ -1450,8 +1469,10 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
         out["consortium_allowed"] = True if True in consortium_vals else False
     if auth_vals:
         out["authorization_required"] = True if True in auth_vals else False
-    if sme_reserved_vals:
-        out["sme_reserved"] = True if True in sme_reserved_vals else False
+    if cond_sme_vals:
+        out["sme_reserved"] = True if True in cond_sme_vals else False
+    elif req_sme_vals:
+        out["sme_reserved"] = True if True in req_sme_vals else False
 
     amounts = extract_fact_amounts_cny(fact, norm_proc_cat=norm_proc_cat)
     out.update(amounts)
@@ -1514,7 +1535,70 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
     return out
 
 
-_COLLAPSE_TITLE_STRIP_RE = re.compile(r"[\s\-—–_（）()【】\[\]、，,。.：:;；/／·•\"'“”‘’《》]+")
+def _collapse_norm_title(raw: object) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    s = strip_portal_echo_tail(s)
+    # Strip trailing notice-type suffixes using shared fingerprint pattern.
+    from miaoqia.sdk.fingerprint import _CORE_TITLE_STAGE_SUFFIX_RE
+
+    for _ in range(2):
+        nxt = _CORE_TITLE_STAGE_SUFFIX_RE.sub("", s).strip()
+        if nxt == s or len(nxt) < 4:
+            break
+        s = nxt
+    return _COLLAPSE_TITLE_STRIP_RE.sub("", s).lower()
+
+
+def _timeline_winner_keys_and_amount(m: dict) -> tuple[frozenset[str], Decimal | None]:
+    wkeys: set[str] = set()
+    for wn in m.get("winner_names") or ():
+        nk = _COLLAPSE_TITLE_STRIP_RE.sub("", str(wn or "")).lower()
+        if nk:
+            wkeys.add(nk)
+    for lot in m.get("lots") or ():
+        if not isinstance(lot, dict):
+            continue
+        for br in lot.get("bid_results") or ():
+            if isinstance(br, dict) and br.get("is_winner") is not False:
+                nm = _text_value((br.get("bidder") or {}).get("name_raw")) if isinstance(br.get("bidder"), dict) else None
+                nk = _COLLAPSE_TITLE_STRIP_RE.sub("", str(nm or "")).lower()
+                if nk:
+                    wkeys.add(nk)
+        for win in lot.get("winners") or ():
+            if isinstance(win, dict) and win.get("is_winner") is not False:
+                nm = _text_value((win.get("bidder") or {}).get("name_raw")) if isinstance(win.get("bidder"), dict) else _text_value(win.get("name_raw"))
+                nk = _COLLAPSE_TITLE_STRIP_RE.sub("", str(nm or "")).lower()
+                if nk:
+                    wkeys.add(nk)
+    if isinstance(m.get("contract"), dict) and isinstance(m["contract"].get("supplier"), dict):
+        nm = _text_value(m["contract"]["supplier"].get("name_raw"))
+        nk = _COLLAPSE_TITLE_STRIP_RE.sub("", str(nm or "")).lower()
+        if nk:
+            wkeys.add(nk)
+    aw_amt = _cny_decimal(m.get("award_amount")) or _cny_decimal(m.get("award_amount_cny"))
+    if aw_amt is None and isinstance(m.get("contract"), dict):
+        aw_amt = _cny_decimal(m["contract"].get("amount"))
+    return frozenset(wkeys), aw_amt
+
+
+def _timeline_award_notices_conflict(
+    nt: str,
+    w1: frozenset[str],
+    a1: Decimal | None,
+    w2: frozenset[str],
+    a2: Decimal | None,
+) -> bool:
+    if nt not in ("award", "contract", "candidate"):
+        return False
+    if w1 and w2 and w1.isdisjoint(w2):
+        return True
+    if a1 is not None and a2 is not None and a1 > 0 and a2 > 0:
+        hi = max(a1, a2)
+        if abs(a1 - a2) > max(Decimal("1.0"), hi * Decimal("0.005")):
+            return True
+    return False
 
 
 def collapsed_project_notice_count(members: Sequence[dict]) -> int:
@@ -1522,7 +1606,7 @@ def collapsed_project_notice_count(members: Sequence[dict]) -> int:
     if not members:
         return 1
     seen_ids: set[str] = set()
-    groups: list[tuple[str, str, str, datetime | None, bool]] = []
+    groups: list[tuple[str, str, str, datetime | None, bool, str, frozenset[str], Decimal | None]] = []
     for m in members:
         if not isinstance(m, dict):
             continue
@@ -1535,13 +1619,16 @@ def collapsed_project_notice_count(members: Sequence[dict]) -> int:
         tv = m.get("title")
         if isinstance(tv, dict):
             tv = tv.get("value")
-        norm_title = _COLLAPSE_TITLE_STRIP_RE.sub("", str(tv or "")).lower()
-        lot_sig = ""
+        norm_title = _collapse_norm_title(tv)
+        lot_keys: set[str] = set()
         m_lots = m.get("lots")
-        if isinstance(m_lots, list) and len(m_lots) == 1 and isinstance(m_lots[0], dict):
-            lk = str(m_lots[0].get("lot_key") or "").strip().lower()
-            if lk and lk not in ("1", "all"):
-                lot_sig = lk
+        if isinstance(m_lots, list):
+            for lt in m_lots:
+                if isinstance(lt, dict):
+                    lk = str(lt.get("lot_key") or "").strip().lower()
+                    if lk and lk not in ("1", "all"):
+                        lot_keys.add(lk)
+        lot_sig = "+".join(sorted(lot_keys))
         pub_raw = m.get("published_at")
         if isinstance(pub_raw, dict):
             pub_raw = pub_raw.get("value")
@@ -1553,23 +1640,26 @@ def collapsed_project_notice_count(members: Sequence[dict]) -> int:
             ts = ts.replace(tzinfo=timezone.utc)
         is_dup = bool(m.get("is_content_dup"))
         cid = str(m.get("cluster_id") or "").strip()
+        wkeys, aw_amt = _timeline_winner_keys_and_amount(m)
         matched = False
-        for g_nt, g_lot, g_title, g_ts, g_dup in groups:
+        for g_nt, g_lot, g_title, g_ts, g_dup, g_cid, g_wkeys, g_amt in groups:
             if not nt or g_nt != nt or g_lot != lot_sig:
                 continue
-            same_title = len(norm_title) >= 6 and norm_title == g_title
+            if _timeline_award_notices_conflict(nt, wkeys, aw_amt, g_wkeys, g_amt):
+                continue
+            same_title = len(norm_title) >= 4 and norm_title == g_title
             near_72h = (
                 same_title
                 and ts is not None
                 and g_ts is not None
                 and abs((ts - g_ts).total_seconds()) <= 72 * 3600
             )
-            auth_dup = (is_dup or g_dup) and (same_title or bool(cid))
+            auth_dup = (is_dup or g_dup) and (same_title or bool(cid and cid == g_cid))
             if near_72h or auth_dup:
                 matched = True
                 break
         if not matched:
-            groups.append((nt, lot_sig, norm_title, ts, is_dup))
+            groups.append((nt, lot_sig, norm_title, ts, is_dup, cid, wkeys, aw_amt))
     return max(1, len(groups))
 
 
@@ -2414,18 +2504,19 @@ def extract_notice_current(
     norm_proc_cat = _normalize_procurement_category(raw_proc_cat, title, categories)
     categories = _filter_blocked_categories(categories, title, procurement_category=norm_proc_cat)
     search_meta = extract_search_metadata_fields(fact, source_id=source_id)
-    if not categories and search_meta.get("categories"):
-        categories = list(search_meta["categories"])
+    categories = list(search_meta.get("categories") or ())
     raw_brands = search_meta.get("brands") or []
     brands_clean = list(dict.fromkeys(b.strip()[:128] for b in raw_brands if isinstance(b, str) and b.strip()))[:16]
+    eff_method = search_meta.get("method") or fact.get("method")
+    ts_fact = {**fact, "method": eff_method} if eff_method else fact
 
     return {
         "fact_id": fact["id"],
         "current_version": int(fact["version"]),
         "source_id": source_id,
         "notice_type": fact["notice_type"],
-        "trading_system": derive_trading_system(fact, source_id=source_id, procurement_category=norm_proc_cat),
-        "method": fact.get("method"),
+        "trading_system": derive_trading_system(ts_fact, source_id=source_id, procurement_category=norm_proc_cat),
+        "method": eff_method,
         "procurement_category": norm_proc_cat,
         "title": title,
         "project_code": _safe_project_code(fact.get("project_code")),

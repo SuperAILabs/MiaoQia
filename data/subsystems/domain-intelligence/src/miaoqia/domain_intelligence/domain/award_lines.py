@@ -11,6 +11,7 @@ import hashlib
 import re
 
 from miaoqia.sdk import canon as _canon
+from miaoqia.sdk.canon.orgs import _USCC_KEY_RE as _USCC_RE
 from miaoqia.sdk.fingerprint import extract_explicit_lot_key
 
 from .bidder_merge import BidderMergePolicy
@@ -45,7 +46,6 @@ from .project_lots import LotKeyCanonicalizer
 
 _CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 EV_ID_RE = re.compile(r"^ev_[0-9A-HJKMNP-TV-Z]{26}$")
-_USCC_RE = re.compile(r"^[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}$")
 _HEADER_OR_EXPERT_NOISE_RE = re.compile(
     r"^(?:(?:评标|评审)?专家\s*\d+|招标人代表\s*\d+|综合评估得分|综合评标得分|职务|岗位|姓名|投标人名称|中标人名称|中标候选人名称)$"
 )
@@ -1747,7 +1747,11 @@ def resolve_cluster_line_activity(
     *,
     excluded_sources: AbstractSet[str] = frozenset(),
 ) -> list[dict]:
-    """Deterministically set is_stage_active, is_project_active, superseded_by_line_id, and superseded_reason for a cluster."""
+    """DEPRECATED (0 production callers): legacy resolver retained only for backward-compatible unit tests.
+
+    All production write and search paths use `ProjectLedgerReducer.reduce` +
+    `apply_reduced_project_to_award_lines` in `domain/project_ledger_reducer.py`.
+    """
     if not lines:
         return []
 

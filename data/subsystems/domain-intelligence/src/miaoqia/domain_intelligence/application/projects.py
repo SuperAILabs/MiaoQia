@@ -38,6 +38,7 @@ from miaoqia.sdk.title_parser import (
     split_top_level_subproject as _split_top_level_subproject,
     strip_portal_echo_tail as _strip_portal_echo_tail,
 )
+from miaoqia.sdk.fingerprint import _LOT_PHASE_RE, _LOT_ZONE_RE
 from miaoqia.sdk.zh import parse_multi_lot_money_cny
 
 from .award_line_sync import AwardLineProjectSyncService
@@ -59,8 +60,13 @@ from ..domain.lifecycle import (
     selected_title_member as _selected_title_member,
     valid_pub_dt as _valid_pub_dt,
 )
-from ..domain.project_lots import PLACEHOLDER_LOT_NAME_RE as _PLACEHOLDER_LOT_NAME_RE, LotKeyCanonicalizer
+from ..domain.project_lots import (
+    PLACEHOLDER_LOT_NAME_RE as _PLACEHOLDER_LOT_NAME_RE,
+    LotKeyCanonicalizer,
+    _LOT_ID_RE,
+)
 from ..domain.project_lot_ledger import ProjectLotLedger
+from ..domain.project_ledger_reducer import ProjectLedgerReducer, notice_fact_to_ledger_record
 from ..domain.notice_projection import (
     _EMALL_SMALL_ORDER_RE,
     _LOT1_OR_UNIT_RAW_RE,
@@ -344,7 +350,6 @@ _is_valid_lot_name = LotKeyCanonicalizer.is_valid_lot_name
 _is_confirmed_notice_lot = LotKeyCanonicalizer.is_confirmed_notice_lot
 
 
-_REBID_TITLE_RE = re.compile(r"二次|三次|第[二三四五2-9]次|重新招标|重新采购|重招|重发|再次")
 _ACTIVE_REOPEN_TYPES = frozenset({
     "tender", "prequalification", "inquiry", "consultation",
     "negotiation", "single_source", "framework", "price_limit",
@@ -354,10 +359,7 @@ _TENDER_STAGE_TYPES = frozenset({
     "tender", "prequalification", "inquiry", "consultation",
     "negotiation", "single_source", "framework", "price_limit",
 })
-_LOT_ID_RE = re.compile(r"^lot_[0-9A-HJKMNP-TV-Z]{26}$")
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-_LOT_PHASE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)期(?![限满货刊])")
-_LOT_ZONE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)\s*片区|片区\s*([一二三四五六七八九十0-9]+)")
 
 
 def _requirement_text(req: object) -> str:
@@ -2448,6 +2450,34 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
     amend_only_lot_ids = amend_only_all if len(merged_lots) >= 2 else set()
     stage = compute_project_stage(round_main, merged_lots=merged_lots, has_prior_round=(round_idx > 0))
 
+    # Reconcile stage, budget, and award_amount against single-truth ProjectLedgerReducer over round_main.
+    ledger_records = [
+        notice_fact_to_ledger_record(
+            str(m["id"]),
+            str(m.get("source_id") or ""),
+            m,
+            observed_at=m.get("observed_at"),
+        )
+        for m in round_main
+    ]
+    reduced = ProjectLedgerReducer().reduce(project_id, ledger_records)
+    ref_dt = max((_member_order_dt(m) for m in round_main if _member_order_dt(m) is not None), default=datetime.now(timezone.utc))
+    has_future_reopen = any(
+        _member_has_future_bid_deadline(m, ref_dt)
+        for m in round_main
+        if _effective_member_type(m) in _ACTIVE_REOPEN_TYPES
+    )
+    if (
+        stage == "announced"
+        and reduced.stage in ("awarded", "contracted")
+        and not has_future_reopen
+        and not any(
+            isinstance(lt, dict) and lt.get("status") in ("open", "candidate_published")
+            for lt in merged_lots
+        )
+    ):
+        stage = reduced.stage
+
     chron = sorted(
         ordered,
         key=_notice_timeline_sort_key,
@@ -2510,7 +2540,54 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         if val is not None:
             body[field] = val
 
-    # Budget: prefer main tender/amendment notices in active round (excluding ancillary supervision when main works exist)
+    def _money_dict_from_cover(
+        cover: list[tuple[list[str], str, str]],
+        target_total: Decimal | None,
+        field_candidates: tuple[str, ...],
+    ) -> dict | None:
+        if not cover or target_total is None or target_total <= 0:
+            return None
+        by_id = {str(m["id"]): m for m in ordered}
+        parts: list[dict] = []
+        for _cov, amt_s, fid_s in cover:
+            amt_d = _cny_decimal({"value": amt_s, "currency": "CNY"})
+            if amt_d is None or amt_d <= 0:
+                continue
+            mem = by_id.get(str(fid_s))
+            matched_obj: dict | None = None
+            if mem is not None:
+                cands: list[dict] = []
+                for fld in field_candidates:
+                    if fld == "contract.amount" and isinstance(mem.get("contract"), dict):
+                        cands.append(mem["contract"].get("amount"))
+                    elif isinstance(mem.get(fld), dict):
+                        cands.append(mem[fld])
+                for lt in mem.get("lots") or ():
+                    if not isinstance(lt, dict):
+                        continue
+                    for lf in ("budget", "max_price", "award_amount"):
+                        if lf in field_candidates and isinstance(lt.get(lf), dict):
+                            cands.append(lt[lf])
+                    for br in lt.get("bid_results") or ():
+                        if isinstance(br, dict) and isinstance(br.get("price"), dict) and "award_amount" in field_candidates:
+                            cands.append(br["price"])
+                for cand in cands:
+                    if not isinstance(cand, dict):
+                        continue
+                    rep = _repair_spaced_decimal_money(cand) or cand
+                    cd = _cny_decimal(rep)
+                    if cd is not None and abs(cd - amt_d) <= max(Decimal("1"), amt_d * Decimal("0.01")):
+                        matched_obj = rep
+                        break
+            if matched_obj is not None:
+                parts.append(matched_obj)
+        if len(parts) == len(cover) and parts:
+            summed = _sum_money_dicts(parts)
+            if summed is not None:
+                return summed
+        return None
+
+    # Budget: prefer main tender/amendment notices in active round; reconcile with ProjectLedgerReducer cover.
     budget = _pick_project_budget(
         round_main,
         selected["id"],
@@ -2522,16 +2599,24 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         budget = _pick_project_budget(ord_main, selected["id"])
     if budget is None and len(ord_main) < len(ordered):
         budget = _pick_project_budget(ordered, selected["id"])
+    ledger_budget = _money_dict_from_cover(reduced.budget_cover, reduced.budget_cny, ("budget",))
+    if ledger_budget is not None and budget is not None and len(round_main) >= 2:
+        cur_b = _cny_decimal(budget)
+        led_b = _cny_decimal(ledger_budget)
+        if cur_b is not None and led_b is not None and led_b < cur_b - max(Decimal("1"), led_b * Decimal("0.01")):
+            budget = ledger_budget
     if budget is not None:
         body["budget"] = budget
 
     award_amount = _pick_project_award_amount(round_main, merged_lots)
-    if stage in ("announced", "amended", "intent"):
-        # Reopened or un-awarded project must never carry stale Round-1 winners/award_amount on open lots,
-        # while preserving confirmed awarded/contracted sibling lots on multi-lot projects.
+    if stage in ("announced", "amended", "intent", "failed", "terminated"):
+        # Reopened, un-awarded, or terminal project must never carry stale Round-1 winners/award_amount on open lots,
+        # while preserving confirmed awarded/contracted sibling lots on multi-lot non-terminal projects.
         real_lots_for_guard = [lt for lt in merged_lots if isinstance(lt, dict) and lt.get("lot_key") != "all"]
-        keep_confirmed_lots = len(real_lots_for_guard) >= 2 and any(
-            lt.get("status") in ("awarded", "contracted") for lt in real_lots_for_guard
+        keep_confirmed_lots = (
+            stage not in ("failed", "terminated")
+            and len(real_lots_for_guard) >= 2
+            and any(lt.get("status") in ("awarded", "contracted") for lt in real_lots_for_guard)
         )
         if not keep_confirmed_lots:
             award_amount = None
@@ -2539,6 +2624,13 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
             if isinstance(lot, dict) and not (keep_confirmed_lots and lot.get("status") in ("awarded", "contracted")):
                 lot.pop("winners", None)
                 lot.pop("award_amount", None)
+    elif stage != "shortlisted":
+        ledger_award = _money_dict_from_cover(reduced.award_cover, reduced.award_amount_cny, ("contract.amount", "award_amount"))
+        if ledger_award is not None:
+            cur_a = _cny_decimal(award_amount)
+            led_a = _cny_decimal(ledger_award)
+            if award_amount is None or (cur_a is not None and led_a is not None and abs(cur_a - led_a) > max(Decimal("1"), led_a * Decimal("0.01"))):
+                award_amount = ledger_award
     if award_amount is not None:
         body["award_amount"] = award_amount
 
@@ -3318,8 +3410,15 @@ def _sync_notices_current_project(
     notice_ids = list(project.get("notice_ids") or ())
     if not notice_ids:
         return
-    from ..domain.notice_projection import collapsed_project_notice_count
+    from ..domain.notice_projection import collapsed_project_notice_count, extract_search_metadata_fields
     notice_cnt = collapsed_project_notice_count(members) if members else len(notice_ids)
+    proj_union_cats: list[str] = []
+    if members:
+        cat_set: set[str] = set()
+        for mem in members:
+            if isinstance(mem, dict):
+                cat_set.update(extract_search_metadata_fields(mem).get("categories") or ())
+        proj_union_cats = sorted(cat_set)
     proj_region = resolve_cluster_finer_region(project, members or ())
     finer_proj_region = (
         proj_region
@@ -3336,6 +3435,11 @@ def _sync_notices_current_project(
             SET project_id = :pid,
                 project_stage = :stage,
                 project_notice_count = :cnt,
+                categories = CASE
+                    WHEN cardinality(categories) = 0 AND cardinality(CAST(:pcats AS text[])) > 0
+                    THEN CAST(:pcats AS text[])
+                    ELSE categories
+                END,
                 region_code = CASE
                     WHEN CAST(:preg AS text) IS NOT NULL
                          AND region_code IS NOT NULL
@@ -3348,7 +3452,7 @@ def _sync_notices_current_project(
                 END
             WHERE fact_id = ANY(:ids)
         """),
-        {"pid": project_id, "stage": project["stage"], "cnt": notice_cnt, "ids": notice_ids, "preg": finer_proj_region},
+        {"pid": project_id, "stage": project["stage"], "cnt": notice_cnt, "ids": notice_ids, "preg": finer_proj_region, "pcats": proj_union_cats},
     )
     AwardLineProjectSyncService.sync_project_metadata_for_notices(
         conn,

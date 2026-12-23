@@ -6,7 +6,9 @@ from decimal import Decimal
 
 from sqlalchemy import Connection, text
 
+from ..domain.lifecycle import stage_from_notice_type
 from ..domain.notice_projection import extract_notice_current
+from ..domain.project_ledger_reducer import PROJECTION_RULE_VER
 
 
 def upsert_proc_notice_current(
@@ -27,17 +29,22 @@ def upsert_proc_notice_current(
         portal_published_on=portal_published_on,
         first_observed_at=first_observed_at,
     )
+    projected["notice_stage"] = stage_from_notice_type(
+        projected.get("notice_type"),
+        title=projected.get("title") or "",
+    )
+    projected["projection_rule_ver"] = PROJECTION_RULE_VER
     op = "<=" if force else "<"
     conn.execute(
         text(f"""
             INSERT INTO dom_proc_notices_current (
-                fact_id, current_version, source_id, notice_type, trading_system, method,
+                fact_id, current_version, source_id, notice_type, notice_stage, projection_rule_ver, trading_system, method,
                 procurement_category, title, project_code, project_id, project_stage, buyer_name, buyer_uscc,
                 winner_names, winner_usccs, categories, brands, region_code, budget_cny, award_amount_cny,
                 candidate_rank1_amount_cny, published_at, published_at_source, published_at_estimated,
                 first_observed_at, bid_submission_at, observed_at, recorded_at
             ) VALUES (
-                :fact_id, :current_version, :source_id, :notice_type, :trading_system, :method,
+                :fact_id, :current_version, :source_id, :notice_type, :notice_stage, :projection_rule_ver, :trading_system, :method,
                 :procurement_category, :title, :project_code, :project_id, :project_stage, :buyer_name, :buyer_uscc,
                 :winner_names, :winner_usccs, :categories, :brands, :region_code, :budget_cny, :award_amount_cny,
                 :candidate_rank1_amount_cny, :published_at, :published_at_source, :published_at_estimated,
@@ -47,6 +54,8 @@ def upsert_proc_notice_current(
                 current_version      = EXCLUDED.current_version,
                 source_id            = EXCLUDED.source_id,
                 notice_type          = EXCLUDED.notice_type,
+                notice_stage         = EXCLUDED.notice_stage,
+                projection_rule_ver  = EXCLUDED.projection_rule_ver,
                 trading_system       = EXCLUDED.trading_system,
                 method               = EXCLUDED.method,
                 procurement_category = EXCLUDED.procurement_category,
@@ -62,7 +71,10 @@ def upsert_proc_notice_current(
                 buyer_uscc           = EXCLUDED.buyer_uscc,
                 winner_names         = EXCLUDED.winner_names,
                 winner_usccs         = EXCLUDED.winner_usccs,
-                categories           = EXCLUDED.categories,
+                categories           = CASE
+                    WHEN cardinality(EXCLUDED.categories) > 0 THEN EXCLUDED.categories
+                    ELSE dom_proc_notices_current.categories
+                END,
                 brands               = EXCLUDED.brands,
                 region_code          = CASE
                     WHEN COALESCE(EXCLUDED.project_id, dom_proc_notices_current.project_id) IS NOT NULL

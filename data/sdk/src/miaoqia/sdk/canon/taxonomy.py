@@ -1007,7 +1007,11 @@ def is_epc_material_goods_title(title: str | None) -> bool:
             if nl >= 0:
                 after = after[:nl]
             after_stripped = re.sub(r"^\s*[（(][^）)\n]{1,20}[）)]\s*", "", after)
-            if mat in ("物资", "材料") and re.match(r"^\s*[（(][^）)\n]{1,20}[）)]\s*(?:采购|招标|供应|供货|集采|中标|成交|结果|$)", after):
+            has_leading_paren_spec = after_stripped != after
+            if has_leading_paren_spec and _contains_any(after[: len(after) - len(after_stripped)], ("施工", "安装", "工程", "维保", "维修")):
+                pos = idx + len(mat)
+                continue
+            if mat in ("物资", "材料") and has_leading_paren_spec and re.match(r"^\s*(?:采购|招标|供应|供货|集采|中标|成交|结果|$)", after_stripped):
                 tail = t[idx + len(mat) :]
                 if not any(dt in tail for dt in rules.epc_material_disqualify_tails):
                     return True

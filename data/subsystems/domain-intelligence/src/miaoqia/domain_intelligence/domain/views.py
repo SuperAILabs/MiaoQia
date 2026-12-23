@@ -15,6 +15,7 @@ import re
 
 from miaoqia.sdk import canon as _canon
 
+from .project_lots import _LOT_ID_RE
 from .notice_projection import (
     MAX_CNY_AMOUNT,
     _LOT1_OR_UNIT_RAW_RE,
@@ -45,11 +46,16 @@ DOMAIN = "INF-PROC"
 _LIFECYCLE_WATCH_NOTICE_TYPES = frozenset({"contract", "termination", "failure", "acceptance"})
 
 _CAT_CODE_RE = re.compile(r"^CAT-[A-Z0-9-]{1,60}$")
-_LOT_ID_RE = re.compile(r"^lot_[0-9A-HJKMNP-TV-Z]{26}$")
 _PP_ID_RE = re.compile(r"^pp_[0-9A-HJKMNP-TV-Z]{26}$")
-_REGION_6_RE = re.compile(r"^[0-9]{6}$")
 _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 _AMOUNT_VAL_RE = re.compile(r"^[0-9]+(?:\.[0-9]{1,2})?$")
+
+
+def _is_region_6(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    s = value.strip()
+    return len(s) == 6 and s.isascii() and s.isdigit()
 
 _OPPORTUNITY_NOTICE_MAP: dict[str, tuple[str, str]] = {
     "intent": ("intent", "tendering.notice.published.v1"),
@@ -457,7 +463,7 @@ def lot_opportunity_units(fact: dict, project_context: dict | None = None) -> li
         if isinstance(method, str) and method.strip():
             fields["method"] = method.strip()
         loc_code = (fact.get("location") or {}).get("code") if isinstance(fact.get("location"), dict) else None
-        if isinstance(loc_code, str) and _REGION_6_RE.match(loc_code.strip()):
+        if _is_region_6(loc_code):
             loc_code = loc_code.strip()
             fields["location"] = loc_code
         else:
@@ -770,7 +776,7 @@ def notice_watch_units(fact: dict, project_context: dict | None = None) -> list[
         project_id = fact["project_id"]
 
     loc_code = (fact.get("location") or {}).get("code") if isinstance(fact.get("location"), dict) else None
-    loc_code = loc_code.strip() if isinstance(loc_code, str) and _REGION_6_RE.match(loc_code.strip()) else None
+    loc_code = loc_code.strip() if _is_region_6(loc_code) else None
     notice_title = (_text_value(fact.get("title")) or "").strip()
 
     fields: dict = {"notice_type": notice_type, "stage": stage}

@@ -21,7 +21,11 @@ from ..domain.award_lines import (
     _split_dec,
     extract_award_brand_lines,
     extract_award_lines,
-    resolve_cluster_line_activity,
+)
+from ..domain.project_ledger_reducer import (
+    ProjectLedgerReducer,
+    apply_reduced_project_to_award_lines,
+    notice_fact_to_ledger_record,
 )
 from ..domain.brand_attribution import resolve_exact_brands_for_winner
 from ..domain.clustering import project_stage_rank
@@ -1270,7 +1274,35 @@ class Projection:
                                 for r in cluster_lines
                                 if str(r.get("source_id") or "") not in approved
                             }
-                            resolved_cl = resolve_cluster_line_activity(
+                            cl_fids = sorted({str(r["fact_id"]) for r in cluster_lines if r.get("fact_id")})
+                            cl_content_rows = conn.execute(
+                                text("""
+                                    SELECT df.id AS fact_id, df.source_id, dv.content,
+                                           cur.first_observed_at AS observed_at,
+                                           k.source_tier
+                                    FROM dom_facts df
+                                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                                    LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = df.id
+                                    LEFT JOIN dom_notice_canonical_keys k ON k.fact_id = df.id
+                                    WHERE df.id = ANY(:fids)
+                                """),
+                                {"fids": cl_fids},
+                            ).mappings().all() if cl_fids else ()
+                            cl_ledger = [
+                                notice_fact_to_ledger_record(
+                                    str(cr["fact_id"]),
+                                    str(cr["source_id"] or ""),
+                                    cr["content"],
+                                    source_tier=int(cr.get("source_tier") or 3),
+                                    observed_at=cr.get("observed_at"),
+                                )
+                                for cr in cl_content_rows
+                                if isinstance(cr.get("content"), dict)
+                                and str(cr["source_id"] or "") not in unapproved_in_cl
+                            ]
+                            cl_reduced = ProjectLedgerReducer().reduce(al_cid, cl_ledger)
+                            resolved_cl = apply_reduced_project_to_award_lines(
+                                cl_reduced,
                                 [dict(r) for r in cluster_lines],
                                 excluded_sources=unapproved_in_cl,
                             )
@@ -1330,12 +1362,22 @@ class Projection:
                         raw_cl: list[dict] = []
                         raw_br_by_fid: dict[str, list[dict]] = {}
                         unapproved_fb: set[str] = set()
+                        fb_ledger: list[dict] = []
                         for mr in fb_members_by_cluster[fb_cid]:
                             m_fid = str(mr["fact_id"])
                             m_src = str(mr["source_id"])
                             if m_src not in approved:
                                 unapproved_fb.add(m_src)
                             m_doc = mr["content"]
+                            if isinstance(m_doc, dict) and m_src not in unapproved_fb:
+                                fb_ledger.append(
+                                    notice_fact_to_ledger_record(
+                                        m_fid,
+                                        m_src,
+                                        m_doc,
+                                        observed_at=mr.get("cur_first_observed_at"),
+                                    )
+                                )
                             m_line_fact = _line_fact_with_defaults(m_doc, mr.get("cur_published_at"))
                             m_lines = extract_award_lines(
                                 m_line_fact,
@@ -1358,7 +1400,12 @@ class Projection:
                                 first_observed_at=mr.get("cur_first_observed_at"),
                                 published_at_override=mr.get("cur_published_at"),
                             )
-                        res_cl = resolve_cluster_line_activity(raw_cl, excluded_sources=unapproved_fb)
+                        fb_reduced = ProjectLedgerReducer().reduce(fb_cid, fb_ledger)
+                        res_cl = apply_reduced_project_to_award_lines(
+                            fb_reduced,
+                            raw_cl,
+                            excluded_sources=unapproved_fb,
+                        )
                         fb_stage = _cluster_stage_from_award_lines(
                             res_cl,
                             approved,
@@ -1575,7 +1622,18 @@ class Projection:
                         first_observed_at=(current_notice.get("first_observed_at") if isinstance(current_notice, dict) else None),
                         published_at_override=(current_notice.get("published_at") if isinstance(current_notice, dict) else None),
                     )
-                    fact_lines = resolve_cluster_line_activity(raw_lines)
+                    s_reduced = ProjectLedgerReducer().reduce(
+                        eff_cl_id,
+                        [
+                            notice_fact_to_ledger_record(
+                                str(fact_id),
+                                str(src_id),
+                                line_fact,
+                                observed_at=(current_notice.get("first_observed_at") if isinstance(current_notice, dict) else None),
+                            )
+                        ],
+                    )
+                    fact_lines = apply_reduced_project_to_award_lines(s_reduced, raw_lines)
                     raw_brand_lines = extract_award_brand_lines(
                         line_fact,
                         source_id=src_id,

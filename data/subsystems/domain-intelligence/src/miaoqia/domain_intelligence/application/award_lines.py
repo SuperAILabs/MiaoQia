@@ -18,7 +18,12 @@ from .source_catalog import load_default_excluded_sources as _load_default_exclu
 from ..domain.award_lines import (
     extract_award_brand_lines,
     extract_award_lines,
-    resolve_cluster_line_activity,
+)
+from ..domain.project_ledger_reducer import (
+    PROJECTION_RULE_VER,
+    ProjectLedgerReducer,
+    apply_reduced_project_to_award_lines,
+    notice_fact_to_ledger_record,
 )
 
 
@@ -34,7 +39,8 @@ _INSERT_AWARD_LINE_SQL = text("""
         method, trading_system, project_stage,
         budget_cny, max_price_cny, lot_amount_cny, full_lot_award_cny,
         pro_rata_amount_cny, effective_amount_cny, candidate_rank1_amount_cny,
-        allocation_method, winner_evidence_ref, amount_evidence_ref, brand_evidence_ref,
+        allocation_method, attribution_scope, projection_rule_ver,
+        winner_evidence_ref, amount_evidence_ref, brand_evidence_ref,
         published_at, observed_at, rights_tags
     ) VALUES (
         :line_id, :fact_id, :fact_version, :source_id, :notice_type, :project_id, :cluster_id,
@@ -47,7 +53,8 @@ _INSERT_AWARD_LINE_SQL = text("""
         :method, :trading_system, :project_stage,
         :budget_cny, :max_price_cny, :lot_amount_cny, :full_lot_award_cny,
         :pro_rata_amount_cny, :effective_amount_cny, :candidate_rank1_amount_cny,
-        :allocation_method, :winner_evidence_ref, :amount_evidence_ref, :brand_evidence_ref,
+        :allocation_method, :attribution_scope, :projection_rule_ver,
+        :winner_evidence_ref, :amount_evidence_ref, :brand_evidence_ref,
         :published_at, :observed_at, :rights_tags
     )
 """)
@@ -57,14 +64,16 @@ _INSERT_BRAND_LINE_SQL = text("""
         line_id, fact_id, fact_version, source_id, notice_type, project_id, cluster_id,
         is_content_dup, lot_key_norm, stage, stage_rank,
         is_stage_active, is_project_active, is_budget_active,
-        brand, attribution_basis, buyer_org_id, winner_org_ids,
+        brand, attribution_basis, attribution_scope, projection_rule_ver,
+        buyer_org_id, winner_org_ids,
         budget_cny, max_price_cny, award_amount_cny, effective_amount_cny, candidate_rank1_amount_cny,
         brand_evidence_ref, published_at, observed_at, rights_tags
     ) VALUES (
         :line_id, :fact_id, :fact_version, :source_id, :notice_type, :project_id, :cluster_id,
         :is_content_dup, :lot_key_norm, :stage, :stage_rank,
         :is_stage_active, :is_project_active, :is_budget_active,
-        :brand, :attribution_basis, :buyer_org_id, :winner_org_ids,
+        :brand, :attribution_basis, :attribution_scope, :projection_rule_ver,
+        :buyer_org_id, :winner_org_ids,
         :budget_cny, :max_price_cny, :award_amount_cny, :effective_amount_cny, :candidate_rank1_amount_cny,
         :brand_evidence_ref, :published_at, :observed_at, :rights_tags
     )
@@ -97,22 +106,22 @@ def recompute_cluster_award_lines(
                    a.lot_key_norm, a.lot_name, a.stage, a.stage_rank,
                    a.is_stage_active, a.is_project_active, a.is_budget_active,
                    a.superseded_by_line_id, a.superseded_reason,
-                   a.winner_name, a.is_lead, a.budget_cny, a.max_price_cny,
-                   a.lot_amount_cny, a.pro_rata_amount_cny, a.effective_amount_cny, a.published_at,
-                   a.amount_evidence_ref, a.item_name, a.model_spec,
+                   a.winner_name, a.winner_uscc, a.winner_org_id, a.consortium_size, a.is_lead,
+                   a.budget_cny, a.max_price_cny,
+                   a.lot_amount_cny, a.full_lot_award_cny, a.pro_rata_amount_cny, a.effective_amount_cny,
+                   a.allocation_method, a.attribution_scope, a.projection_rule_ver,
+                   a.published_at, a.amount_evidence_ref, a.item_name, a.model_spec,
                    n.title, n.first_observed_at AS observed_at, n.bid_submission_at,
-                   (
-                       SELECT MAX(d->'at'->>'value')
-                       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN dv.content->'lots' ELSE '[]'::jsonb END) l,
-                            jsonb_array_elements(CASE WHEN jsonb_typeof(l->'deadlines') = 'array' THEN l->'deadlines' ELSE '[]'::jsonb END) d
-                       WHERE d->>'type' IN ('doc_obtain_end', 'bid_submission', 'bid_opening')
-                   ) AS doc_obtain_end_at,
+                   dv.content AS fact_content,
+                   k.source_tier AS source_tier,
                    jsonb_array_length(COALESCE(dv.content->'lots', '[]'::jsonb)) AS fact_lot_count
             FROM dom_award_lines a
             LEFT JOIN dom_proc_notices_current n ON n.fact_id = a.fact_id
+            LEFT JOIN dom_notice_canonical_keys k ON k.fact_id = a.fact_id
             LEFT JOIN dom_facts df ON df.id = a.fact_id
             LEFT JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
             WHERE a.cluster_id = :cid
+            ORDER BY a.line_id COLLATE "C" ASC
         """),
         {"cid": cluster_id},
     ).mappings().all()
@@ -120,7 +129,93 @@ def recompute_cluster_award_lines(
         return 0
     eff_excluded = _load_default_excluded_sources() if excluded_sources is None else frozenset(excluded_sources)
     raw_lines = [dict(r) for r in rows]
-    resolved = resolve_cluster_line_activity(raw_lines, excluded_sources=eff_excluded)
+
+    # Build eligible deduplicated ledger records from cluster member contents (fallback to raw_lines' facts).
+    ledger_by_fid: dict[str, dict] = {}
+    dup_by_fid: dict[str, bool] = {}
+    src_by_fid: dict[str, str] = {}
+    for r in raw_lines:
+        fid_s = str(r["fact_id"])
+        src_s = str(r.get("source_id") or "")
+        src_by_fid[fid_s] = src_s
+        dup_by_fid[fid_s] = bool(r.get("is_content_dup"))
+        if fid_s in ledger_by_fid or (eff_excluded and src_s in eff_excluded):
+            continue
+        content = r.get("fact_content")
+        if isinstance(content, dict):
+            ledger_by_fid[fid_s] = notice_fact_to_ledger_record(
+                fid_s,
+                src_s,
+                content,
+                source_tier=int(r.get("source_tier") or 3),
+                observed_at=r.get("observed_at"),
+            )
+    # Also include non-retracted cluster members that may have zero award lines (e.g. tender/failure/termination).
+    extra_members = conn.execute(
+        text("""
+            SELECT m.fact_id, m.source_id, m.is_content_dup,
+                   k.source_tier, cur.first_observed_at AS observed_at,
+                   dv.content AS fact_content
+            FROM dom_project_cluster_members m
+            JOIN dom_facts df ON df.id = m.fact_id
+            JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+            LEFT JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
+            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+            WHERE m.cluster_id = :cid
+              AND NOT EXISTS (
+                  SELECT 1 FROM dom_fact_retractions fr
+                  WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+              )
+        """),
+        {"cid": cluster_id},
+    ).mappings().all()
+    for em in extra_members:
+        fid_s = str(em["fact_id"])
+        src_s = str(em.get("source_id") or "")
+        src_by_fid.setdefault(fid_s, src_s)
+        dup_by_fid.setdefault(fid_s, bool(em.get("is_content_dup")))
+        if fid_s in ledger_by_fid or (eff_excluded and src_s in eff_excluded):
+            continue
+        if isinstance(em.get("fact_content"), dict):
+            ledger_by_fid[fid_s] = notice_fact_to_ledger_record(
+                fid_s,
+                src_s,
+                em["fact_content"],
+                source_tier=int(em.get("source_tier") or 3),
+                observed_at=em.get("observed_at"),
+            )
+
+    # Filter content_dup records unless no non-dup record exists for that notice_type
+    # OR the tender notice is strictly later than a failure/termination notice (Round-2 failover).
+    from ..domain.typed_project_codes import parse_dt_utc as _parse_dt_utc
+
+    max_term_dt = max(
+        (
+            dt
+            for rec in ledger_by_fid.values()
+            if str(rec.get("nt") or "") in ("failure", "termination")
+            and (dt := _parse_dt_utc(rec.get("pub"))) is not None
+        ),
+        default=None,
+    )
+    non_dup_nts = {
+        str(rec.get("nt") or "")
+        for fid_s, rec in ledger_by_fid.items()
+        if not dup_by_fid.get(fid_s, False)
+    }
+    ledger_records = [
+        rec
+        for fid_s, rec in ledger_by_fid.items()
+        if not dup_by_fid.get(fid_s, False)
+        or str(rec.get("nt") or "") not in non_dup_nts
+        or (
+            max_term_dt is not None
+            and str(rec.get("nt") or "") in ("tender", "inquiry", "consultation", "negotiation")
+            and (_parse_dt_utc(rec.get("pub")) is not None and _parse_dt_utc(rec.get("pub")) > max_term_dt)
+        )
+    ]
+    reduced = ProjectLedgerReducer().reduce(cluster_id, ledger_records)
+    resolved = apply_reduced_project_to_award_lines(reduced, raw_lines, excluded_sources=eff_excluded)
     by_lid = {r["line_id"]: r for r in raw_lines}
 
     lids: list[str] = []
@@ -131,9 +226,21 @@ def recompute_cluster_award_lines(
     dups: list[bool] = []
     sup_bys: list[str | None] = []
     sup_reasons: list[str | None] = []
+    full_lots: list[object] = []
+    pro_ratas: list[object] = []
+    eff_amts: list[object] = []
+    alloc_methods: list[str | None] = []
+    attr_scopes: list[str] = []
+    rule_vers: list[str] = []
     for upd in resolved:
         orig = by_lid[upd["line_id"]]
         new_lk = str(upd.get("lot_key_norm") or "1")[:256]
+        new_fl = upd.get("full_lot_award_cny")
+        new_pr = upd.get("pro_rata_amount_cny")
+        new_eff = upd.get("effective_amount_cny")
+        new_am = upd.get("allocation_method")
+        new_as = str(upd.get("attribution_scope") or "lot_exact")
+        new_rv = str(upd.get("projection_rule_ver") or PROJECTION_RULE_VER)
         if (
             str(orig.get("lot_key_norm") or "1") != new_lk
             or bool(orig["is_content_dup"]) != bool(upd["is_content_dup"])
@@ -142,6 +249,12 @@ def recompute_cluster_award_lines(
             or bool(orig["is_budget_active"]) != bool(upd["is_budget_active"])
             or orig["superseded_by_line_id"] != upd["superseded_by_line_id"]
             or orig["superseded_reason"] != upd["superseded_reason"]
+            or orig.get("full_lot_award_cny") != new_fl
+            or orig.get("pro_rata_amount_cny") != new_pr
+            or orig.get("effective_amount_cny") != new_eff
+            or orig.get("allocation_method") != new_am
+            or str(orig.get("attribution_scope") or "lot_exact") != new_as
+            or orig.get("projection_rule_ver") != new_rv
         ):
             lids.append(str(upd["line_id"]))
             lks.append(new_lk)
@@ -151,6 +264,12 @@ def recompute_cluster_award_lines(
             dups.append(bool(upd["is_content_dup"]))
             sup_bys.append(upd["superseded_by_line_id"])
             sup_reasons.append(upd["superseded_reason"])
+            full_lots.append(new_fl)
+            pro_ratas.append(new_pr)
+            eff_amts.append(new_eff)
+            alloc_methods.append(new_am)
+            attr_scopes.append(new_as)
+            rule_vers.append(new_rv)
 
     if lids:
         conn.execute(
@@ -163,6 +282,12 @@ def recompute_cluster_award_lines(
                     is_budget_active = u.ba,
                     superseded_by_line_id = u.sup_by,
                     superseded_reason = u.sup_reason,
+                    full_lot_award_cny = u.full_lot,
+                    pro_rata_amount_cny = u.pro_rata,
+                    effective_amount_cny = u.eff_amt,
+                    allocation_method = u.alloc_method,
+                    attribution_scope = u.attr_scope,
+                    projection_rule_ver = u.rule_ver,
                     updated_at = now()
                 FROM unnest(
                     CAST(:lids AS text[]),
@@ -172,8 +297,14 @@ def recompute_cluster_award_lines(
                     CAST(:pas AS boolean[]),
                     CAST(:bas AS boolean[]),
                     CAST(:sup_bys AS text[]),
-                    CAST(:sup_reasons AS text[])
-                ) AS u(lid, lot_key_norm, is_dup, sa, pa, ba, sup_by, sup_reason)
+                    CAST(:sup_reasons AS text[]),
+                    CAST(:full_lots AS numeric[]),
+                    CAST(:pro_ratas AS numeric[]),
+                    CAST(:eff_amts AS numeric[]),
+                    CAST(:alloc_methods AS text[]),
+                    CAST(:attr_scopes AS text[]),
+                    CAST(:rule_vers AS text[])
+                ) AS u(lid, lot_key_norm, is_dup, sa, pa, ba, sup_by, sup_reason, full_lot, pro_rata, eff_amt, alloc_method, attr_scope, rule_ver)
                 WHERE t.line_id = u.lid
             """),
             {
@@ -185,6 +316,12 @@ def recompute_cluster_award_lines(
                 "bas": bas,
                 "sup_bys": sup_bys,
                 "sup_reasons": sup_reasons,
+                "full_lots": full_lots,
+                "pro_ratas": pro_ratas,
+                "eff_amts": eff_amts,
+                "alloc_methods": alloc_methods,
+                "attr_scopes": attr_scopes,
+                "rule_vers": rule_vers,
             },
         )
 
@@ -282,16 +419,38 @@ def recompute_cluster_award_lines(
                 SELECT b2.line_id,
                        COALESCE(la.sa, fa.sa) AS sa,
                        COALESCE(la.pa, fa.pa) AS pa,
-                       COALESCE(la.ba, fa.ba) AS ba
+                       COALESCE(la.ba, fa.ba) AS ba,
+                       COALESCE(la.attr_scope, fa.attr_scope, 'lot_exact') AS attr_scope
                 FROM dom_award_brand_lines b2
-                JOIN fact_agg fa ON fa.fact_id = b2.fact_id
-                LEFT JOIN lot_agg la ON la.fact_id = b2.fact_id AND la.lot_key_norm = b2.lot_key_norm
+                JOIN (
+                    SELECT fact_id,
+                           bool_or(is_stage_active) AS sa,
+                           bool_or(is_project_active) AS pa,
+                           bool_or(is_budget_active) AS ba,
+                           CASE WHEN bool_or(attribution_scope = 'project_envelope') THEN 'project_envelope' ELSE 'lot_exact' END AS attr_scope
+                    FROM dom_award_lines
+                    WHERE cluster_id = :cid
+                    GROUP BY fact_id
+                ) fa ON fa.fact_id = b2.fact_id
+                LEFT JOIN (
+                    SELECT fact_id,
+                           lot_key_norm,
+                           bool_or(is_stage_active) AS sa,
+                           bool_or(is_project_active) AS pa,
+                           bool_or(is_budget_active) AS ba,
+                           CASE WHEN bool_or(attribution_scope = 'project_envelope') THEN 'project_envelope' ELSE 'lot_exact' END AS attr_scope
+                    FROM dom_award_lines
+                    WHERE cluster_id = :cid
+                    GROUP BY fact_id, lot_key_norm
+                ) la ON la.fact_id = b2.fact_id AND la.lot_key_norm = b2.lot_key_norm
                 WHERE b2.cluster_id = :cid
             )
             UPDATE dom_award_brand_lines AS b
             SET is_stage_active = r.sa,
                 is_project_active = r.pa,
                 is_budget_active = r.ba,
+                attribution_scope = r.attr_scope,
+                projection_rule_ver = :rule_ver,
                 updated_at = now()
             FROM resolved r
             WHERE b.line_id = r.line_id
@@ -299,10 +458,42 @@ def recompute_cluster_award_lines(
                   b.is_stage_active IS DISTINCT FROM r.sa
                   OR b.is_project_active IS DISTINCT FROM r.pa
                   OR b.is_budget_active IS DISTINCT FROM r.ba
+                  OR b.attribution_scope IS DISTINCT FROM r.attr_scope
+                  OR b.projection_rule_ver IS DISTINCT FROM :rule_ver
               )
         """),
-        {"cid": cluster_id},
+        {"cid": cluster_id, "rule_ver": PROJECTION_RULE_VER},
     )
+    if ledger_records:
+        conn.execute(
+            text("""
+                UPDATE dom_project_clusters
+                SET cluster_stage = :stg, updated_at = now()
+                WHERE cluster_id = :cid
+                  AND cluster_stage IS DISTINCT FROM :stg
+            """),
+            {"cid": cluster_id, "stg": reduced.stage},
+        )
+        conn.execute(
+            text("""
+                UPDATE dom_proc_notices_current c
+                SET project_stage = :stg
+                FROM dom_project_cluster_members m
+                WHERE m.cluster_id = :cid
+                  AND c.fact_id = m.fact_id
+                  AND c.project_stage IS DISTINCT FROM :stg
+            """),
+            {"cid": cluster_id, "stg": reduced.stage},
+        )
+        conn.execute(
+            text("""
+                UPDATE dom_award_lines
+                SET project_stage = :stg, updated_at = now()
+                WHERE cluster_id = :cid
+                  AND project_stage IS DISTINCT FROM :stg
+            """),
+            {"cid": cluster_id, "stg": reduced.stage},
+        )
     recompute_cluster_quote_state(conn, cluster_id)
     return len(lids)
 
@@ -392,7 +583,14 @@ def sync_award_lines_for_notice(
 
     conn.execute(text("DELETE FROM dom_award_lines WHERE fact_id = :fid"), {"fid": fact_id})
     for row in lines:
-        conn.execute(_INSERT_AWARD_LINE_SQL, row)
+        conn.execute(
+            _INSERT_AWARD_LINE_SQL,
+            {
+                **row,
+                "attribution_scope": row.get("attribution_scope") or "lot_exact",
+                "projection_rule_ver": row.get("projection_rule_ver") or PROJECTION_RULE_VER,
+            },
+        )
 
     brand_rows = extract_award_brand_lines(
         fact_in,
@@ -407,7 +605,14 @@ def sync_award_lines_for_notice(
     )
     conn.execute(text("DELETE FROM dom_award_brand_lines WHERE fact_id = :fid"), {"fid": fact_id})
     for brow in brand_rows:
-        conn.execute(_INSERT_BRAND_LINE_SQL, brow)
+        conn.execute(
+            _INSERT_BRAND_LINE_SQL,
+            {
+                **brow,
+                "attribution_scope": brow.get("attribution_scope") or "lot_exact",
+                "projection_rule_ver": brow.get("projection_rule_ver") or PROJECTION_RULE_VER,
+            },
+        )
     brand_lines_written = len(brand_rows)
 
     quotes_written = sync_body_item_quotes_for_notice(

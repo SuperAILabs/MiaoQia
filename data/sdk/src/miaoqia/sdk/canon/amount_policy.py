@@ -77,14 +77,24 @@ def is_macro_total_investment_context(
 
 
 _SPECIALTY_SUBPACKAGE_RE = re.compile(
-    r"(?:电梯|幕墙|智能化|消防|景观|绿化|装饰|装修|精装|暖通|机电|智能化|亮化|弱电|门窗|钢结构|防水|桩基|土石方|监理|造价|检测|勘察|设计)"
+    r"(?:电梯|幕墙|智能化|消防|景观|绿化|装饰|装修|精装|暖通|机电|亮化|弱电|门窗|钢结构|防水|桩基|土石方|监理|造价|检测|勘察|设计)"
     r"(?:分包|专业分包|专业工程|工程|施工|采购|标段|标包|包)"
+)
+_WHOLE_PROJECT_EPC_EXEMPT_TOKENS = (
+    "EPC", "EPCO", "工程总承包", "施工总承包",
+    "设计-施工总承包", "设计—施工总承包", "设计/施工总承包", "设计、施工总承包", "设计施工总承包",
+    "设计-采购-施工", "设计—采购—施工", "设计/采购/施工", "设计、采购、施工", "设计采购施工",
 )
 
 
 def is_specialty_subpackage_title(title: str | None) -> bool:
     """Return True when title describes a specialty subpackage whose notice should not inherit parent total capex."""
     if not isinstance(title, str) or not title.strip():
+        return False
+    if is_pure_ancillary_title(title):
+        return True
+    has_explicit_subpkg = ("分包" in title) or ("专业分包" in title)
+    if not has_explicit_subpkg and any(tok in title or tok in title.upper() for tok in _WHOLE_PROJECT_EPC_EXEMPT_TOKENS):
         return False
     return bool(_SPECIALTY_SUBPACKAGE_RE.search(title))
 
