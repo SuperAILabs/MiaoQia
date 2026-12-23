@@ -354,3 +354,71 @@ def test_w45b_unlabelled_award_vs_lot2_retender_and_same_day_multilot_term():
     res_sl = {r["line_id"]: r for r in resolve_cluster_line_activity(sl_rows, excluded_sources=frozenset())}
     assert res_sl["l_c1"]["is_project_active"] is False
     assert res_sl["l_tm"]["is_project_active"] is True
+
+
+def test_w45b_all_failed_award_sole_live_lot_reopen_and_cjk_hyphen_lots():
+    from miaoqia.domain_intelligence.domain.lifecycle import compute_project_stage
+    from miaoqia.sdk.fingerprint import extract_explicit_lot_key
+
+    # 1) All-failed award-typed result notice -> stage='failed' (pp_01MAGBBJRZXZSK33SP0KMMMVTQ shape)
+    aw_all_failed = {
+        "id": "ntc_01W45B000000000000000021",
+        "notice_type": "award",
+        "title": {"value": "大功率激光手术系统等医疗设备结果公告（采购包2、3）"},
+        "published_at": {"value": "2026-12-18T08:00:00Z"},
+        "observed_at": "2026-12-18T09:00:00Z",
+        "lots": [
+            {"lot_key": "2", "ending": {"ending_type": "failed_bid"}},
+            {"lot_key": "3", "ending": {"ending_type": "failed_bid"}},
+        ],
+    }
+    assert compute_project_stage([aw_all_failed], merged_lots=[{"lot_key": "2", "status": "failed"}, {"lot_key": "3", "status": "failed"}]) == "failed"
+
+    # 2) Lot 1 awarded + Lot 2 failed + unlabelled Lot 1 future-deadline rebid -> announced (pp_01M9G470P70K5XFYACYZRF40QA shape)
+    t_init = {
+        "id": "ntc_01W45B000000000000000031",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某中心储备地块看管服务-竞争性磋商公告"},
+        "published_at": {"value": "2026-12-08T08:00:00Z"},
+        "observed_at": "2026-12-08T09:00:00Z",
+        "lots": [{"lot_key": "1"}, {"lot_key": "2"}],
+    }
+    a_lot1 = {
+        "id": "ntc_01W45B000000000000000032",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某中心储备地块看管服务-竞争性磋商成交公告"},
+        "published_at": {"value": "2026-12-20T08:00:00Z"},
+        "observed_at": "2026-12-20T09:00:00Z",
+        "lots": [{"lot_key": "1", "bid_results": [{"is_winner": True, "stage": "award", "bidder": {"name_raw": "甲公司"}}]}],
+    }
+    f_lot2 = {
+        "id": "ntc_01W45B000000000000000033",
+        "version": 1,
+        "notice_type": "failure",
+        "title": {"value": "某中心储备地块看管服务-废标公告"},
+        "published_at": {"value": "2026-12-20T08:00:00Z"},
+        "observed_at": "2026-12-20T09:00:00Z",
+        "lots": [{"lot_key": "2"}],
+    }
+    t_reopen = {
+        "id": "ntc_01W45B000000000000000034",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某中心储备地块看管服务-竞争性磋商公告"},
+        "published_at": {"value": "2026-12-21T08:00:00Z"},
+        "observed_at": "2026-12-21T09:00:00Z",
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2027-01-04T01:30:00Z"}}]}],
+    }
+    body_reopen = _build_project_body([t_init, a_lot1, f_lot2, t_reopen], "pp_01W45B000000000000000099")
+    assert body_reopen["stage"] == "announced"
+    st_map = {l["lot_key"]: l["status"] for l in body_reopen["lots"]}
+    assert st_map["1"] == "open" and st_map["2"] == "failed"
+
+    # 3) CJK-preceded hyphen lot tags (-1包 / -2包 / -3包), rejecting ASCII GZC-1包 & -1包装
+    assert extract_explicit_lot_key("保定市第二医院医疗设备采购项目-1包（二次 ）招标公告") == "seg:1"
+    assert extract_explicit_lot_key("保定市第二医院医疗设备采购项目-2包（三次）招标公告") == "seg:2"
+    assert extract_explicit_lot_key("保定市第二医院医疗设备采购项目-3包中标公告") == "seg:3"
+    assert extract_explicit_lot_key("某项目GZC-1包中标公告") is None
+    assert extract_explicit_lot_key("某食品采购项目-1包装中标公告") is None

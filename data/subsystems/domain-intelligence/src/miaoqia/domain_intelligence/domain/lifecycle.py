@@ -629,6 +629,8 @@ def compute_project_stage(
         if award_brs and all(br.get("result_kind") == "framework_shortlist" for br in award_brs):
             return "shortlisted"
         real_lots = [l for l in (merged_lots or ()) if isinstance(l, dict) and l.get("lot_key") != "all"]
+        if real_lots and all(l.get("status") in ("terminated", "failed") for l in real_lots):
+            return "terminated" if any(l.get("status") == "terminated" for l in real_lots) else "failed"
         if len(real_lots) >= 2:
             lot_statuses = {l.get("status") for l in real_lots}
             has_all_awarded = any(

@@ -1441,6 +1441,24 @@ def _collect_group_project_lots(round_members: list[dict], project_id: str, roun
                             is_flattened_default_award=is_flat_def_s,
                         )
                         continue
+            if (
+                m_type in _TENDER_STAGE_TYPES
+                and norm_key in _UNPARTITIONED_LOT_KEYS
+                and disc is None
+                and "k:1" in grouped
+                and len(grouped) >= 2
+                and all(
+                    _derive_lot_status(touching[gk], grouped[gk].get("ending")) in ("failed", "terminated")
+                    for gk in grouped
+                    if gk != "k:1"
+                )
+            ):
+                _merge_lot_member_fields(
+                    grouped["k:1"], touching["k:1"], m, l,
+                    shared_member_budgets=shared_member_budgets,
+                    member_disc=disc,
+                )
+                continue
             if not _is_confirmed_notice_lot(l, 1):
                 unconfirmed_single_lots.append((m, l))
                 continue

@@ -20,8 +20,12 @@ from sqlalchemy import Connection, text
 from sqlalchemy.engine import make_url
 
 from miaoqia.acquisition.application import sources as acq_sources
-from miaoqia.domain_intelligence.domain.lifecycle import compute_project_stage
+from miaoqia.domain_intelligence.domain.lifecycle import (
+    ProjectLifecycleRoundResolver,
+    compute_project_stage,
+)
 from miaoqia.kernel import db
+from miaoqia.sdk.fingerprint import extract_explicit_lot_key
 from miaoqia.sdk.canon import (
     classify_brand,
     clean_org_name,
@@ -316,7 +320,15 @@ def find_stuck_award_announced_projects(
                 if len(named_terminal) >= 2
                 else raw_lots
             )
-            computed = compute_project_stage(members, merged_lots=cleaned_lots)
+            _, round_members = ProjectLifecycleRoundResolver.split_active_round_for(
+                members,
+                extract_lot_disc=lambda m: extract_explicit_lot_key(
+                    ((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else None,
+                    None,
+                    None,
+                ),
+            )
+            computed = compute_project_stage(round_members, merged_lots=cleaned_lots)
             if computed in ("awarded", "contracted"):
                 title_obj = pr.title if isinstance(pr.title, dict) else {}
                 stuck.append({
