@@ -662,6 +662,32 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
                     if len(orphan_head_refs) < 20:
                         orphan_head_refs.append(f"overlay:{m}")
 
+    with dom_db.tx() as dom_conn:
+        dom_conn.execute(text("SET TRANSACTION READ ONLY"))
+        boq_phantom_count = int(
+            dom_conn.execute(
+                text("""
+                    SELECT count(*)
+                    FROM dom_proc_notices_current c
+                    JOIN dom_facts f ON f.id = c.fact_id
+                    WHERE f.source_key LIKE 'boq:%'
+                """)
+            ).scalar_one()
+        )
+        boq_phantom_notices = [
+            str(r[0])
+            for r in dom_conn.execute(
+                text("""
+                    SELECT c.fact_id
+                    FROM dom_proc_notices_current c
+                    JOIN dom_facts f ON f.id = c.fact_id
+                    WHERE f.source_key LIKE 'boq:%'
+                    ORDER BY c.fact_id ASC
+                    LIMIT 25
+                """)
+            ).all()
+        ]
+
     passed = (
         not orphan_ev_refs
         and not orphan_snapshots
@@ -677,6 +703,7 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
         and not orphan_award_item_quote_snps
         and not orphan_overlay_evs
         and not orphan_head_refs
+        and boq_phantom_count == 0
     )
     return {
         "id": "INV-01",
@@ -709,6 +736,7 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
             "orphan_evd_revision_ev_count": len(orphan_rev_evs),
             "live_observations": int(total_live),
             "live_source_url_ratio": source_url_ratio,
+            "boq_phantom_notices_count": boq_phantom_count,
         },
         "samples": {
             "orphan_ev_refs": orphan_ev_refs,
@@ -725,6 +753,7 @@ def check_inv01_evidence_integrity(dom_db, evd_db, *, batch_size: int = BATCH_SI
             "orphan_evd_rev_evs": orphan_rev_evs,
             "orphan_overlay_evs": orphan_overlay_evs,
             "orphan_head_refs": orphan_head_refs,
+            "boq_phantom_notices": boq_phantom_notices,
         },
     }
 

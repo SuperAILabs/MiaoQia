@@ -547,7 +547,11 @@ def run_micro_arbitration_v3(
     base_ctx = reqctx.get() or reqctx.service(NAME)
 
     if not target_sids and cap > 0:
-        where_src = "WHERE s.source_id = :source_id" if src_filter else ""
+        where_src = (
+            "WHERE s.source_key NOT LIKE 'boq:%' AND COALESCE(s.pipeline_version, '') NOT LIKE 'boq.att%' AND s.source_id = :source_id"
+            if src_filter
+            else "WHERE s.source_key NOT LIKE 'boq:%' AND COALESCE(s.pipeline_version, '') NOT LIKE 'boq.att%'"
+        )
         sql_params: dict[str, Any] = {"cap": cap}
         if src_filter:
             sql_params["source_id"] = src_filter
@@ -672,6 +676,8 @@ def run_micro_arbitration_v3(
                     {"sid": sid},
                 ).mappings().first()
                 if snap is None:
+                    return
+                if str(snap.get("source_key") or "").startswith("boq:") or str(snap.get("pipeline_version") or "").startswith("boq.att"):
                     return
                 rule_rev = conn.execute(
                     text("""

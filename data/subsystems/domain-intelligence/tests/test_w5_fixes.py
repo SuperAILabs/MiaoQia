@@ -367,3 +367,92 @@ def test_w5_contract_notice_prefers_award_amount_over_doubled_contract_amount():
     assert entry["_contract_amts"][0][0]["value"] == "5677519.76"
     assert entry["_contract_amts"][0][1] == Decimal("5677519.76")
     assert entry["_winners"][0]["price"]["value"] == "5677519.76"
+
+
+def test_w5_5_boq_snapshot_excluded_from_replay_and_cleaning_sql(monkeypatch):
+    import pathlib
+    import pytest
+    from miaoqia.evidence.application import cleaning
+
+    class _DummyCtx:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    class _DummyDB:
+        def tx(self):
+            return _DummyCtx()
+
+    monkeypatch.setattr(
+        cleaning,
+        "_load_snapshot_context",
+        lambda _conn, sid: {
+            "snapshot": {
+                "id": sid,
+                "source_id": "sjtu-cg",
+                "source_key": "boq:abc123",
+                "document_ref": "normalized/boq.att/1.0.0/x.json",
+                "media_type": "application/pdf",
+                "rights_tags": ["public:sjtu-cg"],
+                "observed_at": datetime(2026, 12, 20, tzinfo=timezone.utc),
+                "pipeline_version": "boq.att@1.0.0",
+            },
+            "latest_revision": None,
+            "latest_rule_revision": None,
+            "attachments": [],
+        },
+    )
+    with pytest.raises(ValueError, match="auxiliary BoQ attachment snapshot"):
+        cleaning.replay_snapshot(_DummyDB(), None, "packs", snapshot_id="snp_01TESTBOQ00000000000000000")
+
+    cleaning_src = pathlib.Path(cleaning.__file__).read_text()
+    assert cleaning_src.count("source_key NOT LIKE 'boq:%'") >= 5
+    assert cleaning_src.count("NOT LIKE 'boq.att%'") >= 5
+
+    ovl_src = (pathlib.Path(cleaning.__file__).parent / "overlay_composer.py").read_text()
+    assert "source_key NOT LIKE 'boq:%'" in ovl_src
+    assert "NOT LIKE 'boq.att%'" in ovl_src
+    assert "startswith(\"boq.att\")" in ovl_src
+
+
+def test_w5_5_pause_notice_ignores_boilerplate_termination_heading():
+    from miaoqia_pack_procurement.extractors.amendment_notice import AmendmentNoticeExtractor
+    from miaoqia_pack_procurement.extractors.termination_notice import TerminationNoticeExtractor
+
+    pause_doc = Document({
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "滦南县水利局滦南县2026年农村供水水质检测项目（第六次）竞争性谈判暂停公告"},
+            {"index": 1, "kind": "paragraph", "text": "二、项目终止的原因"},
+            {"index": 2, "kind": "paragraph", "text": "采购人采购需求发生变化，现暂停本次采购活动，待后续重新开展采购活动时将发布采购公告。"},
+        ]
+    })
+    assert TerminationNoticeExtractor().applies(pause_doc, {}) is False
+    assert AmendmentNoticeExtractor().applies(pause_doc, {}) is True
+
+    real_term_doc = Document({
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "某项目竞争性谈判暂停及变更公告"},
+            {"index": 1, "kind": "paragraph", "text": "二、项目终止的原因"},
+            {"index": 2, "kind": "paragraph", "text": "有效投标人不足三家，本项目终止。"},
+        ]
+    })
+    assert TerminationNoticeExtractor().applies(real_term_doc, {}) is True
+
+
+def test_w5_5_inv01_checks_boq_phantom_notices():
+    import pathlib
+
+    inv_path = (
+        pathlib.Path(__file__).resolve().parents[3]
+        / "runtimes"
+        / "data"
+        / "src"
+        / "miaoqia"
+        / "runtime_data"
+        / "invariant_gate.py"
+    )
+    src = inv_path.read_text()
+    assert "boq_phantom_notices_count" in src
+    assert "f.source_key LIKE 'boq:%'" in src
+    assert "and boq_phantom_count == 0" in src

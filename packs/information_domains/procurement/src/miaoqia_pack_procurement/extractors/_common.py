@@ -577,9 +577,19 @@ def is_unit_rate_price(
 
 def has_strong_body_termination(doc: Document) -> tuple[str, Span] | None:
     """Detect unambiguous termination/void/failed-bid declarations in amendment-titled notices."""
-    for b in doc.blocks:
-        if b["kind"] == "table":
+    head_text = ""
+    for hb in doc.blocks:
+        if hb["kind"] == "table":
             continue
+        t = (hb.get("text") or "").strip()
+        if t:
+            head_text = t.splitlines()[0].strip()
+            break
+    is_pause_titled = ("暂停" in head_text) and not any(
+        w in head_text for w in ("终止", "废标", "流标", "作废", "取消", "失败")
+    )
+    non_table_blocks = [b for b in doc.blocks if b["kind"] != "table"]
+    for pos, b in enumerate(non_table_blocks):
         text = b.get("text", "")
         if text.lstrip().startswith(("历史附件", "附件")):
             break
@@ -590,6 +600,18 @@ def has_strong_body_termination(doc: Document) -> tuple[str, Span] | None:
                 continue
             for ending_kind, pat in BODY_TERMINATION_PATTERNS:
                 if m := pat.search(line):
+                    if (
+                        is_pause_titled
+                        and pat is BODY_TERMINATION_PATTERNS[0][1]
+                        and "的原因" in m.group(0)
+                        and "更正事项" not in m.group(0)
+                        and "变更事项" not in m.group(0)
+                    ):
+                        reason_tail = text[offset_base + m.end() :]
+                        if pos + 1 < len(non_table_blocks):
+                            reason_tail = f"{reason_tail}\n{non_table_blocks[pos + 1].get('text', '')}"
+                        if not any(w in reason_tail for w in ("终止", "废标", "流标", "作废", "失败")):
+                            continue
                     start = offset_base + m.start()
                     end = offset_base + m.end()
                     return ending_kind, unit.span(start, end)

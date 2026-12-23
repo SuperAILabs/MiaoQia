@@ -243,6 +243,8 @@ def reextract_legacy_snapshots(
                             s.media_type, s.pipeline_version, s.rights_tags, s.observed_at, s.published_on
                         FROM evd_snapshots s
                         WHERE (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
+                          AND s.source_key NOT LIKE 'boq:%'
+                          AND COALESCE(s.pipeline_version, '') NOT LIKE 'boq.att%'
                         ORDER BY s.source_id, s.source_key, s.seq DESC
                     )
                     SELECT l.id, l.source_id, l.source_key, l.artifact_ref, l.document_ref,
@@ -391,6 +393,8 @@ def reextract_rule_upgrades(
                             WHERE CAST(:sids AS text[]) IS NOT NULL
                               AND (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
                               AND s.id = ANY(CAST(:sids AS text[]))
+                              AND s.source_key NOT LIKE 'boq:%'
+                              AND COALESCE(s.pipeline_version, '') NOT LIKE 'boq.att%'
                             UNION ALL
                             SELECT d.id, d.source_id, d.source_key, d.document_ref,
                                    d.media_type, d.rights_tags, d.observed_at, d.pipeline_version
@@ -401,6 +405,8 @@ def reextract_rule_upgrades(
                                 FROM evd_snapshots s
                                 WHERE CAST(:sids AS text[]) IS NULL
                                   AND (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
+                                  AND s.source_key NOT LIKE 'boq:%'
+                                  AND COALESCE(s.pipeline_version, '') NOT LIKE 'boq.att%'
                                 ORDER BY s.source_id, s.source_key, s.seq DESC
                             ) d
                         ),
@@ -1215,6 +1221,8 @@ def _claim_candidates(
                             FROM evd_snapshots s
                             WHERE (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
                               AND (CAST(:snapshot_ids AS text[]) IS NULL OR s.id = ANY(CAST(:snapshot_ids AS text[])))
+                              AND s.source_key NOT LIKE 'boq:%'
+                              AND COALESCE(s.pipeline_version, '') NOT LIKE 'boq.att%'
                             ORDER BY s.source_id, s.source_key, s.seq DESC
                         ),
                         latest_revisions AS (
@@ -2183,6 +2191,8 @@ def cleaning_stats(database: db.Database, *, legacy_pipeline: str = LEGACY_PIPEL
                 WITH latest AS (
                     SELECT DISTINCT ON (source_id, source_key) id, pipeline_version
                     FROM evd_snapshots
+                    WHERE source_key NOT LIKE 'boq:%'
+                      AND COALESCE(pipeline_version, '') NOT LIKE 'boq.att%'
                     ORDER BY source_id, source_key, seq DESC
                 )
                 SELECT count(*) FROM latest WHERE pipeline_version = :legacy
@@ -2313,7 +2323,7 @@ def _next_available_cleaner_version(conn: Connection, snap_id: str, base_version
 def _load_snapshot_context(conn: Connection, snapshot_id: str) -> dict[str, Any]:
     snap = conn.execute(
         text("""
-            SELECT id, source_id, source_key, document_ref, media_type, rights_tags, observed_at
+            SELECT id, source_id, source_key, document_ref, media_type, rights_tags, observed_at, pipeline_version
             FROM evd_snapshots
             WHERE id = :s
         """),
@@ -2352,6 +2362,7 @@ def _load_snapshot_context(conn: Connection, snapshot_id: str) -> dict[str, Any]
             "media_type": str(snap[4]),
             "rights_tags": list(snap[5] or []),
             "observed_at": snap[6],
+            "pipeline_version": str(snap[7] or ""),
         },
         "latest_revision": latest_rev,
         "latest_rule_revision": latest_rule_rev,
@@ -2493,6 +2504,8 @@ def replay_snapshot(
     with reqctx.use(reqctx.service(NAME)), database.tx() as conn:
         ctx = _load_snapshot_context(conn, snapshot_id)
     snap = ctx["snapshot"]
+    if str(snap.get("source_key") or "").startswith("boq:") or str(snap.get("pipeline_version") or "").startswith("boq.att"):
+        raise ValueError(f"auxiliary BoQ attachment snapshot cannot be replayed as a notice: {snapshot_id}")
 
     pipeline = Pipeline(store, packs.load(packs_dir))
     rule_summary = reextract_rule_upgrades(
