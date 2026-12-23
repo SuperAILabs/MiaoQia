@@ -18,6 +18,7 @@ from miaoqia.kernel import ids, outbox, payloads
 from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.derivation import fingerprint
 from miaoqia.sdk.fingerprint import (
+    _LOT_SEG_PATTERNS,
     ALPHANUM_LOT_CODE_RE,
     ProjectCodeEntropyAndCoherencePolicy,
     classify_project_scope,
@@ -355,12 +356,6 @@ _TENDER_STAGE_TYPES = frozenset({
 })
 _LOT_ID_RE = re.compile(r"^lot_[0-9A-HJKMNP-TV-Z]{26}$")
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-_LOT_SEG_PATTERNS = (
-    re.compile(r"第\s*([一二三四五六七八九十0-9]+)\s*(?:采购包|合同包|品目包|子包|标段|标包|分包|包件|标项|包)"),
-    re.compile(r"(?<![总承打包A-Za-z0-9])(?:采购包|合同包|品目包|子包|标段|标包|分包|包件|标项|(?<![总承打])包)\s*([0-9A-Za-z一二三四五六七八九十]+)"),
-    re.compile(r"[（(]\s*([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:采购包|合同包|品目包|子包|标段?|包)\s*[）)]"),
-    re.compile(r"(?<![一二三四五六七八九十0-9A-Za-z总承打_-])([一二三四五六七八九十0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*(?:采购包|合同包|品目包|子包|标段|标包|包(?![装括含退换修服务期]))"),
-)
 _LOT_PHASE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)期(?![限满货刊])")
 _LOT_ZONE_RE = re.compile(r"(?:第\s*)?([一二三四五六七八九十0-9]+)\s*片区|片区\s*([一二三四五六七八九十0-9]+)")
 
