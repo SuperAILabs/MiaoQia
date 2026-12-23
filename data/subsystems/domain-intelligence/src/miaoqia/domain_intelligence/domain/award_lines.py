@@ -2159,6 +2159,37 @@ def resolve_cluster_line_activity(
                         stage_rep_bucket_by_row.pop(str(r["line_id"]), None)
                     stage_winners_by_bucket.pop(bk, None)
 
+            # Pass A2: Single-winner unlabelled umbrella bucket ('1::w:*' with no explicit Lot-1 tag)
+            # that duplicates an explicit non-'1' lot bucket's exact (winner, amount).
+            explicit_lot_by_sig: dict[tuple[str, Decimal], tuple[str, str]] = {}
+            for bkey, (_wfid, wrows) in stage_winners_by_bucket.items():
+                if bkey == "1" or bkey.startswith("1::"):
+                    continue
+                lrs = [r for r in wrows if r.get("is_lead", True) and r.get("winner_name") and _row_amt(r) > 0]
+                if len(lrs) == 1:
+                    esig = (_norm_w(lrs[0].get("winner_name")), _row_amt(lrs[0]))
+                    explicit_lot_by_sig.setdefault(esig, (bkey, str(lrs[0]["line_id"])))
+            if explicit_lot_by_sig:
+                for bkey in sorted(list(stage_winners_by_bucket.keys())):
+                    if not bkey.startswith("1::w:"):
+                        continue
+                    _wfid, wrows = stage_winners_by_bucket[bkey]
+                    if any(_is_explicit_lot1_name(r.get("lot_name")) for r in wrows):
+                        continue
+                    if any(extract_explicit_lot_key(str(r.get("title") or ""), None, None) == "1" for r in wrows):
+                        continue
+                    lrs = [r for r in wrows if r.get("is_lead", True) and r.get("winner_name") and _row_amt(r) > 0]
+                    if len(lrs) == 1:
+                        esig = (_norm_w(lrs[0].get("winner_name")), _row_amt(lrs[0]))
+                        if esig in explicit_lot_by_sig:
+                            _win_bk, win_rep_lid = explicit_lot_by_sig[esig]
+                            for r in wrows:
+                                r["is_stage_active"] = False
+                                r["superseded_reason"] = "same_stage_duplicate"
+                                r["superseded_by_line_id"] = win_rep_lid
+                                stage_rep_bucket_by_row.pop(str(r["line_id"]), None)
+                            stage_winners_by_bucket.pop(bkey, None)
+
             # Pass B: Collapsed-summary bucket ('1' / '1::...') overlapping >=2 explicit lot (winner, amount) pairs
             # owned by other fact_ids. Preserves any unique Lot-1 winner row not covered by other fact_ids.
             if len(stage_winners_by_bucket) >= 2:

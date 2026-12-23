@@ -777,12 +777,20 @@ def elect_cluster_representatives(
         _stage_rank_for_member(m) == "awarded" for m in approved
     ) and any(_stage_rank_for_member(m) in ("terminated", "failed") for m in approved):
         def _member_has_lot_scope(m: dict) -> bool:
-            if m.get("lot0_key") or m.get("lot0_name"):
+            l0k = str(m.get("lot0_key") or "").strip().lower()
+            if l0k and l0k not in ("1", "0", "all", "default", "unpartitioned"):
                 return True
-            t = str(m.get("title") or "")
+            l0n = str(m.get("lot0_name") or "").strip()
+            if l0n and any(tok in l0n for tok in ("包", "标段", "标包", "分包")):
+                return True
+            t = str(m.get("member_title") or m.get("title") or "").strip()
             if "部分" in t and any(k in t for k in ("流标", "废标", "终止", "失败")):
                 return True
-            return extract_explicit_lot_key(t, None, None) is not None
+            if extract_explicit_lot_key(t, None, None) is not None:
+                return True
+            return any(tok in t for tok in ("第", "包", "标段", "标包")) and any(
+                k in t for k in ("流标", "废标", "终止", "失败")
+            ) and ("包" in t or "标段" in t or "标包" in t)
 
         award_members = [m for m in approved if _stage_rank_for_member(m) == "awarded"]
         end_members = [m for m in approved if _stage_rank_for_member(m) in ("terminated", "failed")]
