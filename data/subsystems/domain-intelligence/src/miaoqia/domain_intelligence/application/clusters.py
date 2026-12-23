@@ -43,7 +43,9 @@ from ..domain.project_ledger_reducer import (
     parse_lot_ref,
 )
 from ..domain.typed_project_codes import (
+    CodeClass,
     bridge_by_investment_approval_code,
+    classify_code,
     extract_notice_code_profile,
     partition_cluster_by_typed_codes,
 )
@@ -1731,9 +1733,15 @@ def _find_conflicting_clusters(conn: Connection, *, batch_size: int = 200) -> li
             if rec.get("code_norm"):
                 c_norm, c_base, sub_tok, is_he = normalize_project_code(rec["code_norm"])
                 if c_norm:
+                    c_cls = classify_code(rec["code_norm"], is_contract_field=False)
                     rec["code_norm"] = c_norm
-                    rec["code_base_norm"] = c_base
-                    rec["code_high_entropy"] = bool(is_he and not is_ndrc_approval_code(c_norm))
+                    rec["code_base_norm"] = c_cls.stem if (c_cls.code_class == CodeClass.STATUTORY_TENDER_CODE and c_cls.stem) else c_base
+                    rec["code_high_entropy"] = bool(
+                        is_he
+                        and c_cls.code_class == CodeClass.STATUTORY_TENDER_CODE
+                        and len(str(rec["code_base_norm"] or "")) <= 48
+                        and not is_ndrc_approval_code(c_norm)
+                    )
                     if rec.get("subproject_token") is None and sub_tok is not None:
                         rec["subproject_token"] = sub_tok
             raw_title = rec.get("raw_title")
@@ -1802,7 +1810,37 @@ def _find_conflicting_clusters(conn: Connection, *, batch_size: int = 200) -> li
                 "same_source_repeated_award_table",
             )
             if any(str(m.get("match_rule") or "") in dual_code_mirror_rules for m in members):
-                continue
+                core_titles = [
+                    str(m.get("core_title_norm") or "").strip()
+                    for m in members
+                    if str(m.get("core_title_norm") or "").strip()
+                ]
+                titles_coherent = bool(core_titles) and (
+                    len(set(core_titles)) == 1
+                    or all(
+                        dice_3gram(core_titles[i], core_titles[j]) >= 0.85
+                        for i in range(len(core_titles))
+                        for j in range(i + 1, len(core_titles))
+                    )
+                )
+                has_dual_stem_bridge = False
+                for m in members:
+                    content = m.get("fact_content")
+                    if isinstance(content, dict):
+                        prof = extract_notice_code_profile(
+                            notice_fact_to_ledger_record(
+                                str(m["fact_id"]),
+                                str(m.get("source_id") or ""),
+                                content,
+                                source_tier=int(m.get("source_tier") or 3),
+                                observed_at=m.get("observed_at"),
+                            )
+                        )
+                        if len(prof.statutory_stems) >= 2:
+                            has_dual_stem_bridge = True
+                            break
+                if titles_coherent or has_dual_stem_bridge:
+                    continue
 
             typed_recs = []
             for m in members:

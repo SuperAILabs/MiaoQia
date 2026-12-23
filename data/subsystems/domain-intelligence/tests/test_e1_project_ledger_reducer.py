@@ -297,3 +297,164 @@ def test_recompute_cluster_award_lines_fetches_jsonb_once_per_fact_real_pg(plane
             {"cid": cid},
         ).scalars().all()
         assert vers == [PROJECTION_RULE_VER]
+
+
+def test_law01_law02_law04_law08_and_canonical_key_guards():
+    from miaoqia.domain_intelligence.domain.clustering import build_canonical_key_record
+    from miaoqia.domain_intelligence.domain.project_ledger_reducer import _default_org_key
+
+    # LAW-02: _default_org_key strips 非联合体 / (成员方...) annotations
+    assert _default_org_key("广西宏煜建筑工程有限公司非联合体") == _default_org_key("广西宏煜建筑工程有限公司")
+    assert _default_org_key("中国建筑科学研究院有限公司(成员方:中化地质江苏岩土工程有限公司)") == _default_org_key("中国建筑科学研究院有限公司")
+    assert _default_org_key("上海市建筑装饰工程集团有限公司成员方：徐州市工业设备安装有限责任公司") == _default_org_key("上海市建筑装饰工程集团有限公司")
+
+    # LAW-02: Phase C2b does not split identical-amount awards with prefix-overlapping winner names
+    red = ProjectLedgerReducer()
+    r_c2b = red.reduce("pcl_c2b", [
+        {"fid": "a1", "sid": "s1", "nt": "award", "t": "某施工项目结果公告", "pub": "2026-11-01T00:00:00Z",
+         "lots": [{"k": "1", "aw": "10000000", "br": [{"b": {"n": "某建设集团股份有限公司非联合体"}, "p": "10000000", "iw": True, "st": "award"}]}]},
+        {"fid": "a2", "sid": "s2", "nt": "award", "t": "某施工项目结果公告", "pub": "2026-11-02T00:00:00Z",
+         "lots": [{"k": "1", "aw": "10000000", "br": [{"b": {"n": "某建设集团股份有限公司"}, "p": "10000000", "iw": True, "st": "award"}]}]},
+    ])
+    assert r_c2b.award_amount_cny == Decimal("10000000.00")
+
+    # LAW-01: partial contract suppresses same winner_org_id award row while keeping co-winner award active
+    r_l1 = red.reduce("pcl_l1", [
+        {"fid": "aw", "sid": "s1", "nt": "award", "t": "测绘项目结果", "pub": "2026-11-01T00:00:00Z",
+         "lots": [{"k": "1", "aw": "300000", "br": [
+             {"b": {"n": "公司甲"}, "p": "150000", "iw": True, "st": "award"},
+             {"b": {"n": "公司乙"}, "p": "150000", "iw": True, "st": "award"},
+         ]}]},
+        {"fid": "ct", "sid": "s1", "nt": "contract", "t": "测绘项目合同", "pub": "2026-11-10T00:00:00Z",
+         "ctr": {"amt": "150000", "sup": {"n": "公司甲"}}},
+    ])
+    raw_l1 = [
+        {"line_id": "awl_1", "fact_id": "aw", "source_id": "s1", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "winner_org_id": "org_A", "winner_name": "公司甲", "pro_rata_amount_cny": Decimal("150000"), "effective_amount_cny": Decimal("150000"), "full_lot_award_cny": Decimal("300000"), "is_content_dup": False, "published_at": "2026-11-01T00:00:00Z"},
+        {"line_id": "awl_2", "fact_id": "aw", "source_id": "s1", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "winner_org_id": "org_B", "winner_name": "公司乙", "pro_rata_amount_cny": Decimal("150000"), "effective_amount_cny": Decimal("150000"), "full_lot_award_cny": Decimal("300000"), "is_content_dup": False, "published_at": "2026-11-01T00:00:00Z"},
+        {"line_id": "awl_3", "fact_id": "ct", "source_id": "s1", "notice_type": "contract", "stage": "contract", "lot_key_norm": "1", "winner_org_id": "org_A", "winner_name": "公司甲", "pro_rata_amount_cny": Decimal("150000"), "effective_amount_cny": Decimal("150000"), "full_lot_award_cny": Decimal("150000"), "is_content_dup": False, "published_at": "2026-11-10T00:00:00Z"},
+    ]
+    out_l1 = {x["line_id"]: x for x in apply_reduced_project_to_award_lines(r_l1, raw_l1)}
+    assert out_l1["awl_1"]["is_project_active"] is False
+    assert out_l1["awl_2"]["is_project_active"] is True
+    assert out_l1["awl_3"]["is_project_active"] is True
+    # Also verify LAW-01 post-activation guard when both award & contract lines enter active_winner_lines
+    from miaoqia.domain_intelligence.domain.project_ledger_reducer import ReducedProject
+    rp_both = ReducedProject(
+        cluster_id="pcl_l1_s",
+        member_fids=["aw", "ct"],
+        atomic_basis=["L1"],
+        stage="contracted",
+        budget_cny=None,
+        max_price_cny=None,
+        award_amount_cny=Decimal("300000.00"),
+        lot_statuses={"L1": "contracted"},
+        active_winner_lines=[
+            {"fid": "aw", "lk": "L1", "stage": "award", "wk": "name:公司甲别名", "wn": "公司甲别名", "uscc": None, "lead": True, "csz": 1, "fl": "300000.00", "pr": "150000.00", "am": "equal_split"},
+            {"fid": "aw", "lk": "L1", "stage": "award", "wk": "name:公司乙", "wn": "公司乙", "uscc": None, "lead": True, "csz": 1, "fl": "300000.00", "pr": "150000.00", "am": "equal_split"},
+            {"fid": "ct", "lk": "L1", "stage": "contract", "wk": "name:公司甲", "wn": "公司甲", "uscc": None, "lead": True, "csz": 1, "fl": "150000.00", "pr": "150000.00", "am": "lot_total"},
+        ],
+        budget_cover=[],
+        max_price_cover=[],
+        award_cover=[],
+    )
+    raw_l1_split = [
+        {"line_id": "awl_1", "fact_id": "aw", "source_id": "s1", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "winner_org_id": "org_A", "winner_name": "公司甲别名", "pro_rata_amount_cny": Decimal("150000"), "effective_amount_cny": Decimal("150000"), "full_lot_award_cny": Decimal("300000"), "is_content_dup": False, "published_at": "2026-11-01T00:00:00Z"},
+        {"line_id": "awl_2", "fact_id": "aw", "source_id": "s1", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "winner_org_id": "org_B", "winner_name": "公司乙", "pro_rata_amount_cny": Decimal("150000"), "effective_amount_cny": Decimal("150000"), "full_lot_award_cny": Decimal("300000"), "is_content_dup": False, "published_at": "2026-11-01T00:00:00Z"},
+        {"line_id": "awl_3", "fact_id": "ct", "source_id": "s1", "notice_type": "contract", "stage": "contract", "lot_key_norm": "1", "winner_org_id": "org_A", "winner_name": "公司甲", "pro_rata_amount_cny": Decimal("150000"), "effective_amount_cny": Decimal("150000"), "full_lot_award_cny": Decimal("150000"), "is_content_dup": False, "published_at": "2026-11-10T00:00:00Z"},
+    ]
+    out_l1_s = {x["line_id"]: x for x in apply_reduced_project_to_award_lines(rp_both, raw_l1_split)}
+    assert out_l1_s["awl_1"]["is_project_active"] is False
+    assert out_l1_s["awl_1"]["superseded_by_line_id"] == "awl_3"
+    assert out_l1_s["awl_2"]["is_project_active"] is True
+    assert out_l1_s["awl_3"]["is_project_active"] is True
+
+    # LAW-04: resolved winner_org_id dedup prevents duplicate active winner lines on same (fact_id, lot_key_norm)
+    r_l4 = red.reduce("pcl_l4", [
+        {"fid": "aw4", "sid": "s1", "nt": "award", "t": "监测项目", "pub": "2026-11-01T00:00:00Z",
+         "lots": [{"k": "1", "aw": "200000", "br": [
+             {"b": {"n": "广东旭诚科技有限公司"}, "p": "100000", "iw": True, "st": "award"},
+             {"b": {"n": "广东旭诚科技有限公司(分部)"}, "p": "100000", "iw": True, "st": "award"},
+         ]}]},
+    ])
+    raw_l4 = [
+        {"line_id": "awl_4a", "fact_id": "aw4", "source_id": "s1", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "winner_org_id": "org_X", "winner_name": "广东旭诚科技有限公司", "pro_rata_amount_cny": Decimal("100000"), "effective_amount_cny": Decimal("100000"), "full_lot_award_cny": Decimal("200000"), "is_content_dup": False, "published_at": "2026-11-01T00:00:00Z"},
+        {"line_id": "awl_4b", "fact_id": "aw4", "source_id": "s1", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "winner_org_id": "org_X", "winner_name": "广东旭诚科技有限公司(分部)", "pro_rata_amount_cny": Decimal("100000"), "effective_amount_cny": Decimal("100000"), "full_lot_award_cny": Decimal("200000"), "is_content_dup": False, "published_at": "2026-11-01T00:00:00Z"},
+    ]
+    out_l4 = apply_reduced_project_to_award_lines(r_l4, raw_l4)
+    assert sum(1 for x in out_l4 if x["is_project_active"]) == 1
+
+    # LAW-08: two budget_cover items resolving to the same activated lot_key_norm keep at most 1 is_budget_active
+    r_l8 = red.reduce("pcl_l8", [
+        {"fid": "t1", "sid": "s1", "nt": "tender", "t": "设备采购", "pub": "2026-11-01T00:00:00Z", "b": "1000000", "lots": [{"k": "1", "b": "1000000"}]},
+        {"fid": "t2", "sid": "s1", "nt": "tender", "t": "设备采购", "pub": "2026-11-02T00:00:00Z", "b": "1200000", "lots": [{"k": "2", "b": "1200000"}]},
+    ])
+    raw_l8 = [
+        {"line_id": "awl_8a", "fact_id": "t1", "source_id": "s1", "notice_type": "tender", "stage": "tender", "lot_key_norm": "1", "budget_cny": Decimal("1000000"), "is_content_dup": False, "published_at": "2026-11-01T00:00:00Z"},
+        {"line_id": "awl_8b", "fact_id": "t2", "source_id": "s1", "notice_type": "tender", "stage": "tender", "lot_key_norm": "1", "budget_cny": Decimal("1200000"), "is_content_dup": False, "published_at": "2026-11-02T00:00:00Z"},
+    ]
+    out_l8 = apply_reduced_project_to_award_lines(r_l8, raw_l8)
+    b_lks = [x["lot_key_norm"] for x in out_l8 if x["is_budget_active"]]
+    assert len(b_lks) == len(set(b_lks))
+
+    # LAW-06: build_canonical_key_record rejects CodeClass.NONE junk prose strings as high-entropy codes
+    ck_junk = build_canonical_key_record(
+        {
+            "id": "ntc_01MAJGFCR2VET00PZB2F5G3AX6",
+            "version": 1,
+            "notice_type": "tender",
+            "title": {"value": "广东省中山区域项目镀锌方通框架采购"},
+            "project_code": {"value": "CRUCG-02W-2026-0297】广东省中山区域项目【镀锌方通】框架采购招标已于【2026】年【12】月【16】日进行公开"},
+            "buyer": {"name_raw": "中铁某局"},
+            "observed_at": "2026-12-01T00:00:00Z",
+        },
+        source_id="national-public-resources",
+    )
+    assert ck_junk["code_high_entropy"] is False
+
+
+def test_split_multi_cluster_projects_real_pg(plane):
+    """Real-PG test: split_multi_cluster_projects splits a pp_* spanning 2 pcl_* clusters into 1:1 projects."""
+    from sqlalchemy import text
+    from miaoqia.domain_intelligence.application.backfill import split_multi_cluster_projects
+    from miaoqia.kernel import ids, reqctx
+    from test_projects import _materialize, _revisions
+
+    _, dom_db, _, svc, _ = plane
+    evd_reader = svc.extractions
+    tender, award = _revisions(plane)
+    t_id = _materialize(plane, tender)[0]["id"]
+    aw_id = _materialize(plane, award)[0]["id"]
+
+    with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+        shared_pid = ids.new("pp")
+        c1, c2 = ids.new("pcl"), ids.new("pcl")
+        # Create a real pp_* row by calling _write_project via existing cluster setup
+        from miaoqia.domain_intelligence.application.projects import _write_project
+        t_content = conn.execute(text("SELECT content FROM dom_fact_versions WHERE fact_id=:f AND version=1"), {"f": t_id}).scalar_one()
+        aw_content = conn.execute(text("SELECT content FROM dom_fact_versions WHERE fact_id=:f AND version=1"), {"f": aw_id}).scalar_one()
+        rev = evd_reader.revision(t_content["revision_ref"])
+        written = _write_project(conn, rev, t_content, shared_pid, [t_content, aw_content], None, "official-qzygjy", f"test:{shared_pid}")
+        assert written is not None
+        conn.execute(text("UPDATE dom_proc_notices_current SET project_id=:p, project_stage=:s WHERE fact_id = ANY(:fids)"),
+                     {"p": shared_pid, "s": written["stage"], "fids": [t_id, aw_id]})
+        conn.execute(text("DELETE FROM dom_project_cluster_members WHERE fact_id = ANY(:fids)"), {"fids": [t_id, aw_id]})
+        for cid, fid in ((c1, t_id), (c2, aw_id)):
+            conn.execute(
+                text("INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id) VALUES (:c, :ck, 'main', '33', false, 1, :f)"),
+                {"c": cid, "ck": f"main|pcl:{cid}", "f": fid},
+            )
+            conn.execute(
+                text("INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, confidence, is_content_dup) VALUES (:c, :f, 'official-qzygjy', 1, 'seed', 1.0, false)"),
+                {"c": cid, "f": fid},
+            )
+
+    with reqctx.use(reqctx.service("domain-intelligence")):
+        res = split_multi_cluster_projects(dom_db, evd_reader, batch_size=50)
+    assert res["error_count"] == 0
+    assert res["split_projects"] == 1
+    assert res["new_projects_created"] == 1
+
+    with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+        pids = dict(conn.execute(text("SELECT fact_id, project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"), {"fids": [t_id, aw_id]}).all())
+        assert pids[t_id] != pids[aw_id]
+        assert all(p and p.startswith("pp_") for p in pids.values())

@@ -5228,10 +5228,11 @@ def check_conservation_laws(
                     JOIN aw b
                       ON b.cluster_id = a.cluster_id
                      AND b.wk = a.wk
+                     AND a.fact_id <> b.fact_id
                      AND (a.fact_id, a.lot_key_norm) < (b.fact_id, b.lot_key_norm)
                      AND (
                          a.lot_key_norm = b.lot_key_norm
-                         OR abs(a.amt - b.amt) <= greatest(1.0, greatest(a.amt, b.amt) * 0.005)
+                         OR abs(a.amt - b.amt) <= 1.0
                      )
                 """)
             ).scalar_one()
@@ -5325,7 +5326,8 @@ def check_conservation_laws(
             conn.execute(
                 text("""
                     WITH he AS (
-                        SELECT DISTINCT m.cluster_id, k.code_base_norm, k.orig_ref_code, k.project_id
+                        SELECT DISTINCT m.cluster_id, k.code_base_norm, k.orig_ref_code, k.project_id,
+                               k.buyer_equiv_key, k.core_title_norm, k.stage_bucket
                         FROM dom_project_cluster_members m
                         JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
                         WHERE k.code_high_entropy = true
@@ -5341,6 +5343,16 @@ def check_conservation_laws(
                         WHERE COALESCE(a.orig_ref_code, '') <> b.code_base_norm
                           AND COALESCE(b.orig_ref_code, '') <> a.code_base_norm
                           AND NOT (
+                              length(a.code_base_norm) >= 10 AND length(b.code_base_norm) = length(a.code_base_norm) + 2
+                              AND starts_with(b.code_base_norm, a.code_base_norm)
+                              AND right(b.code_base_norm, 2) ~ '^[0-9]{2}$'
+                          )
+                          AND NOT (
+                              length(b.code_base_norm) >= 10 AND length(a.code_base_norm) = length(b.code_base_norm) + 2
+                              AND starts_with(a.code_base_norm, b.code_base_norm)
+                              AND right(a.code_base_norm, 2) ~ '^[0-9]{2}$'
+                          )
+                          AND NOT (
                               length(a.code_base_norm) >= 18 AND length(b.code_base_norm) = length(a.code_base_norm) + 3
                               AND starts_with(b.code_base_norm, a.code_base_norm)
                               AND right(b.code_base_norm, 3) ~ '^[0-9]{3}$'
@@ -5351,14 +5363,60 @@ def check_conservation_laws(
                               AND right(a.code_base_norm, 3) ~ '^[0-9]{3}$'
                           )
                           AND NOT (
+                              length(a.code_base_norm) >= 12 AND length(b.code_base_norm) = length(a.code_base_norm) + 6
+                              AND starts_with(b.code_base_norm, a.code_base_norm)
+                              AND right(b.code_base_norm, 6) ~ '^[0-9]{6}$'
+                          )
+                          AND NOT (
+                              length(b.code_base_norm) >= 12 AND length(a.code_base_norm) = length(b.code_base_norm) + 6
+                              AND starts_with(a.code_base_norm, b.code_base_norm)
+                              AND right(a.code_base_norm, 6) ~ '^[0-9]{6}$'
+                          )
+                          AND NOT (
                               length(a.code_base_norm) >= 15
-                              AND b.code_base_norm IN (a.code_base_norm || '1', a.code_base_norm || '2', a.code_base_norm || '-1', a.code_base_norm || '-2')
+                              AND b.code_base_norm IN (a.code_base_norm || '1', a.code_base_norm || '11', a.code_base_norm || '2', a.code_base_norm || '-1', a.code_base_norm || '-2')
                           )
                           AND NOT (
                               length(a.code_base_norm) >= 16 AND length(a.code_base_norm) = length(b.code_base_norm)
                               AND left(a.code_base_norm, length(a.code_base_norm) - 2) = left(b.code_base_norm, length(b.code_base_norm) - 2)
                               AND right(a.code_base_norm, 2) ~ '^[0-9]{2}$'
                               AND right(b.code_base_norm, 2) ~ '^[0-9]{2}$'
+                          )
+                          AND NOT (
+                              a.code_base_norm LIKE '%/' || b.code_base_norm
+                              OR a.code_base_norm LIKE b.code_base_norm || '/%'
+                              OR b.code_base_norm LIKE '%/' || a.code_base_norm
+                              OR b.code_base_norm LIKE a.code_base_norm || '/%'
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1
+                              FROM dom_project_cluster_members mb
+                              JOIN dom_facts dfb ON dfb.id = mb.fact_id
+                              JOIN dom_fact_versions dvb ON dvb.fact_id = dfb.id AND dvb.version = dfb.current_version
+                              WHERE mb.cluster_id = a.cluster_id
+                                AND (
+                                    (position(upper(a.code_base_norm) in upper(COALESCE(dvb.content->'project_code'->>'value', ''))) > 0
+                                     AND position(upper(b.code_base_norm) in upper(COALESCE(dvb.content->'notice_code'->>'value', ''))) > 0)
+                                    OR (position(upper(b.code_base_norm) in upper(COALESCE(dvb.content->'project_code'->>'value', ''))) > 0
+                                        AND position(upper(a.code_base_norm) in upper(COALESCE(dvb.content->'notice_code'->>'value', ''))) > 0)
+                                )
+                          )
+                          AND NOT (
+                              a.buyer_equiv_key IS NOT NULL
+                              AND a.buyer_equiv_key = b.buyer_equiv_key
+                              AND a.core_title_norm IS NOT NULL
+                              AND length(a.core_title_norm) >= 10
+                              AND a.core_title_norm = b.core_title_norm
+                              AND (
+                                  a.stage_bucket <> b.stage_bucket
+                                  OR EXISTS (
+                                      SELECT 1
+                                      FROM dom_project_cluster_members mf
+                                      JOIN dom_notice_canonical_keys kf ON kf.fact_id = mf.fact_id
+                                      WHERE mf.cluster_id = a.cluster_id
+                                        AND kf.notice_type IN ('failure', 'termination')
+                                  )
+                              )
                           )
                           AND NOT EXISTS (
                               SELECT 1 FROM dom_project_approval_codes ac

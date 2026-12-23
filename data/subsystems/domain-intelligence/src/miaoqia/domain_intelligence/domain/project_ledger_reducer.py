@@ -651,7 +651,15 @@ def _default_org_key(name: str | None, uscc: str | None = None) -> str | None:
     if len(u) == 18:
         return f"uscc:{u}"
     s = to_halfwidth(name or "")
-    for tag in ("(联合体牵头人)", "(联合体牵头方)", "(联合体成员)", "(联合体)", "(牵头人)", "(牵头方)", "(成员方)", "(成员)", "(本部)"):
+    for cut in ("(成员方", "成员方:", "成员方：", "(成员:", "(成员：", "成员:", "成员："):
+        pos = s.find(cut)
+        if pos >= 2:
+            s = s[:pos]
+    for tag in (
+        "(联合体主牵头人)", "(联合体牵头人)", "(联合体牵头方)", "(联合体成员)", "(联合体)",
+        "(非联合体)", "非联合体", "(独立投标人)", "(牵头人)", "(牵头方)",
+        "(成员方)", "(成员)", "(本部)",
+    ):
         s = s.replace(tag, "")
     nk = _PUNCT_SPACE_RE.sub("", s).lower()
     return f"name:{nk}" if len(nk) >= 2 else None
@@ -1215,6 +1223,25 @@ class ProjectLedgerReducer:
                         all_disjoint = False
                         break
                     seen_wks.update(c.winner_keys)
+                if all_disjoint:
+                    for ia in range(len(uniq_aws)):
+                        if not all_disjoint:
+                            break
+                        ca = uniq_aws[ia]
+                        an = (ca.lead_key or "").removeprefix("name:")
+                        for ib in range(ia + 1, len(uniq_aws)):
+                            cb = uniq_aws[ib]
+                            bn = (cb.lead_key or "").removeprefix("name:")
+                            if (
+                                ca.award_cny is not None
+                                and cb.award_cny is not None
+                                and within_rel(ca.award_cny, cb.award_cny, Decimal("0.005"))
+                                and an
+                                and bn
+                                and (an.startswith(bn) or bn.startswith(an))
+                            ):
+                                all_disjoint = False
+                                break
                 min_ts = min((x.pub_dt.timestamp() if x.pub_dt else 0.0) for x in uniq_aws)
                 max_ts = max((x.pub_dt.timestamp() if x.pub_dt else 0.0) for x in uniq_aws)
                 has_intervening = any(
@@ -1987,7 +2014,8 @@ def apply_reduced_project_to_award_lines(
             if matched_idx is None:
                 continue
             r = out[matched_idx]
-            flk_key = (wl_fid, wl_lk_db, wl_wk or wl_wn_norm or str(matched_idx))
+            row_wk = _row_winner_key(r) or wl_wk or wl_wn_norm or str(matched_idx)
+            flk_key = (wl_fid, wl_lk_db, row_wk)
             if flk_key in used_winner_per_flk:
                 continue
             used_winner_per_flk.add(flk_key)
@@ -2036,6 +2064,88 @@ def apply_reduced_project_to_award_lines(
             out[pick_i]["is_project_active"] = True
             activated_idxs.add(pick_i)
             active_cov_by_fid[fid_s].append((cov_fs, lk_db))
+
+        # Resolved LAW-01 guard: contract suppresses same winner_org_id award on same lot or within 0.5% amount.
+        active_contracts: list[tuple[int, str, str, Decimal | None]] = []
+        for ci in sorted(activated_idxs):
+            if str(out[ci].get("stage") or "") == "contract":
+                cwk = _row_winner_key(out[ci])
+                if cwk:
+                    active_contracts.append((
+                        ci,
+                        cwk,
+                        str(out[ci].get("lot_key_norm") or "1"),
+                        _row_has_valid_amount(out[ci], "pro_rata_amount_cny", "effective_amount_cny"),
+                    ))
+        if active_contracts:
+            drop_aw: dict[int, str] = {}
+            for ai in sorted(activated_idxs):
+                if str(out[ai].get("stage") or "") != "award":
+                    continue
+                awk = _row_winner_key(out[ai])
+                if not awk:
+                    continue
+                alk = str(out[ai].get("lot_key_norm") or "1")
+                aamt = _row_has_valid_amount(out[ai], "pro_rata_amount_cny", "effective_amount_cny")
+                for ci, cwk, clk, camt in active_contracts:
+                    if cwk != awk:
+                        continue
+                    same_lot = alk == clk
+                    same_amt = (
+                        aamt is not None
+                        and camt is not None
+                        and aamt > ZERO
+                        and camt > ZERO
+                        and within_rel(aamt, camt, Decimal("0.005"))
+                    )
+                    if same_lot or same_amt:
+                        drop_aw[ai] = str(out[ci]["line_id"])
+                        break
+            for ai, sup_lid in drop_aw.items():
+                out[ai]["is_project_active"] = False
+                out[ai]["is_stage_active"] = False
+                out[ai]["superseded_reason"] = "higher_stage"
+                out[ai]["superseded_by_line_id"] = sup_lid
+                activated_idxs.discard(ai)
+
+        # Resolved LAW-02 backup guard: across distinct award facts, same winner_org_id on same lot
+        # or within 1.00 CNY keeps only the latest deterministic winner row.
+        award_active = sorted(
+            (i for i in activated_idxs if str(out[i].get("stage") or "") == "award"),
+            key=lambda i: (_row_pub_ts(i), str(out[i]["line_id"])),
+            reverse=True,
+        )
+        kept_awards: list[tuple[int, str, str, str, Decimal | None]] = []
+        for ai in award_active:
+            awk = _row_winner_key(out[ai])
+            if not awk:
+                continue
+            afid = str(out[ai]["fact_id"])
+            alk = str(out[ai].get("lot_key_norm") or "1")
+            aamt = _row_has_valid_amount(out[ai], "pro_rata_amount_cny", "effective_amount_cny")
+            dup_of_lid: str | None = None
+            for ki, kfid, kwk, klk, kamt in kept_awards:
+                if kfid == afid or kwk != awk:
+                    continue
+                same_lot = alk == klk
+                same_amt = (
+                    aamt is not None
+                    and kamt is not None
+                    and aamt > ZERO
+                    and kamt > ZERO
+                    and abs(aamt - kamt) <= Decimal("1.00")
+                )
+                if same_lot or same_amt:
+                    dup_of_lid = str(out[ki]["line_id"])
+                    break
+            if dup_of_lid is not None:
+                out[ai]["is_project_active"] = False
+                out[ai]["is_stage_active"] = False
+                out[ai]["superseded_reason"] = "same_stage_duplicate"
+                out[ai]["superseded_by_line_id"] = dup_of_lid
+                activated_idxs.discard(ai)
+            else:
+                kept_awards.append((ai, afid, awk, alk, aamt))
 
     # 2. Enforce LAW-04 intra-(fact_id, lot_key_norm) invariants across activated award/contract rows.
     active_by_flk: dict[tuple[str, str], list[int]] = defaultdict(list)
@@ -2144,10 +2254,14 @@ def apply_reduced_project_to_award_lines(
         if best_b is None:
             best_b = next((i for i in cand_b if i in activated_idxs), cand_b[0])
         r_b_row = out[best_b]
+        eff_lk = str(r_b_row.get("lot_key_norm") or lk_db) if best_b in activated_idxs else lk_db
+        if eff_lk in seen_budget_lks:
+            continue
         r_b_row["is_budget_active"] = True
         if best_b not in activated_idxs:
             r_b_row["lot_key_norm"] = lk_db
             r_b_row["attribution_scope"] = "project_envelope" if len(cov_fs) >= 2 else "lot_exact"
+        seen_budget_lks.add(eff_lk)
         seen_budget_lks.add(lk_db)
         covered_budget_atoms.update(cov_fs)
 
@@ -2189,9 +2303,11 @@ def apply_reduced_project_to_award_lines(
             if i not in activated_idxs and not out[i]["is_budget_active"]:
                 if out[i]["superseded_reason"] is None:
                     out[i]["superseded_reason"] = "higher_stage"
-                out[i]["superseded_by_line_id"] = first_active_lid
+                if out[i]["superseded_by_line_id"] is None:
+                    out[i]["superseded_by_line_id"] = first_active_lid
             elif i not in activated_idxs and out[i]["is_budget_active"] and out[i]["superseded_reason"] is None:
                 out[i]["superseded_reason"] = "higher_stage"
-                out[i]["superseded_by_line_id"] = first_active_lid
+                if out[i]["superseded_by_line_id"] is None:
+                    out[i]["superseded_by_line_id"] = first_active_lid
 
     return out

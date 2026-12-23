@@ -214,11 +214,11 @@ def build_canonical_key_record(
     raw_code = (fact.get("project_code") or {}).get("value")
     pc_cls = classify_code(raw_code, notice_type=notice_type, is_contract_field=False)
     code_norm, code_base_norm, subproject_token, is_he = normalize_project_code(raw_code)
-    if pc_cls.code_class in (
-        CodeClass.INVESTMENT_APPROVAL_CODE,
-        CodeClass.BATCH_OR_SERIAL_CODE,
-        CodeClass.CONTRACT_FILING_CODE,
-    ):
+    if pc_cls.code_class != CodeClass.STATUTORY_TENDER_CODE:
+        is_he = False
+    elif pc_cls.stem:
+        code_base_norm = pc_cls.stem
+    if code_base_norm is not None and len(code_base_norm) > 48:
         is_he = False
     if code_norm is not None and is_ndrc_approval_code(code_norm):
         is_he = False
@@ -226,11 +226,11 @@ def build_canonical_key_record(
         raw_ncode = (fact.get("notice_code") or {}).get("value")
         nc_cls = classify_code(raw_ncode, notice_type=notice_type, is_contract_field=False)
         code_norm, code_base_norm, subproject_token, is_he = normalize_project_code(raw_ncode)
-        if nc_cls.code_class in (
-            CodeClass.INVESTMENT_APPROVAL_CODE,
-            CodeClass.BATCH_OR_SERIAL_CODE,
-            CodeClass.CONTRACT_FILING_CODE,
-        ):
+        if nc_cls.code_class != CodeClass.STATUTORY_TENDER_CODE:
+            is_he = False
+        elif nc_cls.stem:
+            code_base_norm = nc_cls.stem
+        if code_base_norm is not None and len(code_base_norm) > 48:
             is_he = False
         if code_norm is not None and is_ndrc_approval_code(code_norm):
             is_he = False

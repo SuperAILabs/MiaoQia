@@ -2468,7 +2468,7 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         if _effective_member_type(m) in _ACTIVE_REOPEN_TYPES
     )
     if (
-        stage == "announced"
+        stage in ("announced", "candidate_published")
         and reduced.stage in ("awarded", "contracted")
         and not has_future_reopen
         and not any(
@@ -3461,6 +3461,32 @@ def _sync_notices_current_project(
         project_stage=project.get("stage"),
         project_region=finer_proj_region,
     )
+    if project.get("stage"):
+        conn.execute(
+            text("""
+                UPDATE dom_project_clusters AS c
+                SET cluster_stage = :stage, updated_at = now()
+                WHERE c.cluster_id IN (
+                    SELECT DISTINCT m.cluster_id
+                    FROM dom_project_cluster_members m
+                    WHERE m.fact_id = ANY(:ids)
+                )
+                  AND c.cluster_stage IS DISTINCT FROM :stage
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM dom_project_cluster_members m2
+                      JOIN dom_proc_notices_current cur2 ON cur2.fact_id = m2.fact_id
+                      JOIN dom_facts df2 ON df2.id = m2.fact_id
+                      WHERE m2.cluster_id = c.cluster_id
+                        AND cur2.project_id IS DISTINCT FROM :pid
+                        AND NOT EXISTS (
+                            SELECT 1 FROM dom_fact_retractions fr2
+                            WHERE fr2.fact_id = df2.id AND fr2.fact_version >= df2.current_version
+                        )
+                  )
+            """),
+            {"ids": notice_ids, "pid": project_id, "stage": project["stage"]},
+        )
     conn.execute(
         text("""
             UPDATE dom_notice_canonical_keys

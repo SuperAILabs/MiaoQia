@@ -23,6 +23,7 @@ from miaoqia.domain_intelligence.application.backfill import (
     refresh_projects,
     relink_pending_notices,
     retract_orphan_projects,
+    split_multi_cluster_projects,
 )
 from miaoqia.domain_intelligence.application.clusters import (
     backfill_clusters,
@@ -346,6 +347,13 @@ class CascadeReconciler:
                 self._dom_db,
                 dry_run=dry_run,
                 batch_size=min(max(batch_size, 1), 500),
+            )
+            report["stages"]["split_multi_cluster_projects"] = split_multi_cluster_projects(
+                self._dom_db,
+                self._evd_reader,
+                batch_size=min(max(batch_size, 1), 500),
+                limit=limit,
+                dry_run=dry_run,
             )
             report["stages"]["bridge_approval_code_clusters"] = bridge_approval_code_clusters(
                 self._dom_db,

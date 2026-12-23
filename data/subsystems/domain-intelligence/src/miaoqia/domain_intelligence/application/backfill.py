@@ -9,6 +9,7 @@ import re
 from sqlalchemy import text
 
 from miaoqia.contracts import models
+from miaoqia.kernel import ids
 from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.fingerprint import (
     ProjectCodeEntropyAndCoherencePolicy,
@@ -2029,5 +2030,193 @@ def retract_orphan_projects(
         "scanned": scanned,
         "retracted": retracted,
         "skipped": skipped,
+        "last_project_id": cursor,
+    }
+
+
+def split_multi_cluster_projects(
+    database,
+    extractions,
+    *,
+    batch_size: int = 200,
+    limit: int = 0,
+    after: str = "",
+    dry_run: bool = False,
+) -> dict:
+    """Split live pp_* projects whose non-retracted notices span >= 2 distinct pcl_* clusters."""
+    if not 1 <= batch_size <= 500:
+        raise ValueError("batch_size must be in 1..500")
+    if limit < 0:
+        raise ValueError("limit must be >= 0")
+
+    scanned_projects = 0
+    split_projects = 0
+    new_projects_created = 0
+    moved_notices = 0
+    outbox_events_emitted = 0
+    errors: list[dict] = []
+    cursor = after
+
+    while limit == 0 or scanned_projects < limit:
+        take = batch_size if limit == 0 else min(batch_size, limit - scanned_projects)
+        with database.tx() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            target_pids = [
+                str(r)
+                for r in conn.execute(
+                    text("""
+                        SELECT cur.project_id
+                        FROM dom_proc_notices_current cur
+                        JOIN dom_project_cluster_members m ON m.fact_id = cur.fact_id
+                        JOIN dom_facts df ON df.id = cur.fact_id
+                        JOIN dom_facts pf ON pf.id = cur.project_id
+                        WHERE cur.project_id IS NOT NULL
+                          AND cur.project_id COLLATE "C" > :after
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                          )
+                        GROUP BY cur.project_id
+                        HAVING count(DISTINCT m.cluster_id) >= 2
+                        ORDER BY cur.project_id COLLATE "C" ASC
+                        LIMIT :lim
+                    """),
+                    {"after": cursor, "lim": take},
+                ).scalars().all()
+                if r
+            ]
+        if not target_pids:
+            break
+        cursor = target_pids[-1]
+        scanned_projects += len(target_pids)
+
+        for old_pid in target_pids:
+            try:
+                with database.tx() as conn:
+                    conn.execute(
+                        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                        {"k": f"pp-id:{old_pid}"},
+                    )
+                    rows = conn.execute(
+                        text("""
+                            SELECT m.cluster_id, cur.fact_id, cur.source_id, df.current_version,
+                                   v.content AS notice_content
+                            FROM dom_proc_notices_current cur
+                            JOIN dom_project_cluster_members m ON m.fact_id = cur.fact_id
+                            JOIN dom_facts df ON df.id = cur.fact_id
+                            JOIN dom_fact_versions v ON v.fact_id = df.id AND v.version = df.current_version
+                            WHERE cur.project_id = :pid
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM dom_fact_retractions fr
+                                  WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                              )
+                            ORDER BY m.cluster_id COLLATE "C" ASC, cur.fact_id COLLATE "C" ASC
+                        """),
+                        {"pid": old_pid},
+                    ).mappings().all()
+                    by_cluster: dict[str, list[dict]] = {}
+                    for r in rows:
+                        if isinstance(r["notice_content"], dict):
+                            by_cluster.setdefault(str(r["cluster_id"]), []).append(dict(r))
+                    if len(by_cluster) < 2:
+                        continue
+                    groups = sorted(
+                        by_cluster.items(),
+                        key=lambda kv: (-len(kv[1]), kv[0]),
+                    )
+                    if dry_run:
+                        split_projects += 1
+                        new_projects_created += len(groups) - 1
+                        moved_notices += sum(len(g[1]) for g in groups[1:])
+                        continue
+
+                    affected_fids: set[str] = {old_pid}
+                    for row in groups[0][1]:
+                        affected_fids.add(str(row["fact_id"]))
+
+                    created_any = False
+                    for det_cid, det_rows in groups[1:]:
+                        det_rows_sorted = sorted(
+                            det_rows,
+                            key=lambda x: (
+                                _member_order_dt(x["notice_content"]) or datetime.max.replace(tzinfo=timezone.utc),
+                                str(x["fact_id"]),
+                            ),
+                        )
+                        cl_members = [x["notice_content"] for x in det_rows_sorted]
+                        _, round_members = _active_round_members_for(cl_members)
+                        selected = _selected_title_member(round_members) or cl_members[0]
+                        rev = None
+                        for cand_m in [selected, *cl_members]:
+                            if isinstance(cand_m, dict) and isinstance(cand_m.get("revision_ref"), str):
+                                rev = extractions.revision(cand_m["revision_ref"])
+                                if rev is not None:
+                                    break
+                        if rev is None:
+                            continue
+                        new_pid = ids.new("pp")
+                        split_rule = f"{RULE}:split_cluster:{new_pid}"
+                        for x in det_rows_sorted:
+                            nid = str(x["fact_id"])
+                            nver = int(x["current_version"])
+                            affected_fids.add(nid)
+                            conn.execute(
+                                text("""
+                                    INSERT INTO dom_notice_link_resolutions
+                                        (notice_id, notice_version, rule_version, project_id, status, reason)
+                                    VALUES (:n, :v, :r, :p, 'confirmed', CAST(:reason AS jsonb))
+                                    ON CONFLICT (notice_id, notice_version, rule_version) DO NOTHING
+                                """),
+                                {
+                                    "n": nid,
+                                    "v": nver,
+                                    "r": split_rule,
+                                    "p": new_pid,
+                                    "reason": json.dumps(
+                                        {
+                                            "rule": "split_multi_cluster_projects",
+                                            "from_project_id": old_pid,
+                                            "cluster_id": det_cid,
+                                        },
+                                        ensure_ascii=False,
+                                    ),
+                                },
+                            )
+                        sel_src = next(
+                            (str(x["source_id"]) for x in det_rows_sorted if str(x["fact_id"]) == str(selected["id"])),
+                            str(det_rows_sorted[0]["source_id"]),
+                        )
+                        written = _write_project(
+                            conn, rev, selected, new_pid, cl_members, None, sel_src, f"split:{new_pid}",
+                        )
+                        if written is None:
+                            continue
+                        _sync_notices_current_project(conn, new_pid, written, members=cl_members)
+                        affected_fids.add(new_pid)
+                        new_projects_created += 1
+                        moved_notices += len(det_rows_sorted)
+                        created_any = True
+
+                    if created_any:
+                        retract_or_shrink_project(conn, old_pid, reason_code="project_consolidated")
+                        outbox_events_emitted += _emit_fact_upserted_outbox(conn, sorted(affected_fids))
+                        split_projects += 1
+            except Exception as exc:  # noqa: BLE001
+                errors.append({"project_id": old_pid, "error": str(exc)[:200]})
+
+    return {
+        "rule": RULE,
+        "dry_run": dry_run,
+        "scanned_projects": scanned_projects,
+        "split_projects": split_projects,
+        "new_projects_created": new_projects_created,
+        "moved_notices": moved_notices,
+        "outbox_events_emitted": outbox_events_emitted,
+        "error_count": len(errors),
+        "errors": errors[:20],
         "last_project_id": cursor,
     }

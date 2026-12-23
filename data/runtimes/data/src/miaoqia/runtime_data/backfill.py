@@ -13,6 +13,7 @@ from miaoqia.domain_intelligence.application.backfill import (
     refresh_projects,
     relink_pending_notices,
     retract_orphan_projects,
+    split_multi_cluster_projects,
 )
 from miaoqia.kernel import db, reqctx
 from miaoqia.kernel.runtime import env_key
@@ -27,6 +28,7 @@ def main(argv=None):
     parser.add_argument("--refresh-projects", action="store_true", help="按当前规则无Token重评估已有pp_项目阶段、主标题和成员版本")
     parser.add_argument("--refresh-current-notices", action="store_true", help="按当前dom_fact_versions零Token刷新dom_proc_notices_current")
     parser.add_argument("--consolidate-splits", action="store_true", help="按簇内同源同范围同项目规则无Token合并分裂pp_项目")
+    parser.add_argument("--split-multi-cluster-projects", action="store_true", help="将跨多个pcl_簇的存量pp_项目按簇无Token拆分为独立pp_项目")
     parser.add_argument("--retract-orphan-projects", action="store_true", help="按只增撤回规则清理零成员孤儿pp_项目")
     parser.add_argument("--dry-run", action="store_true", help="仅预演统计，不落库（用于--consolidate-splits / --retract-orphan-projects）")
     parser.add_argument("--batch-size", type=int, default=250, help="批大小")
@@ -45,6 +47,7 @@ def main(argv=None):
             args.refresh_projects,
             args.refresh_current_notices,
             args.consolidate_splits,
+            args.split_multi_cluster_projects,
             args.retract_orphan_projects,
             args.notice_ids,
         )
@@ -87,6 +90,15 @@ def main(argv=None):
                 )
             elif args.consolidate_splits:
                 results = consolidate_split_projects(
+                    database,
+                    reader,
+                    batch_size=args.batch_size,
+                    limit=args.limit,
+                    after=args.after,
+                    dry_run=args.dry_run,
+                )
+            elif args.split_multi_cluster_projects:
+                results = split_multi_cluster_projects(
                     database,
                     reader,
                     batch_size=args.batch_size,
