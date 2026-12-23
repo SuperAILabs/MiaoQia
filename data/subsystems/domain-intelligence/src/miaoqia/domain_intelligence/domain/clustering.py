@@ -13,6 +13,7 @@ from miaoqia.sdk.fingerprint import (
     body_fingerprint_from_notice,
     classify_project_scope,
     dice_3gram,
+    extract_explicit_lot_key,
     extract_subproject_or_lot_token,
     is_batch_serial_project_code,
     normalize_buyer_equiv_name,
