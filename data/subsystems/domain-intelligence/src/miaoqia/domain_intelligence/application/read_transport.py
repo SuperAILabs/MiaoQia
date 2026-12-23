@@ -891,6 +891,9 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             rk = value.record_key if isinstance(value, ResolvedEvidence) else None
             if isinstance(rk, str) and rk and value.display_level in ("full_text", "excerpt"):
                 ev_payload["record_key"] = rk
+            rv = value.record_value if isinstance(value, ResolvedEvidence) else None
+            if isinstance(rv, str) and rv and value.display_level == "full_text":
+                ev_payload["record_value"] = rv
             return PreparedResponse({"kind": "doc", "evidence": ev_payload}, confirm)
         except (ValueError, TypeError, AttributeError):
             raise Problem(503) from None

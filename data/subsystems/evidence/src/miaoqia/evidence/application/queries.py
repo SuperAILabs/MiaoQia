@@ -77,6 +77,117 @@ def _derive_table_record_key(document: dict, locator: dict) -> str | None:
     return hdr_text
 
 
+def _derive_paragraph_record_key(document: dict, locator: dict) -> str | None:
+    """Derive a concise field label for paragraph evidence spans without compiled regexes."""
+    if not isinstance(locator, dict):
+        return None
+    blk_idx = locator.get("block")
+    char_start = locator.get("char_start")
+    if blk_idx == 0 and (char_start is None or char_start == 0):
+        return "title"
+    blocks = document.get("blocks")
+    if not isinstance(blocks, list) or not isinstance(blk_idx, int) or not (0 <= blk_idx < len(blocks)):
+        return None
+    blk = blocks[blk_idx]
+    if not isinstance(blk, dict):
+        return None
+    txt = blk.get("text")
+    if not isinstance(txt, str) or not isinstance(char_start, int) or char_start <= 0:
+        return None
+    prefix = txt[:char_start].rstrip()
+    if not prefix.endswith(("：", ":")):
+        return None
+    cut = -1
+    for sep in ("\n", "\r", "；", ";", "。", "|", "\t"):
+        pos = prefix.rfind(sep)
+        if pos > cut:
+            cut = pos
+    label = prefix[cut + 1 :].rstrip("：:").strip()
+    # Strip leading list numbering/bullets (e.g. "1.", "1、", "（1）", "(一)", "一、", "· ")
+    cjk_nums = "一二三四五六七八九十百"
+    i = 0
+    n = len(label)
+    while i < n:
+        ch = label[i]
+        if ch in " \t·•-—*▪●":
+            i += 1
+            continue
+        if ch in "（(":
+            j = i + 1
+            while j < n and (label[j].isdigit() or label[j] in cjk_nums):
+                j += 1
+            if j > i + 1 and j < n and label[j] in "）)":
+                i = j + 1
+                continue
+        if ch.isdigit() or ch in cjk_nums:
+            j = i
+            while j < n and (label[j].isdigit() or label[j] in cjk_nums):
+                j += 1
+            if j < n and label[j] in ".、．)":
+                i = j + 1
+                continue
+        break
+    label = label[i:].strip()
+    if 1 <= len(label) <= 40:
+        return label
+    return None
+
+
+def _find_evidence_field_path(node: object, evidence_ref: str, path: str = "") -> str | None:
+    """Recursively locate the concise JSON field path referencing evidence_ref."""
+    if isinstance(node, dict):
+        prov = node.get("prov")
+        if isinstance(prov, dict) and prov.get("evidence_ref") == evidence_ref:
+            return path[:120] if path else None
+        if node.get("evidence_ref") == evidence_ref:
+            if path.endswith(".prov"):
+                trimmed = path[: -len(".prov")]
+                return trimmed[:120] if trimmed else None
+            return path[:120] if path else None
+        for k, v in node.items():
+            if k in ("prov", "id", "version", "snapshot_ref", "revision_ref", "rights_tags"):
+                continue
+            if not isinstance(v, (dict, list)):
+                continue
+            sub_path = f"{path}.{k}" if path else str(k)
+            found = _find_evidence_field_path(v, evidence_ref, sub_path)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for idx, item in enumerate(node):
+            if not isinstance(item, (dict, list)):
+                continue
+            sub_path = f"{path}[{idx}]" if path else ""
+            found = _find_evidence_field_path(item, evidence_ref, sub_path)
+            if found:
+                return found
+    return None
+
+
+def _derive_revision_field_key(conn, snapshot_id: str, evidence_ref: str) -> str | None:
+    """Fallback: map evidence_ref to its latest extraction revision JSON field path."""
+    facts = conn.execute(
+        text("""
+            SELECT facts
+            FROM evd_extraction_revisions
+            WHERE snapshot_id = :sid
+            ORDER BY created_at DESC
+            LIMIT 1
+        """),
+        {"sid": snapshot_id},
+    ).scalar_one_or_none()
+    if not isinstance(facts, list) or not facts:
+        return None
+    for entry in facts:
+        if not isinstance(entry, dict):
+            continue
+        root = entry["content"] if isinstance(entry.get("content"), dict) else entry
+        found = _find_evidence_field_path(root, evidence_ref)
+        if found:
+            return found
+    return None
+
+
 class Resolver:
     def __init__(self, database: db.Database, store: ObjectStore,
                  display: Callable[[tuple[str, ...], str], str] | None = None, *, enrichments=None, authorize=None):
@@ -162,13 +273,23 @@ class Resolver:
         if level == "full_text":
             loc = row["locator"]
             context = "\n".join(u.text for u in doc.units() if loc["block"] <= u.block <= loc.get("block_end", loc["block"]))
-        record_key = _derive_table_record_key(document, row["locator"])
+        record_key = _derive_table_record_key(document, row["locator"]) or _derive_paragraph_record_key(document, row["locator"])
+        if record_key is None:
+            with self.database.tx(deadline=deadline) as conn:
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                record_key = _derive_revision_field_key(conn, row["snapshot_id"], evidence_ref)
+        record_value = None
+        if level == "full_text" and isinstance(quote, str):
+            rv = quote.strip()
+            if rv and rv not in ("None", "<nil>", "null"):
+                record_value = rv
         return ResolvedEvidence(
             **base,
             locator=row["locator"],
             snippet=quote if level == "full_text" else quote[:512],
             context=context,
             record_key=record_key,
+            record_value=record_value,
         )
 
     def snapshot_source_url(self, snapshot_ref: str, *, deadline=None) -> str | None:

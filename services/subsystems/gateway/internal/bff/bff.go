@@ -857,10 +857,7 @@ func project(e *api.Evidence, level string, out *Evidence) {
 		}
 		return src
 	}
-	cleanRecordValue := func(kind, val string) string {
-		if kind == "document" {
-			return ""
-		}
+	cleanRecordValue := func(val string) string {
 		trimmed := strings.TrimSpace(val)
 		if trimmed == "" || trimmed == "None" || trimmed == "<nil>" || trimmed == "null" {
 			return ""
@@ -877,7 +874,7 @@ func project(e *api.Evidence, level string, out *Evidence) {
 	switch level {
 	case api.FullText:
 		out.Source, out.SnapshotSavedAt = source(), saved()
-		out.Snippet, out.Context, out.Locator, out.RecordKey, out.RecordValue, out.Transform = e.Snippet, e.Context, e.Locator, e.RecordKey, cleanRecordValue(e.Kind, e.RecordValue), e.Transform
+		out.Snippet, out.Context, out.Locator, out.RecordKey, out.RecordValue, out.Transform = e.Snippet, e.Context, e.Locator, e.RecordKey, cleanRecordValue(e.RecordValue), e.Transform
 	case api.Excerpt:
 		out.Source, out.SnapshotSavedAt = source(), saved()
 		out.Snippet, out.Locator, out.RecordKey, out.Transform = e.Snippet, e.Locator, e.RecordKey, e.Transform

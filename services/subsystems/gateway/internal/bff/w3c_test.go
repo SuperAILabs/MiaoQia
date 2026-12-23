@@ -27,8 +27,22 @@ func TestW3CEvidenceProjectHygiene(t *testing.T) {
 	if outDoc.Source.Reachable == nil || *outDoc.Source.Reachable {
 		t.Fatalf("expected non-HTTP URL reachable=false, got %+v", outDoc.Source.Reachable)
 	}
-	if outDoc.RecordValue != "" {
-		t.Fatalf("expected document kind RecordValue stripped, got %q", outDoc.RecordValue)
+	if outDoc.RecordValue != "real-looking-value" {
+		t.Fatalf("expected document kind FullText RecordValue preserved, got %q", outDoc.RecordValue)
+	}
+
+	var outExcerpt Evidence
+	project(eDoc, api.Excerpt, &outExcerpt)
+	if outExcerpt.RecordValue != "" {
+		t.Fatalf("expected Excerpt RecordValue stripped, got %q", outExcerpt.RecordValue)
+	}
+
+	metaDoc := *eDoc
+	metaDoc.MetadataOnly = true
+	var outMeta Evidence
+	project(&metaDoc, api.FullText, &outMeta)
+	if outMeta.RecordValue != "" {
+		t.Fatalf("expected MetadataOnly RecordValue stripped, got %q", outMeta.RecordValue)
 	}
 
 	for _, bad := range []string{"None", "<nil>", "null", "  null  "} {

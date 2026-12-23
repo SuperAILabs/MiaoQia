@@ -443,7 +443,8 @@ def clean_org_surface(raw: str, *, normalize_inner_spaces: bool = True) -> str:
         cleaned = c.role_suffix_re.sub("", cleaned).strip()
         cleaned = c.empty_paren_suffix_re.sub("", cleaned).strip()
         cleaned = c.bid_for_project_suffix_re.sub("", cleaned).strip()
-        cleaned = c.consortium_tail_glue_re.sub("", cleaned).strip()
+        if not cleaned.endswith(_SENTENCE_FRAG_SUFFIXES):
+            cleaned = c.consortium_tail_glue_re.sub("", cleaned).strip()
         cleaned = _trim_unbalanced_brackets(cleaned).lstrip(">＞·•:：、，,;；/／ ").rstrip("、，,;；/／:： ")
         if normalize_inner_spaces:
             cleaned = strip_cjk_inner_spaces(cleaned)

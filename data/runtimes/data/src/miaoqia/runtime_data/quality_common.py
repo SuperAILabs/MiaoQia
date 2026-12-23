@@ -541,10 +541,31 @@ def find_reopened_or_terminated_winner_leaks(
               )
               AND (
                   (
-                      v.content->>'stage' IN ('announced', 'amended', 'intent')
+                      v.content->>'stage' = 'intent'
                       AND EXISTS (
                           SELECT 1 FROM jsonb_array_elements(COALESCE(v.content->'lots', '[]'::jsonb)) l
                           WHERE jsonb_array_length(COALESCE(l->'winners', '[]'::jsonb)) > 0
+                      )
+                  )
+                  OR (
+                      v.content->>'stage' IN ('announced', 'amended')
+                      AND EXISTS (
+                          SELECT 1 FROM jsonb_array_elements(COALESCE(v.content->'lots', '[]'::jsonb)) l
+                          WHERE jsonb_array_length(COALESCE(l->'winners', '[]'::jsonb)) > 0
+                            AND (
+                                COALESCE(l->>'status', '') NOT IN ('awarded', 'contracted')
+                                OR (
+                                    SELECT count(*)
+                                    FROM jsonb_array_elements(COALESCE(v.content->'lots', '[]'::jsonb)) rl
+                                    WHERE COALESCE(rl->>'lot_key', '') <> 'all'
+                                ) < 2
+                                OR NOT EXISTS (
+                                    SELECT 1
+                                    FROM jsonb_array_elements(COALESCE(v.content->'lots', '[]'::jsonb)) ol
+                                    WHERE COALESCE(ol->>'lot_key', '') <> 'all'
+                                      AND ol->>'status' IN ('open', 'candidate_published')
+                                )
+                            )
                       )
                   )
                   OR EXISTS (

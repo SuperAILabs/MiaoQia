@@ -478,7 +478,9 @@ func cleanOrgSurface(raw string) string {
 		cleaned = strings.TrimSpace(orgRoleSuffixRe.ReplaceAllString(cleaned, ""))
 		cleaned = strings.TrimSpace(orgEmptyParenSuffixRe.ReplaceAllString(cleaned, ""))
 		cleaned = strings.TrimSpace(orgBidForProjectRe.ReplaceAllString(cleaned, ""))
-		cleaned = strings.TrimSpace(orgConsortiumTailGlueRe.ReplaceAllString(cleaned, ""))
+		if !hasAnySuffix(cleaned, sentenceFragSuffixes) {
+			cleaned = strings.TrimSpace(orgConsortiumTailGlueRe.ReplaceAllString(cleaned, ""))
+		}
 		cleaned = strings.TrimRight(strings.TrimLeft(trimUnbalancedBrackets(cleaned), ">＞·•:：、，,;；/／ "), "、，,;；/／:： ")
 		cleaned = StripCJKInnerSpaces(cleaned)
 		if cleaned == prev {
@@ -630,11 +632,18 @@ var (
 	}
 )
 
-func isSentenceFragmentOrg(cleaned string, hasEntityEnd bool) bool {
-	for _, suf := range sentenceFragSuffixes {
-		if strings.HasSuffix(cleaned, suf) {
+func hasAnySuffix(s string, suffixes []string) bool {
+	for _, suf := range suffixes {
+		if strings.HasSuffix(s, suf) {
 			return true
 		}
+	}
+	return false
+}
+
+func isSentenceFragmentOrg(cleaned string, hasEntityEnd bool) bool {
+	if hasAnySuffix(cleaned, sentenceFragSuffixes) {
+		return true
 	}
 	if !hasEntityEnd {
 		for _, mk := range sentenceEntityMarkers {

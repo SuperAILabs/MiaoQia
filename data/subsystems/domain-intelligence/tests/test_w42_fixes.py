@@ -284,3 +284,73 @@ def test_w42_early_amendment_correction_title_does_not_stick_as_lot_name():
     assert lot6["name"]["value"] == "数据治理平台模块"
     assert "更正公告" not in lot6["name"]["value"]
     assert lot6["award_amount"]["value"] == "2220000"
+
+
+def test_w45b_unlabelled_award_vs_lot2_retender_and_same_day_multilot_term():
+    from miaoqia.domain_intelligence.domain.lifecycle import active_retender_after_award_stage
+
+    # (a) Unlabelled single-lot award + explicit Lot 2 retender MUST NOT reopen as announced
+    aw_unlab = {
+        "id": "ntc_01W45B000000000000000001",
+        "notice_type": "award",
+        "title": {"value": "某单位医疗设备采购中标结果公告"},
+        "published_at": {"value": "2026-12-01T08:00:00Z"},
+        "observed_at": "2026-12-01T09:00:00Z",
+        "lots": [{"lot_key": "1", "bid_results": [{"is_winner": True, "bidder": {"name_raw": "甲公司"}}]}],
+    }
+    td_lot2 = {
+        "id": "ntc_01W45B000000000000000002",
+        "notice_type": "tender",
+        "title": {"value": "某单位医疗设备采购（第二标段）二次招标公告"},
+        "published_at": {"value": "2026-12-10T08:00:00Z"},
+        "observed_at": "2026-12-10T09:00:00Z",
+        "lots": [{"lot_key": "2"}],
+    }
+    assert active_retender_after_award_stage([aw_unlab, td_lot2]) is None
+    assert resolve_reopened_cluster_stage(
+        "awarded",
+        [
+            {"notice_type": "award", "title": "某单位医疗设备采购中标结果公告", "published_at": "2026-12-01T08:00:00Z", "lot0_key": "1", "lot0_name": "", "lot_count": 1, "has_valid_pub_at": True},
+            {"notice_type": "tender", "title": "某单位医疗设备采购（第二标段）二次招标公告", "published_at": "2026-12-10T08:00:00Z", "lot0_key": "2", "lot0_name": "第二标段", "lot_count": 1, "has_valid_pub_at": True},
+        ],
+        stage_fn=lambda m: "awarded" if m["notice_type"] == "award" else "announced",
+        pub_ts_fn=lambda m: datetime.fromisoformat(m["published_at"].replace("Z", "+00:00")).timestamp(),
+        has_future_bid_deadline_fn=lambda m: True,
+        member_title_fn=lambda m: m["title"],
+    ) == "awarded"
+
+    # (b) Lot 1 awarded + Lot 2 failed + Lot 1 future-deadline rebid reopens to open/announced (pp_01M9G470P70K5XFYACYZRF40QA shape)
+    from miaoqia.domain_intelligence.domain.lifecycle import derive_lot_status
+
+    td_reopen_lot1 = {
+        "id": "ntc_01W45B000000000000000003",
+        "notice_type": "tender",
+        "title": {"value": "某中心储备地块看管服务竞争性磋商公告"},
+        "published_at": {"value": "2026-12-22T08:00:00Z"},
+        "observed_at": "2026-12-22T09:00:00Z",
+        "lots": [{"lot_key": "1", "deadlines": [{"type": "bid_submission", "at": {"value": "2027-01-04T09:00:00Z"}}]}],
+    }
+    assert derive_lot_status([aw_unlab, td_reopen_lot1], None) == "open"
+    assert active_retender_after_award_stage(
+        [aw_unlab, td_reopen_lot1],
+        merged_lots=[{"lot_key": "1", "status": "open"}, {"lot_key": "2", "status": "failed"}],
+    ) == "announced"
+
+    # (c) Same-day untagged termination MUST NOT wipe multi-lot candidate lines, while still terminating single-lot
+    t_same = datetime(2026, 12, 18, 8, 0, tzinfo=timezone.utc)
+    ml_rows = [
+        {"line_id": "l_c1", "fact_id": "ntc_c", "source_id": "s", "notice_type": "candidate", "stage": "candidate", "stage_rank": 1, "lot_key_norm": "包1", "title": "某项目候选人公示", "published_at": t_same, "observed_at": t_same, "is_content_dup": False, "is_stage_active": True, "is_project_active": True, "is_budget_active": False, "superseded_by_line_id": None, "superseded_reason": None},
+        {"line_id": "l_c2", "fact_id": "ntc_c", "source_id": "s", "notice_type": "candidate", "stage": "candidate", "stage_rank": 1, "lot_key_norm": "包2", "title": "某项目候选人公示", "published_at": t_same, "observed_at": t_same, "is_content_dup": False, "is_stage_active": True, "is_project_active": True, "is_budget_active": False, "superseded_by_line_id": None, "superseded_reason": None},
+        {"line_id": "l_tm", "fact_id": "ntc_t", "source_id": "s", "notice_type": "termination", "stage": "other", "stage_rank": 0, "lot_key_norm": "1", "title": "某项目中止公告", "published_at": t_same, "observed_at": t_same, "is_content_dup": False, "is_stage_active": True, "is_project_active": True, "is_budget_active": False, "superseded_by_line_id": None, "superseded_reason": None},
+    ]
+    res_ml = {r["line_id"]: r for r in resolve_cluster_line_activity(ml_rows, excluded_sources=frozenset())}
+    assert res_ml["l_c1"]["is_project_active"] is True
+    assert res_ml["l_c2"]["is_project_active"] is True
+
+    sl_rows = [
+        {"line_id": "l_c1", "fact_id": "ntc_c", "source_id": "s", "notice_type": "candidate", "stage": "candidate", "stage_rank": 1, "lot_key_norm": "1", "title": "某项目候选人公示", "published_at": t_same, "observed_at": t_same, "is_content_dup": False, "is_stage_active": True, "is_project_active": True, "is_budget_active": False, "superseded_by_line_id": None, "superseded_reason": None},
+        {"line_id": "l_tm", "fact_id": "ntc_t", "source_id": "s", "notice_type": "termination", "stage": "other", "stage_rank": 0, "lot_key_norm": "1", "title": "某项目中止公告", "published_at": t_same, "observed_at": t_same, "is_content_dup": False, "is_stage_active": True, "is_project_active": True, "is_budget_active": False, "superseded_by_line_id": None, "superseded_reason": None},
+    ]
+    res_sl = {r["line_id"]: r for r in resolve_cluster_line_activity(sl_rows, excluded_sources=frozenset())}
+    assert res_sl["l_c1"]["is_project_active"] is False
+    assert res_sl["l_tm"]["is_project_active"] is True

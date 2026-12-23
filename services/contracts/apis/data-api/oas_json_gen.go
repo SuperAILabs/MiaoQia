@@ -7518,6 +7518,12 @@ func (s *EvidenceReadEvidence) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.RecordValue.Set {
+			e.FieldStart("record_value")
+			s.RecordValue.Encode(e)
+		}
+	}
+	{
 		_ = s.Derivation
 		e.FieldStart("derivation")
 		e.Null()
@@ -7554,7 +7560,7 @@ func (s *EvidenceReadEvidence) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfEvidenceReadEvidence = [16]string{
+var jsonFieldsNameOfEvidenceReadEvidence = [17]string{
 	0:  "id",
 	1:  "display_level",
 	2:  "snapshot_ref",
@@ -7565,12 +7571,13 @@ var jsonFieldsNameOfEvidenceReadEvidence = [16]string{
 	7:  "snippet",
 	8:  "context",
 	9:  "record_key",
-	10: "derivation",
-	11: "object_id",
-	12: "notice_id",
-	13: "region_code",
-	14: "source_title",
-	15: "source_url",
+	10: "record_value",
+	11: "derivation",
+	12: "object_id",
+	13: "notice_id",
+	14: "region_code",
+	15: "source_title",
+	16: "source_url",
 }
 
 // Decode decodes EvidenceReadEvidence from json.
@@ -7578,7 +7585,7 @@ func (s *EvidenceReadEvidence) Decode(d *jx.Decoder) error {
 	if s == nil {
 		return errors.New("invalid: unable to decode EvidenceReadEvidence to nil")
 	}
-	var requiredBitSet [2]uint8
+	var requiredBitSet [3]uint8
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
@@ -7692,8 +7699,18 @@ func (s *EvidenceReadEvidence) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"record_key\"")
 			}
+		case "record_value":
+			if err := func() error {
+				s.RecordValue.Reset()
+				if err := s.RecordValue.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"record_value\"")
+			}
 		case "derivation":
-			requiredBitSet[1] |= 1 << 2
+			requiredBitSet[1] |= 1 << 3
 			if err := func() error {
 				if err := d.Null(); err != nil {
 					return err
@@ -7761,9 +7778,10 @@ func (s *EvidenceReadEvidence) Decode(d *jx.Decoder) error {
 	}
 	// Validate required fields.
 	var failures []validate.FieldError
-	for i, mask := range [2]uint8{
+	for i, mask := range [3]uint8{
 		0b11111111,
-		0b00000101,
+		0b00001001,
+		0b00000000,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

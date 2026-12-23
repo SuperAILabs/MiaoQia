@@ -3598,3 +3598,42 @@ def test_w41_inv06_direct_read_403_gate(tmp_path):
         srv.server_close()
         t.join(timeout=5)
 
+
+def test_w45b_reopened_or_terminated_winner_leaks_partial_multilot(gate_dbs):
+    from miaoqia.runtime_data.quality_common import find_reopened_or_terminated_winner_leaks
+
+    dom_db = db.Database(gate_dbs["dom"])
+    try:
+        now = datetime.now(timezone.utc)
+        p_single = ids.new("pp")
+        p_open_win = ids.new("pp")
+        p_term = ids.new("pp")
+        p_partial = ids.new("pp")
+        with psycopg.connect(gate_dbs["dom"]) as dc:
+            for pid, sk, stage, lots in [
+                (p_single, "w45b_s", "announced", [{"lot_key": "1", "status": "awarded", "winners": [{"bidder": {"name_raw": "甲"}}]}]),
+                (p_open_win, "w45b_o", "announced", [{"lot_key": "1", "status": "open", "winners": [{"bidder": {"name_raw": "甲"}}]}, {"lot_key": "2", "status": "open"}]),
+                (p_term, "w45b_t", "awarded", [{"lot_key": "1", "status": "terminated", "award_amount": {"value": "100", "currency": "CNY"}}]),
+                (p_partial, "w45b_p", "announced", [{"lot_key": "1", "status": "awarded", "winners": [{"bidder": {"name_raw": "甲"}}]}, {"lot_key": "2", "status": "open"}]),
+            ]:
+                doc = {"classification": "public", "stage": stage, "title": {"value": "测试"}, "lots": lots}
+                dc.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.procurement_project', 'shenzhen-ggzy', %s, 0, 1)",
+                    (pid, sk),
+                )
+                dc.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.4.0', %s, %s, '[\"/stage\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (pid, json.dumps(doc), "sha256:" + "d" * 64, ids.new("snp"), ids.new("exr"), now, now),
+                )
+            dc.commit()
+        with reqctx.use(reqctx.service("test")), dom_db.tx() as conn:
+            hits = {r["project_id"] for r in find_reopened_or_terminated_winner_leaks(conn, limit=50)}
+        assert p_single in hits
+        assert p_open_win in hits
+        assert p_term in hits
+        assert p_partial not in hits
+    finally:
+        dom_db.close()
+

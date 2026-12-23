@@ -23,3 +23,29 @@ func TestW3BParentheticalLegalSuffixRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestW45BOrgTrailingGlueAndProcurementOffice(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"中铁电气化局集团有限公司、中盛弘宇建设科技有限公司投标联", "中铁电气化局集团有限公司、中盛弘宇建设科技有限公司"},
+		{"中国建筑第七工程局有限公司、河北北华建筑设计有限公司投标联合", "中国建筑第七工程局有限公司、河北北华建筑设计有限公司"},
+		{"中国建筑第八工程局有限公司、天津市政工程设计研究总院有限公司投标", "中国建筑第八工程局有限公司、天津市政工程设计研究总院有限公司"},
+		{"四川洲桥水电工程有限公司和安徽中祥建设工程有限公司组成", "四川洲桥水电工程有限公司和安徽中祥建设工程有限公司"},
+		{"杭州和利时自动化有限公司的项目负责人", "杭州和利时自动化有限公司"},
+		{"中铁雄安建设有限公司负责本招标采购项目的实施工作", "中铁雄安建设有限公司"},
+		{"中盐青海昆仑碱业有限公司-招标办公室", "中盐青海昆仑碱业有限公司"},
+		{"宝安区中心医院招标办公室", "宝安区中心医院招标办公室"},
+		{"杭州白马湖生态创意城投资开发有限公司,业绩证明材料中标通知书、合同", "杭州白马湖生态创意城投资开发有限公司"},
+	}
+	for _, tc := range cases {
+		got := CleanOrgName(tc.raw)
+		if got != tc.want {
+			t.Fatalf("CleanOrgName(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+	if !IsJunkOrg("招标办公室") {
+		t.Fatal("bare 招标办公室 must remain junk")
+	}
+}

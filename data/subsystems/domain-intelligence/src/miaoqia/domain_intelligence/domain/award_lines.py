@@ -2615,7 +2615,7 @@ def resolve_cluster_line_activity(
                         continue
                 if (
                     max_tdt > r_dt
-                    or (r["stage"] == "candidate" and max_tdt >= r_dt)
+                    or (r["stage"] == "candidate" and single_lot_cluster and max_tdt >= r_dt)
                     or (only_single_lot_cand and max_tdt >= r_dt)
                 ):
                     r["is_project_active"] = False

@@ -419,6 +419,70 @@ def test_resolve_evidence_attaches_context_metadata():
     assert ev["source_url"] == "https://example.invalid/n1"
 
 
+def test_w45b_resolve_evidence_emits_record_key_and_value_only_on_full_text():
+    from miaoqia.evidence.api import ResolvedEvidence
+
+    now = datetime(2026, 12, 23, 2, 0, tzinfo=timezone.utc)
+
+    class FactsMinimal(Facts):
+        def evidence_context(self, source_id, source_key, *, deadline=None):
+            return {}
+
+    class RichEvidence:
+        def __init__(self, level: str):
+            self.level = level
+
+        def resolve(self, evidence_ref, *, deadline=None):
+            return ResolvedEvidence(
+                id=evidence_ref,
+                display_level=self.level,
+                snapshot_ref="snp_00000000000000000000000001",
+                source_id="fixture",
+                source_key="https://example.invalid/n1",
+                observed_at=now,
+                locator={"block": 1, "char_start": 7, "char_end": 15},
+                snippet="1800000元",
+                context="预算金额：1800000元" if self.level == "full_text" else None,
+                source_url="https://example.invalid/n1",
+                record_key="预算金额",
+                record_value="1800000元" if self.level == "full_text" else None,
+            )
+
+    def _admit_level(lvl: str):
+        class _Id:
+            def resolve(self, *, deadline):
+                return None
+
+        class _Rights:
+            def resolve(self, request, *, deadline):
+                return {"allowed": True, "display": lvl, "receipt": "r"}
+
+            def status(self, *, deadline):
+                return None
+
+            def confirm(self, request, *, deadline):
+                return {"allowed": True, "display": lvl}
+
+        def _admit(operation, inputs, deadline):
+            ReadAuthorization(_Rights(), _Id()).prepare(operation, inputs, deadline)
+            return lambda remaining: None
+
+        return _admit
+
+    with reqctx.use(reqctx.Context(reqctx.Principal("u", "user"), "tenant", "cell", "interactive")):
+        h_full = routes(FactsMinimal(), RichEvidence("full_text"), admit=_admit_level("full_text"), evidence_groups=lambda ref, deadline: INPUTS)
+        _, fn_full = h_full["/internal/v1/data/resolve-evidence"]
+        ev_full = fn_full({"evidence_ref": "ev_00000000000000000000000001"}, 10.0).payload["evidence"]
+        assert ev_full["record_key"] == "预算金额"
+        assert ev_full["record_value"] == "1800000元"
+
+        h_ex = routes(FactsMinimal(), RichEvidence("excerpt"), admit=_admit_level("excerpt"), evidence_groups=lambda ref, deadline: INPUTS)
+        _, fn_ex = h_ex["/internal/v1/data/resolve-evidence"]
+        ev_ex = fn_ex({"evidence_ref": "ev_00000000000000000000000001"}, 10.0).payload["evidence"]
+        assert ev_ex["record_key"] == "预算金额"
+        assert "record_value" not in ev_ex
+
+
 def test_get_fact_and_batch_attach_notice_temporals():
     class TemporalFacts(Facts):
         def notice_temporal_for_fact(self, fact, *, deadline=None):

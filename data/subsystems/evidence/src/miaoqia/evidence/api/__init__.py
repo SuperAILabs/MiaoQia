@@ -59,6 +59,7 @@ class ResolvedEvidence:
     derivation: dict | None = None
     source_url: str | None = None
     record_key: str | None = None
+    record_value: str | None = None
 
 
 @dataclass(frozen=True)

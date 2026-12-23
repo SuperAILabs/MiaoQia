@@ -3349,12 +3349,13 @@ type EvidenceReadEvidence struct {
 	SnapshotRef  string                           `json:"snapshot_ref"`
 	SourceID     string                           `json:"source_id"`
 	// 站点对象稳定键。原始制品字节的地址由采集和证据所有者管理。.
-	SourceKey  string                         `json:"source_key"`
-	ObservedAt time.Time                      `json:"observed_at"`
-	Locator    NilEvidenceReadEvidenceLocator `json:"locator"`
-	Snippet    NilString                      `json:"snippet"`
-	Context    NilString                      `json:"context"`
-	RecordKey  OptNilString                   `json:"record_key"`
+	SourceKey   string                         `json:"source_key"`
+	ObservedAt  time.Time                      `json:"observed_at"`
+	Locator     NilEvidenceReadEvidenceLocator `json:"locator"`
+	Snippet     NilString                      `json:"snippet"`
+	Context     NilString                      `json:"context"`
+	RecordKey   OptNilString                   `json:"record_key"`
+	RecordValue OptNilString                   `json:"record_value"`
 	// 当前 listener 只装配文档证据。.
 	Derivation  struct{}     `json:"derivation"`
 	ObjectID    OptNilString `json:"object_id"`
@@ -3412,6 +3413,11 @@ func (s *EvidenceReadEvidence) GetContext() NilString {
 // GetRecordKey returns the value of RecordKey.
 func (s *EvidenceReadEvidence) GetRecordKey() OptNilString {
 	return s.RecordKey
+}
+
+// GetRecordValue returns the value of RecordValue.
+func (s *EvidenceReadEvidence) GetRecordValue() OptNilString {
+	return s.RecordValue
 }
 
 // GetDerivation returns the value of Derivation.
@@ -3492,6 +3498,11 @@ func (s *EvidenceReadEvidence) SetContext(val NilString) {
 // SetRecordKey sets the value of RecordKey.
 func (s *EvidenceReadEvidence) SetRecordKey(val OptNilString) {
 	s.RecordKey = val
+}
+
+// SetRecordValue sets the value of RecordValue.
+func (s *EvidenceReadEvidence) SetRecordValue(val OptNilString) {
+	s.RecordValue = val
 }
 
 // SetDerivation sets the value of Derivation.

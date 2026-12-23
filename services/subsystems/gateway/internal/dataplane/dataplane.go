@@ -93,9 +93,10 @@ func (a EvidenceAdapter) Resolve(ctx context.Context, id, _ string) (*api.Eviden
 			URL:       srcURL,
 			Reachable: reachable,
 		},
-		Snippet:   truncateRunes(ev.Snippet.Or(""), 4000),
-		Context:   truncateRunes(ev.Context.Or(""), 20000),
-		RecordKey: truncateRunes(ev.RecordKey.Or(""), 500),
+		Snippet:     truncateRunes(ev.Snippet.Or(""), 4000),
+		Context:     truncateRunes(ev.Context.Or(""), 20000),
+		RecordKey:   truncateRunes(ev.RecordKey.Or(""), 500),
+		RecordValue: truncateRunes(ev.RecordValue.Or(""), 4000),
 	}
 	if objID, ok := ev.ObjectID.Get(); ok && ppID.MatchString(objID) {
 		out.ObjectID = objID

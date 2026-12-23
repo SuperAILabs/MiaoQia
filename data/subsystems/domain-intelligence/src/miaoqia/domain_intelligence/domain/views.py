@@ -243,12 +243,49 @@ def _lot_brands(lot: dict, fact: dict, is_medical: bool) -> list[str]:
     return brands
 
 
+def _explicit_subject_categories(fact: dict) -> list[str]:
+    """Return subject category codes explicitly declared on the fact or mapped from gov catalog codes (no title fallback)."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(code: object) -> None:
+        if isinstance(code, str):
+            val = code.strip()
+            if val and val not in seen:
+                seen.add(val)
+                out.append(val)
+
+    for sc in fact.get("subject_categories") or ():
+        if isinstance(sc, dict) and isinstance(sc.get("category"), dict):
+            _add(sc["category"].get("code"))
+    for lot in fact.get("lots") or ():
+        if not isinstance(lot, dict):
+            continue
+        item_lists = [lot.get("items") or ()]
+        for br in lot.get("bid_results") or ():
+            if isinstance(br, dict):
+                item_lists.append(br.get("awarded_items") or ())
+        for items in item_lists:
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                for cat in item.get("categories") or ():
+                    if isinstance(cat, dict) and cat.get("scheme") == "gov-procurement-catalog":
+                        code_val = cat.get("code")
+                        if isinstance(code_val, str):
+                            _, subj_mapped = _canon.classify_catalog_code(code_val)
+                            for sc_mapped in subj_mapped:
+                                _add(sc_mapped)
+    return out
+
+
 def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict]:
     notice_type = fact.get("notice_type")
     if notice_type not in ("award", "candidate"):
         return []
     search_meta = extract_search_metadata_fields(fact)
     subject_cats = [c for c in (search_meta.get("categories") or []) if isinstance(c, str) and c]
+    explicit_subject_cats = _explicit_subject_categories(fact)
     all_results = [r for lot in fact.get("lots", []) for r in lot.get("bid_results", [])]
     topic = (topic_context if notice_type == "award" and len(fact.get("lots", [])) == 1 and len(all_results) == 1
              and all_results[0].get("stage") == "award" and all_results[0].get("is_winner") is True
@@ -290,8 +327,8 @@ def bid_result_units(fact: dict, topic_context: dict | None = None) -> list[dict
             ) or derive_fallback_project_stage(fact)
             if isinstance(proj_stage, str) and proj_stage.strip():
                 display["project_stage"] = proj_stage.strip()
-            if subject_cats:
-                display["subject_categories"] = list(subject_cats)
+            if explicit_subject_cats:
+                display["subject_categories"] = list(explicit_subject_cats)
             display_categories: list[str] = []
             if "org_id" in result["bidder"]:
                 display["winner_org_id"] = result["bidder"]["org_id"]

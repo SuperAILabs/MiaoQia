@@ -688,6 +688,7 @@ components:
             snippet: {type: [string, 'null']}
             context: {type: [string, 'null']}
             record_key: {type: [string, 'null']}
+            record_value: {type: [string, 'null']}
             derivation: {type: 'null', description: 当前 listener 只装配文档证据。}
             object_id: {type: [string, 'null'], pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
             notice_id: {type: [string, 'null'], pattern: '^ntc_[0-9A-HJKMNP-TV-Z]{26}$'}
