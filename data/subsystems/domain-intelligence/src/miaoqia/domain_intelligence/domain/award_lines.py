@@ -1931,7 +1931,7 @@ def resolve_cluster_line_activity(
             if _lk == "1" and has_multi_lot_ac and extract_explicit_lot_key(str(r.get("title") or ""), None, None) is None:
                 continue
             _r_lnorm = LotKeyCanonicalizer.canonical_lot_key(str(r.get("lot_name") or "")) if str(r.get("lot_name") or "").strip() else ""
-            if _ac_lnorms and _r_lnorm and _r_lnorm not in ("1", "all") and _r_lnorm not in _ac_lnorms:
+            if (_lk != "1" or has_multi_lot_ac) and _ac_lnorms and _r_lnorm and _r_lnorm not in ("1", "all") and _r_lnorm not in _ac_lnorms:
                 continue
             if _is_post_award_reopen_row(r, _max_ac_dt):
                 _reopen_dts.append(_row_valid_pub_dt(r))

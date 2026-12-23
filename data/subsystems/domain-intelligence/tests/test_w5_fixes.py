@@ -270,3 +270,100 @@ def test_w5_sku_hygiene_bundle_brand_model_category_tax():
 def test_w5_derive_project_effective_amount_accepted():
     pdoc = {"notice_type": None, "stage": "accepted", "award_amount": {"value": "123456", "currency": "CNY"}}
     assert derive_project_effective_amount_cny(pdoc) == 123456.0
+
+
+def test_w5_single_lot_same_day_rebid_reopens_prior_award():
+    t_awd = datetime(2026, 12, 9, 11, 39, tzinfo=timezone.utc)
+    t_reb = datetime(2026, 12, 9, 13, 9, tzinfo=timezone.utc)
+    rows = [
+        {
+            "line_id": "awl_01",
+            "fact_id": "ntc_01E0",
+            "notice_type": "award",
+            "stage": "award",
+            "stage_rank": 3,
+            "lot_key_norm": "1",
+            "lot_name": "算力及智能体租赁开发服务项目（二次）",
+            "title": "庆阳市公安局算力及智能体租赁开发服务项目（二次）中标公告",
+            "published_at": t_awd,
+            "observed_at": t_awd,
+            "is_content_dup": False,
+            "is_stage_active": False,
+            "is_project_active": False,
+            "is_budget_active": False,
+            "effective_amount_cny": None,
+            "lot_amount_cny": None,
+            "budget_cny": None,
+        },
+        {
+            "line_id": "awl_02",
+            "fact_id": "ntc_01EC",
+            "notice_type": "tender",
+            "stage": "tender",
+            "stage_rank": 1,
+            "lot_key_norm": "1",
+            "lot_name": "算力及智能体租赁开发服务",
+            "title": "庆阳市公安局算力及智能体租赁开发服务项目（三次）招标公告",
+            "published_at": t_reb,
+            "observed_at": t_reb,
+            "is_content_dup": False,
+            "is_stage_active": False,
+            "is_project_active": False,
+            "is_budget_active": False,
+            "effective_amount_cny": Decimal("2200000.00"),
+            "lot_amount_cny": Decimal("2200000.00"),
+            "budget_cny": Decimal("2200000.00"),
+        },
+    ]
+    out = resolve_cluster_line_activity(rows)
+    by_id = {r["line_id"]: r for r in out}
+    assert by_id["awl_01"]["is_project_active"] is False
+    assert by_id["awl_01"]["superseded_reason"] == "reopened_next_round"
+    assert by_id["awl_02"]["is_project_active"] is True
+
+
+def test_w5_contract_notice_prefers_award_amount_over_doubled_contract_amount():
+    from miaoqia.domain_intelligence.application.projects import (
+        _merge_lot_member_fields,
+        _pick_project_award_amount,
+    )
+
+    m = {
+        "id": "ntc_01M94NG6A3PJK41ENTFBRC9C95",
+        "notice_type": "contract",
+        "title": {"value": "某项目合同公告"},
+        "award_amount": {"value": "5677519.76", "currency": "CNY", "prov": {"evidence_ref": "ev_A"}},
+        "contract": {
+            "amount": {"value": "11355039.52", "currency": "CNY", "prov": {"evidence_ref": "ev_C"}},
+            "supplier": {"name_raw": "湖南汇海建设工程有限公司"},
+        },
+        "lots": [{"lot_key": "1"}],
+    }
+    assert ProjectLotLedger.extract_notice_money_amount(m) == Decimal("5677519.76")
+    picked = _pick_project_award_amount([m], [])
+    assert picked is not None and picked["value"] == "5677519.76"
+    entry = {
+        "id": "lot_01",
+        "lot_key": "1",
+        "name": None,
+        "status": None,
+        "budget": None,
+        "max_price": None,
+        "award_amount": None,
+        "_notice_award": None,
+        "_contract_amts": [],
+        "_contract_amt_seen": set(),
+        "_winners": [],
+        "_win_by_name": {},
+        "_win_seen": set(),
+        "bid_results": [],
+        "items": [],
+        "brands": [],
+        "deadlines": [],
+        "source_notice_ids": [],
+    }
+    _merge_lot_member_fields(entry, [], m, {"lot_key": "1"})
+    assert len(entry["_contract_amts"]) == 1
+    assert entry["_contract_amts"][0][0]["value"] == "5677519.76"
+    assert entry["_contract_amts"][0][1] == Decimal("5677519.76")
+    assert entry["_winners"][0]["price"]["value"] == "5677519.76"

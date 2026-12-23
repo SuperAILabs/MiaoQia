@@ -192,10 +192,10 @@ class ProjectLotLedger:
                         win_hits += 1
             if win_hits > 0:
                 return win_sum
-        ctr = notice.get("contract")
-        if isinstance(ctr, Mapping):
-            if (d := _to_positive_decimal(ctr.get("amount"))) is not None:
-                return d
         if (d := _to_positive_decimal(notice.get("award_amount"))) is not None:
             return d
+        ctr = notice.get("contract")
+        if isinstance(ctr, Mapping) and str(ctr.get("amount_kind") or "").strip().lower() not in ("ceiling", "estimated"):
+            if (d := _to_positive_decimal(ctr.get("amount"))) is not None:
+                return d
         return None

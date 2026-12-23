@@ -909,15 +909,21 @@ def _merge_lot_member_fields(
     if m.get("notice_type") == "contract" and isinstance(contract, dict) and len(m_lots) <= 1:
         sup = contract.get("supplier")
         sup_name = (sup.get("name_raw") or "").strip() if isinstance(sup, dict) else ""
+        m_awd_raw = m.get("award_amount")
+        m_awd_rep = _repair_spaced_decimal_money(m_awd_raw) if isinstance(m_awd_raw, dict) else None
+        m_awd_dec = _cny_decimal(m_awd_rep) if isinstance(m_awd_rep, dict) and not _is_implausible_cny_money(m_awd_rep) else None
         c_amt_raw = contract.get("amount")
         c_amt_rep = _repair_spaced_decimal_money(c_amt_raw) if isinstance(c_amt_raw, dict) else None
-        ctr_price = (
-            c_amt_rep
-            if isinstance(c_amt_rep, dict)
-            and not _is_implausible_cny_money(c_amt_rep)
-            and contract.get("amount_kind") not in ("ceiling", "estimated")
-            else None
-        )
+        if isinstance(m_awd_rep, dict) and m_awd_dec is not None and m_awd_dec > Decimal(0):
+            ctr_price = m_awd_rep
+        else:
+            ctr_price = (
+                c_amt_rep
+                if isinstance(c_amt_rep, dict)
+                and not _is_implausible_cny_money(c_amt_rep)
+                and contract.get("amount_kind") not in ("ceiling", "estimated")
+                else None
+            )
         ctr_pk = (
             contract.get("amount_kind")
             if contract.get("amount_kind") in ("total", "ceiling", "estimated") and isinstance(contract.get("amount_kind_prov"), dict)
@@ -944,7 +950,13 @@ def _merge_lot_member_fields(
                     ((m.get("title") or {}).get("value") or "")
                 ),
             )
-        if contract.get("amount_kind") not in ("ceiling", "estimated"):
+        if isinstance(m_awd_rep, dict) and m_awd_dec is not None and m_awd_dec > Decimal(0):
+            sup_key = BidderMergePolicy.canonical_lead_org_key(sup_name) if sup_name else ""
+            amt_key = (sup_key, m_awd_rep.get("currency"), _format_decimal_str(m_awd_dec))
+            if amt_key not in entry["_contract_amt_seen"]:
+                entry["_contract_amt_seen"].add(amt_key)
+                entry["_contract_amts"].append((m_awd_rep, m_awd_dec))
+        elif contract.get("amount_kind") not in ("ceiling", "estimated"):
             c_amt = contract.get("amount")
             c_dec = _cny_decimal(c_amt)
             if isinstance(c_amt, dict) and c_dec is not None and c_dec > Decimal(0):
@@ -2339,9 +2351,17 @@ def _pick_project_award_amount(round_main: list[dict], merged_lots: list[dict]) 
     contract_seen: set[tuple[str, object, str]] = set()
     for m in chron_main:
         contract = m.get("contract")
-        if m.get("notice_type") == "contract" and isinstance(contract, dict) and contract.get("amount_kind") not in ("ceiling", "estimated"):
-            c_amt = contract.get("amount")
-            c_dec = _cny_decimal(c_amt)
+        if m.get("notice_type") == "contract" and isinstance(contract, dict):
+            m_awd_raw = m.get("award_amount")
+            m_awd_rep = _repair_spaced_decimal_money(m_awd_raw) if isinstance(m_awd_raw, dict) else None
+            m_awd_dec = _cny_decimal(m_awd_rep) if isinstance(m_awd_rep, dict) and not _is_implausible_cny_money(m_awd_rep) else None
+            if isinstance(m_awd_rep, dict) and m_awd_dec is not None and m_awd_dec > Decimal(0):
+                c_amt, c_dec = m_awd_rep, m_awd_dec
+            elif contract.get("amount_kind") not in ("ceiling", "estimated"):
+                c_amt = contract.get("amount")
+                c_dec = _cny_decimal(c_amt)
+            else:
+                c_amt, c_dec = None, None
             if isinstance(c_amt, dict) and c_dec is not None and c_dec > Decimal(0):
                 sup_raw = contract.get("supplier")
                 if isinstance(sup_raw, dict):
