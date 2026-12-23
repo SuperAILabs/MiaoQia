@@ -924,8 +924,12 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		} `json:"aggregations"`
 	}
 
+	params := url.Values{
+		"allow_partial_search_results": {"false"},
+		"request_cache":                {"true"},
+	}
 	_, err := s.call(ctx, http.MethodPost, "/"+s.prefix+generation+"/_search",
-		url.Values{"allow_partial_search_results": {"false"}}, body, &result)
+		params, body, &result)
 	if err != nil {
 		return api.PublicAnalyticsResponse{}, nil, err
 	}

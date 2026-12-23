@@ -1387,3 +1387,48 @@ func TestW1BrandWinnerFilterAndProjectAmountDedupRole(t *testing.T) {
 		t.Fatalf("expected KeywordsAny filter to select stage_rep, got %q", got)
 	}
 }
+
+func TestPublicAnalyticsSetsRequestCacheParam(t *testing.T) {
+	const gen = "0123456789abcdef0123456789abcdef"
+	var gotAllowPartial, gotRequestCache string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_alias/mq-public-procurement-current":
+			_ = json.NewEncoder(w).Encode(map[string]any{gen: map[string]any{}})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/_search"):
+			gotAllowPartial = r.URL.Query().Get("allow_partial_search_results")
+			gotRequestCache = r.URL.Query().Get("request_cache")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]any{"failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 0, "relation": "eq"},
+					"hits":  []any{},
+				},
+				"aggregations": map[string]any{
+					"total_projects": map[string]any{"value": 0},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	idx, err := NewPublicOpenSearch(server.URL, "procurement", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := idx.analyze(reqctx.With(context.Background(), publicUser()), gen, api.PublicAnalyticsRequest{
+		Query:       api.PublicQuery{Kind: api.PublicNotice},
+		AmountField: api.PublicAmountEffective,
+		Interval:    api.PublicIntervalMonth,
+		RankBy:      api.PublicRankByCount,
+		TopN:        10,
+	}, "effective_amount_cny"); err != nil {
+		t.Fatalf("analyze failed: %v", err)
+	}
+	if gotAllowPartial != "false" || gotRequestCache != "true" {
+		t.Fatalf("want allow_partial_search_results=false request_cache=true, got allow_partial=%q request_cache=%q", gotAllowPartial, gotRequestCache)
+	}
+}

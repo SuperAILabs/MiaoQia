@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -2301,6 +2302,89 @@ func TestW5BrandExpansionAndFacetSort(t *testing.T) {
 	s := string(raw)
 	if !strings.Contains(s, "东软医疗") || !strings.Contains(s, "东软") {
 		t.Fatalf("expected buildBrandFilterClause(\"东软\") to union 东软医疗 and 东软, got %s", s)
+	}
+}
+
+func TestPublicSearchRequestCacheQueryParam(t *testing.T) {
+	var mu sync.Mutex
+	var lastRC string
+	var lastAllowPartial string
+	const gen = "0123456789abcdef0123456789abcdef"
+	const pitID = "pit-rc-test"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/_alias/mq-public-procurement-current":
+			_ = json.NewEncoder(w).Encode(map[string]any{gen: map[string]any{}})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/_search/point_in_time"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"pit_id": pitID, "_shards": map[string]any{"failed": 0}})
+		case r.Method == http.MethodDelete && r.URL.Path == "/_search/point_in_time":
+			_ = json.NewEncoder(w).Encode(map[string]any{"succeeded": true, "num_freed": 1})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/_search"):
+			mu.Lock()
+			lastRC = r.URL.Query().Get("request_cache")
+			lastAllowPartial = r.URL.Query().Get("allow_partial_search_results")
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]any{"failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 0, "relation": "eq"},
+					"hits":  []any{},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	idx, err := NewPublicOpenSearch(server.URL, "procurement", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(context.Background(), publicUser())
+	for _, sortMode := range []api.PublicSort{
+		api.PublicSortRelevance,
+		api.PublicSortBudgetDesc,
+		api.PublicSortHighValue,
+		api.PublicSortPublishedDesc,
+		api.PublicSortDeadlineAsc,
+	} {
+		mu.Lock()
+		lastRC, lastAllowPartial = "", ""
+		mu.Unlock()
+		if _, err := idx.findInGeneration(ctx, gen, "", api.PublicQuery{Kind: api.PublicNotice}, sortMode, api.PublicGroupByProject, true, time.Now().UTC(), nil, 0, 10); err != nil {
+			t.Fatalf("sort=%s cursorless failed: %v", sortMode, err)
+		}
+		if lastAllowPartial != "false" || lastRC != "true" {
+			t.Fatalf("sort=%s cursorless: want allow_partial=false request_cache=true, got allow_partial=%q request_cache=%q", sortMode, lastAllowPartial, lastRC)
+		}
+	}
+	// With PIT set (page 2 cursor), request_cache must be omitted.
+	mu.Lock()
+	lastRC, lastAllowPartial = "", ""
+	mu.Unlock()
+	if _, err := idx.findInGeneration(ctx, gen, pitID, api.PublicQuery{Kind: api.PublicNotice}, api.PublicSortBudgetDesc, api.PublicGroupByProject, true, time.Now().UTC(), nil, 10, 10); err != nil {
+		t.Fatalf("PIT search failed: %v", err)
+	}
+	if lastAllowPartial != "false" || lastRC != "" {
+		t.Fatalf("PIT search: want allow_partial=false request_cache omitted, got allow_partial=%q request_cache=%q", lastAllowPartial, lastRC)
+	}
+	// Anchored sorts embed per-second anchoredAt timestamps and must omit request_cache.
+	for _, sortMode := range []api.PublicSort{
+		api.PublicSortOpportunity,
+		api.PublicSortResearch,
+		api.PublicSortUrgent,
+	} {
+		mu.Lock()
+		lastRC, lastAllowPartial = "", ""
+		mu.Unlock()
+		if _, err := idx.findInGeneration(ctx, gen, "", api.PublicQuery{Kind: api.PublicNotice}, sortMode, api.PublicGroupByProject, true, time.Now().UTC(), nil, 0, 10); err != nil {
+			t.Fatalf("sort=%s anchored failed: %v", sortMode, err)
+		}
+		if lastAllowPartial != "false" || lastRC != "" {
+			t.Fatalf("sort=%s anchored: want allow_partial=false request_cache omitted, got allow_partial=%q request_cache=%q", sortMode, lastAllowPartial, lastRC)
+		}
 	}
 }
 

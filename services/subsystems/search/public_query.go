@@ -125,6 +125,15 @@ func isScoreBasedSort(sort api.PublicSort) bool {
 	}
 }
 
+func usesAnchoredSort(sort api.PublicSort) bool {
+	switch normalizePublicSort(sort) {
+	case api.PublicSortOpportunity, api.PublicSortResearch, api.PublicSortUrgent:
+		return true
+	default:
+		return false
+	}
+}
+
 func normalizePublicSort(sort api.PublicSort) api.PublicSort {
 	if sort == "" {
 		return api.PublicSortRelevance
@@ -600,7 +609,11 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 	if pit == "" && generation != "" {
 		searchPath = "/" + s.prefix + generation + "/_search"
 	}
-	status, err := s.call(ctx, http.MethodPost, searchPath, url.Values{"allow_partial_search_results": {"false"}}, request, &result)
+	params := url.Values{"allow_partial_search_results": {"false"}}
+	if pit == "" && !usesAnchoredSort(sort) {
+		params.Set("request_cache", "true")
+	}
+	status, err := s.call(ctx, http.MethodPost, searchPath, params, request, &result)
 	if pit != "" && status == http.StatusNotFound {
 		return publicFindResult{}, errPublicPIT
 	}
