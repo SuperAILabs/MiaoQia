@@ -2562,14 +2562,15 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         or (reduced.award_amount_cny is not None and reduced.award_amount_cny > 0)
     )
     real_lots_for_stage = [lt for lt in merged_lots if isinstance(lt, dict) and lt.get("lot_key") != "all"]
-    is_unpriced_partial_open = (
+    preserve_unpriced_partial = (
         (not has_positive_award)
         and len(real_lots_for_stage) >= 2
-        and any(lt.get("status") in ("open", "candidate_published") for lt in real_lots_for_stage)
+        and (
+            (stage == "announced" and has_later_tender and any(lt.get("status") == "open" for lt in real_lots_for_stage))
+            or (stage == "candidate_published" and any(lt.get("status") == "candidate_published" for lt in real_lots_for_stage))
+        )
     )
-    if stage not in ("accepted", "partially_accepted", "acceptance_failed") and not (
-        is_unpriced_partial_open and stage in ("announced", "candidate_published")
-    ):
+    if stage not in ("accepted", "partially_accepted", "acceptance_failed") and not preserve_unpriced_partial:
         if has_positive_award and reduced.stage in ("awarded", "contracted"):
             stage = reduced.stage
         elif reduced.stage and not has_future_reopen and not has_later_tender:

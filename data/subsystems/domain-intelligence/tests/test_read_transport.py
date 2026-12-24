@@ -116,7 +116,7 @@ class Facts:
     def related_project_candidates(self, fact, basis, *, deadline=None):
         return []
 
-    def prepare_facts_batch_with_preloaded(self, items, *, deadline=None):
+    def prepare_facts_batch_with_preloaded(self, items, *, current_only=False, deadline=None):
         loaded, bundle_sibs, bundle_pls, bundled_temps = self.prepare_facts_batch_bundle(items, deadline=deadline)
         return loaded, bundle_sibs, bundle_pls, bundled_temps, None
 

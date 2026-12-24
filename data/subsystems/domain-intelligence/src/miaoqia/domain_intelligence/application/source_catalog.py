@@ -20,9 +20,10 @@ def find_procurement_pack_dir(packs_dir: str | Path | None = None) -> Path | Non
         if (cand / "sources.yaml").is_file():
             return cand
     for parent in Path(__file__).resolve().parents:
-        cand = parent / "packs/information_domains/procurement"
-        if (cand / "sources.yaml").is_file():
-            return cand
+        for rel in ("packs/information_domains/procurement", "src/packs/information_domains/procurement"):
+            cand = parent / rel
+            if (cand / "sources.yaml").is_file():
+                return cand
     return None
 
 

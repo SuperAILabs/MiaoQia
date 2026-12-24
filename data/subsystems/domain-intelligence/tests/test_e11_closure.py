@@ -294,3 +294,284 @@ def test_p01_law04d_detects_missing_lead_in_pg(pg_factory):
     law04 = next(x for x in laws if x["id"] == "LAW-04")
     assert law04["metrics"]["missing_lead"] == 1
     assert law04["status"] == "FAIL"
+
+
+def test_e11_pass2_alias_lead_rescue_and_pro_rata_conservation():
+    """Pass 2 rescues entity-alias lead (中建一局 vs 中国建筑第一工程局有限公司) and conserves 100% across surviving rows."""
+    # 1. Alias lead rescue (LAW-04d == 0)
+    reduced_alias = ProjectLedgerReducer().reduce(
+        "pcl_alias",
+        [
+            {
+                "fid": "ntc_alias1",
+                "sid": "s1",
+                "nt": "award",
+                "t": "某工程设计施工总承包中标结果公告",
+                "pub": "2026-12-01T08:00:00Z",
+                "lots": [
+                    {
+                        "k": "6",
+                        "aw": "38223571.80",
+                        "br": [
+                            {
+                                "b": {"n": "中国建筑一局(集团)有限公司"},
+                                "cm": [{"n": "湖南省建筑设计院集团股份有限公司"}],
+                                "p": "38223571.80",
+                                "st": "award",
+                                "iw": True,
+                            }
+                        ],
+                    }
+                ],
+                "ck": {"tier": 1},
+            }
+        ],
+    )
+    out_alias = apply_reduced_project_to_award_lines(
+        reduced_alias,
+        [
+            {
+                "line_id": "awl_a1",
+                "fact_id": "ntc_alias1",
+                "source_id": "s1",
+                "notice_type": "award",
+                "stage": "award",
+                "lot_key_norm": "6",
+                "is_content_dup": False,
+                "winner_name": "湖南省建筑设计院集团股份有限公司",
+                "consortium_size": 2,
+                "is_lead": False,
+                "full_lot_award_cny": Decimal("38223571.80"),
+                "pro_rata_amount_cny": Decimal("19111785.90"),
+                "effective_amount_cny": Decimal("19111785.90"),
+            },
+            {
+                "line_id": "awl_a2",
+                "fact_id": "ntc_alias1",
+                "source_id": "s1",
+                "notice_type": "award",
+                "stage": "award",
+                "lot_key_norm": "6",
+                "is_content_dup": False,
+                "winner_name": "中国建筑第一工程局有限公司",
+                "consortium_size": 2,
+                "is_lead": True,
+                "full_lot_award_cny": Decimal("38223571.80"),
+                "pro_rata_amount_cny": Decimal("19111785.90"),
+                "effective_amount_cny": Decimal("19111785.90"),
+            },
+        ],
+    )
+    assert all(r["is_project_active"] for r in out_alias)
+    assert any(r["is_lead"] and r["is_project_active"] for r in out_alias)
+    assert sum(r["pro_rata_amount_cny"] for r in out_alias) == Decimal("38223571.80")
+
+    # 2. Fewer persisted rows than consortium members -> re-split to 100% of full_lot_award_cny
+    reduced_c3 = ProjectLedgerReducer().reduce(
+        "pcl_c3_2rows",
+        [
+            {
+                "fid": "ntc_c3",
+                "sid": "s1",
+                "nt": "award",
+                "t": "某水利工程中标结果公告",
+                "pub": "2026-12-01T08:00:00Z",
+                "lots": [
+                    {
+                        "k": "1",
+                        "aw": "69512197.56",
+                        "br": [
+                            {
+                                "b": {"n": "安徽庆宇建设工程有限公司"},
+                                "cm": [
+                                    {"n": "安徽建工水利开发投资集团有限公司"},
+                                    {"n": "第三成员设计院有限公司"},
+                                ],
+                                "p": "69512197.56",
+                                "st": "award",
+                                "iw": True,
+                            }
+                        ],
+                    }
+                ],
+                "ck": {"tier": 1},
+            }
+        ],
+    )
+    out_c3 = apply_reduced_project_to_award_lines(
+        reduced_c3,
+        [
+            {
+                "line_id": "awl_c1",
+                "fact_id": "ntc_c3",
+                "source_id": "s1",
+                "notice_type": "award",
+                "stage": "award",
+                "lot_key_norm": "1",
+                "is_content_dup": False,
+                "winner_name": "安徽庆宇建设工程有限公司",
+                "consortium_size": 2,
+                "is_lead": True,
+                "full_lot_award_cny": Decimal("69512197.56"),
+                "pro_rata_amount_cny": Decimal("23170732.52"),
+                "effective_amount_cny": Decimal("23170732.52"),
+            },
+            {
+                "line_id": "awl_c2",
+                "fact_id": "ntc_c3",
+                "source_id": "s1",
+                "notice_type": "award",
+                "stage": "award",
+                "lot_key_norm": "1",
+                "is_content_dup": False,
+                "winner_name": "安徽建工水利开发投资集团有限公司",
+                "consortium_size": 2,
+                "is_lead": False,
+                "full_lot_award_cny": Decimal("69512197.56"),
+                "pro_rata_amount_cny": Decimal("23170732.52"),
+                "effective_amount_cny": Decimal("23170732.52"),
+            },
+        ],
+    )
+    assert sum(r["pro_rata_amount_cny"] for r in out_c3) == Decimal("69512197.56")
+    assert sum(r["effective_amount_cny"] for r in out_c3) == Decimal("69512197.56")
+
+    # 3. Single surviving row on 2-member contract receives 100% + lot_total
+    reduced_ctr = ProjectLedgerReducer().reduce(
+        "pcl_ctr_1row",
+        [
+            {
+                "fid": "ntc_ctr2",
+                "sid": "s1",
+                "nt": "contract",
+                "t": "某建设工程合同公告",
+                "pub": "2026-12-01T08:00:00Z",
+                "ctr": {"amt": "13986237.02", "sup": {"n": "成都倍特建筑安装工程有限公司、联合体成员乙有限公司"}},
+                "lots": [{"k": "1"}],
+                "ck": {"tier": 1},
+            }
+        ],
+    )
+    out_ctr = apply_reduced_project_to_award_lines(
+        reduced_ctr,
+        [
+            {
+                "line_id": "awl_ctr1",
+                "fact_id": "ntc_ctr2",
+                "source_id": "s1",
+                "notice_type": "contract",
+                "stage": "contract",
+                "lot_key_norm": "1",
+                "is_content_dup": False,
+                "winner_name": "成都倍特建筑安装工程有限公司",
+                "consortium_size": 1,
+                "is_lead": True,
+                "full_lot_award_cny": Decimal("13986237.02"),
+                "pro_rata_amount_cny": Decimal("6993118.51"),
+                "effective_amount_cny": Decimal("6993118.51"),
+            }
+        ],
+    )
+    assert out_ctr[0]["pro_rata_amount_cny"] == Decimal("13986237.02")
+    assert out_ctr[0]["effective_amount_cny"] == Decimal("13986237.02")
+    assert out_ctr[0]["allocation_method"] == "lot_total"
+
+
+def test_e11_unconditional_clear_and_awarded_items_sum_and_multilot_awarded():
+    """Unconditional clear of stale 0.47, awarded_items sum fallback, and multi-lot unpriced award -> awarded."""
+    # 1. Stale 0.47 cleared unconditionally when reducer suppresses tiny amount to None
+    reduced_tiny = ProjectLedgerReducer().reduce(
+        "pcl_tiny",
+        [
+            {
+                "fid": "ntc_tiny2",
+                "sid": "s1",
+                "nt": "award",
+                "t": "某信息技术采购项目中标结果公告",
+                "pub": "2026-12-01T08:00:00Z",
+                "lots": [{"k": "1", "br": [{"b": {"n": "浙江数软信息技术有限公司"}, "st": "award", "iw": True}]}],
+                "ck": {"tier": 1},
+            }
+        ],
+    )
+    out_tiny = apply_reduced_project_to_award_lines(
+        reduced_tiny,
+        [
+            {
+                "line_id": "awl_t1",
+                "fact_id": "ntc_tiny2",
+                "source_id": "s1",
+                "notice_type": "award",
+                "stage": "award",
+                "lot_key_norm": "1",
+                "is_content_dup": False,
+                "winner_name": "浙江数软信息技术有限公司",
+                "full_lot_award_cny": Decimal("0.47"),
+                "pro_rata_amount_cny": Decimal("0.47"),
+                "effective_amount_cny": Decimal("0.47"),
+            }
+        ],
+    )
+    assert out_tiny[0]["full_lot_award_cny"] is None
+    assert out_tiny[0]["pro_rata_amount_cny"] is None
+    assert out_tiny[0]["effective_amount_cny"] is None
+
+    # 2. awarded_items sum fallback when bid_results[].price is absent
+    fact_items = {
+        "notice_type": "award",
+        "title": {"value": "广西大学实验室工艺建设中标公告", "prov": _PROV},
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "上海沪试实验室器材股份有限公司", "prov": _PROV},
+                        "awarded_items": [
+                            {"unit_price": {"value": "17606246.21", "currency": "CNY"}, "quantity": {"value": "1"}},
+                            {"total_price": {"value": "24340210.44", "currency": "CNY"}},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    rec_items = notice_fact_to_ledger_record("ntc_items", "guangxi-ggzy", fact_items)
+    assert rec_items["lots"][0]["br"][0]["p"] == "41946456.65"
+    red_items = ProjectLedgerReducer().reduce("pcl_items", [rec_items])
+    assert red_items.award_amount_cny == Decimal("41946456.65")
+
+    # 3. Multi-lot unpriced award with has_later_tender=False (贵州电网 pattern) advances to awarded (LAW-05a == 0)
+    n_t = {
+        "id": "ntc_01M9E11GZ00000000000000001",
+        "version": 1,
+        "source_id": "csg-ecp",
+        "notice_type": "tender",
+        "title": {"value": "贵州电网物资类公开招标公告", "prov": _PROV},
+        "published_at": {"value": "2026-11-16T14:22:00Z", "precision": "second", "prov": _PROV},
+        "lots": [{"lot_key": "1-1"}, {"lot_key": "1-2"}],
+    }
+    n_a = {
+        "id": "ntc_01M9E11GZ00000000000000002",
+        "version": 1,
+        "source_id": "csg-ecp",
+        "notice_type": "award",
+        "title": {"value": "贵州电网物资类公开招标1-1包中标结果公告", "prov": _PROV},
+        "published_at": {"value": "2026-12-22T00:00:00Z", "precision": "second", "prov": _PROV},
+        "lots": [
+            {
+                "lot_key": "1-1",
+                "bid_results": [
+                    {
+                        "id": "bdr_01M9E110000000000000000002",
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "中标设备企业甲", "prov": _PROV},
+                    }
+                ],
+            }
+        ],
+    }
+    body_gz = projects._build_project_body([n_t, n_a], "pp_" + "5" * 26)
+    assert body_gz["stage"] == "awarded"

@@ -1865,11 +1865,40 @@ def notice_fact_to_ledger_record(
             for cm in br.get("consortium_members") or ():
                 if isinstance(cm, Mapping):
                     cm_out.append({"n": _val(cm.get("name_raw")) or _val(cm.get("name")), "u": _val(cm.get("uscc"))})
+            br_p = _clean_money(br.get("price"))
+            br_a = _clean_money(br.get("amount"))
+            if br_p is None and br_a is None:
+                aw_items = br.get("awarded_items")
+                if isinstance(aw_items, Sequence) and not isinstance(aw_items, (str, bytes)):
+                    item_sum = ZERO
+                    item_ok = False
+                    for it in aw_items:
+                        if not isinstance(it, Mapping):
+                            continue
+                        tp = _clean_money(it.get("total_price"))
+                        if tp is not None:
+                            item_sum += Decimal(tp)
+                            item_ok = True
+                            continue
+                        up_raw = it.get("unit_price")
+                        qty_raw = _val(it.get("quantity"))
+                        if up_raw is not None and qty_raw is not None:
+                            try:
+                                q_d = Decimal(str(qty_raw).strip())
+                            except Exception:
+                                q_d = None
+                            if q_d is not None and q_d == Decimal("1"):
+                                up_c = _clean_money(up_raw)
+                                if up_c is not None:
+                                    item_sum += Decimal(up_c)
+                                    item_ok = True
+                    if item_ok and item_sum > ZERO:
+                        br_p = _clean_money(str(item_sum))
             br_out.append({
                 "b": {"n": _val(bidder.get("name_raw")) or _val(bidder.get("name")), "u": _val(bidder.get("uscc"))} if bidder else None,
                 "cm": cm_out,
-                "p": _clean_money(br.get("price")),
-                "a": _clean_money(br.get("amount")),
+                "p": br_p,
+                "a": br_a,
                 "rn": _val(br.get("rank")),
                 "st": _val(br.get("stage")),
                 "iw": _val(br.get("is_winner")),
@@ -2097,6 +2126,29 @@ def apply_reduced_project_to_award_lines(
     active_cov_by_fid: dict[str, list[tuple[frozenset[str], str]]] = defaultdict(list)
 
     if not is_terminal_cluster:
+        def _activate_wl_row(matched_idx: int, wl: Mapping[str, Any], wl_fid: str, wl_lk_raw: str, wl_lk_db: str, wl_scope: str, wl_wk: str, wl_wn_norm: str, wl_pr: Decimal | None, wl_fl: Decimal | None, wl_am: str) -> bool:
+            r = out[matched_idx]
+            row_wk = _row_winner_key(r) or wl_wk or wl_wn_norm or str(matched_idx)
+            flk_key = (wl_fid, wl_lk_db, row_wk)
+            if flk_key in used_winner_per_flk:
+                return False
+            used_winner_per_flk.add(flk_key)
+            activated_idxs.add(matched_idx)
+            r["lot_key_norm"] = wl_lk_db
+            r["attribution_scope"] = wl_scope
+            r["is_stage_active"] = True
+            r["is_project_active"] = True
+            r["allocation_method"] = wl_am
+            r["full_lot_award_cny"] = wl_fl
+            r["pro_rata_amount_cny"] = wl_pr
+            r["effective_amount_cny"] = wl_pr if wl_pr is not None else wl_fl
+            active_cov_by_fid[wl_fid].append((frozenset(wl_lk_raw.split("+")), wl_lk_db))
+            return True
+
+        unmatched_wls: list[tuple[Mapping[str, Any], str, str, str, str, str, str, str, Decimal | None, Decimal | None, str]] = []
+        expected_fl_by_flk: dict[tuple[str, str], Decimal] = {}
+        activated_by_flk: dict[tuple[str, str], list[int]] = defaultdict(list)
+
         for wl in reduced.active_winner_lines:
             wl_fid = str(wl["fid"])
             wl_stage = str(wl["stage"])
@@ -2108,6 +2160,10 @@ def apply_reduced_project_to_award_lines(
             wl_pr = parse_money_decimal(wl.get("pr"))
             wl_fl = parse_money_decimal(wl.get("fl"))
             wl_am = str(wl.get("am") or "lot_total")
+            if wl_fl is not None and wl_fl > ZERO:
+                prev_exp = expected_fl_by_flk.get((wl_fid, wl_lk_db))
+                if prev_exp is None or wl_fl > prev_exp:
+                    expected_fl_by_flk[(wl_fid, wl_lk_db)] = wl_fl
 
             cand_idxs = [
                 i for i in by_fid.get(wl_fid, ())
@@ -2124,7 +2180,7 @@ def apply_reduced_project_to_award_lines(
             if not cand_idxs:
                 continue
 
-            # Match winner by normalized name / uscc / key, preferring closest amount.
+            # Pass 1: Match winner by normalized name / uscc / key, preferring closest amount.
             matched_idx: int | None = None
             best_score: tuple[int, int, int] = (-1, -1, -1)
             for i in cand_idxs:
@@ -2158,27 +2214,66 @@ def apply_reduced_project_to_award_lines(
                     matched_idx = i
 
             if matched_idx is None:
+                unmatched_wls.append((wl, wl_fid, wl_stage, wl_lk_raw, wl_lk_db, wl_scope, wl_wk, wl_wn_norm, wl_pr, wl_fl, wl_am))
                 continue
-            r = out[matched_idx]
-            row_wk = _row_winner_key(r) or wl_wk or wl_wn_norm or str(matched_idx)
-            flk_key = (wl_fid, wl_lk_db, row_wk)
-            if flk_key in used_winner_per_flk:
+            if _activate_wl_row(matched_idx, wl, wl_fid, wl_lk_raw, wl_lk_db, wl_scope, wl_wk, wl_wn_norm, wl_pr, wl_fl, wl_am):
+                activated_by_flk[(wl_fid, wl_lk_db)].append(matched_idx)
+
+        # Pass 2: Entity-alias rescue (e.g. 中建一局 vs 中国建筑第一工程局有限公司) for unmatched winner lines.
+        for wl, wl_fid, wl_stage, wl_lk_raw, wl_lk_db, wl_scope, wl_wk, wl_wn_norm, wl_pr, wl_fl, wl_am in unmatched_wls:
+            cand_idxs = [
+                i for i in by_fid.get(wl_fid, ())
+                if i not in activated_idxs
+                and str(out[i].get("stage") or "") == wl_stage
+            ]
+            if not cand_idxs:
+                cand_idxs = [
+                    i for i in by_fid.get(wl_fid, ())
+                    if i not in activated_idxs
+                    and str(out[i].get("stage") or "") in ("award", "contract")
+                ]
+            if not cand_idxs:
                 continue
-            used_winner_per_flk.add(flk_key)
-            activated_idxs.add(matched_idx)
-            r["lot_key_norm"] = wl_lk_db
-            r["attribution_scope"] = wl_scope
-            r["is_stage_active"] = True
-            r["is_project_active"] = True
-            r["allocation_method"] = wl_am
-            if wl_fl is not None:
-                r["full_lot_award_cny"] = wl_fl
-            if wl_pr is not None:
-                r["pro_rata_amount_cny"] = wl_pr
-                r["effective_amount_cny"] = wl_pr
-            elif wl_fl is not None and r.get("effective_amount_cny") is None:
-                r["effective_amount_cny"] = wl_fl
-            active_cov_by_fid[wl_fid].append((frozenset(wl_lk_raw.split("+")), wl_lk_db))
+            wl_is_lead = bool(wl.get("lead"))
+            has_unact_lead = any(bool(out[i].get("is_lead")) for i in cand_idxs)
+            best_i: int | None = None
+            best_sc: tuple[int, int, int] = (-1, -1, -1)
+            for i in cand_idxs:
+                row = out[i]
+                lead_match = 1 if bool(row.get("is_lead")) == wl_is_lead else 0
+                r_amt = _row_has_valid_amount(row, "pro_rata_amount_cny", "effective_amount_cny", "lot_amount_cny")
+                amt_match = 0
+                if wl_pr is not None and r_amt is not None:
+                    if within_rel(r_amt, wl_pr, Decimal("0.01")):
+                        amt_match = 2
+                    elif within_rel(r_amt, wl_pr, Decimal("0.15")):
+                        amt_match = 1
+                lot_match = 1 if str(row.get("lot_key_norm") or "1") == wl_lk_db else 0
+                if not ((wl_is_lead and has_unact_lead and lead_match == 1) or lot_match == 1 or amt_match >= 1):
+                    continue
+                sc = (lead_match, amt_match, lot_match)
+                if sc > best_sc:
+                    best_sc = sc
+                    best_i = i
+            if best_i is not None and _activate_wl_row(best_i, wl, wl_fid, wl_lk_raw, wl_lk_db, wl_scope, wl_wk, wl_wn_norm, wl_pr, wl_fl, wl_am):
+                activated_by_flk[(wl_fid, wl_lk_db)].append(best_i)
+
+        # Strict pro-rata conservation across persisted rows: if persisted dom_award_lines has fewer rows
+        # than dv.content's consortium members, re-split expected_fl across surviving rows (sum == 100%).
+        for flk_pair, idxs in activated_by_flk.items():
+            expected_fl = expected_fl_by_flk.get(flk_pair)
+            if not idxs or expected_fl is None or expected_fl <= ZERO:
+                continue
+            cur_sum = sum((parse_money_decimal(out[idx].get("pro_rata_amount_cny")) or ZERO for idx in idxs), ZERO)
+            if cur_sum > ZERO and cur_sum < expected_fl * Decimal("0.99"):
+                ordered_idxs = sorted(idxs, key=lambda idx: (0 if bool(out[idx].get("is_lead")) else 1, idx))
+                shares = split_dec(expected_fl, len(ordered_idxs))
+                for idx, sh in zip(ordered_idxs, shares):
+                    out[idx]["pro_rata_amount_cny"] = sh
+                    out[idx]["effective_amount_cny"] = sh
+                    out[idx]["full_lot_award_cny"] = expected_fl
+                    if len(ordered_idxs) == 1:
+                        out[idx]["allocation_method"] = "lot_total"
 
         # Activate winnerless (anonymous) award_cover entries not matched by active_winner_lines.
         for cov_list, amt_s, fid_aw in reduced.award_cover or ():
@@ -2208,6 +2303,9 @@ def apply_reduced_project_to_award_lines(
             out[pick_i]["attribution_scope"] = "project_envelope" if len(cov_fs) >= 2 else "lot_exact"
             out[pick_i]["is_stage_active"] = True
             out[pick_i]["is_project_active"] = True
+            out[pick_i]["full_lot_award_cny"] = amt_d
+            out[pick_i]["pro_rata_amount_cny"] = amt_d
+            out[pick_i]["effective_amount_cny"] = amt_d
             activated_idxs.add(pick_i)
             active_cov_by_fid[fid_s].append((cov_fs, lk_db))
 
