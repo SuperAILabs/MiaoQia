@@ -2450,7 +2450,7 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
     amend_only_lot_ids = amend_only_all if len(merged_lots) >= 2 else set()
     stage = compute_project_stage(round_main, merged_lots=merged_lots, has_prior_round=(round_idx > 0))
 
-    # Reconcile stage, budget, and award_amount against single-truth ProjectLedgerReducer over round_main.
+    # Reconcile stage, budget, and award_amount against single-truth ProjectLedgerReducer over ord_main.
     ledger_records = [
         notice_fact_to_ledger_record(
             str(m["id"]),
@@ -2458,29 +2458,31 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
             m,
             observed_at=m.get("observed_at"),
         )
-        for m in round_main
+        for m in ord_main
     ]
     reduced = ProjectLedgerReducer().reduce(project_id, ledger_records)
-    ref_dt = max((_member_order_dt(m) for m in round_main if _member_order_dt(m) is not None), default=datetime.now(timezone.utc))
-    has_future_reopen = any(
-        _member_has_future_bid_deadline(m, ref_dt)
-        for m in round_main
-        if _effective_member_type(m) in _ACTIVE_REOPEN_TYPES
-    )
+    ref_dt = max((_member_order_dt(m) for m in ord_main if _member_order_dt(m) is not None), default=datetime.now(timezone.utc))
     max_aw_dt = max(
         (
             dt
-            for m in round_main
+            for m in ord_main
             if _effective_member_type(m) in ("award", "contract")
             and (dt := (_valid_pub_dt(m) or _member_order_dt(m))) is not None
         ),
         default=None,
     )
+    has_future_reopen = max_aw_dt is not None and any(
+        _effective_member_type(m) in _ACTIVE_REOPEN_TYPES
+        and (dt := (_valid_pub_dt(m) or _member_order_dt(m))) is not None
+        and dt > max_aw_dt
+        and _member_has_future_bid_deadline(m, ref_dt)
+        for m in ord_main
+    )
     has_later_tender = max_aw_dt is not None and any(
         _effective_member_type(m) in _ACTIVE_REOPEN_TYPES
         and (dt := (_valid_pub_dt(m) or _member_order_dt(m))) is not None
         and dt > max_aw_dt
-        for m in round_main
+        for m in ord_main
     )
     def _money_dict_from_cover(
         cover: list[tuple[list[str], str, str]],
@@ -2571,7 +2573,7 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         )
     )
     if stage not in ("accepted", "partially_accepted", "acceptance_failed") and not preserve_unpriced_partial:
-        if has_positive_award and reduced.stage in ("awarded", "contracted"):
+        if has_positive_award and reduced.stage in ("awarded", "contracted") and not has_later_tender and not has_future_reopen:
             stage = reduced.stage
         elif reduced.stage and not has_future_reopen and not has_later_tender:
             stage = reduced.stage

@@ -575,3 +575,135 @@ def test_e11_unconditional_clear_and_awarded_items_sum_and_multilot_awarded():
     }
     body_gz = projects._build_project_body([n_t, n_a], "pp_" + "5" * 26)
     assert body_gz["stage"] == "awarded"
+
+
+def test_e11_hyphen_consortium_future_deadline_and_contract_consortium_closure():
+    """Hyphen consortium split, earlier-tender deadline vs award, and contract suppressing consortium lead+members."""
+    # 1. Hyphen-joined consortium string and 投标联合体 prefix
+    h_parts = _default_split_members("中国建筑一局(集团)有限公司-中外建华诚(北京)工程设计咨询有限公司对项目F0SG202600628投标联合体")
+    assert h_parts == ["中国建筑一局(集团)有限公司", "中外建华诚(北京)工程设计咨询有限公司"]
+    assert _default_split_members("投标联合体：中国移动通信集团浙江有限公司") == ["中国移动通信集团浙江有限公司"]
+
+    # 2. Earlier tender (Nov 19) with same-day 09:30 bid deadline vs Dec 17 00:00 award -> awarded (LAW-05a == 0)
+    n_t = {
+        "id": "ntc_01M9E11FD00000000000000001",
+        "version": 1,
+        "source_id": "s1",
+        "notice_type": "tender",
+        "title": {"value": "体检智能导诊系统招标公告", "prov": _PROV},
+        "published_at": {"value": "2026-11-19T00:00:00Z", "precision": "second", "prov": _PROV},
+        "lots": [
+            {
+                "lot_key": "1",
+                "deadlines": [
+                    {
+                        "id": "ddl_01M9E110000000000000000001",
+                        "type": "bid_submission",
+                        "at": {"value": "2026-12-17T01:30:00Z", "precision": "minute", "prov": _PROV},
+                    }
+                ],
+            }
+        ],
+    }
+    n_a = {
+        "id": "ntc_01M9E11FD00000000000000002",
+        "version": 1,
+        "source_id": "s1",
+        "notice_type": "award",
+        "title": {"value": "体检智能导诊系统中标公告", "prov": _PROV},
+        "published_at": {"value": "2026-12-17T00:00:00Z", "precision": "second", "prov": _PROV},
+        "lots": [{"lot_key": "1"}],
+    }
+    assert projects._build_project_body([n_t, n_a], "pp_" + "6" * 26)["stage"] == "awarded"
+
+    # 3. Contract superseding consortium lead also deactivates sibling non-lead award rows (LAW-04d == 0)
+    red = ProjectLedgerReducer().reduce(
+        "pcl_c_close",
+        [
+            {
+                "fid": "ntc_aw_c",
+                "sid": "s1",
+                "nt": "award",
+                "t": "某项目EPC中标公告",
+                "pub": "2026-12-01T00:00:00Z",
+                "lots": [
+                    {
+                        "k": "1",
+                        "aw": "1000000.00",
+                        "br": [
+                            {
+                                "b": {"n": "牵头甲公司"},
+                                "cm": [{"n": "成员乙公司"}],
+                                "p": "1000000.00",
+                                "st": "award",
+                                "iw": True,
+                            }
+                        ],
+                    }
+                ],
+                "ck": {"tier": 1},
+            },
+            {
+                "fid": "ntc_ctr_c",
+                "sid": "s1",
+                "nt": "contract",
+                "t": "某项目EPC合同公告",
+                "pub": "2026-12-10T00:00:00Z",
+                "ctr": {"amt": "1000000.00", "sup": {"n": "牵头甲公司"}},
+                "lots": [{"k": "1"}],
+                "ck": {"tier": 1},
+            },
+        ],
+    )
+    rows = apply_reduced_project_to_award_lines(
+        red,
+        [
+            {
+                "line_id": "awl_aw_l",
+                "fact_id": "ntc_aw_c",
+                "source_id": "s1",
+                "notice_type": "award",
+                "stage": "award",
+                "lot_key_norm": "1",
+                "is_content_dup": False,
+                "winner_name": "牵头甲公司",
+                "is_lead": True,
+                "consortium_size": 2,
+                "full_lot_award_cny": Decimal("1000000.00"),
+                "pro_rata_amount_cny": Decimal("500000.00"),
+                "effective_amount_cny": Decimal("500000.00"),
+            },
+            {
+                "line_id": "awl_aw_m",
+                "fact_id": "ntc_aw_c",
+                "source_id": "s1",
+                "notice_type": "award",
+                "stage": "award",
+                "lot_key_norm": "1",
+                "is_content_dup": False,
+                "winner_name": "成员乙公司",
+                "is_lead": False,
+                "consortium_size": 2,
+                "full_lot_award_cny": Decimal("1000000.00"),
+                "pro_rata_amount_cny": Decimal("500000.00"),
+                "effective_amount_cny": Decimal("500000.00"),
+            },
+            {
+                "line_id": "awl_ctr_l",
+                "fact_id": "ntc_ctr_c",
+                "source_id": "s1",
+                "notice_type": "contract",
+                "stage": "contract",
+                "lot_key_norm": "1",
+                "is_content_dup": False,
+                "winner_name": "牵头甲公司",
+                "is_lead": True,
+                "consortium_size": 1,
+                "full_lot_award_cny": Decimal("1000000.00"),
+                "pro_rata_amount_cny": Decimal("1000000.00"),
+                "effective_amount_cny": Decimal("1000000.00"),
+            },
+        ],
+    )
+    active_ids = [r["line_id"] for r in rows if r["is_project_active"]]
+    assert active_ids == ["awl_ctr_l"]

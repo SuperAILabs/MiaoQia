@@ -86,6 +86,7 @@ _INLINE_CONSORTIUM_CUES = (
 )
 _LEAD_ROLE_PREFIXES = (
     "牵头人", "牵头方", "牵头单位", "主办方",
+    "联合体牵头人", "联合体牵头方", "投标联合体", "联合体",
 )
 _STAGE_MAP = {
     "tender": ("tender", 0),
@@ -715,6 +716,30 @@ def _default_split_members(raw: str | None) -> list[str]:
                     return rest
         return t
 
+    def _split_consortium_hyphens(s: str) -> list[str]:
+        if "联合体" not in s:
+            return [s]
+        cleaned = s
+        dp_idx = cleaned.find("对项目")
+        if dp_idx > 0:
+            cleaned = cleaned[:dp_idx].strip()
+        for suf in ("投标联合体", "联合体"):
+            if cleaned.endswith(suf) and len(cleaned) > len(suf):
+                cleaned = cleaned[:-len(suf)].strip()
+        org_suffixes = ("公司", "院", "局", "中心", "集团", "所", "厂")
+        chunks: list[str] = []
+        start = 0
+        for idx, ch in enumerate(cleaned):
+            if ch == "-" and idx > start and cleaned[:idx].endswith(org_suffixes):
+                seg = cleaned[start:idx].strip()
+                if seg:
+                    chunks.append(seg)
+                start = idx + 1
+        tail = cleaned[start:].strip()
+        if tail:
+            chunks.append(tail)
+        return chunks if chunks else [s]
+
     # Handle inline parenthetical consortium lists: "A公司（联合体成员：B公司、C公司）"
     # or "（牵头人：A公司，成员：B公司、C公司）" while keeping lead contractor first.
     open_idx = -1
@@ -752,8 +777,12 @@ def _default_split_members(raw: str | None) -> list[str]:
         if combined:
             return combined
 
-    parts = [_strip_role_prefix(p) for p in _split_flat(text)]
-    parts = [p for p in parts if p]
+    parts: list[str] = []
+    for seg in _split_flat(text):
+        for sub in _split_consortium_hyphens(seg):
+            st = _strip_role_prefix(sub)
+            if st:
+                parts.append(st)
     return parts if parts else [text]
 
 
@@ -2180,9 +2209,9 @@ def apply_reduced_project_to_award_lines(
             if not cand_idxs:
                 continue
 
-            # Pass 1: Match winner by normalized name / uscc / key, preferring closest amount.
+            # Pass 1: Match winner by normalized name / uscc / key, preferring consortium_size/lead/amount parity.
             matched_idx: int | None = None
-            best_score: tuple[int, int, int] = (-1, -1, -1)
+            best_score: tuple[int, int, int, int] = (-1, -1, -1, -1)
             for i in cand_idxs:
                 row = out[i]
                 rwk = _row_winner_key(row)
@@ -2208,7 +2237,8 @@ def apply_reduced_project_to_award_lines(
                 elif wl_pr is None and r_amt is None:
                     amt_match = 1
                 lead_match = 1 if bool(row.get("is_lead")) == bool(wl.get("lead")) else 0
-                score = (name_match, amt_match, lead_match)
+                csz_match = 1 if int(row.get("consortium_size") or 1) == int(wl.get("csz") or 1) else 0
+                score = (name_match, lead_match, csz_match, amt_match)
                 if score > best_score:
                     best_score = score
                     matched_idx = i
@@ -2237,10 +2267,11 @@ def apply_reduced_project_to_award_lines(
             wl_is_lead = bool(wl.get("lead"))
             has_unact_lead = any(bool(out[i].get("is_lead")) for i in cand_idxs)
             best_i: int | None = None
-            best_sc: tuple[int, int, int] = (-1, -1, -1)
+            best_sc: tuple[int, int, int, int] = (-1, -1, -1, -1)
             for i in cand_idxs:
                 row = out[i]
                 lead_match = 1 if bool(row.get("is_lead")) == wl_is_lead else 0
+                csz_match = 1 if int(row.get("consortium_size") or 1) == int(wl.get("csz") or 1) else 0
                 r_amt = _row_has_valid_amount(row, "pro_rata_amount_cny", "effective_amount_cny", "lot_amount_cny")
                 amt_match = 0
                 if wl_pr is not None and r_amt is not None:
@@ -2251,7 +2282,7 @@ def apply_reduced_project_to_award_lines(
                 lot_match = 1 if str(row.get("lot_key_norm") or "1") == wl_lk_db else 0
                 if not ((wl_is_lead and has_unact_lead and lead_match == 1) or lot_match == 1 or amt_match >= 1):
                     continue
-                sc = (lead_match, amt_match, lot_match)
+                sc = (lead_match, csz_match, amt_match, lot_match)
                 if sc > best_sc:
                     best_sc = sc
                     best_i = i
@@ -2345,6 +2376,18 @@ def apply_reduced_project_to_award_lines(
                     if same_lot or same_amt:
                         drop_aw[ai] = str(out[ci]["line_id"])
                         break
+            # Consortium closure: if contract suppresses a consortium's lead row, also suppress sibling
+            # non-lead award rows on the same (fact_id, lot_key_norm) so LAW-04d never sees an orphaned member.
+            extra_drop: dict[int, str] = {}
+            for ai, sup_lid in drop_aw.items():
+                if bool(out[ai].get("is_lead")) and int(out[ai].get("consortium_size") or 1) >= 2:
+                    afid = str(out[ai]["fact_id"])
+                    alk = str(out[ai].get("lot_key_norm") or "1")
+                    for sib_i in activated_idxs:
+                        if sib_i not in drop_aw and str(out[sib_i].get("stage") or "") == "award":
+                            if str(out[sib_i]["fact_id"]) == afid and str(out[sib_i].get("lot_key_norm") or "1") == alk:
+                                extra_drop[sib_i] = sup_lid
+            drop_aw.update(extra_drop)
             for ai, sup_lid in drop_aw.items():
                 out[ai]["is_project_active"] = False
                 out[ai]["is_stage_active"] = False
