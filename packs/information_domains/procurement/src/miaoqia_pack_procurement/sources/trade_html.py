@@ -647,6 +647,30 @@ class XuzhouTrade(EwbConstructionBoard):
         title = visible_text(checked_html(title_markup))
         return DetailRef(key.lower(), address.geturl(), published, title) if title else None
 
+    @classmethod
+    def _announcement(cls, root: HtmlElement) -> str:
+        articles = root.xpath(cls.article_xpath)
+        if len(articles) != 1:
+            raise ValueError("construction announcement container missing or ambiguous")
+        headings = articles[0].xpath(cls.heading_xpath)
+        bodies = articles[0].xpath(cls.body_xpath)
+        has_body_text = (
+            len(bodies) == 1
+            and any(text.strip() for text in bodies[0].xpath(".//text()[not(ancestor::script or ancestor::style)]"))
+        )
+        if has_body_text:
+            return super()._announcement(root)
+        attaches = root.xpath("//div[@id='attach']")
+        if len(headings) != 1 or not visible_text(headings[0]) or not attaches or not visible_text(attaches[0]):
+            raise ValueError("construction announcement heading or body missing")
+        meta = articles[0].xpath("./p[contains(@class,'info-sources')]")
+        parts = [serialize(headings[0], with_tail=False)]
+        parts.extend(serialize(node, with_tail=False) for node in meta)
+        parts.append(serialize(attaches[0], with_tail=False))
+        if "详见附件" not in visible_text(attaches[0]):
+            parts.append("<p>详见附件</p>")
+        return "<html><body>" + "".join(parts) + "</body></html>"
+
 beifang_tender_html = BeifangTender().to_html
 chongqing_trade_html = ChongqingTrade014().to_html
 ewb_construction_html = EwbConstructionBoard().to_html

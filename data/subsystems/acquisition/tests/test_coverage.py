@@ -41,7 +41,7 @@ def test_inventory_includes_every_source_without_activating_unverified_protocols
     catalog = sources.catalog(REPO / "packs")
     current = sources.load(REPO / "packs")
     assert len(catalog) == 71
-    assert len(current) == 50
+    assert len(current) == 55
     assert "fudan-cggg" in current and "nanjing-ggzy" in current and "china-tower-cg" in current
     assert all(catalog[sid].admission == "active" for sid in current)
     assert catalog["ymzec-trade-info"].admission == "authorization_required"

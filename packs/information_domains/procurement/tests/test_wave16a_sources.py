@@ -37,9 +37,9 @@ def test_wave16a2_registry_documents_and_region_fallbacks():
         "sjtu-cg": "310000",
         "china-tower-cg": "100000",
     }
-    assert len(loaded) == 50
-    assert "sysu-cg" not in loaded
-    assert "china-post-cg" not in loaded
+    assert len(loaded) == 55
+    assert "sysu-cg" in loaded
+    assert "china-post-cg" in loaded
     for sid, region_code in expected.items():
         assert sid in loaded, sid
         assert sid in docs and docs[sid].live_parse is True, sid

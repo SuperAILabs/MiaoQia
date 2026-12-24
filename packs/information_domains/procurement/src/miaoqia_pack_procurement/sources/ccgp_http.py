@@ -54,8 +54,23 @@ def checked_document(root: HtmlElement) -> HtmlElement:
     text = visible_text(root)
     if headings & _CAPTCHA_TITLES or ("为保证您的正常访问" in text and "日志ID" in text):
         raise SourceBlocked("captcha_challenge")
-    if headings & _LOGIN_TITLES or root.xpath(".//form//input[@type='password']"):
+    if headings & _LOGIN_TITLES:
         raise SourceBlocked("login_required")
+    pw_inputs = root.xpath(".//form//input[@type='password']")
+    if pw_inputs:
+        has_article = bool(root.xpath(
+            "//article|//div[contains(@class,'article-info') or contains(@class,'detail') or contains(@class,'content')]"
+        ))
+        all_hidden_modal = has_article and len(text) >= 600 and all(
+            bool(inp.xpath(
+                "ancestor::*[contains(@style,'display:none') or contains(@style,'display: none') "
+                "or contains(@class,'modal') or contains(@class,'dialog') or contains(@class,'popup') "
+                "or contains(@class,'login-box') or @hidden]"
+            ))
+            for inp in pw_inputs
+        )
+        if not all_hidden_modal:
+            raise SourceBlocked("login_required")
     return root
 
 

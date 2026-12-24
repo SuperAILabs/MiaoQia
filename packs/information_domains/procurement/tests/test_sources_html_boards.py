@@ -27,7 +27,7 @@ def test_new_sources_with_handlers_have_an_explicit_parsing_decision():
         if entry.declaration is None or source_id in legacy_live:
             continue
         assert source_id in documents and documents[source_id].live_parse is not None, source_id
-    staged = {"crecgec-home", "tibet-ggzy-construction", "xinjiang-government-procurement-home", "ymzec-trade-info"}
+    staged = {"crecgec-home", "xinjiang-government-procurement-home", "ymzec-trade-info"}
     for source_id in staged:
         assert documents[source_id].live_parse is False, source_id
     retired_staged = {
@@ -37,12 +37,8 @@ def test_new_sources_with_handlers_have_an_explicit_parsing_decision():
         "shaanxi-ggzy-construction",
         "shaanxi-government-procurement",
         "luzhou-ggzy-tzgg",
-        "m2-bid-list",
-        "sysu-cg",
-        "china-post-cg",
         "cotenders-news",
         "chnenergy-bidding",
-        "guangxi-government-procurement",
     }
     for source_id, entry in sources.catalog(PACKS).items():
         if entry.declaration is None or source_id in legacy_live or source_id in staged:

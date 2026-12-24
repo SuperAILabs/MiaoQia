@@ -1019,20 +1019,29 @@ class HunanWorks:
 hunan_works_selected_html = HunanWorks().to_selected_html
 
 
-class TibetWorks(DiscoveryOnly, _FirstPage):
+class TibetWorks(_FirstPage):
     source_id = "tibet-ggzy-construction"
-    origin = "http://ggzy.xizang.gov.cn"
+    contract_version = 2
+    windowed = False
+    page_size = 10
+    origin = "https://ggzy.xizang.gov.cn"
     channels = ("construction",)
-    list_path = "/p22/jyxxgc.html"
-    coverage_gap = "project_code_followup_unavailable"
+    list_path = "/jyxxgc.jhtml"
+    detail_api_path = "/personalitySearch/initDetailbyProjectCode"
+    coverage_gap = "homepage_current_window"
     _opener = re.compile(r"""^\s*window\.open\(\s*(['"])([^'"]+\.jhtml)\1""")
-    _detail_path = re.compile(r"/jyxxgcgg/(\d{1,20})\.jhtml")
+    _detail_path = re.compile(r"/(?P<path>jyxxgc[a-z]{0,8}|jyxxjg)/(?P<id>\d{1,20})\.jhtml")
+
+    def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
+        if channel not in self.channels or type(page) is not int or page != 1:
+            raise ValueError(f"unsupported {self.source_id} listing request")
+        return FetchRequest("GET", self.origin + self.list_path)
 
     def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
         self._check_list(channel, response)
         refs = []
         for link in response_html(response).xpath("//li//p[@onclick]"):
-            opener = self._opener.match(link.get("onclick"))
+            opener = self._opener.match(link.get("onclick") or "")
             if opener is None:
                 continue
             url = official_url(self.origin, response.url, opener[2])
@@ -1042,8 +1051,98 @@ class TibetWorks(DiscoveryOnly, _FirstPage):
             title = visible_text(link)
             if match and title:
                 date_text = link.xpath("string(following-sibling::p[1])")
-                refs.append(DetailRef(match[1], self.origin + url.path, _date(date_text), title))
+                key = f"{match['path']}:{match['id']}"
+                refs.append(DetailRef(key, self.origin + url.path, _date(date_text), title))
         return self._page(refs)
+
+    def _check_ref(self, channel: str, ref: DetailRef) -> tuple[str, str]:
+        if channel not in self.channels or not ref.source_key or ":" not in ref.source_key:
+            raise ValueError(f"invalid {self.source_id} detail reference")
+        path_tok, notice_id = ref.source_key.split(":", 1)
+        if not path_tok or not notice_id.isdigit():
+            raise ValueError(f"invalid {self.source_id} detail key")
+        url = official_url(self.origin, self.origin, ref.source_url)
+        match = self._detail_path.fullmatch(url.path) if url and not url.query and not url.fragment else None
+        if match is None or match["path"] != path_tok or match["id"] != notice_id:
+            raise ValueError(f"invalid {self.source_id} detail URL")
+        return path_tok, notice_id
+
+    def detail_fetches(self, channel: str, ref: DetailRef) -> tuple[DetailFetch, ...]:
+        self._check_ref(channel, ref)
+        return (DetailFetch(f"{ref.source_key}/body", None, locator=FetchRequest("GET", ref.source_url)),)
+
+    @staticmethod
+    def _extract_project_code(markup: str) -> str | None:
+        """Pure string extraction of projectCode from Tibet .jhtml detail locator (zero regexes)."""
+        stop_chars = frozenset(" \t\r\n'\"<>,;；，。")
+        for marker in ("招标编号：", "招标编号:", "项目编号：", "项目编号:", "pc = '", "pc='", 'pc = "', 'pc="'):
+            idx = markup.find(marker)
+            if idx < 0:
+                continue
+            j = idx + len(marker)
+            while j < len(markup) and markup[j] in (" ", "\t", "\r", "\n"):
+                j += 1
+            k = j
+            while k < len(markup) and markup[k] not in stop_chars:
+                k += 1
+            cand = markup[j:k].strip()
+            if 6 <= len(cand) <= 64 and cand.isascii() and all(ch.isalnum() or ch in ("-", "_") for ch in cand):
+                return cand
+        return None
+
+    def resolve_detail(self, channel: str, ref: DetailRef, response: FetchResponse) -> FetchRequest:
+        path_tok, _ = self._check_ref(channel, ref)
+        require_official(self.origin, response)
+        pc = self._extract_project_code(html_text(response))
+        if not pc:
+            raise ValueError("missing Tibet projectCode in detail locator")
+        return FetchRequest.post_json(
+            self.origin + self.detail_api_path,
+            {"projectCode": pc, "path": path_tok, "sId": 22},
+            headers=(("Referer", ref.source_url), ("Accept", "application/json")),
+        )
+
+    @classmethod
+    def _announcement(cls, payload: dict) -> str:
+        if str(payload.get("code")) != "200":
+            raise ValueError(f"unexpected {cls.source_id} detail code")
+        data = payload.get("data")
+        rows = data.get("listData") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError(f"missing {cls.source_id} listData")
+        rec = next(
+            (
+                r for r in rows
+                if isinstance(r, dict)
+                and isinstance(r.get("title"), str) and r["title"].strip()
+                and isinstance(r.get("txt"), str) and r["txt"].strip()
+            ),
+            None,
+        )
+        if rec is None:
+            raise ValueError(f"missing {cls.source_id} detail record")
+        title = rec["title"].strip()
+        pc = str(rec.get("projectCode") or "").strip()
+        pub_time = str(rec.get("publishTime") or "").strip()
+        body = checked_html(rec["txt"])
+        if not visible_text(body):
+            raise ValueError(f"empty {cls.source_id} detail body")
+        parts = [f"<h1>{escape(title)}</h1>"]
+        if pc:
+            parts.append(f"<p>项目编号：{escape(pc)}</p>")
+        if pub_time:
+            parts.append(f"<p>发布时间：{escape(pub_time)}</p>")
+        parts.extend(serialize(node, with_tail=False) for node in body.xpath("//body/*"))
+        return "<html><body>" + "".join(parts) + "</body></html>"
+
+    def check_detail(self, response: FetchResponse) -> None:
+        address = require_official(self.origin, response)
+        if address.path != self.detail_api_path:
+            raise ValueError(f"response outside {self.source_id} detail route")
+        self._announcement(_json_response(response, accept_html_label=True))
+
+    def to_html(self, raw: bytes) -> str:
+        return self._announcement(_json_object(raw.decode("utf-8-sig")))
 
 
 tibet_works_html = TibetWorks().to_html

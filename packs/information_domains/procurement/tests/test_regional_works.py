@@ -734,7 +734,7 @@ def test_hunan_validation_cli_samples_a_group_and_filters_by_member_date(monkeyp
 def test_tibet_records_literal_static_links_without_executing_script():
     handler = TibetWorks()
     request = handler.list_request(handler.channels[0], WINDOW, 1)
-    assert request.method == "GET" and request.url == "http://ggzy.xizang.gov.cn/p22/jyxxgc.html"
+    assert request.method == "GET" and request.url == "https://ggzy.xizang.gov.cn/jyxxgc.jhtml"
     listing = _listing(handler, """
         <ul><li><p onclick="window.open('/jyxxgcgg/7121.jhtml','_blank');">合成工程公告</p>
         <p>2026-11-18</p></li>
@@ -742,10 +742,35 @@ def test_tibet_records_literal_static_links_without_executing_script():
         <li><p onclick="window.open('/jyxxgcgg/' + runtimeValue)">动态</p></li></ul>
     """)
     (ref,) = listing.refs
-    assert ref.source_key == "7121" and ref.published == PUBLISHED
-    assert ref.source_url == "http://ggzy.xizang.gov.cn/jyxxgcgg/7121.jhtml"
-    assert not listing.has_next and listing.coverage_gap == "project_code_followup_unavailable"
-    assert not handler.detail_fetches(handler.channels[0], ref)
+    assert ref.source_key == "jyxxgcgg:7121" and ref.published == PUBLISHED
+    assert ref.source_url == "https://ggzy.xizang.gov.cn/jyxxgcgg/7121.jhtml"
+    assert not listing.has_next and listing.coverage_gap == "homepage_current_window"
+    (df,) = handler.detail_fetches(handler.channels[0], ref)
+    assert df.locator is not None and df.locator.url == ref.source_url
+    loc_resp = _response(ref.source_url, '<div class="detail-title">招标编号：S1407003401019067001</div>')
+    api_req = handler.resolve_detail(handler.channels[0], ref, loc_resp)
+    assert api_req.method == "POST" and api_req.url == "https://ggzy.xizang.gov.cn/personalitySearch/initDetailbyProjectCode"
+    assert json.loads(api_req.json_body) == {
+        "projectCode": "S1407003401019067001",
+        "path": "jyxxgcgg",
+        "sId": 22,
+    }
+    payload = json.dumps({
+        "code": 200,
+        "data": {
+            "listData": [{
+                "title": "合成工程招标公告",
+                "projectCode": "S1407003401019067001",
+                "publishTime": "2026-11-18 10:00:00",
+                "txt": "<div><p>采购人：拉萨市某局</p><p>预算金额：500万元</p></div>",
+            }]
+        },
+    })
+    handler.check_detail(_response(api_req.url, payload, "application/json"))
+    html_out = handler.to_html(payload.encode("utf-8"))
+    assert "<h1>合成工程招标公告</h1>" in html_out
+    assert "S1407003401019067001" in html_out
+    assert "拉萨市某局" in html_out
 
 
 @pytest.mark.parametrize("handler_type", [HubeiWorks, HunanWorks, ShaanxiWorks, ShaanxiGovernmentProcurement])

@@ -97,7 +97,7 @@ documents:
     media_type: text/html
     adapter: miaoqia_pack_procurement.sources.procurement_homepages:henan_procurement_html
   - source_id: tibet-ggzy-construction
-    live_parse: false
+    live_parse: true
     media_type: text/html
     adapter: miaoqia_pack_procurement.sources.regional_works:tibet_works_html
   - source_id: tibet-government-procurement-home

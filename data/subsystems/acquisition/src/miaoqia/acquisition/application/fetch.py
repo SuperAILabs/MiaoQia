@@ -246,16 +246,23 @@ class Fetcher:
         with reqctx.use(reqctx.service(NAME)):
             with self.db.tx() as conn:
                 state = self.register(conn, src)
-                if state == "blocked" and not unblock:
+                cooldown_until = conn.execute(
+                    text("SELECT cooldown_until FROM acq_sources WHERE source_id = :s"),
+                    {"s": src.source_id},
+                ).scalar_one_or_none()
+                if state == "maintenance_paused" and not unblock:
                     raise SourceStopped(src.source_id)
+                if state == "blocked" and not unblock:
+                    if cooldown_until is None or cooldown_until > self.clock.now():
+                        raise SourceStopped(src.source_id)
                 lease = collection_leases.claim(conn, src.source_id, window, max_pages=max_pages, refetch=refetch,
                                                 mode=mode, started_at=self.clock.now(), recover=recover,
                                                 resume_id=resume_id)
                 if lease is None:
                     reason = "source_busy" if resume_id is None else "recovery_not_claimed"
                     return RunReport(src.source_id, deferred=reason)
-                if state == "blocked":
-                    conn.execute(text("UPDATE acq_sources SET state = 'active', state_reason = NULL, updated_at = now() "
+                if state in ("blocked", "maintenance_paused"):
+                    conn.execute(text("UPDATE acq_sources SET state = 'active', state_reason = NULL, cooldown_until = NULL, updated_at = now() "
                                       "WHERE source_id = :s"), {"s": src.source_id})
         return self.execute_claimed(src, lease, deadline=deadline, channels=channels,
                                     title_categories=title_categories, max_new_notices=max_new_notices,
@@ -1325,9 +1332,16 @@ class Fetcher:
             target_mismatch = "list_response_target_mismatch"
         for attempt in range(1, access.max_attempts + 1):
             if preflight is not None:
-                rejected = self._preflight(src, preflight, run, task_key)
+                rejected, updated = self._preflight(src, preflight, run, task_key)
                 if rejected is not None:
                     return rejected
+                if updated is not None:
+                    if (updated.method, updated.url) != (request.method, request.url):
+                        return _Failure("invalid_list_preflight", False)
+                    request = FetchRequest(
+                        updated.method, updated.url, updated.form, updated.json_body,
+                        default_headers + updated.headers,
+                    )
             result = self._follow(src, request, run, task_key, attempt, pinned,
                                   audit_only=audit_only, target_mismatch=target_mismatch)
             if isinstance(result, _Receipt) or not result.retryable:
@@ -1337,20 +1351,20 @@ class Fetcher:
             failure = result
         return failure
 
-    def _preflight(self, src, request, run, task_key) -> _Failure | None:
+    def _preflight(self, src, request, run, task_key) -> tuple[_Failure | None, FetchRequest | None]:
         receipt = self._send(src, request, run, task_key, pinned=True, audit_only=True,
                              target_mismatch="list_response_target_mismatch")
         if isinstance(receipt, _Failure):
-            return receipt
+            return receipt, None
         try:
-            src.handler.check_list_preflight(receipt.response)
+            updated = src.handler.check_list_preflight(receipt.response)
         except (SourceBlocked, ValueError, TypeError, KeyError, IndexError) as exc:
             with self._write(run) as conn:
                 self._task_state(conn, task_key, "failed", receipt.attempt_id)
             if isinstance(exc, SourceBlocked):
                 raise
-            return _Failure("invalid_list_preflight", False)
-        return None
+            return _Failure("invalid_list_preflight", False), None
+        return None, updated if isinstance(updated, FetchRequest) else None
 
     def _follow(self, src, request, run, task_key, attempt, pinned, *, audit_only, target_mismatch) -> _Failure | _Receipt:
         for hop in range(MAX_REDIRECTS + 1):
@@ -1507,9 +1521,14 @@ class Fetcher:
         run.report.failures.append({"url": url, "error_code": failure.code, "retryable": failure.retryable})
 
     def _block(self, src: DeclaredSource, code: str, run: _Run) -> None:
+        cooldown = (
+            self.clock.now() + timedelta(hours=_TRANSIENT_BLOCK_COOLDOWN_HOURS)
+            if code in _TRANSIENT_BLOCK_CODES
+            else None
+        )
         with self._write(run) as conn:
-            conn.execute(text("UPDATE acq_sources SET state = 'blocked', state_reason = :r, updated_at = now() "
-                              "WHERE source_id = :s"), {"s": src.source_id, "r": code})
+            conn.execute(text("UPDATE acq_sources SET state = 'blocked', state_reason = :r, cooldown_until = :cd, updated_at = now() "
+                              "WHERE source_id = :s"), {"s": src.source_id, "r": code, "cd": cooldown})
             self._failed_event(conn, src, _attempt_url(run.last_url), _Failure(code, False))
         run.report.blocked = code
         if run.position is not None:
@@ -1587,6 +1606,8 @@ class Fetcher:
                                   {"s": src.source_id}).scalar_one_or_none()
             if run.lease.mode == "backfill" and before == "healthy" and not report.blocked and state == "degraded":
                 state, reason = "healthy", "ok_backfill_preserved"
+            elif before == "healthy" and not report.blocked and report.deferred == "list_archive_pending":
+                state, reason = "healthy", "ok_spool_pending"
             conn.execute(text("""
                 INSERT INTO acq_source_health (source_id, state, reason_code, checked_at, last_success_at, last_run)
                 VALUES (:s, :st, :r, :t, CASE WHEN :ok THEN CAST(:t AS timestamptz) END, CAST(:run AS jsonb))
@@ -1608,6 +1629,8 @@ class Fetcher:
                   "error_code": failure.code, "retryable": failure.retryable}))
 
 
+_TRANSIENT_BLOCK_CODES = frozenset({"http_403", "http_429", "throttled", "waf_challenge", "captcha_challenge", "rate_limited"})
+_TRANSIENT_BLOCK_COOLDOWN_HOURS = 6
 _BENIGN_INCREMENTAL_GAP_REASONS = frozenset({"page_limit", "overlapping_page", "homepage_current_window"})
 _DEGRADING_BACKFILL_GAP_REASONS = frozenset({
     "coverage_unverified",
@@ -1641,6 +1664,8 @@ def classify_run_health(
     if blocked:
         return "unavailable", str(blocked)
     if deferred:
+        if str(deferred) == "list_archive_pending":
+            return "degraded", "list_archive_pending"
         return ("degraded" if succeeded else "unavailable"), str(deferred)
     if (truncated and not limit_reached) or (gaps and failed == 0):
         if mode == "incremental" and not truncated and only_benign_incremental_gaps and succeeded:

@@ -21,14 +21,20 @@ def materialize(conn: Connection, source: sources.DeclaredSource, now: datetime)
     fingerprint = sources.config_fingerprint(source)
     with conn.begin_nested() as registration:
         state = sources.register(conn, source)
-        current, busy = conn.execute(text("""
-            SELECT collection_fingerprint, lease_until > clock_timestamp() FROM acq_sources WHERE source_id = :s
+        current, busy, cooldown_until = conn.execute(text("""
+            SELECT collection_fingerprint, lease_until > clock_timestamp(), cooldown_until FROM acq_sources WHERE source_id = :s
         """), {"s": sid}).one()
-        if (busy and current != fingerprint) or state == "blocked" or not conn.execute(
+        cooldown_active = state == "blocked" and (cooldown_until is None or cooldown_until > now)
+        if (busy and current != fingerprint) or state == "maintenance_paused" or cooldown_active or not conn.execute(
             text("SELECT public.acq_collection_allowed(:s)"), {"s": sid},
         ).scalar_one():
             registration.rollback()
             return 0
+        if state == "blocked" and cooldown_until is not None and cooldown_until <= now:
+            conn.execute(text(
+                "UPDATE acq_sources SET state = 'active', state_reason = NULL, cooldown_until = NULL, updated_at = now() "
+                "WHERE source_id = :s"
+            ), {"s": sid})
 
     timing = {"s": sid, "now": now}
     conn.execute(text("""

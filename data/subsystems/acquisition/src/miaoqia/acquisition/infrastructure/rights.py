@@ -154,6 +154,7 @@ class Snapshot:
                         )::bigint AS degraded,
                         COUNT(*) FILTER (
                             WHERE NOT COALESCE(r.revoked, false)
+                              AND COALESCE(s.state, 'active') <> 'maintenance_paused'
                               AND (h.state = 'unavailable' OR h.state IS NULL OR s.state = 'blocked')
                         )::bigint AS unavailable,
                         COALESCE(

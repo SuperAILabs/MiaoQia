@@ -1,14 +1,14 @@
 """Wave 16 verified public portal adapters (Shanghai GGZY, SJTU, SYSU)."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from html import escape
 import json
 import re
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from miaoqia.acquisition.api.handlers import (
-    DetailFetch, DetailRef, FetchRequest, FetchResponse, ListPage, OffsetPage, Window,
+    DetailFetch, DetailRef, FetchRequest, FetchResponse, ListPage, ListRequestPlan, OffsetPage, Window,
 )
 from miaoqia.sdk.source_html import HtmlElement, serialize
 
@@ -255,6 +255,51 @@ class SjtuCg:
     channels = ("gg",)
     _OPS_UUID = "ead4b3c9fdc3e9249a77d85b02335735"
 
+    def __init__(self) -> None:
+        self._ops_uuid = self._OPS_UUID
+        self._last_list_request: FetchRequest | None = None
+
+    @staticmethod
+    def _extract_ops_uuid(markup: str) -> str | None:
+        """Extract 32-char lowercase hex ops_uuid from HTML/JS using pure string scan (zero regexes)."""
+        pos = 0
+        hex_chars = frozenset("0123456789abcdefABCDEF")
+        while True:
+            idx = markup.find("ops_uuid", pos)
+            if idx < 0:
+                return None
+            j = idx + len("ops_uuid")
+            while j < len(markup) and markup[j] in (" ", "\t", "\r", "\n", "\"", "'", ":", "="):
+                j += 1
+            cand = markup[j : j + 32]
+            if len(cand) == 32 and all(ch in hex_chars for ch in cand):
+                return cand.lower()
+            pos = idx + len("ops_uuid")
+
+    def list_plan(self, channel: str, window: Window, page: int, now: datetime) -> ListRequestPlan:
+        req = self.list_request(channel, window, page)
+        self._last_list_request = req
+        preflight = FetchRequest("GET", f"{self.origin}/sfw_cms/e?page=cms.psms.gglist&categoryId=103250")
+        return ListRequestPlan(identity=req, request=req, preflight=preflight)
+
+    def check_list_preflight(self, response: FetchResponse) -> FetchRequest | None:
+        require_official(self.origin, response)
+        if response.status != 200:
+            raise ValueError(f"unexpected {self.source_id} preflight status {response.status}")
+        fresh = self._extract_ops_uuid(html_text(response))
+        if not fresh:
+            raise ValueError(f"missing ops_uuid in {self.source_id} preflight page")
+        self._ops_uuid = fresh
+        if self._last_list_request is not None:
+            new_form = tuple((k, fresh if k == "ops_uuid" else v) for k, v in self._last_list_request.form)
+            return FetchRequest(
+                self._last_list_request.method,
+                self._last_list_request.url,
+                form=new_form,
+                headers=self._last_list_request.headers,
+            )
+        return None
+
     def list_request(self, channel: str, window: Window, page: int) -> FetchRequest:
         if channel != "gg":
             raise ValueError(f"unsupported channel {channel!r} for {self.source_id}")
@@ -271,9 +316,11 @@ class SjtuCg:
             ("sort", "beginTime desc"),
             ("categoryId", "103250"),
             ("ggType", "GG"),
-            ("ops_uuid", self._OPS_UUID),
+            ("ops_uuid", self._ops_uuid),
         )
-        return FetchRequest("POST", f"{self.origin}/sfw_cms/e", form=form, headers=(("Accept", "application/json"),))
+        req = FetchRequest("POST", f"{self.origin}/sfw_cms/e", form=form, headers=(("Accept", "application/json"),))
+        self._last_list_request = req
+        return req
 
     def parse_list(self, channel: str, response: FetchResponse) -> ListPage:
         if channel != "gg":
@@ -336,7 +383,7 @@ class SjtuCg:
             ("sort", "beginTime desc"),
             ("categoryId", "103250"),
             ("ggType", "GG"),
-            ("ops_uuid", self._OPS_UUID),
+            ("ops_uuid", self._ops_uuid),
             ("keywords", title),
         )
         return (

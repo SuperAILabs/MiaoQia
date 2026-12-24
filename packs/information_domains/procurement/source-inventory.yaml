@@ -422,10 +422,10 @@ sources:
   base_url: https://ggzy.xizang.gov.cn/
   reference_access_mode: public
   reference_enabled: true
-  readiness: candidate
-  readiness_gap: public_project_detail_api_access_denied
+  readiness: capability_verified
+  readiness_gap: homepage_current_window_only
   owner: 数据负责人
-  priority: pending_review
+  priority: P1
 - source_id: tibet-government-procurement-home
   name: 西藏政府采购网-首页采购详情
   base_url: http://www.ccgp-xizang.gov.cn/

@@ -140,9 +140,13 @@ class _Validation:
                 report.limit("list", "repeated_list_request", self.page)
                 break
             page_requests.add(fingerprint)
-            if selected.preflight is not None:
-                self._preflight(selected.preflight)
             request = selected.request
+            if selected.preflight is not None:
+                updated = self._preflight(selected.preflight)
+                if updated is not None:
+                    if (updated.method, updated.url) != (request.method, request.url):
+                        raise _Stop("invalid_list_preflight")
+                    request = updated
             guarded = selected.preflight is not None
             response, content_hash = self._send(request, pinned=guarded,
                                                 target_mismatch="list_response_target_mismatch" if guarded else None)
@@ -190,12 +194,13 @@ class _Validation:
             report.limit("list", "page_limit", max_pages + 1)
         return list(samples.values())
 
-    def _preflight(self, request: FetchRequest) -> None:
+    def _preflight(self, request: FetchRequest) -> FetchRequest | None:
         response, _ = self._send(request, pinned=True, target_mismatch="list_response_target_mismatch", phase="preflight")
         try:
-            self.source.handler.check_list_preflight(response)
+            updated = self.source.handler.check_list_preflight(response)
         except (ValueError, TypeError, KeyError, IndexError) as exc:
             raise _Stop("invalid_list_preflight") from exc
+        return updated if isinstance(updated, FetchRequest) else None
 
     def _check_detail(self, ref: DetailRef, window: Window) -> None:
         handler, report = self.source.handler, self.report

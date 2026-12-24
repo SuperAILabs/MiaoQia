@@ -402,6 +402,8 @@ def test_repository_declarations_load():
         "guangzhou-ggzy", "yantai-ggzy", "zhangzhou-ggzy", "sanming-ggzy", "wuhan-ggzy",
         "hebei-ccgp", "zhejiang-ggzy", "dalian-ggzy", "guangxi-ggzy", "shanghai-ggzy",
         "sjtu-cg", "china-tower-cg", "qilu-hospital",
+        "guangxi-government-procurement", "m2-bid-list", "tibet-ggzy-construction",
+        "china-post-cg", "sysu-cg",
     }
     assert declared["anhui-government-procurement-spa"].access.min_interval_seconds >= 10
 

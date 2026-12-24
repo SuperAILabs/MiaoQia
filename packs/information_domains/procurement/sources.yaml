@@ -91,8 +91,7 @@ sources:
     access: {min_interval_seconds: 4, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 40}
   - source_id: guangxi-government-procurement
-    # CN VPS HTTP 403 WAF block since 2026-12-08; demoted to staged & tracked under deferred_access_review.
-    admission: staged
+    admission: active
     handler: miaoqia_pack_procurement.sources.zcy_portal:GuangxiGovernmentProcurement
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 2, backfill_max_pages: 8}
@@ -117,9 +116,10 @@ sources:
     access: {min_interval_seconds: 4, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 8, backfill_max_pages: 25}
   - source_id: tibet-ggzy-construction
-    admission: staged
+    admission: active
     handler: miaoqia_pack_procurement.sources.regional_works:TibetWorks
-    access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 1, timeout_seconds: 30}
+    access: {min_interval_seconds: 5, throttle_backoff_seconds: 180, max_attempts: 3, timeout_seconds: 30}
+    schedule: {every_minutes: 120, lookback_days: 1, max_pages: 1, backfill_max_pages: 1}
   - source_id: xinjiang-ggzy-construction
     admission: active
     handler: miaoqia_pack_procurement.sources.regional_works:XinjiangWorks
@@ -177,7 +177,7 @@ sources:
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 5, backfill_max_pages: 30}
   - source_id: m2-bid-list
-    admission: staged
+    admission: active
     handler: miaoqia_pack_procurement.sources.trade_api:M2BidList
     access: {min_interval_seconds: 10, throttle_backoff_seconds: 300, max_attempts: 3, timeout_seconds: 30,
              attachment_origins: [https://guangzc-pd-file.obs.cn-north-1.myhuaweicloud.com]}
@@ -315,14 +315,12 @@ sources:
              attachment_origins: [https://file-ebidding.sjtu.edu.cn]}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 6, backfill_max_pages: 15}
   - source_id: sysu-cg
-    # cg1.sysu.edu.cn requires SSO; public /information/notice holds sparse non-budget bank/agency notices.
-    admission: staged
+    admission: active
     handler: miaoqia_pack_procurement.sources.wave16_portals:SysuCg
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 5}
   - source_id: china-post-cg
-    # PDF-flattened budget tables require layout parser; tracked as staged.
-    admission: staged
+    admission: active
     handler: miaoqia_pack_procurement.sources.wave16_portals:ChinaPostCg
     access: {min_interval_seconds: 3, throttle_backoff_seconds: 120, max_attempts: 3, timeout_seconds: 30}
     schedule: {every_minutes: 120, lookback_days: 1, max_pages: 3, backfill_max_pages: 25}

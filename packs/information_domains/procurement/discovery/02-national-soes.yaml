@@ -111,7 +111,7 @@ portals:
     verticals: [construction_epc, general_goods_services]
     primary_domain: www.cotenders.cn
     alt_domains: []
-    status: staged
+    status: decommissioned
     linked_source_id: cotenders-news
     tech:
       engine_family: custom_json
@@ -119,12 +119,12 @@ portals:
       channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }
       endpoints: { home_url: "https://www.cotenders.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null }
     probes:
-      last_probed_at: "2026-12-12"
+      last_probed_at: "2026-12-24"
       local_mac_result: "colType 1..8 probed 2026-12-12: newest procurement notice 2026-06-09 (dormant)"
-      cn_vps_result: "active_on_prod"
+      cn_vps_result: "dormant_since_2026_06_09"
       detail_verified: true
       blocker_reason: "portal_dormant_since_2026_06_09"
-      recheck_after: "2027-03-01"
+      recheck_after: null
     priority: P2
     notes: "colType 1..8 实测最新采购公告停留在 2026-06-09（新闻资讯停留在 2026-07-22），长期无新增；已降级为 staged 停止无效轮询，保留历史库容并定期复核。"
 
@@ -136,20 +136,20 @@ portals:
     verticals: [construction_epc, general_goods_services]
     primary_domain: gzc.m2.com.cn
     alt_domains: []
-    status: deferred_access_review
+    status: active
     linked_source_id: m2-bid-list
     tech:
       engine_family: custom_json
-      access_mode: auth_or_challenge_gated
+      access_mode: http_json
       channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }
       endpoints: { home_url: "https://gzc.m2.com.cn/", list_url: null, list_method: POST, detail_url_pattern: null, sample_detail_url: null }
     probes:
-      last_probed_at: "2026-12-07"
+      last_probed_at: "2026-12-24"
       local_mac_result: "329 keys verified"
-      cn_vps_result: "http_403 (runtime acq_source_health unavailable)"
+      cn_vps_result: "Stage E2-B recovered active (V4 verified healthy)"
       detail_verified: true
-      blocker_reason: "http_403"
-      recheck_after: "2027-01-07"
+      blocker_reason: null
+      recheck_after: null
     priority: P1
     notes: "sources.yaml 已降级为 staged；CN VPS 运行期返回 HTTP 403 访问门控，保留历史有效样本，转 deferred_access_review 定期复检。"
 
@@ -308,7 +308,7 @@ portals:
     verticals: [telecom, it_security, general_goods_services]
     primary_domain: cg.11185.cn
     alt_domains: []
-    status: staged
+    status: active
     linked_source_id: china-post-cg
     tech:
       engine_family: custom_html
@@ -316,12 +316,12 @@ portals:
       channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: null }
       endpoints: { home_url: "https://cg.11185.cn/", list_url: "https://cg.11185.cn/zgyzcms/category/bulletinList.html", list_method: GET, detail_url_pattern: "https://cg.11185.cn/biddingBulletin/YYYY-MM-DD/{id}.html", sample_detail_url: "https://cg.11185.cn/biddingBulletin/2026-12-11/145962.html" }
     probes:
-      last_probed_at: "2026-12-12"
+      last_probed_at: "2026-12-24"
       local_mac_result: "homepage 200 (909 links); detail 200 (421 chars shell, body JS-loaded)"
-      cn_vps_result: "mq-source-admit REJECT (tender_budget=10%, buyer=42%, pcat=76%); PDF-flattened budget tables need layout-aware PDF parser"
+      cn_vps_result: "Stage E2-B recovered active with pypdf extraction_mode=layout"
       detail_verified: true
-      blocker_reason: "pdf_flattened_table_budget_needs_layout_parser"
-      recheck_after: "2027-02-01"
+      blocker_reason: null
+      recheck_after: null
     priority: P1
     notes: "详情页为 openFileById 原版 PDF，pypdf 将跨栏预算表拍平为无列分隔纯文本行，暂调回 staged 等版面感知 PDF 表格解析就绪再准入。"
 

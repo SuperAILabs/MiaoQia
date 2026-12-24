@@ -690,11 +690,11 @@ portals:
     verticals: [gov_procurement, medical_equipment, it_security, general_goods_services]
     primary_domain: zfcg.gxzf.gov.cn
     alt_domains: []
-    status: deferred_access_review
+    status: active
     linked_source_id: guangxi-government-procurement
     tech:
       engine_family: zcy_json
-      access_mode: auth_or_challenge_gated
+      access_mode: http_json
       channels: { tender: true, award: true, candidate: null, contract: true, amendment: true, termination: null }
       endpoints:
         home_url: https://zfcg.gxzf.gov.cn/
@@ -703,12 +703,12 @@ portals:
         detail_url_pattern: "https://zfcg.gxzf.gov.cn/portal/detail?articleId={encoded_id}"
         sample_detail_url: https://zfcg.gxzf.gov.cn/portal/detail?articleId=nm3RWK72WMRD1EQ7wY5JKg%3D%3D
     probes:
-      last_probed_at: "2026-12-17"
+      last_probed_at: "2026-12-24"
       local_mac_result: "POST /portal/category 200 (77,350 total) -> detail 20,955B"
-      cn_vps_result: "HTTP 403 WAF block in acq_source_health since 2026-12-08"
-      detail_verified: false
-      blocker_reason: "http_403_waf_block"
-      recheck_after: "2027-01-17"
+      cn_vps_result: "Stage E2-B recovered active (V4 verified healthy)"
+      detail_verified: true
+      blocker_reason: null
+      recheck_after: null
     priority: P0
     notes: "CN-VPS 自 2026-12-08 起在 ZCY 接口持续返回 HTTP 403 WAF 阻断，按门禁政策降级为 staged 并转入 deferred_access_review 定期复核。"
 
@@ -906,12 +906,12 @@ portals:
     verticals: [construction_epc]
     primary_domain: ggzy.xizang.gov.cn
     alt_domains: []
-    status: staged
+    status: active
     linked_source_id: tibet-ggzy-construction
-    tech: { engine_family: custom_json, access_mode: blocked, channels: { tender: true, award: null, candidate: null, contract: null, amendment: null, termination: null }, endpoints: { home_url: "https://ggzy.xizang.gov.cn/", list_url: null, list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
-    probes: { last_probed_at: "2026-11-20", local_mac_result: "detail API access denied / timeout", cn_vps_result: "HTTP 403 / timeout", detail_verified: false, blocker_reason: "detail_api_access_denied", recheck_after: "2027-02-01" }
-    priority: none
-    notes: "sources.yaml 保留为 staged。"
+    tech: { engine_family: custom_json, access_mode: http_html, channels: { tender: true, award: true, candidate: true, contract: true, amendment: true, termination: true }, endpoints: { home_url: "https://ggzy.xizang.gov.cn/", list_url: "https://ggzy.xizang.gov.cn/jyxxgc.jhtml", list_method: GET, detail_url_pattern: "https://ggzy.xizang.gov.cn/{path}/{id}.jhtml", sample_detail_url: "https://ggzy.xizang.gov.cn/jyxxgchxr/1366468.jhtml" } }
+    probes: { last_probed_at: "2026-12-24", local_mac_result: "list + locator + initDetailbyProjectCode verified", cn_vps_result: "HTTPS GET /jyxxgc.jhtml 200 + POST /personalitySearch/initDetailbyProjectCode 200 (15KB txt)", detail_verified: true, blocker_reason: null, recheck_after: null }
+    priority: P1
+    notes: "Stage E2-B 升级为 HTTPS LocatorSourceHandler 并启用 live_parse。"
 
   - portal_id: prov-tibet-ccgp
     name: 西藏政府采购网

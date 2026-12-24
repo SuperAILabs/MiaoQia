@@ -482,7 +482,16 @@ def parse_pdf_to_document(
                 raise ValueError("PDF 已加密，无法免密解析")
         total_pages = len(reader.pages)
         take_pages = min(total_pages, max_pages)
-        pages = [reader.pages[i].extract_text() or "" for i in range(take_pages)]
+        def _extract_page_text(page) -> str:
+            try:
+                txt = page.extract_text(extraction_mode="layout") or ""
+                if txt.strip():
+                    return txt
+            except (TypeError, ValueError, KeyError, IndexError):
+                pass
+            return page.extract_text() or ""
+
+        pages = [_extract_page_text(reader.pages[i]) for i in range(take_pages)]
     except ValueError:
         raise
     except Exception as exc:  # noqa: BLE001

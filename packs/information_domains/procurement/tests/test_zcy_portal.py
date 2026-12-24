@@ -38,7 +38,7 @@ PUB_MS = 1764902400000  # 2025-12-05T10:40:00+08:00
 )
 def test_zcy_portal_list_detail_and_adapter(cls, channel, expected_path, sample_id):
     entry = sources.catalog(PACKS)[cls.source_id]
-    assert entry.admission == ("staged" if cls.source_id == "guangxi-government-procurement" else "active")
+    assert entry.admission == "active"
     handler = entry.declaration.handler
     assert isinstance(handler, cls)
 
