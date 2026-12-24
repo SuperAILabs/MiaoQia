@@ -200,6 +200,29 @@ def test_wave4a_refresh_projects_and_current_notices_zero_token(plane, monkeypat
     with monkeypatch.context() as mp:
         mp.setattr(projects, "compute_project_stage", lambda members, **kw: "terminated")
         mp.setattr(projects, "_selected_title_member", lambda members: members[-1])
+        mp.setattr(
+            projects,
+            "ProjectLedgerReducer",
+            lambda *a, **k: type(
+                "_StaleRed",
+                (),
+                {
+                    "reduce": lambda _self, cid, recs: type(
+                        "_StaleRes",
+                        (),
+                        {
+                            "stage": "terminated",
+                            "budget_cny": None,
+                            "max_price_cny": None,
+                            "award_amount_cny": None,
+                            "budget_cover": [],
+                            "max_price_cover": [],
+                            "award_cover": [],
+                        },
+                    )()
+                },
+            )(),
+        )
         for rev in revs:
             # Use anhui-ggzy-construction so fallback region_code=340000 when location omitted.
             an_facts = copy.deepcopy(list(rev.facts))
@@ -766,6 +789,7 @@ def test_wave17e_consolidate_cross_portal_split_projects_real_pg(plane, monkeypa
     n1 = _mk(tender, "anhui-ggzy-construction", "w17e-cp-1", ntype="tender", code="TLGC20260231", buyer="铜陵金启新能源科技发展有限公司", title="铜陵某光伏园区工程招标公告", pub_at="2026-10-01T08:00:00Z")
     orig_compat = projects._is_project_compatible_for_stitch
     with monkeypatch.context() as mp:
+        mp.setattr(clusters, "reconcile_cluster_single_project", lambda *a, **k: {"action": "none"})
         mp.setattr(projects, "_lookup_project_keys", lambda *a, **k: [])
         mp.setattr(
             projects,
@@ -815,7 +839,7 @@ def test_wave17e_consolidate_cross_portal_split_projects_real_pg(plane, monkeypa
         assert reader_all.project_links_batch([n1]) == {}
 
 
-def test_wave18b_cross_source_pass2b_buyer_title_consolidation_real_pg(plane):
+def test_wave18b_cross_source_pass2b_buyer_title_consolidation_real_pg(plane, monkeypatch):
     """Wave 18B: Pass 2b consolidates cross-source splits sharing (buyer_equiv_key, core_title_norm) even with distinct codes."""
     from miaoqia.domain_intelligence.application import backfill, clusters
     from miaoqia.kernel import reqctx
@@ -838,7 +862,10 @@ def test_wave18b_cross_source_pass2b_buyer_title_consolidation_real_pg(plane):
         return _materialize(plane, rev)[0]
 
     n1 = _mk(tender, "anhui-ggzy-construction", "w18b-p2b-1", ntype="tender", code="AH-SRC1-2026-009", buyer="合肥市某人民医院", title="合肥市某人民医院智慧病房信息化升级采购项目招标公告", pub_at="2026-10-05T08:00:00Z")
-    n2 = _mk(award, "national-public-resources", "w18b-p2b-2", ntype="award", code="NPR-DIFF-2026-771", buyer="合肥市某人民医院", title="合肥市某人民医院智慧病房信息化升级采购项目中标结果公告", pub_at="2026-10-25T08:00:00Z")
+    with monkeypatch.context() as mp:
+        mp.setattr(clusters, "reconcile_cluster_single_project", lambda *a, **k: {"action": "none"})
+        mp.setattr(projects, "resolve_same_source_cluster_siblings", lambda *a, **k: [])
+        n2 = _mk(award, "national-public-resources", "w18b-p2b-2", ntype="award", code="NPR-DIFF-2026-771", buyer="合肥市某人民医院", title="合肥市某人民医院智慧病房信息化升级采购项目中标结果公告", pub_at="2026-10-25T08:00:00Z")
 
     assert len({p["id"] for p in _projects(plane)}) == 2
     with reqctx.use(reqctx.service("domain-intelligence")):
@@ -877,6 +904,8 @@ def test_wave20_pass1b_consolidation_updates_award_lines_and_emits_outbox_real_p
 
     n1 = _mk(tender, "anhui-ggzy-construction", "w20-p1b-1", ntype="tender", code="CN-SRC1-2026-001", title="城南中心医院高端医疗影像设备购置项目招标公告", pub_at="2026-10-05T08:00:00Z")
     with monkeypatch.context() as mp:
+        mp.setattr(clusters, "reconcile_cluster_single_project", lambda *a, **k: {"action": "none"})
+        mp.setattr(projects, "resolve_same_source_cluster_siblings", lambda *a, **k: [])
         mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: (None, None, None, None))
         n2 = _mk(award, "national-public-resources", "w20-p1b-2", ntype="award", code="CN-DIFF-2026-991", title="城南中心医院高端医疗影像设备购置项目中标结果公告", pub_at="2026-10-20T08:00:00Z")
     assert len({p["id"] for p in _projects(plane)}) == 2
@@ -932,6 +961,7 @@ def test_wave20_relink_pending_force_recheck_and_drift_repair_real_pg(plane, mon
     ext_reader = types.SimpleNamespace(revision=lambda ref: revs_map.get(ref) or plane[3].extractions.revision(ref))
 
     with monkeypatch.context() as mp:
+        mp.setattr(clusters, "reconcile_cluster_single_project", lambda *a, **k: {"action": "none"})
         mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
         mp.setattr(projects, "_bootstrap_cluster_project", lambda *a, **k: None)
         p1 = _mk(tender, "anhui-ggzy-construction", "p0-fr-1", ntype="tender", code="E3401002026FR001", buyer=None, title="某学院实验室设备采购招标公告")
@@ -983,6 +1013,7 @@ def test_wave20_relink_pending_force_recheck_and_drift_repair_real_pg(plane, mon
     # Exercise Step 0 append-missing-member branch (confirmed in dom_notice_link_resolutions for p2_pid,
     # cur.project_id IS NULL, and notice NOT yet present in dom_project_dependencies of p2_pid)
     with monkeypatch.context() as mp:
+        mp.setattr(clusters, "reconcile_cluster_single_project", lambda *a, **k: {"action": "none"})
         mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
         mp.setattr(projects, "_bootstrap_cluster_project", lambda *a, **k: None)
         p3 = _mk(
@@ -1101,6 +1132,7 @@ def test_batch_f1_consolidation_retracts_emptied_pp_and_orphan_cleanup_real_pg(p
     _ingest_clone("award", award, "f1-mega-1", title="东部水环境治理一期工程——南侧厂区EPC中标结果公告", code="MEGA-2026-001", pub_at="2026-11-20T08:00:00Z")
     _ingest_clone("award", award, "f1-mega-2", title="东部水环境治理一期工程——配套转输系统广州大道科韵路区间EPC中标结果公告", code="MEGA-2026-001", pub_at="2026-11-21T08:00:00Z")
     with monkeypatch.context() as mp:
+        mp.setattr(clusters, "reconcile_cluster_single_project", lambda *a, **k: {"action": "none"})
         mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
         _ingest_clone("tender", tender, "f1-mega-split", title="东部水环境治理一期工程——配套转输系统广州大道科韵路区间EPC招标公告", code="MEGA-2026-ALT9", pub_at="2026-11-18T08:00:00Z")
 
@@ -1273,6 +1305,7 @@ def test_r27_consolidate_no_zombie_resurrection_and_total_size_rank_real_pg(plan
     orig_compat = projects._is_project_compatible_for_stitch
     seed_pid_a = _projects(plane)[0]["id"]
     with monkeypatch.context() as mp:
+        mp.setattr(clusters, "reconcile_cluster_single_project", lambda *a, **k: {"action": "none"})
         mp.setattr(projects, "_resolve_fallback_project_id", lambda *a, **k: None)
         mp.setattr(
             projects,

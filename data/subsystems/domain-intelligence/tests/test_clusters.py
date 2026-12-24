@@ -1759,7 +1759,6 @@ def test_wave16c_cross_stage_dual_code_matching_and_related_projects(plane):
             _reqs.put(conn, legacy_cnt, _reqs.read(conn, p_a), actor="test", reason="legacy-same-cluster-fixture")
             conn.execute(text("UPDATE dom_proc_notices_current SET project_id = :p WHERE fact_id = :f"), {"p": legacy_pid_b, "f": f_ctr_win["id"]})
             conn.execute(text("UPDATE dom_notice_canonical_keys SET project_id = :p, subproject_token = NULL WHERE fact_id = :f"), {"p": legacy_pid_b, "f": f_ctr_win["id"]})
-            conn.execute(text("DELETE FROM dom_project_dependencies WHERE project_id = :p AND notice_id = :f"), {"p": pid_a, "f": f_ctr_win["id"]})
         rels = q.related_project_candidates(p_a, Basis("current"))
         assert any(rp["id"] == legacy_pid_b and rtype == "same_cluster" for rp, rtype, _ in rels)
 

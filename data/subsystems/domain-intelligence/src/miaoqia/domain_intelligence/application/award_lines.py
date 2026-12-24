@@ -488,6 +488,15 @@ def recompute_cluster_award_lines(
             """),
             {"cid": cluster_id, "stg": reduced.stage},
         )
+        conn.execute(
+            text("""
+                UPDATE dom_award_lines
+                SET lot_amount_cny = NULL, updated_at = now()
+                WHERE cluster_id = :cid
+                  AND lot_amount_cny > 50000000000
+            """),
+            {"cid": cluster_id},
+        )
     recompute_cluster_quote_state(conn, cluster_id)
     return len(lids)
 

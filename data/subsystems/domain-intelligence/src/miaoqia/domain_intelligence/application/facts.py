@@ -522,7 +522,7 @@ def write_version(conn, revision, fact, *, fact_id, version, prev, object_type, 
         old_body = {k: v for k, v in (prev or {}).items() if k not in META}
         fields = ["/" + k.replace("~", "~0").replace("/", "~1") for k in sorted(set(body) | set(old_body))
                   if body.get(k) != old_body.get(k)]
-        if prev and prev["rights_tags"] != rights_tags:
+        if prev and prev.get("rights_tags") != rights_tags:
             fields.append("/rights_tags")
         if prev is not None and not fields:
             if not force_write:

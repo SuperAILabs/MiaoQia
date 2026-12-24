@@ -991,7 +991,9 @@ class Queries:
             raise ProvenanceIntegrityError("nonempty read has no source proof")
         return value, [source.dto() for source in groups]
 
-    def _load_batch_closures_conn(self, conn, items: list[tuple[str, int]]) -> tuple[list[dict], dict[tuple[str, int], dict]]:
+    def _load_batch_closures_conn(
+        self, conn, items: list[tuple[str, int]], *, current_only: bool = False
+    ) -> tuple[list[dict], dict[tuple[str, int], dict]]:
         from miaoqia.evidence.api.provenance import Unbound
 
         wanted: dict[str, int] = {}
@@ -1007,14 +1009,14 @@ class Queries:
         rows = conn.execute(
             text("""SELECT f.id, v.version, v.content
                     FROM unnest(CAST(:ids AS text[]), CAST(:vers AS integer[])) AS req(fact_id, version)
-                    JOIN dom_facts f ON f.id = req.fact_id
+                    JOIN dom_facts f ON f.id = req.fact_id AND (:current_only = false OR f.current_version = req.version)
                     JOIN dom_fact_versions v ON v.fact_id = req.fact_id AND v.version = req.version
                     WHERE NOT EXISTS (
                         SELECT 1 FROM dom_fact_retractions fr
                         WHERE fr.fact_id = f.id
                           AND (fr.fact_version >= f.current_version OR fr.fact_version >= v.version)
                     )"""),
-            {"ids": ordered_ids, "vers": [wanted[fid] for fid in ordered_ids]},
+            {"ids": ordered_ids, "vers": [wanted[fid] for fid in ordered_ids], "current_only": current_only},
         ).all()
         by_id = {row[0]: row[2] for row in rows if row[1] == wanted.get(row[0])}
         matched = [by_id[fid] for fid in ordered_ids if fid in by_id]
@@ -1070,7 +1072,7 @@ class Queries:
         return prepared, cluster_sibs, pl_sources, temporals
 
     def prepare_facts_batch_with_preloaded(
-        self, items: list[tuple[str, int]], *, deadline=None
+        self, items: list[tuple[str, int]], *, current_only: bool = False, deadline=None
     ) -> tuple[list[tuple[dict, list[dict]]], set[str], set[str], dict[str, dict], tuple[list, list]]:
         """Load facts, closures, and raw project-link/cluster rows in one DB transaction so extras need no re-query."""
         from miaoqia.evidence.api.provenance import ProvenanceIntegrityError
@@ -1083,7 +1085,7 @@ class Queries:
             return [], set(), set(), {}, ([], [])
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            matched, req_by_key = self._load_batch_closures_conn(conn, items)
+            matched, req_by_key = self._load_batch_closures_conn(conn, items, current_only=current_only)
             if not matched:
                 return [], set(), set(), {}, ([], [])
             notices = [

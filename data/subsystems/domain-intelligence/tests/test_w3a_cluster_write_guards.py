@@ -70,6 +70,13 @@ def _insert_notice_fixture(
     pub_at: datetime,
     extra: dict | None = None,
 ) -> dict:
+    prov = {
+        "method": "rule",
+        "extractor": "proc.tender-notice@0.1.0",
+        "confidence": 0.95,
+        "evidence_ref": "ev_01W3A000000000000000000001",
+    }
+    pub_iso = pub_at.isoformat().replace("+00:00", "Z")
     fact = {
         "id": fact_id,
         "version": 1,
@@ -77,17 +84,32 @@ def _insert_notice_fixture(
         "classification": "public",
         "rights_tags": [f"public:{source_id}"],
         "notice_type": notice_type,
-        "project_code": {"value": project_code},
-        "title": {"value": title},
-        "buyer": {"name_raw": buyer_name, "uscc": buyer_uscc},
-        "location": {"region_code": "330100"},
-        "published_at": {"at": pub_at.isoformat().replace("+00:00", "Z")},
-        "observed_at": pub_at.isoformat().replace("+00:00", "Z"),
-        "recorded_at": pub_at.isoformat().replace("+00:00", "Z"),
+        "project_code": {"value": project_code, "prov": prov},
+        "title": {"value": title, "prov": prov},
+        "buyer": {"name_raw": buyer_name, "uscc": buyer_uscc, "prov": prov},
+        "location": {"code": "330100", "name_raw": "杭州市", "prov": prov},
+        "published_at": {"value": pub_iso, "precision": "second", "prov": prov},
+        "observed_at": pub_iso,
+        "recorded_at": pub_iso,
         "lots": [],
     }
     if extra:
         fact.update(extra)
+        for _lt in fact.get("lots") or ():
+            if isinstance(_lt, dict):
+                for _br in _lt.get("bid_results") or ():
+                    if isinstance(_br, dict):
+                        for _subk in ("bidder", "price", "amount"):
+                            if isinstance(_br.get(_subk), dict) and "prov" not in _br[_subk]:
+                                _br[_subk] = {**_br[_subk], "prov": prov}
+        if isinstance(fact.get("contract"), dict):
+            _ctr = fact["contract"]
+            for _subk in ("supplier", "amount"):
+                if isinstance(_ctr.get(_subk), dict) and "prov" not in _ctr[_subk]:
+                    _ctr[_subk] = {**_ctr[_subk], "prov": prov}
+        for _mk in ("award_amount", "budget", "max_price"):
+            if isinstance(fact.get(_mk), dict) and "prov" not in fact[_mk]:
+                fact[_mk] = {**fact[_mk], "prov": prov}
     conn.execute(
         text("""
             INSERT INTO dom_facts (id, info_domain, object_type, source_id, source_key, ordinal, current_version)
@@ -171,7 +193,7 @@ def test_w3a_reconcile_cluster_single_project_and_atomic_sibling_stage_sync(pg_f
             project_code="ZJ-2026-W3A99881",
             title="某市第一人民医院数字胃肠机采购项目公开招标公告",
             buyer_name="某市第一人民医院",
-            buyer_uscc="91330100MA28TEST01",
+            buyer_uscc="91330100MA28TE5T01",
             notice_type="tender",
             project_stage="announced",
             pub_at=t1,
@@ -188,7 +210,7 @@ def test_w3a_reconcile_cluster_single_project_and_atomic_sibling_stage_sync(pg_f
             project_code="ZJ-2026-W3A99881",
             title="某市第一人民医院数字胃肠机采购项目公开招标公告",
             buyer_name="某市第一人民医院",
-            buyer_uscc="91330100MA28TEST01",
+            buyer_uscc="91330100MA28TE5T01",
             notice_type="tender",
             project_stage="announced",
             pub_at=t2,
@@ -235,7 +257,7 @@ def test_w3a_reconcile_cluster_single_project_and_atomic_sibling_stage_sync(pg_f
             project_code="ZJ-2026-W3A99881",
             title="某市第一人民医院数字胃肠机采购项目中标结果公告",
             buyer_name="某市第一人民医院",
-            buyer_uscc="91330100MA28TEST01",
+            buyer_uscc="91330100MA28TE5T01",
             notice_type="award",
             project_stage="awarded",
             pub_at=t3,

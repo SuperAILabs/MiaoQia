@@ -2240,6 +2240,11 @@ def reconcile_cluster_single_project(
                        cur.title AS raw_title,
                        df.current_version AS notice_version,
                        mv.revision_ref AS revision_ref,
+                       mv.snapshot_ref AS snapshot_ref,
+                       mv.observed_at AS observed_at,
+                       mv.rights_tags AS rights_tags,
+                       df.source_id AS notice_source_id,
+                       df.info_domain AS info_domain,
                        mv.content AS notice_content
                 FROM dom_project_cluster_members m
                 JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
@@ -2292,6 +2297,15 @@ def reconcile_cluster_single_project(
 
     if compatible:
         has_whole_project_parent = any(r.get("subproject_token") is None for r in rows)
+        shared_ndrc_bridge = any(
+            is_ndrc_approval_code(str(r.get("code_norm") or ""))
+            or is_ndrc_approval_code(
+                str(((r.get("notice_content") or {}).get("approval_code") or {}).get("value") or "")
+                if isinstance(r.get("notice_content"), dict)
+                else ""
+            )
+            for r in rows
+        )
         for i in range(len(rows)):
             if not compatible:
                 break
@@ -2321,7 +2335,7 @@ def reconcile_cluster_single_project(
                 if (
                     has_hard_cluster_conflict(a, b)
                     or _pair_is_cluster_split_conflict(a, b, has_whole_project_parent=has_whole_project_parent)
-                    or (not is_aw_ctr and _has_conflicting_he_codes(a, b))
+                    or (not is_aw_ctr and not shared_ndrc_bridge and _has_conflicting_he_codes(a, b))
                     or not buyer_ok
                 ):
                     compatible = False
@@ -2393,11 +2407,13 @@ def reconcile_cluster_single_project(
             seen_mids: set[str] = set()
             moved_fids: list[str] = []
             rev_ref_by_fid: dict[str, str] = {}
+            row_meta_by_fid: dict[str, dict[str, Any]] = {}
             for r in rows:
                 nc = dict(r["notice_content"]) if isinstance(r.get("notice_content"), dict) else {}
                 nid = str(r["fact_id"])
                 if isinstance(r.get("revision_ref"), str) and r["revision_ref"]:
                     rev_ref_by_fid[nid] = str(r["revision_ref"])
+                row_meta_by_fid[nid] = r
                 nc.setdefault("id", nid)
                 nc.setdefault("version", int(r["notice_version"]))
                 if nid not in seen_mids:
@@ -2420,6 +2436,21 @@ def reconcile_cluster_single_project(
                             rev = extractions.revision(rref)
                             if rev is not None:
                                 break
+            if rev is None and selected is not None:
+                from types import SimpleNamespace
+
+                sel_id = str(selected.get("id") or "")
+                rmeta = row_meta_by_fid.get(sel_id) or rows[0]
+                rref = rev_ref_by_fid.get(sel_id) or f"exr_SYNTH_{sel_id}"
+                rev = SimpleNamespace(
+                    id=rref,
+                    pack_id=rmeta.get("info_domain") or "INF-PROC",
+                    snapshot_ref=rmeta.get("snapshot_ref"),
+                    observed_at=rmeta.get("observed_at"),
+                    published_on=None,
+                    source_id=rmeta.get("notice_source_id"),
+                    rights_tags=tuple(rmeta.get("rights_tags") or ()),
+                )
             active_project = target_prev
             written = None
             if rev is not None and selected is not None:
@@ -3462,7 +3493,7 @@ def bridge_approval_code_clusters(
     eff_excluded = load_default_excluded_sources()
     step = max(1, min(int(batch_size or 200), 500))
     ac_to_cids: dict[str, set[str]] = {}
-    scanned_clusters = 0
+    scanned_cids: set[str] = set()
 
     with database.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
@@ -3476,28 +3507,46 @@ def bridge_approval_code_clusters(
                            dv.content->'notice_code'->>'value' AS nc,
                            dv.content->'approval_code'->>'value' AS ac
                     FROM (
-                        SELECT cluster_id
-                        FROM dom_project_clusters
-                        WHERE cluster_id COLLATE "C" > :cursor
-                        ORDER BY cluster_id COLLATE "C" ASC
+                        SELECT df.id AS fact_id, df.current_version
+                        FROM dom_facts df
+                        JOIN dom_fact_versions dv0
+                          ON dv0.fact_id = df.id AND dv0.version = df.current_version
+                        WHERE df.id COLLATE "C" > :cursor
+                          AND df.object_type = 'tendering.notice'
+                          AND (
+                              dv0.content->'approval_code'->>'value' IS NOT NULL
+                              OR dv0.content->'project_code'->>'value' ~ '[0-9]{4}-[0-9]{6}-[0-9]{2}-[0-9]{2}-[0-9]{6}'
+                              OR dv0.content->'notice_code'->>'value' ~ '[0-9]{4}-[0-9]{6}-[0-9]{2}-[0-9]{2}-[0-9]{6}'
+                          )
+                        ORDER BY df.id COLLATE "C" ASC
                         LIMIT :lim
-                    ) c
-                    JOIN dom_project_cluster_members m ON m.cluster_id = c.cluster_id
-                    JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
-                    JOIN dom_facts df ON df.id = m.fact_id
-                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                    ) cand
+                    JOIN dom_fact_versions dv
+                      ON dv.fact_id = cand.fact_id AND dv.version = cand.current_version
+                    JOIN dom_notice_canonical_keys k ON k.fact_id = cand.fact_id
+                    JOIN dom_project_cluster_members m ON m.fact_id = cand.fact_id
                     WHERE NOT (k.source_id = ANY(:excl))
-                    ORDER BY m.cluster_id COLLATE "C" ASC
+                    ORDER BY cand.fact_id COLLATE "C" ASC
                 """),
                 {"cursor": cursor, "lim": step, "excl": sorted(eff_excluded)},
             ).mappings().all()
             if not rows:
                 c_last = conn.execute(
                     text("""
-                        SELECT max(cluster_id COLLATE "C") FROM (
-                            SELECT cluster_id FROM dom_project_clusters
-                            WHERE cluster_id COLLATE "C" > :cursor
-                            ORDER BY cluster_id COLLATE "C" ASC LIMIT :lim
+                        SELECT max(fact_id COLLATE "C") FROM (
+                            SELECT df.id AS fact_id
+                            FROM dom_facts df
+                            JOIN dom_fact_versions dv0
+                              ON dv0.fact_id = df.id AND dv0.version = df.current_version
+                            WHERE df.id COLLATE "C" > :cursor
+                              AND df.object_type = 'tendering.notice'
+                              AND (
+                                  dv0.content->'approval_code'->>'value' IS NOT NULL
+                                  OR dv0.content->'project_code'->>'value' ~ '[0-9]{4}-[0-9]{6}-[0-9]{2}-[0-9]{2}-[0-9]{6}'
+                                  OR dv0.content->'notice_code'->>'value' ~ '[0-9]{4}-[0-9]{6}-[0-9]{2}-[0-9]{2}-[0-9]{6}'
+                              )
+                            ORDER BY df.id COLLATE "C" ASC
+                            LIMIT :lim
                         ) s
                     """),
                     {"cursor": cursor, "lim": step},
@@ -3506,20 +3555,9 @@ def bridge_approval_code_clusters(
                     break
                 cursor = str(c_last)
                 continue
-            seen_cids = sorted({str(r["cluster_id"]) for r in rows})
-            max_cid = conn.execute(
-                text("""
-                    SELECT max(cluster_id COLLATE "C") FROM (
-                        SELECT cluster_id FROM dom_project_clusters
-                        WHERE cluster_id COLLATE "C" > :cursor
-                        ORDER BY cluster_id COLLATE "C" ASC LIMIT :lim
-                    ) s
-                """),
-                {"cursor": cursor, "lim": step},
-            ).scalar_one_or_none()
-            cursor = str(max_cid or seen_cids[-1])
-            scanned_clusters += len(seen_cids)
+            cursor = str(rows[-1]["fact_id"])
             for r in rows:
+                scanned_cids.add(str(r["cluster_id"]))
                 if not (r["ac"] or r["pc"] or r["nc"]):
                     continue
                 prof = extract_notice_code_profile(
@@ -3527,6 +3565,7 @@ def bridge_approval_code_clusters(
                 )
                 for ac_val in prof.approval_codes:
                     ac_to_cids.setdefault(ac_val, set()).add(str(r["cluster_id"]))
+    scanned_clusters = len(scanned_cids)
 
     multi_cids_by_ac = {ac: sorted(cs) for ac, cs in ac_to_cids.items() if len(cs) >= 2}
     if not multi_cids_by_ac:

@@ -5250,13 +5250,14 @@ def check_conservation_laws(
             ).scalar_one()
         )
 
-        # LAW-04: Intra-(fact_id, lot_key_norm) conservation (4a pro_rata <= 1.05*full_lot, 4b single allocation_method, 4c unique winner).
+        # LAW-04: Intra-(fact_id, lot_key_norm) conservation (4a pro_rata <= 1.05*full_lot, 4b single allocation_method, 4c unique winner, 4d consortium missing_lead).
         law04_row = conn.execute(
             text("""
                 WITH active_flk AS (
                     SELECT fact_id, lot_key_norm,
                            COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk,
-                           allocation_method, full_lot_award_cny, pro_rata_amount_cny
+                           allocation_method, full_lot_award_cny, pro_rata_amount_cny,
+                           consortium_size, is_lead
                     FROM dom_award_lines
                     WHERE is_project_active = true
                       AND NOT is_content_dup
@@ -5276,37 +5277,55 @@ def check_conservation_laws(
                     WHERE COALESCE(wk, '') <> ''
                     GROUP BY fact_id, lot_key_norm, wk
                     HAVING count(*) > 1
+                ),
+                missing_lead_grp AS (
+                    SELECT a.fact_id, a.lot_key_norm
+                    FROM active_flk a
+                    WHERE a.consortium_size >= 2
+                      AND EXISTS (
+                          SELECT 1 FROM dom_award_lines l
+                          WHERE l.fact_id = a.fact_id AND l.is_lead = true
+                      )
+                    GROUP BY a.fact_id, a.lot_key_norm
+                    HAVING count(*) FILTER (WHERE a.is_lead = true) = 0
                 )
                 SELECT
                     (SELECT count(*)::int FROM grp WHERE max_fl > 0 AND sum_pr > max_fl * 1.05) AS over_fl,
                     (SELECT count(*)::int FROM grp WHERE am_cnt > 1) AS multi_am,
-                    (SELECT count(*)::int FROM dup_w) AS dup_winner
+                    (SELECT count(*)::int FROM dup_w) AS dup_winner,
+                    (SELECT count(*)::int FROM missing_lead_grp) AS missing_lead
             """)
         ).mappings().one()
-        law04_cnt = int(law04_row["over_fl"]) + int(law04_row["multi_am"]) + int(law04_row["dup_winner"])
+        law04_cnt = (
+            int(law04_row["over_fl"])
+            + int(law04_row["multi_am"])
+            + int(law04_row["dup_winner"])
+            + int(law04_row["missing_lead"])
+        )
 
-        # LAW-05: Monotonic stage lattice — no member_count >= 2 cluster stuck at 'announced' with active award/contract
-        # without a strictly later tender/re-tender/failure/termination notice.
-        law05_cnt = int(
-            conn.execute(
-                text("""
-                    WITH stuck AS (
-                        SELECT c.cluster_id,
-                               max(a.published_at) AS max_aw_pub
-                        FROM dom_project_clusters c
-                        JOIN dom_award_lines a ON a.cluster_id = c.cluster_id
-                        WHERE c.member_count >= 2
-                          AND c.cluster_stage = 'announced'
-                          AND a.is_project_active = true
-                          AND NOT a.is_content_dup
-                          AND a.stage IN ('award', 'contract')
-                          AND (
-                              COALESCE(a.pro_rata_amount_cny, a.effective_amount_cny) > 0
-                              OR COALESCE(NULLIF(a.winner_name, ''), '') <> ''
-                          )
-                        GROUP BY c.cluster_id
-                    )
-                    SELECT count(*)::int
+        # LAW-05: Monotonic stage lattice — (5a) no member_count >= 2 cluster stuck at 'announced' with active award/contract
+        # without a strictly later tender/re-tender/failure/termination notice;
+        # (5b) no active pp_* in ('announced','amended','intent','failed','terminated') carrying award_amount > 0.
+        law05_row = conn.execute(
+            text("""
+                WITH stuck AS (
+                    SELECT c.cluster_id,
+                           max(a.published_at) AS max_aw_pub
+                    FROM dom_project_clusters c
+                    JOIN dom_award_lines a ON a.cluster_id = c.cluster_id
+                    WHERE c.member_count >= 2
+                      AND c.cluster_stage = 'announced'
+                      AND a.is_project_active = true
+                      AND NOT a.is_content_dup
+                      AND a.stage IN ('award', 'contract')
+                      AND (
+                          COALESCE(a.pro_rata_amount_cny, a.effective_amount_cny) > 0
+                          OR COALESCE(NULLIF(a.winner_name, ''), '') <> ''
+                      )
+                    GROUP BY c.cluster_id
+                ),
+                stuck_unreopened AS (
+                    SELECT s.cluster_id
                     FROM stuck s
                     WHERE NOT EXISTS (
                         SELECT 1
@@ -5316,9 +5335,29 @@ def check_conservation_laws(
                           AND cur.notice_type IN ('tender', 'inquiry', 'consultation', 'negotiation', 'failure', 'termination')
                           AND cur.published_at > s.max_aw_pub
                     )
-                """)
-            ).scalar_one()
-        )
+                ),
+                pp_open_aw AS (
+                    SELECT DISTINCT cur.project_id
+                    FROM dom_proc_notices_current cur
+                    JOIN dom_facts pf ON pf.id = cur.project_id
+                    JOIN dom_fact_versions pv ON pv.fact_id = pf.id AND pv.version = pf.current_version
+                    WHERE cur.project_id IS NOT NULL
+                      AND NOT (cur.source_id = ANY(:excl))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                      )
+                      AND pv.content->>'stage' IN ('announced', 'amended', 'intent', 'failed', 'terminated')
+                      AND COALESCE(pv.content->'award_amount'->>'value', '') ~ '^[0-9]+(\\.[0-9]+)?$'
+                      AND (pv.content->'award_amount'->>'value')::numeric > 0
+                )
+                SELECT
+                    (SELECT count(*)::int FROM stuck_unreopened) AS stuck_announced,
+                    (SELECT count(*)::int FROM pp_open_aw) AS pp_open_or_terminal_with_award
+            """),
+            {"excl": excl},
+        ).mappings().one()
+        law05_cnt = int(law05_row["stuck_announced"]) + int(law05_row["pp_open_or_terminal_with_award"])
 
         # LAW-06: Statutory tender code non-collision — no cluster merging >=2 distinct HE code_base_norm
         # not justified by a per-(cluster, c1, c2) witness (orig_ref_code, body_sha256, wrapper-XOR subject,
@@ -5634,9 +5673,32 @@ def check_conservation_laws(
         law08_cnt = int(law08_row["umb_sub"]) + int(law08_row["dup_lot"])
 
         # LAW-09: Cross-surface parity — (9a) member_count drift, (9b) unclustered active notices,
-        # (9c) dom_award_lines cluster_id/project_id drift, (9d) project_stage vs cluster_stage drift.
+        # (9c) dom_award_lines cluster_id/project_id drift, (9d) project_stage vs cluster_stage drift,
+        # (9e) pp_* stage vs cluster_stage drift, (9f) pp_* award_amount vs active dom_award_lines sum drift.
         law09_row = conn.execute(
             text("""
+                WITH cid_pid AS (
+                    SELECT DISTINCT m.cluster_id, cur.project_id
+                    FROM dom_project_cluster_members m
+                    JOIN dom_proc_notices_current cur ON cur.fact_id = m.fact_id
+                    JOIN dom_facts pf ON pf.id = cur.project_id
+                    WHERE cur.project_id IS NOT NULL
+                      AND NOT (cur.source_id = ANY(:excl))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = pf.id AND fr.fact_version >= pf.current_version
+                      )
+                ),
+                active_aw AS (
+                    SELECT a.cluster_id,
+                           sum(COALESCE(a.pro_rata_amount_cny, a.effective_amount_cny, 0)) AS active_sum
+                    FROM dom_award_lines a
+                    WHERE a.is_project_active = true
+                      AND NOT a.is_content_dup
+                      AND a.stage IN ('award', 'contract')
+                      AND a.cluster_id IS NOT NULL
+                    GROUP BY a.cluster_id
+                )
                 SELECT
                     (SELECT count(*)::int
                      FROM dom_project_clusters c
@@ -5665,7 +5727,27 @@ def check_conservation_laws(
                      JOIN dom_project_clusters c ON c.cluster_id = m.cluster_id
                      WHERE c.cluster_stage IS NOT NULL
                        AND cur.project_stage IS DISTINCT FROM c.cluster_stage
-                    ) AS stage_drift
+                    ) AS stage_drift,
+                    (SELECT count(*)::int
+                     FROM cid_pid cp
+                     JOIN dom_project_clusters c ON c.cluster_id = cp.cluster_id
+                     JOIN dom_facts pf ON pf.id = cp.project_id
+                     JOIN dom_fact_versions pv ON pv.fact_id = pf.id AND pv.version = pf.current_version
+                     WHERE c.cluster_stage IS NOT NULL
+                       AND pv.content->>'stage' IS DISTINCT FROM c.cluster_stage
+                    ) AS pp_stage_drift,
+                    (SELECT count(*)::int
+                     FROM cid_pid cp
+                     JOIN active_aw aa ON aa.cluster_id = cp.cluster_id
+                     JOIN dom_facts pf ON pf.id = cp.project_id
+                     JOIN dom_fact_versions pv ON pv.fact_id = pf.id AND pv.version = pf.current_version
+                     WHERE aa.active_sum > 0
+                       AND (
+                           pv.content->'award_amount' IS NULL
+                           OR NOT (COALESCE(pv.content->'award_amount'->>'value', '') ~ '^[0-9]+(\\.[0-9]+)?$')
+                           OR abs((pv.content->'award_amount'->>'value')::numeric - aa.active_sum) > greatest(1, aa.active_sum * 0.01)
+                       )
+                    ) AS pp_award_drift
             """),
             {"excl": excl},
         ).mappings().one()
@@ -5674,6 +5756,8 @@ def check_conservation_laws(
             + int(law09_row["unclustered"])
             + int(law09_row["al_cid_drift"])
             + int(law09_row["stage_drift"])
+            + int(law09_row["pp_stage_drift"])
+            + int(law09_row["pp_award_drift"])
         )
 
         # LAW-10: Zero boq:* phantom lines/quotes + zero active lines/quotes from excluded_sources.
@@ -5701,7 +5785,7 @@ def check_conservation_laws(
         _law_result("LAW-02", "Cross-lot award same-amount 2x zero overlap", law02_cnt),
         _law_result("LAW-03", "Zero synthetic ::w: lot_key_norm on active lines", law03_cnt),
         _law_result("LAW-04", "Intra-(fact, lot) share/method/winner conservation", law04_cnt, detail=dict(law04_row)),
-        _law_result("LAW-05", "Monotonic stage lattice (no stuck announced)", law05_cnt),
+        _law_result("LAW-05", "Monotonic stage lattice (no stuck announced)", law05_cnt, detail=dict(law05_row)),
         _law_result("LAW-06", "Statutory tender code non-collision", law06_cnt),
         _law_result("LAW-07", "Zero active award/contract/candidate on terminal clusters", law07_cnt),
         _law_result("LAW-08", "Disjoint budget/max_price cover conservation", law08_cnt, detail=dict(law08_row)),

@@ -145,7 +145,7 @@ class Decisions:
                 if not isinstance(item, str) or not 1 <= len(item) <= 128:
                     raise ValueError("invalid source_id")
                 source_ids.append(item)
-        cache_key = tuple(sorted(set(source_ids or ())))
+        cache_key = None if source_ids is None else tuple(sorted(set(source_ids)))
         now = time.monotonic()
         with self.registry._health_lock:
             cached = self.registry._health_cache.get(cache_key)

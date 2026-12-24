@@ -22,7 +22,13 @@ from miaoqia.sdk.fingerprint import (
 )
 
 from .lifecycle import REBID_TITLE_RE, _FIRST_ROUND_TITLE_RE
+from .notice_projection import (
+    _is_implausible_service_budget,
+    _is_implausible_small_facility_amount,
+    _is_implausible_tiny_unit_rate,
+)
 from .typed_project_codes import (
+    MAX_CNY_AMOUNT,
     ONE_CENT,
     ZERO,
     clean_code_raw,
@@ -70,6 +76,17 @@ _AMEND_WORDS = ("更正", "变更", "调整")
 _MULTI_SEPS = ("、", ",", "，", "及", "和", "与", "/")
 _RANGE_SEPS = ("-", "~", "—", "至", "到")
 _LOT_UNIT_WORDS = ("采购包", "合同包", "品目包", "子包", "标段", "标包", "分包", "包件", "标项", "包", "标")
+_AWARD_AMEND_CUES = (
+    "中标结果更正", "中标结果变更", "成交结果更正", "成交结果变更",
+    "中标公告更正", "成交公告更正", "中标结果澄清", "成交结果澄清",
+    "中标结果补充", "成交结果补充", "中标更正", "成交更正",
+)
+_INLINE_CONSORTIUM_CUES = (
+    "联合体成员方", "联合体成员", "成员方", "成员单位", "成员",
+)
+_LEAD_ROLE_PREFIXES = (
+    "牵头人", "牵头方", "牵头单位", "主办方",
+)
 _STAGE_MAP = {
     "tender": ("tender", 0),
     "prequalification": ("tender", 0),
@@ -142,6 +159,7 @@ class CellObs:
     lead_key: str | None = None
     is_rebid: bool = False
     is_first_round: bool = False
+    is_shortlist: bool = False
 
 
 @dataclass
@@ -668,20 +686,75 @@ def _default_org_key(name: str | None, uscc: str | None = None) -> str | None:
 def _default_split_members(raw: str | None) -> list[str]:
     if not raw or not isinstance(raw, str):
         return []
-    buf: list[str] = []
-    parts: list[str] = []
-    for ch in raw:
-        if ch in "、,，;；/／|":
-            seg = "".join(buf).strip()
-            if seg:
-                parts.append(seg)
-            buf.clear()
+    text = raw.strip()
+    if not text:
+        return []
+
+    def _split_flat(seg_text: str) -> list[str]:
+        buf: list[str] = []
+        out_parts: list[str] = []
+        for ch in seg_text:
+            if ch in "、,，;；/／|":
+                seg = "".join(buf).strip()
+                if seg:
+                    out_parts.append(seg)
+                buf.clear()
+            else:
+                buf.append(ch)
+        tail = "".join(buf).strip()
+        if tail:
+            out_parts.append(tail)
+        return out_parts
+
+    def _strip_role_prefix(s: str) -> str:
+        t = s.strip()
+        for pref in (*_LEAD_ROLE_PREFIXES, *_INLINE_CONSORTIUM_CUES):
+            if t.startswith(pref):
+                rest = t[len(pref):].lstrip(":： ")
+                if rest:
+                    return rest
+        return t
+
+    # Handle inline parenthetical consortium lists: "A公司（联合体成员：B公司、C公司）"
+    # or "（牵头人：A公司，成员：B公司、C公司）" while keeping lead contractor first.
+    open_idx = -1
+    close_idx = -1
+    for op, cl in (("（", "）"), ("(", ")")):
+        oi = text.find(op)
+        ci = text.rfind(cl)
+        if oi >= 0 and ci > oi:
+            inner = text[oi + 1:ci]
+            if any(cue in inner for cue in _INLINE_CONSORTIUM_CUES):
+                open_idx, close_idx = oi, ci
+                break
+    if open_idx >= 0 and close_idx > open_idx:
+        outer = text[:open_idx].strip()
+        inner = text[open_idx + 1:close_idx].strip()
+        lead_parts = [_strip_role_prefix(p) for p in _split_flat(outer)] if outer else []
+        member_parts: list[str] = []
+        # Find earliest member cue inside parens so any leading "牵头人：X" precedes members.
+        cue_pos = -1
+        cue_len = 0
+        for cue in _INLINE_CONSORTIUM_CUES:
+            idx = inner.find(cue)
+            if idx >= 0 and (cue_pos < 0 or idx < cue_pos):
+                cue_pos = idx
+                cue_len = len(cue)
+        if cue_pos >= 0:
+            before_cue = inner[:cue_pos].strip(" ，,、;；")
+            after_cue = inner[cue_pos + cue_len:].lstrip(":： ")
+            if before_cue:
+                lead_parts.extend(_strip_role_prefix(p) for p in _split_flat(before_cue))
+            member_parts.extend(_strip_role_prefix(p) for p in _split_flat(after_cue))
         else:
-            buf.append(ch)
-    tail = "".join(buf).strip()
-    if tail:
-        parts.append(tail)
-    return parts if parts else ([raw.strip()] if raw.strip() else [])
+            member_parts.extend(_strip_role_prefix(p) for p in _split_flat(inner))
+        combined = [p for p in (*lead_parts, *member_parts) if p]
+        if combined:
+            return combined
+
+    parts = [_strip_role_prefix(p) for p in _split_flat(text)]
+    parts = [p for p in parts if p]
+    return parts if parts else [text]
 
 
 def _strip_inline_code_label(text: str) -> str:
@@ -774,6 +847,12 @@ class ProjectLedgerReducer:
             nt = str(rec.get("nt") or "tender")
             stage, srank = _STAGE_MAP.get(nt, ("tender", 0))
             title = str(rec.get("t") or "")
+            amd_info = rec.get("amd") if isinstance(rec.get("amd"), dict) else None
+            if nt == "amendment" and (
+                (amd_info is not None and str(amd_info.get("amended_stage") or "") == "award")
+                or any(cue in title for cue in _AWARD_AMEND_CUES)
+            ):
+                stage, srank = ("award", 3)
             pub_dt = parse_dt_utc(rec.get("pub"))
             obs_dt = parse_dt_utc(rec.get("fobs") or rec.get("obs"))
             is_rebid = bool(REBID_TITLE_RE.search(title))
@@ -856,6 +935,13 @@ class ProjectLedgerReducer:
                 is_end = (stage == "ending") or (end_type in _VOID_ENDINGS)
 
                 raw_win_entries: list[tuple[list[tuple[str, str | None, str]], Decimal | None]] = []
+                br_dicts = [br for br in (lot.get("br") or ()) if isinstance(br, dict)]
+                is_shortlist = (
+                    stage == "award"
+                    and not is_end
+                    and bool(br_dicts)
+                    and all(br.get("rk") == "framework_shortlist" for br in br_dicts)
+                )
                 if stage in ("award", "contract") and not is_end:
                     for src_list in (lot.get("br") or (), lot.get("ws") or ()):
                         for br in src_list:
@@ -870,7 +956,7 @@ class ProjectLedgerReducer:
                             seen_mk: set[str] = set()
                             b_obj = br.get("b")
                             cm_list = [m for m in (br.get("cm") or []) if isinstance(m, dict) and m.get("n")]
-                            src_m_objs = cm_list if len(cm_list) >= 2 else (([b_obj] if b_obj else []) + cm_list)
+                            src_m_objs = ([b_obj] if b_obj else []) + cm_list
                             for m_obj in src_m_objs:
                                 if not isinstance(m_obj, dict) or not m_obj.get("n"):
                                     continue
@@ -917,7 +1003,7 @@ class ProjectLedgerReducer:
                     is_explicit_lot_budget=is_exp_b, is_explicit_lot_max_price=is_exp_mp,
                     is_ending=is_end, ending_type=end_type, title=title,
                     winners=wlines, winner_keys=wkeys, lead_key=lead_k,
-                    is_rebid=is_rebid, is_first_round=is_r1,
+                    is_rebid=is_rebid, is_first_round=is_r1, is_shortlist=is_shortlist,
                 ))
 
         # Phase B: Canonical Atomic Lot Basis L + (LCP, LCS) discriminator (incl. P7_06)
@@ -1348,15 +1434,17 @@ class ProjectLedgerReducer:
             max_end_ts = max((_ts(c) for c in end_cells), default=-1.0)
             if any(c.stage == "contract" and ((c.award_cny is not None and c.award_cny > ZERO) or bool(c.winners)) for c in live_cells):
                 lot_statuses[lk] = "contracted"
-            elif any(c.stage == "award" and ((c.award_cny is not None and c.award_cny > ZERO) or bool(c.winners)) for c in live_cells):
+            elif any(c.stage == "award" and ((c.award_cny is not None and c.award_cny > ZERO) or bool(c.winners)) and not c.is_shortlist for c in live_cells):
                 lot_statuses[lk] = "awarded"
-            elif any(c.stage == "award" and not c.is_ending for c in live_cells):
+            elif any(c.stage == "award" and not c.is_ending and not c.is_shortlist for c in live_cells):
                 lot_statuses[lk] = "awarded"
+            elif any(c.stage == "award" and not c.is_ending and c.is_shortlist for c in live_cells):
+                lot_statuses[lk] = "shortlisted"
             elif end_cells and max_end_ts >= max_live_ts:
                 lot_statuses[lk] = "failed" if any(c.notice_type == "failure" for c in end_cells) else "terminated"
             elif any(c.stage == "candidate" for c in live_cells):
                 lot_statuses[lk] = "candidate_published"
-            elif any(c.notice_type == "amendment" for c in live_cells):
+            elif any(c.notice_type in ("amendment", "clarification") for c in live_cells):
                 lot_statuses[lk] = "amended"
             else:
                 lot_statuses[lk] = "announced"
@@ -1669,10 +1757,20 @@ class ProjectLedgerReducer:
         # Phase F: Project-level stage resolution
         statuses = set(lot_statuses.values())
         non_ending_nts = {c.notice_type for c in active_cells_for_award}
+        has_distinct_subproject_candidate = (
+            len(basis) >= 2
+            and "candidate_published" in statuses
+            and any((lk.startswith("D:") or ":D:" in lk) and st == "candidate_published" for lk, st in lot_statuses.items())
+            and any((lk.startswith("D:") or ":D:" in lk) and st != "candidate_published" for lk, st in lot_statuses.items())
+        )
         if "contracted" in statuses:
             proj_stage = "contracted"
+        elif has_distinct_subproject_candidate:
+            proj_stage = "candidate_published"
         elif "awarded" in statuses:
             proj_stage = "awarded"
+        elif "shortlisted" in statuses:
+            proj_stage = "shortlisted"
         elif "candidate_published" in statuses:
             proj_stage = "candidate_published"
         elif statuses and statuses.issubset({"failed", "terminated"}):
@@ -1718,6 +1816,30 @@ def notice_fact_to_ledger_record(
     def _val(obj: object) -> Any:
         return obj.get("value") if isinstance(obj, Mapping) and "value" in obj else obj
 
+    title_val = str(_val(fact.get("title")) or "")
+    n_mp_raw = _val(fact.get("max_price"))
+
+    def _clean_money(
+        raw_obj: object,
+        *,
+        is_budget: bool = False,
+        max_price_raw: object = None,
+        allow_emall: bool = True,
+    ) -> str | None:
+        raw_v = _val(raw_obj)
+        d = parse_money_decimal(raw_v)
+        if d is None:
+            return None
+        if _is_implausible_small_facility_amount(d, title_val):
+            return None
+        if _is_implausible_tiny_unit_rate(d, title_val, allow_emall=allow_emall):
+            return None
+        if is_budget:
+            mp_d = parse_money_decimal(_val(max_price_raw)) if max_price_raw is not None else None
+            if _is_implausible_service_budget(d, title_val, mp_d):
+                return None
+        return str(d)
+
     buyer = fact.get("buyer") if isinstance(fact.get("buyer"), Mapping) else {}
     ctr_raw = fact.get("contract") if isinstance(fact.get("contract"), Mapping) else None
     ctr_out = None
@@ -1726,7 +1848,7 @@ def notice_fact_to_ledger_record(
         ctr_out = {
             "code": _val(ctr_raw.get("code")) or _val(ctr_raw.get("contract_code")),
             "kind": _val(ctr_raw.get("amount_kind")),
-            "amt": _val(ctr_raw.get("amount")),
+            "amt": _clean_money(ctr_raw.get("amount")),
             "sup": {"n": _val(sup.get("name_raw")) or _val(sup.get("name")), "u": _val(sup.get("uscc"))} if sup else None,
         }
     amd_raw = fact.get("amendment") if isinstance(fact.get("amendment"), Mapping) else None
@@ -1746,8 +1868,8 @@ def notice_fact_to_ledger_record(
             br_out.append({
                 "b": {"n": _val(bidder.get("name_raw")) or _val(bidder.get("name")), "u": _val(bidder.get("uscc"))} if bidder else None,
                 "cm": cm_out,
-                "p": _val(br.get("price")),
-                "a": _val(br.get("amount")),
+                "p": _clean_money(br.get("price")),
+                "a": _clean_money(br.get("amount")),
                 "rn": _val(br.get("rank")),
                 "st": _val(br.get("stage")),
                 "iw": _val(br.get("is_winner")),
@@ -1759,7 +1881,7 @@ def notice_fact_to_ledger_record(
                 continue
             ws_out.append({
                 "b": {"n": _val(w.get("name_raw")) or _val(w.get("name")), "u": _val(w.get("uscc"))},
-                "p": _val(w.get("price")) or _val(w.get("amount")),
+                "p": _clean_money(w.get("price")) or _clean_money(w.get("amount")),
                 "iw": True,
                 "st": "award",
             })
@@ -1769,12 +1891,13 @@ def notice_fact_to_ledger_record(
             if isinstance(ending_obj, Mapping)
             else (_val(lot.get("ending_type")) or _val(lot.get("status")))
         )
+        lot_mp_raw = lot.get("max_price") if lot.get("max_price") is not None else n_mp_raw
         lots_out.append({
             "k": _val(lot.get("lot_key")) or _val(lot.get("lot_no")),
             "n": _val(lot.get("name")) or _val(lot.get("lot_name")),
-            "b": _val(lot.get("budget")),
-            "mp": _val(lot.get("max_price")),
-            "aw": _val(lot.get("award_amount")),
+            "b": _clean_money(lot.get("budget"), is_budget=True, max_price_raw=lot_mp_raw),
+            "mp": _clean_money(lot.get("max_price")),
+            "aw": _clean_money(lot.get("award_amount")),
             "end": end_val,
             "br": br_out,
             "ws": ws_out,
@@ -1791,12 +1914,19 @@ def notice_fact_to_ledger_record(
         "bu": _val(buyer.get("uscc")),
         "pub": _val(fact.get("published_at")),
         "obs": observed_at,
-        "b": _val(fact.get("budget")),
-        "mp": _val(fact.get("max_price")),
-        "aw": _val(fact.get("award_amount")),
+        "b": _clean_money(fact.get("budget"), is_budget=True, max_price_raw=n_mp_raw),
+        "mp": _clean_money(fact.get("max_price")),
+        "aw": _clean_money(fact.get("award_amount")),
         "reg": _val(fact.get("region_code")),
         "ctr": ctr_out,
-        "amd": {"orig": _val(amd_raw.get("original_notice_code")) or _val(amd_raw.get("original_project_code"))} if amd_raw else None,
+        "amd": (
+            {
+                "orig": _val(amd_raw.get("original_notice_code")) or _val(amd_raw.get("original_project_code")),
+                "amended_stage": _val(amd_raw.get("amended_stage")),
+            }
+            if amd_raw
+            else None
+        ),
         "lots": lots_out,
         "ck": {"tier": source_tier, "bsha": fact.get("body_sha256")},
     }
@@ -1886,6 +2016,22 @@ def apply_reduced_project_to_award_lines(
         old_lk = str(r.get("lot_key_norm") or "1").strip()
         if "::w:" in old_lk:
             r["lot_key_norm"] = "1"
+        for mcol in (
+            "full_lot_award_cny",
+            "pro_rata_amount_cny",
+            "effective_amount_cny",
+            "lot_amount_cny",
+            "budget_cny",
+            "max_price_cny",
+        ):
+            raw_m = r.get(mcol)
+            if raw_m is not None:
+                try:
+                    dm = Decimal(str(raw_m))
+                except Exception:
+                    dm = None
+                if dm is not None and dm > MAX_CNY_AMOUNT:
+                    r[mcol] = None
         r["is_stage_active"] = False
         r["is_project_active"] = False
         r["is_budget_active"] = False

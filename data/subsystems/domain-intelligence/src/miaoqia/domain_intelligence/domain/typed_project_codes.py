@@ -114,6 +114,9 @@ def to_halfwidth(s: str | None) -> str:
     return _canon.to_halfwidth_ascii(s or "")
 
 
+MAX_CNY_AMOUNT = Decimal("50000000000")
+
+
 def parse_money_decimal(raw: object) -> Decimal | None:
     if raw is None or isinstance(raw, bool):
         return None
@@ -124,7 +127,7 @@ def parse_money_decimal(raw: object) -> Decimal | None:
         d = Decimal(str(val).strip().replace(",", ""))
     except (InvalidOperation, ValueError):
         return None
-    if not d.is_finite() or d <= ZERO:
+    if not d.is_finite() or d <= ZERO or d > MAX_CNY_AMOUNT:
         return None
     return d.quantize(ONE_CENT)
 

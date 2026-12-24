@@ -169,7 +169,7 @@ def test_program_stem_policy_and_parent_projects_related_candidates_real_pg(plan
     f1 = copy.deepcopy(tender.facts[0])
     f1["title"]["value"] = "广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包（标段一）招标公告"
     f1["buyer"] = {"name_raw": buyer_name, "uscc": buyer_uscc, "prov": f1["buyer"]["prov"]}
-    f1["project_code"] = {"value": "GZSYG-2026-SG01", "prov": f1["title"]["prov"]}
+    f1["project_code"] = {"value": "GZSYG-202601-SG01", "prov": f1["title"]["prov"]}
     f1["location"] = {"code": "440100", "name_raw": "广州市", "prov": f1["title"]["prov"]}
     rev_seg1 = dataclasses.replace(
         tender, source_id="guangzhou-ggzy", source_key="gz-syg-seg1",
@@ -180,7 +180,7 @@ def test_program_stem_policy_and_parent_projects_related_candidates_real_pg(plan
     f2["title"]["value"] = "广州国际商业港项目一期工程集中式商品交易2号市场设计施工总承包（标段二）招标公告"
     # Deliberately omit USCC on seg2 to verify buyer_name_norm bridging!
     f2["buyer"] = {"name_raw": buyer_name, "prov": f2["buyer"]["prov"]}
-    f2["project_code"] = {"value": "GZSYG-2026-SG02", "prov": f2["title"]["prov"]}
+    f2["project_code"] = {"value": "GZSYG-202602-SG02", "prov": f2["title"]["prov"]}
     f2["location"] = {"code": "440100", "name_raw": "广州市", "prov": f2["title"]["prov"]}
     rev_seg2 = dataclasses.replace(
         tender, id=ids.new("exr"), snapshot_ref=ids.new("snp"),

@@ -1097,7 +1097,7 @@ def test_cleaning_lease_edge_cases_and_no_clobber(cleaning_env, monkeypatch):
     now = datetime(2026, 11, 25, 5, 0, tzinfo=timezone.utc)
 
     # 1. Negative validation bounds for workers and lease_ttl_seconds.
-    for bad_workers in (0, -1, 17, True):
+    for bad_workers in (0, -1, cleaning_mod.MAX_CLEANER_WORKERS + 1, True):
         with pytest.raises(ValueError, match="workers"):
             clean_snapshots_with_llm(database, store, PACKS, lambda _d: None, limit=1, workers=bad_workers)
     for bad_ttl in (0, 29, 3601, True):

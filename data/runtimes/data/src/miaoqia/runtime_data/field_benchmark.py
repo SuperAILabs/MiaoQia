@@ -483,18 +483,18 @@ def _verify_benchmark_quote_on_document(doc: Document, quote: str) -> list[Span]
     if not isinstance(quote, str) or not quote.strip():
         return []
     direct = verify_quote_span_lenient(doc, quote)
-    if direct is not None:
+    if direct is not None and direct.block_end is None:
         return [direct]
 
     parts = [p.strip() for p in _SPLIT_QUOTE_RE.split(quote) if _SUBSTANTIAL_PART_RE.search(p)]
     if len(parts) < 2:
-        return []
+        return [direct] if direct is not None else []
 
     part_cands: list[list[Span]] = []
     for p in parts:
         cands = _find_all_unit_spans(doc, p)
         if not cands:
-            return []
+            return [direct] if direct is not None else []
         part_cands.append(cands)
 
     anchor_idx = min(range(len(part_cands)), key=lambda i: len(part_cands[i]))
@@ -511,7 +511,7 @@ def _verify_benchmark_quote_on_document(doc: Document, quote: str) -> list[Span]
                 break
 
     if best_chosen is None or best_width is None or best_width > max(6, len(parts) * 2):
-        return []
+        return [direct] if direct is not None else []
 
     dedup: list[Span] = []
     seen_keys: set[tuple[int, int | None, int | None, int, int]] = set()

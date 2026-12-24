@@ -2482,21 +2482,115 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         and dt > max_aw_dt
         for m in round_main
     )
-    if (
-        stage == "announced"
-        and reduced.stage in ("awarded", "contracted")
-        and not has_future_reopen
-        and not has_later_tender
-    ) or (
-        stage == "candidate_published"
-        and reduced.stage in ("awarded", "contracted")
-        and not has_future_reopen
-        and not any(
-            isinstance(lt, dict) and lt.get("status") in ("open", "candidate_published")
-            for lt in merged_lots
-        )
+    def _money_dict_from_cover(
+        cover: list[tuple[list[str], str, str]],
+        target_total: Decimal | None,
+        field_candidates: tuple[str, ...],
+    ) -> dict | None:
+        if not cover or target_total is None or target_total <= 0 or target_total > MAX_CNY_AMOUNT:
+            return None
+        by_id = {str(m["id"]): m for m in ordered}
+        parts: list[dict] = []
+        anchor_prov: dict | None = None
+        for _cov, amt_s, fid_s in cover:
+            amt_d = _cny_decimal({"value": amt_s, "currency": "CNY"})
+            if amt_d is None or amt_d <= 0:
+                continue
+            mem = by_id.get(str(fid_s))
+            matched_obj: dict | None = None
+            if mem is not None:
+                if anchor_prov is None and isinstance(mem.get("title"), dict) and isinstance(mem["title"].get("prov"), dict):
+                    anchor_prov = mem["title"]["prov"]
+                cands: list[dict] = []
+                for fld in field_candidates:
+                    if fld == "contract.amount" and isinstance(mem.get("contract"), dict):
+                        cands.append(mem["contract"].get("amount"))
+                    elif isinstance(mem.get(fld), dict):
+                        cands.append(mem[fld])
+                for lt in mem.get("lots") or ():
+                    if not isinstance(lt, dict):
+                        continue
+                    for lf in ("budget", "max_price", "award_amount"):
+                        if lf in field_candidates and isinstance(lt.get(lf), dict):
+                            cands.append(lt[lf])
+                    if "award_amount" in field_candidates:
+                        for br in lt.get("bid_results") or ():
+                            if not isinstance(br, dict):
+                                continue
+                            if isinstance(br.get("price"), dict):
+                                cands.append(br["price"])
+                            if isinstance(br.get("amount"), dict):
+                                cands.append(br["amount"])
+                        for w in lt.get("winners") or ():
+                            if not isinstance(w, dict):
+                                continue
+                            if isinstance(w.get("price"), dict):
+                                cands.append(w["price"])
+                            if isinstance(w.get("amount"), dict):
+                                cands.append(w["amount"])
+                for cand in cands:
+                    if not isinstance(cand, dict):
+                        continue
+                    rep = _repair_spaced_decimal_money(cand) or cand
+                    cd = _cny_decimal(rep)
+                    if cd is not None and abs(cd - amt_d) <= max(Decimal("1"), amt_d * Decimal("0.01")):
+                        matched_obj = rep
+                        if isinstance(rep.get("prov"), dict):
+                            anchor_prov = rep["prov"]
+                        break
+            if matched_obj is not None:
+                parts.append(matched_obj)
+        if len(parts) == len(cover) and parts:
+            summed = _sum_money_dicts(parts)
+            if summed is not None:
+                return summed
+        if anchor_prov is None and isinstance(selected.get("title"), dict) and isinstance(selected["title"].get("prov"), dict):
+            anchor_prov = selected["title"]["prov"]
+        if anchor_prov is not None:
+            return {
+                "value": str(target_total.quantize(Decimal("0.01"))),
+                "currency": "CNY",
+                "prov": anchor_prov,
+            }
+        return None
+
+    raw_award = _pick_project_award_amount(round_main, merged_lots)
+    ledger_award = _money_dict_from_cover(reduced.award_cover, reduced.award_amount_cny, ("contract.amount", "award_amount"))
+    cur_raw_aw_d = _cny_decimal(raw_award)
+    has_positive_award = (
+        (cur_raw_aw_d is not None and cur_raw_aw_d > 0)
+        or (reduced.award_amount_cny is not None and reduced.award_amount_cny > 0)
+    )
+    real_lots_for_stage = [lt for lt in merged_lots if isinstance(lt, dict) and lt.get("lot_key") != "all"]
+    is_unpriced_partial_open = (
+        (not has_positive_award)
+        and len(real_lots_for_stage) >= 2
+        and any(lt.get("status") in ("open", "candidate_published") for lt in real_lots_for_stage)
+    )
+    if stage not in ("accepted", "partially_accepted", "acceptance_failed") and not (
+        is_unpriced_partial_open and stage in ("announced", "candidate_published")
     ):
-        stage = reduced.stage
+        if has_positive_award and reduced.stage in ("awarded", "contracted"):
+            stage = reduced.stage
+        elif reduced.stage and not has_future_reopen and not has_later_tender:
+            stage = reduced.stage
+        elif reduced.stage in ("failed", "terminated") and not has_future_reopen and not has_later_tender:
+            stage = reduced.stage
+        elif (
+            stage == "announced"
+            and reduced.stage in ("awarded", "contracted")
+            and not has_future_reopen
+            and not has_later_tender
+        ) or (
+            stage == "candidate_published"
+            and reduced.stage in ("awarded", "contracted")
+            and not has_future_reopen
+            and not any(
+                isinstance(lt, dict) and lt.get("status") in ("open", "candidate_published")
+                for lt in merged_lots
+            )
+        ):
+            stage = reduced.stage
 
     chron = sorted(
         ordered,
@@ -2560,53 +2654,6 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         if val is not None:
             body[field] = val
 
-    def _money_dict_from_cover(
-        cover: list[tuple[list[str], str, str]],
-        target_total: Decimal | None,
-        field_candidates: tuple[str, ...],
-    ) -> dict | None:
-        if not cover or target_total is None or target_total <= 0:
-            return None
-        by_id = {str(m["id"]): m for m in ordered}
-        parts: list[dict] = []
-        for _cov, amt_s, fid_s in cover:
-            amt_d = _cny_decimal({"value": amt_s, "currency": "CNY"})
-            if amt_d is None or amt_d <= 0:
-                continue
-            mem = by_id.get(str(fid_s))
-            matched_obj: dict | None = None
-            if mem is not None:
-                cands: list[dict] = []
-                for fld in field_candidates:
-                    if fld == "contract.amount" and isinstance(mem.get("contract"), dict):
-                        cands.append(mem["contract"].get("amount"))
-                    elif isinstance(mem.get(fld), dict):
-                        cands.append(mem[fld])
-                for lt in mem.get("lots") or ():
-                    if not isinstance(lt, dict):
-                        continue
-                    for lf in ("budget", "max_price", "award_amount"):
-                        if lf in field_candidates and isinstance(lt.get(lf), dict):
-                            cands.append(lt[lf])
-                    for br in lt.get("bid_results") or ():
-                        if isinstance(br, dict) and isinstance(br.get("price"), dict) and "award_amount" in field_candidates:
-                            cands.append(br["price"])
-                for cand in cands:
-                    if not isinstance(cand, dict):
-                        continue
-                    rep = _repair_spaced_decimal_money(cand) or cand
-                    cd = _cny_decimal(rep)
-                    if cd is not None and abs(cd - amt_d) <= max(Decimal("1"), amt_d * Decimal("0.01")):
-                        matched_obj = rep
-                        break
-            if matched_obj is not None:
-                parts.append(matched_obj)
-        if len(parts) == len(cover) and parts:
-            summed = _sum_money_dicts(parts)
-            if summed is not None:
-                return summed
-        return None
-
     # Budget: prefer main tender/amendment notices in active round; reconcile with ProjectLedgerReducer cover.
     budget = _pick_project_budget(
         round_main,
@@ -2628,24 +2675,33 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
     if budget is not None:
         body["budget"] = budget
 
-    award_amount = _pick_project_award_amount(round_main, merged_lots)
+    # Reconcile per-lot max_price against ProjectLedgerReducer cover (never emit top-level max_price).
+    if len(reduced.max_price_cover) == len(merged_lots) == 1:
+        cov_lks, cov_mp_s, cov_fid = reduced.max_price_cover[0]
+        if len(cov_lks) == 1 and isinstance(merged_lots[0].get("max_price"), dict):
+            cur_lmp = _cny_decimal(merged_lots[0]["max_price"])
+            led_lmp = _cny_decimal({"value": cov_mp_s, "currency": "CNY"})
+            if cur_lmp is not None and led_lmp is not None and led_lmp < cur_lmp - max(Decimal("1"), led_lmp * Decimal("0.01")):
+                rep_mp = _money_dict_from_cover([(cov_lks, cov_mp_s, cov_fid)], led_lmp, ("max_price",))
+                if rep_mp is not None:
+                    merged_lots[0]["max_price"] = rep_mp
+
+    award_amount = raw_award
     if stage in ("announced", "amended", "intent", "failed", "terminated"):
-        # Reopened, un-awarded, or terminal project must never carry stale Round-1 winners/award_amount on open lots,
-        # while preserving confirmed awarded/contracted sibling lots on multi-lot non-terminal projects.
+        # Un-awarded or terminal project must never carry top-level award_amount > 0 (LAW-05b),
+        # while preserving confirmed awarded/contracted sibling lot details on multi-lot non-terminal projects.
+        award_amount = None
         real_lots_for_guard = [lt for lt in merged_lots if isinstance(lt, dict) and lt.get("lot_key") != "all"]
         keep_confirmed_lots = (
             stage not in ("failed", "terminated")
             and len(real_lots_for_guard) >= 2
             and any(lt.get("status") in ("awarded", "contracted") for lt in real_lots_for_guard)
         )
-        if not keep_confirmed_lots:
-            award_amount = None
         for lot in merged_lots:
             if isinstance(lot, dict) and not (keep_confirmed_lots and lot.get("status") in ("awarded", "contracted")):
                 lot.pop("winners", None)
                 lot.pop("award_amount", None)
-    elif stage != "shortlisted":
-        ledger_award = _money_dict_from_cover(reduced.award_cover, reduced.award_amount_cny, ("contract.amount", "award_amount"))
+    elif stage in ("awarded", "contracted", "candidate_published"):
         if ledger_award is not None:
             cur_a = _cny_decimal(award_amount)
             led_a = _cny_decimal(ledger_award)
@@ -3985,7 +4041,7 @@ def _resolve_fallback_project_id(
                     ]
                 if (pid := _pick_unique(list(base_pids), max_days=365.0, require_whole_vs_lot_base=True)) is not None:
                     return pid, "project_code", 0.93, "tier2_same_source_he_code_base"
-            if use_ck and len(code_norm) >= 8:
+            if use_ck and len(code_norm) >= 8 and status != "pending_buyer":
                 cross_pids = [
                     pid_c
                     for pid_c in conn.execute(
@@ -5829,6 +5885,17 @@ def _write_project(
         else:
             requirements.put(conn, project, closure)
         ac_val = (body.get("approval_code") or {}).get("value") if isinstance(body.get("approval_code"), dict) else None
+        if not (isinstance(ac_val, str) and len(ac_val.strip()) >= 10):
+            for _m in synth_members:
+                if not isinstance(_m, dict):
+                    continue
+                for _fld in ("approval_code", "project_code", "notice_code"):
+                    _cand = (_m.get(_fld) or {}).get("value") if isinstance(_m.get(_fld), dict) else None
+                    if isinstance(_cand, str) and is_ndrc_approval_code(_cand.strip()):
+                        ac_val = _cand.strip()
+                        break
+                if isinstance(ac_val, str) and len(ac_val.strip()) >= 10:
+                    break
         if isinstance(ac_val, str) and len(ac_val.strip()) >= 10:
             conn.execute(
                 text("""

@@ -734,7 +734,7 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         preloaded_extras = None
         try:
             loaded, bundle_sibs, bundle_pls, bundled_temps, preloaded_extras = (
-                facts.prepare_facts_batch_with_preloaded(pairs_req, deadline=deadline)
+                facts.prepare_facts_batch_with_preloaded(pairs_req, current_only=True, deadline=deadline)
             )
         except (ValueError, TypeError):
             raise Problem(503) from None
