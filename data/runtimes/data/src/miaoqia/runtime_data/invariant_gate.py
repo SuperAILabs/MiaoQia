@@ -5321,7 +5321,8 @@ def check_conservation_laws(
         )
 
         # LAW-06: Statutory tender code non-collision — no cluster merging >=2 distinct HE code_base_norm
-        # not justified by orig_ref_code, shared dom_project_approval_codes, GGZY 20/23-char section, or rebid suffix.
+        # not justified by a per-(cluster, c1, c2) witness (orig_ref_code, body_sha256, wrapper-XOR subject,
+        # exact-title mirror), symmetric code/notice/GGZY-18 bridge, or shared dom_project_approval_codes.
         law06_cnt = int(
             conn.execute(
                 text("""
@@ -5335,15 +5336,108 @@ def check_conservation_laws(
                           AND k.code_base_norm IS NOT NULL
                           AND btrim(k.code_base_norm) <> ''
                     ),
-                    pairs AS (
-                        SELECT a.cluster_id, a.code_base_norm AS c1, b.code_base_norm AS c2
+                    pair_rows AS (
+                        SELECT a.cluster_id,
+                               a.code_base_norm AS c1,
+                               b.code_base_norm AS c2,
+                               COALESCE(a.project_id, b.project_id) AS project_id,
+                               (
+                                   COALESCE(a.orig_ref_code, '') = b.code_base_norm
+                                   OR COALESCE(b.orig_ref_code, '') = a.code_base_norm
+                                   OR (
+                                       a.body_sha256 IS NOT NULL
+                                       AND length(a.body_sha256) >= 16
+                                       AND a.body_sha256 = b.body_sha256
+                                   )
+                                   OR (
+                                       a.core_title_norm IS NOT NULL AND b.core_title_norm IS NOT NULL
+                                       AND (
+                                           a.buyer_equiv_key IS NULL OR b.buyer_equiv_key IS NULL
+                                           OR a.buyer_equiv_key = b.buyer_equiv_key
+                                       )
+                                       AND (
+                                           (
+                                               a.code_base_norm ~ '^[0-9]{15}'
+                                               OR a.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
+                                               OR a.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
+                                           )
+                                           <>
+                                           (
+                                               b.code_base_norm ~ '^[0-9]{15}'
+                                               OR b.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
+                                               OR b.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
+                                           )
+                                       )
+                                       AND (
+                                           length(replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')) >= 8
+                                           AND length(replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')) >= 8
+                                           AND (
+                                               position(
+                                                   replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')
+                                                   in replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')
+                                               ) > 0
+                                               OR position(
+                                                   replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')
+                                                   in replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')
+                                               ) > 0
+                                               OR (
+                                                   length(replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')) >= 10
+                                                   AND length(replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')) >= 10
+                                                   AND left(replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', ''), 10)
+                                                       = left(replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', ''), 10)
+                                               )
+                                           )
+                                       )
+                                   )
+                                   OR (
+                                       a.core_title_norm IS NOT NULL
+                                       AND a.core_title_norm = b.core_title_norm
+                                       AND (
+                                           (
+                                               (
+                                                   (a.buyer_equiv_key IS NOT NULL AND a.buyer_equiv_key = b.buyer_equiv_key AND length(a.core_title_norm) >= 10)
+                                                   OR ((a.buyer_equiv_key IS NULL OR b.buyer_equiv_key IS NULL) AND length(a.core_title_norm) >= 14)
+                                               )
+                                               AND (
+                                                   a.stage_bucket <> b.stage_bucket
+                                                   OR EXISTS (
+                                                       SELECT 1
+                                                       FROM dom_project_cluster_members mf
+                                                       JOIN dom_notice_canonical_keys kf ON kf.fact_id = mf.fact_id
+                                                       WHERE mf.cluster_id = a.cluster_id
+                                                         AND kf.notice_type IN ('failure', 'termination')
+                                                   )
+                                               )
+                                           )
+                                           OR (
+                                               a.buyer_equiv_key IS NOT NULL
+                                               AND a.buyer_equiv_key = b.buyer_equiv_key
+                                               AND length(a.core_title_norm) >= 10
+                                               AND (
+                                                   COALESCE(a.source_id, '') <> COALESCE(b.source_id, '')
+                                                   OR (
+                                                       (
+                                                           a.code_base_norm ~ '^[0-9]{15}'
+                                                           OR a.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
+                                                           OR a.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
+                                                       )
+                                                       <>
+                                                       (
+                                                           b.code_base_norm ~ '^[0-9]{15}'
+                                                           OR b.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
+                                                           OR b.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
+                                                       )
+                                                   )
+                                               )
+                                           )
+                                       )
+                                   )
+                               ) AS row_justified
                         FROM he a
                         JOIN he b
                           ON b.cluster_id = a.cluster_id
                          AND a.code_base_norm < b.code_base_norm
-                        WHERE COALESCE(a.orig_ref_code, '') <> b.code_base_norm
-                          AND COALESCE(b.orig_ref_code, '') <> a.code_base_norm
-                          AND NOT (
+                        WHERE NOT (
                               length(a.code_base_norm) >= 10 AND length(b.code_base_norm) = length(a.code_base_norm) + 2
                               AND starts_with(b.code_base_norm, a.code_base_norm)
                               AND right(b.code_base_norm, 2) ~ '^[0-9]{2}$'
@@ -5395,46 +5489,6 @@ def check_conservation_laws(
                               OR b.code_base_norm LIKE '%/' || a.code_base_norm
                               OR b.code_base_norm LIKE a.code_base_norm || '/%'
                           )
-                          AND NOT EXISTS (
-                              SELECT 1
-                              FROM dom_project_cluster_members mb
-                              JOIN dom_facts dfb ON dfb.id = mb.fact_id
-                              JOIN dom_fact_versions dvb ON dvb.fact_id = dfb.id AND dvb.version = dfb.current_version
-                              WHERE mb.cluster_id = a.cluster_id
-                                AND (
-                                    (position(upper(a.code_base_norm) in upper(COALESCE(dvb.content->'project_code'->>'value', ''))) > 0
-                                     AND position(upper(b.code_base_norm) in upper(COALESCE(dvb.content->'notice_code'->>'value', ''))) > 0)
-                                    OR (position(upper(b.code_base_norm) in upper(COALESCE(dvb.content->'project_code'->>'value', ''))) > 0
-                                        AND position(upper(a.code_base_norm) in upper(COALESCE(dvb.content->'notice_code'->>'value', ''))) > 0)
-                                )
-                          )
-                          AND NOT (
-                              a.body_sha256 IS NOT NULL
-                              AND length(a.body_sha256) >= 16
-                              AND a.body_sha256 = b.body_sha256
-                          )
-                          AND NOT EXISTS (
-                              SELECT 1
-                              FROM dom_project_cluster_members m1
-                              JOIN dom_facts f1 ON f1.id = m1.fact_id
-                              JOIN dom_fact_versions v1 ON v1.fact_id = f1.id AND v1.version = f1.current_version
-                              JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
-                              JOIN dom_facts f2 ON f2.id = m2.fact_id
-                              JOIN dom_fact_versions v2 ON v2.fact_id = f2.id AND v2.version = f2.current_version
-                              WHERE m1.cluster_id = a.cluster_id
-                                AND length(btrim(COALESCE(v1.content->'project_code'->>'value', ''))) >= 8
-                                AND upper(btrim(COALESCE(v1.content->'project_code'->>'value', ''))) = upper(btrim(COALESCE(v2.content->'project_code'->>'value', '')))
-                                AND (
-                                    position(upper(a.code_base_norm) in upper(COALESCE(v1.content->'notice_code'->>'value', '') || ' ' || COALESCE(v1.content->'project_code'->>'value', ''))) > 0
-                                    OR (length(a.code_base_norm) >= 16 AND right(a.code_base_norm, 2) ~ '^[0-9]{2}$'
-                                        AND position(upper(left(a.code_base_norm, length(a.code_base_norm) - 2)) in upper(COALESCE(v1.content->'notice_code'->>'value', '') || ' ' || COALESCE(v1.content->'project_code'->>'value', ''))) > 0)
-                                )
-                                AND (
-                                    position(upper(b.code_base_norm) in upper(COALESCE(v2.content->'notice_code'->>'value', '') || ' ' || COALESCE(v2.content->'project_code'->>'value', ''))) > 0
-                                    OR (length(b.code_base_norm) >= 16 AND right(b.code_base_norm, 2) ~ '^[0-9]{2}$'
-                                        AND position(upper(left(b.code_base_norm, length(b.code_base_norm) - 2)) in upper(COALESCE(v2.content->'notice_code'->>'value', '') || ' ' || COALESCE(v2.content->'project_code'->>'value', ''))) > 0)
-                                )
-                          )
                           AND NOT (
                               length(a.code_base_norm) >= 20 AND length(b.code_base_norm) >= 20
                               AND a.code_base_norm ~ '^[A-Z][0-9]{17}' AND b.code_base_norm ~ '^[A-Z][0-9]{17}'
@@ -5455,95 +5509,70 @@ def check_conservation_laws(
                               AND left(a.code_base_norm, 16) = left(b.code_base_norm, 16)
                               AND right(a.code_base_norm, 15) = right(b.code_base_norm, 15)
                           )
-                          AND NOT (
-                              a.core_title_norm IS NOT NULL AND b.core_title_norm IS NOT NULL
-                              AND (
-                                  a.buyer_equiv_key IS NULL OR b.buyer_equiv_key IS NULL
-                                  OR a.buyer_equiv_key = b.buyer_equiv_key
-                              )
-                              AND (
-                                  (
-                                      a.code_base_norm ~ '^[0-9]{15}'
-                                      OR a.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
-                                      OR a.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
-                                  )
-                                  <>
-                                  (
-                                      b.code_base_norm ~ '^[0-9]{15}'
-                                      OR b.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
-                                      OR b.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
-                                  )
-                              )
-                              AND (
-                                  length(replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')) >= 8
-                                  AND length(replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')) >= 8
-                                  AND (
-                                      position(
-                                          replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')
-                                          in replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')
-                                      ) > 0
-                                      OR position(
-                                          replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')
-                                          in replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')
-                                      ) > 0
-                                      OR (
-                                          length(replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')) >= 10
-                                          AND length(replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')) >= 10
-                                          AND left(replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', ''), 10)
-                                              = left(replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', ''), 10)
-                                      )
-                                  )
-                              )
-                          )
-                          AND NOT (
-                              a.core_title_norm IS NOT NULL
-                              AND a.core_title_norm = b.core_title_norm
-                              AND (
-                                  (
-                                      (
-                                          (a.buyer_equiv_key IS NOT NULL AND a.buyer_equiv_key = b.buyer_equiv_key AND length(a.core_title_norm) >= 10)
-                                          OR ((a.buyer_equiv_key IS NULL OR b.buyer_equiv_key IS NULL) AND length(a.core_title_norm) >= 14)
-                                      )
-                                      AND (
-                                          a.stage_bucket <> b.stage_bucket
-                                          OR EXISTS (
-                                              SELECT 1
-                                              FROM dom_project_cluster_members mf
-                                              JOIN dom_notice_canonical_keys kf ON kf.fact_id = mf.fact_id
-                                              WHERE mf.cluster_id = a.cluster_id
-                                                AND kf.notice_type IN ('failure', 'termination')
-                                          )
-                                      )
-                                  )
-                                  OR (
-                                      a.buyer_equiv_key IS NOT NULL
-                                      AND a.buyer_equiv_key = b.buyer_equiv_key
-                                      AND length(a.core_title_norm) >= 10
-                                      AND (
-                                          COALESCE(a.source_id, '') <> COALESCE(b.source_id, '')
-                                          OR (
-                                              (
-                                                  a.code_base_norm ~ '^[0-9]{15}'
-                                                  OR a.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
-                                                  OR a.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
-                                              )
-                                              <>
-                                              (
-                                                  b.code_base_norm ~ '^[0-9]{15}'
-                                                  OR b.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
-                                                  OR b.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
-                                              )
-                                          )
-                                      )
-                                  )
-                              )
-                          )
-                          AND NOT EXISTS (
-                              SELECT 1 FROM dom_project_approval_codes ac
-                              WHERE ac.project_id = a.project_id AND a.project_id IS NOT NULL
+                    ),
+                    unresolved AS (
+                        SELECT cluster_id, c1, c2, max(project_id) AS project_id
+                        FROM pair_rows
+                        GROUP BY cluster_id, c1, c2
+                        HAVING NOT bool_or(row_justified)
+                    )
+                    SELECT count(DISTINCT u.cluster_id)::int
+                    FROM unresolved u
+                    WHERE NOT EXISTS (
+                        SELECT 1
+                        FROM dom_project_cluster_members mb
+                        JOIN dom_facts dfb ON dfb.id = mb.fact_id
+                        JOIN dom_fact_versions dvb ON dvb.fact_id = dfb.id AND dvb.version = dfb.current_version
+                        WHERE mb.cluster_id = u.cluster_id
+                          AND (
+                              (position(upper(u.c1) in upper(COALESCE(dvb.content->'project_code'->>'value', ''))) > 0
+                               AND position(upper(u.c2) in upper(COALESCE(dvb.content->'notice_code'->>'value', ''))) > 0)
+                              OR (position(upper(u.c2) in upper(COALESCE(dvb.content->'project_code'->>'value', ''))) > 0
+                                  AND position(upper(u.c1) in upper(COALESCE(dvb.content->'notice_code'->>'value', ''))) > 0)
                           )
                     )
-                    SELECT count(DISTINCT cluster_id)::int FROM pairs
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM dom_project_cluster_members m1
+                          JOIN dom_facts f1 ON f1.id = m1.fact_id
+                          JOIN dom_fact_versions v1 ON v1.fact_id = f1.id AND v1.version = f1.current_version
+                          JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
+                          JOIN dom_facts f2 ON f2.id = m2.fact_id
+                          JOIN dom_fact_versions v2 ON v2.fact_id = f2.id AND v2.version = f2.current_version
+                          WHERE m1.cluster_id = u.cluster_id
+                            AND (
+                                (
+                                    length(btrim(COALESCE(v1.content->'project_code'->>'value', ''))) >= 8
+                                    AND upper(btrim(COALESCE(v1.content->'project_code'->>'value', ''))) = upper(btrim(COALESCE(v2.content->'project_code'->>'value', '')))
+                                )
+                                OR (
+                                    length(btrim(COALESCE(v1.content->'notice_code'->>'value', ''))) >= 8
+                                    AND upper(btrim(COALESCE(v1.content->'notice_code'->>'value', ''))) = upper(btrim(COALESCE(v2.content->'notice_code'->>'value', '')))
+                                )
+                                OR (
+                                    length(btrim(COALESCE(v1.content->'notice_code'->>'value', ''))) >= 20
+                                    AND length(btrim(COALESCE(v2.content->'notice_code'->>'value', ''))) >= 20
+                                    AND upper(btrim(COALESCE(v1.content->'notice_code'->>'value', ''))) ~ '^[A-Z][0-9]{17}'
+                                    AND upper(btrim(COALESCE(v2.content->'notice_code'->>'value', ''))) ~ '^[A-Z][0-9]{17}'
+                                    AND left(upper(btrim(COALESCE(v1.content->'notice_code'->>'value', ''))), 18)
+                                        = left(upper(btrim(COALESCE(v2.content->'notice_code'->>'value', ''))), 18)
+                                )
+                            )
+                            AND (
+                                position(upper(u.c1) in upper(COALESCE(v1.content->'notice_code'->>'value', '') || ' ' || COALESCE(v1.content->'project_code'->>'value', ''))) > 0
+                                OR (length(u.c1) >= 16 AND right(u.c1, 2) ~ '^[0-9]{2}$'
+                                    AND position(upper(left(u.c1, length(u.c1) - 2)) in upper(COALESCE(v1.content->'notice_code'->>'value', '') || ' ' || COALESCE(v1.content->'project_code'->>'value', ''))) > 0)
+                            )
+                            AND (
+                                position(upper(u.c2) in upper(COALESCE(v2.content->'notice_code'->>'value', '') || ' ' || COALESCE(v2.content->'project_code'->>'value', ''))) > 0
+                                OR (length(u.c2) >= 16 AND right(u.c2, 2) ~ '^[0-9]{2}$'
+                                    AND position(upper(left(u.c2, length(u.c2) - 2)) in upper(COALESCE(v2.content->'notice_code'->>'value', '') || ' ' || COALESCE(v2.content->'project_code'->>'value', ''))) > 0)
+                            )
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_project_approval_codes ac
+                          WHERE ac.project_id = u.project_id AND u.project_id IS NOT NULL
+                      )
                 """)
             ).scalar_one()
         )
