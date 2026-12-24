@@ -3604,6 +3604,9 @@ def test_write_project_excludes_staged_members_from_mixed_rights_tags(monkeypatc
     req_fids: list[str] = []
 
     class _FakeExec:
+        def all(self):
+            return []
+
         def first(self):
             return None
 

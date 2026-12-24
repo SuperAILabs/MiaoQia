@@ -723,10 +723,16 @@ def refresh_projects(
             dep_rows = conn.execute(
                 text("""
                     SELECT cur.project_id, cur.project_stage, mv.content AS member_content,
-                           cur.published_at_source, cur.published_at AS cur_published_at
+                           cur.published_at_source, cur.published_at AS cur_published_at,
+                           COALESCE(m.is_content_dup, false) AS is_content_dup,
+                           COALESCE(k.source_tier, 3) AS source_tier,
+                           cur.source_id AS cur_source_id,
+                           cur.first_observed_at AS cur_observed_at
                     FROM dom_proc_notices_current cur
                     JOIN dom_facts mf ON mf.id = cur.fact_id
                     JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
+                    LEFT JOIN dom_project_cluster_members m ON m.fact_id = cur.fact_id
+                    LEFT JOIN dom_notice_canonical_keys k ON k.fact_id = cur.fact_id
                     WHERE cur.project_id = ANY(:pids)
                       AND NOT EXISTS (
                           SELECT 1 FROM dom_fact_retractions fr
@@ -744,15 +750,29 @@ def refresh_projects(
         for dep in dep_rows:
             cur_stages_by_pid.setdefault(dep.project_id, set()).add(dep.project_stage)
             mc = dep.member_content
-            if (
-                dep.published_at_source == "portal_list"
-                and isinstance(dep.cur_published_at, datetime)
-                and isinstance(mc, dict)
-            ):
-                pdt = dep.cur_published_at
-                if pdt.tzinfo is None:
-                    pdt = pdt.replace(tzinfo=timezone.utc)
-                mc = {**mc, "_portal_published_at": pdt.isoformat()}
+            if isinstance(mc, dict):
+                extras: dict[str, object] = {
+                    "_is_content_dup": bool(dep.is_content_dup),
+                    "_source_tier": int(dep.source_tier or 3),
+                    "_source_id": str(dep.cur_source_id or ""),
+                }
+                if dep.cur_observed_at is not None:
+                    odt = dep.cur_observed_at
+                    if isinstance(odt, datetime):
+                        if odt.tzinfo is None:
+                            odt = odt.replace(tzinfo=timezone.utc)
+                        extras["_observed_at"] = odt.isoformat()
+                    else:
+                        extras["_observed_at"] = str(odt)
+                if (
+                    dep.published_at_source == "portal_list"
+                    and isinstance(dep.cur_published_at, datetime)
+                ):
+                    pdt = dep.cur_published_at
+                    if pdt.tzinfo is None:
+                        pdt = pdt.replace(tzinfo=timezone.utc)
+                    extras["_portal_published_at"] = pdt.isoformat()
+                mc = {**mc, **extras}
             members_by_pid.setdefault(dep.project_id, []).append(mc)
 
         candidates = []
@@ -796,10 +816,16 @@ def refresh_projects(
                     continue
                 members_raw = conn.execute(
                     text("""
-                        SELECT mv.content, cur.published_at_source, cur.published_at AS cur_published_at
+                        SELECT mv.content, cur.published_at_source, cur.published_at AS cur_published_at,
+                               COALESCE(m.is_content_dup, false) AS is_content_dup,
+                               COALESCE(k.source_tier, 3) AS source_tier,
+                               cur.source_id AS cur_source_id,
+                               cur.first_observed_at AS cur_observed_at
                         FROM dom_proc_notices_current cur
                         JOIN dom_facts mf ON mf.id = cur.fact_id
                         JOIN dom_fact_versions mv ON mv.fact_id = mf.id AND mv.version = mf.current_version
+                        LEFT JOIN dom_project_cluster_members m ON m.fact_id = cur.fact_id
+                        LEFT JOIN dom_notice_canonical_keys k ON k.fact_id = cur.fact_id
                         WHERE cur.project_id = :pid
                           AND NOT EXISTS (
                               SELECT 1 FROM dom_fact_retractions fr
@@ -811,15 +837,29 @@ def refresh_projects(
                 members_now: list[dict] = []
                 for mr in members_raw:
                     mc = mr.content
-                    if (
-                        mr.published_at_source == "portal_list"
-                        and isinstance(mr.cur_published_at, datetime)
-                        and isinstance(mc, dict)
-                    ):
-                        pdt = mr.cur_published_at
-                        if pdt.tzinfo is None:
-                            pdt = pdt.replace(tzinfo=timezone.utc)
-                        mc = {**mc, "_portal_published_at": pdt.isoformat()}
+                    if isinstance(mc, dict):
+                        extras = {
+                            "_is_content_dup": bool(mr.is_content_dup),
+                            "_source_tier": int(mr.source_tier or 3),
+                            "_source_id": str(mr.cur_source_id or ""),
+                        }
+                        if mr.cur_observed_at is not None:
+                            odt = mr.cur_observed_at
+                            if isinstance(odt, datetime):
+                                if odt.tzinfo is None:
+                                    odt = odt.replace(tzinfo=timezone.utc)
+                                extras["_observed_at"] = odt.isoformat()
+                            else:
+                                extras["_observed_at"] = str(odt)
+                        if (
+                            mr.published_at_source == "portal_list"
+                            and isinstance(mr.cur_published_at, datetime)
+                        ):
+                            pdt = mr.cur_published_at
+                            if pdt.tzinfo is None:
+                                pdt = pdt.replace(tzinfo=timezone.utc)
+                            extras["_portal_published_at"] = pdt.isoformat()
+                        mc = {**mc, **extras}
                     members_now.append(mc)
                 changed, selected = _project_needs_refresh(prev, members_now, row.id)
                 if not changed or selected is None:

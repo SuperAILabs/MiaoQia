@@ -1629,15 +1629,15 @@ class ProjectLedgerReducer:
                 s_ctr = sum(uniq_c_by_sig.values(), ZERO)
             if s_ctr <= ZERO:
                 continue
-            if ((not w_aw) or w_aw.issubset(w_ctr)) and (s_ctr >= a_aw * Decimal("0.80")):
+            if s_ctr >= a_aw * Decimal("0.80"):
                 continue
-            if w_aw and w_ctr and w_ctr.issubset(w_aw) and len(w_ctr) < len(w_aw) and s_ctr < a_aw:
+            if w_aw and w_ctr and w_ctr.issubset(w_aw) and len(w_ctr) < len(w_aw):
                 missing_wls = [wl for wl in best_aw.winners if wl.winner_key not in w_ctr]
-                if missing_wls:
+                if missing_wls and all(wl.is_lead and wl.consortium_size == 1 for wl in missing_wls):
                     partial_multi_win_covs[cov] = ((a_aw - s_ctr).quantize(ONE_CENT), missing_wls, best_aw.fact_id)
-            elif s_ctr < a_aw * Decimal("0.80"):
-                for cc in c_list:
-                    suppressed_partial_ctr_fids.add((cov, cc.fact_id))
+                    continue
+            for cc in c_list:
+                suppressed_partial_ctr_fids.add((cov, cc.fact_id))
 
         aw_items: list[tuple[frozenset[str], Decimal, tuple, str]] = []
         for c in active_cells_for_award:
@@ -1659,7 +1659,7 @@ class ProjectLedgerReducer:
         seen_cluster_win_amt_contract: set[tuple[str, str]] = set()
         seen_cluster_win_amt_award: set[tuple[str, str]] = set()
         cell_order = sorted(
-            [c for c in active_cells_for_award if c.stage in ("award", "contract") and c.winners and (c.coverage, c.fact_id) in aw_cover_map],
+            [c for c in active_cells_for_award if c.stage in ("award", "contract") and c.winners and c.award_cny is not None and (c.coverage, c.fact_id) in aw_cover_map],
             key=lambda x: (-x.stage_rank, x.source_tier, x.fact_id),
         )
         suppressed_aw_covs: set[tuple[frozenset[str], str]] = set()
@@ -1668,7 +1668,8 @@ class ProjectLedgerReducer:
                 k = (c.coverage, wl.winner_key)
                 if k in seen_active_cov_winners:
                     continue
-                wa_key = (wl.winner_key, str(wl.pro_rata_amount_cny)) if wl.pro_rata_amount_cny is not None else None
+                wa_amt = wl.full_lot_award_cny if (wl.consortium_size >= 2 and wl.full_lot_award_cny is not None) else wl.pro_rata_amount_cny
+                wa_key = (wl.winner_key, str(wa_amt)) if wa_amt is not None else None
                 if wa_key is not None:
                     if c.stage == "award":
                         if wa_key in seen_cluster_win_amt_contract or wa_key in seen_cluster_win_amt_award:
@@ -1706,6 +1707,7 @@ class ProjectLedgerReducer:
             for cov, (rem, missing_wls, aw_fid) in partial_multi_win_covs.items():
                 if cov not in aw_cov_set or rem <= ZERO:
                     continue
+                cov_extra = ZERO
                 shares = split_dec(rem, len(missing_wls))
                 for idx_m, wl in enumerate(missing_wls):
                     k = (cov, wl.winner_key)
@@ -1730,9 +1732,12 @@ class ProjectLedgerReducer:
                         "pr": pr_s,
                         "am": "equal_split" if len(missing_wls) > 1 else "lot_total",
                     })
+                    cov_extra += shares[idx_m]
                     extra_rem += shares[idx_m]
-            if extra_rem > ZERO and award_total is not None:
-                award_total = (award_total + extra_rem).quantize(ONE_CENT)
+                if cov_extra > ZERO:
+                    aw_cover.append((cov, cov_extra.quantize(ONE_CENT), aw_fid))
+            if extra_rem > ZERO:
+                award_total = sum((amt for _, amt, _ in aw_cover), ZERO).quantize(ONE_CENT) if aw_cover else None
 
         # Unpriced winner-only award/contract fallback on uncovered lots
         for c in sorted(active_cells_for_award, key=lambda x: (-x.stage_rank, x.source_tier, x.fact_id)):
@@ -1764,6 +1769,7 @@ class ProjectLedgerReducer:
         for wl in active_winner_lines:
             by_flk[(wl["fid"], wl["lk"])].append(wl)
         rebuilt: list[dict[str, Any]] = []
+        adjusted_fl: dict[tuple[str, str], Decimal] = {}
         for (_fid_k, _lk_k), wlist in by_flk.items():
             dedup_w: dict[str, dict[str, Any]] = {}
             for w in wlist:
@@ -1778,10 +1784,18 @@ class ProjectLedgerReducer:
             sum_pr = sum((parse_money_decimal(w["pr"]) or ZERO for w in clean_wlist), ZERO)
             max_fl = max((parse_money_decimal(w["fl"]) or ZERO for w in clean_wlist), default=ZERO)
             if max_fl > ZERO and sum_pr > max_fl * Decimal("1.05"):
+                new_fl = sum_pr.quantize(ONE_CENT)
                 for w in clean_wlist:
-                    w["fl"] = str(sum_pr.quantize(ONE_CENT))
+                    w["fl"] = str(new_fl)
+                adjusted_fl[(_fid_k, _lk_k)] = new_fl
             rebuilt.extend(clean_wlist)
         active_winner_lines = rebuilt
+        if adjusted_fl:
+            aw_cover = [
+                (cov, adjusted_fl.get((fid, "+".join(sorted(cov))), amt), fid)
+                for cov, amt, fid in aw_cover
+            ]
+            award_total = sum((amt for _, amt, _ in aw_cover), ZERO).quantize(ONE_CENT) if aw_cover else None
 
         # Phase F: Project-level stage resolution
         statuses = set(lot_statuses.values())
@@ -2054,6 +2068,7 @@ def apply_reduced_project_to_award_lines(
     raw_lines: Sequence[Mapping[str, Any]],
     *,
     excluded_sources: frozenset[str] | set[str] = frozenset(),
+    reopened_stage: str | None = None,
 ) -> list[dict[str, Any]]:
     """Apply ReducedProject onto persisted/extracted dom_award_lines dicts (single write-side SSOT).
 
@@ -2150,11 +2165,12 @@ def apply_reduced_project_to_award_lines(
 
     # 1. Active award/contract winner lines from ProjectLedgerReducer (LAW-01, LAW-02, LAW-03, LAW-04, LAW-07).
     is_terminal_cluster = reduced.stage in ("failed", "terminated")
+    is_reopened_cluster = (not is_terminal_cluster) and (reopened_stage in ("announced", "amended"))
     activated_idxs: set[int] = set()
     used_winner_per_flk: set[tuple[str, str, str]] = set()
     active_cov_by_fid: dict[str, list[tuple[frozenset[str], str]]] = defaultdict(list)
 
-    if not is_terminal_cluster:
+    if not is_terminal_cluster and not is_reopened_cluster:
         def _activate_wl_row(matched_idx: int, wl: Mapping[str, Any], wl_fid: str, wl_lk_raw: str, wl_lk_db: str, wl_scope: str, wl_wk: str, wl_wn_norm: str, wl_pr: Decimal | None, wl_fl: Decimal | None, wl_am: str) -> bool:
             r = out[matched_idx]
             row_wk = _row_winner_key(r) or wl_wk or wl_wn_norm or str(matched_idx)
@@ -2436,9 +2452,98 @@ def apply_reduced_project_to_award_lines(
 
     # 2. Enforce LAW-04 intra-(fact_id, lot_key_norm) invariants across activated award/contract rows.
     active_by_flk: dict[tuple[str, str], list[int]] = defaultdict(list)
-    for i in activated_idxs:
+    for i in sorted(activated_idxs):
         active_by_flk[(str(out[i]["fact_id"]), str(out[i]["lot_key_norm"]))].append(i)
-    for _flk, idxs in active_by_flk.items():
+    for (fid_k, lk_k), idxs in list(active_by_flk.items()):
+        # LAW-04d consortium-lead integrity guard.
+        if any(int(out[i].get("consortium_size") or 1) >= 2 for i in idxs) and not any(
+            bool(out[i].get("is_lead")) and int(out[i].get("consortium_size") or 1) >= 2 for i in idxs
+        ):
+            grp_stages = {str(out[i].get("stage") or "") for i in idxs}
+            act_lead_i = next(
+                (i for i in idxs if bool(out[i].get("is_lead")) and int(out[i].get("consortium_size") or 1) < 2),
+                None,
+            )
+            swapped = False
+            if act_lead_i is not None:
+                act_lead_norm = _row_winner_norm_name(out[act_lead_i])
+                act_lead_stage = str(out[act_lead_i].get("stage") or "")
+                cand_swap = next(
+                    (
+                        j for j in by_fid.get(fid_k, ())
+                        if j not in activated_idxs
+                        and bool(out[j].get("is_lead"))
+                        and int(out[j].get("consortium_size") or 1) >= 2
+                        and str(out[j].get("stage") or "") == act_lead_stage
+                        and _row_winner_norm_name(out[j]) == act_lead_norm
+                    ),
+                    None,
+                )
+                if cand_swap is not None:
+                    for fld in (
+                        "lot_key_norm",
+                        "attribution_scope",
+                        "is_stage_active",
+                        "is_project_active",
+                        "allocation_method",
+                        "full_lot_award_cny",
+                        "pro_rata_amount_cny",
+                        "effective_amount_cny",
+                    ):
+                        out[cand_swap][fld] = out[act_lead_i].get(fld)
+                    out[cand_swap]["superseded_reason"] = None
+                    out[cand_swap]["superseded_by_line_id"] = None
+                    out[act_lead_i]["is_stage_active"] = False
+                    out[act_lead_i]["is_project_active"] = False
+                    out[act_lead_i]["superseded_reason"] = "same_stage_duplicate"
+                    activated_idxs.discard(act_lead_i)
+                    activated_idxs.add(cand_swap)
+                    idxs = [cand_swap if x == act_lead_i else x for x in idxs]
+                    swapped = True
+            if not swapped:
+                cand_lead = next(
+                    (
+                        j for j in by_fid.get(fid_k, ())
+                        if j not in activated_idxs
+                        and bool(out[j].get("is_lead"))
+                        and int(out[j].get("consortium_size") or 1) >= 2
+                        and str(out[j].get("lot_key_norm") or "1") == lk_k
+                        and str(out[j].get("stage") or "") in grp_stages
+                        and out[j].get("superseded_reason") != "higher_stage"
+                    ),
+                    None,
+                )
+                if cand_lead is not None:
+                    out[cand_lead]["is_stage_active"] = True
+                    out[cand_lead]["is_project_active"] = True
+                    out[cand_lead]["superseded_reason"] = None
+                    out[cand_lead]["superseded_by_line_id"] = None
+                    activated_idxs.add(cand_lead)
+                    idxs = sorted(
+                        [*idxs, cand_lead],
+                        key=lambda x: (0 if bool(out[x].get("is_lead")) else 1, x),
+                    )
+                    max_fl_c = max(
+                        (parse_money_decimal(out[x].get("full_lot_award_cny")) or ZERO for x in idxs),
+                        default=ZERO,
+                    )
+                    if max_fl_c > ZERO:
+                        shares_c = split_dec(max_fl_c, len(idxs))
+                        for x, sh in zip(idxs, shares_c):
+                            out[x]["full_lot_award_cny"] = max_fl_c.quantize(ONE_CENT)
+                            out[x]["pro_rata_amount_cny"] = sh
+                            out[x]["effective_amount_cny"] = sh
+                            out[x]["allocation_method"] = "consortium_pro_rata"
+                else:
+                    for x in idxs:
+                        if not bool(out[x].get("is_lead")):
+                            out[x]["is_stage_active"] = False
+                            out[x]["is_project_active"] = False
+                            out[x]["superseded_reason"] = "higher_stage"
+                            activated_idxs.discard(x)
+                    idxs = [x for x in idxs if x in activated_idxs]
+        if not idxs:
+            continue
         am_vals = {str(out[i].get("allocation_method") or "lot_total") for i in idxs if out[i].get("pro_rata_amount_cny") is not None}
         if len(am_vals) >= 2:
             dom_am = "consortium_pro_rata" if any(int(out[i].get("consortium_size") or 1) > 1 for i in idxs) else "equal_split"
@@ -2466,7 +2571,24 @@ def apply_reduced_project_to_award_lines(
             if i not in activated_idxs and str(out[i].get("stage") or "") in ("award", "contract", "candidate"):
                 out[i]["superseded_reason"] = reduced.stage
     elif not activated_idxs:
-        if reduced.stage == "candidate_published":
+        if is_reopened_cluster:
+            for i in usable_idxs:
+                if str(out[i].get("stage") or "") in ("award", "contract", "candidate"):
+                    out[i]["superseded_reason"] = "reopened_retender"
+            open_rows = [
+                i for i in usable_idxs
+                if str(out[i].get("stage") or "") not in ("award", "contract", "candidate")
+            ]
+            by_lot = defaultdict(list)
+            for i in open_rows:
+                by_lot[canonical_db_lot_key(out[i].get("lot_key_norm"))].append(i)
+            for lk_db, idxs in by_lot.items():
+                best_i = max(idxs, key=lambda i: (1 if _row_has_valid_amount(out[i], "budget_cny", "max_price_cny") else 0, _row_pub_ts(i), str(out[i]["line_id"])))
+                out[best_i]["lot_key_norm"] = lk_db
+                out[best_i]["is_stage_active"] = True
+                out[best_i]["is_project_active"] = True
+                activated_idxs.add(best_i)
+        elif reduced.stage == "candidate_published":
             cand_rows = [i for i in usable_idxs if str(out[i].get("stage") or "") == "candidate"]
             by_lot: dict[str, list[int]] = defaultdict(list)
             for i in cand_rows:

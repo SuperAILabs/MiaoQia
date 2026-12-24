@@ -707,3 +707,326 @@ def test_e11_hyphen_consortium_future_deadline_and_contract_consortium_closure()
     )
     active_ids = [r["line_id"] for r in rows if r["is_project_active"]]
     assert active_ids == ["awl_ctr_l"]
+
+
+def test_e11_sha4_partial_contract_cover_consortium_wa_key_and_reopened():
+    """SHA4 closure tests: >=80% contract supersedes consortium, <80% consortium suppressed, residual appended to aw_cover, priced cell priority, adjusted_fl cover sync, reopened retender, and LAW-04d lead swap."""
+    red = ProjectLedgerReducer()
+
+    # 1a. >= 80% contract (98.4% 永州 shape) suppresses consortium award cleanly.
+    r_yz = red.reduce(
+        "pcl_yz",
+        [
+            {
+                "fid": "ntc_yz_aw",
+                "sid": "s1",
+                "nt": "award",
+                "t": "永州市某小区改造1标段中标公告",
+                "pub": "2026-11-01T00:00:00Z",
+                "lots": [
+                    {
+                        "k": "1",
+                        "aw": "1763756.12",
+                        "br": [
+                            {
+                                "b": {"n": "甲建设公司"},
+                                "cm": [{"n": "乙设计公司"}],
+                                "p": "1763756.12",
+                                "st": "award",
+                                "iw": True,
+                            }
+                        ],
+                    }
+                ],
+                "ck": {"tier": 1},
+            },
+            {
+                "fid": "ntc_yz_ct",
+                "sid": "s1",
+                "nt": "contract",
+                "t": "永州市某小区改造1标段合同公告",
+                "pub": "2026-11-15T00:00:00Z",
+                "ctr": {"amt": "1734889.00", "sup": {"n": "甲建设公司"}},
+                "lots": [{"k": "1"}],
+                "ck": {"tier": 1},
+            },
+        ],
+    )
+    assert r_yz.award_amount_cny == Decimal("1734889.00")
+    assert sum(Decimal(x[1]) for x in r_yz.award_cover) == Decimal("1734889.00")
+    assert [w["stage"] for w in r_yz.active_winner_lines] == ["contract"]
+
+    # 1b. < 80% consortium partial contract (中国移动+浙江广越 shape) is suppressed, preserving both consortium award rows.
+    r_cm = red.reduce(
+        "pcl_cm",
+        [
+            {
+                "fid": "ntc_cm_aw",
+                "sid": "s1",
+                "nt": "award",
+                "t": "某信息化项目中标公告",
+                "pub": "2026-12-01T00:00:00Z",
+                "lots": [
+                    {
+                        "k": "1",
+                        "aw": "25000000.00",
+                        "br": [
+                            {
+                                "b": {"n": "中国移动通信集团浙江有限公司"},
+                                "cm": [{"n": "浙江广越信息科技有限公司"}],
+                                "p": "25000000.00",
+                                "st": "award",
+                                "iw": True,
+                            }
+                        ],
+                    }
+                ],
+                "ck": {"tier": 1},
+            },
+            {
+                "fid": "ntc_cm_ct",
+                "sid": "s1",
+                "nt": "contract",
+                "t": "某信息化项目合同公告",
+                "pub": "2026-12-10T00:00:00Z",
+                "ctr": {"amt": "12500000.00", "sup": {"n": "中国移动通信集团浙江有限公司"}},
+                "lots": [{"k": "1"}],
+                "ck": {"tier": 1},
+            },
+        ],
+    )
+    assert r_cm.award_amount_cny == Decimal("25000000.00")
+    assert len(r_cm.active_winner_lines) == 2
+    assert any(w["lead"] for w in r_cm.active_winner_lines)
+    assert all(w["stage"] == "award" for w in r_cm.active_winner_lines)
+
+    # 1c. < 80% independent co-winner partial contract keeps both contract + residual AND appends residual to aw_cover.
+    r_ind = red.reduce(
+        "pcl_ind",
+        [
+            {
+                "fid": "aw_ind",
+                "sid": "s1",
+                "nt": "award",
+                "t": "某测绘项目中标公告",
+                "pub": "2026-11-01T00:00:00Z",
+                "lots": [
+                    {
+                        "k": "1",
+                        "aw": "300000.00",
+                        "br": [
+                            {"b": {"n": "公司甲"}, "p": "150000.00", "iw": True, "st": "award"},
+                            {"b": {"n": "公司乙"}, "p": "150000.00", "iw": True, "st": "award"},
+                        ],
+                    }
+                ],
+                "ck": {"tier": 1},
+            },
+            {
+                "fid": "ct_ind",
+                "sid": "s1",
+                "nt": "contract",
+                "t": "某测绘项目合同公告",
+                "pub": "2026-11-10T00:00:00Z",
+                "ctr": {"amt": "150000.00", "sup": {"n": "公司甲"}},
+                "lots": [{"k": "1"}],
+                "ck": {"tier": 1},
+            },
+        ],
+    )
+    assert r_ind.award_amount_cny == Decimal("300000.00")
+    assert sum(Decimal(x[1]) for x in r_ind.award_cover) == Decimal("300000.00")
+    assert len(r_ind.active_winner_lines) == 2
+
+    # 2a. Priced explicit lot beats unpriced summary lot on same (coverage, fact_id) (pcl_01M9XD9D shape).
+    r_xd = red.reduce(
+        "pcl_xd",
+        [
+            {
+                "fid": "ntc_xd",
+                "sid": "s1",
+                "nt": "award",
+                "t": "某监狱大宗物资采购结果公告",
+                "pub": "2026-12-01T00:00:00Z",
+                "lots": [
+                    {
+                        "k": "1",
+                        "br": [
+                            {"b": {"n": "商行甲"}, "iw": True, "st": "award"},
+                            {"b": {"n": "商贸乙"}, "iw": True, "st": "award"},
+                        ],
+                    },
+                    {
+                        "k": "1包",
+                        "br": [{"b": {"n": "商行甲"}, "p": "1310000.00", "iw": True, "st": "award"}],
+                    },
+                    {
+                        "k": "2包",
+                        "br": [{"b": {"n": "商贸乙"}, "p": "1440000.00", "iw": True, "st": "award"}],
+                    },
+                ],
+                "ck": {"tier": 1},
+            }
+        ],
+    )
+    assert r_xd.award_amount_cny == Decimal("2750000.00")
+    assert sum(Decimal(w["pr"]) for w in r_xd.active_winner_lines if w["pr"]) == Decimal("2750000.00")
+
+    # 2b. Atomic consortium wa_key dedup: solo 14790 contract must NOT strip lead of 29580 2-member consortium.
+    r_wa = red.reduce(
+        "pcl_wa",
+        [
+            {
+                "fid": "ct_solo",
+                "sid": "s1",
+                "nt": "contract",
+                "t": "某设备合同A",
+                "pub": "2026-12-01T00:00:00Z",
+                "ctr": {"code": "C1", "amt": "14790.00", "sup": {"n": "温州卓帆成套设备有限公司"}},
+                "lots": [{"k": "1"}],
+                "ck": {"tier": 1},
+            },
+            {
+                "fid": "ct_cons",
+                "sid": "s1",
+                "nt": "contract",
+                "t": "某设备合同B",
+                "pub": "2026-12-02T00:00:00Z",
+                "ctr": {"code": "C2", "amt": "29580.00", "sup": {"n": "温州卓帆成套设备有限公司、浙江嘉景安装工程有限公司"}},
+                "lots": [{"k": "1"}],
+                "ck": {"tier": 1},
+            },
+        ],
+    )
+    cons_wls = [w for w in r_wa.active_winner_lines if w["fid"] == "ct_cons"]
+    assert len(cons_wls) == 2
+    assert any(w["lead"] for w in cons_wls)
+
+    # 3. Multi-winner sum_pr > max_fl * 1.05 updates BOTH aw_cover and award_total (80,554,500 shape).
+    r_mw = red.reduce(
+        "pcl_mw",
+        [
+            {
+                "fid": "ntc_mw",
+                "sid": "s1",
+                "nt": "award",
+                "t": "某医疗设备采购中标公告",
+                "pub": "2026-12-01T00:00:00Z",
+                "lots": [
+                    {
+                        "k": "1",
+                        "aw": "36450000.00",
+                        "br": [
+                            {"b": {"n": "合富中国"}, "p": "44104500.00", "iw": True, "st": "award"},
+                            {"b": {"n": "上海威豪"}, "p": "36450000.00", "iw": True, "st": "award"},
+                        ],
+                    }
+                ],
+                "ck": {"tier": 1},
+            }
+        ],
+    )
+    assert r_mw.award_amount_cny == Decimal("80554500.00")
+    assert sum(Decimal(x[1]) for x in r_mw.award_cover) == Decimal("80554500.00")
+
+    # 4a. reopened_stage="announced" deactivates Round-1 award and activates Round-2 tender.
+    out_ro = apply_reduced_project_to_award_lines(
+        r_ind,
+        [
+            {
+                "line_id": "awl_r1_aw",
+                "fact_id": "aw_ind",
+                "source_id": "s1",
+                "notice_type": "award",
+                "stage": "award",
+                "lot_key_norm": "1",
+                "is_content_dup": False,
+                "winner_name": "公司甲",
+                "full_lot_award_cny": Decimal("300000.00"),
+                "pro_rata_amount_cny": Decimal("300000.00"),
+                "effective_amount_cny": Decimal("300000.00"),
+                "published_at": "2026-11-01T00:00:00Z",
+            },
+            {
+                "line_id": "awl_r2_t",
+                "fact_id": "t_r2",
+                "source_id": "s1",
+                "notice_type": "tender",
+                "stage": "tender",
+                "lot_key_norm": "1",
+                "is_content_dup": False,
+                "budget_cny": Decimal("300000.00"),
+                "published_at": "2026-12-10T00:00:00Z",
+            },
+        ],
+        reopened_stage="announced",
+    )
+    by_lid = {x["line_id"]: x for x in out_ro}
+    assert by_lid["awl_r1_aw"]["is_project_active"] is False
+    assert by_lid["awl_r1_aw"]["superseded_reason"] == "reopened_retender"
+    assert by_lid["awl_r2_t"]["is_project_active"] is True
+
+    # 4b. LAW-04d same-org csz=1 -> csz=2 lead swap (北京市测绘设计研究院 shape).
+    from miaoqia.domain_intelligence.domain.project_ledger_reducer import ReducedProject
+
+    rp_swap = ReducedProject(
+        cluster_id="pcl_swap",
+        member_fids=["ntc_swap"],
+        atomic_basis=["L1"],
+        stage="awarded",
+        budget_cny=None,
+        max_price_cny=None,
+        award_amount_cny=Decimal("3860000.00"),
+        lot_statuses={"L1": "awarded"},
+        active_winner_lines=[
+            {"fid": "ntc_swap", "lk": "L1", "stage": "award", "wk": "org_1", "wn": "北京市测绘设计研究院", "uscc": None, "lead": True, "csz": 1, "fl": "3860000.00", "pr": "1930000.00", "am": "consortium_pro_rata"},
+            {"fid": "ntc_swap", "lk": "L1", "stage": "award", "wk": "org_2", "wn": "北京捷翔天地信息技术有限公司", "uscc": None, "lead": False, "csz": 2, "fl": "3860000.00", "pr": "1930000.00", "am": "consortium_pro_rata"},
+        ],
+        budget_cover=[],
+        max_price_cover=[],
+        award_cover=[(["L1"], "3860000.00", "ntc_swap")],
+    )
+    out_swap = {
+        x["line_id"]: x
+        for x in apply_reduced_project_to_award_lines(
+            rp_swap,
+            [
+                {"line_id": "awl_s1", "fact_id": "ntc_swap", "source_id": "s1", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "is_content_dup": False, "winner_org_id": "org_1", "winner_name": "北京市测绘设计研究院", "is_lead": True, "consortium_size": 1, "full_lot_award_cny": Decimal("3860000.00"), "pro_rata_amount_cny": Decimal("1930000.00"), "effective_amount_cny": Decimal("1930000.00")},
+                {"line_id": "awl_s2", "fact_id": "ntc_swap", "source_id": "s1", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "is_content_dup": False, "winner_org_id": "org_2", "winner_name": "北京捷翔天地信息技术有限公司", "is_lead": False, "consortium_size": 2, "full_lot_award_cny": Decimal("3860000.00"), "pro_rata_amount_cny": Decimal("1930000.00"), "effective_amount_cny": Decimal("1930000.00")},
+                {"line_id": "awl_s3", "fact_id": "ntc_swap", "source_id": "s1", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "is_content_dup": False, "winner_org_id": "org_3", "winner_name": "北京市测绘设计研究院", "is_lead": True, "consortium_size": 2, "full_lot_award_cny": Decimal("1555000.00"), "pro_rata_amount_cny": Decimal("777500.00"), "effective_amount_cny": Decimal("777500.00")},
+            ],
+        )
+    }
+    assert out_swap["awl_s1"]["is_project_active"] is False
+    assert out_swap["awl_s3"]["is_project_active"] is True
+    assert out_swap["awl_s2"]["is_project_active"] is True
+    assert out_swap["awl_s3"]["pro_rata_amount_cny"] + out_swap["awl_s2"]["pro_rata_amount_cny"] == Decimal("3860000.00")
+
+    # 5. _build_project_body skips _is_content_dup=True duplicate contract and honors _source_tier tie-break.
+    c_main = {
+        "id": "ntc_01M9E11CT00000000000000001",
+        "version": 1,
+        "source_id": "s1",
+        "notice_type": "contract",
+        "title": {"value": "某项目合同公告", "prov": _PROV},
+        "published_at": {"value": "2026-12-01T00:00:00Z", "precision": "second", "prov": _PROV},
+        "contract": {"amount": {"value": "376700.00", "currency": "CNY", "prov": _PROV}, "supplier": {"name_raw": "甲公司", "prov": _PROV}},
+        "lots": [{"lot_key": "1"}],
+        "_is_content_dup": False,
+        "_source_tier": 1,
+    }
+    c_dup = {
+        "id": "ntc_01M9E11CT00000000000000002",
+        "version": 1,
+        "source_id": "s2",
+        "notice_type": "contract",
+        "title": {"value": "某项目合同公告", "prov": _PROV},
+        "published_at": {"value": "2026-12-02T00:00:00Z", "precision": "second", "prov": _PROV},
+        "contract": {"amount": {"value": "430821.00", "currency": "CNY", "prov": _PROV}, "supplier": {"name_raw": "乙公司", "prov": _PROV}},
+        "lots": [{"lot_key": "1"}],
+        "_is_content_dup": True,
+        "_source_tier": 3,
+    }
+    body_dup = projects._build_project_body([c_main, c_dup], "pp_" + "7" * 26)
+    assert body_dup["stage"] == "contracted"
+    assert Decimal(body_dup["award_amount"]["value"]) == Decimal("376700.00")

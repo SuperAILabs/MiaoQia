@@ -2451,14 +2451,44 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
     stage = compute_project_stage(round_main, merged_lots=merged_lots, has_prior_round=(round_idx > 0))
 
     # Reconcile stage, budget, and award_amount against single-truth ProjectLedgerReducer over ord_main.
-    ledger_records = [
-        notice_fact_to_ledger_record(
-            str(m["id"]),
-            str(m.get("source_id") or ""),
+    from ..domain.typed_project_codes import parse_dt_utc as _parse_dt_utc
+
+    ledger_by_fid: dict[str, dict] = {}
+    dup_by_fid: dict[str, bool] = {}
+    for m in ord_main:
+        fid_s = str(m["id"])
+        dup_by_fid[fid_s] = bool(m.get("_is_content_dup"))
+        ledger_by_fid[fid_s] = notice_fact_to_ledger_record(
+            fid_s,
+            str(m.get("_source_id") or m.get("source_id") or ""),
             m,
-            observed_at=m.get("observed_at"),
+            source_tier=int(m.get("_source_tier") or 3),
+            observed_at=m.get("_observed_at") or m.get("observed_at"),
         )
-        for m in ord_main
+    max_term_dt = max(
+        (
+            dt
+            for rec in ledger_by_fid.values()
+            if str(rec.get("nt") or "") in ("failure", "termination")
+            and (dt := _parse_dt_utc(rec.get("pub"))) is not None
+        ),
+        default=None,
+    )
+    non_dup_nts = {
+        str(rec.get("nt") or "")
+        for fid_s, rec in ledger_by_fid.items()
+        if not dup_by_fid.get(fid_s, False)
+    }
+    ledger_records = [
+        rec
+        for fid_s, rec in ledger_by_fid.items()
+        if not dup_by_fid.get(fid_s, False)
+        or str(rec.get("nt") or "") not in non_dup_nts
+        or (
+            max_term_dt is not None
+            and str(rec.get("nt") or "") in ("tender", "inquiry", "consultation", "negotiation")
+            and (_parse_dt_utc(rec.get("pub")) is not None and _parse_dt_utc(rec.get("pub")) > max_term_dt)
+        )
     ]
     reduced = ProjectLedgerReducer().reduce(project_id, ledger_records)
     ref_dt = max((_member_order_dt(m) for m in ord_main if _member_order_dt(m) is not None), default=datetime.now(timezone.utc))
@@ -2545,7 +2575,9 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         if len(parts) == len(cover) and parts:
             summed = _sum_money_dicts(parts)
             if summed is not None:
-                return summed
+                summed_d = _cny_decimal(summed)
+                if summed_d is not None and abs(summed_d - target_total) <= max(Decimal("1"), target_total * Decimal("0.01")):
+                    return summed
         if anchor_prov is None and isinstance(selected.get("title"), dict) and isinstance(selected["title"].get("prov"), dict):
             anchor_prov = selected["title"]["prov"]
         if anchor_prov is not None:
@@ -2708,7 +2740,7 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         if ledger_award is not None:
             cur_a = _cny_decimal(award_amount)
             led_a = _cny_decimal(ledger_award)
-            if award_amount is None or (cur_a is not None and led_a is not None and abs(cur_a - led_a) > max(Decimal("1"), led_a * Decimal("0.01"))):
+            if award_amount is None or cur_a is None or (led_a is not None and abs(cur_a - led_a) > max(Decimal("1"), led_a * Decimal("0.01"))):
                 award_amount = ledger_award
     if award_amount is not None:
         body["award_amount"] = award_amount
@@ -5815,6 +5847,59 @@ def _attach_portal_published_dates(
     return out
 
 
+def _attach_member_ledger_meta(conn, members: list[dict]) -> list[dict]:
+    """Attach transient _is_content_dup/_source_tier/_source_id/_observed_at for ProjectLedgerReducer parity."""
+    missing_fids = sorted({
+        str(m["id"])
+        for m in members
+        if isinstance(m, dict)
+        and isinstance(m.get("id"), str)
+        and ("_is_content_dup" not in m or "_source_tier" not in m)
+    })
+    if not missing_fids:
+        return members
+    meta_rows = conn.execute(
+        text("""
+            SELECT df.id AS fact_id,
+                   COALESCE(m.is_content_dup, false) AS is_content_dup,
+                   COALESCE(k.source_tier, 3) AS source_tier,
+                   COALESCE(cur.source_id, df.source_id) AS cur_source_id,
+                   cur.first_observed_at AS cur_observed_at
+            FROM dom_facts df
+            LEFT JOIN dom_project_cluster_members m ON m.fact_id = df.id
+            LEFT JOIN dom_notice_canonical_keys k ON k.fact_id = df.id
+            LEFT JOIN dom_proc_notices_current cur ON cur.fact_id = df.id
+            WHERE df.id = ANY(:fids)
+        """),
+        {"fids": missing_fids},
+    ).mappings().all()
+    meta_map = {str(r["fact_id"]): r for r in meta_rows}
+    if not meta_map:
+        return members
+    out: list[dict] = []
+    for m in members:
+        if isinstance(m, dict) and (r := meta_map.get(str(m.get("id") or ""))) is not None and (
+            "_is_content_dup" not in m or "_source_tier" not in m
+        ):
+            extras: dict[str, object] = {
+                "_is_content_dup": bool(r["is_content_dup"]),
+                "_source_tier": int(r["source_tier"] or 3),
+                "_source_id": str(r["cur_source_id"] or ""),
+            }
+            if r["cur_observed_at"] is not None:
+                odt = r["cur_observed_at"]
+                if isinstance(odt, datetime):
+                    if odt.tzinfo is None:
+                        odt = odt.replace(tzinfo=timezone.utc)
+                    extras["_observed_at"] = odt.isoformat()
+                else:
+                    extras["_observed_at"] = str(odt)
+            out.append({**m, **extras})
+        else:
+            out.append(m)
+    return out
+
+
 def _write_project(
     conn,
     revision,
@@ -5836,6 +5921,7 @@ def _write_project(
         revision=revision,
         notice_id=notice["id"],
     )
+    members = _attach_member_ledger_meta(conn, members)
     members = sorted(
         members,
         key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
@@ -5878,8 +5964,9 @@ def _write_project(
         from . import requirements
         from miaoqia.evidence.api import Unbound
         try:
+            _TRANSIENT_MEMBER_KEYS = ("_portal_published_at", "_is_content_dup", "_source_tier", "_source_id", "_observed_at")
             closure_members = [
-                ({k: v for k, v in m.items() if k != "_portal_published_at"} if "_portal_published_at" in m else m)
+                ({k: v for k, v in m.items() if k not in _TRANSIENT_MEMBER_KEYS} if any(tk in m for tk in _TRANSIENT_MEMBER_KEYS) else m)
                 for m in synth_members
             ]
             closure = requirements.members(conn, closure_members)

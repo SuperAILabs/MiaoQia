@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence, Set as AbstractSet
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import lru_cache
 import os
 from pathlib import Path
@@ -153,6 +153,8 @@ def recompute_cluster_award_lines(
                    m.is_content_dup,
                    k.source_tier,
                    cur.first_observed_at AS observed_at,
+                   cur.published_at_source,
+                   cur.published_at AS cur_published_at,
                    dv.content AS fact_content
             FROM target_fids tf
             JOIN dom_facts df ON df.id = tf.fact_id
@@ -164,6 +166,7 @@ def recompute_cluster_award_lines(
         """),
         {"cid": cluster_id, "fids": raw_fids},
     ).mappings().all()
+    fact_content_by_fid: dict[str, dict] = {}
     for fr in fact_rows:
         fid_s = str(fr["fact_id"])
         src_s = src_by_fid.setdefault(fid_s, str(fr.get("source_id") or ""))
@@ -171,6 +174,13 @@ def recompute_cluster_award_lines(
         if fid_s in ledger_by_fid or (eff_excluded and src_s in eff_excluded):
             continue
         if isinstance(fr.get("fact_content"), dict):
+            fc = fr["fact_content"]
+            if fr.get("published_at_source") == "portal_list" and isinstance(fr.get("cur_published_at"), datetime):
+                pdt = fr["cur_published_at"]
+                if pdt.tzinfo is None:
+                    pdt = pdt.replace(tzinfo=timezone.utc)
+                fc = {**fc, "_portal_published_at": pdt.isoformat()}
+            fact_content_by_fid[fid_s] = fc
             ledger_by_fid[fid_s] = notice_fact_to_ledger_record(
                 fid_s,
                 src_s,
@@ -197,8 +207,8 @@ def recompute_cluster_award_lines(
         for fid_s, rec in ledger_by_fid.items()
         if not dup_by_fid.get(fid_s, False)
     }
-    ledger_records = [
-        rec
+    kept_fids = [
+        fid_s
         for fid_s, rec in ledger_by_fid.items()
         if not dup_by_fid.get(fid_s, False)
         or str(rec.get("nt") or "") not in non_dup_nts
@@ -208,8 +218,57 @@ def recompute_cluster_award_lines(
             and (_parse_dt_utc(rec.get("pub")) is not None and _parse_dt_utc(rec.get("pub")) > max_term_dt)
         )
     ]
+    ledger_records = [ledger_by_fid[fid_s] for fid_s in kept_fids]
     reduced = ProjectLedgerReducer().reduce(cluster_id, ledger_records)
-    resolved = apply_reduced_project_to_award_lines(reduced, raw_lines, excluded_sources=eff_excluded)
+
+    reopened_stage: str | None = None
+    eligible_facts = [fact_content_by_fid[fid_s] for fid_s in kept_fids if fid_s in fact_content_by_fid]
+    if reduced.stage in ("awarded", "contracted") and eligible_facts:
+        from ..domain.lifecycle import (
+            ACTIVE_REOPEN_TYPES,
+            active_retender_after_award_stage,
+            compute_project_stage,
+            effective_member_type,
+            member_order_dt,
+            valid_pub_dt,
+        )
+        from .projects import _active_round_members_for, _is_pure_ancillary_title
+
+        ord_main = [
+            m for m in eligible_facts if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
+        ] or eligible_facts
+        r_idx, r_mems = _active_round_members_for(ord_main)
+        r_main = [
+            m for m in r_mems if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
+        ] or r_mems
+        cand_stage = compute_project_stage(r_main, has_prior_round=(r_idx > 0))
+        if cand_stage not in ("announced", "amended"):
+            cand_stage = active_retender_after_award_stage(ord_main)
+        if cand_stage in ("announced", "amended"):
+            max_aw_dt = max(
+                (
+                    dt
+                    for m in ord_main
+                    if effective_member_type(m) in ("award", "contract")
+                    and (dt := (valid_pub_dt(m) or member_order_dt(m))) is not None
+                ),
+                default=None,
+            )
+            has_later_tender = max_aw_dt is not None and any(
+                effective_member_type(m) in ACTIVE_REOPEN_TYPES
+                and (dt := (valid_pub_dt(m) or member_order_dt(m))) is not None
+                and dt > max_aw_dt
+                for m in ord_main
+            )
+            if has_later_tender:
+                reopened_stage = cand_stage
+
+    resolved = apply_reduced_project_to_award_lines(
+        reduced,
+        raw_lines,
+        excluded_sources=eff_excluded,
+        reopened_stage=reopened_stage,
+    )
     by_lid = {r["line_id"]: r for r in raw_lines}
 
     lids: list[str] = []
@@ -459,6 +518,7 @@ def recompute_cluster_award_lines(
         {"cid": cluster_id, "rule_ver": PROJECTION_RULE_VER},
     )
     if ledger_records:
+        effective_stage = reopened_stage or reduced.stage
         conn.execute(
             text("""
                 UPDATE dom_project_clusters
@@ -466,7 +526,7 @@ def recompute_cluster_award_lines(
                 WHERE cluster_id = :cid
                   AND cluster_stage IS DISTINCT FROM :stg
             """),
-            {"cid": cluster_id, "stg": reduced.stage},
+            {"cid": cluster_id, "stg": effective_stage},
         )
         conn.execute(
             text("""
@@ -477,7 +537,7 @@ def recompute_cluster_award_lines(
                   AND c.fact_id = m.fact_id
                   AND c.project_stage IS DISTINCT FROM :stg
             """),
-            {"cid": cluster_id, "stg": reduced.stage},
+            {"cid": cluster_id, "stg": effective_stage},
         )
         conn.execute(
             text("""
@@ -486,7 +546,7 @@ def recompute_cluster_award_lines(
                 WHERE cluster_id = :cid
                   AND project_stage IS DISTINCT FROM :stg
             """),
-            {"cid": cluster_id, "stg": reduced.stage},
+            {"cid": cluster_id, "stg": effective_stage},
         )
         conn.execute(
             text("""
