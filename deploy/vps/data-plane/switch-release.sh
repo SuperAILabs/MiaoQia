@@ -1,13 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 1 ]]; then
-  echo "usage: $0 <release-sha-or-dir>" >&2
+KEEP_PAUSED=0
+ARG=""
+for tok in "$@"; do
+  case "$tok" in
+    --keep-collectors-paused)
+      KEEP_PAUSED=1
+      ;;
+    --*)
+      echo "unknown flag: $tok" >&2
+      echo "usage: $0 [--keep-collectors-paused] <release-sha-or-dir>" >&2
+      exit 2
+      ;;
+    *)
+      if [[ -n "$ARG" ]]; then
+        echo "usage: $0 [--keep-collectors-paused] <release-sha-or-dir>" >&2
+        exit 2
+      fi
+      ARG="$tok"
+      ;;
+  esac
+done
+
+if [[ -z "$ARG" ]]; then
+  echo "usage: $0 [--keep-collectors-paused] <release-sha-or-dir>" >&2
   exit 2
 fi
 
+if [[ -f /etc/miaoqia/collectors.paused ]]; then
+  KEEP_PAUSED=1
+fi
+
 BASE_DIR="/opt/miaoqia-data-plane"
-ARG="$1"
 if [[ "$ARG" = /* ]]; then
   TARGET="$ARG"
 else
@@ -53,31 +78,57 @@ ln -sfn "$TARGET" "$TMP_LINK"
 mv -Tf "$TMP_LINK" "${BASE_DIR}/current"
 echo "switched ${BASE_DIR}/current -> $(readlink -f "${BASE_DIR}/current")"
 
-UNITS=(
+CORE_UNITS=(
   "miaoqia-dev-data@acq-admin.service"
   "miaoqia-dev-data@data-api.service"
   "miaoqia-dev-data@data-consumer.service"
   "miaoqia-dev-data@outbox-relay.service"
   "miaoqia-dev-data@public-search-consumer.service"
-  "miaoqia-dev-data@acq-scheduler.service"
-  "miaoqia-dev-data@acq-fetcher.service"
   "miaoqia-public-search-export.service"
   "miaoqia-public-search-workflow-worker.service"
   "miaoqia-public-search-api.service"
   "miaoqia-platform-consumer.service"
   "miaoqia-platform-api.service"
 )
+COLLECTOR_UNITS=(
+  "miaoqia-dev-data@acq-scheduler.service"
+  "miaoqia-dev-data@acq-fetcher.service"
+)
 
-for unit in "${UNITS[@]}"; do
+for unit in "${CORE_UNITS[@]}"; do
   echo "restarting ${unit}..."
   systemctl restart "$unit"
+  if [[ "$unit" == "miaoqia-public-search-export.service" ]]; then
+    echo "waiting for ${unit} readiness..."
+    for _ in 1 2 3 4 5; do
+      if systemctl is-active --quiet "$unit"; then
+        sleep 1
+        break
+      fi
+      sleep 1
+    done
+    sleep 2
+  fi
 done
 
-systemctl start miaoqia-data-cleaner.timer 2>/dev/null || true
+if [[ "$KEEP_PAUSED" -eq 1 ]]; then
+  echo "COLLECTORS_KEPT_PAUSED=1"
+  systemctl stop miaoqia-dev-data@acq-scheduler.service 2>/dev/null || true
+  systemctl stop miaoqia-dev-data@acq-fetcher.service 2>/dev/null || true
+  systemctl stop miaoqia-data-cleaner.timer 2>/dev/null || true
+  VERIFY_UNITS=("${CORE_UNITS[@]}")
+else
+  for unit in "${COLLECTOR_UNITS[@]}"; do
+    echo "restarting ${unit}..."
+    systemctl restart "$unit"
+  done
+  systemctl start miaoqia-data-cleaner.timer 2>/dev/null || true
+  VERIFY_UNITS=("${CORE_UNITS[@]}" "${COLLECTOR_UNITS[@]}")
+fi
 
 EXPECTED_CWD="${TARGET}/src"
 FAILED=0
-for unit in "${UNITS[@]}"; do
+for unit in "${VERIFY_UNITS[@]}"; do
   state="$(systemctl is-active "$unit" || true)"
   if [[ "$state" != "active" ]]; then
     echo "FAIL: ${unit} state=${state}" >&2

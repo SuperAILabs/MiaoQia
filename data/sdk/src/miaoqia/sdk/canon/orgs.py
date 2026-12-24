@@ -633,6 +633,102 @@ def has_real_org_suffix(text: str | None) -> bool:
     return bool(c.real_org_suffix_re.search(text.strip()) or c.entity_end_re.search(text.strip()))
 
 
+_COUNTRY_BRAND_ORIGINS = frozenset({
+    "中国", "美国", "德国", "日本", "法国", "英国", "瑞士", "瑞典", "荷兰",
+    "韩国", "意大利", "丹麦", "芬兰", "加拿大", "澳大利亚", "以色列", "国产", "进口", "合资",
+})
+_BAD_ORG_PREFIXES = (
+    "对项目", "就项目", "关于项目", "针对项目", "本项目", "该项目",
+    "本标段", "该标段", "对", "就", "关于", "针对", "向",
+)
+_ASCII_ORG_SUFFIX_TOKENS = frozenset({
+    "inc", "ltd", "limited", "corp", "corporation", "llc", "gmbh", "ag",
+    "co", "group", "press", "university", "institute", "hospital", "bank",
+    "systems", "technologies", "healthcare", "medical",
+})
+
+
+def _is_country_brand_slash(s: str) -> bool:
+    sep = "/" if "/" in s else ("／" if "／" in s else "")
+    if not sep:
+        return False
+    parts = s.split(sep)
+    if len(parts) != 2:
+        return False
+    left, right = parts[0].strip(), parts[1].strip()
+    if left not in _COUNTRY_BRAND_ORIGINS:
+        return False
+    if not (2 <= len(right) <= 12):
+        return False
+    return all(_is_cjk(ch) or (ch.isascii() and ch.isalnum()) for ch in right)
+
+
+def _has_embedded_code(s: str) -> bool:
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch.isascii() and (ch.isalnum() or ch in ("-", "_")):
+            j = i
+            has_digit = False
+            while j < n and s[j].isascii() and (s[j].isalnum() or s[j] in ("-", "_")):
+                if s[j].isdigit():
+                    has_digit = True
+                j += 1
+            if s[i].isalpha() and (j - i) >= 8 and has_digit:
+                return True
+            i = j
+        else:
+            i += 1
+    return False
+
+
+def _has_ascii_org_suffix_token(s: str) -> bool:
+    if not s.isascii():
+        return False
+    for raw_tok in s.lower().split():
+        tok = raw_tok.strip(".,;:()[]{}\"'")
+        if tok in _ASCII_ORG_SUFFIX_TOKENS:
+            return True
+    return False
+
+
+def is_valid_org(name: str | None, *, uscc: str | None = None) -> bool:
+    """Positive structural organization validator (zero new regexes)."""
+    if not isinstance(name, str) or not name.strip():
+        return False
+    raw = name.strip()
+    if _is_country_brand_slash(raw):
+        return False
+    cleaned = _clean_org_surface(raw)
+    if not cleaned:
+        return False
+    if _is_country_brand_slash(cleaned):
+        return False
+    has_suffix = has_real_org_suffix(cleaned)
+    if cleaned.startswith(_BAD_ORG_PREFIXES) and not has_suffix:
+        return False
+    if _has_embedded_code(cleaned) and not has_suffix:
+        return False
+    if ("/" in cleaned or "／" in cleaned) and not has_suffix:
+        return False
+    if is_junk_org(cleaned):
+        return False
+    if isinstance(uscc, str) and is_plausible_uscc(uscc, require_checksum=True):
+        return True
+    if has_suffix:
+        return True
+    if _VALID_SHORT_PUBLIC_ORG_END_RE.search(cleaned):
+        return True
+    c = _compiled()
+    low = cleaned.lower()
+    if low in c.alias_groups_by_key or low in c.write_alias_map:
+        return True
+    if _has_ascii_org_suffix_token(cleaned):
+        return True
+    return False
+
+
 def clean_org_name(raw: str | None) -> str:
     """Clean and normalize an organization name with unified halfwidth parentheses; returns '' if junk."""
     if not isinstance(raw, str):

@@ -707,6 +707,9 @@ def _verify_org(
             else:
                 org_obj["uscc"] = uscc_span.text
                 org_obj["uscc_prov"] = ctx.prov(uscc_span, confidence=confidence, method="model")
+    if not _canon.is_valid_org(span.text, uscc=org_obj.get("uscc")):
+        _warn(warnings, "UNVERIFIED_MODEL_ORG", field_path, f"模型候选组织名未通过结构化实体校验，已忽略：{span.text!r}")
+        return None
     return org_obj
 
 
@@ -1677,8 +1680,15 @@ def verify_model_extraction(
             if isinstance(base_fact.get("title"), dict)
             else ""
         )
+        base_has_bid_results = any(
+            isinstance(lt, dict) and lt.get("bid_results")
+            for lt in (base_fact.get("lots") or ())
+        )
         if (
-            notice_type in ("amendment", "clarification", "tender")
+            (
+                notice_type in ("amendment", "clarification", "tender")
+                or (notice_type == "award" and not base_has_bid_results and not base_fact.get("result_details_pending"))
+            )
             and cand_nt in ("termination", "failure")
             and (body_term is not None or any(c in base_title_txt for c in _TERMINATION_OR_FAILURE_TITLE_CUES))
         ):
@@ -1810,7 +1820,7 @@ def verify_model_extraction(
             _hint_block(candidate, field_name),
             f"/{field_name}", confidence, warnings,
             allow_unit_price=False,
-            reject_total_investment=(field_name == "budget"),
+            reject_total_investment=True,
             reject_agency_fee=(field_name == "award_amount"),
             target_lot_key=(target_lot_key if field_name == "budget" else None),
         )) is not None:
@@ -1821,6 +1831,7 @@ def verify_model_extraction(
         doc, max_price_scratch, candidate.get("max_price_quote"),
         _hint_block(candidate, "max_price"),
         "/max_price", confidence, warnings, allow_unit_price=False,
+        reject_total_investment=True,
         target_lot_key=target_lot_key,
     )) is not None:
         if _is_implausible_unit_max_price(mp_money, fact.get("budget")):
@@ -2062,6 +2073,12 @@ def verify_model_extraction(
             ending_reason = staged.text(body_term[1], confidence=confidence, method="model")
         if ending_reason is not None:
             ending_sec["reason"] = ending_reason
+            if "废标" in str(ending_reason.get("value") or "") or (body_term is not None and body_term[0] == "voided"):
+                ending_sec["ending_type"] = "voided"
+                fact["notice_type"] = "failure"
+        elif body_term is not None and body_term[0] == "voided":
+            ending_sec["ending_type"] = "voided"
+            fact["notice_type"] = "failure"
         fact["ending"] = ending_sec
     if not enrichment_mode and notice_type == "acceptance" and "acceptance" not in fact and "title" in fact:
         fact["acceptance"] = {"id": staged.new_id("acc", fact["title"]["value"])}
@@ -2203,6 +2220,7 @@ def verify_model_extraction(
             if (lot_mp := _verify_money(
                 doc, lot_mp_scratch, raw_lot.get("max_price_quote"), _hint_block(raw_lot, "max_price"),
                 f"{lot_path}/max_price", confidence, warnings, allow_unit_price=False,
+                reject_total_investment=True,
             )) is not None:
                 if _is_implausible_unit_max_price(lot_mp, lot_obj.get("budget") or fact.get("budget")):
                     _warn(warnings, "UNVERIFIED_MODEL_UNIT_PRICE", f"{lot_path}/max_price",

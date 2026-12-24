@@ -14,7 +14,7 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from miaoqia.sdk import Document, ExtractionContext
-from miaoqia.sdk.canon import clean_org_name, is_junk_org
+from miaoqia.sdk.canon import clean_org_name, is_junk_org, is_plausible_uscc, is_valid_org
 from miaoqia.sdk.canon.brands import is_junk_brand as _canon_is_junk_brand
 from miaoqia.sdk.canon.amount_policy import is_macro_total_investment_context
 from miaoqia.sdk.extraction import _ulid_like
@@ -1136,12 +1136,20 @@ def diagnose_ambiguities(doc: Document, rule_fact: Mapping[str, Any]) -> list[st
         if all(v is not None for v in lm_vals):
             eff_mp = sum((v for v in lm_vals if v is not None), Decimal(0))
     lot_mp_violation = any(
-        NoticeInvariantSpec.check_max_price_vs_budget(_has_cny_money(lt.get("budget")), _has_cny_money(lt.get("max_price"))) is not None
+        NoticeInvariantSpec.check_max_price_vs_budget(
+            _has_cny_money(lt.get("budget")),
+            _has_cny_money(lt.get("max_price")),
+            ratio_limit=NoticeInvariantSpec.STRICT_MAX_PRICE_BUDGET_RATIO,
+        ) is not None
         for lt in lots
     )
     amount_text = f"{title}\n{doc_text}"
     if (
-        NoticeInvariantSpec.check_max_price_vs_budget(eff_bgt, eff_mp) is not None
+        NoticeInvariantSpec.check_max_price_vs_budget(
+            eff_bgt,
+            eff_mp,
+            ratio_limit=NoticeInvariantSpec.STRICT_MAX_PRICE_BUDGET_RATIO,
+        ) is not None
         or lot_mp_violation
         or any(tok in amount_text for tok in ("总投资", "特许经营", "PPP"))
     ):
@@ -1452,7 +1460,9 @@ def verify_amount_lot_micro(
     eff_bgt = _has_cny_money(candidate_budget) or _eff_fact_budget(rule_fact)
     eff_mp = _has_cny_money(candidate_max_price)
     if candidate_max_price is not None:
-        mp_err = NoticeInvariantSpec.check_max_price_vs_budget(eff_bgt, eff_mp)
+        mp_err = NoticeInvariantSpec.check_max_price_vs_budget(
+            eff_bgt, eff_mp, ratio_limit=NoticeInvariantSpec.STRICT_MAX_PRICE_BUDGET_RATIO,
+        )
         if mp_err is not None:
             repairs.append(f"dropped_overlay_max_price:{mp_err}")
             candidate_max_price = None
@@ -1746,7 +1756,9 @@ def verify_header_gap_micro(
                 if m_obj is not None and ev_id is not None:
                     eff_bgt = _has_cny_money(overlay.get("budget")) or _eff_fact_budget(rule_fact)
                     eff_mp = _has_cny_money(m_obj)
-                    mp_err = NoticeInvariantSpec.check_max_price_vs_budget(eff_bgt, eff_mp)
+                    mp_err = NoticeInvariantSpec.check_max_price_vs_budget(
+                        eff_bgt, eff_mp, ratio_limit=NoticeInvariantSpec.STRICT_MAX_PRICE_BUDGET_RATIO,
+                    )
                     if mp_err is not None:
                         repairs.append(f"rejected_header_max_price:{mp_err}")
                     else:
@@ -1868,15 +1880,20 @@ class ProcurementEnrichmentCleaner:
         """Return `'tier_a'` (strictly authoritative source) or `'tier_c'` (heuristic/ambiguous/missing)."""
         if field_value is None:
             return "tier_c"
+        amb = set(ambiguities)
         if isinstance(field_value, Mapping):
             prov = field_value.get("prov")
             if isinstance(prov, Mapping) and prov.get("source_tier") in _TIER_A_SOURCE_TIERS:
                 return "tier_a"
-        amb = set(ambiguities)
-        if field_name in ("project_code", "notice_code", "published_at") and isinstance(field_value, Mapping):
-            prov = field_value.get("prov")
-            if isinstance(prov, Mapping) and prov.get("method") == "rule":
-                return "tier_a"
+            if field_name in ("buyer", "agency", "project_owner", "single_source_supplier"):
+                uscc = field_value.get("uscc")
+                uscc_prov = field_value.get("uscc_prov")
+                if (
+                    isinstance(uscc, str)
+                    and is_plausible_uscc(uscc, require_checksum=True)
+                    and isinstance(uscc_prov, Mapping)
+                ):
+                    return "tier_a"
         if field_name == "buyer" and isinstance(field_value, Mapping):
             prov = field_value.get("prov")
             bn = str(field_value.get("name_raw") or "")
@@ -1884,23 +1901,18 @@ class ProcurementEnrichmentCleaner:
                 isinstance(prov, Mapping)
                 and prov.get("method") == "rule"
                 and "AMBIGUOUS_ORG_TAIL" not in amb
-                and not any(tok in bn for tok in _ORG_TAIL_NOISE_TOKENS)
+                and bn
+                and not _is_corrupt_rule_org_name(bn)
+                and is_valid_org(bn)
             ):
                 return "tier_a"
             return "tier_c"
-        if field_name in ("budget", "max_price", "award_amount") and isinstance(field_value, Mapping):
-            prov = field_value.get("prov")
-            if (
-                isinstance(prov, Mapping)
-                and prov.get("method") == "rule"
-                and _has_cny_money(field_value) is not None
-                and "AMBIGUOUS_AMOUNT_SCOPE" not in amb
-                and "AMBIGUOUS_LOT_OUTCOME" not in amb
-            ):
-                return "tier_a"
-            return "tier_c"
-        if field_name == "lots" and isinstance(field_value, list) and field_value:
-            return "tier_c" if "AMBIGUOUS_LOT_OUTCOME" in amb else "tier_a"
+        if field_name == "subject_categories" and isinstance(field_value, list):
+            for sc in field_value:
+                if isinstance(sc, Mapping):
+                    prov = sc.get("prov")
+                    if isinstance(prov, Mapping) and prov.get("source_tier") == "official_catalog_code":
+                        return "tier_a"
         return "tier_c"
 
     def _apply_sku_details_overlay(
@@ -2275,11 +2287,23 @@ class ProcurementEnrichmentCleaner:
         llm_nt = str(full_fact.get("notice_type") or "").strip()
 
         # 1. Notice type upgrade (termination/failure/amendment/clarification)
+        has_bid_results = any(
+            isinstance(lt, Mapping) and lt.get("bid_results")
+            for lt in (composed.get("lots") or ())
+        )
         if llm_nt and llm_nt != nt:
-            if nt in ("amendment", "clarification", "tender") and llm_nt in ("termination", "failure") and isinstance(full_fact.get("ending"), Mapping):
+            if (
+                (
+                    nt in ("amendment", "clarification", "tender")
+                    or (nt == "award" and not has_bid_results and not composed.get("result_details_pending"))
+                )
+                and llm_nt in ("termination", "failure")
+                and isinstance(full_fact.get("ending"), Mapping)
+            ):
                 composed["notice_type"] = llm_nt
                 composed["ending"] = copy.deepcopy(dict(full_fact["ending"]))
                 composed.pop("amendment", None)
+                composed.pop("award_amount", None)
                 nt = llm_nt
                 applied.append("notice_type")
             elif nt == "tender" and llm_nt in ("amendment", "clarification") and isinstance(full_fact.get("amendment"), Mapping):
@@ -2326,33 +2350,18 @@ class ProcurementEnrichmentCleaner:
                     if cur_pc and not _is_corrupt_rule_project_code(cur_pc) and self.field_tier(fname, cur_val, ambiguities=ambiguities) == "tier_a":
                         blocked_tier_a.append(fname)
                         continue
-                elif fname == "location" and isinstance(cur_val, Mapping) and str(cur_val.get("code") or "").strip():
-                    if self.field_tier(fname, cur_val, ambiguities=ambiguities) == "tier_a":
-                        blocked_tier_a.append(fname)
-                        continue
-                elif fname in ("budget", "max_price", "award_amount"):
-                    if self.field_tier(fname, cur_val, ambiguities=ambiguities) == "tier_a":
-                        blocked_tier_a.append(fname)
-                        continue
                 elif self.field_tier(fname, cur_val, ambiguities=ambiguities) == "tier_a":
                     blocked_tier_a.append(fname)
-                    continue
-                # Non-empty Tier-C scalar: let verified full-LLM upgrade procurement_category/trading_system/method
-                # or ambiguous money/junk project_code; otherwise fill empty slots.
-                should_replace = (
-                    fname in ("procurement_category", "trading_system", "method")
-                    or (fname in ("budget", "max_price", "award_amount") and "AMBIGUOUS_AMOUNT_SCOPE" in amb)
-                    or (fname == "project_code" and isinstance(cur_val, Mapping) and _is_corrupt_rule_project_code(str(cur_val.get("value") or "")))
-                )
-                if not should_replace:
                     continue
             composed[fname] = copy.deepcopy(full_fact[fname])
             applied.append(fname)
 
-        # 3. Organizations (+ USCC enrichment on matching org)
+        # 3. Organizations (+ positive structural validator & USCC enrichment on matching org)
         for org_field in ("buyer", "agency", "project_owner", "single_source_supplier"):
             l_org = full_fact.get(org_field)
             if not isinstance(l_org, Mapping) or not l_org.get("name_raw"):
+                continue
+            if not is_valid_org(str(l_org.get("name_raw") or ""), uscc=l_org.get("uscc")):
                 continue
             c_org = composed.get(org_field)
             if c_org is None:
@@ -2361,17 +2370,21 @@ class ProcurementEnrichmentCleaner:
                 continue
             if isinstance(c_org, dict):
                 c_name = str(c_org.get("name_raw") or "")
-                is_bad = _is_corrupt_rule_org_name(c_name)
+                is_bad = _is_corrupt_rule_org_name(c_name) or not is_valid_org(c_name, uscc=c_org.get("uscc"))
                 if is_bad or (org_field == "buyer" and "AMBIGUOUS_ORG_TAIL" in amb):
                     composed[org_field] = copy.deepcopy(dict(l_org))
                     applied.append(org_field)
-                elif "uscc" not in c_org and "uscc" in l_org and "uscc_prov" in l_org:
-                    if clean_org_name(c_name) == clean_org_name(str(l_org.get("name_raw") or "")):
-                        c_org["uscc"] = l_org["uscc"]
-                        c_org["uscc_prov"] = copy.deepcopy(l_org["uscc_prov"])
-                        applied.append(f"{org_field}.uscc")
+                elif self.field_tier(org_field, c_org, ambiguities=ambiguities) == "tier_a":
+                    if "uscc" not in c_org and "uscc" in l_org and "uscc_prov" in l_org:
+                        if clean_org_name(c_name) == clean_org_name(str(l_org.get("name_raw") or "")):
+                            c_org["uscc"] = l_org["uscc"]
+                            c_org["uscc_prov"] = copy.deepcopy(l_org["uscc_prov"])
+                            applied.append(f"{org_field}.uscc")
+                    else:
+                        blocked_tier_a.append(org_field)
                 else:
-                    blocked_tier_a.append(org_field)
+                    composed[org_field] = copy.deepcopy(dict(l_org))
+                    applied.append(org_field)
 
         # 4. Subject categories: protect Tier-A official catalog codes; otherwise adopt pure-invariant LLM categories.
         llm_cats = full_fact.get("subject_categories")
@@ -2756,6 +2769,10 @@ class ProcurementEnrichmentCleaner:
             if field_name == "project_code" and _fact_has_project_code(composed):
                 blocked_tier_a.append(field_name)
                 continue
+            if field_name in ("budget", "max_price", "award_amount") and cur_val is not None:
+                if not (isinstance(ov_val, Mapping) and isinstance(ov_val.get("prov"), Mapping)):
+                    blocked_tier_a.append(field_name)
+                    continue
             if field_name == "budget" and _fact_has_budget(composed):
                 tier_cur = self.field_tier(field_name, cur_val, ambiguities=ambiguities)
                 if cur_val is not None and tier_cur == "tier_a":

@@ -48,6 +48,13 @@ _SERVICE_CONTRACT_SUFFIXES = (
 )
 
 
+_GENERIC_HW_SPEC_TOKENS_UPPER = (
+    "千兆电口", "万兆光口", "电口", "光口", "NVME", "RDIMM", "UDIMM",
+    "DDR4", "DDR5", "DDR3", "U.2", "M.2", "SATA", "SAS", "SFP+",
+    "QSFP", "PCIE", "RAID", "千兆网口", "万兆网口", "内存条", "固态硬盘", "机械硬盘",
+)
+
+
 def is_valid_model_or_spec(raw: str | None, *, is_model: bool) -> bool:
     """Return True when raw text looks like a concrete SKU model/spec rather than construction prose or boilerplate."""
     txt = re.sub(r"\s+", " ", raw or "").strip()
@@ -72,6 +79,12 @@ def is_valid_model_or_spec(raw: str | None, *, is_model: bool) -> bool:
         return False
     if _CONSTRUCTION_OR_SERVICE_PROSE_RE.search(txt):
         return False
+    if is_model:
+        txt_upper = txt.upper()
+        if any(tok in txt_upper for tok in _GENERIC_HW_SPEC_TOKENS_UPPER):
+            return False
+        if txt.count(",") + txt.count("，") + txt.count(";") + txt.count("；") >= 2:
+            return False
     if len(txt) > 14 and not _ASCII_ALNUM_RE.search(txt):
         return False
     return True

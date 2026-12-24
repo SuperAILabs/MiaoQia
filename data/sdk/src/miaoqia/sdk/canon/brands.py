@@ -276,21 +276,60 @@ def is_junk_brand(raw: str | None, *, is_medical: bool = False) -> bool:
     return classify_brand(raw, is_medical=is_medical).tier == "B"
 
 
+_CJK_BRAND_VALID_NEXT_CHARS = frozenset(
+    "医疗生物医用电子科技仪器设备器械系统软件信息智能股份有限公集团中国北京上海深圳广州原装进口国产"
+    "牌等系款型全自便多多彩超监呼麻生血心除输注灯床台机镜泵车柜箱板屏线探耗试网光电声波热冷气液药检"
+    "测分析成像扫描打印复印传存算云安防摄录控服务交换路由终端显示笔记本专用通新老高低中大小重轻单双三四"
+    "五六八十数字模拟便携移动固定立卧壁挂无有配套附件主副标准及或与和的之为是在含带共约至到品名厂家商产"
+    "供应经销代理售后维修保养升级改造调培科北上深广华东南西磁"
+    "手精核空净消灭内腹胃肠眼牙口骨急护发变微激红紫投音视会办平一门停道冰烘洗锅燃厨餐家表阀管缆杆"
+    "幕墙材料剂片膜纸卡锁船具租列版类式级架桌椅垫罩头刀剪钳针枪粉胶油鲲昇脑肺肝肾免凝尿痰妇产儿软硬"
+    "设智信康"
+)
+_CJK_BRAND_CORP_TAIL_STARTS = (
+    "科技", "电子", "生物", "医疗", "器械", "有限", "股份", "信息", "智能", "健康",
+    "设备", "仪器", "实业", "商贸", "贸易", "建设", "工程", "发展", "投资", "集团",
+    "公司", "医药", "诊断", "技术",
+)
+_CJK_BRAND_CORP_PREFIX_ALLOW = (
+    "医疗", "生物", "医用", "电子", "科技", "仪器", "设备", "器械", "系统", "软件",
+    "信息", "智能", "股份", "有限", "公司", "集团", "中国", "北京", "上海", "深圳",
+    "广州", "原装", "进口", "国产", "临床", "诊断", "生命", "健康", "医学", "数字",
+    "智慧", "网络", "通讯", "通信", "能源", "技术", "康复",
+)
+
+
+def _is_cjk_char(ch: str) -> bool:
+    return "\u4e00" <= ch <= "\u9fff"
+
+
 def _alias_matches_with_boundaries(hay: str, hay_low: str, alias: str) -> bool:
     if not alias:
         return False
     alias_low = alias.lower()
-    need_left = _is_ascii_alnum(alias_low[0])
-    need_right = _is_ascii_alnum(alias_low[-1])
-    pos = 0
     alen = len(alias_low)
     hlen = len(hay_low)
+    need_left = _is_ascii_alnum(alias_low[0])
+    need_right = _is_ascii_alnum(alias_low[-1])
+    is_two_char_cjk = (alen == 2 and _is_cjk_char(alias_low[0]) and _is_cjk_char(alias_low[1]))
+    pos = 0
     while True:
         idx = hay_low.find(alias_low, pos)
         if idx < 0:
             return False
         ok_left = (not need_left) or idx == 0 or (not _is_ascii_alnum(hay_low[idx - 1]))
         ok_right = (not need_right) or (idx + alen == hlen) or (not _is_ascii_alnum(hay_low[idx + alen]))
+        if ok_left and ok_right and is_two_char_cjk:
+            end = idx + alen
+            if end < hlen and _is_cjk_char(hay_low[end]):
+                nxt = hay_low[end]
+                if nxt not in _CJK_BRAND_VALID_NEXT_CHARS:
+                    ok_right = False
+                else:
+                    rem = hay_low[end:]
+                    if len(rem) >= 3 and rem[1:3] in _CJK_BRAND_CORP_TAIL_STARTS:
+                        if not rem.startswith(_CJK_BRAND_CORP_PREFIX_ALLOW):
+                            ok_right = False
         if ok_left and ok_right:
             return True
         pos = idx + 1

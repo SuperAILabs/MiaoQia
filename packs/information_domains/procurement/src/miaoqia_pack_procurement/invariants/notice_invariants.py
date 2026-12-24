@@ -15,8 +15,54 @@ from miaoqia.sdk.extraction import verify_quote_span as _sdk_verify_quote_span
 from miaoqia.sdk.zh import parse_strict_grouped_decimal
 
 _MAX_PRICE_BUDGET_RATIO = Decimal("1.2")
+STRICT_MAX_PRICE_BUDGET_RATIO = Decimal("1.05")
 _WAN_SCALE_LO = Decimal("9000")
 _WAN_SCALE_HI = Decimal("11000")
+
+
+def _money_ctx_is_macro_total_investment(
+    doc: Document,
+    evidence_pool: Mapping[str, Mapping[str, Any]],
+    money_obj: Mapping[str, Any],
+) -> bool:
+    """Symmetrically check if a money object's raw text or evidence span context is macro total investment."""
+    from miaoqia.sdk.canon.amount_policy import is_macro_total_investment_context
+
+    raw = str(money_obj.get("raw") or "")
+    if raw and is_macro_total_investment_context("", "", raw):
+        return True
+    prov = money_obj.get("prov")
+    if not isinstance(prov, Mapping):
+        return False
+    ev_ref = prov.get("evidence_ref")
+    if not ev_ref or ev_ref not in evidence_pool:
+        return False
+    loc = evidence_pool[ev_ref].get("locator") or {}
+    b_idx = loc.get("block")
+    if not isinstance(b_idx, int) or not (0 <= b_idx < len(doc.blocks)):
+        return False
+    blk = doc.blocks[b_idx]
+    pre = ""
+    if blk.get("kind") == "table":
+        r_idx, c_idx = loc.get("row"), loc.get("col")
+        rows = blk.get("rows") or []
+        parts: list[str] = []
+        if isinstance(r_idx, int) and isinstance(c_idx, int) and 0 <= r_idx < len(rows):
+            for c in range(max(0, c_idx - 2), c_idx):
+                if c < len(rows[r_idx]):
+                    t = rows[r_idx][c].get("text")
+                    if isinstance(t, str):
+                        parts.append(t.strip())
+            if 0 <= c_idx < len(rows[r_idx]):
+                ct = rows[r_idx][c_idx].get("text") or ""
+                cs = int(loc.get("char_start") or 0)
+                parts.append(ct[max(0, cs - 60) : cs])
+        pre = " ".join(parts)
+    else:
+        txt = str(blk.get("text") or "")
+        cs = int(loc.get("char_start") or 0)
+        pre = txt[max(0, cs - 60) : cs]
+    return is_macro_total_investment_context("", pre, raw)
 
 
 def _cny_money_decimal(obj: object) -> Decimal | None:
@@ -43,6 +89,8 @@ class NoticeInvariantResult:
 
 class NoticeInvariantSpec:
     """Single source of truth for verbatim grounding, table-row locality, and money algebra."""
+
+    STRICT_MAX_PRICE_BUDGET_RATIO = STRICT_MAX_PRICE_BUDGET_RATIO
 
     @staticmethod
     def verify_quote_span(
@@ -142,11 +190,31 @@ class NoticeInvariantSpec:
         cls,
         fact: dict[str, Any],
         *,
-        ratio_limit: Decimal = _MAX_PRICE_BUDGET_RATIO,
+        ratio_limit: Decimal = STRICT_MAX_PRICE_BUDGET_RATIO,
+        doc: Document | None = None,
+        evidence_pool: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> list[str]:
-        """Drop corrupt lot-level and notice-level ``max_price`` values exceeding ``budget * 1.2``."""
+        """Drop macro total-investment leaks (when doc+evidence given) and corrupt max_price exceeding budget * ratio_limit."""
         repairs: list[str] = []
         lots = [lot for lot in (fact.get("lots") or ()) if isinstance(lot, dict)]
+        if doc is not None and evidence_pool is not None:
+            for mk in ("budget", "max_price", "award_amount"):
+                obj = fact.get(mk)
+                if isinstance(obj, Mapping) and _money_ctx_is_macro_total_investment(doc, evidence_pool, obj):
+                    fact.pop(mk, None)
+                    repairs.append(f"dropped_macro_total_investment:{mk}")
+            for idx, lot in enumerate(lots):
+                lk = str(lot.get("lot_key") or idx + 1)
+                for mk in ("budget", "max_price", "estimated_contract_amount"):
+                    obj = lot.get(mk)
+                    if isinstance(obj, Mapping) and _money_ctx_is_macro_total_investment(doc, evidence_pool, obj):
+                        lot.pop(mk, None)
+                        repairs.append(f"dropped_lot_macro_total_investment:{lk}:{mk}")
+                for br in lot.get("bid_results") or ():
+                    if isinstance(br, dict) and isinstance(br.get("price"), Mapping):
+                        if _money_ctx_is_macro_total_investment(doc, evidence_pool, br["price"]):
+                            br.pop("price", None)
+                            repairs.append(f"dropped_bid_result_macro_total_investment:{lk}")
         for idx, lot in enumerate(lots):
             l_bgt = _cny_money_decimal(lot.get("budget"))
             l_mp = _cny_money_decimal(lot.get("max_price"))

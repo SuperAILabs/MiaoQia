@@ -31,7 +31,7 @@ SELF_BUDGET_SCOPE_RE = re.compile(
     r"(?:本次招标|本次采购|本标段|本包|本工程招标|本项目采购|合同估算价|招标控制价|最高投标限价|最高限价|预算金额|采购预算|招标预算)"
 )
 LOT1_OR_UNIT_RAW_RE = re.compile(
-    r"(?:标段[一二三四五六七八九十\d]|包[一二三四五六七八九十\d]|/\s*(?:台|套|件|个|项|次|年|月|天|人|人天|平方米|㎡|米|公里|千米|吨|千克|kg|升|L)|元\s*/)"
+    r"(?:单价|控制单价|最高单价|每台|每套|每件|每项|每人|每月|每年|标段[一二三四五六七八九十\d]|包[一二三四五六七八九十\d]|/\s*(?:台|套|件|个|项|次|年|月|天|人|人天|平方米|㎡|米|公里|千米|吨|千克|kg|升|L)|元\s*/)"
 )
 
 SERVICE_BUDGET_OUTLIER_CNY = Decimal("500000000")
@@ -158,9 +158,12 @@ def should_prefer_max_price(
         return False
     if mp_raw and LOT1_OR_UNIT_RAW_RE.search(mp_raw):
         return False
-    if b_dec > mp_dec * Decimal("1.5"):
+    budget_is_macro = bool(budget_raw and MACRO_TOTAL_INVESTMENT_RE.search(budget_raw))
+    if b_dec > mp_dec * Decimal("10") and not budget_is_macro:
+        return False
+    if budget_is_macro and b_dec > mp_dec * Decimal("1.05"):
         return True
-    if budget_raw and MACRO_TOTAL_INVESTMENT_RE.search(budget_raw) and b_dec > mp_dec * Decimal("1.05"):
+    if b_dec > mp_dec * Decimal("1.5"):
         return True
     if norm_proc_cat == "works" and b_dec > mp_dec * Decimal("1.15"):
         return True

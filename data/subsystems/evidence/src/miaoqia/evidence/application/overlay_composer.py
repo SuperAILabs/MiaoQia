@@ -40,6 +40,7 @@ class ComposedNoticeResult:
     blocked_tier_a_fields: list[str] = field(default_factory=list)
     validation_errors: list[dict[str, Any]] = field(default_factory=list)
     fell_back_to_rule: bool = False
+    isolated_fields: list[str] = field(default_factory=list)
 
 
 def _collect_ev_refs_from_obj(obj: Any) -> set[str]:
@@ -67,6 +68,79 @@ def _overlay_extractor_ref(overlay_ids: Sequence[str]) -> str:
     return f"proc.overlay-v3.{sig}@3.0.0"
 
 
+def _revert_path_from_rule(composed: dict[str, Any], rule_fact: Mapping[str, Any], err_msg: str) -> str | None:
+    """Parse a validate_extraction error message (pure string, zero regexes) and revert ONLY the offending subfield."""
+    msg = err_msg.strip()
+    if msg.startswith("facts/0/"):
+        msg = msg[len("facts/0/"):]
+    elif msg.startswith("/"):
+        msg = msg[1:]
+    end = len(msg)
+    for i, ch in enumerate(msg):
+        if ch in (":", " ", "\t", "\n", "\r"):
+            end = i
+            break
+    raw_path = msg[:end].strip("/")
+    if not raw_path or raw_path.startswith("blocks/") or raw_path.startswith("evidence/"):
+        return None
+    parts = [p for p in raw_path.split("/") if p]
+    if not parts:
+        return None
+    # Validate path characters strictly (ASCII alnum, underscore, hyphen).
+    for seg in parts:
+        if not all(ch.isascii() and (ch.isalnum() or ch in ("_", "-")) for ch in seg):
+            return None
+
+    def _get(root: Any, segs: list[str]) -> tuple[bool, Any]:
+        cur = root
+        for s in segs:
+            if isinstance(cur, dict) and s in cur:
+                cur = cur[s]
+            elif isinstance(cur, list) and s.isdigit() and 0 <= int(s) < len(cur):
+                cur = cur[int(s)]
+            else:
+                return False, None
+        return True, cur
+
+    def _revert_leaf(segs: list[str]) -> bool:
+        if len(segs) == 1:
+            k = segs[0]
+            if k in rule_fact:
+                composed[k] = copy.deepcopy(rule_fact[k])
+            else:
+                composed.pop(k, None)
+            return True
+        ok_p, parent = _get(composed, segs[:-1])
+        if not ok_p:
+            return False
+        leaf = segs[-1]
+        ok_r, r_val = _get(rule_fact, segs)
+        if isinstance(parent, dict):
+            if ok_r:
+                parent[leaf] = copy.deepcopy(r_val)
+            else:
+                parent.pop(leaf, None)
+            return True
+        if isinstance(parent, list) and leaf.isdigit():
+            idx = int(leaf)
+            if 0 <= idx < len(parent):
+                if ok_r:
+                    parent[idx] = copy.deepcopy(r_val)
+                else:
+                    parent.pop(idx)
+                return True
+        return False
+
+    while len(parts) >= 2 and parts[-1] in ("prov", "evidence_ref", "ev_ref"):
+        parts = parts[:-1]
+    if _revert_leaf(parts):
+        return "/" + "/".join(parts)
+    if parts[0] in composed or parts[0] in rule_fact:
+        if _revert_leaf([parts[0]]):
+            return "/" + parts[0]
+    return None
+
+
 def compose(
     doc: Document,
     rule_fact: Mapping[str, Any],
@@ -83,6 +157,8 @@ def compose(
       (domain-specific safety exclusions and ambiguity scoping are delegated to
       ``cleaner_port.apply_overlay``).
     - Tier-C (`rule_heuristic`, ambiguous, or missing) fields are upgraded by verified Tier-B overlays.
+    - Validation failures isolate and revert ONLY the offending subfield(s) up to 8 iterations
+      before falling back to `rule_fact`.
     - Unreferenced `ev_*` entries are pruned so zero orphan refs ever leave compose().
     """
     composed = copy.deepcopy(dict(rule_fact))
@@ -107,6 +183,47 @@ def compose(
         applied.extend(ov_applied)
         blocked_tier_a.extend(ov_blocked)
 
+    isolated: list[str] = []
+    reverted_top: set[str] = set()
+    _FALLBACK_TOP_FIELDS = (
+        "lots", "contract", "budget", "max_price", "award_amount",
+        "buyer", "agency", "project_code", "subject_categories",
+        "decision_brief", "contacts", "amendment",
+    )
+    pruned_ev: dict[str, dict[str, Any]] = {}
+    errors: list[Any] = []
+    for _ in range(8):
+        pruned_ev = _prune_evidence(composed, pool)
+        errors = validate_extraction(doc, [composed], pruned_ev, semantic_validator=cleaner_port.semantic_validator)
+        if not errors:
+            break
+        changed = False
+        for e in errors:
+            err_text = e.get("message") if isinstance(e, Mapping) else str(e)
+            if isinstance(e, Mapping) and isinstance(e.get("path"), str) and e["path"]:
+                err_text = f"{e['path']}: {err_text}"
+            rp = _revert_path_from_rule(composed, rule_fact, str(err_text))
+            if rp is not None:
+                isolated.append(rp)
+                top = rp.strip("/").split("/", 1)[0]
+                if top:
+                    reverted_top.add(top)
+                changed = True
+        if not changed and errors:
+            first_msg = str(errors[0])
+            for fname in _FALLBACK_TOP_FIELDS:
+                if fname in first_msg and (fname in composed or fname in rule_fact) and fname not in reverted_top:
+                    if fname in rule_fact:
+                        composed[fname] = copy.deepcopy(rule_fact[fname])
+                    else:
+                        composed.pop(fname, None)
+                    isolated.append("/" + fname)
+                    reverted_top.add(fname)
+                    changed = True
+                    break
+        if not changed:
+            break
+
     pruned_ev = _prune_evidence(composed, pool)
     errors = validate_extraction(doc, [composed], pruned_ev, semantic_validator=cleaner_port.semantic_validator)
     if errors:
@@ -119,14 +236,20 @@ def compose(
             blocked_tier_a_fields=blocked_tier_a,
             validation_errors=errors,
             fell_back_to_rule=True,
+            isolated_fields=isolated,
         )
+    surviving_applied = [
+        af for af in applied
+        if af.split(".", 1)[0] not in reverted_top
+    ]
     return ComposedNoticeResult(
         composed_fact=composed,
         evidence=pruned_ev,
-        applied_fields=applied,
+        applied_fields=surviving_applied,
         blocked_tier_a_fields=blocked_tier_a,
         validation_errors=[],
         fell_back_to_rule=False,
+        isolated_fields=isolated,
     )
 
 

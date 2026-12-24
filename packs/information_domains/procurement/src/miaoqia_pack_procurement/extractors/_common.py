@@ -65,9 +65,9 @@ UNIT_RATE_INLINE_RE = re.compile(
     re.IGNORECASE,
 )
 BODY_TERMINATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("terminated", re.compile(r"(?:更正|变更)事项\s*[：:]\s*[^\n]{0,40}?(?:终止|废标|流标|作废)|(?:^|\n)\s*[一二三四五六七八九十\d]+[、.．]\s*项目(?:终止|废标|流标)的原因")),
-    ("failed_bid", re.compile(r"(?<!如)(?<!若)有效投标人不足\s*(?:三|3|法定)[^。\n]{0,20}(?:流标|废标|终止)")),
-    ("voided", re.compile(r"(?:做|作)废标处理")),
+    ("terminated", re.compile(r"(?:更正|变更)事项\s*[：:]\s*[^\n]{0,40}?(?:终止|废标|流标|作废)|(?:^|\n)\s*[一二三四五六七八九十\d]+[、.．]\s*(?:项目)?终止(?:的)?(?:原因|理由)\s*[：:]?")),
+    ("failed_bid", re.compile(r"(?<!如)(?<!若)有效投标人不足\s*(?:三|3|法定)[^。\n]{0,20}(?:流标|废标|终止)|(?:^|\n)\s*[一二三四五六七八九十\d]+[、.．]\s*(?:项目)?流标(?:的)?(?:原因|理由)\s*[：:]?")),
+    ("voided", re.compile(r"(?:做|作)废标处理|(?:^|\n)\s*[一二三四五六七八九十\d]+[、.．]\s*(?:项目)?废标(?:的)?(?:原因|理由)\s*[：:]?")),
     ("terminated", re.compile(r"(?<![如若将拟可能])本项目(?:现|已)?(?:研究)?(?:决定)?(?:终止|流标|作废|做?废标处理)")),
 )
 PLACEHOLDER_TEXT = PLACEHOLDER_TEXT
@@ -603,7 +603,7 @@ def has_strong_body_termination(doc: Document) -> tuple[str, Span] | None:
                     if (
                         is_pause_titled
                         and pat is BODY_TERMINATION_PATTERNS[0][1]
-                        and "的原因" in m.group(0)
+                        and ("的原因" in m.group(0) or "理由" in m.group(0))
                         and "更正事项" not in m.group(0)
                         and "变更事项" not in m.group(0)
                     ):

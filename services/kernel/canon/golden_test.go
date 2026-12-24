@@ -50,13 +50,14 @@ type brandExtractCase struct {
 }
 
 type orgCleanCase struct {
-	ID          string   `yaml:"id"`
-	Op          string   `yaml:"op"`
-	Raw         string   `yaml:"raw"`
-	ExpClean    string   `yaml:"exp_clean"`
-	ExpKey      string   `yaml:"exp_key"`
-	ExpJunk     bool     `yaml:"exp_junk"`
-	Expected       []string `yaml:"expected"`
+	ID             string   `yaml:"id"`
+	Op             string   `yaml:"op"`
+	Raw            string   `yaml:"raw"`
+	USCC           string   `yaml:"uscc"`
+	ExpClean       string   `yaml:"exp_clean"`
+	ExpKey         string   `yaml:"exp_key"`
+	ExpJunk        bool     `yaml:"exp_junk"`
+	Expected       any      `yaml:"expected"`
 	ExpContains    []string `yaml:"exp_contains"`
 	ExpNotContains []string `yaml:"exp_not_contains"`
 	ExpExcludes    []string `yaml:"exp_excludes"`
@@ -189,8 +190,9 @@ func TestGoldenSuiteParity(t *testing.T) {
 				t.Errorf("%s: OrgMatchKey(%q) = %q, want %q", c.ID, c.Raw, gotKey, c.ExpKey)
 			}
 		case "split_consortium":
-			if got := SplitConsortiumOrgs(c.Raw); !slices.Equal(got, c.Expected) {
-				t.Errorf("%s: SplitConsortiumOrgs(%q) = %v, want %v", c.ID, c.Raw, got, c.Expected)
+			want := toStringSlice(c.Expected)
+			if got := SplitConsortiumOrgs(c.Raw); !slices.Equal(got, want) {
+				t.Errorf("%s: SplitConsortiumOrgs(%q) = %v, want %v", c.ID, c.Raw, got, want)
 			}
 		case "expand_aliases":
 			got := ExpandOrgAliases(c.Raw)
@@ -213,6 +215,11 @@ func TestGoldenSuiteParity(t *testing.T) {
 			}
 			if !slices.Equal(gotEx, c.ExpExcludes) {
 				t.Errorf("%s: ExpandOrgQuery(%q) excludes = %v, want %v", c.ID, c.Raw, gotEx, c.ExpExcludes)
+			}
+		case "is_valid_org":
+			want, _ := c.Expected.(bool)
+			if got := IsValidOrg(c.Raw, c.USCC); got != want {
+				t.Errorf("%s: IsValidOrg(%q, %q) = %v, want %v", c.ID, c.Raw, c.USCC, got, want)
 			}
 		default:
 			t.Fatalf("unknown org_clean op %q", op)

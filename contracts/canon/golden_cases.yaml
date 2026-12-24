@@ -211,6 +211,12 @@ brand_extract_text:
   - {id: be_031, text: "某医院中科曙光高性能计算集群采购", strong_only: true, medical: true, expected: ["曙光"]}
   - {id: be_032, text: "某项目大金多联机空调设备采购", strong_only: false, medical: false, expected: ["大金"]}
   - {id: be_033, text: "某医院采购卡尔史 托斯腹腔镜系统一台", strong_only: true, medical: true, expected: ["卡尔史托斯"]}
+  - {id: be_034, text: "迈瑞格科技有限公司采购医疗设备", strong_only: false, medical: true, expected: []}
+  - {id: be_035, text: "迈瑞康医疗器械有限公司中标公告", strong_only: false, medical: true, expected: []}
+  - {id: be_036, text: "深圳迈瑞生物医疗电子股份有限公司监护仪", strong_only: false, medical: true, expected: ["迈瑞"]}
+  - {id: be_037, text: "采购迈瑞监护仪及彩超设备一批", strong_only: false, medical: true, expected: ["迈瑞"]}
+  - {id: be_038, text: "某院蔡司手术显微镜采购", strong_only: false, medical: true, expected: ["蔡司"]}
+  - {id: be_039, text: "某单位格力精密空调采购", strong_only: false, medical: false, expected: ["格力"]}
 
 org_clean:
   - {id: oc_001, raw: "中国建筑第三工程局有限公司", exp_clean: "中国建筑第三工程局有限公司", exp_key: "中国建筑第三工程局有限公司", exp_junk: false}
@@ -423,6 +429,17 @@ org_clean:
   - {id: oc_206, raw: "田地区分公司", exp_clean: "", exp_key: "", exp_junk: true}
   - {id: oc_207, raw: "中国电信忠县分公司", exp_clean: "中国电信忠县分公司", exp_key: "中国电信忠县分公司", exp_junk: false}
   - {id: oc_208, raw: "<span style=\"font-weight:normal\">某科技有限公司</span>", exp_clean: "某科技有限公司", exp_key: "某科技有限公司", exp_junk: false}
+  - {id: oc_209, op: is_valid_org, raw: "中国/迈瑞", expected: false}
+  - {id: oc_210, op: is_valid_org, raw: "德国/西门子", expected: false}
+  - {id: oc_211, op: is_valid_org, raw: "对项目2025-XX-001", expected: false}
+  - {id: oc_212, op: is_valid_org, raw: "江阴市新远见", expected: false}
+  - {id: oc_213, op: is_valid_org, raw: "某品牌型号ABC-123456", expected: false}
+  - {id: oc_214, op: is_valid_org, raw: "某市人民医院", expected: true}
+  - {id: oc_215, op: is_valid_org, raw: "合肥一中", expected: true}
+  - {id: oc_216, op: is_valid_org, raw: "中国建筑第三工程局有限公司", expected: true}
+  - {id: oc_217, op: is_valid_org, raw: "中建三局", expected: true}
+  - {id: oc_218, op: is_valid_org, raw: "迈瑞生物医疗电子股份有限公司", expected: true}
+  - {id: oc_219, op: is_valid_org, raw: "深圳迈瑞", uscc: "914403007084678371", expected: true}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}

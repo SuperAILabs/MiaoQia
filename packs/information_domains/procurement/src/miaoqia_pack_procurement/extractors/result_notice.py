@@ -67,6 +67,7 @@ from ._common import (
     extract_published_at,
     find_approval_code_span,
     find_labeled_money,
+    has_strong_body_termination,
     is_unit_rate_price,
     iter_labeled,
     resolve_fallback_location,
@@ -79,6 +80,7 @@ from .awarded_items import (
     item_dedup_key as _item_dedup_key,
 )
 from .notice_title import CANDIDATE, RESULT_MARK, RESULT_SUFFIX, classify_title_text, primary_title
+from .termination_notice import TerminationNoticeExtractor
 from .table_grid import (
     CN_NUM,
     KV_AWARD_PRICE,
@@ -398,13 +400,28 @@ class ResultNoticeExtractor:
         else:
             lots = self._awards(doc, ctx, fact, warnings)
         if not any(lot.get("bid_results") for lot in lots) and not fact.get("result_details_pending"):
-            if self._has_pending_attachment_body(doc):
+            if not candidate and (body_term := has_strong_body_termination(doc)) is not None:
+                reason_span = TerminationNoticeExtractor._reason(doc) or body_term[1]
+                end_nt, end_type = TerminationNoticeExtractor._classify_ending(
+                    title.text, reason_span.text if reason_span is not None else ""
+                )
+                if body_term[0] == "voided":
+                    end_nt, end_type = "failure", "voided"
+                elif end_type == "terminated" and body_term[0] == "failed_bid":
+                    end_nt, end_type = "failure", "failed_bid"
+                fact["notice_type"] = end_nt
+                fact.pop("award_amount", None)
+                ending_obj: dict = {"ending_type": end_type}
+                if reason_span is not None:
+                    ending_obj["reason"] = ctx.text(reason_span, confidence=0.9)
+                fact["ending"] = ending_obj
+            elif self._has_pending_attachment_body(doc):
                 fact["result_details_pending"] = True
                 warnings.append({"code": "RESULT_DETAILS_PENDING", "message": "结果明细仅在附件中，不伪造中标人或候选人"})
         fact["lots"] = lots or [{"lot_key": "1"}]
         if warnings:
             fact["quality"] = {"status": "warning", "warnings": warnings}
-        if not any(lot.get("bid_results") for lot in fact["lots"]) and not fact.get("result_details_pending"):
+        if not any(lot.get("bid_results") for lot in fact["lots"]) and not fact.get("result_details_pending") and not fact.get("ending"):
             res.warnings.append({"code": "NO_RESULT", "message": "未识别任何结果"})
         res.facts.append(fact)
         used_refs = {ref for _, ref in evidence_links([fact])}

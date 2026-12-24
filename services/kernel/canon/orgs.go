@@ -708,6 +708,264 @@ func IsJunkOrg(raw string) bool {
 	return isJunkOrgSurface(cleanOrgSurface(unwrapped))
 }
 
+const (
+	gb32100Alphabet = "0123456789ABCDEFGHJKLMNPQRTUWXY"
+)
+
+var (
+	gb32100Weights = [17]int{1, 3, 9, 27, 19, 26, 16, 17, 20, 29, 25, 13, 8, 24, 10, 30, 28}
+	gb32100AuthPfx = map[string]bool{
+		"11": true, "12": true, "13": true, "19": true,
+		"21": true, "29": true,
+		"31": true, "32": true, "33": true, "34": true, "35": true, "39": true,
+		"41": true, "49": true,
+		"51": true, "52": true, "53": true, "54": true, "55": true, "59": true,
+		"61": true, "62": true, "69": true,
+		"71": true, "72": true, "79": true,
+		"81": true, "89": true,
+		"91": true, "92": true, "93": true,
+		"A1": true, "A9": true,
+		"G1": true,
+		"J1": true,
+		"N1": true, "N2": true, "N3": true, "N9": true,
+		"Y1": true,
+	}
+	gb2260Provs = map[string]bool{
+		"00": true, "10": true,
+		"11": true, "12": true, "13": true, "14": true, "15": true,
+		"21": true, "22": true, "23": true,
+		"31": true, "32": true, "33": true, "34": true, "35": true, "36": true, "37": true,
+		"41": true, "42": true, "43": true, "44": true, "45": true, "46": true,
+		"50": true, "51": true, "52": true, "53": true, "54": true,
+		"61": true, "62": true, "63": true, "64": true, "65": true,
+		"71": true, "81": true, "82": true,
+	}
+	countryBrandOrigins = map[string]bool{
+		"中国": true, "美国": true, "德国": true, "日本": true, "法国": true, "英国": true,
+		"瑞士": true, "瑞典": true, "荷兰": true, "韩国": true, "意大利": true, "丹麦": true,
+		"芬兰": true, "加拿大": true, "澳大利亚": true, "以色列": true, "国产": true, "进口": true, "合资": true,
+	}
+	badOrgPrefixes = []string{
+		"对项目", "就项目", "关于项目", "针对项目", "本项目", "该项目",
+		"本标段", "该标段", "对", "就", "关于", "针对", "向",
+	}
+	asciiOrgSuffixTokens = map[string]bool{
+		"inc": true, "ltd": true, "limited": true, "corp": true, "corporation": true,
+		"llc": true, "gmbh": true, "ag": true, "co": true, "group": true, "press": true,
+		"university": true, "institute": true, "hospital": true, "bank": true,
+		"systems": true, "technologies": true, "healthcare": true, "medical": true,
+	}
+)
+
+func isUSCCKeyChar(b byte) bool {
+	return (b >= '0' && b <= '9') ||
+		(b >= 'A' && b <= 'H') ||
+		b == 'J' ||
+		(b >= 'K' && b <= 'N') ||
+		(b >= 'P' && b <= 'R') ||
+		(b >= 'T' && b <= 'U') ||
+		(b >= 'W' && b <= 'Y')
+}
+
+func isUSCCKeyFormat(u string) bool {
+	if len(u) != 18 {
+		return false
+	}
+	for i := 0; i < 18; i++ {
+		b := u[i]
+		if i >= 2 && i < 8 {
+			if b < '0' || b > '9' {
+				return false
+			}
+		} else if !isUSCCKeyChar(b) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsValidGB32100Checksum verifies the 18th check character per GB 32100-2015 MOD-31 weighted sum.
+func IsValidGB32100Checksum(code string) bool {
+	u := strings.ToUpper(strings.TrimSpace(code))
+	if !isUSCCKeyFormat(u) {
+		return false
+	}
+	total := 0
+	for i := 0; i < 17; i++ {
+		idx := strings.IndexByte(gb32100Alphabet, u[i])
+		if idx < 0 {
+			return false
+		}
+		total += idx * gb32100Weights[i]
+	}
+	expected := gb32100Alphabet[(31-(total%31))%31]
+	return u[17] == expected
+}
+
+// IsPlausibleUSCC validates 18-char USCC structure, authority prefix, province digits, and optional check digit.
+func IsPlausibleUSCC(code string, requireChecksum bool) bool {
+	u := strings.ToUpper(strings.TrimSpace(code))
+	if !isUSCCKeyFormat(u) {
+		return false
+	}
+	if !gb32100AuthPfx[u[:2]] || !gb2260Provs[u[2:4]] {
+		return false
+	}
+	if u[:2] == "62" {
+		allDigits := true
+		for i := 0; i < 18; i++ {
+			if u[i] < '0' || u[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return false
+		}
+	}
+	if requireChecksum && !IsValidGB32100Checksum(u) {
+		return false
+	}
+	return true
+}
+
+// HasRealOrgSuffix returns true iff text ends with a canonical real organization suffix.
+func HasRealOrgSuffix(text string) bool {
+	ensureInit()
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	return orgRealOrgSuffixRe.MatchString(trimmed) || orgEntityEndRe.MatchString(trimmed)
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func isASCIIAlnumDashUnder(b byte) bool {
+	return isASCIIAlpha(b) || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+func isCountryBrandSlash(s string) bool {
+	sep := ""
+	if strings.ContainsRune(s, '/') {
+		sep = "/"
+	} else if strings.ContainsRune(s, '／') {
+		sep = "／"
+	} else {
+		return false
+	}
+	parts := strings.Split(s, sep)
+	if len(parts) != 2 {
+		return false
+	}
+	left := strings.TrimSpace(parts[0])
+	right := strings.TrimSpace(parts[1])
+	if !countryBrandOrigins[left] {
+		return false
+	}
+	rc := utf8.RuneCountInString(right)
+	if rc < 2 || rc > 12 {
+		return false
+	}
+	for _, r := range right {
+		if !isCJK(r) && !((r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z')) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasEmbeddedCode(s string) bool {
+	n := len(s)
+	i := 0
+	for i < n {
+		if s[i] < 0x80 && isASCIIAlnumDashUnder(s[i]) {
+			j := i
+			hasDigit := false
+			for j < n && s[j] < 0x80 && isASCIIAlnumDashUnder(s[j]) {
+				if s[j] >= '0' && s[j] <= '9' {
+					hasDigit = true
+				}
+				j++
+			}
+			if isASCIIAlpha(s[i]) && (j-i) >= 8 && hasDigit {
+				return true
+			}
+			i = j
+		} else {
+			i++
+		}
+	}
+	return false
+}
+
+func hasASCIIOrgSuffixToken(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	for _, rawTok := range strings.Fields(strings.ToLower(s)) {
+		tok := strings.Trim(rawTok, ".,;:()[]{}\"'")
+		if asciiOrgSuffixTokens[tok] {
+			return true
+		}
+	}
+	return false
+}
+
+// IsValidOrg performs positive structural organization validation (zero new regexes; parity with Python is_valid_org).
+func IsValidOrg(name, uscc string) bool {
+	ensureInit()
+	raw := strings.TrimSpace(name)
+	if raw == "" {
+		return false
+	}
+	if isCountryBrandSlash(raw) {
+		return false
+	}
+	cleaned := cleanOrgSurface(raw)
+	if cleaned == "" || isCountryBrandSlash(cleaned) {
+		return false
+	}
+	hasSuffix := HasRealOrgSuffix(cleaned)
+	if !hasSuffix {
+		for _, pfx := range badOrgPrefixes {
+			if strings.HasPrefix(cleaned, pfx) {
+				return false
+			}
+		}
+		if hasEmbeddedCode(cleaned) {
+			return false
+		}
+		if strings.ContainsRune(cleaned, '/') || strings.ContainsRune(cleaned, '／') {
+			return false
+		}
+	}
+	if isJunkOrgSurface(cleaned) {
+		return false
+	}
+	if uscc != "" && IsPlausibleUSCC(uscc, true) {
+		return true
+	}
+	if hasSuffix {
+		return true
+	}
+	if orgValidShortPublicRe.MatchString(cleaned) {
+		return true
+	}
+	low := strings.ToLower(cleaned)
+	if _, ok := orgAliasGroupsByKey[low]; ok {
+		return true
+	}
+	if _, ok := orgWriteAliasMap[low]; ok {
+		return true
+	}
+	return hasASCIIOrgSuffixToken(cleaned)
+}
+
 // IsBareGenericOrgSuffix returns true iff raw is a standalone generic org suffix (e.g. 人民医院).
 func IsBareGenericOrgSuffix(raw string) bool {
 	ensureInit()

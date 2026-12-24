@@ -15,6 +15,7 @@ from miaoqia.sdk.canon import (
     expand_org_query,
     extract_brands_from_text,
     is_junk_org,
+    is_valid_org,
     map_evaluation_method,
     map_notice_type,
     map_procurement_category,
@@ -108,6 +109,8 @@ def test_golden_org_clean():
             for forbidden in case.get("exp_not_contains", ()):
                 assert forbidden not in got, (case["id"], forbidden, got)
             assert got_ex == list(case.get("exp_excludes", ())), (case["id"], got_ex)
+        elif op == "is_valid_org":
+            assert is_valid_org(case["raw"], uscc=case.get("uscc")) is case["expected"], case["id"]
         else:
             raise AssertionError(f"unknown op: {op}")
 
