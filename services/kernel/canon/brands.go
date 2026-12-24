@@ -54,7 +54,12 @@ var (
 	brandMinRunes           int
 	brandMaxRunes           int
 	brandMaxBytes           int
-	brandGeoPrefixSet       map[string]bool
+	brandGeoPrefixSet            map[string]bool
+	brandCorpTailStarts          map[string]bool
+	brandCorpLegalTailStarts     map[string]bool
+	brandCorpPrefixAllow         []string
+	brandTranslitTailChars       map[rune]bool
+	brandTranslitModifierAllow   []string
 	brandDengExemptStems    = map[string]bool{
 		"一": true, "二": true, "三": true, "四": true, "五": true,
 		"六": true, "七": true, "八": true, "九": true, "十": true,
@@ -296,6 +301,21 @@ func initBrands(b *contractcanon.Bundle) {
 	for _, p := range orgRegionPrefixes {
 		brandGeoPrefixSet[p] = true
 	}
+	br := cfg.CJKBoundaryRules
+	brandCorpTailStarts = make(map[string]bool, len(br.CorpTailStarts))
+	for _, s := range br.CorpTailStarts {
+		brandCorpTailStarts[s] = true
+	}
+	brandCorpLegalTailStarts = make(map[string]bool, len(br.CorpLegalTailStarts))
+	for _, s := range br.CorpLegalTailStarts {
+		brandCorpLegalTailStarts[s] = true
+	}
+	brandCorpPrefixAllow = append([]string(nil), br.CorpPrefixAllow...)
+	brandTranslitTailChars = make(map[rune]bool, utf8.RuneCountInString(br.TranslitTailChars))
+	for _, r := range br.TranslitTailChars {
+		brandTranslitTailChars[r] = true
+	}
+	brandTranslitModifierAllow = append([]string(nil), br.TranslitModifierAllow...)
 }
 
 // NormalizeBrand canonicalizes a brand string to its Tier A canonical name when known.
@@ -360,37 +380,8 @@ func IsJunkBrand(raw string, isMedical bool) bool {
 	return ClassifyBrand(raw, isMedical).Tier == "B"
 }
 
-var (
-	cjkBrandValidNextChars = func() map[rune]bool {
-		const s = "医疗生物医用电子科技仪器设备器械系统软件信息智能股份有限公集团中国北京上海深圳广州原装进口国产" +
-			"牌等系款型全自便多多彩超监呼麻生血心除输注灯床台机镜泵车柜箱板屏线探耗试网光电声波热冷气液药检" +
-			"测分析成像扫描打印复印传存算云安防摄录控服务交换路由终端显示笔记本专用通新老高低中大小重轻单双三四" +
-			"五六八十数字模拟便携移动固定立卧壁挂无有配套附件主副标准及或与和的之为是在含带共约至到品名厂家商产" +
-			"供应经销代理售后维修保养升级改造调培科北上深广华东南西磁" +
-			"手精核空净消灭内腹胃肠眼牙口骨急护发变微激红紫投音视会办平一门停道冰烘洗锅燃厨餐家表阀管缆杆" +
-			"幕墙材料剂片膜纸卡锁船具租列版类式级架桌椅垫罩头刀剪钳针枪粉胶油鲲昇脑肺肝肾免凝尿痰妇产儿软硬" +
-			"设智信康"
-		m := make(map[rune]bool, utf8.RuneCountInString(s))
-		for _, r := range s {
-			m[r] = true
-		}
-		return m
-	}()
-	cjkBrandCorpTailStarts = map[string]bool{
-		"科技": true, "电子": true, "生物": true, "医疗": true, "器械": true, "有限": true,
-		"股份": true, "信息": true, "智能": true, "健康": true, "设备": true, "仪器": true,
-		"实业": true, "商贸": true, "贸易": true, "建设": true, "工程": true, "发展": true,
-		"投资": true, "集团": true, "公司": true, "医药": true, "诊断": true, "技术": true,
-	}
-	cjkBrandCorpPrefixAllow = []string{
-		"医疗", "生物", "医用", "电子", "科技", "仪器", "设备", "器械", "系统", "软件",
-		"信息", "智能", "股份", "有限", "公司", "集团", "中国", "北京", "上海", "深圳",
-		"广州", "原装", "进口", "国产", "临床", "诊断", "生命", "健康", "医学", "数字",
-		"智慧", "网络", "通讯", "通信", "能源", "技术", "康复",
-	}
-)
-
 func aliasMatchesWithBoundaries(hay, hayLow, alias string) bool {
+	ensureInit()
 	if alias == "" {
 		return false
 	}
@@ -421,28 +412,44 @@ func compiledAliasMatchesWithBoundaries(hayLow string, alias compiledBrandAlias)
 		if okLeft && okRight && alias.isTwoCharCJK {
 			end := idx + alen
 			if end < len(hayLow) {
-				nxt, w0 := utf8.DecodeRuneInString(hayLow[end:])
-				if isCJK(nxt) {
-					if !cjkBrandValidNextChars[nxt] {
-						okRight = false
-					} else {
-						rem := hayLow[end:]
+				r0, w0 := utf8.DecodeRuneInString(hayLow[end:])
+				if isCJK(r0) {
+					rem := hayLow[end:]
+					prefixAllowed := false
+					for _, pfx := range brandCorpPrefixAllow {
+						if strings.HasPrefix(rem, pfx) {
+							prefixAllowed = true
+							break
+						}
+					}
+					if !prefixAllowed {
 						r1, w1 := utf8.DecodeRuneInString(rem[w0:])
 						r2, w2 := utf8.DecodeRuneInString(rem[w0+w1:])
 						if w0 > 0 && w1 > 0 && w2 > 0 && r1 != utf8.RuneError && r2 != utf8.RuneError {
-							tail := rem[w0 : w0+w1+w2]
-							if cjkBrandCorpTailStarts[tail] {
-								allowed := false
-								for _, pfx := range cjkBrandCorpPrefixAllow {
-									if strings.HasPrefix(rem, pfx) {
-										allowed = true
-										break
+							tail12 := rem[w0 : w0+w1+w2]
+							if brandCorpTailStarts[tail12] {
+								okRight = false
+							} else if isCJK(r1) {
+								r3, w3 := utf8.DecodeRuneInString(rem[w0+w1+w2:])
+								if w3 > 0 && r3 != utf8.RuneError {
+									tail23 := rem[w0+w1 : w0+w1+w2+w3]
+									if brandCorpLegalTailStarts[tail23] {
+										okRight = false
 									}
 								}
-								if !allowed {
-									okRight = false
-								}
 							}
+						}
+					}
+					if okRight && brandTranslitTailChars[r0] {
+						modAllowed := false
+						for _, mod := range brandTranslitModifierAllow {
+							if strings.HasPrefix(rem, mod) {
+								modAllowed = true
+								break
+							}
+						}
+						if !modAllowed {
+							okRight = false
 						}
 					}
 				}

@@ -630,6 +630,51 @@ def recompose_snapshot_with_active_overlays(
     )
 
 
+class _GroupMirrorProposer:
+    """Per-body_sha256-group caching wrapper (lives only for one group; O(workers) memory)."""
+
+    def __init__(self, inner: StructuredLLMProposerPort) -> None:
+        self._inner = inner
+        self.model = getattr(inner, "model", "unknown")
+        self._cache: dict[tuple[str, str], Any] = {}
+        self._current_kind: str = ""
+        self.last_hit: bool = False
+
+    def set_current_kind(self, kind: str) -> None:
+        self._current_kind = kind
+
+    def has_cached(self, kind: str) -> bool:
+        return any(k == kind for (k, _) in self._cache)
+
+    def stream_structured(
+        self,
+        *,
+        instructions: str,
+        input_text: str,
+        text_format: type[Any],
+        reasoning_effort: str | None = None,
+    ) -> tuple[Any | None, dict[str, int], int, str | None]:
+        cache_key = (self._current_kind, str(reasoning_effort or ""))
+        if cache_key in self._cache:
+            self.last_hit = True
+            return (
+                self._cache[cache_key],
+                {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                0,
+                None,
+            )
+        self.last_hit = False
+        parsed, usage, latency_ms, err = self._inner.stream_structured(
+            instructions=instructions,
+            input_text=input_text,
+            text_format=text_format,
+            reasoning_effort=reasoning_effort,
+        )
+        if err is None and parsed is not None:
+            self._cache[cache_key] = parsed
+        return parsed, usage, latency_ms, err
+
+
 def run_micro_arbitration_v3(
     database: Any,
     object_store: Any,
@@ -637,13 +682,15 @@ def run_micro_arbitration_v3(
     proposer: StructuredLLMProposerPort,
     *,
     snapshot_ids: Sequence[str],
-    max_snapshots: int = 50,
+    max_snapshots: int | None = None,
     dry_run: bool = False,
     kinds_override: Sequence[str] | None = None,
     daily_token_budget: int | None = None,
     reserve_tokens_per_call: int = 2000,
     workers: int = 1,
     source_id: str | None = None,
+    dedup_body_sha256: bool = True,
+    propagate_mirrors: bool = True,
 ) -> dict[str, Any]:
     """3-phase decoupled micro-arbitration (ZERO LLM HTTP calls inside PG transactions)."""
     cleaner_port = evd_packs.load_enrichment_cleaner(packs_dir)
@@ -652,7 +699,9 @@ def run_micro_arbitration_v3(
 
     summary: dict[str, Any] = {
         "scanned": 0,
+        "llm_calls": 0,
         "arbitrated_snapshots": 0,
+        "mirror_propagated_snapshots": 0,
         "zero_token_checkpoints": 0,
         "overlays_persisted": 0,
         "heads_updated": 0,
@@ -664,7 +713,7 @@ def run_micro_arbitration_v3(
         "dry_run": dry_run,
     }
     target_sids = list(dict.fromkeys(str(s).strip() for s in snapshot_ids if str(s).strip()))
-    cap = max(0, int(max_snapshots))
+    cap = (len(target_sids) if target_sids else 50) if max_snapshots is None else max(0, int(max_snapshots))
     n_workers = max(1, min(32, int(workers)))
     src_filter = str(source_id).strip() if source_id and str(source_id).strip() else None
     base_ctx = reqctx.get() or reqctx.service(NAME)
@@ -678,6 +727,27 @@ def run_micro_arbitration_v3(
         sql_params: dict[str, Any] = {"cap": cap}
         if src_filter:
             sql_params["source_id"] = src_filter
+        select_tail = (
+            """
+                        , deduped AS (
+                            SELECT DISTINCT ON (COALESCE(body_sha256 || '|' || COALESCE(notice_type, ''), snapshot_id))
+                                snapshot_id, prio, is_award, observed_at
+                            FROM ranked
+                            ORDER BY COALESCE(body_sha256 || '|' || COALESCE(notice_type, ''), snapshot_id), prio ASC, is_award ASC, observed_at DESC, snapshot_id DESC
+                        )
+                        SELECT snapshot_id
+                        FROM deduped
+                        ORDER BY prio ASC, is_award ASC, observed_at DESC, snapshot_id DESC
+                        LIMIT :cap
+            """
+            if dedup_body_sha256
+            else """
+                        SELECT snapshot_id
+                        FROM ranked
+                        ORDER BY prio ASC, is_award ASC, observed_at DESC, snapshot_id DESC
+                        LIMIT :cap
+            """
+        )
         with reqctx.use(base_ctx), database.tx() as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             target_sids = [
@@ -686,7 +756,7 @@ def run_micro_arbitration_v3(
                     text(f"""
                         WITH latest AS (
                             SELECT DISTINCT ON (s.source_id, s.source_key)
-                                s.id, s.observed_at
+                                s.id, s.observed_at, s.body_sha256
                             FROM public.evd_snapshots s
                             {where_src}
                             ORDER BY s.source_id, s.source_key, s.seq DESC
@@ -702,73 +772,91 @@ def run_micro_arbitration_v3(
                               AND r.extractor NOT LIKE 'proc.retract.%'
                               AND jsonb_array_length(r.facts) > 0
                             ORDER BY r.snapshot_id, r.created_at DESC, r.id DESC
-                        )
-                        SELECT lr.snapshot_id
-                        FROM latest_rule lr
-                        JOIN latest l ON l.id = lr.snapshot_id
-                        LEFT JOIN public.evd_snapshot_heads h ON h.snapshot_id = lr.snapshot_id
-                        WHERE h.snapshot_id IS NULL
-                           OR h.rule_revision_id IS DISTINCT FROM lr.rule_rev_id
-                        ORDER BY
-                            CASE
-                                WHEN (
-                                    (CASE WHEN jsonb_typeof(lr.fact0->'subject_categories') = 'array' THEN jsonb_array_length(lr.fact0->'subject_categories') ELSE 0 END) = 0
-                                    OR NULLIF(BTRIM(COALESCE(lr.fact0->'location'->>'code', '')), '') IS NULL
-                                    OR NULLIF(BTRIM(COALESCE(lr.fact0->'buyer'->>'name_raw', '')), '') IS NULL
-                                    OR (
-                                        lr.fact0->>'notice_type' IN ('award', 'contract')
-                                        AND (
-                                            (
-                                                NULLIF(BTRIM(COALESCE(lr.fact0->'award_amount'->>'value', '')), '') IS NULL
-                                                AND NULLIF(BTRIM(COALESCE(lr.fact0->'contract'->'amount'->>'value', '')), '') IS NULL
-                                            )
-                                            OR (
-                                                (CASE WHEN jsonb_typeof(lr.fact0->'lots') = 'array' THEN jsonb_array_length(lr.fact0->'lots') ELSE 0 END) = 0
-                                                OR NOT EXISTS (
-                                                    SELECT 1
-                                                    FROM jsonb_array_elements(
-                                                        CASE WHEN jsonb_typeof(lr.fact0->'lots') = 'array' THEN lr.fact0->'lots' ELSE '[]'::jsonb END
-                                                    ) AS lot_el
-                                                    WHERE (CASE WHEN jsonb_typeof(lot_el->'winners') = 'array' THEN jsonb_array_length(lot_el->'winners') ELSE 0 END) > 0
-                                                       OR (CASE WHEN jsonb_typeof(lot_el->'bid_results') = 'array' THEN jsonb_array_length(lot_el->'bid_results') ELSE 0 END) > 0
+                        ),
+                        ranked AS (
+                            SELECT
+                                lr.snapshot_id,
+                                l.body_sha256,
+                                l.observed_at,
+                                COALESCE(lr.fact0->>'notice_type', '') AS notice_type,
+                                CASE
+                                    WHEN lr.fact0->>'notice_type' IN ('award', 'contract', 'candidate') THEN 0
+                                    ELSE 1
+                                END AS is_award,
+                                CASE
+                                    WHEN (
+                                        (
+                                            lr.fact0->>'notice_type' IN ('award', 'contract', 'candidate')
+                                            AND (
+                                                (CASE WHEN jsonb_typeof(lr.fact0->'subject_categories') = 'array' THEN jsonb_array_length(lr.fact0->'subject_categories') ELSE 0 END) = 0
+                                                OR NULLIF(BTRIM(COALESCE(lr.fact0->'location'->>'code', '')), '') IS NULL
+                                                OR NULLIF(BTRIM(COALESCE(lr.fact0->'buyer'->>'name_raw', '')), '') IS NULL
+                                                OR (
+                                                    NULLIF(BTRIM(COALESCE(lr.fact0->'award_amount'->>'value', '')), '') IS NULL
+                                                    AND NULLIF(BTRIM(COALESCE(lr.fact0->'contract'->'amount'->>'value', '')), '') IS NULL
+                                                )
+                                                OR (
+                                                    (CASE WHEN jsonb_typeof(lr.fact0->'lots') = 'array' THEN jsonb_array_length(lr.fact0->'lots') ELSE 0 END) = 0
+                                                    OR NOT EXISTS (
+                                                        SELECT 1
+                                                        FROM jsonb_array_elements(
+                                                            CASE WHEN jsonb_typeof(lr.fact0->'lots') = 'array' THEN lr.fact0->'lots' ELSE '[]'::jsonb END
+                                                        ) AS lot_el
+                                                        WHERE (CASE WHEN jsonb_typeof(lot_el->'winners') = 'array' THEN jsonb_array_length(lot_el->'winners') ELSE 0 END) > 0
+                                                           OR (CASE WHEN jsonb_typeof(lot_el->'bid_results') = 'array' THEN jsonb_array_length(lot_el->'bid_results') ELSE 0 END) > 0
+                                                    )
                                                 )
                                             )
                                         )
-                                    )
-                                    OR (
-                                        lr.fact0->>'notice_type' IN ('tender', 'prequalification', 'negotiation', 'consultation')
+                                        OR (
+                                            COALESCE(lr.fact0->'budget'->>'value', '') ~ '^[0-9]+(\\.[0-9]+)?$'
+                                            AND COALESCE(lr.fact0->'max_price'->>'value', '') ~ '^[0-9]+(\\.[0-9]+)?$'
+                                            AND (lr.fact0->'budget'->>'value')::numeric > 0
+                                            AND (lr.fact0->'max_price'->>'value')::numeric > (lr.fact0->'budget'->>'value')::numeric * 1.05
+                                        )
+                                    ) THEN 1
+                                    WHEN (
+                                        l.observed_at >= now() - interval '30 days'
+                                        AND lr.fact0->>'notice_type' IN ('tender', 'amendment', 'price_limit', 'prequalification', 'negotiation', 'consultation')
                                         AND (
-                                            (
-                                                NULLIF(BTRIM(COALESCE(lr.fact0->'budget'->>'value', '')), '') IS NULL
-                                                AND NULLIF(BTRIM(COALESCE(lr.fact0->'max_price'->>'value', '')), '') IS NULL
+                                            (CASE WHEN jsonb_typeof(lr.fact0->'subject_categories') = 'array' THEN jsonb_array_length(lr.fact0->'subject_categories') ELSE 0 END) = 0
+                                            OR (
+                                                lr.fact0->>'notice_type' <> 'amendment'
+                                                AND (
+                                                    (
+                                                        NULLIF(BTRIM(COALESCE(lr.fact0->'budget'->>'value', '')), '') IS NULL
+                                                        AND NULLIF(BTRIM(COALESCE(lr.fact0->'max_price'->>'value', '')), '') IS NULL
+                                                    )
+                                                    OR NOT EXISTS (
+                                                        SELECT 1
+                                                        FROM jsonb_array_elements(
+                                                            CASE WHEN jsonb_typeof(lr.fact0->'lots') = 'array' THEN lr.fact0->'lots' ELSE '[]'::jsonb END
+                                                        ) AS lot_el
+                                                        WHERE (CASE WHEN jsonb_typeof(lot_el->'deadlines') = 'array' THEN jsonb_array_length(lot_el->'deadlines') ELSE 0 END) > 0
+                                                    )
+                                                )
                                             )
-                                            OR NOT EXISTS (
-                                                SELECT 1
-                                                FROM jsonb_array_elements(
-                                                    CASE WHEN jsonb_typeof(lr.fact0->'lots') = 'array' THEN lr.fact0->'lots' ELSE '[]'::jsonb END
-                                                ) AS lot_el
-                                                WHERE (CASE WHEN jsonb_typeof(lot_el->'deadlines') = 'array' THEN jsonb_array_length(lot_el->'deadlines') ELSE 0 END) > 0
+                                            OR (
+                                                lr.fact0->>'notice_type' = 'amendment'
+                                                AND (CASE WHEN jsonb_typeof(lr.fact0->'amendment'->'changes') = 'array' THEN jsonb_array_length(lr.fact0->'amendment'->'changes') ELSE 0 END) = 0
                                             )
                                         )
-                                    )
-                                    OR (
-                                        lr.fact0->>'notice_type' = 'amendment'
-                                        AND (CASE WHEN jsonb_typeof(lr.fact0->'amendment'->'changes') = 'array' THEN jsonb_array_length(lr.fact0->'amendment'->'changes') ELSE 0 END) = 0
-                                    )
-                                ) THEN 1
-                                WHEN (
-                                    l.observed_at >= now() - interval '60 days'
-                                    AND (
-                                        lr.fact0->>'notice_type' IN ('award', 'contract')
-                                        OR (CASE WHEN jsonb_typeof(lr.fact0->'subject_categories') = 'array' THEN jsonb_array_length(lr.fact0->'subject_categories') ELSE 0 END) > 0
-                                    )
-                                ) THEN 2
-                                ELSE 3
-                            END ASC,
-                            CASE WHEN lr.fact0->>'notice_type' IN ('award', 'contract') THEN 0 ELSE 1 END ASC,
-                            l.observed_at DESC,
-                            lr.snapshot_id DESC
-                        LIMIT :cap
+                                    ) THEN 2
+                                    WHEN (
+                                        (CASE WHEN jsonb_typeof(lr.fact0->'subject_categories') = 'array' THEN jsonb_array_length(lr.fact0->'subject_categories') ELSE 0 END) = 0
+                                        OR NULLIF(BTRIM(COALESCE(lr.fact0->'location'->>'code', '')), '') IS NULL
+                                        OR NULLIF(BTRIM(COALESCE(lr.fact0->'buyer'->>'name_raw', '')), '') IS NULL
+                                        OR lr.fact0->'decision_brief' IS NULL
+                                    ) THEN 3
+                                    ELSE 4
+                                END AS prio
+                            FROM latest_rule lr
+                            JOIN latest l ON l.id = lr.snapshot_id
+                            LEFT JOIN public.evd_snapshot_heads h ON h.snapshot_id = lr.snapshot_id
+                            WHERE h.snapshot_id IS NULL
+                               OR h.rule_revision_id IS DISTINCT FROM lr.rule_rev_id
+                        )
+                        {select_tail}
                     """),
                     sql_params,
                 ).scalars().all()
@@ -782,7 +870,7 @@ def run_micro_arbitration_v3(
             for k, v in kwargs.items():
                 summary[k] += v
 
-    def _process_one(sid: str) -> None:
+    def _process_one(sid: str, group_proposer: _GroupMirrorProposer, *, is_mirror: bool) -> None:
         if stop_event.is_set():
             return
         with reqctx.use(base_ctx):
@@ -874,11 +962,13 @@ def run_micro_arbitration_v3(
 
             # Phase 2: ZERO PG transaction open during LLM calls; atomic budget reserve -> settle/release
             results: list[dict[str, Any]] = []
+            all_cache_hits = bool(is_mirror)
             for kind in kinds:
                 if stop_event.is_set():
                     break
+                skip_budget = is_mirror and group_proposer.has_cached(kind)
                 reservation_id: str | None = None
-                if not dry_run and daily_token_budget is not None:
+                if not dry_run and daily_token_budget is not None and not skip_budget:
                     with database.tx() as conn:
                         reservation_id, _ = reserve_daily_budget(
                             conn,
@@ -893,7 +983,13 @@ def run_micro_arbitration_v3(
                             summary["budget_exhausted"] = True
                         stop_event.set()
                         break
-                out = cleaner_port.arbitrate_micro(kind, doc, rule_fact, proposer)
+                group_proposer.set_current_kind(kind)
+                out = cleaner_port.arbitrate_micro(kind, doc, rule_fact, group_proposer)
+                cache_hit = bool(group_proposer.last_hit)
+                if not cache_hit:
+                    all_cache_hits = False
+                    if out.get("status") in ("ok", "error"):
+                        _bump(llm_calls=1)
                 u = out.get("usage") or {}
                 in_tok = int(u.get("input_tokens") or 0)
                 out_tok = int(u.get("output_tokens") or 0)
@@ -913,6 +1009,8 @@ def run_micro_arbitration_v3(
             if not results:
                 return
             _bump(arbitrated_snapshots=1)
+            if is_mirror and all_cache_hits:
+                _bump(mirror_propagated_snapshots=1)
             if dry_run:
                 return
 
@@ -984,15 +1082,123 @@ def run_micro_arbitration_v3(
                     )
                     _bump(heads_updated=1)
 
-    batch = target_sids[:cap]
-    if n_workers <= 1 or len(batch) <= 1:
-        for sid in batch:
+    def _process_group(leader_sid: str, mirror_sids: Sequence[str]) -> None:
+        if stop_event.is_set():
+            return
+        group_proposer = _GroupMirrorProposer(proposer)
+        _process_one(leader_sid, group_proposer, is_mirror=False)
+        for msid in mirror_sids:
             if stop_event.is_set():
                 break
-            _process_one(sid)
+            _process_one(msid, group_proposer, is_mirror=True)
+
+    batch = target_sids[:cap]
+    groups: list[tuple[str, list[str]]] = []
+    if batch:
+        meta_by_sid: dict[str, tuple[str | None, str]] = {}
+        if dedup_body_sha256 or propagate_mirrors:
+            with reqctx.use(base_ctx), database.tx() as conn:
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                for row_sid, row_sha, row_nt in conn.execute(
+                    text("""
+                        SELECT s.id, s.body_sha256,
+                               COALESCE((
+                                   SELECT r.facts->0->>'notice_type'
+                                   FROM public.evd_extraction_revisions r
+                                   WHERE r.snapshot_id = s.id
+                                     AND r.extractor NOT LIKE 'proc.overlay-v3.%'
+                                     AND r.extractor NOT LIKE '%.overlay-v3@%'
+                                     AND r.extractor NOT LIKE 'proc.retract.%'
+                                     AND jsonb_array_length(r.facts) > 0
+                                   ORDER BY r.created_at DESC, r.id DESC
+                                   LIMIT 1
+                               ), '') AS notice_type
+                        FROM public.evd_snapshots s
+                        WHERE s.id = ANY(CAST(:ids AS text[]))
+                    """),
+                    {"ids": batch},
+                ).all():
+                    meta_by_sid[str(row_sid)] = (str(row_sha) if row_sha else None, str(row_nt or ""))
+
+        key_to_group_idx: dict[str, int] = {}
+        shas_for_lookup: set[str] = set()
+        for sid in batch:
+            sha, nt = meta_by_sid.get(sid, (None, ""))
+            gkey = f"{sha}|{nt}" if sha else ""
+            if dedup_body_sha256 and gkey:
+                if gkey in key_to_group_idx:
+                    groups[key_to_group_idx[gkey]][1].append(sid)
+                    continue
+                key_to_group_idx[gkey] = len(groups)
+                shas_for_lookup.add(sha)  # type: ignore[arg-type]
+            elif gkey and gkey not in key_to_group_idx:
+                key_to_group_idx[gkey] = len(groups)
+                shas_for_lookup.add(sha)  # type: ignore[arg-type]
+            groups.append((sid, []))
+
+        if propagate_mirrors and shas_for_lookup:
+            src_extra = "AND s.source_id = :source_id" if src_filter else ""
+            sib_params: dict[str, Any] = {
+                "shas": sorted(shas_for_lookup),
+                "in_batch": batch,
+            }
+            if src_filter:
+                sib_params["source_id"] = src_filter
+            with reqctx.use(base_ctx), database.tx() as conn:
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                sib_rows = conn.execute(
+                    text(f"""
+                        WITH latest AS (
+                            SELECT DISTINCT ON (s.source_id, s.source_key)
+                                s.id, s.body_sha256
+                            FROM public.evd_snapshots s
+                            WHERE s.body_sha256 = ANY(CAST(:shas AS text[]))
+                              AND s.source_key NOT LIKE 'boq:%'
+                              AND COALESCE(s.pipeline_version, '') NOT LIKE 'boq.att%'
+                              {src_extra}
+                            ORDER BY s.source_id, s.source_key, s.seq DESC
+                        ),
+                        sib_rule AS (
+                            SELECT DISTINCT ON (r.snapshot_id)
+                                r.snapshot_id,
+                                COALESCE(r.facts->0->>'notice_type', '') AS notice_type
+                            FROM public.evd_extraction_revisions r
+                            JOIN latest l ON l.id = r.snapshot_id
+                            WHERE jsonb_array_length(r.facts) > 0
+                              AND r.extractor NOT LIKE 'proc.overlay-v3.%'
+                              AND r.extractor NOT LIKE '%.overlay-v3@%'
+                              AND r.extractor NOT LIKE 'proc.retract.%'
+                            ORDER BY r.snapshot_id, r.created_at DESC, r.id DESC
+                        )
+                        SELECT l.body_sha256, sr.notice_type, l.id
+                        FROM latest l
+                        JOIN sib_rule sr ON sr.snapshot_id = l.id
+                        LEFT JOIN public.evd_snapshot_heads h ON h.snapshot_id = l.id
+                        WHERE h.snapshot_id IS NULL
+                          AND NOT (l.id = ANY(CAST(:in_batch AS text[])))
+                        ORDER BY l.id ASC
+                    """),
+                    sib_params,
+                ).all()
+            seen_mirrors: set[str] = set(batch)
+            for row_sha, row_nt, sib_id in sib_rows:
+                sib_s = str(sib_id)
+                gkey = f"{row_sha}|{row_nt}"
+                if sib_s in seen_mirrors:
+                    continue
+                idx = key_to_group_idx.get(gkey)
+                if idx is not None:
+                    groups[idx][1].append(sib_s)
+                    seen_mirrors.add(sib_s)
+
+    if n_workers <= 1 or len(groups) <= 1:
+        for leader_sid, mirror_sids in groups:
+            if stop_event.is_set():
+                break
+            _process_group(leader_sid, mirror_sids)
     else:
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
-            futs = [pool.submit(_process_one, sid) for sid in batch]
+            futs = [pool.submit(_process_group, leader_sid, mirror_sids) for leader_sid, mirror_sids in groups]
             for fut in as_completed(futs):
                 try:
                     fut.result()

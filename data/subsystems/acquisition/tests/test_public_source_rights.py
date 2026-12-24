@@ -104,7 +104,7 @@ def test_w41_source_health_summary_counts_global_revoked_sources():
     assert any("SELECT COUNT(*)::bigint FROM acq_rights.public_source_state WHERE revoked = true" in s for s in executed_sqls)
 
     out_empty = snap.source_health_summary([])
-    assert out_empty["revoked"] == 2
+    assert out_empty["revoked"] == 0
 
 
 def test_only_operator_command_can_mutate_public_rights(registry):

@@ -16,6 +16,9 @@ var (
 	orgJunkHeaders          map[string]bool
 	orgBareGenericSuffixes  map[string]bool
 	orgNonOrgLegalSuffixes  map[string]bool
+	countryBrandOrigins     map[string]bool
+	badOrgPrefixes          []string
+	asciiOrgSuffixTokens    map[string]bool
 	orgEsealRe                *regexp.Regexp
 	orgGluedMetaTailRe        *regexp.Regexp
 	orgGluedUnspacedMetaTailRe *regexp.Regexp
@@ -160,6 +163,16 @@ func initOrgs(b *contractcanon.Bundle) {
 	orgNonOrgLegalSuffixes = make(map[string]bool, len(cfg.NonOrgLegalFormSuffixes))
 	for _, s := range cfg.NonOrgLegalFormSuffixes {
 		orgNonOrgLegalSuffixes[s] = true
+	}
+	vr := cfg.ValidationRules
+	countryBrandOrigins = make(map[string]bool, len(vr.CountryBrandOrigins))
+	for _, s := range vr.CountryBrandOrigins {
+		countryBrandOrigins[s] = true
+	}
+	badOrgPrefixes = append([]string(nil), vr.BadOrgPrefixes...)
+	asciiOrgSuffixTokens = make(map[string]bool, len(vr.ASCIIOrgSuffixTokens))
+	for _, s := range vr.ASCIIOrgSuffixTokens {
+		asciiOrgSuffixTokens[s] = true
 	}
 	p := cfg.Patterns
 	orgEsealRe = regexp.MustCompile(p["eseal_placeholder_pattern"])
@@ -739,21 +752,6 @@ var (
 		"50": true, "51": true, "52": true, "53": true, "54": true,
 		"61": true, "62": true, "63": true, "64": true, "65": true,
 		"71": true, "81": true, "82": true,
-	}
-	countryBrandOrigins = map[string]bool{
-		"中国": true, "美国": true, "德国": true, "日本": true, "法国": true, "英国": true,
-		"瑞士": true, "瑞典": true, "荷兰": true, "韩国": true, "意大利": true, "丹麦": true,
-		"芬兰": true, "加拿大": true, "澳大利亚": true, "以色列": true, "国产": true, "进口": true, "合资": true,
-	}
-	badOrgPrefixes = []string{
-		"对项目", "就项目", "关于项目", "针对项目", "本项目", "该项目",
-		"本标段", "该标段", "对", "就", "关于", "针对", "向",
-	}
-	asciiOrgSuffixTokens = map[string]bool{
-		"inc": true, "ltd": true, "limited": true, "corp": true, "corporation": true,
-		"llc": true, "gmbh": true, "ag": true, "co": true, "group": true, "press": true,
-		"university": true, "institute": true, "hospital": true, "bank": true,
-		"systems": true, "technologies": true, "healthcare": true, "medical": true,
 	}
 )
 

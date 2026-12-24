@@ -65,15 +65,25 @@ type TierCPolicy struct {
 	MaxBytes int `json:"max_bytes"`
 }
 
+// CJKBoundaryRules holds morphological right-boundary rules for 2-char CJK brand matching.
+type CJKBoundaryRules struct {
+	CorpTailStarts        []string `json:"corp_tail_starts"`
+	CorpLegalTailStarts   []string `json:"corp_legal_tail_starts"`
+	CorpPrefixAllow       []string `json:"corp_prefix_allow"`
+	TranslitTailChars     string   `json:"translit_tail_chars"`
+	TranslitModifierAllow []string `json:"translit_modifier_allow"`
+}
+
 // BrandsBundle holds Tier A brands, Tier B noise sets/patterns, and Tier C bounds.
 type BrandsBundle struct {
-	TierCPolicy              TierCPolicy `json:"tier_c_policy"`
-	StripTrailingPaiExemp    []string    `json:"strip_trailing_pai_exempt"`
-	ConglomerateSharedBrands []string    `json:"conglomerate_shared_brands"`
-	TierABrands              []BrandSpec `json:"tier_a_brands"`
-	TierBNoiseExact          []string    `json:"tier_b_noise_exact"`
-	TierBNoiseSubstrings     []string    `json:"tier_b_noise_substrings"`
-	TierBNoisePatterns       []string    `json:"tier_b_noise_patterns"`
+	TierCPolicy              TierCPolicy      `json:"tier_c_policy"`
+	StripTrailingPaiExemp    []string         `json:"strip_trailing_pai_exempt"`
+	ConglomerateSharedBrands []string         `json:"conglomerate_shared_brands"`
+	TierABrands              []BrandSpec      `json:"tier_a_brands"`
+	TierBNoiseExact          []string         `json:"tier_b_noise_exact"`
+	TierBNoiseSubstrings     []string         `json:"tier_b_noise_substrings"`
+	TierBNoisePatterns       []string         `json:"tier_b_noise_patterns"`
+	CJKBoundaryRules         CJKBoundaryRules `json:"cjk_boundary_rules"`
 }
 
 // OrgAliasSpec describes one canonical organization alias group.
@@ -95,6 +105,13 @@ type UmbrellaOrgQuerySpec struct {
 	Excludes  []string `json:"excludes"`
 }
 
+// OrgValidationRules holds declarative token sets for positive structural org validation.
+type OrgValidationRules struct {
+	CountryBrandOrigins  []string `json:"country_brand_origins"`
+	BadOrgPrefixes       []string `json:"bad_org_prefixes"`
+	ASCIIOrgSuffixTokens []string `json:"ascii_org_suffix_tokens"`
+}
+
 // OrgsBundle holds organization cleaning patterns, junk headers, and canonical aliases.
 type OrgsBundle struct {
 	ParenthesisStyle            string                 `json:"parenthesis_style"`
@@ -102,6 +119,7 @@ type OrgsBundle struct {
 	BareGenericSuffixes         []string               `json:"bare_generic_suffixes"`
 	NonOrgLegalFormSuffixes     []string               `json:"non_org_legal_form_suffixes"`
 	Patterns                    map[string]string      `json:"patterns"`
+	ValidationRules             OrgValidationRules     `json:"validation_rules"`
 	CanonicalOrgAliases         []OrgAliasSpec         `json:"canonical_org_aliases"`
 	CanonicalWriteAliases       []OrgAliasSpec         `json:"canonical_write_aliases"`
 	CanonicalWritePrefixAliases []OrgPrefixAliasSpec   `json:"canonical_write_prefix_aliases"`

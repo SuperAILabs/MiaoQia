@@ -911,3 +911,59 @@ umbrella_org_query_aliases:
       - 新产业服务
       - 新产业运营
       - 新产业管理
+
+validation_rules:
+  country_brand_origins:
+    - 中国
+    - 美国
+    - 德国
+    - 日本
+    - 法国
+    - 英国
+    - 瑞士
+    - 瑞典
+    - 荷兰
+    - 韩国
+    - 意大利
+    - 丹麦
+    - 芬兰
+    - 加拿大
+    - 澳大利亚
+    - 以色列
+    - 国产
+    - 进口
+    - 合资
+  bad_org_prefixes:
+    - 对项目
+    - 就项目
+    - 关于项目
+    - 针对项目
+    - 本项目
+    - 该项目
+    - 本标段
+    - 该标段
+    - 对
+    - 就
+    - 关于
+    - 针对
+    - 向
+  ascii_org_suffix_tokens:
+    - inc
+    - ltd
+    - limited
+    - corp
+    - corporation
+    - llc
+    - gmbh
+    - ag
+    - co
+    - group
+    - press
+    - university
+    - institute
+    - hospital
+    - bank
+    - systems
+    - technologies
+    - healthcare
+    - medical

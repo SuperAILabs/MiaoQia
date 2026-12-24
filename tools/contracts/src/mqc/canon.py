@@ -217,6 +217,7 @@ def compile_canon_bundle(repo: Repo) -> dict:
             "context_model_prefixes": context_model_prefixes,
         })
 
+    cjk_b_raw = brands_doc.get("cjk_boundary_rules") or {}
     brands_out = {
         "tier_c_policy": dict(brands_doc.get("tier_c_policy") or {"min_runes": 2, "max_runes": 32, "max_bytes": 96}),
         "strip_trailing_pai_exempt": [str(x) for x in (brands_doc.get("strip_trailing_pai_exempt") or ())],
@@ -225,14 +226,27 @@ def compile_canon_bundle(repo: Repo) -> dict:
         "tier_b_noise_exact": sorted(noise_exact),
         "tier_b_noise_substrings": [str(x) for x in (noise_cfg.get("substrings") or ())],
         "tier_b_noise_patterns": [str(x) for x in (noise_cfg.get("patterns") or ())],
+        "cjk_boundary_rules": {
+            "corp_tail_starts": [str(x) for x in (cjk_b_raw.get("corp_tail_starts") or ())],
+            "corp_legal_tail_starts": [str(x) for x in (cjk_b_raw.get("corp_legal_tail_starts") or ())],
+            "corp_prefix_allow": [str(x) for x in (cjk_b_raw.get("corp_prefix_allow") or ())],
+            "translit_tail_chars": str(cjk_b_raw.get("translit_tail_chars") or ""),
+            "translit_modifier_allow": [str(x) for x in (cjk_b_raw.get("translit_modifier_allow") or ())],
+        },
     }
 
+    org_v_raw = orgs_doc.get("validation_rules") or {}
     orgs_out = {
         "parenthesis_style": str(orgs_doc.get("parenthesis_style") or "halfwidth_match_key"),
         "junk_headers": [str(x) for x in (orgs_doc.get("junk_headers") or ())],
         "bare_generic_suffixes": [str(x) for x in (orgs_doc.get("bare_generic_suffixes") or ())],
         "non_org_legal_form_suffixes": [str(x) for x in (orgs_doc.get("non_org_legal_form_suffixes") or ())],
         "patterns": {str(k): str(v) for k, v in (orgs_doc.get("patterns") or {}).items()},
+        "validation_rules": {
+            "country_brand_origins": [str(x) for x in (org_v_raw.get("country_brand_origins") or ())],
+            "bad_org_prefixes": [str(x) for x in (org_v_raw.get("bad_org_prefixes") or ())],
+            "ascii_org_suffix_tokens": [str(x) for x in (org_v_raw.get("ascii_org_suffix_tokens") or ())],
+        },
         "canonical_org_aliases": [
             {"canonical": str(x["canonical"]), "aliases": [str(a) for a in (x.get("aliases") or ())]}
             for x in (orgs_doc.get("canonical_org_aliases") or ())

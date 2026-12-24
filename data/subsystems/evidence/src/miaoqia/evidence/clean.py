@@ -100,6 +100,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="Stage 2 (v3): run 3-micro-schema layered overlay arbitration via OpenAI Responses API")
     ap.add_argument("--dry-run", action="store_true",
                     help="With --micro-arbitrate, skip persisting overlays/heads")
+    ap.add_argument("--no-propagate-mirrors", action="store_true",
+                    help="With --micro-arbitrate, skip expanding body_sha256 mirror siblings for zero-token propagation")
     ap.add_argument("--kinds",
                     help="Optional comma-separated overlay kinds override for --micro-arbitrate (e.g. full_notice_enrichment)")
     ap.add_argument("--include-unmatched", action="store_true",
@@ -299,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
                     daily_token_budget=budget,
                     workers=workers,
                     source_id=args.source_id,
+                    propagate_mirrors=not args.no_propagate_mirrors,
                 )
         finally:
             database.close()

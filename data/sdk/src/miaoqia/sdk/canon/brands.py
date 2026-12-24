@@ -45,6 +45,11 @@ class _CompiledBrands:
     min_runes: int
     max_runes: int
     max_bytes: int
+    corp_tail_starts: frozenset[str]
+    corp_legal_tail_starts: frozenset[str]
+    corp_prefix_allow: tuple[str, ...]
+    translit_tail_chars: frozenset[str]
+    translit_modifier_allow: tuple[str, ...]
 
 
 _CACHE: _CompiledBrands | None = None
@@ -194,6 +199,7 @@ def _compiled() -> _CompiledBrands:
         strip_cjk_inner_spaces(x).lower() for x in cfg["tier_b_noise_exact"]
     )
     policy = cfg["tier_c_policy"]
+    cjk_b = cfg.get("cjk_boundary_rules") or {}
     geo_prefs = _compiled_orgs().region_prefixes
     _CACHE = _CompiledBrands(
         tier_a_exact=tier_a_exact,
@@ -215,6 +221,11 @@ def _compiled() -> _CompiledBrands:
         min_runes=int(policy["min_runes"]),
         max_runes=int(policy["max_runes"]),
         max_bytes=int(policy["max_bytes"]),
+        corp_tail_starts=frozenset(str(x) for x in (cjk_b.get("corp_tail_starts") or ())),
+        corp_legal_tail_starts=frozenset(str(x) for x in (cjk_b.get("corp_legal_tail_starts") or ())),
+        corp_prefix_allow=tuple(str(x) for x in (cjk_b.get("corp_prefix_allow") or ())),
+        translit_tail_chars=frozenset(str(cjk_b.get("translit_tail_chars") or "")),
+        translit_modifier_allow=tuple(str(x) for x in (cjk_b.get("translit_modifier_allow") or ())),
     )
     return _CACHE
 
@@ -276,29 +287,6 @@ def is_junk_brand(raw: str | None, *, is_medical: bool = False) -> bool:
     return classify_brand(raw, is_medical=is_medical).tier == "B"
 
 
-_CJK_BRAND_VALID_NEXT_CHARS = frozenset(
-    "医疗生物医用电子科技仪器设备器械系统软件信息智能股份有限公集团中国北京上海深圳广州原装进口国产"
-    "牌等系款型全自便多多彩超监呼麻生血心除输注灯床台机镜泵车柜箱板屏线探耗试网光电声波热冷气液药检"
-    "测分析成像扫描打印复印传存算云安防摄录控服务交换路由终端显示笔记本专用通新老高低中大小重轻单双三四"
-    "五六八十数字模拟便携移动固定立卧壁挂无有配套附件主副标准及或与和的之为是在含带共约至到品名厂家商产"
-    "供应经销代理售后维修保养升级改造调培科北上深广华东南西磁"
-    "手精核空净消灭内腹胃肠眼牙口骨急护发变微激红紫投音视会办平一门停道冰烘洗锅燃厨餐家表阀管缆杆"
-    "幕墙材料剂片膜纸卡锁船具租列版类式级架桌椅垫罩头刀剪钳针枪粉胶油鲲昇脑肺肝肾免凝尿痰妇产儿软硬"
-    "设智信康"
-)
-_CJK_BRAND_CORP_TAIL_STARTS = (
-    "科技", "电子", "生物", "医疗", "器械", "有限", "股份", "信息", "智能", "健康",
-    "设备", "仪器", "实业", "商贸", "贸易", "建设", "工程", "发展", "投资", "集团",
-    "公司", "医药", "诊断", "技术",
-)
-_CJK_BRAND_CORP_PREFIX_ALLOW = (
-    "医疗", "生物", "医用", "电子", "科技", "仪器", "设备", "器械", "系统", "软件",
-    "信息", "智能", "股份", "有限", "公司", "集团", "中国", "北京", "上海", "深圳",
-    "广州", "原装", "进口", "国产", "临床", "诊断", "生命", "健康", "医学", "数字",
-    "智慧", "网络", "通讯", "通信", "能源", "技术", "康复",
-)
-
-
 def _is_cjk_char(ch: str) -> bool:
     return "\u4e00" <= ch <= "\u9fff"
 
@@ -306,6 +294,7 @@ def _is_cjk_char(ch: str) -> bool:
 def _alias_matches_with_boundaries(hay: str, hay_low: str, alias: str) -> bool:
     if not alias:
         return False
+    c = _compiled()
     alias_low = alias.lower()
     alen = len(alias_low)
     hlen = len(hay_low)
@@ -322,14 +311,19 @@ def _alias_matches_with_boundaries(hay: str, hay_low: str, alias: str) -> bool:
         if ok_left and ok_right and is_two_char_cjk:
             end = idx + alen
             if end < hlen and _is_cjk_char(hay_low[end]):
-                nxt = hay_low[end]
-                if nxt not in _CJK_BRAND_VALID_NEXT_CHARS:
+                rem = hay_low[end:]
+                if not rem.startswith(c.corp_prefix_allow):
+                    if len(rem) >= 3 and _is_cjk_char(rem[0]) and rem[1:3] in c.corp_tail_starts:
+                        ok_right = False
+                    elif (
+                        len(rem) >= 4
+                        and _is_cjk_char(rem[0])
+                        and _is_cjk_char(rem[1])
+                        and rem[2:4] in c.corp_legal_tail_starts
+                    ):
+                        ok_right = False
+                if ok_right and rem[0] in c.translit_tail_chars and not rem.startswith(c.translit_modifier_allow):
                     ok_right = False
-                else:
-                    rem = hay_low[end:]
-                    if len(rem) >= 3 and rem[1:3] in _CJK_BRAND_CORP_TAIL_STARTS:
-                        if not rem.startswith(_CJK_BRAND_CORP_PREFIX_ALLOW):
-                            ok_right = False
         if ok_left and ok_right:
             return True
         pos = idx + 1

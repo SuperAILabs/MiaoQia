@@ -217,6 +217,18 @@ brand_extract_text:
   - {id: be_037, text: "采购迈瑞监护仪及彩超设备一批", strong_only: false, medical: true, expected: ["迈瑞"]}
   - {id: be_038, text: "某院蔡司手术显微镜采购", strong_only: false, medical: true, expected: ["蔡司"]}
   - {id: be_039, text: "某单位格力精密空调采购", strong_only: false, medical: false, expected: ["格力"]}
+  - {id: be_040, text: "深圳市迈瑞格科技有限公司", strong_only: false, medical: true, expected: []}
+  - {id: be_041, text: "品牌：迈瑞格", strong_only: false, medical: true, expected: []}
+  - {id: be_042, text: "迈瑞格", strong_only: false, medical: true, expected: []}
+  - {id: be_043, text: "迈瑞康泰有限公司", strong_only: false, medical: true, expected: []}
+  - {id: be_044, text: "华为擎云笔记本", strong_only: false, medical: false, expected: ["华为"]}
+  - {id: be_045, text: "海康球机", strong_only: false, medical: false, expected: ["海康威视"]}
+  - {id: be_046, text: "海康抓拍机", strong_only: false, medical: false, expected: ["海康威视"]}
+  - {id: be_047, text: "联影数字乳腺机", strong_only: false, medical: true, expected: ["联影"]}
+  - {id: be_048, text: "迈瑞碎石机", strong_only: false, medical: true, expected: ["迈瑞"]}
+  - {id: be_049, text: "鱼跃雾化器", strong_only: false, medical: true, expected: ["鱼跃"]}
+  - {id: be_050, text: "浪潮英信服务器", strong_only: false, medical: false, expected: ["浪潮"]}
+  - {id: be_051, text: "迈瑞彩超设备采购", strong_only: false, medical: true, expected: ["迈瑞"]}
 
 org_clean:
   - {id: oc_001, raw: "中国建筑第三工程局有限公司", exp_clean: "中国建筑第三工程局有限公司", exp_key: "中国建筑第三工程局有限公司", exp_junk: false}

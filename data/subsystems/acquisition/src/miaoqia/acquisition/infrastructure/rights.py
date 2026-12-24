@@ -118,11 +118,8 @@ class Snapshot:
         if source_ids is not None:
             targets = sorted(set(str(s) for s in source_ids if s))
             if not targets:
-                revoked = int(self.conn.execute(
-                    text("SELECT COUNT(*)::bigint FROM acq_rights.public_source_state WHERE revoked = true")
-                ).scalar_one())
                 return {
-                    "revoked": revoked,
+                    "revoked": 0,
                     "fetch_succeeded_7d": 0,
                     "currently_healthy": 0,
                     "degraded": 0,
