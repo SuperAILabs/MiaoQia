@@ -263,6 +263,16 @@ def is_prov_wrapper_code(code: str) -> bool:
     return False
 
 
+def is_platform_wrapper_code(code: str) -> bool:
+    """Zero-regex check for provincial/municipal platform wrapper codes, including >=15-digit numeric portal IDs (e.g. 440300202600099881, 310120000261201100001-XM001)."""
+    s = (code or "").strip().upper()
+    if is_prov_wrapper_code(s):
+        return True
+    if len(s) >= 15 and s[:15].isascii() and s[:15].isdigit():
+        return True
+    return False
+
+
 def _is_ggzy_section_pair(sa: str, sb: str) -> bool:
     """P5_37: Match 18-22 char GGZY project stem with its +3 digit section stem (e.g. ...2001 vs ...2001001)."""
     lo, hi = (sa, sb) if len(sa) <= len(sb) else (sb, sa)
@@ -293,6 +303,9 @@ def clean_code_raw(raw: str | None) -> str:
     if not isinstance(raw, str):
         return ""
     s_in = _strip_html_simple(to_halfwidth(raw)).strip()
+    for lbl in ("项目编号:", "招标编号:", "标段编号:", "采购编号:", "工程编号:", "合同编号:", "编号:"):
+        if s_in.startswith(lbl):
+            s_in = s_in[len(lbl):].strip()
     if s_in.startswith("[") and s_in.endswith("]") and s_in.count("[") == 1 and s_in.count("]") == 1:
         s_in = s_in[1:-1].strip()
     elif "[" in s_in and "]" in s_in:
@@ -304,7 +317,7 @@ def clean_code_raw(raw: str | None) -> str:
         return ""
     if m := _CODE_TRAILING_REMARK_RE.match(s):
         s = m.group(1).strip()
-    s = "".join(s.split())
+    s = "".join(s.split()).rstrip("、,;；。")
     if not s or s.lower() in _JUNK_CODES:
         return ""
     core = _alnum_cjk_only(s)
@@ -322,8 +335,8 @@ def classify_code(raw: str | None, *, notice_type: str = "", is_contract_field: 
     if not s:
         return ClassifiedCode("", CodeClass.NONE, "")
 
-    # 1. INVESTMENT_APPROVAL_CODE (NDRC 24-digit or 发改...号)
-    if is_ndrc_approval_code(s) or _APPROVAL_DOC_RE.search(s):
+    # 1. INVESTMENT_APPROVAL_CODE (NDRC 24-digit or 发改...号, including prefixed NDRC codes)
+    if is_ndrc_approval_code(s) or (len(s) >= 24 and is_ndrc_approval_code(s[:24])) or _APPROVAL_DOC_RE.search(s):
         return ClassifiedCode(s, CodeClass.INVESTMENT_APPROVAL_CODE, s)
 
     # 2. BATCH_OR_SERIAL_CODE (MUST run BEFORE -01 suffix stripping!)
@@ -335,16 +348,22 @@ def classify_code(raw: str | None, *, notice_type: str = "", is_contract_field: 
     # 3. CONTRACT_FILING_CODE
     if is_contract_field or _CONTRACT_CODE_RE.search(s):
         return ClassifiedCode(s, CodeClass.CONTRACT_FILING_CODE, s)
+    if notice_type == "contract" and s.isascii() and s.isdigit() and len(s) >= 12:
+        return ClassifiedCode(s, CodeClass.CONTRACT_FILING_CODE, s)
 
     # 4. STATUTORY_TENDER_CODE
     if _is_bare_8digit_date(s):
+        return ClassifiedCode(s, CodeClass.NONE, "")
+    if sum(1 for ch in s if "\u4e00" <= ch <= "\u9fff") >= 5:
         return ClassifiedCode(s, CodeClass.NONE, "")
     if sm := _SUBPROJECT_CODE_RE.search(s):
         return ClassifiedCode(s, CodeClass.STATUTORY_TENDER_CODE, s, subproject_code=sm.group(1))
     stem = s
     lot_suf = None
-    if lm := _LOT_SUFFIX_RE.search(s):
-        cand_stem = s[: lm.start()]
+    if len(stem) >= 12 and stem.endswith("C") and stem[-2].isdigit():
+        stem = stem[:-1]
+    if lm := _LOT_SUFFIX_RE.search(stem):
+        cand_stem = stem[: lm.start()]
         suf_tok = lm.group(0).lstrip("-/")
         if not (suf_tok.isdigit() and _ends_with_year_or_date_token(cand_stem)):
             if len(_alnum_cjk_only(cand_stem)) >= 8:
@@ -471,10 +490,10 @@ def is_wrapper_code_mirror(n1: dict, n2: dict, prof1: NoticeCodeProfile, prof2: 
     s1, s2 = prof1.statutory_stems, prof2.statutory_stems
     if not s1 or not s2:
         return False
-    has_wrap_1 = any(is_prov_wrapper_code(c) for c in s1)
-    has_wrap_2 = any(is_prov_wrapper_code(c) for c in s2)
-    has_agency_1 = any(not is_prov_wrapper_code(c) for c in s1)
-    has_agency_2 = any(not is_prov_wrapper_code(c) for c in s2)
+    has_wrap_1 = any(is_platform_wrapper_code(c) for c in s1)
+    has_wrap_2 = any(is_platform_wrapper_code(c) for c in s2)
+    has_agency_1 = any(not is_platform_wrapper_code(c) for c in s1)
+    has_agency_2 = any(not is_platform_wrapper_code(c) for c in s2)
     if not ((has_wrap_1 and has_agency_2) or (has_wrap_2 and has_agency_1)):
         return False
     b1, b2 = _norm_buyer_match_key(n1), _norm_buyer_match_key(n2)

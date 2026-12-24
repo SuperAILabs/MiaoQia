@@ -458,3 +458,73 @@ def test_split_multi_cluster_projects_real_pg(plane):
         pids = dict(conn.execute(text("SELECT fact_id, project_id FROM dom_proc_notices_current WHERE fact_id = ANY(:fids)"), {"fids": [t_id, aw_id]}).all())
         assert pids[t_id] != pids[aw_id]
         assert all(p and p.startswith("pp_") for p in pids.values())
+
+
+def test_law07_superset_failure_law08_budget_cell_lot_and_law06_classify():
+    from miaoqia.domain_intelligence.domain.typed_project_codes import clean_code_raw
+
+    # LAW-07: multi-lot failure {1,2,3} supersedes earlier award on {1}
+    red = ProjectLedgerReducer()
+    r_sup = red.reduce("pcl_l7", [
+        {"fid": "aw1", "sid": "s1", "nt": "award", "t": "运维项目第1包中标", "pub": "2026-12-05T00:00:00Z",
+         "lots": [{"k": "1", "aw": "500000", "br": [{"b": {"n": "公司甲"}, "p": "500000", "iw": True, "st": "award"}]}]},
+        {"fid": "fl123", "sid": "s1", "nt": "failure", "t": "运维项目标段1、标段2、标段3流标公告", "pub": "2026-12-07T00:00:00Z",
+         "lots": [{"k": "标段1、标段2、标段3", "end": "failed_bid"}]},
+    ])
+    assert r_sup.stage == "failed"
+    assert r_sup.lot_statuses["L1"] == "failed"
+
+    # LAW-08: cell_lot_keys propagation does not overwrite an is_budget_active row onto a colliding lot_key_norm
+    r_b = red.reduce("pcl_l8b", [
+        {"fid": "t1", "sid": "s1", "nt": "tender", "t": "标包1招标", "pub": "2026-11-01T00:00:00Z",
+         "lots": [{"k": "1", "b": "100000"}, {"k": "2", "b": "200000"}]},
+    ])
+    raw_b = [
+        {"line_id": "awl_b1", "fact_id": "t1", "source_id": "s1", "notice_type": "tender", "stage": "tender", "lot_key_norm": "1", "budget_cny": Decimal("100000"), "is_content_dup": False, "published_at": "2026-11-01T00:00:00Z"},
+        {"line_id": "awl_b2", "fact_id": "t1", "source_id": "s1", "notice_type": "tender", "stage": "tender", "lot_key_norm": "2", "budget_cny": Decimal("200000"), "is_content_dup": False, "published_at": "2026-11-01T00:00:00Z"},
+    ]
+    out_b = apply_reduced_project_to_award_lines(r_b, raw_b)
+    active_b_lks = [x["lot_key_norm"] for x in out_b if x["is_budget_active"]]
+    assert len(active_b_lks) == len(set(active_b_lks))
+
+    # LAW-06: clean_code_raw & classify_code hygiene
+    assert clean_code_raw("项目编号：JSZB-2026-20542、") == "JSZB-2026-20542"
+    assert clean_code_raw("标段编号:NMCGXM20261027000800100111") == "NMCGXM20261027000800100111"
+    assert classify_code("2411451000001408452", notice_type="contract").code_class == CodeClass.CONTRACT_FILING_CODE
+    assert classify_code("2305-440306-04-01-489603006001").code_class == CodeClass.INVESTMENT_APPROVAL_CODE
+    assert classify_code("DK20210087裕新路科研中心项目").code_class == CodeClass.NONE
+    assert classify_code("CGZB-20261022-HBTT-H0339-02C").stem == "CGZB-20261022-HBTT-H0339"
+
+    # LAW-06: platform wrapper XOR & pair-level partitioning
+    from miaoqia.domain_intelligence.domain.typed_project_codes import (
+        is_platform_wrapper_code,
+        partition_cluster_by_typed_codes,
+    )
+    assert is_platform_wrapper_code("440300202600099881") is True
+    assert is_platform_wrapper_code("310120000261201100001-XM001") is True
+    assert is_platform_wrapper_code("HB2026010100000001") is True
+    assert is_platform_wrapper_code("SZDL2026001234") is False
+    assert is_platform_wrapper_code("ZCY2026-SH-99887766") is False
+    assert is_platform_wrapper_code("CGRW-2026-002893") is False
+    assert is_platform_wrapper_code("T0WZ-2026-001") is False
+
+    # Same-source same-stage distinct agency codes split
+    p_agency = partition_cluster_by_typed_codes([
+        {"fid": "n1", "sid": "s1", "nt": "tender", "pc": "CGRW-2026-002893", "bn": "某医院", "t": "设备采购项目招标公告", "pub": "2026-12-01T00:00:00Z"},
+        {"fid": "n2", "sid": "s1", "nt": "tender", "pc": "CGRW-2026-005637", "bn": "某医院", "t": "设备采购项目招标公告", "pub": "2026-12-02T00:00:00Z"},
+    ])
+    assert len(p_agency) == 2
+
+    # Same-source same-stage distinct numeric wrappers split
+    p_nums = partition_cluster_by_typed_codes([
+        {"fid": "n1", "sid": "s1", "nt": "tender", "pc": "1101050000000032756", "bn": "某单位", "t": "物业服务项目招标公告", "pub": "2026-12-01T00:00:00Z"},
+        {"fid": "n2", "sid": "s1", "nt": "tender", "pc": "1101050000000032758", "bn": "某单位", "t": "物业服务项目招标公告", "pub": "2026-12-02T00:00:00Z"},
+    ])
+    assert len(p_nums) == 2
+
+    # Wrapper + agency mirror stays in 1 component
+    p_wrap = partition_cluster_by_typed_codes([
+        {"fid": "n1", "sid": "shanghai-government-procurement", "nt": "tender", "pc": "310120000261201100001-XM001", "bn": "上海市公安局奉贤分局(本部)", "t": "上海市公安局移动办案应用奉贤分局配套建设项目竞争性磋商公告", "pub": "2026-12-08T08:00:00Z"},
+        {"fid": "n2", "sid": "shanghai-government-procurement", "nt": "tender", "pc": "ZCY2026-SH-99887766", "bn": "上海市公安局奉贤分局(本部)", "t": "上海市公安局移动办案应用奉贤分局配套建设项目竞争性磋商公告", "pub": "2026-12-09T08:00:00Z"},
+    ])
+    assert len(p_wrap) == 1

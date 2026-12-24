@@ -5327,7 +5327,8 @@ def check_conservation_laws(
                 text("""
                     WITH he AS (
                         SELECT DISTINCT m.cluster_id, k.code_base_norm, k.orig_ref_code, k.project_id,
-                               k.buyer_equiv_key, k.core_title_norm, k.stage_bucket
+                               k.buyer_equiv_key, k.core_title_norm, k.stage_bucket,
+                               k.source_id, k.body_sha256
                         FROM dom_project_cluster_members m
                         JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
                         WHERE k.code_high_entropy = true
@@ -5374,7 +5375,13 @@ def check_conservation_laws(
                           )
                           AND NOT (
                               length(a.code_base_norm) >= 15
-                              AND b.code_base_norm IN (a.code_base_norm || '1', a.code_base_norm || '11', a.code_base_norm || '2', a.code_base_norm || '-1', a.code_base_norm || '-2')
+                              AND length(b.code_base_norm) <= length(a.code_base_norm) + 8
+                              AND starts_with(b.code_base_norm, a.code_base_norm)
+                          )
+                          AND NOT (
+                              length(b.code_base_norm) >= 15
+                              AND length(a.code_base_norm) <= length(b.code_base_norm) + 8
+                              AND starts_with(a.code_base_norm, b.code_base_norm)
                           )
                           AND NOT (
                               length(a.code_base_norm) >= 16 AND length(a.code_base_norm) = length(b.code_base_norm)
@@ -5402,19 +5409,50 @@ def check_conservation_laws(
                                 )
                           )
                           AND NOT (
-                              a.buyer_equiv_key IS NOT NULL
-                              AND a.buyer_equiv_key = b.buyer_equiv_key
-                              AND a.core_title_norm IS NOT NULL
-                              AND length(a.core_title_norm) >= 10
+                              a.body_sha256 IS NOT NULL
+                              AND length(a.body_sha256) >= 16
+                              AND a.body_sha256 = b.body_sha256
+                          )
+                          AND NOT (
+                              a.core_title_norm IS NOT NULL
                               AND a.core_title_norm = b.core_title_norm
                               AND (
-                                  a.stage_bucket <> b.stage_bucket
-                                  OR EXISTS (
-                                      SELECT 1
-                                      FROM dom_project_cluster_members mf
-                                      JOIN dom_notice_canonical_keys kf ON kf.fact_id = mf.fact_id
-                                      WHERE mf.cluster_id = a.cluster_id
-                                        AND kf.notice_type IN ('failure', 'termination')
+                                  (
+                                      (
+                                          (a.buyer_equiv_key IS NOT NULL AND a.buyer_equiv_key = b.buyer_equiv_key AND length(a.core_title_norm) >= 10)
+                                          OR ((a.buyer_equiv_key IS NULL OR b.buyer_equiv_key IS NULL) AND length(a.core_title_norm) >= 14)
+                                      )
+                                      AND (
+                                          a.stage_bucket <> b.stage_bucket
+                                          OR EXISTS (
+                                              SELECT 1
+                                              FROM dom_project_cluster_members mf
+                                              JOIN dom_notice_canonical_keys kf ON kf.fact_id = mf.fact_id
+                                              WHERE mf.cluster_id = a.cluster_id
+                                                AND kf.notice_type IN ('failure', 'termination')
+                                          )
+                                      )
+                                  )
+                                  OR (
+                                      a.buyer_equiv_key IS NOT NULL
+                                      AND a.buyer_equiv_key = b.buyer_equiv_key
+                                      AND length(a.core_title_norm) >= 10
+                                      AND (
+                                          COALESCE(a.source_id, '') <> COALESCE(b.source_id, '')
+                                          OR (
+                                              (
+                                                  a.code_base_norm ~ '^[0-9]{15}'
+                                                  OR a.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
+                                                  OR a.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
+                                              )
+                                              <>
+                                              (
+                                                  b.code_base_norm ~ '^[0-9]{15}'
+                                                  OR b.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
+                                                  OR b.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
+                                              )
+                                          )
+                                      )
                                   )
                               )
                           )
@@ -5464,7 +5502,18 @@ def check_conservation_laws(
                     SELECT a.cluster_id
                     FROM b_act a
                     WHERE a.attribution_scope = 'project_envelope'
-                      AND (SELECT count(*) FROM b_act s WHERE s.cluster_id = a.cluster_id AND s.attribution_scope = 'lot_exact') >= 2
+                      AND (
+                          EXISTS (
+                              SELECT 1 FROM b_act s
+                              WHERE s.cluster_id = a.cluster_id
+                                AND s.attribution_scope = 'lot_exact'
+                                AND s.lot_key_norm = ANY(string_to_array(a.lot_key_norm, '+'))
+                          )
+                          OR (
+                              a.lot_key_norm = '1'
+                              AND (SELECT count(*) FROM b_act s WHERE s.cluster_id = a.cluster_id AND s.attribution_scope = 'lot_exact') >= 2
+                          )
+                      )
                 )
                 SELECT
                     (SELECT count(*)::int FROM umb_plus) AS umb_sub,

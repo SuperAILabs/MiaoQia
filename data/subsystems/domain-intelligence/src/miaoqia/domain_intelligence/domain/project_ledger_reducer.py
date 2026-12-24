@@ -1325,7 +1325,7 @@ class ProjectLedgerReducer:
                 return False
             c_ts = _ts(c)
             for e in raw_cells:
-                if not e.is_ending or _is_whole_end(e) or e.coverage != c.coverage:
+                if not e.is_ending or _is_whole_end(e) or not c.coverage.issubset(e.coverage):
                     continue
                 e_ts = _ts(e)
                 if e_ts > c_ts and not (c.is_rebid and e.is_first_round):
@@ -1343,7 +1343,7 @@ class ProjectLedgerReducer:
         for lk in basis:
             lk_cells = [c for c in raw_cells if lk in c.coverage]
             live_cells = [c for c in lk_cells if not c.is_ending and not _is_superseded_by_ending(c)]
-            end_cells = [c for c in lk_cells if c.is_ending and (c.coverage == frozenset({lk}) or _is_whole_end(c))]
+            end_cells = [c for c in lk_cells if c.is_ending and (lk in c.coverage or _is_whole_end(c))]
             max_live_ts = max((_ts(c) for c in live_cells), default=-1.0)
             max_end_ts = max((_ts(c) for c in end_cells), default=-1.0)
             if any(c.stage == "contract" and ((c.award_cny is not None and c.award_cny > ZERO) or bool(c.winners)) for c in live_cells):
@@ -2269,7 +2269,7 @@ def apply_reduced_project_to_award_lines(
     # when that fact has a single resolved coverage key in ReducedProject.
     if reduced.cell_lot_keys:
         for i in usable_idxs:
-            if i in activated_idxs:
+            if i in activated_idxs or out[i]["is_budget_active"]:
                 continue
             cur_lk = str(out[i].get("lot_key_norm") or "1").strip()
             if cur_lk == "1" or cur_lk.startswith("1::"):

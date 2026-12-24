@@ -47,6 +47,7 @@ from ..domain.typed_project_codes import (
     bridge_by_investment_approval_code,
     classify_code,
     extract_notice_code_profile,
+    is_platform_wrapper_code,
     partition_cluster_by_typed_codes,
 )
 
@@ -1815,14 +1816,24 @@ def _find_conflicting_clusters(conn: Connection, *, batch_size: int = 200) -> li
                     for m in members
                     if str(m.get("core_title_norm") or "").strip()
                 ]
-                titles_coherent = bool(core_titles) and (
-                    len(set(core_titles)) == 1
-                    or all(
-                        dice_3gram(core_titles[i], core_titles[j]) >= 0.85
-                        for i in range(len(core_titles))
-                        for j in range(i + 1, len(core_titles))
-                    )
+                exact_same_title = bool(core_titles) and len(set(core_titles)) == 1 and len(core_titles[0]) >= 10
+                buyers = {
+                    str(m.get("buyer_equiv_key") or "").strip()
+                    for m in members
+                    if str(m.get("buyer_equiv_key") or "").strip()
+                }
+                all_have_buyer = all(bool(str(m.get("buyer_equiv_key") or "").strip()) for m in members)
+                same_buyer_exact = exact_same_title and all_have_buyer and len(buyers) == 1
+                same_buyer_or_long_title = exact_same_title and (
+                    same_buyer_exact or (len(buyers) <= 1 and len(core_titles[0]) >= 14)
                 )
+                has_failure_or_term = any(
+                    str(m.get("stage_bucket") or "") in ("failure", "termination")
+                    or (isinstance(m.get("fact_content"), dict) and str(m["fact_content"].get("notice_type") or "") in ("failure", "termination"))
+                    for m in members
+                )
+                stem_buckets: dict[str, set[str]] = {}
+                stem_src_stages: dict[str, set[tuple[str, str]]] = {}
                 has_dual_stem_bridge = False
                 for m in members:
                     content = m.get("fact_content")
@@ -1839,7 +1850,41 @@ def _find_conflicting_clusters(conn: Connection, *, batch_size: int = 200) -> li
                         if len(prof.statutory_stems) >= 2:
                             has_dual_stem_bridge = True
                             break
-                if titles_coherent or has_dual_stem_bridge:
+                        sb = str(m.get("stage_bucket") or "")
+                        src_id = str(m.get("source_id") or "")
+                        for st in prof.statutory_stems:
+                            stem_buckets.setdefault(st, set()).add(sb)
+                            stem_src_stages.setdefault(st, set()).add((src_id, sb))
+
+                def _pair_exempt_dual_code(s1: str, s2: str) -> bool:
+                    lo, hi = (s1, s2) if len(s1) <= len(s2) else (s2, s1)
+                    if len(lo) >= 15 and len(hi) <= len(lo) + 8 and hi.startswith(lo):
+                        return True
+                    if same_buyer_or_long_title and (
+                        has_failure_or_term or stem_buckets[s1].isdisjoint(stem_buckets[s2])
+                    ):
+                        return True
+                    if same_buyer_exact:
+                        same_stage_pairs = [
+                            (src1, src2)
+                            for (src1, sb1) in stem_src_stages[s1]
+                            for (src2, sb2) in stem_src_stages[s2]
+                            if sb1 == sb2
+                        ]
+                        if same_stage_pairs and all(
+                            (src1 != src2) or (is_platform_wrapper_code(s1) != is_platform_wrapper_code(s2))
+                            for src1, src2 in same_stage_pairs
+                        ):
+                            return True
+                    return False
+
+                distinct_stems = sorted(stem_buckets.keys())
+                all_pairs_exempt = len(distinct_stems) >= 2 and all(
+                    _pair_exempt_dual_code(distinct_stems[i], distinct_stems[j])
+                    for i in range(len(distinct_stems))
+                    for j in range(i + 1, len(distinct_stems))
+                )
+                if has_dual_stem_bridge or all_pairs_exempt:
                     continue
 
             typed_recs = []

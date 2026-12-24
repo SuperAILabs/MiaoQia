@@ -2467,8 +2467,28 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         for m in round_main
         if _effective_member_type(m) in _ACTIVE_REOPEN_TYPES
     )
+    max_aw_dt = max(
+        (
+            dt
+            for m in round_main
+            if _effective_member_type(m) in ("award", "contract")
+            and (dt := (_valid_pub_dt(m) or _member_order_dt(m))) is not None
+        ),
+        default=None,
+    )
+    has_later_tender = max_aw_dt is not None and any(
+        _effective_member_type(m) in _ACTIVE_REOPEN_TYPES
+        and (dt := (_valid_pub_dt(m) or _member_order_dt(m))) is not None
+        and dt > max_aw_dt
+        for m in round_main
+    )
     if (
-        stage in ("announced", "candidate_published")
+        stage == "announced"
+        and reduced.stage in ("awarded", "contracted")
+        and not has_future_reopen
+        and not has_later_tender
+    ) or (
+        stage == "candidate_published"
         and reduced.stage in ("awarded", "contracted")
         and not has_future_reopen
         and not any(
