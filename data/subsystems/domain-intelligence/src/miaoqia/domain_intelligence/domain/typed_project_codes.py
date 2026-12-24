@@ -504,8 +504,9 @@ def is_wrapper_code_mirror(n1: dict, n2: dict, prof1: NoticeCodeProfile, prof2: 
     d1, d2 = parse_dt_utc(n1.get("pub")), parse_dt_utc(n2.get("pub"))
     if d1 is not None and d2 is not None and abs((d1 - d2).total_seconds()) > 30 * 86400:
         return False
-    t1 = strip_subject_strict(n1.get("t"), buyer=n1.get("bn") or "", codes=tuple(s1))
-    t2 = strip_subject_strict(n2.get("t"), buyer=n2.get("bn") or "", codes=tuple(s2))
+    b_any = n1.get("bn") or n2.get("bn") or ""
+    t1 = strip_subject_strict(n1.get("t"), buyer=b_any, codes=tuple(s1))
+    t2 = strip_subject_strict(n2.get("t"), buyer=b_any, codes=tuple(s2))
     if not t1 or not t2:
         return False
     return dice_3gram(t1, t2) >= 0.92

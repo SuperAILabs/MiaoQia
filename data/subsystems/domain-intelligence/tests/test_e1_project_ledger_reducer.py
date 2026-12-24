@@ -528,3 +528,10 @@ def test_law07_superset_failure_law08_budget_cell_lot_and_law06_classify():
         {"fid": "n2", "sid": "shanghai-government-procurement", "nt": "tender", "pc": "ZCY2026-SH-99887766", "bn": "上海市公安局奉贤分局(本部)", "t": "上海市公安局移动办案应用奉贤分局配套建设项目竞争性磋商公告", "pub": "2026-12-09T08:00:00Z"},
     ])
     assert len(p_wrap) == 1
+
+    # Wrapper + agency missing buyer on one notice still strips shared buyer prefix (furniture vs smart equipment split)
+    p_missing_buyer = partition_cluster_by_typed_codes([
+        {"fid": "n1", "sid": "national-public-resources", "nt": "award", "pc": "HB2026093602230007", "bn": "石家庄铁路职业技术学院", "t": "石家庄铁路职业技术学院图书馆家具采购项目", "pub": "2026-12-01T00:00:00Z"},
+        {"fid": "n2", "sid": "hebei-ccgp", "nt": "amendment", "pc": "HBCT-260303-006", "bn": "", "t": "石家庄铁路职业技术学院图书馆智能设备采购项目", "pub": "2026-12-02T00:00:00Z"},
+    ])
+    assert len(p_missing_buyer) == 2

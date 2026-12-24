@@ -838,6 +838,7 @@ def cluster_notice(
             and cand.get("project_id") == project_id
             and rec["scope"] == cand.get("scope")
             and not has_hard_cluster_conflict(rec, cand)
+            and not _has_conflicting_he_codes(rec, cand)
         ):
             same_pid_tier = 2 if (rec.get("code_norm") or cand.get("code_norm")) else 3
             if ev is None or ev[0] > same_pid_tier:
@@ -1792,16 +1793,34 @@ def _find_conflicting_clusters(conn: Connection, *, batch_size: int = 200) -> li
                 reason = "hard_conflict" if hard_conflict else "disconnected_components"
                 titles = [str(m.get("raw_title") or m.get("core_title_norm") or "") for m in members if (m.get("raw_title") or m.get("core_title_norm"))]
                 codes = [str(m["code_norm"]) for m in members if m.get("code_norm")]
-                conflicting.append(
-                    {
-                        "cluster_id": cid,
-                        "member_count": n,
-                        "reason": reason,
-                        "component_count": comp_count,
-                        "sample_titles": titles[:5],
-                        "sample_codes": list(dict.fromkeys(codes))[:5],
-                    }
-                )
+                item: dict = {
+                    "cluster_id": cid,
+                    "member_count": n,
+                    "reason": reason,
+                    "component_count": comp_count,
+                    "sample_titles": titles[:5],
+                    "sample_codes": list(dict.fromkeys(codes))[:5],
+                }
+                hc_typed_recs = []
+                for m in members:
+                    content = m.get("fact_content")
+                    if isinstance(content, dict):
+                        lr = notice_fact_to_ledger_record(
+                            str(m["fact_id"]),
+                            str(m.get("source_id") or ""),
+                            content,
+                            source_tier=int(m.get("source_tier") or 3),
+                            observed_at=m.get("observed_at"),
+                        )
+                        if m.get("body_sha256") and not lr["ck"].get("bsha"):
+                            lr["ck"]["bsha"] = m.get("body_sha256")
+                        hc_typed_recs.append(lr)
+                if len(hc_typed_recs) == n:
+                    hc_parts = partition_cluster_by_typed_codes(hc_typed_recs)
+                    if len(hc_parts) > 1:
+                        item["partition_fids"] = [sorted(str(x["fid"]) for x in p) for p in hc_parts]
+                        item["component_count"] = len(hc_parts)
+                conflicting.append(item)
                 continue
 
             dual_code_mirror_rules = (

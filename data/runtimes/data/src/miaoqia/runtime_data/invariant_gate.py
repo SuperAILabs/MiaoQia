@@ -5327,7 +5327,7 @@ def check_conservation_laws(
                 text("""
                     WITH he AS (
                         SELECT DISTINCT m.cluster_id, k.code_base_norm, k.orig_ref_code, k.project_id,
-                               k.buyer_equiv_key, k.core_title_norm, k.stage_bucket,
+                               k.buyer_equiv_key, k.buyer_name_norm, k.core_title_norm, k.stage_bucket,
                                k.source_id, k.body_sha256
                         FROM dom_project_cluster_members m
                         JOIN dom_notice_canonical_keys k ON k.fact_id = m.fact_id
@@ -5412,6 +5412,88 @@ def check_conservation_laws(
                               a.body_sha256 IS NOT NULL
                               AND length(a.body_sha256) >= 16
                               AND a.body_sha256 = b.body_sha256
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1
+                              FROM dom_project_cluster_members m1
+                              JOIN dom_facts f1 ON f1.id = m1.fact_id
+                              JOIN dom_fact_versions v1 ON v1.fact_id = f1.id AND v1.version = f1.current_version
+                              JOIN dom_project_cluster_members m2 ON m2.cluster_id = m1.cluster_id
+                              JOIN dom_facts f2 ON f2.id = m2.fact_id
+                              JOIN dom_fact_versions v2 ON v2.fact_id = f2.id AND v2.version = f2.current_version
+                              WHERE m1.cluster_id = a.cluster_id
+                                AND length(btrim(COALESCE(v1.content->'project_code'->>'value', ''))) >= 8
+                                AND upper(btrim(COALESCE(v1.content->'project_code'->>'value', ''))) = upper(btrim(COALESCE(v2.content->'project_code'->>'value', '')))
+                                AND (
+                                    position(upper(a.code_base_norm) in upper(COALESCE(v1.content->'notice_code'->>'value', '') || ' ' || COALESCE(v1.content->'project_code'->>'value', ''))) > 0
+                                    OR (length(a.code_base_norm) >= 16 AND right(a.code_base_norm, 2) ~ '^[0-9]{2}$'
+                                        AND position(upper(left(a.code_base_norm, length(a.code_base_norm) - 2)) in upper(COALESCE(v1.content->'notice_code'->>'value', '') || ' ' || COALESCE(v1.content->'project_code'->>'value', ''))) > 0)
+                                )
+                                AND (
+                                    position(upper(b.code_base_norm) in upper(COALESCE(v2.content->'notice_code'->>'value', '') || ' ' || COALESCE(v2.content->'project_code'->>'value', ''))) > 0
+                                    OR (length(b.code_base_norm) >= 16 AND right(b.code_base_norm, 2) ~ '^[0-9]{2}$'
+                                        AND position(upper(left(b.code_base_norm, length(b.code_base_norm) - 2)) in upper(COALESCE(v2.content->'notice_code'->>'value', '') || ' ' || COALESCE(v2.content->'project_code'->>'value', ''))) > 0)
+                                )
+                          )
+                          AND NOT (
+                              length(a.code_base_norm) >= 20 AND length(b.code_base_norm) >= 20
+                              AND a.code_base_norm ~ '^[A-Z][0-9]{17}' AND b.code_base_norm ~ '^[A-Z][0-9]{17}'
+                              AND left(a.code_base_norm, 18) = left(b.code_base_norm, 18)
+                          )
+                          AND NOT (
+                              (length(a.code_base_norm) = length(b.code_base_norm) + 4 AND left(a.code_base_norm, 4) ~ '^20[0-9]{2}$' AND right(a.code_base_norm, length(b.code_base_norm)) = b.code_base_norm)
+                              OR (length(b.code_base_norm) = length(a.code_base_norm) + 4 AND left(b.code_base_norm, 4) ~ '^20[0-9]{2}$' AND right(b.code_base_norm, length(a.code_base_norm)) = a.code_base_norm)
+                          )
+                          AND NOT (
+                              length(a.code_base_norm) = 15 AND length(b.code_base_norm) = 15
+                              AND a.code_base_norm ~ '[A-Z]' AND b.code_base_norm ~ '[A-Z]'
+                              AND left(a.code_base_norm, 13) = left(b.code_base_norm, 13)
+                              AND right(a.code_base_norm, 2) ~ '^[0-9]{2}$' AND right(b.code_base_norm, 2) ~ '^[0-9]{2}$'
+                          )
+                          AND NOT (
+                              length(a.code_base_norm) >= 24 AND length(a.code_base_norm) = length(b.code_base_norm)
+                              AND left(a.code_base_norm, 16) = left(b.code_base_norm, 16)
+                              AND right(a.code_base_norm, 15) = right(b.code_base_norm, 15)
+                          )
+                          AND NOT (
+                              a.core_title_norm IS NOT NULL AND b.core_title_norm IS NOT NULL
+                              AND (
+                                  a.buyer_equiv_key IS NULL OR b.buyer_equiv_key IS NULL
+                                  OR a.buyer_equiv_key = b.buyer_equiv_key
+                              )
+                              AND (
+                                  (
+                                      a.code_base_norm ~ '^[0-9]{15}'
+                                      OR a.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
+                                      OR a.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
+                                  )
+                                  <>
+                                  (
+                                      b.code_base_norm ~ '^[0-9]{15}'
+                                      OR b.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
+                                      OR b.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
+                                  )
+                              )
+                              AND (
+                                  length(replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')) >= 8
+                                  AND length(replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')) >= 8
+                                  AND (
+                                      position(
+                                          replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')
+                                          in replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')
+                                      ) > 0
+                                      OR position(
+                                          replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')
+                                          in replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')
+                                      ) > 0
+                                      OR (
+                                          length(replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')) >= 10
+                                          AND length(replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', '')) >= 10
+                                          AND left(replace(replace(regexp_replace(a.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', ''), 10)
+                                              = left(replace(replace(regexp_replace(b.core_title_norm, '^[a-z0-9]+', ''), COALESCE(NULLIF(COALESCE(a.buyer_name_norm, b.buyer_name_norm), ''), '___NONE___'), ''), '本级', ''), 10)
+                                      )
+                                  )
+                              )
                           )
                           AND NOT (
                               a.core_title_norm IS NOT NULL
