@@ -1030,3 +1030,67 @@ def test_e11_sha4_partial_contract_cover_consortium_wa_key_and_reopened():
     body_dup = projects._build_project_body([c_main, c_dup], "pp_" + "7" * 26)
     assert body_dup["stage"] == "contracted"
     assert Decimal(body_dup["award_amount"]["value"]) == Decimal("376700.00")
+
+
+def test_e11_sha5_yongzhou_cross_lot_partial_contract_no_double_count():
+    """Yongzhou 3-lot shape: award notice stuffing all 3 winners into lot 1 + 3 sibling contracts must sum to 3,498,645.12 (zero residual award lines)."""
+    red = ProjectLedgerReducer()
+    r_yz3 = red.reduce(
+        "pcl_yz3",
+        [
+            {
+                "fid": "aw_yz3",
+                "sid": "s1",
+                "nt": "award",
+                "t": "永州市冷水滩区锦苑小区老旧小区改造项目中标结果公告",
+                "pub": "2026-11-20T00:00:00Z",
+                "lots": [
+                    {
+                        "k": "1",
+                        "aw": "3498645.12",
+                        "br": [
+                            {"b": {"n": "湖南云方工程建设有限公司"}, "p": "1734889.00", "iw": True, "st": "award"},
+                            {"b": {"n": "湖南尼塔建设发展股份有限公司"}, "p": "1195271.55", "iw": True, "st": "award"},
+                            {"b": {"n": "湖南省湘北电力安装工程有限公司"}, "p": "568484.57", "iw": True, "st": "award"},
+                        ],
+                    }
+                ],
+                "ck": {"tier": 1},
+            },
+            {
+                "fid": "ct_yz1",
+                "sid": "s1",
+                "nt": "contract",
+                "t": "永州市冷水滩区锦苑小区老旧小区改造项目一标段合同",
+                "pub": "2026-12-10T00:00:00Z",
+                "ctr": {"code": "C1", "amt": "1734889.00", "sup": {"n": "湖南云方工程建设有限公司"}},
+                "lots": [{"k": "1"}],
+                "ck": {"tier": 1},
+            },
+            {
+                "fid": "ct_yz2",
+                "sid": "s1",
+                "nt": "contract",
+                "t": "永州市冷水滩区锦苑小区老旧小区改造项目二标段合同",
+                "pub": "2026-12-10T00:00:00Z",
+                "ctr": {"code": "C2", "amt": "1195271.55", "sup": {"n": "湖南尼塔建设发展股份有限公司"}},
+                "lots": [{"k": "2"}],
+                "ck": {"tier": 1},
+            },
+            {
+                "fid": "ct_yz3",
+                "sid": "s1",
+                "nt": "contract",
+                "t": "永州市冷水滩区锦苑小区老旧小区改造项目三标段合同",
+                "pub": "2026-12-10T00:00:00Z",
+                "ctr": {"code": "C3", "amt": "568484.57", "sup": {"n": "湖南省湘北电力安装工程有限公司"}},
+                "lots": [{"k": "3"}],
+                "ck": {"tier": 1},
+            },
+        ],
+    )
+    assert r_yz3.stage == "contracted"
+    assert r_yz3.award_amount_cny == Decimal("3498645.12")
+    assert sum(Decimal(x[1]) for x in r_yz3.award_cover) == Decimal("3498645.12")
+    assert len(r_yz3.active_winner_lines) == 3
+    assert all(w["stage"] == "contract" for w in r_yz3.active_winner_lines)

@@ -3880,6 +3880,36 @@ func TestEvidenceAdapterMaps403ToErrSourceRightsDenied(t *testing.T) {
 	}
 }
 
+func TestEnrichSummaryDropsImplausibleContractWinnerPrice(t *testing.T) {
+	item := map[string]any{"stage": "contracted"}
+	members := []*fact{
+		{
+			raw: map[string]any{
+				"notice_type": "contract",
+				"title":       map[string]any{"value": "四川省南充市营山县2026年中央财政国土绿化项目二标段合同公告"},
+				"contract": map[string]any{
+					"supplier": map[string]any{"name_raw": "四川佳祥建筑工程有限公司"},
+					"amount":   map[string]any{"value": "121871112900", "raw": "121871112900.00", "currency": "CNY"},
+				},
+			},
+		},
+	}
+	if err := enrichSummaryFromNoticeRefsWithLotContext(item, members, false, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, hasAW := item["award_amount"]; hasAW {
+		t.Fatalf("expected award_amount omitted for >50B contract amount, got %+v", item["award_amount"])
+	}
+	wins, ok := item["winners"].([]any)
+	if !ok || len(wins) != 1 {
+		t.Fatalf("expected 1 synthesized winner, got %+v", item["winners"])
+	}
+	w0, _ := wins[0].(map[string]any)
+	if _, hasPrice := w0["price"]; hasPrice {
+		t.Fatalf("expected >50B contract amount stripped from winners[0].price, got %+v", w0["price"])
+	}
+}
+
 
 
 

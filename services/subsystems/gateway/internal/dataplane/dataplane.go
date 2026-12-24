@@ -2849,7 +2849,7 @@ func enrichSummaryFromNoticeRefsWithLotContext(item map[string]any, members []*f
 			ak, _ := ctr["amount_kind"].(string)
 			var ctrPrice map[string]any
 			if ak != "ceiling" && ak != "estimated" {
-				if amt, ok := ctr["amount"].(map[string]any); ok {
+				if amt, ok := ctr["amount"].(map[string]any); ok && isPositiveMoneyMap(amt) {
 					ctrPrice = amt
 				}
 			}

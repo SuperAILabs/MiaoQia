@@ -1608,6 +1608,14 @@ class ProjectLedgerReducer:
                 ct_by_cov[c.coverage].append(c)
         suppressed_partial_ctr_fids: set[tuple[frozenset[str], str]] = set()
         partial_multi_win_covs: dict[frozenset[str], tuple[Decimal, list[WinnerLine], str]] = {}
+        all_ctr_winner_keys: set[str] = set()
+        ctr_amt_by_winner: dict[str, Decimal] = {}
+        for _c_cov, c_cells in ct_by_cov.items():
+            for cc in c_cells:
+                all_ctr_winner_keys.update(cc.winner_keys)
+                if cc.award_cny is not None and cc.award_cny > ZERO and len(cc.winner_keys) == 1:
+                    wk_only = next(iter(cc.winner_keys))
+                    ctr_amt_by_winner[wk_only] = max(ctr_amt_by_winner.get(wk_only, ZERO), cc.award_cny)
         for cov, c_list in ct_by_cov.items():
             a_list = aw_by_cov.get(cov)
             if not a_list:
@@ -1631,10 +1639,21 @@ class ProjectLedgerReducer:
                 continue
             if s_ctr >= a_aw * Decimal("0.80"):
                 continue
+            if w_aw and w_aw.issubset(all_ctr_winner_keys):
+                continue
             if w_aw and w_ctr and w_ctr.issubset(w_aw) and len(w_ctr) < len(w_aw):
-                missing_wls = [wl for wl in best_aw.winners if wl.winner_key not in w_ctr]
-                if missing_wls and all(wl.is_lead and wl.consortium_size == 1 for wl in missing_wls):
-                    partial_multi_win_covs[cov] = ((a_aw - s_ctr).quantize(ONE_CENT), missing_wls, best_aw.fact_id)
+                missing_wls = [wl for wl in best_aw.winners if wl.winner_key not in all_ctr_winner_keys]
+                if not missing_wls:
+                    continue
+                sibling_ctr_sum = sum(
+                    (ctr_amt_by_winner.get(wk, ZERO) for wk in (w_aw - w_ctr) if wk in all_ctr_winner_keys),
+                    ZERO,
+                )
+                rem_amt = (a_aw - s_ctr - sibling_ctr_sum).quantize(ONE_CENT)
+                if rem_amt <= ZERO:
+                    continue
+                if all(wl.is_lead and wl.consortium_size == 1 for wl in missing_wls):
+                    partial_multi_win_covs[cov] = (rem_amt, missing_wls, best_aw.fact_id)
                     continue
             for cc in c_list:
                 suppressed_partial_ctr_fids.add((cov, cc.fact_id))
