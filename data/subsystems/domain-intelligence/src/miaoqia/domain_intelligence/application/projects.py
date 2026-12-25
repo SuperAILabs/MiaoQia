@@ -2897,8 +2897,10 @@ def _reconcile_merged_lots_with_award_cover(
         else:
             src_mem = by_id.get(str(fid_s)) or {}
             t_obj = src_mem.get("title") if isinstance(src_mem.get("title"), dict) else None
+            eff_lk = cov_key or str(len(deduped) + 1)
             new_lot: dict = {
-                "lot_key": cov_key or str(len(deduped) + 1),
+                "id": _deterministic_lot_id(f"cover:{fid_s}:{eff_lk}"),
+                "lot_key": eff_lk,
                 "status": "contracted" if src_mem.get("notice_type") == "contract" else "awarded",
                 "award_amount": m_obj,
             }

@@ -730,6 +730,22 @@ def test_e31_monotonic_stage_and_multilot_reconcile():
     assert len(reconciled) == 1
     assert Decimal(reconciled[0]["award_amount"]["value"]) == Decimal("5018833.02")
 
+    # Synthetic appended lot from unmatched cover must carry deterministic lot_ id (ProcurementProject Pydantic schema)
+    r_app = red.reduce("pcl_e31_app", [
+        {"fid": "ct1", "sid": "s1", "nt": "contract", "t": "合同1", "pub": "2026-12-01T00:00:00Z", "ctr": {"code": "HT-1", "amt": "100000", "sup": {"n": "甲"}}},
+        {"fid": "ct2", "sid": "s1", "nt": "contract", "t": "合同2", "pub": "2026-12-02T00:00:00Z", "ctr": {"code": "HT-2", "amt": "200000", "sup": {"n": "乙"}}},
+    ])
+    reconciled_app = _reconcile_merged_lots_with_award_cover(
+        [{"id": "lot_01M9E310000000000000000001", "lot_key": "1", "status": "contracted"}],
+        r_app,
+        {"ct1": {"notice_type": "contract"}, "ct2": {"notice_type": "contract"}},
+        lambda obj: Decimal(str(obj["value"])) if isinstance(obj, dict) and obj.get("value") else None,
+        lambda cov, amt, flds: {"value": str(amt), "currency": "CNY"},
+    )
+    assert len(reconciled_app) == 2
+    assert all(isinstance(lt.get("id"), str) and lt["id"].startswith("lot_") for lt in reconciled_app)
+    assert sum(Decimal(lt["award_amount"]["value"]) for lt in reconciled_app) == Decimal("300000.00")
+
 
 def test_e31_close_competing_bids_tiny_rate_and_dead_lot_guard():
     """Step 1 regressions: close competing bids with top-level n_award, rejected tiny br.price, and dead_lks guard."""
