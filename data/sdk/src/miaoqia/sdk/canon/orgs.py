@@ -550,8 +550,10 @@ def is_junk_org(raw: str | None) -> bool:
     if (
         compact in c.junk_headers
         or compact in c.non_org_legal_suffixes
+        or compact in c.bare_generic_suffixes
         or compact_base in c.junk_headers
         or compact_base in c.non_org_legal_suffixes
+        or compact_base in c.bare_generic_suffixes
     ):
         return True
     if len(cleaned) <= 16 and not c.real_org_suffix_re.search(cleaned) and c.field_label_suffix_re.search(cleaned):

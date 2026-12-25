@@ -560,8 +560,14 @@ def extract_award_lines(
 
             br_list = list(lot.get("bid_results") or ())
             raw_award_entries: list[tuple[int, dict]] = []
+            has_explicit_contract_award = (
+                any(isinstance(b, dict) and b.get("result_kind") == "contract_award" for b in br_list)
+                and any(isinstance(b, dict) and b.get("result_kind") is None and b.get("rank") is not None for b in br_list)
+            )
             for br_idx, br in enumerate(br_list):
                 if not isinstance(br, dict):
+                    continue
+                if has_explicit_contract_award and br.get("result_kind") != "contract_award":
                     continue
                 if not (
                     (br.get("stage") == "award" and br.get("is_winner") is not False and br.get("result_kind") != "framework_shortlist")
@@ -706,11 +712,17 @@ def extract_award_lines(
 
                 # Pass 2: Single-lot multi-bidder/shortlist quote leak filter or equal-split conservation.
                 if priced_sum > notice_award_cny * Decimal("1.05") and len({e[0] for e in winning_entries}) == 1:
-                    tol = max(Decimal("1.00"), notice_award_cny * Decimal("0.01"))
+                    tight_tol = max(Decimal("1.00"), notice_award_cny * Decimal("0.001"))
                     exact_matches = [
                         e for e in winning_entries
-                        if e[6] is not None and abs(e[6] - notice_award_cny) <= tol
+                        if e[6] is not None and abs(e[6] - notice_award_cny) <= tight_tol
                     ]
+                    if not exact_matches:
+                        wide_tol = max(Decimal("1.00"), notice_award_cny * Decimal("0.01"))
+                        exact_matches = [
+                            e for e in winning_entries
+                            if e[6] is not None and abs(e[6] - notice_award_cny) <= wide_tol
+                        ]
                     if len(exact_matches) == 1:
                         winning_entries = exact_matches
                     else:
@@ -754,7 +766,7 @@ def extract_award_lines(
                 if br_price is not None:
                     tol = max(Decimal("1.00"), br_price * Decimal("0.005"))
                     use_explicit_items = abs(items_sum - br_price) <= tol
-                else:
+                elif br.get("price") is None and br.get("amount") is None:
                     use_explicit_items = items_sum <= MAX_CNY_AMOUNT
 
             own_br_brands = _extract_items_brands(aw_items, is_medical=is_medical, is_awarded=True)

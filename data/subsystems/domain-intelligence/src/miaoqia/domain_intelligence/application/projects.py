@@ -66,7 +66,7 @@ from ..domain.project_lots import (
     _LOT_ID_RE,
 )
 from ..domain.project_lot_ledger import ProjectLotLedger
-from ..domain.project_ledger_reducer import ProjectLedgerReducer, notice_fact_to_ledger_record
+from ..domain.project_ledger_reducer import ProjectLedgerReducer, canonical_db_lot_key, notice_fact_to_ledger_record
 from ..domain.notice_projection import (
     _EMALL_SMALL_ORDER_RE,
     _LOT1_OR_UNIT_RAW_RE,
@@ -2612,18 +2612,10 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         elif reduced.stage in ("failed", "terminated") and not has_future_reopen and not has_later_tender:
             stage = reduced.stage
         elif (
-            stage == "announced"
+            stage in ("announced", "candidate_published")
             and reduced.stage in ("awarded", "contracted")
             and not has_future_reopen
             and not has_later_tender
-        ) or (
-            stage == "candidate_published"
-            and reduced.stage in ("awarded", "contracted")
-            and not has_future_reopen
-            and not any(
-                isinstance(lt, dict) and lt.get("status") in ("open", "candidate_published")
-                for lt in merged_lots
-            )
         ):
             stage = reduced.stage
 
@@ -2745,8 +2737,175 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
     if award_amount is not None:
         body["award_amount"] = award_amount
 
+    if stage in ("awarded", "contracted") and ledger_award is not None:
+        merged_lots = _reconcile_merged_lots_with_award_cover(
+            merged_lots,
+            reduced,
+            {str(m["id"]): m for m in ordered},
+            _cny_decimal,
+            _money_dict_from_cover,
+        )
+
     body["lots"] = merged_lots
     return body
+
+
+def _norm_lot_dedup_stem(lot_key: str) -> str:
+    raw = str(lot_key or "").strip().lower()
+    if raw.startswith("sub:"):
+        raw = raw[4:]
+    return re.sub(r"[\s~～\-—_·•,，.。()（）\[\]【】]+", "", raw)
+
+
+def _reconcile_merged_lots_with_award_cover(
+    merged_lots: list[dict],
+    reduced,
+    by_id: dict[str, dict],
+    cny_dec_fn,
+    money_from_cover_fn,
+) -> list[dict]:
+    """Ensure sum(lots[].award_amount) == reduced.award_amount_cny with no near-duplicate sub: lot keys."""
+    if not merged_lots or not reduced.award_cover or reduced.award_amount_cny is None or reduced.award_amount_cny <= 0:
+        return merged_lots
+
+    # 1. Deduplicate near-identical sub: lot keys differing only by punctuation (~ vs -).
+    deduped: list[dict] = []
+    seen_sub_stems: dict[str, int] = {}
+    for lt in merged_lots:
+        if not isinstance(lt, dict):
+            continue
+        lk = str(lt.get("lot_key") or "").strip()
+        if lk.startswith("sub:"):
+            stem = _norm_lot_dedup_stem(lk)
+            if stem and stem in seen_sub_stems:
+                prev_idx = seen_sub_stems[stem]
+                prev_lt = deduped[prev_idx]
+                prev_aw = cny_dec_fn(prev_lt.get("award_amount")) or Decimal(0)
+                cur_aw = cny_dec_fn(lt.get("award_amount")) or Decimal(0)
+                if cur_aw > prev_aw:
+                    deduped[prev_idx] = lt
+                continue
+            if stem:
+                seen_sub_stems[stem] = len(deduped)
+        deduped.append(lt)
+
+    # 2. Check conservation across all priced CNY lots.
+    led_a = Decimal(str(reduced.award_amount_cny))
+    priced_vals: list[Decimal] = []
+    all_cny = True
+    for lt in deduped:
+        la = lt.get("award_amount")
+        if not isinstance(la, dict) or la.get("value") is None:
+            continue
+        if la.get("currency", "CNY") != "CNY":
+            all_cny = False
+            break
+        dv = cny_dec_fn(la)
+        if dv is not None and dv > 0:
+            priced_vals.append(dv)
+    if not all_cny or (len(priced_vals) < 2 and len(reduced.award_cover) < 2):
+        return deduped
+    if len(priced_vals) >= 2 and abs(sum(priced_vals, Decimal(0)) - led_a) <= Decimal("1.0"):
+        return deduped
+
+    # 3. Reconcile lot award_amount entries strictly from reduced.award_cover.
+    cover_items = list(reduced.award_cover)
+    if len(deduped) == len(cover_items):
+        # Match by canonical lot key first, then by exact amount.
+        by_ck: dict[str, list[dict]] = {}
+        for lt in deduped:
+            lk = canonical_db_lot_key(str(lt.get("lot_key") or "1"))
+            by_ck.setdefault(lk, []).append(lt)
+        used_lt_ids: set[int] = set()
+        reconciled = True
+        for cov_lks, amt_s, fid_s in cover_items:
+            amt_d = cny_dec_fn({"value": amt_s, "currency": "CNY"})
+            if amt_d is None or amt_d <= 0:
+                reconciled = False
+                break
+            cov_key = canonical_db_lot_key("+".join(sorted(str(x) for x in cov_lks if x)))
+            target = next((lt for lt in by_ck.get(cov_key, ()) if id(lt) not in used_lt_ids), None)
+            if target is None:
+                # Try matching raw lot_key suffix / digit / amount
+                for lt in deduped:
+                    if id(lt) in used_lt_ids:
+                        continue
+                    lt_lk = str(lt.get("lot_key") or "").strip()
+                    lt_aw = cny_dec_fn(lt.get("award_amount"))
+                    if (
+                        lt_lk == cov_key
+                        or lt_lk.endswith(f":{cov_key}")
+                        or (lt_aw is not None and abs(lt_aw - amt_d) <= Decimal("1.0"))
+                    ):
+                        target = lt
+                        break
+            if target is None:
+                reconciled = False
+                break
+            used_lt_ids.add(id(target))
+            m_obj = money_from_cover_fn([(cov_lks, amt_s, fid_s)], amt_d, ("contract.amount", "award_amount"))
+            if m_obj is not None:
+                target["award_amount"] = m_obj
+        if reconciled:
+            for lt in deduped:
+                if id(lt) not in used_lt_ids:
+                    lt.pop("award_amount", None)
+            return deduped
+
+    # Fallback: rebuild minimal lot award_amount map strictly from cover so sum(lots[].award_amount) == led_a.
+    used_lt_ids = set()
+    for lt in deduped:
+        lt.pop("award_amount", None)
+    unmatched_covers: list[tuple[list[str], str, str]] = []
+    for cov_lks, amt_s, fid_s in cover_items:
+        amt_d = cny_dec_fn({"value": amt_s, "currency": "CNY"})
+        if amt_d is None or amt_d <= 0:
+            continue
+        cov_key = canonical_db_lot_key("+".join(sorted(str(x) for x in cov_lks if x)))
+        m_obj = money_from_cover_fn([(cov_lks, amt_s, fid_s)], amt_d, ("contract.amount", "award_amount"))
+        if m_obj is None:
+            continue
+        target = next(
+            (
+                lt for lt in deduped
+                if id(lt) not in used_lt_ids
+                and (
+                    canonical_db_lot_key(str(lt.get("lot_key") or "1")) == cov_key
+                    or str(lt.get("lot_key") or "").strip().endswith(f":{cov_key}")
+                )
+            ),
+            None,
+        )
+        if target is not None:
+            target["award_amount"] = m_obj
+            used_lt_ids.add(id(target))
+        else:
+            unmatched_covers.append((cov_lks, amt_s, fid_s))
+    # Assign remaining unmatched covers to uncovered lots or append clean synthetic lot entries from the cover fact.
+    free_lots = [lt for lt in deduped if id(lt) not in used_lt_ids]
+    for idx_u, (cov_lks, amt_s, fid_s) in enumerate(unmatched_covers):
+        amt_d = cny_dec_fn({"value": amt_s, "currency": "CNY"})
+        if amt_d is None or amt_d <= 0:
+            continue
+        m_obj = money_from_cover_fn([(cov_lks, amt_s, fid_s)], amt_d, ("contract.amount", "award_amount"))
+        if m_obj is None:
+            continue
+        cov_key = canonical_db_lot_key("+".join(sorted(str(x) for x in cov_lks if x)))
+        if idx_u < len(free_lots):
+            free_lots[idx_u]["award_amount"] = m_obj
+            used_lt_ids.add(id(free_lots[idx_u]))
+        else:
+            src_mem = by_id.get(str(fid_s)) or {}
+            t_obj = src_mem.get("title") if isinstance(src_mem.get("title"), dict) else None
+            new_lot: dict = {
+                "lot_key": cov_key or str(len(deduped) + 1),
+                "status": "contracted" if src_mem.get("notice_type") == "contract" else "awarded",
+                "award_amount": m_obj,
+            }
+            if t_obj is not None:
+                new_lot["name"] = t_obj
+            deduped.append(new_lot)
+    return deduped
 
 
 _SINGLE_LOT_TITLE_TAG_CORE = (

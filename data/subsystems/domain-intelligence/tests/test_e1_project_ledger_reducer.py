@@ -608,3 +608,215 @@ def test_stage_e21_law08_envelope_and_orphan_fallbacks():
     by_lid_r = {x["line_id"]: x for x in out_reopen}
     assert by_lid_r["awl_r1"]["superseded_reason"] == "reopened_next_round"
     assert by_lid_r["awl_r2"]["is_project_active"] is True
+
+
+def test_e31_orthogonal_stage_active_on_contracted_cluster():
+    """INV-07: winning award rows superseded by contract keep is_stage_active=True while is_project_active=False."""
+    red = ProjectLedgerReducer()
+    res = red.reduce("pcl_e31_stage_rep", [
+        {"fid": "aw1", "sid": "s1", "nt": "award", "t": "某设备采购中标公告", "pub": "2026-12-01T00:00:00Z",
+         "lots": [{"k": "1", "aw": "500000", "br": [{"b": {"n": "公司甲"}, "p": "500000", "iw": True, "st": "award"}]}]},
+        {"fid": "aw2", "sid": "s2", "nt": "award", "t": "某设备采购中标公告", "pub": "2026-11-30T00:00:00Z",
+         "lots": [{"k": "1", "aw": "500000", "br": [{"b": {"n": "公司甲"}, "p": "500000", "iw": True, "st": "award"}]}]},
+        {"fid": "ct1", "sid": "s1", "nt": "contract", "t": "某设备采购合同公告", "pub": "2026-12-10T00:00:00Z",
+         "ctr": {"amt": "500000", "sup": {"n": "公司甲"}}},
+    ])
+    raw = [
+        {"line_id": "awl_1", "fact_id": "aw1", "source_id": "s1", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "winner_name": "公司甲", "effective_amount_cny": Decimal("500000"), "pro_rata_amount_cny": Decimal("500000"), "full_lot_award_cny": Decimal("500000"), "is_content_dup": False, "published_at": "2026-12-01T00:00:00Z"},
+        {"line_id": "awl_2", "fact_id": "aw2", "source_id": "s2", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "winner_name": "公司甲", "effective_amount_cny": Decimal("500000"), "pro_rata_amount_cny": Decimal("500000"), "full_lot_award_cny": Decimal("500000"), "is_content_dup": False, "published_at": "2026-11-30T00:00:00Z"},
+        {"line_id": "awl_3", "fact_id": "ct1", "source_id": "s1", "notice_type": "contract", "stage": "contract", "lot_key_norm": "1", "winner_name": "公司甲", "effective_amount_cny": Decimal("500000"), "pro_rata_amount_cny": Decimal("500000"), "full_lot_award_cny": Decimal("500000"), "is_content_dup": False, "published_at": "2026-12-10T00:00:00Z"},
+    ]
+    out = apply_reduced_project_to_award_lines(res, raw)
+    by_lid = {x["line_id"]: x for x in out}
+    assert by_lid["awl_3"]["is_project_active"] is True
+    assert by_lid["awl_3"]["is_stage_active"] is True
+    assert by_lid["awl_1"]["is_project_active"] is False
+    assert by_lid["awl_1"]["is_stage_active"] is True
+    assert by_lid["awl_1"]["superseded_reason"] == "higher_stage"
+    assert by_lid["awl_2"]["is_project_active"] is False
+    assert by_lid["awl_2"]["is_stage_active"] is False
+
+
+def test_e31_dual_other_stage_active_and_same_notice_conservation():
+    """INV-09: no dual active stage='other' rows, and competing/untyped bids never inflate contract_award."""
+    red = ProjectLedgerReducer()
+    # 1) Umbrella tender + 2 lot amendments -> only tender active
+    r_amd = red.reduce("pcl_e31_amd", [
+        {"fid": "t1", "sid": "s1", "nt": "tender", "t": "某项目公开招标公告", "pub": "2026-11-20T00:00:00Z", "b": "1000000", "lots": [{"k": "2+3", "b": "1000000"}]},
+        {"fid": "a2", "sid": "s1", "nt": "amendment", "t": "某项目第2包更正公告", "pub": "2026-11-25T00:00:00Z", "lots": [{"k": "2"}]},
+        {"fid": "a3", "sid": "s1", "nt": "amendment", "t": "某项目第3包更正公告", "pub": "2026-11-28T00:00:00Z", "lots": [{"k": "3"}]},
+    ])
+    raw_amd = [
+        {"line_id": "awl_t1", "fact_id": "t1", "source_id": "s1", "notice_type": "tender", "stage": "tender", "lot_key_norm": "2+3", "budget_cny": Decimal("1000000"), "is_content_dup": False, "published_at": "2026-11-20T00:00:00Z"},
+        {"line_id": "awl_a2", "fact_id": "a2", "source_id": "s1", "notice_type": "amendment", "stage": "other", "lot_key_norm": "2", "is_content_dup": False, "published_at": "2026-11-25T00:00:00Z"},
+        {"line_id": "awl_a3", "fact_id": "a3", "source_id": "s1", "notice_type": "amendment", "stage": "other", "lot_key_norm": "3", "is_content_dup": False, "published_at": "2026-11-28T00:00:00Z"},
+    ]
+    out_amd = apply_reduced_project_to_award_lines(r_amd, raw_amd)
+    assert sum(1 for x in out_amd if x["is_project_active"] and x["stage"] == "other") == 0
+    assert sum(1 for x in out_amd if x["is_project_active"] and x["stage"] == "tender") == 1
+
+    # 2) Amendment-only multi-lot cluster -> only 1 single best stage='other' row active
+    r_only_amd = red.reduce("pcl_e31_only_amd", [
+        {"fid": "a2", "sid": "s1", "nt": "amendment", "t": "某项目第2包更正公告", "pub": "2026-11-25T00:00:00Z", "lots": [{"k": "2"}]},
+        {"fid": "a3", "sid": "s1", "nt": "amendment", "t": "某项目第3包更正公告", "pub": "2026-11-28T00:00:00Z", "lots": [{"k": "3"}]},
+    ])
+    raw_only_amd = [
+        {"line_id": "awl_a2", "fact_id": "a2", "source_id": "s1", "notice_type": "amendment", "stage": "other", "lot_key_norm": "2", "is_content_dup": False, "published_at": "2026-11-25T00:00:00Z"},
+        {"line_id": "awl_a3", "fact_id": "a3", "source_id": "s1", "notice_type": "amendment", "stage": "other", "lot_key_norm": "3", "is_content_dup": False, "published_at": "2026-11-28T00:00:00Z"},
+    ]
+    out_only_amd = apply_reduced_project_to_award_lines(r_only_amd, raw_only_amd)
+    assert sum(1 for x in out_only_amd if x["is_project_active"] and x["stage"] == "other") == 1
+
+    # 3) Explicit contract_award + untyped ranked bids -> only contract_award counts
+    r_snc = red.reduce("pcl_e31_snc", [
+        {"fid": "aw1", "sid": "s1", "nt": "award", "t": "某保险服务中标公告", "pub": "2026-12-01T00:00:00Z", "aw": "4123000",
+         "lots": [{"k": "1", "br": [
+             {"b": {"n": "甲公司"}, "p": "4123000", "rn": 1, "iw": True, "st": "award"},
+             {"b": {"n": "乙公司"}, "p": "4123500", "rn": 2, "iw": True, "st": "award"},
+             {"b": {"n": "丙公司"}, "p": "4123950", "rn": 3, "iw": True, "st": "award"},
+             {"b": {"n": "甲公司"}, "p": "4123000", "rn": 1, "iw": True, "st": "award", "rk": "contract_award"},
+         ]}]},
+    ])
+    assert r_snc.award_amount_cny == Decimal("4123000.00")
+
+    # 4) Rejected tiny raw price (14.6) must NOT fabricate 2059 from multi-item awarded_items unit_price
+    from miaoqia.domain_intelligence.domain.project_ledger_reducer import notice_fact_to_ledger_record
+    rec = notice_fact_to_ledger_record("ntc_tiny", "s1", {
+        "notice_type": "award",
+        "title": {"value": "2027年朱鹮食物泥鳅等采购项目中标公告"},
+        "award_amount": {"value": "14.6", "currency": "CNY"},
+        "lots": [{"lot_key": "1", "bid_results": [{
+            "bidder": {"name_raw": "浙江吴越农业股份有限公司"},
+            "stage": "award",
+            "is_winner": True,
+            "result_kind": "contract_award",
+            "price": {"value": "14.6", "currency": "CNY"},
+            "awarded_items": [
+                {"name": {"value": "牛肉"}, "quantity": {"value": "1"}, "unit_price": {"value": "46", "currency": "CNY"}},
+                {"name": {"value": "兽药"}, "quantity": {"value": "1"}, "unit_price": {"value": "2059", "currency": "CNY"}},
+            ],
+        }]}],
+    })
+    assert rec["lots"][0]["br"][0]["p"] is None
+
+
+def test_e31_monotonic_stage_and_multilot_reconcile():
+    """INV-10: awarded lot + earlier candidate sibling lot resolves to awarded, and duplicate sub: keys deduplicate."""
+    red = ProjectLedgerReducer()
+    r_mono = red.reduce("pcl_e31_mono", [
+        {"fid": "aw1", "sid": "s1", "nt": "award", "t": "北京市雨水情监测预报三道防线项目（设计）中标结果公告", "pub": "2026-12-15T00:00:00Z",
+         "lots": [{"k": "1", "aw": "500000", "br": [{"b": {"n": "公司甲"}, "p": "500000", "iw": True, "st": "award"}]}]},
+        {"fid": "c2", "sid": "s1", "nt": "candidate", "t": "北京市雨水情监测预报三道防线项目（勘察）中标候选人公示", "pub": "2026-12-18T00:00:00Z",
+         "lots": [{"k": "1", "br": [{"b": {"n": "公司乙"}, "p": "200000", "rn": 1, "st": "candidate"}]}]},
+    ])
+    assert r_mono.stage == "awarded"
+
+    from miaoqia.domain_intelligence.application.projects import _reconcile_merged_lots_with_award_cover
+    dup_lots = [
+        {"lot_key": "sub:城东大道与徐贾快速路交叉口~东三环供水设施互联", "status": "awarded", "award_amount": {"value": "5018833.02", "currency": "CNY"}},
+        {"lot_key": "sub:城东大道与徐贾快速路交叉口-东三环供水设施互联", "status": "awarded", "award_amount": {"value": "5018833.02", "currency": "CNY"}},
+    ]
+    r_dup = red.reduce("pcl_e31_dup_sub", [
+        {"fid": "aw1", "sid": "s1", "nt": "award", "t": "供水设施互联中标公告", "pub": "2026-12-01T00:00:00Z",
+         "lots": [{"k": "1", "aw": "5018833.02", "br": [{"b": {"n": "公司甲"}, "p": "5018833.02", "iw": True, "st": "award"}]}]},
+    ])
+    reconciled = _reconcile_merged_lots_with_award_cover(
+        dup_lots,
+        r_dup,
+        {},
+        lambda obj: Decimal(str(obj["value"])) if isinstance(obj, dict) and obj.get("value") else None,
+        lambda cov, amt, flds: {"value": str(amt), "currency": "CNY"},
+    )
+    assert len(reconciled) == 1
+    assert Decimal(reconciled[0]["award_amount"]["value"]) == Decimal("5018833.02")
+
+
+def test_e31_close_competing_bids_tiny_rate_and_dead_lot_guard():
+    """Step 1 regressions: close competing bids with top-level n_award, rejected tiny br.price, and dead_lks guard."""
+    from miaoqia.domain_intelligence.domain.award_lines import extract_award_lines
+
+    # 1. Close competing bids (0.68% apart) with top-level award_amount -> only exact match 北京交通大学 survives
+    fact_close = {
+        "id": "ntc_close",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "某科研技术服务项目评审结果公示"},
+        "award_amount": {"value": "819397.99", "currency": "CNY"},
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {"bidder": {"name_raw": "北京交通大学"}, "price": {"value": "819397.99", "currency": "CNY"}, "price_kind": "total", "is_winner": True, "result_kind": "contract_award", "stage": "award"},
+                {"bidder": {"name_raw": "石家庄铁道大学"}, "price": {"value": "829431.44", "currency": "CNY"}, "price_kind": "total", "is_winner": True, "result_kind": "contract_award", "stage": "award"},
+                {"bidder": {"name_raw": "华北理工大学"}, "price": {"value": "825000", "currency": "CNY"}, "price_kind": "total", "is_winner": True, "result_kind": "contract_award", "stage": "award"},
+            ],
+        }],
+    }
+    rec_close = notice_fact_to_ledger_record("ntc_close", "s1", fact_close)
+    red = ProjectLedgerReducer()
+    res_close = red.reduce("pcl_close", [rec_close])
+    assert res_close.award_amount_cny == Decimal("819397.99")
+    assert [w["wn"] for w in res_close.active_winner_lines] == ["北京交通大学"]
+
+    al_close = extract_award_lines(fact_close, source_id="s1", cluster_id="pcl_close")
+    assert len(al_close) == 1
+    assert al_close[0]["winner_name"] == "北京交通大学"
+    assert al_close[0]["effective_amount_cny"] == Decimal("819397.99")
+
+    # 2. Rejected tiny br.price="14.6" with awarded_items -> neither reducer adapter nor extract_award_lines fabricates 2059
+    fact_tiny = {
+        "id": "ntc_tiny_al",
+        "version": 1,
+        "notice_type": "award",
+        "title": {"value": "2027年朱鹮食物泥鳅等采购项目中标公告"},
+        "award_amount": {"value": "14.6", "currency": "CNY"},
+        "observed_at": "2026-12-01T00:00:00Z",
+        "recorded_at": "2026-12-01T00:00:00Z",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "bidder": {"name_raw": "浙江吴越农业股份有限公司"},
+                "stage": "award",
+                "is_winner": True,
+                "result_kind": "contract_award",
+                "price": {"value": "14.6", "currency": "CNY"},
+                "price_kind": "total",
+                "awarded_items": [
+                    {"name": {"value": "牛肉"}, "total_price": {"value": "1000", "currency": "CNY"}},
+                    {"name": {"value": "兽药"}, "total_price": {"value": "1059", "currency": "CNY"}},
+                ],
+            }],
+        }],
+    }
+    rec_tiny = notice_fact_to_ledger_record("ntc_tiny_al", "s1", fact_tiny)
+    assert rec_tiny["lots"][0]["br"][0]["p"] is None
+    al_tiny = extract_award_lines(fact_tiny, source_id="s1", cluster_id="pcl_tiny_al")
+    assert len(al_tiny) == 1
+    assert al_tiny[0]["effective_amount_cny"] is None
+
+    # 3. Partial-lot failed L1 must NOT have is_stage_active restored while contract-superseded L2 award DOES
+    res_part = red.reduce("pcl_part_dead", [
+        {"fid": "aw1", "sid": "s1", "nt": "award", "t": "某项目第1包中标公告", "pub": "2026-11-01T00:00:00Z",
+         "lots": [{"k": "1", "aw": "100000", "br": [{"b": {"n": "公司甲"}, "p": "100000", "iw": True, "st": "award"}]}]},
+        {"fid": "fail1", "sid": "s1", "nt": "failure", "t": "某项目第1包废标公告", "pub": "2026-11-05T00:00:00Z",
+         "lots": [{"k": "1", "end": "failed_bid"}]},
+        {"fid": "aw2", "sid": "s1", "nt": "award", "t": "某项目第2包中标公告", "pub": "2026-11-02T00:00:00Z",
+         "lots": [{"k": "2", "aw": "200000", "br": [{"b": {"n": "公司乙"}, "p": "200000", "iw": True, "st": "award"}]}]},
+        {"fid": "ct2", "sid": "s1", "nt": "contract", "t": "某项目第2包合同公告", "pub": "2026-11-10T00:00:00Z",
+         "lots": [{"k": "2"}], "ctr": {"amt": "200000", "sup": {"n": "公司乙"}}},
+    ])
+    raw_part = [
+        {"line_id": "awl_p1_aw", "fact_id": "aw1", "source_id": "s1", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "winner_name": "公司甲", "effective_amount_cny": Decimal("100000"), "pro_rata_amount_cny": Decimal("100000"), "full_lot_award_cny": Decimal("100000"), "is_content_dup": False, "published_at": "2026-11-01T00:00:00Z"},
+        {"line_id": "awl_p1_f", "fact_id": "fail1", "source_id": "s1", "notice_type": "failure", "stage": "other", "lot_key_norm": "1", "is_content_dup": False, "published_at": "2026-11-05T00:00:00Z"},
+        {"line_id": "awl_p2_aw", "fact_id": "aw2", "source_id": "s1", "notice_type": "award", "stage": "award", "lot_key_norm": "2", "winner_name": "公司乙", "effective_amount_cny": Decimal("200000"), "pro_rata_amount_cny": Decimal("200000"), "full_lot_award_cny": Decimal("200000"), "is_content_dup": False, "published_at": "2026-11-02T00:00:00Z"},
+        {"line_id": "awl_p2_ct", "fact_id": "ct2", "source_id": "s1", "notice_type": "contract", "stage": "contract", "lot_key_norm": "2", "winner_name": "公司乙", "effective_amount_cny": Decimal("200000"), "pro_rata_amount_cny": Decimal("200000"), "full_lot_award_cny": Decimal("200000"), "is_content_dup": False, "published_at": "2026-11-10T00:00:00Z"},
+    ]
+    out_part = apply_reduced_project_to_award_lines(res_part, raw_part)
+    by_lp = {x["line_id"]: x for x in out_part}
+    assert by_lp["awl_p1_aw"]["is_stage_active"] is False
+    assert by_lp["awl_p1_aw"]["is_project_active"] is False
+    assert by_lp["awl_p2_aw"]["is_stage_active"] is True
+    assert by_lp["awl_p2_aw"]["is_project_active"] is False
+    assert by_lp["awl_p2_ct"]["is_stage_active"] is True
+    assert by_lp["awl_p2_ct"]["is_project_active"] is True

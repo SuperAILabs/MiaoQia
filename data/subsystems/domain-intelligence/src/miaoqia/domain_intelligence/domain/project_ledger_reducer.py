@@ -472,6 +472,13 @@ def parse_lot_ref(raw_key: Any, raw_name: Any, *, notice_title: str, total_lots:
 
     norm_desc = _PUNCT_SPACE_RE.sub("", rk_stripped).lower()
     if norm_desc and norm_desc not in _WHOLE_SCOPE_KEYS:
+        alnum_rk = _scan_alnum_lot_code(rk_stripped)
+        if alnum_rk:
+            return LotRef(rk, rn, frozenset(), None, alnum_rk, False, False)
+        if total_lots == 1:
+            alnum_rn = _scan_alnum_lot_code(rn or notice_title)
+            if alnum_rn:
+                return LotRef(rk, rn, frozenset(), None, alnum_rn, False, False)
         if len(norm_desc) <= 24:
             return LotRef(rk, rn, frozenset(), norm_desc, None, False, False)
         if total_lots >= 2:
@@ -483,6 +490,8 @@ def parse_lot_ref(raw_key: Any, raw_name: Any, *, notice_title: str, total_lots:
 def _dedup_cell_winners(
     raw_entries: list[tuple[list[tuple[str, str | None, str]], Decimal | None]],
     cell_award_fallback: Decimal | None,
+    *,
+    is_notice_level_award: bool = False,
 ) -> tuple[list[WinnerLine], frozenset[str], str | None]:
     if not raw_entries:
         return [], frozenset(), None
@@ -523,10 +532,35 @@ def _dedup_cell_winners(
             and len({str(p.quantize(ONE_CENT)) for p in priced}) >= 2
             and any(within_rel(cell_award_fallback, p, Decimal("0.005")) for p in priced)
         )
-        if cell_award_fallback is not None and len(folded) >= 2 and not fb_is_single_row and cell_total > cell_award_fallback * Decimal("1.05"):
-            cell_total = cell_award_fallback
-            alloc_method = "equal_split"
-            entry_shares = split_dec(cell_total, len(folded))
+        if cell_award_fallback is not None and len(folded) >= 2 and cell_total > cell_award_fallback * Decimal("1.05"):
+            if is_notice_level_award:
+                tight_tol = max(Decimal("1.00"), cell_award_fallback * Decimal("0.001"))
+                exact_matches = [
+                    (m, p) for m, p in folded
+                    if p is not None and abs(p - cell_award_fallback) <= tight_tol
+                ]
+                if not exact_matches:
+                    wide_tol = max(Decimal("1.00"), cell_award_fallback * Decimal("0.01"))
+                    exact_matches = [
+                        (m, p) for m, p in folded
+                        if p is not None and abs(p - cell_award_fallback) <= wide_tol
+                    ]
+                if len(exact_matches) == 1 and exact_matches[0][1] is not None:
+                    folded = exact_matches
+                    cell_total = exact_matches[0][1].quantize(ONE_CENT)
+                    alloc_method = "consortium_pro_rata" if len(folded[0][0]) > 1 else "lot_total"
+                    entry_shares = [cell_total]
+                else:
+                    cell_total = cell_award_fallback
+                    alloc_method = "equal_split"
+                    entry_shares = split_dec(cell_total, len(folded))
+            elif not fb_is_single_row:
+                cell_total = cell_award_fallback
+                alloc_method = "equal_split"
+                entry_shares = split_dec(cell_total, len(folded))
+            else:
+                alloc_method = "consortium_pro_rata" if any(len(m) > 1 for m, _ in folded) else "lot_total"
+                entry_shares = [p if p is not None else ZERO for _, p in folded]
         else:
             alloc_method = "consortium_pro_rata" if any(len(m) > 1 for m, _ in folded) else "lot_total"
             entry_shares = [p if p is not None else ZERO for _, p in folded]
@@ -934,6 +968,7 @@ class ProjectLedgerReducer:
                 lb = parse_money_decimal(lot.get("b"))
                 lmp = parse_money_decimal(lot.get("mp"))
                 law = parse_money_decimal(lot.get("aw"))
+                law_explicit = law
                 is_exp_b = lb is not None
                 is_exp_mp = lmp is not None
                 whole_single_ok = (
@@ -971,10 +1006,17 @@ class ProjectLedgerReducer:
                     and bool(br_dicts)
                     and all(br.get("rk") == "framework_shortlist" for br in br_dicts)
                 )
+                has_explicit_contract_award = (
+                    stage == "award"
+                    and any(br.get("rk") == "contract_award" for br in br_dicts)
+                    and any(br.get("rk") is None and br.get("rn") is not None for br in br_dicts)
+                )
                 if stage in ("award", "contract") and not is_end:
                     for src_list in (lot.get("br") or (), lot.get("ws") or ()):
                         for br in src_list:
                             if not isinstance(br, dict) or br.get("rk") == "framework_shortlist":
+                                continue
+                            if has_explicit_contract_award and br.get("rk") != "contract_award":
                                 continue
                             bst, iw = br.get("st"), br.get("iw")
                             if stage == "award" and not ((bst == "award" and iw is not False) or iw is True):
@@ -1006,7 +1048,18 @@ class ProjectLedgerReducer:
                 cell_aw_fb = law
                 if stage == "contract" and ctr_amt is not None and (cell_aw_fb is None or ctr_amt > ZERO):
                     cell_aw_fb = ctr_amt
-                wlines, wkeys, lead_k = _dedup_cell_winners(raw_win_entries, cell_aw_fb)
+                is_notice_level_award = (
+                    stage == "award"
+                    and total_lots == 1
+                    and n_award is not None
+                    and n_award > ZERO
+                    and (law_explicit is None or within_rel(law_explicit, n_award, Decimal("0.005")))
+                )
+                wlines, wkeys, lead_k = _dedup_cell_winners(
+                    raw_win_entries,
+                    cell_aw_fb,
+                    is_notice_level_award=is_notice_level_award,
+                )
                 if stage == "award" and not is_end and not raw_win_entries and (law is None or law <= ZERO):
                     void_blob = f"{title} {lot.get('n') or ''} {end_type or ''}"
                     if any(w in void_blob for w in _VOID_WORDS):
@@ -1819,16 +1872,8 @@ class ProjectLedgerReducer:
         # Phase F: Project-level stage resolution
         statuses = set(lot_statuses.values())
         non_ending_nts = {c.notice_type for c in active_cells_for_award}
-        has_distinct_subproject_candidate = (
-            len(basis) >= 2
-            and "candidate_published" in statuses
-            and any((lk.startswith("D:") or ":D:" in lk) and st == "candidate_published" for lk, st in lot_statuses.items())
-            and any((lk.startswith("D:") or ":D:" in lk) and st != "candidate_published" for lk, st in lot_statuses.items())
-        )
         if "contracted" in statuses:
             proj_stage = "contracted"
-        elif has_distinct_subproject_candidate:
-            proj_stage = "candidate_published"
         elif "awarded" in statuses:
             proj_stage = "awarded"
         elif "shortlisted" in statuses:
@@ -1927,11 +1972,12 @@ def notice_fact_to_ledger_record(
             for cm in br.get("consortium_members") or ():
                 if isinstance(cm, Mapping):
                     cm_out.append({"n": _val(cm.get("name_raw")) or _val(cm.get("name")), "u": _val(cm.get("uscc"))})
+            br_had_raw_price = br.get("price") is not None or br.get("amount") is not None
             br_p = _clean_money(br.get("price"))
             br_a = _clean_money(br.get("amount"))
-            if br_p is None and br_a is None:
+            if br_p is None and br_a is None and not br_had_raw_price:
                 aw_items = br.get("awarded_items")
-                if isinstance(aw_items, Sequence) and not isinstance(aw_items, (str, bytes)):
+                if isinstance(aw_items, Sequence) and not isinstance(aw_items, (str, bytes)) and aw_items:
                     item_sum = ZERO
                     item_ok = False
                     for it in aw_items:
@@ -2425,7 +2471,9 @@ def apply_reduced_project_to_award_lines(
             drop_aw.update(extra_drop)
             for ai, sup_lid in drop_aw.items():
                 out[ai]["is_project_active"] = False
-                out[ai]["is_stage_active"] = False
+                # Keep is_stage_active=True orthogonally for winning award rows superseded by contract
+                # so single-stage queries (notice_type="award", dedup_roles="stage_rep") remain exact.
+                out[ai]["is_stage_active"] = True
                 out[ai]["superseded_reason"] = "higher_stage"
                 out[ai]["superseded_by_line_id"] = sup_lid
                 activated_idxs.discard(ai)
@@ -2616,11 +2664,26 @@ def apply_reduced_project_to_award_lines(
                 i for i in usable_idxs
                 if str(out[i].get("stage") or "") not in ("award", "contract", "candidate")
             ]
-            by_lot = defaultdict(list)
-            for i in open_rows:
-                by_lot[_resolved_row_lot_key(i)].append(i)
-            for lk_db, idxs in by_lot.items():
-                best_i = max(idxs, key=lambda i: (1 if _row_has_valid_amount(out[i], "budget_cny", "max_price_cny") else 0, _row_pub_ts(i), str(out[i]["line_id"])))
+            tender_open = [i for i in open_rows if str(out[i].get("stage") or "") == "tender"]
+            other_open = [
+                i for i in open_rows
+                if str(out[i].get("stage") or "") == "other"
+                and str(out[i].get("notice_type") or "") not in ("termination", "failure")
+            ]
+            if tender_open:
+                by_lot = defaultdict(list)
+                for i in tender_open:
+                    by_lot[_resolved_row_lot_key(i)].append(i)
+                for lk_db, idxs in by_lot.items():
+                    best_i = max(idxs, key=lambda i: (1 if _row_has_valid_amount(out[i], "budget_cny", "max_price_cny") else 0, _row_pub_ts(i), str(out[i]["line_id"])))
+                    out[best_i]["lot_key_norm"] = lk_db
+                    out[best_i]["attribution_scope"] = "project_envelope" if "+" in lk_db else "lot_exact"
+                    out[best_i]["is_stage_active"] = True
+                    out[best_i]["is_project_active"] = True
+                    activated_idxs.add(best_i)
+            elif other_open:
+                best_i = max(other_open, key=lambda i: (1 if _row_has_valid_amount(out[i], "budget_cny", "max_price_cny") else 0, _row_pub_ts(i), str(out[i]["line_id"])))
+                lk_db = _resolved_row_lot_key(best_i)
                 out[best_i]["lot_key_norm"] = lk_db
                 out[best_i]["attribution_scope"] = "project_envelope" if "+" in lk_db else "lot_exact"
                 out[best_i]["is_stage_active"] = True
@@ -2681,11 +2744,34 @@ def apply_reduced_project_to_award_lines(
             ]
             if not open_rows and reduced.stage == "amended":
                 open_rows = list(usable_idxs)
-            by_lot = defaultdict(list)
-            for i in open_rows:
-                by_lot[_resolved_row_lot_key(i)].append(i)
-            for lk_db, idxs in by_lot.items():
-                best_i = max(idxs, key=lambda i: (1 if _row_has_valid_amount(out[i], "budget_cny", "max_price_cny") else 0, _row_pub_ts(i), str(out[i]["line_id"])))
+            tender_open = [i for i in open_rows if str(out[i].get("stage") or "") == "tender"]
+            other_open = [
+                i for i in open_rows
+                if str(out[i].get("stage") or "") == "other"
+                and str(out[i].get("notice_type") or "") not in ("termination", "failure")
+            ]
+            if tender_open:
+                by_lot = defaultdict(list)
+                for i in tender_open:
+                    by_lot[_resolved_row_lot_key(i)].append(i)
+                for lk_db, idxs in by_lot.items():
+                    best_i = max(idxs, key=lambda i: (1 if _row_has_valid_amount(out[i], "budget_cny", "max_price_cny") else 0, _row_pub_ts(i), str(out[i]["line_id"])))
+                    out[best_i]["lot_key_norm"] = lk_db
+                    out[best_i]["attribution_scope"] = "project_envelope" if "+" in lk_db else "lot_exact"
+                    out[best_i]["is_stage_active"] = True
+                    out[best_i]["is_project_active"] = True
+                    activated_idxs.add(best_i)
+            elif other_open:
+                best_i = max(other_open, key=lambda i: (1 if _row_has_valid_amount(out[i], "budget_cny", "max_price_cny") else 0, _row_pub_ts(i), str(out[i]["line_id"])))
+                lk_db = _resolved_row_lot_key(best_i)
+                out[best_i]["lot_key_norm"] = lk_db
+                out[best_i]["attribution_scope"] = "project_envelope" if "+" in lk_db else "lot_exact"
+                out[best_i]["is_stage_active"] = True
+                out[best_i]["is_project_active"] = True
+                activated_idxs.add(best_i)
+            elif open_rows:
+                best_i = max(open_rows, key=lambda i: (1 if _row_has_valid_amount(out[i], "budget_cny", "max_price_cny") else 0, _row_pub_ts(i), str(out[i]["line_id"])))
+                lk_db = _resolved_row_lot_key(best_i)
                 out[best_i]["lot_key_norm"] = lk_db
                 out[best_i]["attribution_scope"] = "project_envelope" if "+" in lk_db else "lot_exact"
                 out[best_i]["is_stage_active"] = True
@@ -2782,6 +2868,63 @@ def apply_reduced_project_to_award_lines(
             else:
                 best_s = max(idxs, key=lambda i: (1 if _row_has_valid_amount(out[i], "budget_cny", "max_price_cny", "candidate_rank1_amount_cny") else 0, _row_pub_ts(i), str(out[i]["line_id"])))
                 out[best_s]["is_stage_active"] = True
+
+        # Orthogonal intra-stage award restoration: non-terminal, non-reopened clusters with award rows
+        # preserve is_stage_active=True on the best winning award fact per lot even when superseded by contract.
+        if not is_reopened_cluster:
+            dead_lks = {
+                canonical_db_lot_key(k)
+                for k, st in (reduced.lot_statuses or {}).items()
+                if st in ("failed", "terminated")
+            }
+            aw_by_lot: dict[str, list[int]] = defaultdict(list)
+            for i in usable_idxs:
+                if str(out[i].get("stage") or "") != "award":
+                    continue
+                if str(out[i].get("superseded_reason") or "") in ("reopened_retender", "source_excluded", "content_dup"):
+                    continue
+                lk_k = canonical_db_lot_key(out[i].get("lot_key_norm"))
+                if lk_k in dead_lks:
+                    continue
+                aw_by_lot[lk_k].append(i)
+            for lk_k, idxs in aw_by_lot.items():
+                if not any(out[i]["is_stage_active"] for i in idxs):
+                    best_row = max(
+                        idxs,
+                        key=lambda i: (
+                            1 if _row_has_valid_amount(out[i], "pro_rata_amount_cny", "effective_amount_cny", "lot_amount_cny") is not None else 0,
+                            1 if bool(out[i].get("winner_name")) else 0,
+                            _row_pub_ts(i),
+                            str(out[i]["fact_id"]),
+                        ),
+                    )
+                    best_fid = str(out[best_row]["fact_id"])
+                    seen_w: set[str] = set()
+                    for i in idxs:
+                        if str(out[i]["fact_id"]) != best_fid:
+                            continue
+                        wk = _row_winner_key(out[i]) or _row_winner_norm_name(out[i]) or str(i)
+                        if wk in seen_w:
+                            continue
+                        seen_w.add(wk)
+                        out[i]["is_stage_active"] = True
+                # Deduplicate active award stage_rep rows across distinct fact_ids sharing (lot, winner_key).
+                aw_active_sorted = sorted(
+                    (i for i in idxs if out[i]["is_stage_active"]),
+                    key=lambda i: (_row_pub_ts(i), str(out[i]["line_id"])),
+                    reverse=True,
+                )
+                seen_stage_win: set[str] = set()
+                for i in aw_active_sorted:
+                    wk = _row_winner_key(out[i])
+                    if not wk:
+                        continue
+                    if wk in seen_stage_win:
+                        out[i]["is_stage_active"] = False
+                        if not out[i]["is_project_active"]:
+                            out[i]["superseded_reason"] = "same_stage_duplicate"
+                    else:
+                        seen_stage_win.add(wk)
 
     # Mark superseded_by_line_id for inactive usable rows pointing to deterministic min active line_id (if any).
     first_active_lid = min((str(out[i]["line_id"]) for i in activated_idxs), default=None)

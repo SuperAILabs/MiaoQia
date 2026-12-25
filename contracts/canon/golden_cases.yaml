@@ -373,6 +373,9 @@ org_clean:
   - {id: oc_138, raw: "西安翔迅科技有限责任公司,投标总报价:100元", exp_clean: "西安翔迅科技有限责任公司", exp_key: "西安翔迅科技有限责任公司", exp_junk: false}
   - {id: oc_139, raw: "西安同凯电子科技有限责任公司,三年期运维含税报价85458元,税率6%", exp_clean: "西安同凯电子科技有限责任公司", exp_key: "西安同凯电子科技有限责任公司", exp_junk: false}
   - {id: oc_140, raw: "【某科技有限公司】,统一社会信用代码：91340100123456789A", exp_clean: "某科技有限公司", exp_key: "某科技有限公司", exp_junk: false}
+  - {id: oc_141, raw: "中医院", exp_clean: "", exp_key: "", exp_junk: true}
+  - {id: oc_142, raw: "江西中煤水利环保集团有限公司(联合体主体单位)", exp_clean: "江西中煤水利环保集团有限公司", exp_key: "江西中煤水利环保集团有限公司", exp_junk: false}
+  - {id: oc_143, raw: "(非联合体)广西华业建筑工程有限公司", exp_clean: "广西华业建筑工程有限公司", exp_key: "广西华业建筑工程有限公司", exp_junk: false}
   - {id: oc_141, raw: "山东普泽健康产业集团有限公司 中标价格：7266415元", exp_clean: "山东普泽健康产业集团有限公司", exp_key: "山东普泽健康产业集团有限公司", exp_junk: false}
   - {id: oc_142, raw: "河南酬安建设工程有限公司中标价:4988982元", exp_clean: "河南酬安建设工程有限公司", exp_key: "河南酬安建设工程有限公司", exp_junk: false}
   - {id: oc_143, raw: "(合同主体:中国电信股份有限公司合肥分公司)", exp_clean: "中国电信股份有限公司合肥分公司", exp_key: "中国电信股份有限公司合肥分公司", exp_junk: false}

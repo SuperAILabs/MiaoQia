@@ -591,7 +591,7 @@ func isJunkOrgSurface(cleaned string) bool {
 	}
 	compact := orgSpaceColonRe.ReplaceAllString(cleaned, "")
 	compactBase := stripTrailingParen(compact)
-	if orgJunkHeaders[compact] || orgNonOrgLegalSuffixes[compact] || orgJunkHeaders[compactBase] || orgNonOrgLegalSuffixes[compactBase] {
+	if orgJunkHeaders[compact] || orgNonOrgLegalSuffixes[compact] || orgBareGenericSuffixes[compact] || orgJunkHeaders[compactBase] || orgNonOrgLegalSuffixes[compactBase] || orgBareGenericSuffixes[compactBase] {
 		return true
 	}
 	runeCount := utf8.RuneCountInString(cleaned)
