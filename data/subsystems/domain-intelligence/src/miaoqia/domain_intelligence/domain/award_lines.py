@@ -2618,7 +2618,11 @@ def resolve_cluster_line_activity(
             )[0]
             for r in active_eval_rows:
                 r["is_project_active"] = False
-                r["superseded_reason"] = "higher_stage"
+                r["superseded_reason"] = (
+                    "reopened_next_round"
+                    if str(r.get("notice_type") or "") in ("termination", "failure")
+                    else "higher_stage"
+                )
                 r["superseded_by_line_id"] = str(first_high_row["line_id"])
             for r in term_rows:
                 if r.get("superseded_reason") == "reopened_next_round" and not r.get("superseded_by_line_id"):
@@ -2639,7 +2643,11 @@ def resolve_cluster_line_activity(
                 r["is_project_active"] = True
             else:
                 r["is_project_active"] = False
-                r["superseded_reason"] = "higher_stage"
+                r["superseded_reason"] = (
+                    "reopened_next_round"
+                    if str(r.get("notice_type") or "") in ("termination", "failure")
+                    else "higher_stage"
+                )
                 r["superseded_by_line_id"] = rep_win_lid
         for r in term_rows:
             if r.get("superseded_reason") == "reopened_next_round" and not r.get("superseded_by_line_id"):

@@ -2787,13 +2787,18 @@ def apply_reduced_project_to_award_lines(
     first_active_lid = min((str(out[i]["line_id"]) for i in activated_idxs), default=None)
     if first_active_lid is not None:
         for i in usable_idxs:
+            sup_def = (
+                "reopened_next_round"
+                if str(out[i].get("notice_type") or "") in ("termination", "failure")
+                else "higher_stage"
+            )
             if i not in activated_idxs and not out[i]["is_budget_active"]:
                 if out[i]["superseded_reason"] is None:
-                    out[i]["superseded_reason"] = "higher_stage"
+                    out[i]["superseded_reason"] = sup_def
                 if out[i]["superseded_by_line_id"] is None:
                     out[i]["superseded_by_line_id"] = first_active_lid
             elif i not in activated_idxs and out[i]["is_budget_active"] and out[i]["superseded_reason"] is None:
-                out[i]["superseded_reason"] = "higher_stage"
+                out[i]["superseded_reason"] = sup_def
                 if out[i]["superseded_by_line_id"] is None:
                     out[i]["superseded_by_line_id"] = first_active_lid
 

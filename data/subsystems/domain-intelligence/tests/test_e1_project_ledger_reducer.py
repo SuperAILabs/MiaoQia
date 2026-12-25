@@ -592,3 +592,19 @@ def test_stage_e21_law08_envelope_and_orphan_fallbacks():
         {"security_weak_current": ["河北省塞罕坝机械林场等省属现代化国有林场装备建设项目（资源管护）视频监控标段招标公告"]},
     )
     assert inherited == []
+
+    # INV-07: inactive failure/termination rows in a non-terminal cluster must be tagged
+    # 'reopened_next_round', never 'higher_stage'.
+    r_reopen = red.reduce("pcl_e3_reopen", [
+        {"fid": "f1", "sid": "s1", "nt": "failure", "t": "某项目第一次流标公告", "pub": "2026-11-01T00:00:00Z", "lots": [{"k": "1", "end": "failed_bid"}]},
+        {"fid": "aw2", "sid": "s1", "nt": "award", "t": "某项目二次招标中标公告", "pub": "2026-12-01T00:00:00Z",
+         "lots": [{"k": "1", "aw": "500000", "br": [{"b": {"n": "公司甲"}, "p": "500000", "iw": True, "st": "award"}]}]},
+    ])
+    raw_reopen = [
+        {"line_id": "awl_r1", "fact_id": "f1", "source_id": "s1", "notice_type": "failure", "stage": "other", "lot_key_norm": "1", "is_content_dup": False, "published_at": "2026-11-01T00:00:00Z"},
+        {"line_id": "awl_r2", "fact_id": "aw2", "source_id": "s1", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "winner_name": "公司甲", "effective_amount_cny": Decimal("500000"), "pro_rata_amount_cny": Decimal("500000"), "full_lot_award_cny": Decimal("500000"), "is_content_dup": False, "published_at": "2026-12-01T00:00:00Z"},
+    ]
+    out_reopen = apply_reduced_project_to_award_lines(r_reopen, raw_reopen)
+    by_lid_r = {x["line_id"]: x for x in out_reopen}
+    assert by_lid_r["awl_r1"]["superseded_reason"] == "reopened_next_round"
+    assert by_lid_r["awl_r2"]["is_project_active"] is True
