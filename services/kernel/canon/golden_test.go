@@ -523,6 +523,15 @@ func TestWave14BRegionCrossCheckAndBlockedCategories(t *testing.T) {
 	if got := ExtractBrandsFromText("General text GE interface", true, false); len(got) != 0 {
 		t.Errorf("expected bare GE suppressed outside medical, got %v", got)
 	}
+	if CleanOrgName("中医院") != "中医院" {
+		t.Errorf("CleanOrgName(中医院) = %q, want 中医院", CleanOrgName("中医院"))
+	}
+	if !IsBareGenericOrgSuffix("中医院") || !IsBareGenericOrgSuffix("公安局(本级)") || !IsBareGenericOrgSuffix("公安局（本级）") {
+		t.Errorf("IsBareGenericOrgSuffix failed for 中医院 / 公安局(本级)")
+	}
+	if IsBareGenericOrgSuffix("北京市公安局（本级）") {
+		t.Errorf("IsBareGenericOrgSuffix falsely flagged 北京市公安局（本级）")
+	}
 	if got := ExtractBrandsFromText("64排CT及GE彩超采购", true, true); !slices.Contains(got, "GE") {
 		t.Errorf("expected GE in medical context, got %v", got)
 	}

@@ -591,7 +591,7 @@ func isJunkOrgSurface(cleaned string) bool {
 	}
 	compact := orgSpaceColonRe.ReplaceAllString(cleaned, "")
 	compactBase := stripTrailingParen(compact)
-	if orgJunkHeaders[compact] || orgNonOrgLegalSuffixes[compact] || orgBareGenericSuffixes[compact] || orgJunkHeaders[compactBase] || orgNonOrgLegalSuffixes[compactBase] || orgBareGenericSuffixes[compactBase] {
+	if orgJunkHeaders[compact] || orgNonOrgLegalSuffixes[compact] || orgJunkHeaders[compactBase] || orgNonOrgLegalSuffixes[compactBase] {
 		return true
 	}
 	runeCount := utf8.RuneCountInString(cleaned)
@@ -964,12 +964,22 @@ func IsValidOrg(name, uscc string) bool {
 	return hasASCIIOrgSuffixToken(cleaned)
 }
 
-// IsBareGenericOrgSuffix returns true iff raw is a standalone generic org suffix (e.g. 人民医院).
+// IsBareGenericOrgSuffix returns true iff raw is a standalone generic org suffix (e.g. 人民医院, 公安局(本级)).
 func IsBareGenericOrgSuffix(raw string) bool {
 	ensureInit()
 	cleaned := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(StripCJKInnerSpaces(raw), "【"), "】"))
 	compact := orgSpaceColonRe.ReplaceAllString(cleaned, "")
-	return orgBareGenericSuffixes[compact]
+	if orgBareGenericSuffixes[compact] {
+		return true
+	}
+	base := compact
+	for _, suf := range []string{"(本级)", "(本部)", "（本级）", "（本部）"} {
+		if strings.HasSuffix(base, suf) {
+			base = strings.TrimSuffix(base, suf)
+			break
+		}
+	}
+	return orgBareGenericSuffixes[base]
 }
 
 // CleanOrgName cleans and normalizes an organization name; returns "" if junk.

@@ -532,7 +532,7 @@ def _normalize_org_text(text: str) -> str:
 
 
 def _is_junk_org_name(name: str | None) -> bool:
-    return _canon.is_junk_org(name)
+    return _canon.is_junk_org(name) or _canon.is_bare_generic_org_suffix(name)
 
 
 def _safe_org_name(org: object) -> str | None:

@@ -550,10 +550,8 @@ def is_junk_org(raw: str | None) -> bool:
     if (
         compact in c.junk_headers
         or compact in c.non_org_legal_suffixes
-        or compact in c.bare_generic_suffixes
         or compact_base in c.junk_headers
         or compact_base in c.non_org_legal_suffixes
-        or compact_base in c.bare_generic_suffixes
     ):
         return True
     if len(cleaned) <= 16 and not c.real_org_suffix_re.search(cleaned) and c.field_label_suffix_re.search(cleaned):
@@ -754,12 +752,14 @@ def clean_org_name(raw: str | None) -> str:
 
 
 def is_bare_generic_org_suffix(raw: str | None) -> bool:
-    """Return True iff raw is a standalone generic org suffix (e.g. 人民医院) with no distinguishing prefix."""
+    """Return True iff raw is a standalone generic org suffix (e.g. 人民医院, 公安局(本级)) with no distinguishing prefix."""
     if not isinstance(raw, str):
         return False
     cleaned = strip_cjk_inner_spaces(raw).lstrip("【").rstrip("】").strip()
     compact = re.sub(r"[\s：:]+", "", cleaned)
-    return compact in _compiled().bare_generic_suffixes
+    compact_base = re.sub(r"[(（](?:本级|本部)[)）]$", "", compact)
+    bgs = _compiled().bare_generic_suffixes
+    return compact in bgs or compact_base in bgs
 
 
 def org_match_key(raw: str | None) -> str:

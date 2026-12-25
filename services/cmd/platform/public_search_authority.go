@@ -1853,18 +1853,27 @@ func (f *publicFactFields) computeAwardCNY() (float64, bool) {
 }
 
 func isJunkOrgName(raw string) bool {
-	return canon.IsJunkOrg(raw)
+	return canon.IsJunkOrg(raw) || canon.IsBareGenericOrgSuffix(raw)
 }
 
 func safeOrgName(org *publicOrgField) string {
 	if org == nil {
 		return ""
 	}
-	return canon.CleanOrgName(org.NameRaw)
+	cleaned := canon.CleanOrgName(org.NameRaw)
+	if cleaned == "" || canon.IsBareGenericOrgSuffix(cleaned) {
+		return ""
+	}
+	return cleaned
 }
 
 func appendSplitOrgNames(dst []string, raw string) []string {
-	return append(dst, canon.SplitConsortiumOrgs(raw)...)
+	for _, p := range canon.SplitConsortiumOrgs(raw) {
+		if p != "" && !canon.IsBareGenericOrgSuffix(p) {
+			dst = append(dst, p)
+		}
+	}
+	return dst
 }
 
 func normalizeSearchText(s string) string {
@@ -3813,7 +3822,7 @@ func (f *publicFactFields) buyerSummaryParts() ([]string, string) {
 	var parts []string
 	var fallback string
 	if f.Buyer != nil && strings.TrimSpace(f.Buyer.NameRaw) != "" {
-		parts = canon.SplitConsortiumOrgs(f.Buyer.NameRaw)
+		parts = appendSplitOrgNames(nil, f.Buyer.NameRaw)
 		if len(parts) == 0 {
 			fallback = safeOrgName(f.Buyer)
 		}

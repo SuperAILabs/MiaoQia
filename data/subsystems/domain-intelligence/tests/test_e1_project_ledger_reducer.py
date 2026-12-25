@@ -836,3 +836,70 @@ def test_e31_close_competing_bids_tiny_rate_and_dead_lot_guard():
     assert by_lp["awl_p2_aw"]["is_project_active"] is False
     assert by_lp["awl_p2_ct"]["is_stage_active"] is True
     assert by_lp["awl_p2_ct"]["is_project_active"] is True
+
+
+def test_e31b_bare_suffix_projection_and_lot_winner_reconciliation():
+    """Stage E3.1b: bare generic suffixes stay non-empty in clean_org_name but drop in projection; DCS-TJ-SG01/02 no swap."""
+    from miaoqia.sdk import canon
+    from miaoqia.domain_intelligence.application.projects import (
+        _reconcile_lot_winner_prices,
+        _reconcile_merged_lots_with_award_cover,
+    )
+
+    assert canon.clean_org_name("中医院") == "中医院"
+    assert canon.is_bare_generic_org_suffix("中医院") is True
+    assert canon.is_bare_generic_org_suffix("公安局(本级)") is True
+    assert canon.is_bare_generic_org_suffix("公安局（本级）") is True
+    assert canon.is_bare_generic_org_suffix("北京市公安局（本级）") is False
+
+    for raw_b in ("中医院", "公安局（本级）"):
+        cur = extract_notice_current({
+            "id": "ntc_bare",
+            "version": 1,
+            "notice_type": "tender",
+            "title": {"value": "医疗设备采购公告"},
+            "buyer": {"name_raw": raw_b},
+            "observed_at": "2026-12-01T00:00:00Z",
+            "recorded_at": "2026-12-01T00:00:00Z",
+        }, source_id="s1")
+        assert cur.get("buyer_name") is None
+
+    # DCS-TJ-SG01 / SG02 cover-to-lot reconciliation preserves lot-to-amount binding (no swap)
+    red = ProjectLedgerReducer()
+    r_dcs = red.reduce("pcl_dcs", [
+        {"fid": "aw1", "sid": "s1", "nt": "award", "t": "工程DCS-TJ-SG01标段中标公告", "pub": "2026-12-01T00:00:00Z",
+         "lots": [{"k": "DCS-TJ-SG01", "aw": "993466121.52", "br": [{"b": {"n": "中铁一局集团有限公司"}, "p": "993466121.52", "iw": True, "st": "award"}]}]},
+        {"fid": "aw2", "sid": "s1", "nt": "award", "t": "工程DCS-TJ-SG02标段中标公告", "pub": "2026-12-01T00:00:00Z",
+         "lots": [{"k": "DCS-TJ-SG02", "aw": "890920291.00", "br": [{"b": {"n": "中铁二局集团有限公司"}, "p": "890920291.00", "iw": True, "st": "award"}]}]},
+    ])
+    lots = [
+        {"id": "lot_01M9E310000000000000000001", "lot_key": "DCS-TJ-SG01", "status": "awarded",
+         "award_amount": {"value": "890920291.00", "currency": "CNY"},
+         "winners": [{"bidder": {"name_raw": "中铁一局集团有限公司"}, "price": {"value": "993466121.52", "currency": "CNY"}}]},
+        {"id": "lot_01M9E310000000000000000002", "lot_key": "DCS-TJ-SG02", "status": "awarded",
+         "award_amount": {"value": "993466121.52", "currency": "CNY"},
+         "winners": [{"bidder": {"name_raw": "中铁二局集团有限公司"}, "price": {"value": "890920291.00", "currency": "CNY"}}]},
+    ]
+    assigned: dict = {}
+    dec_fn = lambda obj: Decimal(str(obj["value"])) if isinstance(obj, dict) and obj.get("value") else None
+    out_lots = _reconcile_merged_lots_with_award_cover(
+        lots, r_dcs, {}, dec_fn, lambda cov, amt, flds: {"value": str(amt), "currency": "CNY"}, out_assigned_covers=assigned,
+    )
+    _reconcile_lot_winner_prices(out_lots, r_dcs, dec_fn, assigned_cover_by_lt_id=assigned)
+    by_lk = {lt["lot_key"]: lt for lt in out_lots}
+    assert Decimal(by_lk["DCS-TJ-SG01"]["award_amount"]["value"]) == Decimal("993466121.52")
+    assert Decimal(by_lk["DCS-TJ-SG02"]["award_amount"]["value"]) == Decimal("890920291.00")
+
+    # Multi-winner sum(winners.price) > lot.award_amount strips conflicting prices safely
+    single_lot = [{
+        "id": "lot_01M9E310000000000000000003",
+        "lot_key": "1",
+        "status": "awarded",
+        "award_amount": {"value": "100000.00", "currency": "CNY"},
+        "winners": [
+            {"bidder": {"name_raw": "公司甲"}, "price": {"value": "100000.00", "currency": "CNY"}},
+            {"bidder": {"name_raw": "公司乙"}, "price": {"value": "110000.00", "currency": "CNY"}},
+        ],
+    }]
+    _reconcile_lot_winner_prices(single_lot, r_dcs, dec_fn)
+    assert all("price" not in w for w in single_lot[0]["winners"])
