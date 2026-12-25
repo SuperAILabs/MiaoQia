@@ -1711,6 +1711,21 @@ def test_batch_f_p11_classify_and_recompute_source_health(env):
         mode="incremental",
     ) == ("healthy", "ok_page_capped")
     assert classify_run_health(
+        {"pages": 10, "archived": 8, "unchanged": 0, "skipped": 0, "failed": 0, "truncated": False,
+         "gaps": [{"reason": "publisher_result_cap"}, {"reason": "section_notice_coverage_unverified"}]},
+        mode="incremental",
+    ) == ("healthy", "ok_page_capped")
+    assert classify_run_health(
+        {"pages": 6, "archived": 48, "unchanged": 0, "skipped": 0, "failed": 0, "truncated": False,
+         "gaps": [{"reason": "invalid_attachment_content"}]},
+        mode="incremental",
+    ) == ("healthy", "ok_minor_noise")
+    assert classify_run_health(
+        {"pages": 2, "archived": 5, "unchanged": 0, "skipped": 0, "failed": 0, "truncated": False,
+         "gaps": [{"reason": "invalid_attachment_content"}]},
+        mode="incremental",
+    ) == ("degraded", "incomplete_window")
+    assert classify_run_health(
         {"pages": 2, "archived": 5, "unchanged": 0, "skipped": 0, "failed": 0, "truncated": False,
          "gaps": [{"reason": "network_error"}]},
         mode="incremental",

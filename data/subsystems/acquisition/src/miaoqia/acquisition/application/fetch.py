@@ -1636,6 +1636,13 @@ _BENIGN_INCREMENTAL_GAP_REASONS = frozenset({
     "overlapping_page",
     "homepage_current_window",
     "common_template_attachment",
+    "publisher_result_cap",
+    "section_notice_coverage_unverified",
+})
+_MINOR_ITEM_GAP_REASONS = frozenset({
+    "invalid_content",
+    "invalid_attachment_content",
+    "attachment_target_missing",
 })
 _DEGRADING_BACKFILL_GAP_REASONS = frozenset({
     "coverage_unverified",
@@ -1666,6 +1673,13 @@ def classify_run_health(
     only_benign_incremental_gaps = bool(gaps) and all(
         isinstance(g, dict) and g.get("reason") in _BENIGN_INCREMENTAL_GAP_REASONS for g in gaps
     )
+    non_benign_item_gaps = [
+        g for g in gaps if isinstance(g, dict) and g.get("reason") in _MINOR_ITEM_GAP_REASONS
+    ]
+    only_benign_or_item_gaps = bool(gaps) and all(
+        isinstance(g, dict) and g.get("reason") in (_BENIGN_INCREMENTAL_GAP_REASONS | _MINOR_ITEM_GAP_REASONS)
+        for g in gaps
+    )
     if blocked:
         return "unavailable", str(blocked)
     if deferred:
@@ -1675,6 +1689,14 @@ def classify_run_health(
     if (truncated and not limit_reached) or (gaps and failed == 0):
         if mode == "incremental" and not truncated and only_benign_incremental_gaps and succeeded:
             return "healthy", "ok_page_capped"
+        if (
+            mode == "incremental"
+            and not truncated
+            and only_benign_or_item_gaps
+            and succeeded
+            and (failed + len(non_benign_item_gaps)) * 20 < (succeeded + failed)
+        ):
+            return "healthy", "ok_minor_noise"
         if (
             mode == "backfill"
             and succeeded
