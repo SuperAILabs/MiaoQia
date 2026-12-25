@@ -2916,7 +2916,7 @@ def _reconcile_merged_lots_with_award_cover(
 
         # Priority 2: exact orig_aw OR orig_win_sum within tol of amt_d
         for lt in avail:
-            o_aw, o_wsum, _ = orig_meta[id(lt)]
+            o_aw, o_wsum, _ = orig_meta.get(id(lt), (Decimal(0), Decimal(0), set()))
             if (o_aw > 0 and abs(o_aw - amt_d) <= tol) or (o_wsum > 0 and abs(o_wsum - amt_d) <= tol):
                 return lt
 
@@ -2925,7 +2925,7 @@ def _reconcile_merged_lots_with_award_cover(
             best_lt: dict | None = None
             best_ov = 0
             for lt in avail:
-                _, _, o_wnames = orig_meta[id(lt)]
+                _, _, o_wnames = orig_meta.get(id(lt), (Decimal(0), Decimal(0), set()))
                 ov = len(cov_wnames & o_wnames)
                 if ov > best_ov:
                     best_ov = ov
@@ -2936,7 +2936,7 @@ def _reconcile_merged_lots_with_award_cover(
         # Priority 4: free lot whose orig_win_sum == 0 or <= amt_d * 1.01 + 1.0
         if allow_free_fallback:
             for lt in avail:
-                _, o_wsum, _ = orig_meta[id(lt)]
+                _, o_wsum, _ = orig_meta.get(id(lt), (Decimal(0), Decimal(0), set()))
                 if o_wsum <= 0 or o_wsum <= amt_d * Decimal("1.01") + Decimal("1.0"):
                     return lt
         return None
@@ -3019,6 +3019,7 @@ def _reconcile_merged_lots_with_award_cover(
             if t_obj is not None:
                 new_lot["name"] = t_obj
             deduped.append(new_lot)
+            used_lt_ids.add(id(new_lot))
             assigned_local[id(new_lot)] = (cov_lks, amt_d, str(fid_s))
     if out_assigned_covers is not None:
         out_assigned_covers.update(assigned_local)
