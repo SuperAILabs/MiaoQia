@@ -903,3 +903,42 @@ def test_e31b_bare_suffix_projection_and_lot_winner_reconciliation():
     }]
     _reconcile_lot_winner_prices(single_lot, r_dcs, dec_fn)
     assert all("price" not in w for w in single_lot[0]["winners"])
+
+
+def test_e31c_award_amendment_and_same_day_candidate_parity():
+    """Stage E3.1c: is_award_amendment parity + same-day award/candidate resolves to awarded."""
+    from miaoqia.domain_intelligence.application import projects
+    from miaoqia.domain_intelligence.domain.award_lines import extract_award_lines
+    from miaoqia.domain_intelligence.domain.project_ledger_reducer import is_award_amendment
+
+    for title in (
+        "某项目中标公告更正公告",
+        "某项目成交结果补充公告",
+        "某项目采购结果更正公告",
+    ):
+        assert is_award_amendment(title) is True
+        al = extract_award_lines({
+            "id": "ntc_01M9E31C000000000000000001",
+            "version": 1,
+            "notice_type": "amendment",
+            "title": {"value": title},
+            "observed_at": "2026-12-01T00:00:00Z",
+            "recorded_at": "2026-12-01T00:00:00Z",
+        }, source_id="s1", cluster_id="pcl_e31c")
+        assert al and al[0]["stage"] == "award"
+
+    ev = {"evidence_ref": "ev_" + "0" * 26, "method": "rule", "extractor": "test", "confidence": 0.95}
+    body = projects._build_project_body([
+        {"id": "ntc_01M9E31C000000000000000002", "version": 1, "source_id": "s1", "notice_type": "tender",
+         "title": {"value": "某防火墙采购项目招标公告", "prov": ev},
+         "published_at": {"value": "2026-11-24T10:58:00Z", "prov": ev}, "lots": [{"lot_key": "1"}]},
+        {"id": "ntc_01M9E31C000000000000000003", "version": 1, "source_id": "s1", "notice_type": "award",
+         "title": {"value": "某防火墙采购项目中标公示", "prov": ev},
+         "published_at": {"value": "2026-12-11T02:11:00Z", "prov": ev},
+         "lots": [{"lot_key": "1", "bid_results": [{"id": "bdr_" + "0" * 26, "stage": "award", "is_winner": True, "bidder": {"name_raw": "甲科技有限公司", "prov": ev}}]}]},
+        {"id": "ntc_01M9E31C000000000000000004", "version": 1, "source_id": "s1", "notice_type": "candidate",
+         "title": {"value": "某防火墙采购项目候选人公示", "prov": ev},
+         "published_at": {"value": "2026-12-11T02:14:00Z", "prov": ev},
+         "lots": [{"lot_key": "2", "bid_results": [{"id": "bdr_" + "1" * 26, "stage": "candidate", "rank": 1, "bidder": {"name_raw": "乙科技有限公司", "prov": ev}}]}]},
+    ], "pp_" + "8" * 26)
+    assert body["stage"] == "awarded"

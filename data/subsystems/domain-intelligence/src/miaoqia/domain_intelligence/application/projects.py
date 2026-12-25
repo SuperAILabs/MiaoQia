@@ -2605,24 +2605,24 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
             and any(lt.get("status") == "open" for lt in real_lots_for_stage)
         )
     )
+    reopened_retender = _active_retender_after_award_stage(ord_main) if has_later_tender else None
+    is_partial_subproject_cand = (
+        stage == "candidate_published"
+        and has_later_tender
+        and len(real_lots_for_stage) >= 3
+        and any(lt.get("status") == "awarded" for lt in real_lots_for_stage)
+        and any(lt.get("status") == "candidate_published" for lt in real_lots_for_stage)
+        and any(lt.get("status") == "open" for lt in real_lots_for_stage)
+    )
+    is_reopened_open = (
+        stage in ("announced", "amended")
+        and (has_future_reopen or reopened_retender in ("announced", "amended"))
+    )
     if stage not in ("accepted", "partially_accepted", "acceptance_failed") and not preserve_unpriced_partial:
-        if has_positive_award and reduced.stage in ("awarded", "contracted") and not has_later_tender and not has_future_reopen:
+        if not is_reopened_open and not is_partial_subproject_cand and reduced.stage:
             stage = reduced.stage
-        elif reduced.stage and not has_future_reopen and not has_later_tender:
-            stage = reduced.stage
-        elif reduced.stage in ("failed", "terminated") and not has_future_reopen and not has_later_tender:
-            stage = reduced.stage
-        elif (
-            stage in ("announced", "candidate_published")
-            and reduced.stage in ("awarded", "contracted")
-            and not has_future_reopen
-            and not has_later_tender
-        ):
-            stage = reduced.stage
-    if stage in ("awarded", "contracted") and has_later_tender:
-        reopened_s = _active_retender_after_award_stage(ord_main)
-        if reopened_s in ("announced", "amended"):
-            stage = reopened_s
+    if stage in ("awarded", "contracted") and reopened_retender in ("announced", "amended"):
+        stage = reopened_retender
 
     chron = sorted(
         ordered,

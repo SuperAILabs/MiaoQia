@@ -43,6 +43,7 @@ from .notice_projection import (
     extract_notice_current,
 )
 from .project_lots import LotKeyCanonicalizer
+from .project_ledger_reducer import is_award_amendment
 
 _CROCKFORD32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 EV_ID_RE = re.compile(r"^ev_[0-9A-HJKMNP-TV-Z]{26}$")
@@ -319,7 +320,8 @@ def extract_award_lines(
     ):
         stage, stage_rank = ("other", -1)
     elif notice_type == "amendment":
-        if RESULT_AMEND_TITLE_RE.search(raw_title):
+        amd_obj = fact.get("amendment") if isinstance(fact.get("amendment"), dict) else None
+        if is_award_amendment(raw_title, amd_obj.get("amended_stage") if amd_obj is not None else None):
             stage, stage_rank = stage_for_notice_type("award")
         elif any(
             isinstance(br, dict) and br.get("stage") == "candidate"
@@ -1339,7 +1341,8 @@ def extract_award_brand_lines(
     ):
         stage, stage_rank = ("other", -1)
     elif notice_type == "amendment":
-        if RESULT_AMEND_TITLE_RE.search(raw_title):
+        amd_obj = fact.get("amendment") if isinstance(fact.get("amendment"), dict) else None
+        if is_award_amendment(raw_title, amd_obj.get("amended_stage") if amd_obj is not None else None):
             stage, stage_rank = stage_for_notice_type("award")
         elif any(
             isinstance(br, dict) and br.get("stage") == "candidate"

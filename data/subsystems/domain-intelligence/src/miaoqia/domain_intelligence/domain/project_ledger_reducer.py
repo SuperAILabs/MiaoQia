@@ -21,7 +21,7 @@ from miaoqia.sdk.fingerprint import (
     dice_3gram,
 )
 
-from .lifecycle import REBID_TITLE_RE, _FIRST_ROUND_TITLE_RE
+from .lifecycle import REBID_TITLE_RE, RESULT_AMEND_TITLE_RE, _FIRST_ROUND_TITLE_RE
 from .notice_projection import (
     _is_implausible_service_budget,
     _is_implausible_small_facility_amount,
@@ -81,6 +81,16 @@ _AWARD_AMEND_CUES = (
     "中标公告更正", "成交公告更正", "中标结果澄清", "成交结果澄清",
     "中标结果补充", "成交结果补充", "中标更正", "成交更正",
 )
+
+
+def is_award_amendment(title: str | None, amended_stage: str | None = None) -> bool:
+    """Single-truth classifier for amendment notices modifying an award/result stage."""
+    if str(amended_stage or "") == "award":
+        return True
+    t = title or ""
+    if not t:
+        return False
+    return bool(RESULT_AMEND_TITLE_RE.search(t)) or any(cue in t for cue in _AWARD_AMEND_CUES)
 _INLINE_CONSORTIUM_CUES = (
     "联合体成员方", "联合体成员", "成员方", "成员单位", "成员",
 )
@@ -911,10 +921,7 @@ class ProjectLedgerReducer:
             stage, srank = _STAGE_MAP.get(nt, ("tender", 0))
             title = str(rec.get("t") or "")
             amd_info = rec.get("amd") if isinstance(rec.get("amd"), dict) else None
-            if nt == "amendment" and (
-                (amd_info is not None and str(amd_info.get("amended_stage") or "") == "award")
-                or any(cue in title for cue in _AWARD_AMEND_CUES)
-            ):
+            if nt == "amendment" and is_award_amendment(title, amd_info.get("amended_stage") if amd_info is not None else None):
                 stage, srank = ("award", 3)
             pub_dt = parse_dt_utc(rec.get("pub"))
             obs_dt = parse_dt_utc(rec.get("fobs") or rec.get("obs"))
