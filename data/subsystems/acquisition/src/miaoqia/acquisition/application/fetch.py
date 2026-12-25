@@ -1631,7 +1631,12 @@ class Fetcher:
 
 _TRANSIENT_BLOCK_CODES = frozenset({"http_403", "http_429", "throttled", "waf_challenge", "captcha_challenge", "rate_limited"})
 _TRANSIENT_BLOCK_COOLDOWN_HOURS = 6
-_BENIGN_INCREMENTAL_GAP_REASONS = frozenset({"page_limit", "overlapping_page", "homepage_current_window"})
+_BENIGN_INCREMENTAL_GAP_REASONS = frozenset({
+    "page_limit",
+    "overlapping_page",
+    "homepage_current_window",
+    "common_template_attachment",
+})
 _DEGRADING_BACKFILL_GAP_REASONS = frozenset({
     "coverage_unverified",
     "network_error",

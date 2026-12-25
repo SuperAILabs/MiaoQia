@@ -390,7 +390,7 @@ def test_repository_declarations_load():
         "hunan-government-procurement",
         "xuzhou-ggzy", "ygcgfwpt-transaction",
         "suzhou-ggzy-trade", "js-218-206-153-6-trade", "henan-government-procurement-home",
-        "tibet-government-procurement-home", "hubei-ggzy-construction", "shanxi-prec", "xinjiang-ggzy-construction",
+        "tibet-government-procurement-home", "hubei-ggzy-construction", "xinjiang-ggzy-construction",
         "sichuan-ggzy-construction", "henan-ggzy-homepage-direct", "hunan-ggzy-construction",
         "jiangxi-ggzy-announcements",
         "shanghai-government-procurement",
@@ -1703,6 +1703,11 @@ def test_batch_f_p11_classify_and_recompute_source_health(env):
     assert classify_run_health(
         {"pages": 2, "archived": 5, "unchanged": 0, "skipped": 0, "failed": 0, "truncated": False,
          "gaps": [{"reason": "homepage_current_window"}]},
+        mode="incremental",
+    ) == ("healthy", "ok_page_capped")
+    assert classify_run_health(
+        {"pages": 4, "archived": 46, "unchanged": 0, "skipped": 0, "failed": 0, "truncated": False,
+         "gaps": [{"reason": "common_template_attachment"}]},
         mode="incremental",
     ) == ("healthy", "ok_page_capped")
     assert classify_run_health(

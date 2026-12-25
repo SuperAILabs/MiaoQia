@@ -104,12 +104,12 @@ portals:
     verticals: [construction_epc, general_goods_services]
     primary_domain: prec.sxzwfw.gov.cn
     alt_domains: []
-    status: active
+    status: deferred_access_review
     linked_source_id: shanxi-prec
-    tech: { engine_family: jeecms_jhtml, access_mode: http_html, channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }, endpoints: { home_url: "https://prec.sxzwfw.gov.cn/", list_url: null, list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
-    probes: { last_probed_at: "2026-12-06", local_mac_result: "active_in_prod (24-50 pages)", cn_vps_result: "active_on_prod", detail_verified: true, blocker_reason: null, recheck_after: null }
+    tech: { engine_family: jeecms_jhtml, access_mode: auth_or_challenge_gated, channels: { tender: true, award: true, candidate: true, contract: null, amendment: true, termination: null }, endpoints: { home_url: "https://prec.sxzwfw.gov.cn/", list_url: null, list_method: GET, detail_url_pattern: null, sample_detail_url: null } }
+    probes: { last_probed_at: "2026-12-25", local_mac_result: "active_in_prod (24-50 pages)", cn_vps_result: "GET /jyxxgc/index.jhtml returns HTTP 403 Forbidden (nginx WAF) and Python TLS TimeoutError since 2026-12-23", detail_verified: false, blocker_reason: "nginx_http_403_waf_or_timeout", recheck_after: "2027-01-25" }
     priority: P0
-    notes: "既有高产主力源（26 项医疗/品牌实证核心来源）。"
+    notes: "既有高产主力源（26 项医疗/品牌实证核心来源）；2026-12-23 起 nginx WAF 拦截返回 403 / TLS 超时，按合规门控策略暂缓复核并保留历史已采数据。"
 
   - portal_id: prov-shanxi-ccgp
     name: 中国山西政府采购网

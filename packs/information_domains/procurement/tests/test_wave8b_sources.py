@@ -749,3 +749,30 @@ def test_wave10b_beijing_ccgp_adapter_and_extraction():
     with pytest.raises(SourceBlocked):
         bjc.check_detail(FetchResponse(200, "text/html", "<title>人机验证</title>".encode("utf-8"), df.request.url))
 
+
+def test_changzhou_ggzy_detail_info_layout():
+    """ChangzhouGgzy accepts <div class='detail-info'> layout used on traffic/gov-procurement notices."""
+    handler = ChangzhouGgzy()
+    url = "https://ggzy.changzhou.gov.cn/jyzx/001002/001002003/20261224/e1278435-8fac-40a5-a752-24e9d9c13d39.html"
+    detail_html = (
+        "<!DOCTYPE html><html lang='zh-CN'><body class='ewb-body'>"
+        "<div class='ewb-containernew clearfix'>"
+        "<div class='detail-info' style='min-height: 700px;'>"
+        "<h1>2027年常州市普通国省干线公路日常养护工程项目CZYH-GX2027-4标段评标结果公示</h1>"
+        "<div class='info-sources'>【信息时间：2026-12-24】"
+        "<a href='javascript:void(0)'>【我要打印】</a><a href='javascript:void(0)'>【关闭】</a></div>"
+        "<div class='article'><table><tr><td>"
+        "项目名称：2027年常州市普通国省干线公路日常养护工程项目<br/>"
+        "项目编号：E4301000001039123<br/>"
+        "第一中标候选人：江苏通用路桥工程有限公司，预期中标价格16161818(元)<br/>"
+        "发布时间：2026-12-24"
+        "</td></tr></table></div>"
+        "</div></div></body></html>"
+    ).encode("utf-8")
+    handler.check_detail(FetchResponse(200, "text/html", detail_html, url))
+    rendered = changzhou_ggzy_html(detail_html)
+    assert "评标结果公示" in rendered
+    assert "E4301000001039123" in rendered
+    assert "江苏通用路桥工程有限公司" in rendered
+    assert "发布时间：2026-12-24" in rendered
+

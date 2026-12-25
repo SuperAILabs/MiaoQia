@@ -306,6 +306,11 @@ class ChangzhouGgzy(_JiangsuEpointBase):
     time_field = "webdate"
     sort_field = "webdate"
     date_fields = ("webdate", "infodate", "showdate")
+    body_class_tokens = ("ewb-trade-right", "ewb-trade-main", "detail-info")
+    heading_xpaths = (
+        "//div[contains(concat(' ', normalize-space(@class), ' '), ' detail-info ')]//h1",
+        *_JiangsuEpointBase.heading_xpaths,
+    )
     channel_categories = {
         "works": "001001",
         "misc-trade": "001002",
