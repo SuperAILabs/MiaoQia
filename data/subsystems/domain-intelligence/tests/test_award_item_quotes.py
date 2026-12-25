@@ -856,7 +856,7 @@ def test_stage21_staged_source_exclusion_and_price_groups_sql_guard(plane) -> No
 
     with reqctx.use(reqctx.service("test-stage21-aiq")), dom_db.tx() as conn:
         for idx, (src, item_name, brand, model, unit_p) in enumerate((
-            ("guangxi-government-procurement", "staged彩超", "迈瑞", "N15", 115000),
+            ("shaanxi-government-procurement", "staged彩超", "迈瑞", "N15", 115000),
             ("src-a", "某无型号设备", None, None, 999999),
             ("src-a", "试剂卡A", "维德维康", None, 40),
             ("src-a", "试剂卡B", "维德维康", None, 2380),
@@ -928,7 +928,7 @@ def test_stage21_staged_source_exclusion_and_price_groups_sql_guard(plane) -> No
     _, handler = route_map["/internal/v1/data/search-award-items"]
     with reqctx.use(reqctx.Context(reqctx.Principal("usr_1", "user"), "tnt_1", "cn", "interactive")):
         res = handler({"comparable_only": True, "limit": 20}, deadline=None).payload
-        assert "guangxi-government-procurement" not in admitted_checked
+        assert "shaanxi-government-procurement" not in admitted_checked
         # Only ("迈瑞", "N15", "台") forms a price group; (None, None) and ("维德维康", None) are excluded!
         assert len(res["price_groups"]) == 1
         assert res["price_groups"][0]["brand_canonical"] == "迈瑞"
@@ -937,11 +937,11 @@ def test_stage21_staged_source_exclusion_and_price_groups_sql_guard(plane) -> No
 
     # Backfill deletes any pre-existing staged rows cleanly
     with reqctx.use(reqctx.service("test-stage21-backfill")):
-        summary = backfill_body_item_quotes(dom_db, excluded_sources=frozenset({"guangxi-government-procurement"}))
+        summary = backfill_body_item_quotes(dom_db, excluded_sources=frozenset({"shaanxi-government-procurement"}))
         assert summary["excluded_quotes_deleted"] == 1
         with dom_db.tx() as conn:
             rem = conn.execute(
-                text("SELECT COUNT(*) FROM dom_award_item_quotes WHERE source_id = 'guangxi-government-procurement'")
+                text("SELECT COUNT(*) FROM dom_award_item_quotes WHERE source_id = 'shaanxi-government-procurement'")
             ).scalar_one()
             assert rem == 0
 

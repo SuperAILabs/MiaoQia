@@ -906,7 +906,7 @@ def test_resolve_cluster_line_activity_source_exclusion():
 
 def test_default_excluded_sources_and_recompute_excluded_clusters(pg_factory):
     defaults = _load_default_excluded_sources()
-    assert {"china-post-cg", "scbid-zbxx", "ccgp-sichuan-ggxx"} <= defaults
+    assert {"luzhou-ggzy-tzgg", "scbid-zbxx", "ccgp-sichuan-ggxx"} <= defaults
     assert "zhejiang-ggzy" not in defaults
     assert "sichuan-ggzy-construction" not in defaults
 
@@ -937,7 +937,7 @@ def test_default_excluded_sources_and_recompute_excluded_clusters(pg_factory):
     with psycopg.connect(pg["owner"]) as c:
         for idx, (fid, sid, fobj, b_amt, a_amt) in enumerate((
             (f_pub["id"], "zhejiang-ggzy", f_pub, 1500000, None),
-            (f_stg["id"], "china-post-cg", f_stg, None, 1400000),
+            (f_stg["id"], "luzhou-ggzy-tzgg", f_stg, None, 1400000),
         )):
             c.execute(
                 "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
@@ -972,12 +972,12 @@ def test_default_excluded_sources_and_recompute_excluded_clusters(pg_factory):
             # Simulate pre-fix materialized state with no excluded_sources
             with app_db.tx() as conn:
                 sync_award_lines_for_notice(conn, f_pub, source_id="zhejiang-ggzy", cluster_id=pcl, project_id=pp, excluded_sources=frozenset())
-                sync_award_lines_for_notice(conn, f_stg, source_id="china-post-cg", cluster_id=pcl, project_id=pp, excluded_sources=frozenset())
+                sync_award_lines_for_notice(conn, f_stg, source_id="luzhou-ggzy-tzgg", cluster_id=pcl, project_id=pp, excluded_sources=frozenset())
                 before = {
                     r["source_id"]: r["is_project_active"]
                     for r in conn.execute(text("SELECT source_id, is_project_active FROM dom_award_lines")).mappings().all()
                 }
-            assert before == {"zhejiang-ggzy": False, "china-post-cg": True}
+            assert before == {"zhejiang-ggzy": False, "luzhou-ggzy-tzgg": True}
 
             dry = recompute_excluded_clusters(app_db, dry_run=True)
             assert dry["clusters_found"] == 1 and dry["error_count"] == 0 and dry["rows_changed"] == 2
@@ -1005,11 +1005,11 @@ def test_default_excluded_sources_and_recompute_excluded_clusters(pg_factory):
                 }
             assert al_rows["zhejiang-ggzy"]["is_project_active"] is True
             assert al_rows["zhejiang-ggzy"]["is_budget_active"] is True
-            assert al_rows["china-post-cg"]["is_stage_active"] is False
-            assert al_rows["china-post-cg"]["is_project_active"] is False
-            assert al_rows["china-post-cg"]["superseded_reason"] == "source_excluded"
+            assert al_rows["luzhou-ggzy-tzgg"]["is_stage_active"] is False
+            assert al_rows["luzhou-ggzy-tzgg"]["is_project_active"] is False
+            assert al_rows["luzhou-ggzy-tzgg"]["superseded_reason"] == "source_excluded"
             assert abl_rows["zhejiang-ggzy"]["is_project_active"] is True
-            assert abl_rows["china-post-cg"]["is_project_active"] is False
+            assert abl_rows["luzhou-ggzy-tzgg"]["is_project_active"] is False
     finally:
         app_db.close()
 

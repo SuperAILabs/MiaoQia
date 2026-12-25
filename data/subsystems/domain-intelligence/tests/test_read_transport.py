@@ -4584,21 +4584,21 @@ def test_w41_staged_and_deferred_sources_fail_closed():
     from miaoqia.domain_intelligence.application.source_catalog import load_default_excluded_sources
 
     excluded = load_default_excluded_sources()
-    assert "m2-bid-list" in excluded
-    assert "guangxi-government-procurement" in excluded
+    assert "shaanxi-ggzy-construction" in excluded
+    assert "shaanxi-government-procurement" in excluded
     assert "chnenergy-bidding" in excluded
 
     class _FakeFacts:
         def prepare_read(self, select, *, deadline=None):
             return SimpleNamespace(basis=Basis("current", None), fact={"id": "ntc_01W41000000000000000000001"}), [
-                {"source_id": "m2-bid-list", "tags": ["public:m2-bid-list"]}
+                {"source_id": "shaanxi-ggzy-construction", "tags": ["public:shaanxi-ggzy-construction"]}
             ]
 
     class _FakeEvidence:
         def resolve(self, ev_id, *, deadline=None):
             return SimpleNamespace(
                 snapshot_ref="snp_01W41000000000000000000001",
-                source_id="guangxi-government-procurement",
+                source_id="shaanxi-government-procurement",
                 source_key="https://example.invalid/a",
                 locator={},
                 snippet="x",
@@ -4618,17 +4618,17 @@ def test_w41_staged_and_deferred_sources_fail_closed():
         _FakeFacts(),
         _FakeEvidence(),
         admit=_allow_admit,
-        evidence_groups=lambda ref, deadline: [{"source_id": "guangxi-government-procurement", "tags": ["public:guangxi-government-procurement"]}],
+        evidence_groups=lambda ref, deadline: [{"source_id": "shaanxi-government-procurement", "tags": ["public:shaanxi-government-procurement"]}],
     )
     dl = time.monotonic() + 10.0
     user_ctx = reqctx.Context(reqctx.Principal("u_w41", "user"), "tenant", "cell", "interactive")
     with reqctx.use(user_ctx):
-        with pytest.raises(PermissionError, match="m2-bid-list"):
+        with pytest.raises(PermissionError, match="shaanxi-ggzy-construction"):
             handlers["/internal/v1/data/get-fact"][1](
                 {"fact_id": "ntc_01W41000000000000000000001", "basis": {"view": "current", "recorded_cutoff": None}, "version": None},
                 dl,
             )
-        with pytest.raises(PermissionError, match="guangxi-government-procurement"):
+        with pytest.raises(PermissionError, match="shaanxi-government-procurement"):
             handlers["/internal/v1/data/resolve-evidence"][1](
                 {"evidence_ref": "ev_01W41000000000000000000001"},
                 dl,
