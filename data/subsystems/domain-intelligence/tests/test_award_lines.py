@@ -2968,6 +2968,105 @@ def test_stage_e21_numero_candidate_lot_dedup():
     assert fail_rows[0]["stage_rank"] == -1
 
 
+def test_e31e_stale_cluster_stage_does_not_latch_partial_award_real_pg(pg_factory):
+    """Stage E3.1e: stale cluster_stage='announced' must not latch partial B包 award as reopened_retender."""
+    pg = pg_factory()
+    db.migrate(pg["owner"], domain_intelligence.MIGRATIONS)
+    app_db = db.Database(pg["app"], pool_timeout=2)
+    ev = ids.new("ev")
+    t_aw = datetime(2026, 11, 17, 6, 1, tzinfo=timezone.utc)
+    t_f = datetime(2026, 12, 13, 16, 0, tzinfo=timezone.utc)
+    t_t = datetime(2026, 12, 14, 16, 0, tzinfo=timezone.utc)
+    f_aw = _base_fact(
+        notice_type="award",
+        title="康复护理提升-肌力评估与体态分析设备采购项目B包中标公告",
+        buyer_name="邢台市人民医院",
+        lots=[{
+            "lot_key": "康复护理提升-肌力评估与体态分析设备采购项目-2包",
+            "name": {"value": "康复护理提升-肌力评估与体态分析设备采购项目-2包", "prov": {"evidence_ref": ev}},
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "result_kind": "contract_award",
+                "bidder": {"name_raw": "河北成康医疗科技有限公司", "prov": {"evidence_ref": ev}},
+                "price": {"value": "397000", "currency": "CNY", "prov": {"evidence_ref": ev}},
+            }],
+        }],
+    )
+    f_aw["published_at"] = {"value": t_aw.isoformat(), "prov": {"evidence_ref": ev}}
+    f_f = _base_fact(
+        notice_type="failure",
+        title="康复护理提升-肌力评估与体态分析设备采购项目A包二次废标公告",
+        buyer_name="邢台市人民医院",
+        lots=[{"lot_key": "2"}],
+    )
+    f_f["published_at"] = {"value": t_f.isoformat(), "prov": {"evidence_ref": ev}}
+    f_t = _base_fact(
+        notice_type="tender",
+        title="康复护理提升-肌力评估与体态分析设备采购项目三次招标公告",
+        buyer_name="邢台市人民医院",
+        lots=[{
+            "lot_key": "1",
+            "deadlines": [{"id": ids.new("ddl"), "type": "bid_submission", "at": {"value": "2027-01-05T01:00:00Z", "prov": {"evidence_ref": ev}}}],
+        }],
+    )
+    f_t["published_at"] = {"value": t_t.isoformat(), "prov": {"evidence_ref": ev}}
+    pp = ids.new("pp")
+    pcl = ids.new("pcl")
+    specs = [(f_aw, "national-public-resources", t_aw), (f_f, "hebei-ccgp", t_f), (f_t, "hebei-ccgp", t_t)]
+    with psycopg.connect(pg["owner"]) as c:
+        c.execute(
+            "INSERT INTO dom_project_clusters(cluster_id, canonical_key, scope, province_prefix, has_high_entropy_code, member_count, rep_fact_id, cluster_stage) "
+            "VALUES (%s, %s, 'goods', '13', false, 3, %s, 'announced')",
+            (pcl, f"e31e-{pcl}", f_aw["id"]),
+        )
+        for idx, (fobj, sid, pub) in enumerate(specs):
+            fid = fobj["id"]
+            c.execute(
+                "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                "VALUES (%s, 'INF-PROC', 'tendering.notice', %s, %s, 0, 1)",
+                (fid, sid, f"e31e-{idx}"),
+            )
+            c.execute(
+                "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/title\"]'::jsonb, %s::jsonb, %s, %s)",
+                (fid, json.dumps(fobj, ensure_ascii=False), f"sha256:{hashlib.sha256(f'e31e-{idx}'.encode()).hexdigest()}", ids.new("snp"), ids.new("exr"), json.dumps([f"public:{sid}"]), pub, pub),
+            )
+            c.execute(
+                "INSERT INTO dom_proc_notices_current(fact_id, current_version, source_id, notice_type, procurement_category, title, project_id, buyer_name, region_code, published_at, observed_at, recorded_at, first_observed_at, published_at_source, published_at_estimated) "
+                "VALUES (%s, 1, %s, %s, 'goods', %s, %s, '邢台市人民医院', '130500', %s, %s, %s, %s, 'notice_body', false)",
+                (fid, sid, fobj["notice_type"], fobj["title"]["value"], pp, pub, pub, pub, pub),
+            )
+            c.execute(
+                "INSERT INTO dom_project_cluster_members(cluster_id, fact_id, source_id, match_tier, match_rule, is_content_dup, confidence) "
+                "VALUES (%s, %s, %s, 2, 'title', false, 0.9)",
+                (pcl, fid, sid),
+            )
+        c.commit()
+
+    try:
+        with reqctx.use(reqctx.service("test")):
+            res = backfill_award_lines(app_db, cluster_ids=[pcl], emit_outbox=False)
+            assert res["error_count"] == 0
+            with app_db.tx() as conn:
+                c_stage = conn.execute(
+                    text("SELECT cluster_stage FROM dom_project_clusters WHERE cluster_id = :cid"),
+                    {"cid": pcl},
+                ).scalar_one()
+                aw_row = conn.execute(
+                    text("SELECT is_project_active, is_stage_active, superseded_reason FROM dom_award_lines WHERE fact_id = :fid"),
+                    {"fid": f_aw["id"]},
+                ).mappings().one()
+            assert c_stage == "awarded"
+            assert dict(aw_row) == {
+                "is_project_active": True,
+                "is_stage_active": True,
+                "superseded_reason": None,
+            }
+    finally:
+        app_db.close()
+
+
 
 
 

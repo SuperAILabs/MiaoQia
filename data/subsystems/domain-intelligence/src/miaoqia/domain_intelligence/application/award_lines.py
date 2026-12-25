@@ -223,7 +223,11 @@ def recompute_cluster_award_lines(
     reduced = ProjectLedgerReducer().reduce(cluster_id, ledger_records)
 
     reopened_stage: str | None = None
-    eligible_facts = [fact_content_by_fid[fid_s] for fid_s in kept_fids if fid_s in fact_content_by_fid]
+    eligible_facts = [
+        {**fact_content_by_fid[fid_s], "id": fid_s}
+        for fid_s in kept_fids
+        if fid_s in fact_content_by_fid
+    ]
     if reduced.stage in ("awarded", "contracted") and eligible_facts:
         from ..domain.lifecycle import (
             ACTIVE_REOPEN_TYPES,
@@ -233,7 +237,11 @@ def recompute_cluster_award_lines(
             member_order_dt,
             valid_pub_dt,
         )
-        from .projects import _active_round_members_for, _is_pure_ancillary_title
+        from .projects import (
+            _active_round_members_for,
+            _collect_group_project_lots,
+            _is_pure_ancillary_title,
+        )
 
         ord_main = [
             m for m in eligible_facts if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
@@ -242,16 +250,10 @@ def recompute_cluster_award_lines(
         r_main = [
             m for m in r_mems if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
         ] or r_mems
-        cand_stage = compute_project_stage(r_main, has_prior_round=(r_idx > 0))
+        merged_lots_cl, _, _ = _collect_group_project_lots(r_main, cluster_id, r_idx)
+        cand_stage = compute_project_stage(r_main, merged_lots=merged_lots_cl, has_prior_round=(r_idx > 0))
         if cand_stage not in ("announced", "amended"):
-            cand_stage = active_retender_after_award_stage(ord_main)
-        if cand_stage not in ("announced", "amended"):
-            cur_cl_stage = conn.execute(
-                text("SELECT cluster_stage FROM dom_project_clusters WHERE cluster_id = :cid"),
-                {"cid": cluster_id},
-            ).scalar_one_or_none()
-            if cur_cl_stage in ("announced", "amended"):
-                cand_stage = str(cur_cl_stage)
+            cand_stage = active_retender_after_award_stage(ord_main, merged_lots=merged_lots_cl)
         if cand_stage in ("announced", "amended"):
             max_aw_dt = max(
                 (
