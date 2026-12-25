@@ -603,7 +603,8 @@ func (a publicSearchAuthority) AuthorizePublicSearchDetailed(ctx context.Context
 			temporalsByID := make(map[string]dataapi.FactNoticeTemporal)
 			clustersByID := make(map[string]dataapi.FactNoticeCluster)
 			allowedSources := a.discoverySourceIDs()
-			const maxBatch = 64
+			const maxBatch = 20
+			var chunks [][]dataapi.FactBatchItem
 			for start := 0; start < len(factSlots) && work.Err() == nil; start += maxBatch {
 				end := min(start+maxBatch, len(factSlots))
 				batchReq := make([]dataapi.FactBatchItem, 0, end-start)
@@ -644,7 +645,19 @@ func (a publicSearchAuthority) AuthorizePublicSearchDetailed(ctx context.Context
 					seenVer[s.ref.ID] = s.ver
 					batchReq = append(batchReq, dataapi.FactBatchItem{FactID: s.ref.ID, Version: s.ver})
 				}
-				items, links, temporals, clusters, err := fetchBatchFactsSplit(work, batchReader, batchReq, allowedSources)
+				if len(batchReq) > 0 {
+					chunks = append(chunks, batchReq)
+				}
+			}
+			type batchChunkResult struct {
+				items     []dataapi.Fact
+				links     map[string]dataapi.FactProjectLink
+				temporals map[string]dataapi.FactNoticeTemporal
+				clusters  map[string]dataapi.FactNoticeCluster
+				err       error
+			}
+			if len(chunks) == 1 {
+				items, links, temporals, clusters, err := fetchBatchFactsSplit(work, batchReader, chunks[0], allowedSources)
 				if err != nil {
 					cancel(err)
 					return
@@ -660,6 +673,47 @@ func (a publicSearchAuthority) AuthorizePublicSearchDetailed(ctx context.Context
 				}
 				for fid, nc := range clusters {
 					clustersByID[fid] = nc
+				}
+			} else if len(chunks) > 1 {
+				chunkRes := make([]batchChunkResult, len(chunks))
+				chunkParallel := min(3, len(chunks))
+				var chunkWG sync.WaitGroup
+				for wOff := range chunkParallel {
+					chunkWG.Go(func() {
+						for ci := wOff; ci < len(chunks) && work.Err() == nil; ci += chunkParallel {
+							items, links, temporals, clusters, err := fetchBatchFactsSplit(work, batchReader, chunks[ci], allowedSources)
+							chunkRes[ci] = batchChunkResult{
+								items:     items,
+								links:     links,
+								temporals: temporals,
+								clusters:  clusters,
+								err:       err,
+							}
+							if err != nil {
+								cancel(err)
+								return
+							}
+						}
+					})
+				}
+				chunkWG.Wait()
+				for _, res := range chunkRes {
+					if res.err != nil {
+						cancel(res.err)
+						return
+					}
+					for _, f := range res.items {
+						byID[f.ID] = f
+					}
+					for fid, link := range res.links {
+						linksByID[fid] = link
+					}
+					for fid, nt := range res.temporals {
+						temporalsByID[fid] = nt
+					}
+					for fid, nc := range res.clusters {
+						clustersByID[fid] = nc
+					}
 				}
 			}
 			factResults := make([]searchapi.PublicHit, len(factSlots))
@@ -779,7 +833,8 @@ func fetchBatchFactsSplit(ctx context.Context, reader dataread.BatchFactReader, 
 	var drErr *dataread.Error
 	isTooLarge := (errors.As(err, &drErr) && drErr.Status == http.StatusRequestEntityTooLarge) ||
 		strings.Contains(err.Error(), "exceeds limit")
-	if len(items) > 1 && isTooLarge {
+	isChildDeadline := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+	if len(items) > 1 && (isTooLarge || isChildDeadline) {
 		mid := len(items) / 2
 		left, leftLinks, leftTemporals, leftClusters, err := fetchBatchFactsSplit(ctx, reader, items[:mid], approvedSources)
 		if err != nil {

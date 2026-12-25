@@ -1014,6 +1014,35 @@ func TestFetchBatchFactsSplitHandles413AndDoesNotSplit403Or503(t *testing.T) {
 	}
 }
 
+func TestFetchBatchFactsSplitBisectsChildDeadlineNotParentCanceled(t *testing.T) {
+	calls := 0
+	childDeadline := stubBatchFactReader(func(_ context.Context, req dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error) {
+		calls++
+		if len(req.Items) > 1 {
+			return nil, context.DeadlineExceeded
+		}
+		return &dataapi.FactBatchRead{
+			Basis: req.Basis,
+			Items: []dataapi.Fact{{ID: req.Items[0].FactID, Version: req.Items[0].Version}},
+		}, nil
+	})
+	got, _, _, _, err := fetchBatchFactsSplit(t.Context(), childDeadline, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}, []string{"synthetic"})
+	if err != nil || len(got) != 2 || calls != 3 {
+		t.Fatalf("childDeadline: got=%+v err=%v calls=%d", got, err, calls)
+	}
+
+	calls = 0
+	parentCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	parentCanceled := stubBatchFactReader(func(_ context.Context, req dataapi.FactBatchRequest) (*dataapi.FactBatchRead, error) {
+		calls++
+		return nil, context.DeadlineExceeded
+	})
+	if _, _, _, _, err := fetchBatchFactsSplit(parentCtx, parentCanceled, []dataapi.FactBatchItem{{FactID: "ntc_1", Version: 1}, {FactID: "ntc_2", Version: 1}}, []string{"synthetic"}); !errors.Is(err, searchapi.ErrPublicUnavailable) || calls != 1 {
+		t.Fatalf("expected 1 call -> ErrPublicUnavailable when parent canceled, got err=%v calls=%d", err, calls)
+	}
+}
+
 func TestPublicSearchAuthoritySlice2ANormalizationAndJunkFiltering(t *testing.T) {
 	ref := searchapi.PublicRef{Kind: searchapi.PublicNotice, Domain: "INF-PROC", ID: "ntc_01JXYZ00000000000000000021"}
 	raw := `{

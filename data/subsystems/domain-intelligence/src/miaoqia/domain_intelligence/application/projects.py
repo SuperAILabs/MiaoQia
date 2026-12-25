@@ -2605,7 +2605,7 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
             and any(lt.get("status") == "open" for lt in real_lots_for_stage)
         )
     )
-    reopened_retender = _active_retender_after_award_stage(ord_main) if has_later_tender else None
+    reopened_retender = _active_retender_after_award_stage(ord_main, merged_lots=merged_lots) if has_later_tender else None
     is_partial_subproject_cand = (
         stage == "candidate_published"
         and has_later_tender

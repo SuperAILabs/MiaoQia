@@ -942,3 +942,34 @@ def test_e31c_award_amendment_and_same_day_candidate_parity():
          "lots": [{"lot_key": "2", "bid_results": [{"id": "bdr_" + "1" * 26, "stage": "candidate", "rank": 1, "bidder": {"name_raw": "乙科技有限公司", "prov": ev}}]}]},
     ], "pp_" + "8" * 26)
     assert body["stage"] == "awarded"
+
+
+def test_e31d_letter_lot_rebid_failure_does_not_collide_other_lot():
+    """Stage E3.1d: 'A包二次废标' must not parse as ordinal 2 and collide with B包/-2包 award."""
+    from miaoqia.domain_intelligence.domain.project_ledger_reducer import (
+        extract_ordinals_from_text,
+        parse_lot_ref,
+    )
+
+    fail_title = "康复护理提升-肌力评估与体态分析设备采购项目A包二次废标公告"
+    assert extract_ordinals_from_text(fail_title) == frozenset()
+    lref = parse_lot_ref("2", None, notice_title=fail_title, total_lots=1, code_stems=frozenset())
+    assert lref.code_key == "A"
+
+    red = ProjectLedgerReducer()
+    res = red.reduce("pp_01M9WYGX9Y5K3RY578RHH37JYK", [
+        {"fid": "ntc_aw_b", "sid": "national-public-resources", "nt": "award",
+         "t": "康复护理提升-肌力评估与体态分析设备采购项目B包中标公告",
+         "pub": "2026-11-17T06:01:00Z",
+         "lots": [{"k": "康复护理提升-肌力评估与体态分析设备采购项目-2包",
+                   "n": "康复护理提升-肌力评估与体态分析设备采购项目-2包",
+                   "br": [{"b": {"n": "河北成康医疗科技有限公司"}, "p": "397000.00", "st": "award", "iw": True, "rk": "contract_award"}]}]},
+        {"fid": "ntc_fail_a", "sid": "hebei-ccgp", "nt": "failure",
+         "t": fail_title, "pub": "2026-12-13T16:00:00Z", "lots": [{"k": "2"}]},
+        {"fid": "ntc_t3", "sid": "hebei-ccgp", "nt": "tender",
+         "t": "康复护理提升-肌力评估与体态分析设备采购项目三次招标公告",
+         "pub": "2026-12-14T16:00:00Z", "mp": "1600000.00", "lots": [{"k": "1"}]},
+    ])
+    assert res.stage == "awarded"
+    assert res.award_amount_cny == Decimal("397000.00")
+    assert len(res.active_winner_lines) == 1

@@ -401,6 +401,12 @@ def extract_ordinals_from_text(text: str) -> frozenset[int]:
             continue
         if m.group(1) == "一" and m.start() > 0 and s[m.start() - 1] in ("唯", "统", "某", "每"):
             continue
+        if m.group(2) is not None:
+            if m.start() > 0 and s[m.start() - 1] in "ABCDEFGH":
+                continue
+            after_ch = s[m.end() : m.end() + 1]
+            if after_ch in ("次", "轮", "回", "期", "批", "年", "月", "日", "天", "周", "个", "项", "家", "台", "套"):
+                continue
         v = parse_cn_or_int(tok)
         if v is not None:
             hits.add(v)
@@ -436,6 +442,10 @@ def parse_lot_ref(raw_key: Any, raw_name: Any, *, notice_title: str, total_lots:
     if rk_stripped.isascii() and rk_stripped.isdigit():
         v = int(rk_stripped)
         if 1 <= v <= 100:
+            if total_lots == 1 and not rn and notice_title:
+                title_lk = _scan_letter_lot_code(notice_title)
+                if title_lk and not extract_ordinals_from_text(notice_title) and (ord(title_lk) - ord("A") + 1) != v:
+                    return LotRef(rk, rn, frozenset(), None, title_lk, False, False)
             return LotRef(rk, rn, frozenset({v}), None, None, False, False)
 
     if rk_low in _WHOLE_SCOPE_KEYS or _is_modality_single_label(rk_low):
