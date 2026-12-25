@@ -1835,8 +1835,13 @@ def verify_model_extraction(
         target_lot_key=target_lot_key,
     )) is not None:
         if _is_implausible_unit_max_price(mp_money, fact.get("budget")):
-            _warn(warnings, "UNVERIFIED_MODEL_UNIT_PRICE", "/max_price",
-                  f"最高限价 {mp_money.get('value')} 远低于预算 {fact['budget'].get('value')}，疑似单价限价已忽略")
+            budget_val = (fact.get("budget") or {}).get("value")
+            detail = (
+                f"最高限价 {mp_money.get('value')} 远低于预算 {budget_val}，疑似单价限价已忽略"
+                if budget_val is not None
+                else f"最高限价 {mp_money.get('value')} 金额过小，疑似单价限价已忽略"
+            )
+            _warn(warnings, "UNVERIFIED_MODEL_UNIT_PRICE", "/max_price", detail)
         else:
             used_mp = {ref for _, ref in evidence_links([mp_money])}
             staged.evidence.update({k: v for k, v in max_price_scratch.evidence.items() if k in used_mp})

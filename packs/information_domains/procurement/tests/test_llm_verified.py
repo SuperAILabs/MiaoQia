@@ -2702,3 +2702,27 @@ def test_pre_r33_llm_verified_guards_perf_buyer_trading_center_and_publicity_ran
     assert "buyer" not in res2.facts[0]
     assert res2.facts[0]["agency"]["name_raw"] == "某省公共资源交易中心"
 
+
+def test_implausible_unit_max_price_without_budget_no_keyerror():
+    """Implausible unit max_price (<1000 CNY) without budget warns cleanly without KeyError: 'budget'."""
+    doc = Document({
+        "snapshot_ref": "snp_" + "u" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某单位办公耗材单价框架采购招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "最高限价：120元"},
+        ],
+    })
+    ctx = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    res = verify_model_extraction(doc, ctx, {
+        "notice_type": "tender",
+        "title_quote": "某单位办公耗材单价框架采购招标公告",
+        "max_price_quote": "120元",
+        "max_price_block_index": 1,
+    }, default_confidence=0.85)
+    assert res.facts
+    assert "budget" not in res.facts[0]
+    assert "max_price" not in res.facts[0]
+    assert any(w.get("code") == "UNVERIFIED_MODEL_UNIT_PRICE" for w in res.warnings)
+
