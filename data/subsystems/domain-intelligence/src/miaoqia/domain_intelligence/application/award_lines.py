@@ -245,6 +245,13 @@ def recompute_cluster_award_lines(
         cand_stage = compute_project_stage(r_main, has_prior_round=(r_idx > 0))
         if cand_stage not in ("announced", "amended"):
             cand_stage = active_retender_after_award_stage(ord_main)
+        if cand_stage not in ("announced", "amended"):
+            cur_cl_stage = conn.execute(
+                text("SELECT cluster_stage FROM dom_project_clusters WHERE cluster_id = :cid"),
+                {"cid": cluster_id},
+            ).scalar_one_or_none()
+            if cur_cl_stage in ("announced", "amended"):
+                cand_stage = str(cur_cl_stage)
         if cand_stage in ("announced", "amended"):
             max_aw_dt = max(
                 (
