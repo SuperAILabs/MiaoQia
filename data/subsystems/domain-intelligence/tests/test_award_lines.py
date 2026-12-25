@@ -2956,6 +2956,17 @@ def test_stage_e21_numero_candidate_lot_dedup():
     assert {r["lot_key_norm"] for r in rows} == {"1"}
     assert {r["winner_name"] for r in rows} == {"新乡万兴路桥有限责任公司", "亳州交通建设有限公司"}
 
+    # INV-07 + LAW-07: mis-typed '流标' notice_type='award' with zero winners emits stage='other'
+    fail_fact = _base_fact(
+        notice_type="award",
+        title="某EPC总承包【流标公告】中标公示",
+        lots=[{"lot_key": "1"}],
+    )
+    fail_rows = extract_award_lines(fail_fact, source_id="dalian-ggzy", cluster_id="pcl_fail", is_content_dup=False, first_observed_at=datetime(2026, 12, 10, tzinfo=timezone.utc))
+    assert len(fail_rows) == 1
+    assert fail_rows[0]["stage"] == "other"
+    assert fail_rows[0]["stage_rank"] == -1
+
 
 
 

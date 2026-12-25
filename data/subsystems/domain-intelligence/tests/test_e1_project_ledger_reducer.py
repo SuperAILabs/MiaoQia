@@ -560,16 +560,18 @@ def test_stage_e21_law08_envelope_and_orphan_fallbacks():
         assert atoms.isdisjoint(seen_atoms), f"Overlapping budget atoms: {b_active}"
         seen_atoms.update(atoms)
 
-    # INV-07: winnerless/unpriced awarded and shortlisted clusters retain 1 is_project_active row per lot.
+    # INV-07: winnerless/unpriced awarded and shortlisted clusters retain 1 is_project_active row per lot
+    # AND clear non-award effective_amount_cny when pro_rata_amount_cny is None (LAW-09 parity).
     r_aw_empty = red.reduce("pcl_e21_aw_empty", [
         {"fid": "aw1", "sid": "national-public-resources", "nt": "award", "t": "（二期）施工评标结果公示", "pub": "2026-12-01T00:00:00Z",
          "lots": [{"k": "1"}]},
     ])
     raw_aw_empty = [
-        {"line_id": "awl_a1", "fact_id": "aw1", "source_id": "national-public-resources", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "is_content_dup": False, "published_at": "2026-12-01T00:00:00Z"},
+        {"line_id": "awl_a1", "fact_id": "aw1", "source_id": "national-public-resources", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "effective_amount_cny": Decimal("1266964000"), "pro_rata_amount_cny": None, "is_content_dup": False, "published_at": "2026-12-01T00:00:00Z"},
     ]
     out_aw_empty = apply_reduced_project_to_award_lines(r_aw_empty, raw_aw_empty)
     assert sum(1 for x in out_aw_empty if x["is_project_active"]) == 1
+    assert out_aw_empty[0]["effective_amount_cny"] is None
 
     # INV-07: amended cluster whose only rows are candidate lines still retains active row.
     r_am = red.reduce("pcl_e21_am_cand", [

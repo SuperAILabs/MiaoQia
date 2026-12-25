@@ -171,7 +171,7 @@ def recompute_cluster_award_lines(
         fid_s = str(fr["fact_id"])
         src_s = src_by_fid.setdefault(fid_s, str(fr.get("source_id") or ""))
         dup_by_fid.setdefault(fid_s, bool(fr.get("is_content_dup")))
-        if fid_s in ledger_by_fid or (eff_excluded and src_s in eff_excluded):
+        if eff_excluded and src_s in eff_excluded:
             continue
         if isinstance(fr.get("fact_content"), dict):
             fc = fr["fact_content"]
@@ -181,13 +181,14 @@ def recompute_cluster_award_lines(
                     pdt = pdt.replace(tzinfo=timezone.utc)
                 fc = {**fc, "_portal_published_at": pdt.isoformat()}
             fact_content_by_fid[fid_s] = fc
-            ledger_by_fid[fid_s] = notice_fact_to_ledger_record(
-                fid_s,
-                src_s,
-                fr["fact_content"],
-                source_tier=int(fr.get("source_tier") or 3),
-                observed_at=fr.get("observed_at"),
-            )
+            if fid_s not in ledger_by_fid:
+                ledger_by_fid[fid_s] = notice_fact_to_ledger_record(
+                    fid_s,
+                    src_s,
+                    fr["fact_content"],
+                    source_tier=int(fr.get("source_tier") or 3),
+                    observed_at=fr.get("observed_at"),
+                )
 
     # Filter content_dup records unless no non-dup record exists for that notice_type
     # OR the tender notice is strictly later than a failure/termination notice (Round-2 failover).

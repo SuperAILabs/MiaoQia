@@ -310,8 +310,15 @@ def extract_award_lines(
     fact_version = int(fact["version"])
     notice_type = str(fact.get("notice_type") or "tender")
     stage, stage_rank = stage_for_notice_type(notice_type)
-    if notice_type == "amendment":
-        raw_title = str((fact.get("title") or {}).get("value") or "") if isinstance(fact.get("title"), dict) else ""
+    raw_title = str((fact.get("title") or {}).get("value") or "") if isinstance(fact.get("title"), dict) else ""
+    if notice_type == "award" and re.search(r"流标|废标", raw_title) and not any(
+        isinstance(br, dict) and (br.get("is_winner") is True or (br.get("stage") == "award" and br.get("is_winner") is not False))
+        for lot in (fact.get("lots") or ())
+        if isinstance(lot, dict)
+        for br in (lot.get("bid_results") or ())
+    ):
+        stage, stage_rank = ("other", -1)
+    elif notice_type == "amendment":
         if RESULT_AMEND_TITLE_RE.search(raw_title):
             stage, stage_rank = stage_for_notice_type("award")
         elif any(
@@ -1311,8 +1318,15 @@ def extract_award_brand_lines(
     fact_version = int(fact["version"])
     notice_type = str(fact.get("notice_type") or "tender")
     stage, stage_rank = stage_for_notice_type(notice_type)
-    if notice_type == "amendment":
-        raw_title = str((fact.get("title") or {}).get("value") or "") if isinstance(fact.get("title"), dict) else ""
+    raw_title = str((fact.get("title") or {}).get("value") or "") if isinstance(fact.get("title"), dict) else ""
+    if notice_type == "award" and re.search(r"流标|废标", raw_title) and not any(
+        isinstance(br, dict) and (br.get("is_winner") is True or (br.get("stage") == "award" and br.get("is_winner") is not False))
+        for lot in (fact.get("lots") or ())
+        if isinstance(lot, dict)
+        for br in (lot.get("bid_results") or ())
+    ):
+        stage, stage_rank = ("other", -1)
+    elif notice_type == "amendment":
         if RESULT_AMEND_TITLE_RE.search(raw_title):
             stage, stage_rank = stage_for_notice_type("award")
         elif any(

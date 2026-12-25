@@ -2668,6 +2668,10 @@ def apply_reduced_project_to_award_lines(
                 out[best_i]["attribution_scope"] = "project_envelope" if "+" in lk_db else "lot_exact"
                 out[best_i]["is_stage_active"] = True
                 out[best_i]["is_project_active"] = True
+                # Never expose a non-award budget/estimate sitting in effective_amount_cny on a
+                # winnerless/unpriced fallback row when ProjectLedgerReducer emitted no award_cover.
+                if out[best_i].get("pro_rata_amount_cny") is None:
+                    out[best_i]["effective_amount_cny"] = None
                 activated_idxs.add(best_i)
         else:
             # Tender / amended / intent: keep best tender/amendment notice per lot active (never stale award/contract).
