@@ -22,6 +22,7 @@ from sqlalchemy import Connection, text
 
 from miaoqia.kernel import ids, outbox, payloads, reqctx
 from miaoqia.sdk import Document
+from miaoqia.sdk.fingerprint import body_fingerprint_from_document
 from miaoqia.sdk.validation import evidence_links, validate_extraction
 
 from ..api import EXTRACTION_REVISED, NAME
@@ -62,9 +63,27 @@ def _prune_evidence(fact: dict[str, Any], evidence_pool: Mapping[str, dict[str, 
     return {ev_id: dict(rec) for ev_id, rec in evidence_pool.items() if ev_id in referenced}
 
 
-def _overlay_extractor_ref(overlay_ids: Sequence[str]) -> str:
-    """Return a strict-semver extractor ref uniquely keyed by the active overlay set."""
-    sig = hashlib.sha256("|".join(sorted(set(overlay_ids))).encode("utf-8")).hexdigest()[:12]
+def _canonical_fact_digest(composed_fact: Mapping[str, Any] | None) -> str:
+    if not isinstance(composed_fact, Mapping):
+        return ""
+    raw = json.dumps(dict(composed_fact), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def _overlay_extractor_ref(
+    overlay_ids: Sequence[str],
+    *,
+    rule_revision_id: str = "",
+    composed_fact: Mapping[str, Any] | None = None,
+) -> str:
+    """Return a strict-semver extractor ref uniquely keyed by (active_overlays, rule_revision_id, fact_digest)."""
+    parts = sorted(set(overlay_ids))
+    if rule_revision_id:
+        parts.append(f"rule:{rule_revision_id}")
+    fdig = _canonical_fact_digest(composed_fact)
+    if fdig:
+        parts.append(f"fact:{fdig}")
+    sig = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:12]
     return f"proc.overlay-v3.{sig}@3.0.0"
 
 
@@ -355,6 +374,136 @@ def _load_active_overlays(
     return oids, facts_list
 
 
+def load_raw_llm_proposal(
+    conn: Connection,
+    *,
+    body_sha256: str,
+    micro_schema_kind: str,
+    prompt_ver: str,
+) -> dict[str, Any] | None:
+    """Load an immutable content-addressed raw LLM proposal by (body_sha256, micro_schema_kind, prompt_ver)."""
+    if not body_sha256 or micro_schema_kind == "full_legacy_bridge":
+        return None
+    row = conn.execute(
+        text("""
+            SELECT proposal_id, raw_candidate_json, model, reasoning_effort
+            FROM public.evd_llm_raw_proposals
+            WHERE body_sha256 = :bsha
+              AND micro_schema_kind = :kind
+              AND prompt_ver = :pver
+        """),
+        {"bsha": body_sha256, "kind": micro_schema_kind, "pver": prompt_ver},
+    ).mappings().first()
+    if row is None or not isinstance(row.get("raw_candidate_json"), Mapping):
+        return None
+    return {
+        "proposal_id": str(row["proposal_id"]),
+        "raw_candidate_json": dict(row["raw_candidate_json"]),
+        "model": str(row["model"]),
+        "reasoning_effort": str(row["reasoning_effort"]),
+    }
+
+
+def persist_raw_llm_proposal(
+    conn: Connection,
+    *,
+    body_sha256: str | None,
+    pack_id: str,
+    micro_schema_kind: str,
+    prompt_ver: str,
+    model: str,
+    reasoning_effort: str,
+    input_digest_sha256: str = "",
+    raw_candidate_json: Mapping[str, Any] | None,
+    usage: Mapping[str, int] | None = None,
+    latency_ms: int = 0,
+    overwrite: bool = False,
+) -> str | None:
+    """Persist raw LLM dataclass JSON into the content-addressed vault before downstream filtering."""
+    if (
+        not body_sha256
+        or not isinstance(raw_candidate_json, Mapping)
+        or not raw_candidate_json
+        or micro_schema_kind == "full_legacy_bridge"
+    ):
+        return None
+    prop_id = ids.new("prp")
+    u = usage or {}
+    eff = reasoning_effort if reasoning_effort in ("none", "low", "medium", "high", "xhigh", "max") else "medium"
+    params = {
+        "pid": prop_id,
+        "bsha": body_sha256,
+        "pack_id": pack_id,
+        "kind": micro_schema_kind,
+        "pver": prompt_ver,
+        "model": model,
+        "effort": eff,
+        "dsha": input_digest_sha256 or "",
+        "raw": json.dumps(dict(raw_candidate_json), ensure_ascii=False),
+        "in_tok": max(0, int(u.get("input_tokens") or 0)),
+        "out_tok": max(0, int(u.get("output_tokens") or 0)),
+        "reas_tok": max(0, int(u.get("reasoning_tokens") or 0)),
+        "lat_ms": max(0, int(latency_ms or 0)),
+    }
+    if overwrite:
+        stored = conn.execute(
+            text("""
+                INSERT INTO public.evd_llm_raw_proposals (
+                    proposal_id, body_sha256, pack_id, micro_schema_kind, prompt_ver,
+                    model, reasoning_effort, input_digest_sha256, raw_candidate_json,
+                    input_tokens, output_tokens, reasoning_tokens, latency_ms
+                )
+                VALUES (
+                    :pid, :bsha, :pack_id, :kind, :pver,
+                    :model, :effort, :dsha, CAST(:raw AS jsonb),
+                    :in_tok, :out_tok, :reas_tok, :lat_ms
+                )
+                ON CONFLICT (body_sha256, micro_schema_kind, prompt_ver) DO UPDATE SET
+                    model = EXCLUDED.model,
+                    reasoning_effort = EXCLUDED.reasoning_effort,
+                    input_digest_sha256 = EXCLUDED.input_digest_sha256,
+                    raw_candidate_json = EXCLUDED.raw_candidate_json,
+                    input_tokens = EXCLUDED.input_tokens,
+                    output_tokens = EXCLUDED.output_tokens,
+                    reasoning_tokens = EXCLUDED.reasoning_tokens,
+                    latency_ms = EXCLUDED.latency_ms
+                RETURNING proposal_id
+            """),
+            params,
+        ).scalar_one()
+        return str(stored)
+    inserted = conn.execute(
+        text("""
+            INSERT INTO public.evd_llm_raw_proposals (
+                proposal_id, body_sha256, pack_id, micro_schema_kind, prompt_ver,
+                model, reasoning_effort, input_digest_sha256, raw_candidate_json,
+                input_tokens, output_tokens, reasoning_tokens, latency_ms
+            )
+            VALUES (
+                :pid, :bsha, :pack_id, :kind, :pver,
+                :model, :effort, :dsha, CAST(:raw AS jsonb),
+                :in_tok, :out_tok, :reas_tok, :lat_ms
+            )
+            ON CONFLICT (body_sha256, micro_schema_kind, prompt_ver) DO NOTHING
+            RETURNING proposal_id
+        """),
+        params,
+    ).scalar_one_or_none()
+    if inserted is not None:
+        return str(inserted)
+    existing = conn.execute(
+        text("""
+            SELECT proposal_id
+            FROM public.evd_llm_raw_proposals
+            WHERE body_sha256 = :bsha
+              AND micro_schema_kind = :kind
+              AND prompt_ver = :pver
+        """),
+        {"bsha": body_sha256, "kind": micro_schema_kind, "pver": prompt_ver},
+    ).scalar_one_or_none()
+    return str(existing) if existing is not None else None
+
+
 def persist_enrichment_overlay(
     conn: Connection,
     *,
@@ -373,6 +522,7 @@ def persist_enrichment_overlay(
     usage: Mapping[str, int] | None = None,
     latency_ms: int = 0,
     status: str = "active",
+    proposal_id: str | None = None,
 ) -> str:
     """Persist one verified Tier-B overlay and update `evd_snapshot_heads`."""
     _insert_evidence_refs(conn, snapshot_id, pipeline_version, evidence_records)
@@ -396,14 +546,16 @@ def persist_enrichment_overlay(
                 overlay_id, snapshot_id, base_rule_revision_id, pack_id,
                 micro_schema_kind, prompt_ver, model, reasoning_effort,
                 overlay_facts, evidence_refs, invariant_repairs, ambiguous_flags,
-                input_tokens, output_tokens, reasoning_tokens, latency_ms, status
+                input_tokens, output_tokens, reasoning_tokens, latency_ms, status,
+                proposal_id
             )
             VALUES (
                 :oid, :sid, :base_rev, :pack_id,
                 :kind, :pver, :model, :effort,
                 CAST(:facts AS jsonb), CAST(:ev_refs AS jsonb),
                 CAST(:repairs AS jsonb), CAST(:flags AS jsonb),
-                :in_tok, :out_tok, :reas_tok, :lat_ms, :status
+                :in_tok, :out_tok, :reas_tok, :lat_ms, :status,
+                :proposal_id
             )
         """),
         {
@@ -424,6 +576,7 @@ def persist_enrichment_overlay(
             "reas_tok": max(0, int(u.get("reasoning_tokens") or 0)),
             "lat_ms": max(0, int(latency_ms or 0)),
             "status": status,
+            "proposal_id": proposal_id,
         },
     )
     active_ids = list(
@@ -609,7 +762,11 @@ def recompose_snapshot_with_active_overlays(
     )
     if composed.fell_back_to_rule:
         return None
-    ext_ref = _overlay_extractor_ref(active_oids)
+    ext_ref = _overlay_extractor_ref(
+        active_oids,
+        rule_revision_id=rule_revision_id,
+        composed_fact=composed.composed_fact,
+    )
     return materialize_composed_head(
         conn,
         snapshot_id=snapshot_id,
@@ -691,15 +848,20 @@ def run_micro_arbitration_v3(
     source_id: str | None = None,
     dedup_body_sha256: bool = True,
     propagate_mirrors: bool = True,
+    routing_mode: str = "full",
 ) -> dict[str, Any]:
     """3-phase decoupled micro-arbitration (ZERO LLM HTTP calls inside PG transactions)."""
     cleaner_port = evd_packs.load_enrichment_cleaner(packs_dir)
     if cleaner_port is None:
         raise RuntimeError(f"no enrichment_cleaner registered under {packs_dir}")
+    if routing_mode not in ("full", "tiered"):
+        raise ValueError(f"unsupported routing_mode: {routing_mode!r}")
 
     summary: dict[str, Any] = {
         "scanned": 0,
         "llm_calls": 0,
+        "proposal_cache_hits": 0,
+        "recomposed_snapshots": 0,
         "arbitrated_snapshots": 0,
         "mirror_propagated_snapshots": 0,
         "zero_token_checkpoints": 0,
@@ -712,6 +874,7 @@ def run_micro_arbitration_v3(
         "budget_exhausted": False,
         "dry_run": dry_run,
     }
+    explicit_target_sids = bool(any(str(s).strip() for s in snapshot_ids))
     target_sids = list(dict.fromkeys(str(s).strip() for s in snapshot_ids if str(s).strip()))
     cap = (len(target_sids) if target_sids else 50) if max_snapshots is None else max(0, int(max_snapshots))
     n_workers = max(1, min(32, int(workers)))
@@ -756,8 +919,9 @@ def run_micro_arbitration_v3(
                     text(f"""
                         WITH latest AS (
                             SELECT DISTINCT ON (s.source_id, s.source_key)
-                                s.id, s.observed_at, s.body_sha256
+                                s.id, s.observed_at, COALESCE(NULLIF(s.body_sha256, ''), bh.body_sha256) AS body_sha256
                             FROM public.evd_snapshots s
+                            LEFT JOIN public.evd_snapshot_body_hashes bh ON bh.snapshot_id = s.id
                             {where_src}
                             ORDER BY s.source_id, s.source_key, s.seq DESC
                         ),
@@ -880,9 +1044,11 @@ def run_micro_arbitration_v3(
                 conn.execute(text("SET TRANSACTION READ ONLY"))
                 snap = conn.execute(
                     text("""
-                        SELECT id, source_id, source_key, rights_tags, document_ref, pipeline_version
-                        FROM public.evd_snapshots
-                        WHERE id = :sid
+                        SELECT s.id, s.source_id, s.source_key, s.rights_tags, s.document_ref, s.pipeline_version,
+                               COALESCE(NULLIF(s.body_sha256, ''), bh.body_sha256) AS body_sha256
+                        FROM public.evd_snapshots s
+                        LEFT JOIN public.evd_snapshot_body_hashes bh ON bh.snapshot_id = s.id
+                        WHERE s.id = :sid
                     """),
                     {"sid": sid},
                 ).mappings().first()
@@ -922,21 +1088,93 @@ def run_micro_arbitration_v3(
                     ).mappings().first()
                 if rule_rev is None:
                     return
+                head_row = conn.execute(
+                    text("""
+                        SELECT rule_revision_id, overlay_id
+                        FROM public.evd_snapshot_heads
+                        WHERE snapshot_id = :sid
+                    """),
+                    {"sid": sid},
+                ).mappings().first()
+                existing_active_kinds = {
+                    str(k)
+                    for k in conn.execute(
+                        text("""
+                            SELECT micro_schema_kind
+                            FROM public.evd_enrichment_overlays
+                            WHERE snapshot_id = :sid AND status = 'active'
+                        """),
+                        {"sid": sid},
+                    ).scalars().all()
+                }
+                has_active_overlays = bool(existing_active_kinds)
                 existing_evs = _load_snapshot_evidence_records(conn, sid)
 
             doc_bytes = object_store.get(str(snap["document_ref"]))
             doc_dict = json.loads(doc_bytes.decode("utf-8"))
             doc_dict["snapshot_ref"] = sid
+            snap_body_sha = str(snap.get("body_sha256") or "").strip()
+            computed_missing_sha = False
+            if not snap_body_sha:
+                snap_body_sha, _, _ = body_fingerprint_from_document(doc_dict)
+                computed_missing_sha = bool(snap_body_sha)
             doc = Document(doc_dict)
             rule_fact = dict(rule_rev["facts"][0])
             ambiguities = cleaner_port.diagnose_ambiguities(doc, rule_fact)
+
+            # Fast Path 1: Rule revision upgraded while active overlays already exist -> zero-token recompose!
+            if (
+                not explicit_target_sids
+                and kinds_override is None
+                and has_active_overlays
+                and head_row is not None
+                and str(head_row.get("rule_revision_id") or "") != str(rule_rev["id"])
+            ):
+                if not dry_run:
+                    with database.tx() as conn:
+                        if computed_missing_sha and snap_body_sha:
+                            conn.execute(
+                                text("""
+                                    INSERT INTO public.evd_snapshot_body_hashes (snapshot_id, body_sha256)
+                                    VALUES (:sid, :b)
+                                    ON CONFLICT (snapshot_id) DO NOTHING
+                                """),
+                                {"b": snap_body_sha, "sid": sid},
+                            )
+                        recomp_rev = recompose_snapshot_with_active_overlays(
+                            conn,
+                            snapshot_id=sid,
+                            pipeline_version=str(snap["pipeline_version"]),
+                            rule_revision_id=str(rule_rev["id"]),
+                            rule_fact=rule_fact,
+                            doc=doc,
+                            cleaner_port=cleaner_port,
+                            pack_id=str(rule_rev["pack_id"]),
+                            pack_version=str(rule_rev["pack_version"]),
+                            source_id=str(snap["source_id"]),
+                            source_key=str(snap["source_key"]),
+                            rights_tags=list(snap["rights_tags"] or ()),
+                        )
+                    if recomp_rev is not None:
+                        _bump(recomposed_snapshots=1, heads_updated=1)
+                        return
+
             if kinds_override is not None:
                 kinds = [str(k).strip() for k in kinds_override if str(k).strip()]
             else:
-                kinds = cleaner_port.select_micro_arbiters(ambiguities)
+                kinds = cleaner_port.select_micro_arbiters(ambiguities, tiered=(routing_mode == "tiered"))
             if not kinds:
                 if not dry_run:
                     with database.tx() as conn:
+                        if computed_missing_sha and snap_body_sha:
+                            conn.execute(
+                                text("""
+                                    INSERT INTO public.evd_snapshot_body_hashes (snapshot_id, body_sha256)
+                                    VALUES (:sid, :b)
+                                    ON CONFLICT (snapshot_id) DO NOTHING
+                                """),
+                                {"b": snap_body_sha, "sid": sid},
+                            )
                         conn.execute(
                             text("""
                                 INSERT INTO public.evd_snapshot_heads (
@@ -960,12 +1198,45 @@ def run_micro_arbitration_v3(
                     _bump(zero_token_checkpoints=1)
                 return
 
-            # Phase 2: ZERO PG transaction open during LLM calls; atomic budget reserve -> settle/release
+            # Phase 2: Check persistent body_sha256 raw proposal vault FIRST; ZERO PG tx during HTTP LLM calls
             results: list[dict[str, Any]] = []
-            all_cache_hits = bool(is_mirror)
+            skipped_kinds = 0
+            errors_here = 0
+            all_cache_hits = True
             for kind in kinds:
                 if stop_event.is_set():
                     break
+                force_refresh_kind = bool(
+                    explicit_target_sids
+                    and kinds_override is not None
+                    and kind in existing_active_kinds
+                )
+                cached_prop: dict[str, Any] | None = None
+                if not force_refresh_kind and snap_body_sha:
+                    pver = cleaner_port.prompt_version_for_kind(kind)
+                    with database.tx() as conn:
+                        conn.execute(text("SET TRANSACTION READ ONLY"))
+                        cached_prop = load_raw_llm_proposal(
+                            conn,
+                            body_sha256=snap_body_sha,
+                            micro_schema_kind=kind,
+                            prompt_ver=pver,
+                        )
+                if cached_prop is not None:
+                    out = cleaner_port.verify_raw_proposal(
+                        kind,
+                        doc,
+                        rule_fact,
+                        cached_prop["raw_candidate_json"],
+                        model=cached_prop["model"],
+                        reasoning_effort=cached_prop["reasoning_effort"],
+                    )
+                    out["proposal_id"] = cached_prop["proposal_id"]
+                    out["_overwrite_proposal"] = False
+                    _bump(proposal_cache_hits=1)
+                    results.append(out)
+                    continue
+
                 skip_budget = is_mirror and group_proposer.has_cached(kind)
                 reservation_id: str | None = None
                 if not dry_run and daily_token_budget is not None and not skip_budget:
@@ -985,6 +1256,7 @@ def run_micro_arbitration_v3(
                         break
                 group_proposer.set_current_kind(kind)
                 out = cleaner_port.arbitrate_micro(kind, doc, rule_fact, group_proposer)
+                out["_overwrite_proposal"] = force_refresh_kind
                 cache_hit = bool(group_proposer.last_hit)
                 if not cache_hit:
                     all_cache_hits = False
@@ -1003,10 +1275,47 @@ def run_micro_arbitration_v3(
                             release_daily_budget(conn, reservation_id)
                 if out.get("status") == "ok":
                     results.append(out)
+                elif out.get("status") == "skipped":
+                    skipped_kinds += 1
                 elif out.get("status") == "error":
+                    errors_here += 1
                     _bump(errors=1)
 
             if not results:
+                if skipped_kinds > 0 and errors_here == 0 and not dry_run and not has_active_overlays:
+                    with database.tx() as conn:
+                        if computed_missing_sha and snap_body_sha:
+                            conn.execute(
+                                text("""
+                                    INSERT INTO public.evd_snapshot_body_hashes (snapshot_id, body_sha256)
+                                    VALUES (:sid, :b)
+                                    ON CONFLICT (snapshot_id) DO NOTHING
+                                """),
+                                {"b": snap_body_sha, "sid": sid},
+                            )
+                        conn.execute(
+                            text("""
+                                INSERT INTO public.evd_snapshot_heads (
+                                    snapshot_id, rule_revision_id, overlay_id, active_overlay_ids,
+                                    effective_revision_id, gap_class, ambiguous_flags, updated_at
+                                ) VALUES (
+                                    :sid, :rrev, NULL, '[]'::jsonb,
+                                    :rrev, 'empty_digest', CAST(:flags AS jsonb), now()
+                                )
+                                ON CONFLICT (snapshot_id) DO UPDATE SET
+                                    rule_revision_id      = EXCLUDED.rule_revision_id,
+                                    effective_revision_id = COALESCE(evd_snapshot_heads.effective_revision_id, EXCLUDED.effective_revision_id),
+                                    gap_class             = 'empty_digest',
+                                    ambiguous_flags       = EXCLUDED.ambiguous_flags,
+                                    updated_at            = now()
+                            """),
+                            {
+                                "sid": sid,
+                                "rrev": str(rule_rev["id"]),
+                                "flags": json.dumps(list(ambiguities), ensure_ascii=False),
+                            },
+                        )
+                    _bump(zero_token_checkpoints=1)
                 return
             _bump(arbitrated_snapshots=1)
             if is_mirror and all_cache_hits:
@@ -1037,8 +1346,33 @@ def run_micro_arbitration_v3(
                 ambiguities=ambiguities,
             )
             with database.tx() as conn:
+                if computed_missing_sha and snap_body_sha:
+                    conn.execute(
+                        text("""
+                            INSERT INTO public.evd_snapshot_body_hashes (snapshot_id, body_sha256)
+                            VALUES (:sid, :b)
+                            ON CONFLICT (snapshot_id) DO NOTHING
+                        """),
+                        {"b": snap_body_sha, "sid": sid},
+                    )
                 persisted_oids: list[str] = []
                 for out in results:
+                    prop_id = out.get("proposal_id")
+                    if prop_id is None and isinstance(out.get("raw_candidate"), Mapping) and snap_body_sha:
+                        prop_id = persist_raw_llm_proposal(
+                            conn,
+                            body_sha256=snap_body_sha,
+                            pack_id=str(rule_rev["pack_id"]),
+                            micro_schema_kind=str(out["micro_schema_kind"]),
+                            prompt_ver=str(out["prompt_ver"]),
+                            model=str(out["model"]),
+                            reasoning_effort=str(out["reasoning_effort"]),
+                            input_digest_sha256=str(out.get("input_digest_sha256") or ""),
+                            raw_candidate_json=out["raw_candidate"],
+                            usage=out.get("usage") or {},
+                            latency_ms=int(out.get("latency_ms") or 0),
+                            overwrite=bool(out.get("_overwrite_proposal")),
+                        )
                     ov_ev_only = {k: v for k, v in (out.get("evidence") or {}).items() if k in set(out.get("evidence_refs") or ())}
                     oid = persist_enrichment_overlay(
                         conn,
@@ -1057,6 +1391,7 @@ def run_micro_arbitration_v3(
                         usage=out.get("usage") or {},
                         latency_ms=int(out.get("latency_ms") or 0),
                         status="rejected" if composed.fell_back_to_rule else "active",
+                        proposal_id=str(prop_id) if prop_id else None,
                     )
                     persisted_oids.append(oid)
                     _bump(overlays_persisted=1)
@@ -1071,7 +1406,11 @@ def run_micro_arbitration_v3(
                         evidence_records=composed.evidence,
                         pack_id=str(rule_rev["pack_id"]),
                         pack_version=str(rule_rev["pack_version"]),
-                        extractor_ref=_overlay_extractor_ref(all_active_oids),
+                        extractor_ref=_overlay_extractor_ref(
+                            all_active_oids,
+                            rule_revision_id=str(rule_rev["id"]),
+                            composed_fact=composed.composed_fact,
+                        ),
                         source_id=str(snap["source_id"]),
                         source_key=str(snap["source_key"]),
                         rights_tags=list(snap["rights_tags"] or ()),
@@ -1101,7 +1440,7 @@ def run_micro_arbitration_v3(
                 conn.execute(text("SET TRANSACTION READ ONLY"))
                 for row_sid, row_sha, row_nt in conn.execute(
                     text("""
-                        SELECT s.id, s.body_sha256,
+                        SELECT s.id, COALESCE(NULLIF(s.body_sha256, ''), bh.body_sha256) AS body_sha256,
                                COALESCE((
                                    SELECT r.facts->0->>'notice_type'
                                    FROM public.evd_extraction_revisions r
@@ -1114,6 +1453,7 @@ def run_micro_arbitration_v3(
                                    LIMIT 1
                                ), '') AS notice_type
                         FROM public.evd_snapshots s
+                        LEFT JOIN public.evd_snapshot_body_hashes bh ON bh.snapshot_id = s.id
                         WHERE s.id = ANY(CAST(:ids AS text[]))
                     """),
                     {"ids": batch},
@@ -1150,9 +1490,10 @@ def run_micro_arbitration_v3(
                     text(f"""
                         WITH latest AS (
                             SELECT DISTINCT ON (s.source_id, s.source_key)
-                                s.id, s.body_sha256
+                                s.id, COALESCE(NULLIF(s.body_sha256, ''), bh.body_sha256) AS body_sha256
                             FROM public.evd_snapshots s
-                            WHERE s.body_sha256 = ANY(CAST(:shas AS text[]))
+                            LEFT JOIN public.evd_snapshot_body_hashes bh ON bh.snapshot_id = s.id
+                            WHERE COALESCE(NULLIF(s.body_sha256, ''), bh.body_sha256) = ANY(CAST(:shas AS text[]))
                               AND s.source_key NOT LIKE 'boq:%'
                               AND COALESCE(s.pipeline_version, '') NOT LIKE 'boq.att%'
                               {src_extra}
@@ -1205,4 +1546,646 @@ def run_micro_arbitration_v3(
                 except Exception as exc:  # noqa: BLE001
                     _bump(errors=1)
                     log.warning("micro_arbitrate worker error: %s: %s", type(exc).__name__, str(exc)[:200])
+    return summary
+
+
+# ---------- Zero-Token Maintenance & Re-Verification Operations (0 LLM Tokens) ----------
+
+
+def backfill_missing_body_sha256(
+    database: Any,
+    object_store: Any,
+    *,
+    limit: int = 10000,
+    source_id: str | None = None,
+) -> dict[str, int]:
+    """Stream-compute missing body_sha256 into append-only `evd_snapshot_body_hashes` at 0 tokens."""
+    stats = {"scanned": 0, "updated": 0, "errors": 0}
+    if limit <= 0:
+        return stats
+    base_ctx = reqctx.get() or reqctx.service(NAME)
+    with reqctx.use(base_ctx):
+        with database.tx() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            rows = conn.execute(
+                text("""
+                    SELECT s.id, s.document_ref
+                    FROM public.evd_snapshots s
+                    LEFT JOIN public.evd_snapshot_body_hashes bh ON bh.snapshot_id = s.id
+                    WHERE (s.body_sha256 IS NULL OR s.body_sha256 = '')
+                      AND bh.snapshot_id IS NULL
+                      AND s.source_key NOT LIKE 'boq:%'
+                      AND COALESCE(s.pipeline_version, '') NOT LIKE 'boq.att%'
+                      AND (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
+                    ORDER BY s.observed_at DESC, s.id DESC
+                    LIMIT :lim
+                """),
+                {"source_id": source_id, "lim": int(limit)},
+            ).all()
+        inserts: list[dict[str, str]] = []
+        for sid, dref in rows:
+            stats["scanned"] += 1
+            try:
+                raw_doc = object_store.get(str(dref))
+                doc_dict = json.loads(raw_doc.decode("utf-8"))
+                bsha, _, _ = body_fingerprint_from_document(doc_dict)
+                if bsha:
+                    inserts.append({"sid": str(sid), "bsha": str(bsha)})
+            except Exception as exc:  # noqa: BLE001
+                stats["errors"] += 1
+                log.warning("backfill_body_sha256 failed snapshot=%s error=%s", sid, exc)
+            if len(inserts) >= 500:
+                with database.tx() as conn:
+                    conn.execute(
+                        text("""
+                            INSERT INTO public.evd_snapshot_body_hashes (snapshot_id, body_sha256)
+                            VALUES (:sid, :bsha)
+                            ON CONFLICT (snapshot_id) DO NOTHING
+                        """),
+                        inserts,
+                    )
+                stats["updated"] += len(inserts)
+                inserts.clear()
+        if inserts:
+            with database.tx() as conn:
+                conn.execute(
+                    text("""
+                        INSERT INTO public.evd_snapshot_body_hashes (snapshot_id, body_sha256)
+                        VALUES (:sid, :bsha)
+                        ON CONFLICT (snapshot_id) DO NOTHING
+                    """),
+                    inserts,
+                )
+            stats["updated"] += len(inserts)
+    return stats
+
+
+def _load_latest_rule_revision_row(conn: Connection, snapshot_id: str) -> Mapping[str, Any] | None:
+    row = conn.execute(
+        text("""
+            SELECT id, pack_id, pack_version, extractor, facts
+            FROM public.evd_extraction_revisions
+            WHERE snapshot_id = :sid
+              AND extractor NOT LIKE 'proc.llm-cleaner@%'
+              AND extractor NOT LIKE 'proc.overlay-v3.%'
+              AND extractor NOT LIKE '%.overlay-v3@%'
+              AND extractor NOT LIKE 'proc.retract.%'
+              AND jsonb_array_length(facts) > 0
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+        """),
+        {"sid": snapshot_id},
+    ).mappings().first()
+    return row
+
+
+def reverify_proposals_zero_token(
+    database: Any,
+    object_store: Any,
+    packs_dir: str | Path,
+    *,
+    limit: int = 5000,
+    kinds: Sequence[str] | None = None,
+    source_id: str | None = None,
+    snapshot_ids: Sequence[str] | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Re-run local deterministic verification & composition from stored `evd_llm_raw_proposals` at 0 LLM tokens."""
+    cleaner_port = evd_packs.load_enrichment_cleaner(packs_dir)
+    if cleaner_port is None:
+        raise RuntimeError(f"no enrichment_cleaner registered under {packs_dir}")
+    summary: dict[str, Any] = {
+        "scanned": 0,
+        "reverified_snapshots": 0,
+        "overlays_persisted": 0,
+        "heads_updated": 0,
+        "unchanged_heads": 0,
+        "errors": 0,
+        "dry_run": dry_run,
+    }
+    if limit <= 0:
+        return summary
+    target_sids = list(dict.fromkeys(str(s).strip() for s in (snapshot_ids or ()) if str(s).strip()))
+    clean_kinds = [str(k).strip() for k in (kinds or ()) if str(k).strip()]
+    base_ctx = reqctx.get() or reqctx.service(NAME)
+    with reqctx.use(base_ctx):
+        with database.tx() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            cand_sids = list(
+                conn.execute(
+                    text("""
+                        WITH latest AS (
+                            SELECT DISTINCT ON (s.source_id, s.source_key)
+                                s.id, COALESCE(NULLIF(s.body_sha256, ''), bh.body_sha256) AS body_sha256, s.observed_at
+                            FROM public.evd_snapshots s
+                            LEFT JOIN public.evd_snapshot_body_hashes bh ON bh.snapshot_id = s.id
+                            WHERE COALESCE(NULLIF(s.body_sha256, ''), bh.body_sha256) IS NOT NULL
+                              AND COALESCE(NULLIF(s.body_sha256, ''), bh.body_sha256) <> ''
+                              AND s.source_key NOT LIKE 'boq:%'
+                              AND COALESCE(s.pipeline_version, '') NOT LIKE 'boq.att%'
+                              AND (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
+                              AND (CAST(:sids AS text[]) IS NULL OR s.id = ANY(CAST(:sids AS text[])))
+                            ORDER BY s.source_id, s.source_key, s.seq DESC
+                        )
+                        SELECT l.id
+                        FROM latest l
+                        WHERE EXISTS (
+                            SELECT 1 FROM public.evd_llm_raw_proposals p
+                            WHERE p.body_sha256 = l.body_sha256
+                              AND (CAST(:kinds AS text[]) IS NULL OR p.micro_schema_kind = ANY(CAST(:kinds AS text[])))
+                        )
+                        ORDER BY l.observed_at DESC, l.id DESC
+                        LIMIT :lim
+                    """),
+                    {
+                        "source_id": source_id,
+                        "sids": target_sids if snapshot_ids is not None else None,
+                        "kinds": clean_kinds if clean_kinds else None,
+                        "lim": int(limit),
+                    },
+                ).scalars().all()
+            )
+
+        for sid_raw in cand_sids:
+            sid = str(sid_raw)
+            summary["scanned"] += 1
+            try:
+                with database.tx() as conn:
+                    conn.execute(text("SET TRANSACTION READ ONLY"))
+                    snap = conn.execute(
+                        text("""
+                            SELECT s.id, s.source_id, s.source_key, s.rights_tags, s.document_ref, s.pipeline_version,
+                                   COALESCE(NULLIF(s.body_sha256, ''), bh.body_sha256) AS body_sha256
+                            FROM public.evd_snapshots s
+                            LEFT JOIN public.evd_snapshot_body_hashes bh ON bh.snapshot_id = s.id
+                            WHERE s.id = :sid
+                        """),
+                        {"sid": sid},
+                    ).mappings().first()
+                    if snap is None or not snap.get("body_sha256"):
+                        continue
+                    rule_rev = _load_latest_rule_revision_row(conn, sid)
+                    if rule_rev is None:
+                        continue
+                    props = list(
+                        conn.execute(
+                            text("""
+                                SELECT DISTINCT ON (micro_schema_kind)
+                                    proposal_id, micro_schema_kind, prompt_ver, model, reasoning_effort, raw_candidate_json
+                                FROM public.evd_llm_raw_proposals
+                                WHERE body_sha256 = :bsha
+                                  AND (CAST(:kinds AS text[]) IS NULL OR micro_schema_kind = ANY(CAST(:kinds AS text[])))
+                                ORDER BY micro_schema_kind, created_at DESC
+                            """),
+                            {
+                                "bsha": str(snap["body_sha256"]),
+                                "kinds": clean_kinds if clean_kinds else None,
+                            },
+                        ).mappings().all()
+                    )
+                    if not props:
+                        continue
+                    existing_evs = _load_snapshot_evidence_records(conn, sid)
+                    prev_head_row = conn.execute(
+                        text("""
+                            SELECT rule_revision_id, effective_revision_id
+                            FROM public.evd_snapshot_heads WHERE snapshot_id = :sid
+                        """),
+                        {"sid": sid},
+                    ).mappings().first()
+                    cur_active_by_kind = {
+                        str(r["micro_schema_kind"]): (r["overlay_facts"], str(r["proposal_id"] or ""))
+                        for r in conn.execute(
+                            text("""
+                                SELECT micro_schema_kind, overlay_facts, proposal_id
+                                FROM public.evd_enrichment_overlays
+                                WHERE snapshot_id = :sid AND status = 'active'
+                            """),
+                            {"sid": sid},
+                        ).mappings().all()
+                    }
+
+                doc_dict = json.loads(object_store.get(str(snap["document_ref"])).decode("utf-8"))
+                doc_dict["snapshot_ref"] = sid
+                doc = Document(doc_dict)
+                rule_fact = dict(rule_rev["facts"][0])
+                ambiguities = cleaner_port.diagnose_ambiguities(doc, rule_fact)
+
+                verified_results: list[dict[str, Any]] = []
+                all_overlays_identical = (
+                    prev_head_row is not None
+                    and str(prev_head_row.get("rule_revision_id") or "") == str(rule_rev["id"])
+                    and bool(prev_head_row.get("effective_revision_id"))
+                )
+                for p in props:
+                    kind = str(p["micro_schema_kind"])
+                    out = cleaner_port.verify_raw_proposal(
+                        kind,
+                        doc,
+                        rule_fact,
+                        dict(p["raw_candidate_json"]),
+                        model=str(p["model"]),
+                        reasoning_effort=str(p["reasoning_effort"]),
+                    )
+                    out["proposal_id"] = str(p["proposal_id"])
+                    out["prompt_ver"] = str(p["prompt_ver"])
+                    if cur_active_by_kind.get(kind) != (out.get("overlay_facts") or {}, str(p["proposal_id"])):
+                        all_overlays_identical = False
+                    verified_results.append(out)
+
+                summary["reverified_snapshots"] += 1
+                if dry_run:
+                    continue
+                if all_overlays_identical:
+                    summary["unchanged_heads"] += 1
+                    continue
+                prev_head = str(prev_head_row["effective_revision_id"]) if (prev_head_row and prev_head_row.get("effective_revision_id")) else None
+
+                new_kinds = [str(o["micro_schema_kind"]) for o in verified_results]
+                with database.tx() as conn:
+                    prior_oids, prior_ov_facts = _load_active_overlays(conn, sid, exclude_kinds=new_kinds)
+                merged_ev = dict(existing_evs)
+                ov_facts_list: list[Mapping[str, Any]] = list(prior_ov_facts)
+                for o in verified_results:
+                    merged_ev.update(o.get("evidence") or {})
+                    if o.get("overlay_facts"):
+                        ov_facts_list.append(o["overlay_facts"])
+
+                composed = compose(
+                    doc,
+                    rule_fact,
+                    ov_facts_list,
+                    cleaner_port=cleaner_port,
+                    rule_evidence=existing_evs,
+                    overlay_evidence=merged_ev,
+                    ambiguities=ambiguities,
+                )
+                with database.tx() as conn:
+                    persisted_oids: list[str] = []
+                    for o in verified_results:
+                        ov_ev_only = {k: v for k, v in (o.get("evidence") or {}).items() if k in set(o.get("evidence_refs") or ())}
+                        oid = persist_enrichment_overlay(
+                            conn,
+                            snapshot_id=sid,
+                            pipeline_version=str(snap["pipeline_version"]),
+                            base_rule_revision_id=str(rule_rev["id"]),
+                            pack_id=str(rule_rev["pack_id"]),
+                            micro_schema_kind=str(o["micro_schema_kind"]),
+                            prompt_ver=str(o["prompt_ver"]),
+                            model=str(o["model"]),
+                            reasoning_effort=str(o["reasoning_effort"]),
+                            overlay_facts=o.get("overlay_facts") or {},
+                            evidence_records=ov_ev_only,
+                            invariant_repairs=o.get("invariant_repairs") or (),
+                            ambiguous_flags=ambiguities,
+                            usage={"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                            latency_ms=0,
+                            status="rejected" if composed.fell_back_to_rule else "active",
+                            proposal_id=str(o["proposal_id"]),
+                        )
+                        persisted_oids.append(oid)
+                        summary["overlays_persisted"] += 1
+                    if not composed.fell_back_to_rule:
+                        all_oids = [*prior_oids, *persisted_oids]
+                        new_rev = materialize_composed_head(
+                            conn,
+                            snapshot_id=sid,
+                            pipeline_version=str(snap["pipeline_version"]),
+                            rule_revision_id=str(rule_rev["id"]),
+                            composed_fact=composed.composed_fact,
+                            evidence_records=composed.evidence,
+                            pack_id=str(rule_rev["pack_id"]),
+                            pack_version=str(rule_rev["pack_version"]),
+                            extractor_ref=_overlay_extractor_ref(
+                                all_oids,
+                                rule_revision_id=str(rule_rev["id"]),
+                                composed_fact=composed.composed_fact,
+                            ),
+                            source_id=str(snap["source_id"]),
+                            source_key=str(snap["source_key"]),
+                            rights_tags=list(snap["rights_tags"] or ()),
+                            gap_class="none" if not ambiguities else "arbitrated",
+                            ambiguous_flags=ambiguities,
+                            overlay_id=all_oids[-1],
+                            active_overlay_ids=all_oids,
+                        )
+                        if str(prev_head or "") == new_rev:
+                            summary["unchanged_heads"] += 1
+                        else:
+                            summary["heads_updated"] += 1
+            except Exception as exc:  # noqa: BLE001
+                summary["errors"] += 1
+                log.warning("reverify_proposals failed snapshot=%s error=%s", sid, exc)
+    return summary
+
+
+def recompose_active_heads_zero_token(
+    database: Any,
+    object_store: Any,
+    packs_dir: str | Path,
+    *,
+    limit: int = 5000,
+    source_id: str | None = None,
+    snapshot_ids: Sequence[str] | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Re-run `compose(Tier-A > Tier-B > Tier-C)` across snapshots with active overlays onto latest `rule_rev` at 0 tokens."""
+    cleaner_port = evd_packs.load_enrichment_cleaner(packs_dir)
+    if cleaner_port is None:
+        raise RuntimeError(f"no enrichment_cleaner registered under {packs_dir}")
+    summary: dict[str, Any] = {
+        "scanned": 0,
+        "heads_updated": 0,
+        "unchanged_heads": 0,
+        "errors": 0,
+        "dry_run": dry_run,
+    }
+    if limit <= 0:
+        return summary
+    target_sids = list(dict.fromkeys(str(s).strip() for s in (snapshot_ids or ()) if str(s).strip()))
+    base_ctx = reqctx.get() or reqctx.service(NAME)
+    with reqctx.use(base_ctx):
+        with database.tx() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            cand_sids = list(
+                conn.execute(
+                    text("""
+                        SELECT DISTINCT s.id, s.observed_at
+                        FROM public.evd_snapshots s
+                        JOIN public.evd_enrichment_overlays o ON o.snapshot_id = s.id AND o.status = 'active'
+                        WHERE s.source_key NOT LIKE 'boq:%'
+                          AND COALESCE(s.pipeline_version, '') NOT LIKE 'boq.att%'
+                          AND (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
+                          AND (CAST(:sids AS text[]) IS NULL OR s.id = ANY(CAST(:sids AS text[])))
+                        ORDER BY s.observed_at DESC, s.id DESC
+                        LIMIT :lim
+                    """),
+                    {
+                        "source_id": source_id,
+                        "sids": target_sids if snapshot_ids is not None else None,
+                        "lim": int(limit),
+                    },
+                ).scalars().all()
+            )
+        for sid_raw in cand_sids:
+            sid = str(sid_raw)
+            summary["scanned"] += 1
+            try:
+                with database.tx() as conn:
+                    conn.execute(text("SET TRANSACTION READ ONLY"))
+                    snap = conn.execute(
+                        text("""
+                            SELECT id, source_id, source_key, rights_tags, document_ref, pipeline_version
+                            FROM public.evd_snapshots WHERE id = :sid
+                        """),
+                        {"sid": sid},
+                    ).mappings().first()
+                    if snap is None:
+                        continue
+                    rule_rev = _load_latest_rule_revision_row(conn, sid)
+                    if rule_rev is None:
+                        continue
+                    prev_head = conn.execute(
+                        text("SELECT effective_revision_id FROM public.evd_snapshot_heads WHERE snapshot_id = :sid"),
+                        {"sid": sid},
+                    ).scalar_one_or_none()
+                if dry_run:
+                    continue
+                doc_dict = json.loads(object_store.get(str(snap["document_ref"])).decode("utf-8"))
+                doc_dict["snapshot_ref"] = sid
+                doc = Document(doc_dict)
+                with database.tx() as conn:
+                    new_rev = recompose_snapshot_with_active_overlays(
+                        conn,
+                        snapshot_id=sid,
+                        pipeline_version=str(snap["pipeline_version"]),
+                        rule_revision_id=str(rule_rev["id"]),
+                        rule_fact=dict(rule_rev["facts"][0]),
+                        doc=doc,
+                        cleaner_port=cleaner_port,
+                        pack_id=str(rule_rev["pack_id"]),
+                        pack_version=str(rule_rev["pack_version"]),
+                        source_id=str(snap["source_id"]),
+                        source_key=str(snap["source_key"]),
+                        rights_tags=list(snap["rights_tags"] or ()),
+                    )
+                if new_rev is None or str(prev_head or "") == new_rev:
+                    summary["unchanged_heads"] += 1
+                else:
+                    summary["heads_updated"] += 1
+            except Exception as exc:  # noqa: BLE001
+                summary["errors"] += 1
+                log.warning("recompose_active_heads failed snapshot=%s error=%s", sid, exc)
+    return summary
+
+
+def bridge_legacy_llm_revisions(
+    database: Any,
+    object_store: Any,
+    packs_dir: str | Path,
+    *,
+    limit: int = 5000,
+    source_id: str | None = None,
+    snapshot_ids: Sequence[str] | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Zero-token harvest of legacy `proc.llm-cleaner@*` enrichments into `full_legacy_bridge` overlays + heads."""
+    cleaner_port = evd_packs.load_enrichment_cleaner(packs_dir)
+    if cleaner_port is None:
+        raise RuntimeError(f"no enrichment_cleaner registered under {packs_dir}")
+    summary: dict[str, Any] = {
+        "scanned": 0,
+        "bridged": 0,
+        "zero_token_checkpoints": 0,
+        "heads_updated": 0,
+        "errors": 0,
+        "dry_run": dry_run,
+    }
+    if limit <= 0:
+        return summary
+    target_sids = list(dict.fromkeys(str(s).strip() for s in (snapshot_ids or ()) if str(s).strip()))
+    base_ctx = reqctx.get() or reqctx.service(NAME)
+    with reqctx.use(base_ctx):
+        with database.tx() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            cand_sids = list(
+                conn.execute(
+                    text("""
+                        WITH latest AS (
+                            SELECT DISTINCT ON (s.source_id, s.source_key)
+                                s.id, s.observed_at
+                            FROM public.evd_snapshots s
+                            WHERE s.source_key NOT LIKE 'boq:%'
+                              AND COALESCE(s.pipeline_version, '') NOT LIKE 'boq.att%'
+                              AND (CAST(:source_id AS text) IS NULL OR s.source_id = CAST(:source_id AS text))
+                              AND (CAST(:sids AS text[]) IS NULL OR s.id = ANY(CAST(:sids AS text[])))
+                            ORDER BY s.source_id, s.source_key, s.seq DESC
+                        )
+                        SELECT l.id
+                        FROM latest l
+                        LEFT JOIN public.evd_snapshot_heads h ON h.snapshot_id = l.id
+                        WHERE h.snapshot_id IS NULL
+                          AND EXISTS (
+                              SELECT 1 FROM public.evd_extraction_revisions r
+                              WHERE r.snapshot_id = l.id
+                                AND r.extractor LIKE 'proc.llm-cleaner@%'
+                                AND r.quality_status <> 'suspect'
+                                AND jsonb_array_length(r.facts) > 0
+                          )
+                        ORDER BY l.observed_at DESC, l.id DESC
+                        LIMIT :lim
+                    """),
+                    {
+                        "source_id": source_id,
+                        "sids": target_sids if snapshot_ids is not None else None,
+                        "lim": int(limit),
+                    },
+                ).scalars().all()
+            )
+        for sid_raw in cand_sids:
+            sid = str(sid_raw)
+            summary["scanned"] += 1
+            try:
+                with database.tx() as conn:
+                    conn.execute(text("SET TRANSACTION READ ONLY"))
+                    snap = conn.execute(
+                        text("""
+                            SELECT s.id, s.source_id, s.source_key, s.rights_tags, s.document_ref, s.pipeline_version,
+                                   COALESCE(NULLIF(s.body_sha256, ''), bh.body_sha256) AS body_sha256
+                            FROM public.evd_snapshots s
+                            LEFT JOIN public.evd_snapshot_body_hashes bh ON bh.snapshot_id = s.id
+                            WHERE s.id = :sid
+                        """),
+                        {"sid": sid},
+                    ).mappings().first()
+                    if snap is None:
+                        continue
+                    legacy_rev = conn.execute(
+                        text("""
+                            SELECT id, pack_id, pack_version, extractor, facts
+                            FROM public.evd_extraction_revisions
+                            WHERE snapshot_id = :sid
+                              AND extractor LIKE 'proc.llm-cleaner@%'
+                              AND quality_status <> 'suspect'
+                              AND jsonb_array_length(facts) > 0
+                            ORDER BY created_at DESC, id DESC
+                            LIMIT 1
+                        """),
+                        {"sid": sid},
+                    ).mappings().first()
+                    if legacy_rev is None:
+                        continue
+                    rule_rev = _load_latest_rule_revision_row(conn, sid)
+                    base_rev = rule_rev if rule_rev is not None else legacy_rev
+                    existing_evs = _load_snapshot_evidence_records(conn, sid)
+
+                doc_dict = json.loads(object_store.get(str(snap["document_ref"])).decode("utf-8"))
+                doc_dict["snapshot_ref"] = sid
+                snap_body_sha = str(snap.get("body_sha256") or "").strip()
+                computed_missing_sha = False
+                if not snap_body_sha:
+                    snap_body_sha, _, _ = body_fingerprint_from_document(doc_dict)
+                    computed_missing_sha = bool(snap_body_sha)
+                doc = Document(doc_dict)
+                rule_fact = dict(base_rev["facts"][0])
+                legacy_fact = dict(legacy_rev["facts"][0])
+                ambiguities = cleaner_port.diagnose_ambiguities(doc, rule_fact)
+                bridge_out = cleaner_port.build_legacy_bridge_overlay(doc, rule_fact, legacy_fact, existing_evs)
+
+                if bridge_out.get("status") != "ok" or not bridge_out.get("overlay_facts"):
+                    if not dry_run:
+                        with database.tx() as conn:
+                            if computed_missing_sha and snap_body_sha:
+                                conn.execute(
+                                    text("UPDATE public.evd_snapshots SET body_sha256 = :b WHERE id = :sid AND body_sha256 IS NULL"),
+                                    {"b": snap_body_sha, "sid": sid},
+                                )
+                            conn.execute(
+                                text("""
+                                    INSERT INTO public.evd_snapshot_heads (
+                                        snapshot_id, rule_revision_id, overlay_id, active_overlay_ids,
+                                        effective_revision_id, gap_class, ambiguous_flags, updated_at
+                                    ) VALUES (
+                                        :sid, :rrev, NULL, '[]'::jsonb,
+                                        :rrev, 'legacy_no_overlay', CAST(:flags AS jsonb), now()
+                                    )
+                                    ON CONFLICT (snapshot_id) DO NOTHING
+                                """),
+                                {
+                                    "sid": sid,
+                                    "rrev": str(base_rev["id"]),
+                                    "flags": json.dumps(list(ambiguities), ensure_ascii=False),
+                                },
+                            )
+                        summary["zero_token_checkpoints"] += 1
+                    continue
+
+                summary["bridged"] += 1
+                if dry_run:
+                    continue
+
+                composed = compose(
+                    doc,
+                    rule_fact,
+                    [bridge_out["overlay_facts"]],
+                    cleaner_port=cleaner_port,
+                    rule_evidence=existing_evs,
+                    overlay_evidence=existing_evs,
+                    ambiguities=ambiguities,
+                )
+                with database.tx() as conn:
+                    if computed_missing_sha and snap_body_sha:
+                        conn.execute(
+                            text("UPDATE public.evd_snapshots SET body_sha256 = :b WHERE id = :sid AND body_sha256 IS NULL"),
+                            {"b": snap_body_sha, "sid": sid},
+                        )
+                    ov_ev_only = {
+                        k: v for k, v in (bridge_out.get("evidence") or {}).items()
+                        if k in set(bridge_out.get("evidence_refs") or ())
+                    }
+                    oid = persist_enrichment_overlay(
+                        conn,
+                        snapshot_id=sid,
+                        pipeline_version=str(snap["pipeline_version"]),
+                        base_rule_revision_id=str(base_rev["id"]),
+                        pack_id=str(base_rev["pack_id"]),
+                        micro_schema_kind="full_legacy_bridge",
+                        prompt_ver=str(bridge_out["prompt_ver"]),
+                        model=str(legacy_rev["extractor"]),
+                        reasoning_effort="none",
+                        overlay_facts=bridge_out["overlay_facts"],
+                        evidence_records=ov_ev_only,
+                        invariant_repairs=bridge_out.get("invariant_repairs") or (),
+                        ambiguous_flags=ambiguities,
+                        usage={"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                        latency_ms=0,
+                        status="rejected" if composed.fell_back_to_rule else "active",
+                    )
+                    if not composed.fell_back_to_rule:
+                        materialize_composed_head(
+                            conn,
+                            snapshot_id=sid,
+                            pipeline_version=str(snap["pipeline_version"]),
+                            rule_revision_id=str(base_rev["id"]),
+                            composed_fact=composed.composed_fact,
+                            evidence_records=composed.evidence,
+                            pack_id=str(base_rev["pack_id"]),
+                            pack_version=str(base_rev["pack_version"]),
+                            extractor_ref=_overlay_extractor_ref(
+                                [oid],
+                                rule_revision_id=str(base_rev["id"]),
+                                composed_fact=composed.composed_fact,
+                            ),
+                            source_id=str(snap["source_id"]),
+                            source_key=str(snap["source_key"]),
+                            rights_tags=list(snap["rights_tags"] or ()),
+                            gap_class="none" if not ambiguities else "legacy_bridged",
+                            ambiguous_flags=ambiguities,
+                            overlay_id=oid,
+                            active_overlay_ids=[oid],
+                        )
+                        summary["heads_updated"] += 1
+            except Exception as exc:  # noqa: BLE001
+                summary["errors"] += 1
+                log.warning("bridge_legacy_llm failed snapshot=%s error=%s", sid, exc)
     return summary

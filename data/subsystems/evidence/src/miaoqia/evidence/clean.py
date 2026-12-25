@@ -54,7 +54,13 @@ from .application.cleaning import (
     replay_snapshot,
     retract_snapshot,
 )
-from .application.overlay_composer import run_micro_arbitration_v3
+from .application.overlay_composer import (
+    backfill_missing_body_sha256,
+    bridge_legacy_llm_revisions,
+    recompose_active_heads_zero_token,
+    reverify_proposals_zero_token,
+    run_micro_arbitration_v3,
+)
 from .application.pipeline import Pipeline
 from .extensions import packs
 from .infrastructure.llm_proposer import build_cleaner_proposer_from_env
@@ -98,8 +104,18 @@ def main(argv: list[str] | None = None) -> int:
                     help="Stage 0B: run newly added/updated deterministic extractors on existing snapshots (0 tokens)")
     ap.add_argument("--micro-arbitrate", action="store_true",
                     help="Stage 2 (v3): run 3-micro-schema layered overlay arbitration via OpenAI Responses API")
+    ap.add_argument("--routing-mode", choices=("full", "tiered"), default="full",
+                    help="With --micro-arbitrate, select 'full' (default) or 'tiered' gap-driven micro-arbiter routing")
+    ap.add_argument("--backfill-body-sha256", action="store_true",
+                    help="Zero-token backfill of missing evd_snapshots.body_sha256 from normalized documents")
+    ap.add_argument("--bridge-legacy-llm", action="store_true",
+                    help="Zero-token harvest of legacy proc.llm-cleaner@* enrichments into full_legacy_bridge overlays & heads")
+    ap.add_argument("--reverify-proposals", action="store_true",
+                    help="Zero-token re-verification and recomposition from stored evd_llm_raw_proposals")
+    ap.add_argument("--recompose-heads", action="store_true",
+                    help="Zero-token recomposition of active evd_enrichment_overlays onto latest rule revisions")
     ap.add_argument("--dry-run", action="store_true",
-                    help="With --micro-arbitrate, skip persisting overlays/heads")
+                    help="With --micro-arbitrate / --bridge-legacy-llm / --reverify-proposals / --recompose-heads, skip persisting writes")
     ap.add_argument("--no-propagate-mirrors", action="store_true",
                     help="With --micro-arbitrate, skip expanding body_sha256 mirror siblings for zero-token propagation")
     ap.add_argument("--kinds",
@@ -150,10 +166,15 @@ def main(argv: list[str] | None = None) -> int:
 
     modes = sum(map(bool, (
         args.reextract_legacy, args.reextract_rules, args.micro_arbitrate,
+        args.backfill_body_sha256, args.bridge_legacy_llm, args.reverify_proposals, args.recompose_heads,
         args.clean_llm, args.stats, args.preview, args.replay, args.retract,
     )))
     if modes != 1:
-        ap.error("specify exactly one of --reextract-legacy, --reextract-rules, --micro-arbitrate, --clean-llm, --preview, --replay, --retract, or --stats")
+        ap.error(
+            "specify exactly one of --reextract-legacy, --reextract-rules, --micro-arbitrate, "
+            "--backfill-body-sha256, --bridge-legacy-llm, --reverify-proposals, --recompose-heads, "
+            "--clean-llm, --preview, --replay, --retract, or --stats"
+        )
 
     dsn = os.environ.get("MIAOQIA_EVIDENCE_DB_DSN")
     if not dsn:
@@ -248,6 +269,74 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(summary.to_dict(), ensure_ascii=False))
         return 0
 
+    if args.backfill_body_sha256:
+        limit = args.limit if args.limit is not None else 10000
+        if not 1 <= limit <= 100000:
+            ap.error("--limit for --backfill-body-sha256 must be between 1 and 100000")
+        database = db.Database(dsn, pool_size=2)
+        try:
+            store = open_object_store(objects, read_only=True)
+            summary_bf = backfill_missing_body_sha256(
+                database, store, limit=limit, source_id=args.source_id,
+            )
+        finally:
+            database.close()
+        print(json.dumps(summary_bf, ensure_ascii=False))
+        return 0
+
+    if args.bridge_legacy_llm or args.reverify_proposals or args.recompose_heads:
+        limit = args.limit if args.limit is not None else 5000
+        if not 1 <= limit <= 100000:
+            ap.error("--limit must be between 1 and 100000")
+        target_sids_z = (
+            [s.strip() for s in args.snapshot_ids.split(",") if s.strip()]
+            if args.snapshot_ids is not None
+            else None
+        )
+        target_kinds_z = (
+            [k.strip() for k in args.kinds.split(",") if k.strip()]
+            if args.kinds
+            else None
+        )
+        database = db.Database(dsn, pool_size=2)
+        try:
+            store = open_object_store(objects, read_only=True)
+            if args.bridge_legacy_llm:
+                summary_z = bridge_legacy_llm_revisions(
+                    database,
+                    store,
+                    args.packs,
+                    limit=limit,
+                    source_id=args.source_id,
+                    snapshot_ids=target_sids_z,
+                    dry_run=args.dry_run,
+                )
+            elif args.reverify_proposals:
+                summary_z = reverify_proposals_zero_token(
+                    database,
+                    store,
+                    args.packs,
+                    limit=limit,
+                    kinds=target_kinds_z,
+                    source_id=args.source_id,
+                    snapshot_ids=target_sids_z,
+                    dry_run=args.dry_run,
+                )
+            else:
+                summary_z = recompose_active_heads_zero_token(
+                    database,
+                    store,
+                    args.packs,
+                    limit=limit,
+                    source_id=args.source_id,
+                    snapshot_ids=target_sids_z,
+                    dry_run=args.dry_run,
+                )
+        finally:
+            database.close()
+        print(json.dumps(summary_z, ensure_ascii=False))
+        return 0
+
     if args.micro_arbitrate:
         target_sids_list: list[str] = []
         seen_sids: set[str] = set()
@@ -302,6 +391,7 @@ def main(argv: list[str] | None = None) -> int:
                     workers=workers,
                     source_id=args.source_id,
                     propagate_mirrors=not args.no_propagate_mirrors,
+                    routing_mode=args.routing_mode,
                 )
         finally:
             database.close()

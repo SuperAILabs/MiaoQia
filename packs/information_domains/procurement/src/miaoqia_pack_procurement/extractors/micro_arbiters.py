@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Mapping, Sequence
+import dataclasses
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
+import hashlib
+import types
+import typing
 from typing import Any, Literal
 
 from miaoqia.sdk import Document, ExtractionContext
@@ -26,7 +30,11 @@ from miaoqia.sdk.zh import parse_money, parse_strict_grouped_decimal
 
 from ..invariants import NoticeInvariantSpec
 from ..validation import validate as procurement_validate
-from .llm_merge_policy import _is_unconfirmed_placeholder_lot, _merge_expanded_tender_lots
+from .llm_merge_policy import (
+    _is_unconfirmed_placeholder_lot,
+    _merge_expanded_tender_lots,
+    extract_model_only_overlay,
+)
 from .llm_schemas import ProcurementExtractionCandidate, _SYSTEM_INSTRUCTIONS
 from .llm_verification_rules import _canonicalize_llm_lot_key
 from .llm_verified import verify_model_extraction
@@ -1850,6 +1858,119 @@ def verify_header_gap_micro(
     return overlay, sorted(set(ev_refs)), repairs
 
 
+# ---------- Pure-Stdlib Dataclass Hydration & Evidence Hygiene (R4-pure) ----------
+
+_TYPE_HINTS_CACHE: dict[type[Any], dict[str, Any]] = {}
+
+
+def _hydrate_stdlib_dataclass(target_type: Any, value: Any) -> Any:
+    """Hydrate a raw JSON dict into a frozen stdlib ``@dataclass`` graph using zero external deps."""
+    if value is None:
+        return None
+    if isinstance(target_type, type) and dataclasses.is_dataclass(target_type):
+        if isinstance(value, target_type):
+            return value
+        if not isinstance(value, Mapping):
+            raise TypeError(f"expected mapping for {target_type.__name__}, got {type(value).__name__}")
+        hints = _TYPE_HINTS_CACHE.get(target_type)
+        if hints is None:
+            hints = typing.get_type_hints(target_type)
+            _TYPE_HINTS_CACHE[target_type] = hints
+        kwargs: dict[str, Any] = {}
+        for f in dataclasses.fields(target_type):
+            if f.name in value:
+                kwargs[f.name] = _hydrate_stdlib_dataclass(hints[f.name], value[f.name])
+            elif f.default is not dataclasses.MISSING:
+                kwargs[f.name] = f.default
+            elif f.default_factory is not dataclasses.MISSING:  # type: ignore[misc]
+                kwargs[f.name] = f.default_factory()  # type: ignore[misc]
+            else:
+                kwargs[f.name] = None
+        return target_type(**kwargs)
+    origin = typing.get_origin(target_type)
+    if origin is None or origin is Literal:
+        return value
+    args = typing.get_args(target_type)
+    if origin is list and len(args) == 1 and isinstance(value, (list, tuple)):
+        return [_hydrate_stdlib_dataclass(args[0], item) for item in value]
+    if origin is typing.Union or origin is types.UnionType:
+        non_none = [a for a in args if a is not type(None)]
+        if len(non_none) == 1:
+            return _hydrate_stdlib_dataclass(non_none[0], value)
+        for cand in non_none:
+            if isinstance(cand, type) and dataclasses.is_dataclass(cand) and isinstance(value, Mapping):
+                return _hydrate_stdlib_dataclass(cand, value)
+    return value
+
+
+def _collect_all_ev_refs(node: Any) -> set[str]:
+    refs: set[str] = set()
+    if isinstance(node, Mapping):
+        for k, v in node.items():
+            if k in ("evidence_ref", "ev_ref") and isinstance(v, str) and v.startswith("ev_"):
+                refs.add(v)
+            else:
+                refs.update(_collect_all_ev_refs(v))
+    elif isinstance(node, (list, tuple)):
+        for it in node:
+            refs.update(_collect_all_ev_refs(it))
+    return refs
+
+
+def _prune_missing_ev_nodes(node: Any, valid_evs: Mapping[str, Any]) -> Any:
+    """Recursively drop any dict/item whose provenance references an ev_* missing from valid_evs."""
+    if isinstance(node, Mapping):
+        ev_direct = node.get("evidence_ref") or node.get("ev_ref")
+        if isinstance(ev_direct, str) and ev_direct.startswith("ev_") and ev_direct not in valid_evs:
+            return None
+        prov = node.get("prov")
+        if isinstance(prov, Mapping):
+            pev = prov.get("evidence_ref")
+            if isinstance(pev, str) and pev.startswith("ev_") and pev not in valid_evs:
+                return None
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if k.endswith("_prov") and isinstance(v, Mapping):
+                kev = v.get("evidence_ref")
+                if isinstance(kev, str) and kev.startswith("ev_") and kev not in valid_evs:
+                    base_k = k[: -len("_prov")]
+                    out.pop(base_k, None)
+                    continue
+            cleaned = _prune_missing_ev_nodes(v, valid_evs)
+            if cleaned is None and v is not None:
+                continue
+            out[k] = cleaned
+        return out
+    if isinstance(node, list):
+        out_list = []
+        for item in node:
+            cleaned = _prune_missing_ev_nodes(item, valid_evs)
+            if cleaned is None and item is not None:
+                continue
+            if isinstance(cleaned, dict) and not cleaned:
+                continue
+            out_list.append(cleaned)
+        return out_list
+    return node
+
+
+_KIND_PROMPT_VERSIONS: dict[str, str] = {
+    "full_notice_enrichment": _FULL_NOTICE_PROMPT_VER,
+    "taxonomy_and_policy": _TAXONOMY_PROMPT_VER,
+    "amount_and_lot_outcome": _AMOUNT_LOT_PROMPT_VER,
+    "structured_detail": _SKU_DETAIL_PROMPT_VER,
+    "missing_header_fields": _HEADER_GAP_PROMPT_VER,
+    "full_legacy_bridge": "legacy-bridge@1.0.0",
+}
+
+_TIERED_FULL_ONLY_FLAGS = frozenset({
+    "AMBIGUOUS_ORG_TAIL",
+    "AMBIGUOUS_AMENDMENT_DIFF",
+    "AMBIGUOUS_LOT_OR_REQUIREMENTS",
+    "AMBIGUOUS_MISSING_LOCATION",
+})
+
+
 # ---------- Hexagonal SPI Implementation ----------
 
 class ProcurementEnrichmentCleaner:
@@ -1863,12 +1984,41 @@ class ProcurementEnrichmentCleaner:
     def diagnose_ambiguities(self, doc: Document, rule_fact: Mapping[str, Any]) -> list[str]:
         return diagnose_ambiguities(doc, rule_fact)
 
-    def select_micro_arbiters(self, ambiguities: Sequence[str]) -> list[str]:
-        # Default primary async engine: single full-context ProcurementExtractionCandidate pass.
-        # Lightweight micro-arbiters remain available explicitly via kinds_override / CLI --kinds.
+    def prompt_version_for_kind(self, kind: str) -> str:
+        pver = _KIND_PROMPT_VERSIONS.get(kind)
+        if pver is None:
+            raise ValueError(f"unsupported micro_schema_kind: {kind}")
+        return pver
+
+    def select_micro_arbiters(
+        self,
+        ambiguities: Sequence[str],
+        *,
+        tiered: bool = False,
+    ) -> list[str]:
+        # Default mode (tiered=False): single full-context ProcurementExtractionCandidate pass.
+        # Tiered mode (tiered=True): routes narrow 1-2 dimension deficits to 688..1500-token micro-arbiters.
         if not ambiguities:
             return []
-        return ["full_notice_enrichment"]
+        if not tiered:
+            return ["full_notice_enrichment"]
+        structural = [a for a in ambiguities if a != "MISSING_SEARCH_ENRICHMENT"]
+        if not structural:
+            return []
+        if any(a in _TIERED_FULL_ONLY_FLAGS for a in structural):
+            return ["full_notice_enrichment"]
+        chosen: list[str] = []
+        if "AMBIGUOUS_TAXONOMY" in structural:
+            chosen.append("taxonomy_and_policy")
+        if "AMBIGUOUS_MISSING_HEADER" in structural:
+            chosen.append("missing_header_fields")
+        if "AMBIGUOUS_AMOUNT_SCOPE" in structural or "AMBIGUOUS_LOT_OUTCOME" in structural:
+            chosen.append("amount_and_lot_outcome")
+        if "AMBIGUOUS_SKU_DETAIL" in structural:
+            chosen.append("structured_detail")
+        if not chosen or len(chosen) > 2:
+            return ["full_notice_enrichment"]
+        return chosen
 
     def field_tier(
         self,
@@ -2805,6 +2955,173 @@ class ProcurementEnrichmentCleaner:
 
         return applied, blocked_tier_a
 
+    def verify_raw_proposal(
+        self,
+        kind: str,
+        doc: Document,
+        rule_fact: Mapping[str, Any],
+        raw_candidate: Mapping[str, Any],
+        *,
+        model: str = "cached",
+        reasoning_effort: str = "medium",
+    ) -> dict[str, Any]:
+        """Zero-token deterministic verification of a stored raw LLM JSON candidate against ``doc`` & ``rule_fact``."""
+        prompt_ver = self.prompt_version_for_kind(kind)
+        zero_usage = {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0}
+        cand_dict = copy.deepcopy(dict(raw_candidate))
+
+        if kind == "full_notice_enrichment":
+            ctx = ExtractionContext(doc, "proc.overlay-v3.full-notice@3.0.0")
+            if cand_dict.get("is_procurement_notice", True) is False:
+                return {
+                    "status": "ok",
+                    "micro_schema_kind": kind,
+                    "prompt_ver": prompt_ver,
+                    "reasoning_effort": reasoning_effort,
+                    "overlay_facts": {"is_procurement_notice": False},
+                    "evidence": {},
+                    "evidence_refs": [],
+                    "invariant_repairs": [],
+                    "raw_candidate": cand_dict,
+                    "usage": zero_usage,
+                    "latency_ms": 0,
+                    "model": model,
+                    "error": None,
+                }
+            ver_res = verify_model_extraction(
+                doc,
+                ctx,
+                cand_dict,
+                default_confidence=0.88,
+                base_fact=dict(rule_fact),
+                base_evidence=None,
+                pure_invariant_mode=True,
+            )
+            repairs = [str(w.get("code") or "") for w in ver_res.warnings if isinstance(w, Mapping) and w.get("code")]
+            if ver_res.facts:
+                ver_fact = dict(ver_res.facts[0])
+                inv_reps = NoticeInvariantSpec.enforce_notice_money_invariants(ver_fact)
+                repairs.extend(inv_reps)
+                ev_refs = sorted(({ref for _, ref in evidence_links([ver_fact])} | _collect_all_ev_refs(ver_fact)) & set(ctx.evidence.keys()))
+                pruned_ev = {k: ctx.evidence[k] for k in ev_refs}
+                overlay_facts: dict[str, Any] = {"full_notice_fact": ver_fact}
+            else:
+                ev_refs = []
+                pruned_ev = {}
+                overlay_facts = {}
+            return {
+                "status": "ok",
+                "micro_schema_kind": kind,
+                "prompt_ver": prompt_ver,
+                "reasoning_effort": reasoning_effort,
+                "overlay_facts": overlay_facts,
+                "evidence": pruned_ev,
+                "evidence_refs": ev_refs,
+                "invariant_repairs": repairs,
+                "raw_candidate": cand_dict,
+                "usage": zero_usage,
+                "latency_ms": 0,
+                "model": model,
+                "error": None,
+            }
+
+        ctx = ExtractionContext(doc, f"proc.micro-arbiter.{kind.replace('_', '-')}@3.0.0")
+        if kind == "taxonomy_and_policy":
+            parsed = _hydrate_stdlib_dataclass(TaxonomyAndPolicyMicroSchema, cand_dict)
+            overlay_facts, ev_refs, repairs = verify_taxonomy_micro(doc, ctx, parsed)
+        elif kind == "amount_and_lot_outcome":
+            parsed = _hydrate_stdlib_dataclass(AmountAndLotOutcomeMicroSchema, cand_dict)
+            overlay_facts, ev_refs, repairs = verify_amount_lot_micro(doc, ctx, parsed, rule_fact)
+        elif kind == "missing_header_fields":
+            parsed = _hydrate_stdlib_dataclass(CoreHeaderGapMicroSchema, cand_dict)
+            overlay_facts, ev_refs, repairs = verify_header_gap_micro(doc, ctx, parsed, rule_fact)
+        elif kind == "structured_detail":
+            parsed = _hydrate_stdlib_dataclass(StructuredDetailMicroSchema, cand_dict)
+            overlay_facts, ev_refs, repairs = verify_sku_detail_micro(doc, ctx, parsed)
+        else:
+            raise ValueError(f"unsupported micro_schema_kind for raw verification: {kind}")
+
+        clean_refs = sorted((set(ev_refs) | _collect_all_ev_refs(overlay_facts)) & set(ctx.evidence.keys()))
+        pruned_ev = {k: ctx.evidence[k] for k in clean_refs}
+        return {
+            "status": "ok",
+            "micro_schema_kind": kind,
+            "prompt_ver": prompt_ver,
+            "reasoning_effort": reasoning_effort,
+            "overlay_facts": overlay_facts,
+            "evidence": pruned_ev,
+            "evidence_refs": clean_refs,
+            "invariant_repairs": repairs,
+            "raw_candidate": cand_dict,
+            "usage": zero_usage,
+            "latency_ms": 0,
+            "model": model,
+            "error": None,
+        }
+
+    def build_legacy_bridge_overlay(
+        self,
+        doc: Document,
+        rule_fact: Mapping[str, Any],
+        legacy_fact: Mapping[str, Any],
+        snapshot_evidence: Mapping[str, dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Zero-token harvest of clean model-sourced enrichments from a legacy proc.llm-cleaner@* revision."""
+        model_only = extract_model_only_overlay(
+            dict(legacy_fact),
+            dict(rule_fact),
+            doc=doc,
+            llm_evidence=dict(snapshot_evidence),
+        )
+        pruned_model = _prune_missing_ev_nodes(model_only, snapshot_evidence)
+        if not isinstance(pruned_model, dict) or not pruned_model:
+            return {
+                "status": "skipped",
+                "micro_schema_kind": "full_legacy_bridge",
+                "prompt_ver": "legacy-bridge@1.0.0",
+                "reasoning_effort": "none",
+                "overlay_facts": {},
+                "evidence": {},
+                "evidence_refs": [],
+                "invariant_repairs": ["empty_legacy_model_overlay"],
+                "usage": {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                "latency_ms": 0,
+                "model": "legacy-bridge",
+                "error": None,
+            }
+        repairs = list(NoticeInvariantSpec.enforce_notice_money_invariants(pruned_model))
+        ev_refs = sorted(_collect_all_ev_refs(pruned_model) & set(snapshot_evidence.keys()))
+        overlay_facts = {"full_notice_fact": pruned_model} if len(pruned_model) > (1 if "notice_type" in pruned_model else 0) else {}
+        if not overlay_facts:
+            return {
+                "status": "skipped",
+                "micro_schema_kind": "full_legacy_bridge",
+                "prompt_ver": "legacy-bridge@1.0.0",
+                "reasoning_effort": "none",
+                "overlay_facts": {},
+                "evidence": {},
+                "evidence_refs": [],
+                "invariant_repairs": [*repairs, "no_surviving_legacy_fields"],
+                "usage": {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                "latency_ms": 0,
+                "model": "legacy-bridge",
+                "error": None,
+            }
+        return {
+            "status": "ok",
+            "micro_schema_kind": "full_legacy_bridge",
+            "prompt_ver": "legacy-bridge@1.0.0",
+            "reasoning_effort": "none",
+            "overlay_facts": overlay_facts,
+            "evidence": {k: dict(snapshot_evidence[k]) for k in ev_refs},
+            "evidence_refs": ev_refs,
+            "invariant_repairs": repairs,
+            "usage": {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+            "latency_ms": 0,
+            "model": "legacy-bridge",
+            "error": None,
+        }
+
     def arbitrate_micro(
         self,
         kind: str,
@@ -2863,6 +3180,7 @@ class ProcurementEnrichmentCleaner:
             }
 
         wrapped = f"<untrusted_document>\n{digest}\n</untrusted_document>"
+        input_digest_sha256 = "sha256:" + hashlib.sha256(wrapped.encode("utf-8")).hexdigest()
         parsed, usage, latency_ms, err = proposer.stream_structured(
             instructions=instructions,
             input_text=wrapped,
@@ -2886,81 +3204,17 @@ class ProcurementEnrichmentCleaner:
                 "error": err or "invalid_json_content",
             }
 
-        if kind == "full_notice_enrichment":
-            ctx = ExtractionContext(doc, "proc.overlay-v3.full-notice@3.0.0")
-            if getattr(parsed, "is_procurement_notice", True) is False:
-                return {
-                    "status": "ok",
-                    "micro_schema_kind": kind,
-                    "prompt_ver": prompt_ver,
-                    "reasoning_effort": effort,
-                    "overlay_facts": {"is_procurement_notice": False},
-                    "evidence": {},
-                    "evidence_refs": [],
-                    "invariant_repairs": [],
-                    "usage": usage,
-                    "latency_ms": latency_ms,
-                    "model": model_name,
-                    "error": None,
-                }
-            cand_dict = asdict(parsed)
-            ver_res = verify_model_extraction(
-                doc,
-                ctx,
-                cand_dict,
-                default_confidence=0.88,
-                base_fact=dict(rule_fact),
-                base_evidence=None,
-                pure_invariant_mode=True,
-            )
-            repairs = [str(w.get("code") or "") for w in ver_res.warnings if isinstance(w, Mapping) and w.get("code")]
-            if ver_res.facts:
-                ver_fact = dict(ver_res.facts[0])
-                inv_reps = NoticeInvariantSpec.enforce_notice_money_invariants(ver_fact)
-                repairs.extend(inv_reps)
-                ev_refs = sorted({ref for _, ref in evidence_links([ver_fact]) if ref in ctx.evidence})
-                pruned_ev = {k: ctx.evidence[k] for k in ev_refs}
-                overlay_facts: dict[str, Any] = {"full_notice_fact": ver_fact}
-            else:
-                ev_refs = []
-                pruned_ev = {}
-                overlay_facts = {}
-            return {
-                "status": "ok",
-                "micro_schema_kind": kind,
-                "prompt_ver": prompt_ver,
-                "reasoning_effort": effort,
-                "overlay_facts": overlay_facts,
-                "evidence": pruned_ev,
-                "evidence_refs": ev_refs,
-                "invariant_repairs": repairs,
-                "usage": usage,
-                "latency_ms": latency_ms,
-                "model": model_name,
-                "error": None,
-            }
-
-        ctx = ExtractionContext(doc, f"proc.micro-arbiter.{kind.replace('_', '-')}@3.0.0")
-        if kind == "taxonomy_and_policy":
-            overlay_facts, ev_refs, repairs = verify_taxonomy_micro(doc, ctx, parsed)  # type: ignore[arg-type]
-        elif kind == "amount_and_lot_outcome":
-            overlay_facts, ev_refs, repairs = verify_amount_lot_micro(doc, ctx, parsed, rule_fact)  # type: ignore[arg-type]
-        elif kind == "missing_header_fields":
-            overlay_facts, ev_refs, repairs = verify_header_gap_micro(doc, ctx, parsed, rule_fact)  # type: ignore[arg-type]
-        else:
-            overlay_facts, ev_refs, repairs = verify_sku_detail_micro(doc, ctx, parsed)  # type: ignore[arg-type]
-
-        return {
-            "status": "ok",
-            "micro_schema_kind": kind,
-            "prompt_ver": prompt_ver,
-            "reasoning_effort": effort,
-            "overlay_facts": overlay_facts,
-            "evidence": dict(ctx.evidence),
-            "evidence_refs": ev_refs,
-            "invariant_repairs": repairs,
-            "usage": usage,
-            "latency_ms": latency_ms,
-            "model": model_name,
-            "error": None,
-        }
+        raw_candidate = asdict(parsed) if dataclasses.is_dataclass(parsed) else dict(parsed)
+        verified = self.verify_raw_proposal(
+            kind,
+            doc,
+            rule_fact,
+            raw_candidate,
+            model=model_name,
+            reasoning_effort=effort,
+        )
+        verified["usage"] = usage
+        verified["latency_ms"] = latency_ms
+        verified["input_digest_sha256"] = input_digest_sha256
+        verified["raw_candidate"] = raw_candidate
+        return verified

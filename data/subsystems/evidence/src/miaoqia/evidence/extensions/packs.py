@@ -48,7 +48,15 @@ class PackEnrichmentCleanerPort(Protocol):
     def diagnose_ambiguities(self, doc: Document, rule_fact: Mapping[str, Any]) -> list[str]:
         ...
 
-    def select_micro_arbiters(self, ambiguities: Sequence[str]) -> list[str]:
+    def select_micro_arbiters(
+        self,
+        ambiguities: Sequence[str],
+        *,
+        tiered: bool = False,
+    ) -> list[str]:
+        ...
+
+    def prompt_version_for_kind(self, kind: str) -> str:
         ...
 
     def field_tier(
@@ -67,6 +75,27 @@ class PackEnrichmentCleanerPort(Protocol):
         *,
         ambiguities: Sequence[str] = (),
     ) -> tuple[list[str], list[str]]:
+        ...
+
+    def verify_raw_proposal(
+        self,
+        kind: str,
+        doc: Document,
+        rule_fact: Mapping[str, Any],
+        raw_candidate: Mapping[str, Any],
+        *,
+        model: str = "cached",
+        reasoning_effort: str = "medium",
+    ) -> dict[str, Any]:
+        ...
+
+    def build_legacy_bridge_overlay(
+        self,
+        doc: Document,
+        rule_fact: Mapping[str, Any],
+        legacy_fact: Mapping[str, Any],
+        snapshot_evidence: Mapping[str, dict[str, Any]],
+    ) -> dict[str, Any]:
         ...
 
     def arbitrate_micro(

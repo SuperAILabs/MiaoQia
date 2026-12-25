@@ -15,6 +15,7 @@ prefixes:
   snp: { object: SourceSnapshot, owner: evidence }
   exr: { object: ExtractionRevision, owner: evidence }
   ovl: { object: EnrichmentOverlay, owner: evidence }
+  prp: { object: LLMProposal, owner: evidence }
   ev:  { object: EvidenceRef, owner: evidence }
   # domain-intelligence · INF-PROC
   pp:  { object: ProcurementProject, owner: domain-intelligence, pack: INF-PROC }
