@@ -764,13 +764,13 @@ def test_invariant_gate_catches_each_failure_mode(gate_dbs, tmp_path):
                     with psycopg.connect(gate_dbs["dom"], autocommit=True) as dc:
                         dc.execute(
                             "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
-                            "VALUES (%s, 'INF-PROC', 'tendering.proc_notice', 'guangxi-government-procurement', %s, 99, 1)",
+                            "VALUES (%s, 'INF-PROC', 'tendering.proc_notice', 'shaanxi-government-procurement', %s, 99, 1)",
                             (staged_fid, f"sk-{staged_fid}"),
                         )
                         dc.execute(
                             "INSERT INTO dom_fact_versions("
                             "fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at"
-                            ") VALUES (%s, 1, '{\"classification\":\"public\"}'::jsonb, %s, '1.0.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:guangxi-government-procurement\"]'::jsonb, now())",
+                            ") VALUES (%s, 1, '{\"classification\":\"public\"}'::jsonb, %s, '1.0.0', %s, %s, '[\"/title\"]'::jsonb, '[\"public:shaanxi-government-procurement\"]'::jsonb, now())",
                             (staged_fid, f"sha256:{'0' * 64}", staged_snp, staged_exr),
                         )
                         dc.execute(
@@ -779,13 +779,13 @@ def test_invariant_gate_catches_each_failure_mode(gate_dbs, tmp_path):
                             "lot_key_norm, quote_source, row_ordinal, item_name, item_name_norm, observed_at, "
                             "quantity_unit_norm, unit_price_unit_norm, tax_regime, price_basis, "
                             "is_comparable_unit_price, comparability_reason, arithmetic_checked, is_stage_active, is_project_active, is_content_dup"
-                            ") VALUES (%s, %s, 1, %s, %s, 'guangxi-government-procurement', 'award', '1', 'body_item', 0, '设备', '设备', now(), '台', '台', 'unknown', 'unpriced', false, 'unpriced_item', false, true, true, false)",
+                            ") VALUES (%s, %s, 1, %s, %s, 'shaanxi-government-procurement', 'award', '1', 'body_item', 0, '设备', '设备', now(), '台', '台', 'unknown', 'unpriced', false, 'unpriced_item', false, true, true, false)",
                             (aiq_id, staged_fid, staged_snp, staged_exr),
                         )
                     r6_aiq = check_inv06_rights_access_and_watches(packs_dir=PACKS_DIR, dom_db=dom_db)
                     assert r6_aiq["status"] == "FAIL"
                     assert r6_aiq["metrics"]["award_item_quotes_leaked_sources"] == 1
-                    assert r6_aiq["samples"]["leaked_award_item_quotes_sources"] == {"guangxi-government-procurement": 1}
+                    assert r6_aiq["samples"]["leaked_award_item_quotes_sources"] == {"shaanxi-government-procurement": 1}
                     with psycopg.connect(gate_dbs["dom"], autocommit=True) as dc:
                         dc.execute("DELETE FROM dom_award_item_quotes WHERE quote_id = %s", (aiq_id,))
                     r6_reclean = check_inv06_rights_access_and_watches(packs_dir=PACKS_DIR, dom_db=dom_db)
@@ -1825,7 +1825,7 @@ def test_inv07_mixed_public_and_excluded_cluster_recompute(gate_dbs):
         ).fetchone()[0]
         for idx, (fid, sid, ntype, fobj) in enumerate((
             (f_pub, "shenzhen-ggzy", "tender", pub_fact),
-            (f_stg, "china-post-cg", "award", stg_fact),
+            (f_stg, "luzhou-ggzy-tzgg", "award", stg_fact),
         )):
             dc.execute(
                 "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
@@ -1861,18 +1861,18 @@ def test_inv07_mixed_public_and_excluded_cluster_recompute(gate_dbs):
             with dom_db.tx() as conn:
                 sync_award_lines_for_notice(conn, seeded_fact, source_id="shenzhen-ggzy", cluster_id=seeded["pcl_id"], project_id=seeded["pp_id"], excluded_sources=frozenset())
                 sync_award_lines_for_notice(conn, pub_fact, source_id="shenzhen-ggzy", cluster_id=pcl_mix, project_id=pp_mix, excluded_sources=frozenset())
-                sync_award_lines_for_notice(conn, stg_fact, source_id="china-post-cg", cluster_id=pcl_mix, project_id=pp_mix, excluded_sources=frozenset())
+                sync_award_lines_for_notice(conn, stg_fact, source_id="luzhou-ggzy-tzgg", cluster_id=pcl_mix, project_id=pp_mix, excluded_sources=frozenset())
 
-            inv_before = check_inv07_parity_replay_and_smoke(dom_db, excluded_sources={"china-post-cg"})
+            inv_before = check_inv07_parity_replay_and_smoke(dom_db, excluded_sources={"luzhou-ggzy-tzgg"})
             assert inv_before["status"] == "FAIL"
             assert inv_before["metrics"]["award_lines_orphan_clusters"] == 1
 
             excl = _resolve_excluded_sources(str(PACKS_DIR), gate_dbs["acq"], allow_default_packs=False)
-            assert excl is not None and "china-post-cg" in excl
+            assert excl is not None and "luzhou-ggzy-tzgg" in excl
             res = recompute_excluded_clusters(dom_db, excluded_sources=excl)
             assert res["clusters_found"] == 1 and res["error_count"] == 0
 
-            inv_after = check_inv07_parity_replay_and_smoke(dom_db, excluded_sources={"china-post-cg"})
+            inv_after = check_inv07_parity_replay_and_smoke(dom_db, excluded_sources={"luzhou-ggzy-tzgg"})
             assert inv_after["status"] == "PASS", inv_after
             assert inv_after["metrics"]["award_lines_active_notices"] == inv_after["metrics"]["pg_active_notices"] == 2
             assert inv_after["metrics"]["award_lines_orphan_clusters"] == 0
@@ -1897,7 +1897,7 @@ def test_resolve_excluded_sources_merges_staged_and_revoked_from_any_cwd(gate_db
         for allow_def in (False, True):
             merged = _resolve_excluded_sources("", gate_dbs["acq"], allow_default_packs=allow_def)
             assert merged is not None
-            assert {"china-post-cg", "scbid-zbxx", "revoked-test-src"} <= merged
+            assert {"luzhou-ggzy-tzgg", "scbid-zbxx", "revoked-test-src"} <= merged
             assert "zhejiang-ggzy" not in merged
 
     # CLI entrypoint must enter reqctx before querying --acq-dsn without caller context

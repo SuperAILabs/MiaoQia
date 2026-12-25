@@ -37,7 +37,7 @@ def test_wave16a2_registry_documents_and_region_fallbacks():
         "sjtu-cg": "310000",
         "china-tower-cg": "100000",
     }
-    assert len(loaded) == 55
+    assert len(loaded) == 54  # shanxi-prec deferred to staged (deferred_access_review) in 448d4692
     assert "sysu-cg" in loaded
     assert "china-post-cg" in loaded
     for sid, region_code in expected.items():

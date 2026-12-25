@@ -224,7 +224,7 @@ def test_golden_bench_excludes_staged_sources(bench_dbs, tmp_path):
         rows = dc.execute("SELECT fact_id FROM dom_proc_notices_current ORDER BY fact_id ASC LIMIT 16").fetchall()
         staged_ids = [r[0] for r in rows]
         dc.execute(
-            "UPDATE dom_proc_notices_current SET source_id = 'china-post-cg', buyer_name = NULL, procurement_category = NULL WHERE fact_id = ANY(%s)",
+            "UPDATE dom_proc_notices_current SET source_id = 'luzhou-ggzy-tzgg', buyer_name = NULL, procurement_category = NULL WHERE fact_id = ANY(%s)",
             (staged_ids[:8],),
         )
         dc.execute(
