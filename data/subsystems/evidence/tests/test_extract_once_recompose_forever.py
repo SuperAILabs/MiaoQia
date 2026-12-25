@@ -430,16 +430,16 @@ def test_backfill_body_sha256_and_bridge_legacy_llm_revisions_zero_token(pg_fact
             },
         )
 
-    # 1. Backfill NULL body_sha256
-    bf_stats = overlay_composer.backfill_missing_body_sha256(evd_db, store, limit=100, source_id="bridge-src")
-    assert bf_stats == {"scanned": 1, "updated": 1, "errors": 0}
-
-    # 2. Bridge legacy LLM revision onto newer rule revision at 0 tokens
+    # 1. Bridge legacy LLM revision directly while body_sha256 is still NULL (tests inline sidecar insert, 0 UPDATE on evd_snapshots)
     br_stats = overlay_composer.bridge_legacy_llm_revisions(evd_db, store, PACKS, limit=100, source_id="bridge-src")
     assert br_stats["scanned"] == 1
     assert br_stats["bridged"] == 1
     assert br_stats["heads_updated"] == 1
     assert br_stats["errors"] == 0
+
+    # 2. Subsequent backfill_missing_body_sha256 skips already-sidecar-indexed snapshot idempotently
+    bf_stats = overlay_composer.backfill_missing_body_sha256(evd_db, store, limit=100, source_id="bridge-src")
+    assert bf_stats == {"scanned": 0, "updated": 0, "errors": 0}
 
     with psycopg.connect(evd_dsns["owner"]) as conn:
         bsha, eff_rev = conn.execute(

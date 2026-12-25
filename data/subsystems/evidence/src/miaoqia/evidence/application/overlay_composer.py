@@ -2097,7 +2097,7 @@ def bridge_legacy_llm_revisions(
                         with database.tx() as conn:
                             if computed_missing_sha and snap_body_sha:
                                 conn.execute(
-                                    text("UPDATE public.evd_snapshots SET body_sha256 = :b WHERE id = :sid AND body_sha256 IS NULL"),
+                                    text("INSERT INTO public.evd_snapshot_body_hashes (snapshot_id, body_sha256) VALUES (:sid, :b) ON CONFLICT (snapshot_id) DO NOTHING"),
                                     {"b": snap_body_sha, "sid": sid},
                                 )
                             conn.execute(
@@ -2136,7 +2136,7 @@ def bridge_legacy_llm_revisions(
                 with database.tx() as conn:
                     if computed_missing_sha and snap_body_sha:
                         conn.execute(
-                            text("UPDATE public.evd_snapshots SET body_sha256 = :b WHERE id = :sid AND body_sha256 IS NULL"),
+                            text("INSERT INTO public.evd_snapshot_body_hashes (snapshot_id, body_sha256) VALUES (:sid, :b) ON CONFLICT (snapshot_id) DO NOTHING"),
                             {"b": snap_body_sha, "sid": sid},
                         )
                     ov_ev_only = {
