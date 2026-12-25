@@ -2922,5 +2922,41 @@ def test_recompute_cluster_award_lines_clears_promoted_content_dup_in_pg(pg_fact
         app_db.close()
 
 
+def test_stage_e21_numero_candidate_lot_dedup():
+    """INV-07: '№1' normalizes identically to '1' and deduplicates repeated candidate tables."""
+    from miaoqia.domain_intelligence.domain.award_lines import canonical_lot_key
+
+    assert canonical_lot_key("№1") == "1"
+    assert canonical_lot_key("#2") == "2"
+    assert canonical_lot_key("No.3") == "3"
+
+    ev = ids.new("ev")
+    fact = _base_fact(
+        notice_type="candidate",
+        title="某路桥工程中标候选人公示",
+        lots=[
+            {
+                "lot_key": "№1",
+                "bid_results": [
+                    {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "新乡万兴路桥有限责任公司", "prov": {"evidence_ref": ev}}, "price": {"value": "4058658.50", "currency": "CNY", "prov": {"evidence_ref": ev}}},
+                    {"stage": "candidate", "rank": 2, "bidder": {"name_raw": "亳州交通建设有限公司", "prov": {"evidence_ref": ev}}, "price": {"value": "4059539.60", "currency": "CNY", "prov": {"evidence_ref": ev}}},
+                ],
+            },
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "新乡万兴路桥有限责任公司", "prov": {"evidence_ref": ev}}, "price": {"value": "4058658.50", "currency": "CNY", "prov": {"evidence_ref": ev}}},
+                    {"stage": "candidate", "rank": 2, "bidder": {"name_raw": "亳州交通建设有限公司", "prov": {"evidence_ref": ev}}, "price": {"value": "4059539.60", "currency": "CNY", "prov": {"evidence_ref": ev}}},
+                ],
+            },
+        ],
+    )
+    rows = extract_award_lines(fact, source_id="guangxi-ggzy", cluster_id="pcl_num", is_content_dup=False, first_observed_at=datetime(2026, 12, 10, tzinfo=timezone.utc))
+    assert len(rows) == 2
+    assert {r["lot_key_norm"] for r in rows} == {"1"}
+    assert {r["winner_name"] for r in rows} == {"新乡万兴路桥有限责任公司", "亳州交通建设有限公司"}
+
+
+
 
 

@@ -2576,7 +2576,16 @@ def apply_reduced_project_to_award_lines(
             for i in idxs:
                 out[i]["full_lot_award_cny"] = fixed_fl
 
-    # 3. Non-award stages (candidate_published, announced/amended/intent, failed/terminated).
+    def _resolved_row_lot_key(idx: int) -> str:
+        cur_lk = str(out[idx].get("lot_key_norm") or "1").strip()
+        if (cur_lk == "1" or cur_lk.startswith("1::")) and reduced.cell_lot_keys:
+            mapped_lk = reduced.cell_lot_keys.get(str(out[idx]["fact_id"]))
+            if mapped_lk:
+                return canonical_db_lot_key(mapped_lk)
+        return canonical_db_lot_key(cur_lk)
+
+    # 3. Non-award stages (candidate_published, announced/amended/intent, failed/terminated)
+    #    plus winnerless/unpriced awarded/contracted/shortlisted orphan-cluster fallback (INV-07).
     if is_terminal_cluster:
         term_idxs = [
             i for i in usable_idxs
@@ -2586,6 +2595,15 @@ def apply_reduced_project_to_award_lines(
             best_term = max(term_idxs, key=lambda i: (_row_pub_ts(i), str(out[i]["line_id"])))
             out[best_term]["is_stage_active"] = True
             out[best_term]["is_project_active"] = True
+        else:
+            non_aw_idxs = [
+                i for i in usable_idxs
+                if str(out[i].get("stage") or "") not in ("award", "contract", "candidate")
+            ]
+            if non_aw_idxs:
+                best_non_aw = max(non_aw_idxs, key=lambda i: (_row_pub_ts(i), str(out[i]["line_id"])))
+                out[best_non_aw]["is_stage_active"] = True
+                out[best_non_aw]["is_project_active"] = True
         for i in usable_idxs:
             if i not in activated_idxs and str(out[i].get("stage") or "") in ("award", "contract", "candidate"):
                 out[i]["superseded_reason"] = reduced.stage
@@ -2600,10 +2618,11 @@ def apply_reduced_project_to_award_lines(
             ]
             by_lot = defaultdict(list)
             for i in open_rows:
-                by_lot[canonical_db_lot_key(out[i].get("lot_key_norm"))].append(i)
+                by_lot[_resolved_row_lot_key(i)].append(i)
             for lk_db, idxs in by_lot.items():
                 best_i = max(idxs, key=lambda i: (1 if _row_has_valid_amount(out[i], "budget_cny", "max_price_cny") else 0, _row_pub_ts(i), str(out[i]["line_id"])))
                 out[best_i]["lot_key_norm"] = lk_db
+                out[best_i]["attribution_scope"] = "project_envelope" if "+" in lk_db else "lot_exact"
                 out[best_i]["is_stage_active"] = True
                 out[best_i]["is_project_active"] = True
                 activated_idxs.add(best_i)
@@ -2611,7 +2630,7 @@ def apply_reduced_project_to_award_lines(
             cand_rows = [i for i in usable_idxs if str(out[i].get("stage") or "") == "candidate"]
             by_lot: dict[str, list[int]] = defaultdict(list)
             for i in cand_rows:
-                by_lot[canonical_db_lot_key(out[i].get("lot_key_norm"))].append(i)
+                by_lot[_resolved_row_lot_key(i)].append(i)
             for lk_db, idxs in by_lot.items():
                 best_fid = str(out[max(idxs, key=lambda i: (_row_pub_ts(i), str(out[i]["fact_id"])))]["fact_id"])
                 seen_w: set[str] = set()
@@ -2622,21 +2641,49 @@ def apply_reduced_project_to_award_lines(
                             continue
                         seen_w.add(wk)
                         out[i]["lot_key_norm"] = lk_db
+                        out[i]["attribution_scope"] = "project_envelope" if "+" in lk_db else "lot_exact"
                         out[i]["is_stage_active"] = True
                         out[i]["is_project_active"] = True
                         activated_idxs.add(i)
+        elif reduced.stage in ("contracted", "awarded", "shortlisted"):
+            # Unpriced/winnerless awarded, contracted, or shortlisted cluster: keep best representative row per lot
+            # so active non-excluded clusters never collapse to zero is_project_active rows (INV-07).
+            ctr_rows = [i for i in usable_idxs if str(out[i].get("stage") or "") == "contract"]
+            aw_rows = [i for i in usable_idxs if str(out[i].get("stage") or "") == "award"]
+            stage_cands = ctr_rows or aw_rows or usable_idxs
+            by_lot = defaultdict(list)
+            for i in stage_cands:
+                by_lot[_resolved_row_lot_key(i)].append(i)
+            for lk_db, idxs in by_lot.items():
+                best_i = max(
+                    idxs,
+                    key=lambda i: (
+                        1 if _row_has_valid_amount(out[i], "pro_rata_amount_cny", "effective_amount_cny", "lot_amount_cny") is not None else 0,
+                        1 if bool(out[i].get("winner_name")) else 0,
+                        _row_pub_ts(i),
+                        str(out[i]["line_id"]),
+                    ),
+                )
+                out[best_i]["lot_key_norm"] = lk_db
+                out[best_i]["attribution_scope"] = "project_envelope" if "+" in lk_db else "lot_exact"
+                out[best_i]["is_stage_active"] = True
+                out[best_i]["is_project_active"] = True
+                activated_idxs.add(best_i)
         else:
             # Tender / amended / intent: keep best tender/amendment notice per lot active (never stale award/contract).
             open_rows = [
                 i for i in usable_idxs
                 if str(out[i].get("stage") or "") not in ("award", "contract", "candidate")
             ]
+            if not open_rows and reduced.stage == "amended":
+                open_rows = list(usable_idxs)
             by_lot = defaultdict(list)
             for i in open_rows:
-                by_lot[canonical_db_lot_key(out[i].get("lot_key_norm"))].append(i)
+                by_lot[_resolved_row_lot_key(i)].append(i)
             for lk_db, idxs in by_lot.items():
                 best_i = max(idxs, key=lambda i: (1 if _row_has_valid_amount(out[i], "budget_cny", "max_price_cny") else 0, _row_pub_ts(i), str(out[i]["line_id"])))
                 out[best_i]["lot_key_norm"] = lk_db
+                out[best_i]["attribution_scope"] = "project_envelope" if "+" in lk_db else "lot_exact"
                 out[best_i]["is_stage_active"] = True
                 out[best_i]["is_project_active"] = True
                 activated_idxs.add(best_i)
@@ -2682,8 +2729,15 @@ def apply_reduced_project_to_award_lines(
         if best_b is None:
             best_b = next((i for i in cand_b if i in activated_idxs), cand_b[0])
         r_b_row = out[best_b]
-        eff_lk = str(r_b_row.get("lot_key_norm") or lk_db) if best_b in activated_idxs else lk_db
-        if eff_lk in seen_budget_lks:
+        cur_b_lk = str(r_b_row.get("lot_key_norm") or "1").strip()
+        if best_b in activated_idxs and cur_b_lk == "1" and lk_db != "1" and lk_db not in seen_budget_lks:
+            eff_lk = lk_db
+            r_b_row["lot_key_norm"] = lk_db
+            r_b_row["attribution_scope"] = "project_envelope" if len(cov_fs) >= 2 else "lot_exact"
+        else:
+            eff_lk = cur_b_lk if best_b in activated_idxs else lk_db
+        eff_atoms = set(eff_lk.split("+")) if eff_lk else set()
+        if eff_lk in seen_budget_lks or (eff_atoms and not eff_atoms.isdisjoint(covered_budget_atoms)):
             continue
         r_b_row["is_budget_active"] = True
         if best_b not in activated_idxs:
@@ -2692,6 +2746,7 @@ def apply_reduced_project_to_award_lines(
         seen_budget_lks.add(eff_lk)
         seen_budget_lks.add(lk_db)
         covered_budget_atoms.update(cov_fs)
+        covered_budget_atoms.update(eff_atoms)
 
     # Propagate canonical reduced lot_key_norm onto superseded rows (e.g. f_sub1 superseded by f_sub1_ctr)
     # when that fact has a single resolved coverage key in ReducedProject.

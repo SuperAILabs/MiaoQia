@@ -1227,7 +1227,16 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
         out["extra_identifiers"] = extra_identifiers[:64]
 
     title_str = strip_html_tags(_text_value(fact.get("title")) or "").strip()
+    org_mask_names = _collect_brand_mask_orgs(fact)
+    masked_cat_title = _mask_org_names(title_str, org_mask_names) if org_mask_names else title_str
     categories = _filter_blocked_categories(categories, title_str)
+    if (
+        "security_weak_current" in categories
+        and masked_cat_title != title_str
+        and "security_weak_current" not in _canon.classify_title_subject_categories(masked_cat_title)
+        and "security_weak_current" in _canon.classify_title_subject_categories(title_str)
+    ):
+        categories = [c for c in categories if c != "security_weak_current"]
 
     raw_proc_cat = fact.get("procurement_category")
     if not (isinstance(raw_proc_cat, str) and raw_proc_cat.strip()):
@@ -1255,34 +1264,47 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
 
     categories = _filter_blocked_categories(categories, title_str, procurement_category=norm_proc_cat)
     if not categories and norm_proc_cat != "works":
-        fallback_texts: list[str] = [title_str]
-        for lot in fact.get("lots") or ():
-            if not isinstance(lot, dict):
-                continue
-            for it in lot.get("items") or ():
-                if isinstance(it, dict) and (nm := _text_value(it.get("name"))):
-                    fallback_texts.append(nm)
-            for br in lot.get("bid_results") or ():
-                if isinstance(br, dict):
-                    for ai in br.get("awarded_items") or ():
-                        if isinstance(ai, dict) and (nm := _text_value(ai.get("name"))):
-                            fallback_texts.append(nm)
-            for win in lot.get("winners") or ():
-                if isinstance(win, dict):
-                    for ai in win.get("awarded_items") or ():
-                        if isinstance(ai, dict) and (nm := _text_value(ai.get("name"))):
-                            fallback_texts.append(nm)
-        if isinstance(contract, dict):
-            for ci in contract.get("items") or ():
-                if isinstance(ci, dict) and (nm := _text_value(ci.get("name"))):
-                    fallback_texts.append(nm)
-        fb_cats: list[str] = []
+        title_fb_cats: list[str] = []
         seen_fb: set[str] = set()
-        for ft in fallback_texts:
-            for code in _canon.classify_title_subject_categories(ft):
-                if code not in seen_fb:
-                    seen_fb.add(code)
-                    fb_cats.append(code)
+        for code in _canon.classify_title_subject_categories(masked_cat_title):
+            if code not in seen_fb:
+                seen_fb.add(code)
+                title_fb_cats.append(code)
+        fb_cats: list[str] = list(title_fb_cats)
+        if not fb_cats:
+            fallback_items: list[str] = []
+            for lot in fact.get("lots") or ():
+                if not isinstance(lot, dict):
+                    continue
+                for it in lot.get("items") or ():
+                    if isinstance(it, dict) and (nm := _text_value(it.get("name"))):
+                        fallback_items.append(nm)
+                for br in lot.get("bid_results") or ():
+                    if isinstance(br, dict):
+                        for ai in br.get("awarded_items") or ():
+                            if isinstance(ai, dict) and (nm := _text_value(ai.get("name"))):
+                                fallback_items.append(nm)
+                for win in lot.get("winners") or ():
+                    if isinstance(win, dict):
+                        for ai in win.get("awarded_items") or ():
+                            if isinstance(ai, dict) and (nm := _text_value(ai.get("name"))):
+                                fallback_items.append(nm)
+            if isinstance(contract, dict):
+                for ci in contract.get("items") or ():
+                    if isinstance(ci, dict) and (nm := _text_value(ci.get("name"))):
+                        fallback_items.append(nm)
+            for ft in fallback_items:
+                for code in _canon.classify_title_subject_categories(ft):
+                    if code not in seen_fb:
+                        seen_fb.add(code)
+                        fb_cats.append(code)
+            if (
+                "medical_equipment" in fb_cats
+                and "medical_consumables" in fb_cats
+                and re.search(r"(?:设备采购|医疗设备|检验设备|仪器)", title_str)
+                and not re.search(r"(?:耗材|试剂|敷料|耗品)", title_str)
+            ):
+                fb_cats = [c for c in fb_cats if c != "medical_consumables"]
         if not fb_cats:
             _MED_BRANDS = frozenset({"迈瑞", "联影", "GE医疗", "西门子医疗", "飞利浦医疗", "美敦力", "迈克生物", "新产业", "迪瑞", "卡尔史托斯"})
             probe_brands, _ = collect_canonical_brands_from_parts(
@@ -1334,7 +1356,6 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
             notice_rich_bytes += size
         return fitted
 
-    org_mask_names = _collect_brand_mask_orgs(fact)
     is_medical = "medical_equipment" in categories or "medical_consumables" in categories
     masked_title = _mask_org_names(title_str, org_mask_names)
     if masked_title.strip():

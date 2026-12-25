@@ -535,3 +535,58 @@ def test_law07_superset_failure_law08_budget_cell_lot_and_law06_classify():
         {"fid": "n2", "sid": "hebei-ccgp", "nt": "amendment", "pc": "HBCT-260303-006", "bn": "", "t": "石家庄铁路职业技术学院图书馆智能设备采购项目", "pub": "2026-12-02T00:00:00Z"},
     ])
     assert len(p_missing_buyer) == 2
+
+
+def test_stage_e21_law08_envelope_and_orphan_fallbacks():
+    red = ProjectLedgerReducer()
+
+    # LAW-08 (pcl_01MANN1CPJ8HWB40J6T850FSBR): two tender notices covering 1+2+3+4 and 5+6+7+8
+    # must NEVER emit overlapping is_budget_active atoms (no 1+2+3+4 + lot_exact 1).
+    r_env = red.reduce("pcl_e21_env", [
+        {"fid": "t1", "sid": "hebei-ccgp", "nt": "tender", "t": "试剂耗材项目（一标段、二标段、三标段、四标段）招标公告", "pub": "2026-11-01T00:00:00Z",
+         "lots": [{"k": "1", "b": "4154500"}]},
+        {"fid": "t2", "sid": "hebei-ccgp", "nt": "tender", "t": "试剂耗材项目（五标段、六标段、七标段、八标段）招标公告", "pub": "2026-11-01T01:00:00Z",
+         "lots": [{"k": "1", "b": "3355600"}]},
+    ])
+    raw_env = [
+        {"line_id": "awl_e1", "fact_id": "t1", "source_id": "hebei-ccgp", "notice_type": "tender", "stage": "tender", "lot_key_norm": "1", "budget_cny": Decimal("4154500"), "is_content_dup": False, "published_at": "2026-11-01T00:00:00Z"},
+        {"line_id": "awl_e2", "fact_id": "t2", "source_id": "hebei-ccgp", "notice_type": "tender", "stage": "tender", "lot_key_norm": "1", "budget_cny": Decimal("3355600"), "is_content_dup": False, "published_at": "2026-11-01T01:00:00Z"},
+    ]
+    out_env = apply_reduced_project_to_award_lines(r_env, raw_env)
+    b_active = [x for x in out_env if x["is_budget_active"]]
+    seen_atoms: set[str] = set()
+    for row in b_active:
+        atoms = set(str(row["lot_key_norm"]).split("+"))
+        assert atoms.isdisjoint(seen_atoms), f"Overlapping budget atoms: {b_active}"
+        seen_atoms.update(atoms)
+
+    # INV-07: winnerless/unpriced awarded and shortlisted clusters retain 1 is_project_active row per lot.
+    r_aw_empty = red.reduce("pcl_e21_aw_empty", [
+        {"fid": "aw1", "sid": "national-public-resources", "nt": "award", "t": "（二期）施工评标结果公示", "pub": "2026-12-01T00:00:00Z",
+         "lots": [{"k": "1"}]},
+    ])
+    raw_aw_empty = [
+        {"line_id": "awl_a1", "fact_id": "aw1", "source_id": "national-public-resources", "notice_type": "award", "stage": "award", "lot_key_norm": "1", "is_content_dup": False, "published_at": "2026-12-01T00:00:00Z"},
+    ]
+    out_aw_empty = apply_reduced_project_to_award_lines(r_aw_empty, raw_aw_empty)
+    assert sum(1 for x in out_aw_empty if x["is_project_active"]) == 1
+
+    # INV-07: amended cluster whose only rows are candidate lines still retains active row.
+    r_am = red.reduce("pcl_e21_am_cand", [
+        {"fid": "am1", "sid": "guangxi-ggzy", "nt": "amendment", "t": "某工程中标候选人公示更正公告", "pub": "2026-12-02T00:00:00Z",
+         "lots": [{"k": "1"}]},
+    ])
+    raw_am = [
+        {"line_id": "awl_c1", "fact_id": "am1", "source_id": "guangxi-ggzy", "notice_type": "amendment", "stage": "candidate", "lot_key_norm": "1", "is_content_dup": False, "published_at": "2026-12-02T00:00:00Z"},
+    ]
+    out_am = apply_reduced_project_to_award_lines(r_am, raw_am)
+    assert sum(1 for x in out_am if x["is_project_active"]) == 1
+
+    # Project category inheritance guard: disjoint sub-lot must NOT inherit security_weak_current from sibling lot.
+    from miaoqia.domain_intelligence.application.projects import _filtered_member_inherited_categories
+    inherited = _filtered_member_inherited_categories(
+        {"title": {"value": "河北省塞罕坝机械林场等省属现代化国有林场装备建设项目（资源管护）割灌割草机械标段废标公告"}},
+        ["security_weak_current"],
+        {"security_weak_current": ["河北省塞罕坝机械林场等省属现代化国有林场装备建设项目（资源管护）视频监控标段招标公告"]},
+    )
+    assert inherited == []

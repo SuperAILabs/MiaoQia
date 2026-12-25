@@ -3511,6 +3511,56 @@ def _has_any_prior_link_row(conn, notice_id: str, version: int) -> bool:
     """), {"n": notice_id, "v": version}).scalar_one())
 
 
+_SENSITIVE_INHERIT_CATEGORIES = frozenset({
+    "security_weak_current",
+    "medical_consumables",
+    "medical_equipment",
+    "it_software",
+})
+_NAMED_SUBLOT_SUBJECT_RE = re.compile(
+    r"([一-龥A-Za-z]{2,14})(?:标段|标包|分包|包件)(?![一-龥])"
+)
+_GENERIC_SUBLOT_LABELS = frozenset({
+    "第", "本项目", "该", "本", "采购", "招标", "中标", "成交", "全部", "所有", "对应", "其他", "综合",
+})
+
+
+def _extract_named_sublot_subject(title: str) -> str | None:
+    if not title:
+        return None
+    m = _NAMED_SUBLOT_SUBJECT_RE.search(title)
+    if not m:
+        return None
+    subj = m.group(1).strip()
+    if len(subj) < 2 or subj in _GENERIC_SUBLOT_LABELS:
+        return None
+    return subj
+
+
+def _filtered_member_inherited_categories(
+    mem: dict,
+    proj_union_cats: list[str],
+    donor_titles_by_cat: dict[str, list[str]],
+) -> list[str]:
+    if not proj_union_cats:
+        return []
+    m_title = ""
+    if isinstance(mem.get("title"), dict):
+        m_title = str(mem["title"].get("value") or "").strip()
+    m_pcat = _member_norm_proc_cat(mem)
+    m_subj = _extract_named_sublot_subject(m_title)
+    candidates: list[str] = []
+    for cat in proj_union_cats:
+        if cat in _SENSITIVE_INHERIT_CATEGORIES and m_subj:
+            donor_titles = donor_titles_by_cat.get(cat) or ()
+            if donor_titles and all(m_subj not in dt for dt in donor_titles):
+                continue
+        candidates.append(cat)
+    if not candidates:
+        return []
+    return _canon.filter_blocked_categories(candidates, m_title, procurement_category=m_pcat)
+
+
 def _sync_notices_current_project(
     conn,
     project_id: str,
@@ -3524,11 +3574,21 @@ def _sync_notices_current_project(
     from ..domain.notice_projection import collapsed_project_notice_count, extract_search_metadata_fields
     notice_cnt = collapsed_project_notice_count(members) if members else len(notice_ids)
     proj_union_cats: list[str] = []
+    donor_titles_by_cat: dict[str, list[str]] = {}
+    member_by_id: dict[str, dict] = {}
     if members:
         cat_set: set[str] = set()
         for mem in members:
-            if isinstance(mem, dict):
-                cat_set.update(extract_search_metadata_fields(mem).get("categories") or ())
+            if not isinstance(mem, dict):
+                continue
+            mid = str(mem.get("id") or "")
+            if mid:
+                member_by_id[mid] = mem
+            m_title = str((mem.get("title") or {}).get("value") or "").strip() if isinstance(mem.get("title"), dict) else ""
+            for cat in extract_search_metadata_fields(mem).get("categories") or ():
+                cat_set.add(cat)
+                if m_title:
+                    donor_titles_by_cat.setdefault(cat, []).append(m_title)
         proj_union_cats = sorted(cat_set)
     proj_region = resolve_cluster_finer_region(project, members or ())
     finer_proj_region = (
@@ -3546,11 +3606,6 @@ def _sync_notices_current_project(
             SET project_id = :pid,
                 project_stage = :stage,
                 project_notice_count = :cnt,
-                categories = CASE
-                    WHEN cardinality(categories) = 0 AND cardinality(CAST(:pcats AS text[])) > 0
-                    THEN CAST(:pcats AS text[])
-                    ELSE categories
-                END,
                 region_code = CASE
                     WHEN CAST(:preg AS text) IS NOT NULL
                          AND region_code IS NOT NULL
@@ -3563,8 +3618,24 @@ def _sync_notices_current_project(
                 END
             WHERE fact_id = ANY(:ids)
         """),
-        {"pid": project_id, "stage": project["stage"], "cnt": notice_cnt, "ids": notice_ids, "preg": finer_proj_region, "pcats": proj_union_cats},
+        {"pid": project_id, "stage": project["stage"], "cnt": notice_cnt, "ids": notice_ids, "preg": finer_proj_region},
     )
+    if proj_union_cats and member_by_id:
+        for fid in notice_ids:
+            mem = member_by_id.get(str(fid))
+            if mem is None:
+                continue
+            inherited = _filtered_member_inherited_categories(mem, proj_union_cats, donor_titles_by_cat)
+            if inherited:
+                conn.execute(
+                    text("""
+                        UPDATE dom_proc_notices_current
+                        SET categories = CAST(:pcats AS text[])
+                        WHERE fact_id = :fid
+                          AND cardinality(categories) = 0
+                    """),
+                    {"fid": fid, "pcats": inherited},
+                )
     AwardLineProjectSyncService.sync_project_metadata_for_notices(
         conn,
         notice_ids=notice_ids,

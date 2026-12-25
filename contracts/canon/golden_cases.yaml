@@ -452,6 +452,19 @@ org_clean:
   - {id: oc_217, op: is_valid_org, raw: "中建三局", expected: true}
   - {id: oc_218, op: is_valid_org, raw: "迈瑞生物医疗电子股份有限公司", expected: true}
   - {id: oc_219, op: is_valid_org, raw: "深圳迈瑞", uscc: "914403007084678371", expected: true}
+  - {id: oc_220, op: is_valid_org, raw: "河北省林业和草原局机关", expected: true}
+  - {id: oc_221, op: is_valid_org, raw: "秦皇岛市卫生健康委员会本级", expected: true}
+  - {id: oc_222, op: is_valid_org, raw: "某某市财政局(本级)", expected: true}
+  - {id: oc_223, op: is_valid_org, raw: "某某市财政局（本级）", expected: true}
+  - {id: oc_224, op: is_valid_org, raw: "某某会计师事务所(普通合伙)", expected: true}
+  - {id: oc_225, op: is_valid_org, raw: "某某投资管理中心（有限合伙）", expected: true}
+  - {id: oc_226, op: is_valid_org, raw: "某某花木场", expected: true}
+  - {id: oc_227, op: is_valid_org, raw: "某某园艺场", expected: true}
+  - {id: oc_228, op: is_valid_org, raw: "塞罕坝机械林场", expected: true}
+  - {id: oc_229, op: is_valid_org, raw: "某某建设有", expected: false}
+  - {id: oc_230, op: is_valid_org, raw: "某某股份有", expected: false}
+  - {id: oc_231, op: is_valid_org, raw: "某某科技有限", expected: false}
+  - {id: oc_232, op: is_valid_org, raw: "有限合伙", expected: false}
 
 taxonomy:
   - {id: tx_001, op: notice_type, raw: "中标结果公告", expected: "award"}
@@ -612,3 +625,15 @@ taxonomy:
   - {id: tx_155, op: classify_title, title: "某公安医院体外诊断试剂采购项目", expected: ["medical_consumables"]}
   - {id: tx_156, op: classify_title, title: "深圳市宝安区空海医院自动发药系统等医疗设备采购项目中标（成交）结果公告", expected: ["medical_equipment"]}
   - {id: tx_157, op: classify_title, title: "某医院X射线机采购项目", expected: ["medical_equipment"]}
+  - {id: tx_158, op: classify_title, title: "[公开]北京石油化工学院2026年医药化工和智能制造专业群设备更新项目-医用材料高温分子量测试系统中标公告", expected: []}
+  - {id: tx_159, op: classify_title, title: "新疆维吾尔自治区维吾尔医医院尿液分析仪相关检验试剂及辅助耗材采购项目中标结果公告", expected: ["medical_consumables"]}
+  - {id: tx_160, op: classify_title, title: "蚌埠医科大学第一附属医院过滤器耗材采购及安装服务项目公开招标公告", expected: []}
+  - {id: tx_161, op: classify_title, title: "2026年儿童营养包和叶酸采购项目-2包中标公告", expected: []}
+  - {id: tx_162, op: classify_title, title: "[公开]北京市属医院2026年医用设备集中带量采购体外诊断与辅助设备组（第三批）手术显微镜4等、飞秒激光治疗系统中标公告", expected: ["medical_equipment"]}
+  - {id: tx_163, op: classify_title, title: "杭州市萧山区卫健局全民健康信息平台及医疗耗材监管平台深化XC替代（2026年）中标结果公告", expected: ["it_software"]}
+  - {id: tx_164, op: classify_title, title: "2027-2029年度医用气体采购项目中标结果公告", expected: []}
+  - {id: tx_165, op: classify_title, title: "长沙市食品药品检验所2027年实验室试剂耗材供应商采购项目（实验气体和相关耗材）公开招标公告", expected: []}
+  - {id: tx_166, op: classify_title, title: "银川市第一人民医院14家社区卫生服务中心中草药采购项目中标公告", expected: []}
+  - {id: tx_167, op: classify_title, title: "江苏省金鑫安防设备有限公司厂区地块生态修复工程成交公告", expected: ["water_conservancy_agriculture"]}
+  - {id: tx_168, op: classify_title, title: "浙江安防职业技术学院2027年学校医疗保障、教工食堂服务项目公开招标公告", expected: []}
+  - {id: tx_169, op: classify_title, title: "中国电信保山分公司2026年腾冲某卫生应急指挥培训系统及弱电网络安全系统集成项目询比公告", expected: ["it_software", "electrical_power"]}

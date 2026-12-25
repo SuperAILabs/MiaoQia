@@ -1227,6 +1227,33 @@ func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat stri
 			survivingOther = append(survivingOther, c)
 		}
 	}
+	// Pass 2: capital-equipment precedence over accessory/catalog consumables bleed when title explicitly
+	// signals medical_equipment without naming medical_consumables.
+	hasMedEq := false
+	hasMedCon := false
+	for _, c := range pass1 {
+		if c == "medical_equipment" {
+			hasMedEq = true
+		} else if c == "medical_consumables" {
+			hasMedCon = true
+		}
+	}
+	if hasMedEq && hasMedCon && !IsBlockedMedicalTitle(title, "") &&
+		MatchesPositiveSubject("medical_equipment", masked) &&
+		!MatchesPositiveSubject("medical_consumables", masked) {
+		filtered := make([]string, 0, len(pass1)-1)
+		surv := make([]string, 0, len(survivingOther))
+		for _, c := range pass1 {
+			if c != "medical_consumables" {
+				filtered = append(filtered, c)
+				if c != "it_software" {
+					surv = append(surv, c)
+				}
+			}
+		}
+		pass1 = filtered
+		survivingOther = surv
+	}
 	if !hasIT {
 		return pass1
 	}

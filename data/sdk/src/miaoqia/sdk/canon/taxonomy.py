@@ -855,7 +855,20 @@ def filter_blocked_categories(
                 continue
         out.append(c)
 
-    # Pass 2: filter it_software with visibility into surviving non-IT primary categories.
+    # Pass 2: capital-equipment precedence over accessory/catalog consumables bleed when title explicitly
+    # signals medical_equipment without naming medical_consumables.
+    if "medical_equipment" in out and "medical_consumables" in out:
+        med_eq_spec = _compiled().spec_by_code.get("medical_equipment")
+        med_con_spec = _compiled().spec_by_code.get("medical_consumables")
+        if (
+            med_eq_spec is not None
+            and not is_blocked_medical_title(t)
+            and _matches_positive(med_eq_spec, masked)
+            and (med_con_spec is None or not _matches_positive(med_con_spec, masked))
+        ):
+            out = [c for c in out if c != "medical_consumables"]
+
+    # Pass 3: filter it_software with visibility into surviving non-IT primary categories.
     if "it_software" in out:
         surviving_other = [c for c in out if c != "it_software"]
         if not _is_allowed_it_software_category(t, t_work, procurement_category, surviving_other):
