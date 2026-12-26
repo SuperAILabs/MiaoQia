@@ -705,6 +705,69 @@ def test_shared_he_buyer_witness() -> None:
     assert _shared_he_buyer_witness(row_a, [{"code_high_entropy": True, "code_norm": "SHORT1", "buyer_equiv_key": "name:某投资公司"}]) is False
 
 
+def test_stage_f4_sku_word_boundary_and_consortium_lead_budget() -> None:
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.domain_intelligence.domain.line_activity_policies import (
+        ConsortiumShareConservationPolicy,
+        LineActivityContext,
+    )
+
+    # 1. CT and 磁共振 must NOT emit ILIKE for short ASCII acronyms (preserves word boundary)
+    sql_ct, params_ct = Queries._build_award_item_where(query="CT")
+    assert "ILIKE :q_syn_0" in sql_ct and params_ct["q_syn_0"] == "%计算机断层%"
+    assert "q_syn_1" not in params_ct
+    assert "~* :q_re" in sql_ct
+
+    sql_mri_zh, params_mri_zh = Queries._build_award_item_where(query="磁共振")
+    assert "q_syn_0" in params_mri_zh and "[^A-Za-z0-9_-]" in params_mri_zh["q_syn_0"]
+    assert "~* :q_syn_0" in sql_mri_zh
+    assert "ILIKE :q_syn_0" not in sql_mri_zh
+
+    # 2. ConsortiumShareConservationPolicy migrates budget/max_price to sole lead & clears non-leads
+    rows = [
+        {
+            "line_id": "awl_1", "fact_id": "ntc_1", "source_id": "s", "notice_type": "award",
+            "stage": "award", "lot_key_norm": "1", "winner_name": "牵头方", "is_lead": True,
+            "is_project_active": True, "is_content_dup": False, "consortium_size": 2,
+            "allocation_method": "consortium_pro_rata", "budget_cny": None, "max_price_cny": None,
+            "lot_amount_cny": Decimal("2000000"), "full_lot_award_cny": Decimal("2000000"),
+            "pro_rata_amount_cny": Decimal("1000000"),
+        },
+        {
+            "line_id": "awl_2", "fact_id": "ntc_1", "source_id": "s", "notice_type": "award",
+            "stage": "award", "lot_key_norm": "1", "winner_name": "成员方", "is_lead": False,
+            "is_project_active": True, "is_content_dup": False, "consortium_size": 2,
+            "allocation_method": "consortium_pro_rata", "budget_cny": Decimal("2000000"),
+            "max_price_cny": Decimal("1900000"), "lot_amount_cny": Decimal("2000000"),
+            "full_lot_award_cny": Decimal("2000000"), "pro_rata_amount_cny": Decimal("1000000"),
+        },
+    ]
+    ctx = LineActivityContext(
+        reduced=None,
+        out=rows,
+        excluded_sources=frozenset(),
+        reopened_stage=None,
+        cluster_uscc_map={},
+        canonical_db_lot_key=lambda k: str(k or "1"),
+        row_winner_key_fn=lambda r, _u=None: str(r.get("winner_name") or ""),
+        row_winner_norm_name_fn=lambda r: str(r.get("winner_name") or ""),
+        row_has_valid_amount_fn=lambda r, *_ks: None,
+        split_dec_fn=lambda d, n: [d / n] * n,
+        projection_rule_ver="test",
+    )
+    ctx.usable_idxs = [0, 1]
+    ctx.by_fid["ntc_1"] = [0, 1]
+    ctx.activated_idxs = {0, 1}
+    ConsortiumShareConservationPolicy().apply(ctx)
+    lead = next(r for r in ctx.out if r["is_lead"])
+    non_lead = next(r for r in ctx.out if not r["is_lead"])
+    assert lead["budget_cny"] == Decimal("2000000")
+    assert lead["max_price_cny"] == Decimal("1900000")
+    assert non_lead["budget_cny"] is None
+    assert non_lead["max_price_cny"] is None
+
+
+
 
 
 

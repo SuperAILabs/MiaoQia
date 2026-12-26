@@ -618,6 +618,7 @@ class ConsortiumShareConservationPolicy:
             ),
         )
         csz_norm = len(idxs)
+        lead_row = ctx.out[lead_i]
         for i in idxs:
             row = ctx.out[i]
             row["consortium_size"] = csz_norm
@@ -626,6 +627,11 @@ class ConsortiumShareConservationPolicy:
                 row["is_lead"] = True
                 row["winner_role"] = "supplier" if str(row.get("stage") or "") == "contract" else "winner"
             else:
+                for bkey in ("budget_cny", "max_price_cny"):
+                    if row.get(bkey) is not None:
+                        if lead_row.get(bkey) is None:
+                            lead_row[bkey] = row[bkey]
+                        row[bkey] = None
                 row["is_lead"] = False
                 row["winner_role"] = "consortium_member"
 
