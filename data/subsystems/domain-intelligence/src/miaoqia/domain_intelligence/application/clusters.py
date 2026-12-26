@@ -2484,20 +2484,9 @@ def reconcile_cluster_single_project(
                     source_id=rmeta.get("notice_source_id"),
                     rights_tags=tuple(rmeta.get("rights_tags") or ()),
                 )
-            active_project = target_prev
-            written = None
-            if rev is not None and selected is not None:
-                written = _write_project(
-                    conn, rev, selected, target_pid, all_members, target_prev,
-                    target_proj_row.source_id, target_proj_row.source_key,
-                )
-                if written is not None:
-                    active_project = written
-            if written is not None:
-                _sync_notices_current_project(conn, target_pid, active_project, members=all_members)
-            else:
-                # Never repoint notices or retract loser projects without rewriting target_pid's
-                # pp_* body / notice_refs / lots, which would create a desynced timeline.
+            if rev is None or selected is None:
+                # Never repoint notices or retract loser projects without a valid revision/member
+                # to reconcile target_pid's pp_* body / notice_refs / lots.
                 log.warning(
                     "reconcile_multi_project_cluster: skipping target_pid=%s (cluster=%s) because revision was unavailable",
                     target_pid,
@@ -2510,6 +2499,34 @@ def reconcile_cluster_single_project(
                     "retracted_project_ids": [],
                     "moved_notices": 0,
                 }
+            active_project = target_prev
+            written = _write_project(
+                conn, rev, selected, target_pid, all_members, target_prev,
+                target_proj_row.source_id, target_proj_row.source_key,
+            )
+            if written is not None:
+                active_project = written
+            _sync_notices_current_project(conn, target_pid, active_project, members=all_members)
+            active_nids = set(active_project.get("notice_ids") or ())
+            excluded_member_fids = [fid for fid in sorted(seen_mids) if fid not in active_nids]
+            if excluded_member_fids:
+                conn.execute(
+                    text("""
+                        UPDATE dom_proc_notices_current
+                        SET project_id = :tpid,
+                            project_stage = COALESCE(CAST(:stage AS text), project_stage)
+                        WHERE fact_id = ANY(:fids)
+                          AND (
+                              project_id IS DISTINCT FROM :tpid
+                              OR (CAST(:stage AS text) IS NOT NULL AND project_stage IS DISTINCT FROM CAST(:stage AS text))
+                          )
+                    """),
+                    {
+                        "tpid": target_pid,
+                        "stage": active_project.get("stage") if isinstance(active_project, dict) else None,
+                        "fids": excluded_member_fids,
+                    },
+                )
             retracted_pids: list[str] = []
             for loser_pid in ordered_pids[1:]:
                 if retract_or_shrink_project(conn, loser_pid, reason_code="project_consolidated") == "retracted":

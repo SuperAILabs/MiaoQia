@@ -444,3 +444,144 @@ def test_w3a_reconcile_cluster_single_project_and_atomic_sibling_stage_sync(pg_f
         ).scalars().all()
         assert active_rows == [fid_h1]
     dom_db.close()
+
+
+def test_w3a_reconcile_mixed_active_and_staged_cluster_idempotent_target_write(pg_factory, monkeypatch):
+    from types import SimpleNamespace
+    from miaoqia.domain_intelligence.application import projects as pr
+
+    monkeypatch.setattr(pr, "load_default_excluded_sources", lambda: frozenset({"shanxi-prec"}))
+    dsns = pg_factory()
+    db.migrate(dsns["owner"], DOM_MIGRATIONS)
+    dom_db = db.Database(dsns["owner"])
+
+    t0 = datetime(2026, 12, 8, 1, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 12, 9, 1, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 25, 1, 0, tzinfo=timezone.utc)
+    fid_staged_existing = "ntc_01W3A0000000000000000000M0"
+    fid_active = "ntc_01W3A0000000000000000000M1"
+    fid_staged = "ntc_01W3A0000000000000000000M2"
+    pp_target = "pp_01W3A0000000000000000000MT"
+    pp_loser = "pp_01W3A0000000000000000000M9"
+
+    with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+        f_staged_existing = _insert_notice_fixture(
+            conn,
+            fact_id=fid_staged_existing,
+            source_id="shanxi-prec",
+            source_key="k-m0",
+            project_id=pp_target,
+            project_code="SX-2026-W3A99001",
+            title="某市学校消防设施专项整治项目施工延期公告",
+            buyer_name="某市教育体育局",
+            buyer_uscc="91141000MA0M9XED01",
+            notice_type="amendment",
+            project_stage="candidate_published",
+            pub_at=t0,
+        )
+        f_active = _insert_notice_fixture(
+            conn,
+            fact_id=fid_active,
+            source_id="national-public-resources",
+            source_key="k-m1",
+            project_id=pp_target,
+            project_code="SX-2026-W3A99001",
+            title="某市学校消防设施专项整治项目施工中标候选人公示",
+            buyer_name="某市教育体育局",
+            buyer_uscc="91141000MA0M9XED01",
+            notice_type="candidate",
+            project_stage="candidate_published",
+            pub_at=t2,
+        )
+        # Ensure pp_target starts in the exact synthesized state produced by _write_project([active]).
+        rev_active = SimpleNamespace(
+            id=f"exr_{fid_active[4:]}",
+            pack_id="INF-PROC",
+            snapshot_ref=f"snp_{fid_active[4:]}",
+            observed_at=t2,
+            published_on=None,
+            source_id="national-public-resources",
+            rights_tags=("public:national-public-resources",),
+        )
+        written_target = pr._write_project(
+            conn,
+            rev_active,
+            f_active,
+            pp_target,
+            [f_active],
+            None,
+            "national-public-resources",
+            f"proj:{pp_target}",
+        )
+        assert written_target is not None
+        assert written_target["stage"] == "candidate_published"
+        target_v_before = int(
+            conn.execute(text("SELECT current_version FROM dom_facts WHERE id = :p"), {"p": pp_target}).scalar_one()
+        )
+        res_active = cluster_notice(
+            conn, f_active, source_id="national-public-resources", source_key="k-m1", project_id=pp_target
+        )
+        cid = res_active["cluster_id"]
+        res_staged_existing = cluster_notice(
+            conn, f_staged_existing, source_id="shanxi-prec", source_key="k-m0", project_id=pp_target
+        )
+        assert res_staged_existing["cluster_id"] == cid
+
+        _insert_project_fixture(conn, project_id=pp_loser, title="某市学校消防设施专项整治项目施工", ts=t1)
+        f_staged = _insert_notice_fixture(
+            conn,
+            fact_id=fid_staged,
+            source_id="shanxi-prec",
+            source_key="k-m2",
+            project_id=pp_loser,
+            project_code="SX-2026-W3A99001",
+            title="某市学校消防设施专项整治项目施工招标控制价公示",
+            buyer_name="某市教育体育局",
+            buyer_uscc="91141000MA0M9XED01",
+            notice_type="price_limit",
+            project_stage="announced",
+            pub_at=t1,
+        )
+        res_staged = cluster_notice(
+            conn, f_staged, source_id="shanxi-prec", source_key="k-m2", project_id=pp_loser
+        )
+        assert res_staged["cluster_id"] == cid
+
+        unify_out = reconcile_cluster_single_project(conn, cluster_id=cid)
+        assert unify_out["action"] == "unified"
+        assert unify_out["target_project_id"] == pp_target
+        assert pp_loser in unify_out["retracted_project_ids"]
+
+        retr_reason = conn.execute(
+            text("SELECT reason_code FROM dom_fact_retractions WHERE fact_id = :p"),
+            {"p": pp_loser},
+        ).scalar_one_or_none()
+        assert retr_reason == "project_consolidated"
+
+        target_row = conn.execute(
+            text("""
+                SELECT df.current_version, dv.rights_tags
+                FROM dom_facts df
+                JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                WHERE df.id = :p
+            """),
+            {"p": pp_target},
+        ).mappings().one()
+        assert int(target_row["current_version"]) == target_v_before
+        assert list(target_row["rights_tags"]) == ["public:national-public-resources"]
+
+        cur_rows = conn.execute(
+            text("""
+                SELECT fact_id, project_id, project_stage
+                FROM dom_proc_notices_current
+                WHERE fact_id = ANY(:fids)
+                ORDER BY fact_id
+            """),
+            {"fids": [fid_staged_existing, fid_active, fid_staged]},
+        ).mappings().all()
+        assert [dict(r) for r in cur_rows] == [
+            {"fact_id": fid_staged_existing, "project_id": pp_target, "project_stage": "candidate_published"},
+            {"fact_id": fid_active, "project_id": pp_target, "project_stage": "candidate_published"},
+            {"fact_id": fid_staged, "project_id": pp_target, "project_stage": "candidate_published"},
+        ]
+    dom_db.close()
