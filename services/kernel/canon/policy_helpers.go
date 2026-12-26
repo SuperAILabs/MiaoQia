@@ -628,6 +628,47 @@ func FilterOEMSingleWinnerBrands(brands, winnerNames, awardedItemBrands []string
 	return append([]string(nil), soleOEM...)
 }
 
+var (
+	nonAwardRejectionCues = []string{
+		"未入围",
+		"未中标",
+		"未成交",
+		"否决投标",
+		"被否决",
+		"无效投标",
+		"无效标",
+		"不合格投标",
+		"资格审查未通过",
+		"评审未通过",
+	}
+	combinedAwardAndRejectionCues = []string{
+		"中标结果及未中标",
+		"中标及未中标",
+		"入围及未入围",
+		"中标候选人及未入围",
+		"成交及未成交",
+	}
+)
+
+// IsNonAwardRejectionTitle returns true when a notice title reports only rejected/disqualified/unshortlisted bidders.
+func IsNonAwardRejectionTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return false
+	}
+	for _, cue := range combinedAwardAndRejectionCues {
+		if strings.Contains(t, cue) {
+			return false
+		}
+	}
+	for _, cue := range nonAwardRejectionCues {
+		if strings.Contains(t, cue) {
+			return true
+		}
+	}
+	return strings.Contains(t, "淘汰") && (strings.Contains(t, "公示") || strings.Contains(t, "公告"))
+}
+
 func sliceRunes(s string, start, maxRunes int) string {
 	if start > 0 {
 		i := 0

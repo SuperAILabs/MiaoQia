@@ -3335,6 +3335,39 @@ class Queries:
                                   AND abl.is_project_active = true
                                   AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
                                   AND abl.source_id = ANY(:sources)
+                            ) OR EXISTS(
+                                SELECT 1 FROM dom_award_item_quotes q
+                                WHERE q.winner_org_id = ANY(CAST(:oids AS text[]))
+                                  AND q.brand_canonical IS NOT NULL AND q.brand_canonical <> ''
+                                  AND q.is_project_active = true
+                                  AND NOT q.is_content_dup
+                                  AND q.source_id = ANY(:sources)
+                            ) OR EXISTS(
+                                SELECT 1
+                                FROM dom_award_lines w
+                                WHERE w.winner_org_id = ANY(CAST(:oids AS text[]))
+                                  AND w.is_project_active = true
+                                  AND NOT w.is_content_dup
+                                  AND (w.stage IN ('award', 'contract') OR w.notice_type = 'single_source')
+                                  AND w.source_id = ANY(:sources)
+                                  AND w.cluster_id IS NOT NULL
+                                  AND (
+                                      EXISTS(
+                                          SELECT 1 FROM dom_award_brand_lines abl2
+                                          WHERE abl2.cluster_id = w.cluster_id
+                                            AND abl2.stage IN ('tender', 'candidate', 'award', 'contract')
+                                            AND (abl2.is_stage_active = true OR abl2.is_project_active = true)
+                                            AND abl2.source_id = ANY(:sources)
+                                      )
+                                      OR EXISTS(
+                                          SELECT 1 FROM dom_award_item_quotes q2
+                                          WHERE q2.cluster_id = w.cluster_id
+                                            AND q2.brand_canonical IS NOT NULL AND q2.brand_canonical <> ''
+                                            AND q2.is_project_active = true
+                                            AND NOT q2.is_content_dup
+                                            AND q2.source_id = ANY(:sources)
+                                      )
+                                  )
                             )) AS has_abl_brand,
                             (SELECT max(recorded_at) FROM filtered) AS latest_recorded_at,
                             (SELECT winner_evidence_ref FROM uscc_cand) AS uscc_winner_ev,

@@ -857,6 +857,11 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 	normalizeNoticeTemporalFields(f.raw, notice, f.temporal)
 	if rawLots, ok := notice["lots"].([]any); ok {
 		title := dpTextVal(f.raw["title"])
+		ntCur, _ := notice["notice_type"].(string)
+		isRejNotice := (ntCur == "award" || ntCur == "contract") && canon.IsNonAwardRejectionTitle(title)
+		if isRejNotice {
+			delete(notice, "award_amount")
+		}
 		procCat, _ := f.raw["procurement_category"].(string)
 		noticeAw, _ := f.raw["award_amount"].(map[string]any)
 		var awardPrices []map[string]any
@@ -867,36 +872,49 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 		for _, l := range rawLots {
 			if lot, okLot := l.(map[string]any); okLot {
 				nl := normalizeLotBiddersWithContext(lot, title, procCat, len(rawLots), noticeAw)
-				lotWins, lotCands := collectNoticeLotWinnersForSummary(f.raw, nl, len(rawLots), &awardPrices, seenWP)
-				needClone := false
-				if _, hasW := nl["winners"]; !hasW && len(lotWins) > 0 {
-					needClone = true
-				}
-				if _, hasC := nl["candidates"]; !hasC && len(lotCands) > 0 {
-					needClone = true
-				}
-				if needClone {
-					cloned := make(map[string]any, len(nl)+2)
+				if isRejNotice {
+					cloned := make(map[string]any, len(nl))
 					for k, v := range nl {
+						if k == "winners" || k == "award_amount" {
+							continue
+						}
 						cloned[k] = v
 					}
-					if _, hasW := cloned["winners"]; !hasW && len(lotWins) > 0 {
-						cloned["winners"] = lotWins
-					}
-					if _, hasC := cloned["candidates"]; !hasC && len(lotCands) > 0 {
-						cloned["candidates"] = lotCands
-					}
 					nl = cloned
+				} else {
+					lotWins, lotCands := collectNoticeLotWinnersForSummary(f.raw, nl, len(rawLots), &awardPrices, seenWP)
+					needClone := false
+					if _, hasW := nl["winners"]; !hasW && len(lotWins) > 0 {
+						needClone = true
+					}
+					if _, hasC := nl["candidates"]; !hasC && len(lotCands) > 0 {
+						needClone = true
+					}
+					if needClone {
+						cloned := make(map[string]any, len(nl)+2)
+						for k, v := range nl {
+							cloned[k] = v
+						}
+						if _, hasW := cloned["winners"]; !hasW && len(lotWins) > 0 {
+							cloned["winners"] = lotWins
+						}
+						if _, hasC := cloned["candidates"]; !hasC && len(lotCands) > 0 {
+							cloned["candidates"] = lotCands
+						}
+						nl = cloned
+					}
 				}
-				if sv, okS := nl["sme_reserved"].(bool); okS && !hasTopSME {
-					topSMEVal = sv
+				if sv, okS := nl["sme_reserved"].(bool); okS {
 					hasTopSME = true
+					if sv {
+						topSMEVal = true
+					}
 				}
 				normLots = append(normLots, nl)
 			}
 		}
 		// Fallback: for contract notices lacking lot winners, surface contract.supplier.
-		if nt, _ := notice["notice_type"].(string); nt == "contract" && len(normLots) > 0 {
+		if nt, _ := notice["notice_type"].(string); nt == "contract" && !isRejNotice && len(normLots) > 0 {
 			if ctr, okC := f.raw["contract"].(map[string]any); okC {
 				if sup, okS := ctr["supplier"].(map[string]any); okS {
 					if l0, okL := normLots[0].(map[string]any); okL {

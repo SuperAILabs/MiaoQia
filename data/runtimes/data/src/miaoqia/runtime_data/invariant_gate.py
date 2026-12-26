@@ -5157,7 +5157,7 @@ def check_conservation_laws(
                 WITH active_aw AS (
                     SELECT cluster_id, fact_id, lot_key_norm, stage,
                            COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk_oid,
-                           lower(btrim(COALESCE(winner_name, ''))) AS wk_name,
+                           translate(lower(btrim(COALESCE(winner_name, ''))), '（） 　', '()') AS wk_name,
                            COALESCE(pro_rata_amount_cny, effective_amount_cny) AS amt,
                            full_lot_award_cny AS full_amt
                     FROM dom_award_lines
@@ -5200,7 +5200,7 @@ def check_conservation_laws(
                     WITH active_aw AS (
                         SELECT cluster_id, fact_id, lot_key_norm, stage,
                                COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk_oid,
-                               lower(btrim(COALESCE(winner_name, ''))) AS wk_name,
+                               translate(lower(btrim(COALESCE(winner_name, ''))), '（） 　', '()') AS wk_name,
                                COALESCE(pro_rata_amount_cny, effective_amount_cny) AS amt,
                                full_lot_award_cny AS full_amt
                         FROM dom_award_lines
@@ -5247,7 +5247,7 @@ def check_conservation_laws(
                     WITH aw AS (
                         SELECT cluster_id, fact_id, lot_key_norm,
                                COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk_oid,
-                               lower(btrim(COALESCE(winner_name, ''))) AS wk_name,
+                               translate(lower(btrim(COALESCE(winner_name, ''))), '（） 　', '()') AS wk_name,
                                COALESCE(pro_rata_amount_cny, effective_amount_cny) AS amt
                         FROM dom_award_lines
                         WHERE is_project_active = true
@@ -5276,7 +5276,7 @@ def check_conservation_laws(
             ).scalar_one()
         )
 
-        # LAW-03: Zero winner-encoded synthetic lot_key_norm ('::w:', 'A:L*:(name|uscc):', 'u:(name|uscc):') in active dom_award_lines.
+        # LAW-03: Zero winner-encoded synthetic lot_key_norm ('::w:', '::d:', '*:(name|uscc):*') in active dom_award_lines.
         law03_cnt = int(
             conn.execute(
                 text("""
@@ -5285,8 +5285,9 @@ def check_conservation_laws(
                     WHERE (is_project_active = true OR is_stage_active = true)
                       AND (
                           lot_key_norm LIKE '%::w:%'
-                          OR lot_key_norm ~ '^A:L[0-9]+:(name|uscc):'
-                          OR lot_key_norm ~ '^u:(name|uscc):'
+                          OR lot_key_norm LIKE '%::d:%'
+                          OR lot_key_norm ~* '(^|:)(name|uscc):'
+                          OR lot_key_norm ~* '^A:L[0-9]+:'
                       )
                 """)
             ).scalar_one()

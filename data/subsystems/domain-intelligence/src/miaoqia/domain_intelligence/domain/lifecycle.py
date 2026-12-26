@@ -13,6 +13,7 @@ from miaoqia.sdk.fingerprint import extract_explicit_lot_key
 from miaoqia.sdk.title_parser import is_ancillary_utility_sublot_title
 
 from .project_lots import LotKeyCanonicalizer
+from .stage_classification import DEFAULT_STAGE_CLASSIFIER, StageClassificationInput
 
 RESULT_AMEND_TITLE_RE = re.compile(r"(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告")
 _AWARD_AMEND_SUBSTRINGS: tuple[str, ...] = (
@@ -121,34 +122,15 @@ def stage_from_notice_type(
     acceptance_result: str = "",
 ) -> str:
     """Map a notice's own notice_type (+ acceptance result / result-amend title) to its canonical lifecycle stage."""
-    nt = (notice_type or "").strip()
-    if title and _canon.is_non_award_rejection_title(title) and nt in ("award", "contract"):
-        return "announced"
-    if nt == "acceptance":
-        if acceptance_result == "failed":
-            return "acceptance_failed"
-        if acceptance_result == "partial":
-            return "partially_accepted"
-        return "accepted"
-    if nt == "contract":
-        return "contracted"
-    if nt == "award":
-        return "awarded"
-    if nt == "termination":
-        return "terminated"
-    if nt == "failure":
-        return "failed"
-    if nt == "candidate":
-        return "candidate_published"
-    if nt in ("amendment", "clarification"):
-        if nt == "amendment" and title and is_award_amendment(title=title):
-            return "awarded"
-        return "amended"
-    if nt in TENDER_STAGE_TYPES:
-        return "announced"
-    if nt in ("intent", "plan", "supplier_enrollment"):
-        return "intent"
-    return "announced" if not nt else ""
+    decision = DEFAULT_STAGE_CLASSIFIER.classify(
+        StageClassificationInput(
+            notice_type=(notice_type or "").strip().lower(),
+            title=title,
+            acceptance_result=acceptance_result.strip().lower() or None,
+        ),
+        is_award_amend=lambda t, amd_stg, has_win: bool(t and is_award_amendment(title=t)),
+    )
+    return decision.lifecycle_stage
 
 
 def _instant_dt(raw: object) -> datetime | None:
@@ -236,13 +218,13 @@ def notice_timeline_sort_key(m: dict) -> tuple:
 
 def effective_member_type(m: dict) -> str | None:
     nt = m.get("notice_type")
-    t_obj = m.get("title")
-    title = str(t_obj.get("value") or "") if isinstance(t_obj, dict) else str(t_obj or "")
-    if nt in ("award", "contract") and _canon.is_non_award_rejection_title(title):
-        return "other"
-    if nt == "amendment" and is_award_amendment(m, title=title):
-        return "award"
-    return nt
+    if nt is None:
+        return None
+    decision = DEFAULT_STAGE_CLASSIFIER.classify(
+        StageClassificationInput.from_fact(m),
+        is_award_amend=lambda t, _amd_stg, _has_win: is_award_amendment(m, title=t),
+    )
+    return decision.effective_member_type if decision.effective_member_type in ("other", "award") else nt
 
 
 def selected_title_member(members) -> dict:

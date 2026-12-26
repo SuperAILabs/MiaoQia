@@ -528,6 +528,18 @@ def is_pure_guard_notice(title: str | None, quote: str = "") -> bool:
     return is_blocked_it_software_title(title, quote) and is_blocked_security_weak_current_title(title, quote)
 
 
+_PROPERTY_SERVICE_EXPLICIT_CUES: tuple[str, ...] = (
+    "物业管理",
+    "物业服务",
+    "物业综合服务",
+    "保洁服务",
+    "环卫保洁",
+    "垃圾清运",
+    "绿化保洁",
+    "园区物业",
+)
+
+
 def is_blocked_property_service_title(title: str | None, quote: str = "") -> bool:
     """Return True when title triggers property_service.negative_guards (e.g. cybersec/infosec)."""
     t = title or ""
@@ -537,6 +549,10 @@ def is_blocked_property_service_title(title: str | None, quote: str = "") -> boo
     if spec is None or not spec.neg_res:
         return False
     if not any(p.search(t) for p in spec.neg_res):
+        return False
+    if any(cue in t for cue in _PROPERTY_SERVICE_EXPLICIT_CUES) or (
+        quote and any(cue in quote for cue in _PROPERTY_SERVICE_EXPLICIT_CUES)
+    ):
         return False
     if spec.neg_override_re is not None:
         if spec.neg_override_re.search(t) or (quote and spec.neg_override_re.search(quote)):

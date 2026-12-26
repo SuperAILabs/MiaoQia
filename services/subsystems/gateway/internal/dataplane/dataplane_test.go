@@ -3910,6 +3910,72 @@ func TestEnrichSummaryDropsImplausibleContractWinnerPrice(t *testing.T) {
 	}
 }
 
+func TestStageF3ReadNoticeNonAwardRejectionAndMultiLotSMEOr(t *testing.T) {
+	f, p := setup(t)
+	ctx := user("tnt_f3")
+	nRej := "ntc_01F3REJ0000000000000000001"
+	nSME := "ntc_01F3SME0000000000000000002"
+
+	f.versions[nRej] = []map[string]any{{
+		"id": nRej, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-12-01T08:00:00Z",
+		"rights_tags": []any{"public:sichuan-ggzy"}, "classification": "public",
+		"notice_type":  "award",
+		"title":        text("某医院检验试剂采购项目未入围公示"),
+		"published_at": map[string]any{"value": "2026-12-01T08:00:00Z"},
+		"award_amount": map[string]any{"value": "1950000", "currency": "CNY"},
+		"lots": []any{map[string]any{
+			"lot_key":      "1",
+			"award_amount": map[string]any{"value": "1950000", "currency": "CNY"},
+			"bid_results": []any{
+				map[string]any{
+					"stage":     "award",
+					"is_winner": true,
+					"bidder":    map[string]any{"name_raw": "某落选供应商有限公司"},
+					"price":     map[string]any{"value": "1950000", "currency": "CNY"},
+				},
+			},
+		}},
+	}}
+	f.versions[nSME] = []map[string]any{{
+		"id": nSME, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-12-02T08:00:00Z",
+		"rights_tags": []any{"public:sichuan-ggzy"}, "classification": "public",
+		"notice_type":  "tender",
+		"title":        text("某单位双包件采购公开招标公告"),
+		"published_at": map[string]any{"value": "2026-12-02T08:00:00Z"},
+		"lots": []any{
+			map[string]any{"lot_key": "1", "sme_reserved": false},
+			map[string]any{"lot_key": "2", "sme_reserved": true},
+		},
+	}}
+
+	rejOut, err := p.ReadNotice(ctx, nRej, current)
+	if err != nil {
+		t.Fatalf("ReadNotice(nRej) failed: %v", err)
+	}
+	if _, hasAw := rejOut.Notice["award_amount"]; hasAw {
+		t.Fatalf("expected top-level award_amount stripped on 未入围公示, got %+v", rejOut.Notice["award_amount"])
+	}
+	rejLots, _ := rejOut.Notice["lots"].([]any)
+	if len(rejLots) != 1 {
+		t.Fatalf("expected 1 lot, got %+v", rejOut.Notice["lots"])
+	}
+	rl0, _ := rejLots[0].(map[string]any)
+	if _, hasW := rl0["winners"]; hasW {
+		t.Fatalf("expected winners stripped on 未入围公示 lot, got %+v", rl0["winners"])
+	}
+	if _, hasLA := rl0["award_amount"]; hasLA {
+		t.Fatalf("expected lot award_amount stripped on 未入围公示, got %+v", rl0["award_amount"])
+	}
+
+	smeOut, err := p.ReadNotice(ctx, nSME, current)
+	if err != nil {
+		t.Fatalf("ReadNotice(nSME) failed: %v", err)
+	}
+	if gotSME, ok := smeOut.Notice["sme_reserved"].(bool); !ok || !gotSME {
+		t.Fatalf("expected multi-lot sme_reserved=(false || true)==true, got %+v", smeOut.Notice["sme_reserved"])
+	}
+}
+
 
 
 

@@ -634,6 +634,17 @@ func IsPureGuardNotice(title, quote string) bool {
 	return isSpecBlockedTitle("it_software", title, quote) && isSpecBlockedTitle("security_weak_current", title, quote)
 }
 
+var propertyServiceExplicitCues = []string{
+	"物业管理",
+	"物业服务",
+	"物业综合服务",
+	"保洁服务",
+	"环卫保洁",
+	"垃圾清运",
+	"绿化保洁",
+	"园区物业",
+}
+
 // IsBlockedPropertyServiceTitle detects titles disqualified from property_service (e.g. cybersec/infosec).
 func IsBlockedPropertyServiceTitle(title string) bool {
 	ensureInit()
@@ -652,6 +663,9 @@ func IsBlockedPropertyServiceTitle(title string) bool {
 		}
 	}
 	if !negHit {
+		return false
+	}
+	if containsAnyCanonSubstr(title, propertyServiceExplicitCues) {
 		return false
 	}
 	if spec.negOverride != nil && spec.negOverride.MatchString(title) {

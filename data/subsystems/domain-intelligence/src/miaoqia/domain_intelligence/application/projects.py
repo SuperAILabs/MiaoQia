@@ -625,6 +625,22 @@ def _active_round_members_for(ordered: list[dict]) -> tuple[int, list[dict]]:
     )
 
 
+def resolve_cluster_post_award_retender_stage(eligible_facts: list[dict], cluster_id: str) -> str | None:
+    """Public application facade evaluating whether an awarded/contracted cluster has an active post-award retender."""
+    if not eligible_facts:
+        return None
+    ord_main = [
+        m for m in eligible_facts if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
+    ] or eligible_facts
+    r_idx, r_mems = _active_round_members_for(ord_main)
+    r_main = [
+        m for m in r_mems if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
+    ] or r_mems
+    merged_lots_cl, _, _ = _collect_group_project_lots(r_main, cluster_id, r_idx)
+    retender_stage = active_retender_after_award_stage(ord_main, merged_lots=merged_lots_cl)
+    return retender_stage if retender_stage in ("announced", "amended") else None
+
+
 def _prioritized_members(members: list[dict], selected: dict) -> list[dict]:
     def _key(n: dict) -> tuple[int, int, int, str]:
         is_sel = 0 if n["id"] == selected["id"] else 1

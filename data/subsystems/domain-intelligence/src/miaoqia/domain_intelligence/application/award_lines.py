@@ -15,6 +15,19 @@ from .award_item_quotes import (
     sync_body_item_quotes_for_notice,
 )
 from .source_catalog import load_default_excluded_sources as _load_default_excluded_sources
+
+
+def resolve_post_award_reopened_stage(
+    reduced_stage: str,
+    eligible_facts: list[dict],
+    cluster_id: str,
+) -> str | None:
+    """Resolve whether an awarded/contracted cluster was reopened by a post-award active retender notice."""
+    if reduced_stage not in ("awarded", "contracted") or not eligible_facts:
+        return None
+    from .projects import resolve_cluster_post_award_retender_stage
+
+    return resolve_cluster_post_award_retender_stage(eligible_facts, cluster_id)
 from ..domain.award_lines import (
     extract_award_brand_lines,
     extract_award_lines,
@@ -222,42 +235,12 @@ def recompute_cluster_award_lines(
     ledger_records = [ledger_by_fid[fid_s] for fid_s in kept_fids]
     reduced = ProjectLedgerReducer().reduce(cluster_id, ledger_records)
 
-    reopened_stage: str | None = None
     eligible_facts = [
         {**fact_content_by_fid[fid_s], "id": fid_s}
         for fid_s in kept_fids
         if fid_s in fact_content_by_fid
     ]
-    if reduced.stage in ("awarded", "contracted") and eligible_facts:
-        from ..domain.lifecycle import (
-            ACTIVE_REOPEN_TYPES,
-            active_retender_after_award_stage,
-            compute_project_stage,
-            effective_member_type,
-            member_order_dt,
-            valid_pub_dt,
-        )
-        from .projects import (
-            _active_round_members_for,
-            _collect_group_project_lots,
-            _is_pure_ancillary_title,
-        )
-
-        ord_main = [
-            m for m in eligible_facts if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
-        ] or eligible_facts
-        r_idx, r_mems = _active_round_members_for(ord_main)
-        r_main = [
-            m for m in r_mems if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
-        ] or r_mems
-        merged_lots_cl, _, _ = _collect_group_project_lots(r_main, cluster_id, r_idx)
-        cand_stage = compute_project_stage(r_main, merged_lots=merged_lots_cl, has_prior_round=(r_idx > 0))
-        if cand_stage not in ("announced", "amended"):
-            cand_stage = active_retender_after_award_stage(ord_main, merged_lots=merged_lots_cl)
-        else:
-            cand_stage = active_retender_after_award_stage(ord_main, merged_lots=merged_lots_cl)
-        if cand_stage in ("announced", "amended"):
-            reopened_stage = cand_stage
+    reopened_stage = resolve_post_award_reopened_stage(reduced.stage, eligible_facts, cluster_id)
 
     resolved = apply_reduced_project_to_award_lines(
         reduced,
