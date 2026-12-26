@@ -11,10 +11,18 @@ from miaoqia.domain_intelligence.domain.award_item_quotes import (
     build_item_quote_row,
     extract_body_item_quotes,
 )
-from miaoqia.domain_intelligence.domain.award_lines import (
-    extract_award_lines,
-    resolve_cluster_line_activity,
-)
+from miaoqia.domain_intelligence.domain.award_lines import extract_award_lines
+from pathlib import Path as _LegacyPath
+import importlib.util as _legacy_ilu
+
+def _load_legacy_resolve_cluster_line_activity():
+    _spec = _legacy_ilu.spec_from_file_location("_legacy_line_activity", _LegacyPath(__file__).resolve().parent / "_legacy_line_activity.py")
+    assert _spec is not None and _spec.loader is not None
+    _mod = _legacy_ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    return _mod.resolve_cluster_line_activity
+
+resolve_cluster_line_activity = _load_legacy_resolve_cluster_line_activity()
 from miaoqia.domain_intelligence.domain.clustering import (
     _same_he_project_sibling_lots,
     elect_cluster_representatives,

@@ -3996,6 +3996,37 @@ func TestStageF3ReadNoticeNonAwardRejectionAndMultiLotSMEOr(t *testing.T) {
 	}
 }
 
+func TestStageF45UnitRateAndMacroBudgetGuards(t *testing.T) {
+	unitPr := map[string]any{"value": "115", "currency": "CNY", "raw": "投标单价（人民币）：115（元）"}
+	if !isUnitRateOrTinyNonEmallMoney(unitPr, "温州市中医院内镜灭菌剂中标(成交)结果公告") {
+		t.Fatalf("expected paren unit-rate money rejected: %+v", unitPr)
+	}
+	var awPrices []map[string]any
+	seen := map[string]bool{}
+	nRaw := map[string]any{"title": map[string]any{"value": "温州市中医院内镜灭菌剂中标(成交)结果公告"}}
+	lot := map[string]any{"bid_results": []any{map[string]any{
+		"stage": "award", "is_winner": true, "price_kind": "total",
+		"bidder": map[string]any{"name_raw": "华东医药温州有限公司"},
+		"price":  unitPr,
+	}}}
+	collectNoticeLotWinnersForSummary(nRaw, lot, 1, &awPrices, seen)
+	if len(awPrices) != 0 {
+		t.Fatalf("expected unit-rate price excluded from awardPrices, got %+v", awPrices)
+	}
+
+	item := map[string]any{"procurement_category": "works"}
+	enrichSummaryBudgetAndMaxPriceFromMembers(item, []*fact{{raw: map[string]any{
+		"budget":    map[string]any{"value": "2000000000", "currency": "CNY", "raw": "200000万元"},
+		"max_price": map[string]any{"value": "646143657.6", "currency": "CNY", "raw": "646143657.60元"},
+	}}}, 1)
+	if _, exists := item["budget"]; exists {
+		t.Fatalf("expected inflated 2B works budget suppressed beside 646M max_price, got %+v", item["budget"])
+	}
+	if mp, ok := item["max_price"].(map[string]any); !ok || mp["value"] != "646143657.6" {
+		t.Fatalf("expected max_price preserved, got %+v", item["max_price"])
+	}
+}
+
 
 
 

@@ -377,15 +377,39 @@ class AwardStageLineStrategy:
 
         lot_winner_counts: dict[int, int] = {}
         lot_name_counts: dict[str, int] = {}
+        lkey_entries: dict[str, list[tuple[list[tuple], Decimal | None]]] = {}
         for lot_obj in ctx.lots:
             ln = _text_value(lot_obj.get("name")) or ""
             if ln:
                 lot_name_counts[ln] = lot_name_counts.get(ln, 0) + 1
-        for l_idx, *_rest in winning_entries:
+        for l_idx, lk_e, _ln_e, _b_idx, _br_e, mem_e, bp_e, _bev_e in winning_entries:
             lot_winner_counts[l_idx] = lot_winner_counts.get(l_idx, 0) + 1
+            lkey_entries.setdefault(lk_e, []).append((mem_e, bp_e))
 
+        def _is_true_hybrid_lot(lk_k: str) -> bool:
+            ents = lkey_entries.get(lk_k) or []
+            if len(ents) < 2 or not any(len(m) >= 2 for m, _ in ents):
+                return False
+            if any(bp is None or bp <= 0 for _, bp in ents):
+                return False
+            seen_m: set[str] = set()
+            for mems, _ in ents:
+                cur_m = {(_canon.clean_org_name(m[0]) or m[0]).strip().lower() for m in mems if m[0]}
+                if not cur_m.isdisjoint(seen_m):
+                    return False
+                seen_m.update(cur_m)
+            return True
+
+        hybrid_lkeys = {lk_k for lk_k in lkey_entries if _is_true_hybrid_lot(lk_k)}
+        lkey_bid_seq: dict[str, int] = {}
         rows: list[dict[str, Any]] = []
         for lot_idx, lkey, lot_name, br_idx, br, members, br_price, br_price_ev in winning_entries:
+            if lkey in hybrid_lkeys:
+                b_ord = lkey_bid_seq.get(lkey, 0) + 1
+                lkey_bid_seq[lkey] = b_ord
+                eff_lkey = f"{lkey}::b{b_ord}"
+            else:
+                eff_lkey = lkey
             k_size = len(members)
             aw_items = [it for it in (br.get("awarded_items") or ()) if isinstance(it, dict)]
             use_exp, items_sum, priced_items = _check_explicit_items_sum(
@@ -428,7 +452,7 @@ class AwardStageLineStrategy:
                 pr_amt = shares[m_idx] if m_idx < len(shares) else None
                 is_first = not rows
                 rows.append(ctx.make_row(
-                    lot_key_norm=lkey, lot_name=lot_name, lot_idx=lot_idx, br_idx=br_idx, member_idx=m_idx, item_idx=0,
+                    lot_key_norm=eff_lkey, lot_name=lot_name, lot_idx=lot_idx, br_idx=br_idx, member_idx=m_idx, item_idx=0,
                     winner_name=w_name, winner_uscc=w_uscc, winner_org_id=ctx.safe_org_id(w_name, w_uscc),
                     winner_role="winner" if is_lead else "consortium_member",
                     consortium_size=k_size, is_lead=is_lead, brands=br_brands,

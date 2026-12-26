@@ -2639,13 +2639,13 @@ def reconcile_cluster_single_project(
     return {"action": "split", "cluster_id": cluster_id, "new_cluster_ids": new_cids}
 
 
-def split_multi_project_clusters(database, *, dry_run: bool = False) -> dict:
-    """Split any cluster containing >1 active non-excluded project_id so each project owns its own cluster."""
+def split_multi_project_clusters(database, *, dry_run: bool = False, include_excluded: bool = False) -> dict:
+    """Split any cluster containing >1 active project_id (optionally including excluded/staged sources) so each project owns its own cluster."""
     from .award_lines import recompute_cluster_award_lines
     from .source_catalog import load_default_excluded_sources
 
     excluded = load_default_excluded_sources()
-    excl_arr = sorted(excluded)
+    excl_arr = [] if include_excluded else sorted(excluded)
     with database.tx() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
         cids = list(
@@ -2655,12 +2655,12 @@ def split_multi_project_clusters(database, *, dry_run: bool = False) -> dict:
                     FROM dom_project_cluster_members m
                     JOIN dom_proc_notices_current c ON c.fact_id = m.fact_id
                     WHERE c.project_id IS NOT NULL
-                      AND NOT (c.source_id = ANY(:excl))
+                      AND (:include_excluded OR NOT (c.source_id = ANY(:excl)))
                     GROUP BY m.cluster_id
                     HAVING COUNT(DISTINCT c.project_id) > 1
                     ORDER BY m.cluster_id COLLATE "C" ASC
                 """),
-                {"excl": excl_arr},
+                {"excl": excl_arr, "include_excluded": include_excluded},
             ).scalars().all()
         )
     if dry_run:

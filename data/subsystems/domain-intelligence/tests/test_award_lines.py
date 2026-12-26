@@ -4,7 +4,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
+import importlib.util
 import json
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -24,9 +26,20 @@ from miaoqia.domain_intelligence.domain.award_lines import (
     canonical_lot_key,
     extract_award_brand_lines,
     extract_award_lines,
-    resolve_cluster_line_activity,
     stage_for_notice_type,
 )
+
+def _load_legacy_resolve_cluster_line_activity():
+    spec = importlib.util.spec_from_file_location(
+        "_legacy_line_activity",
+        Path(__file__).resolve().parent / "_legacy_line_activity.py",
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.resolve_cluster_line_activity
+
+resolve_cluster_line_activity = _load_legacy_resolve_cluster_line_activity()
 from miaoqia.domain_intelligence.domain.project_lots import LotKeyCanonicalizer
 from miaoqia.entity_graph.domain.procurement_mentions import (
     profile_key_for,
@@ -1805,7 +1818,6 @@ def test_m22_shenze_epc_three_unfolded_winners_fold_and_preserve_total_award():
 
 
 def test_batch_e5_sole_alnum_lot_supersedes_unpartitioned_1_and_negative_control():
-    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
 
     # Positive: generic lot "1" tender vs sole alphanumeric "DCS-TJ-SG01" award supersedes "1".
     rows_pos = [

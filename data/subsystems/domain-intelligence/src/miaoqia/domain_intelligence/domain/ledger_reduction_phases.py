@@ -181,7 +181,7 @@ class CellObservationBuildPhase:
         title_has_lot_marker = bool(extract_ords(title) or scan_alnum(title))
 
         for lot_idx, lot in enumerate(lots):
-            cell = self._build_single_lot_cell(
+            cells = self._build_single_lot_cell(
                 ctx,
                 rec=rec,
                 lot=lot,
@@ -200,7 +200,7 @@ class CellObservationBuildPhase:
                 ctr_amt=ctr_amt,
                 ctr_members=ctr_members,
             )
-            ctx.raw_cells.append(cell)
+            ctx.raw_cells.extend(cells)
 
     def _record_notice_ceilings(
         self,
@@ -307,6 +307,14 @@ class CellObservationBuildPhase:
             stage == "award" and total_lots == 1 and n_award is not None and n_award > ZERO
             and (law_explicit is None or within_rel(law_explicit, n_award, Decimal("0.005")))
         )
+        if self._is_true_hybrid_consortium_lot(stage, is_end, raw_win_entries):
+            return self._build_hybrid_consortium_cells(
+                ctx, lref=lref, raw_win_entries=raw_win_entries,
+                fid=fid, sid=sid, stier=stier, nt=nt, stage=stage, srank=srank,
+                pub_dt=pub_dt, obs_dt=obs_dt, title=title,
+                lb=lb, lmp=lmp, is_exp_b=is_exp_b, is_exp_mp=is_exp_mp, is_shortlist=is_shortlist,
+            )
+
         wlines, wkeys, lead_k = dedup_cell_winners(raw_win_entries, cell_aw_fb, is_notice_level_award=is_notice_level_award)
         if stage == "award" and not is_end and not raw_win_entries and (law is None or law <= ZERO):
             void_blob = f"{title} {lot.get('n') or ''} {end_type or ''}"
@@ -325,7 +333,7 @@ class CellObservationBuildPhase:
         if is_end:
             eff_aw = None
 
-        return CellObs(
+        return [CellObs(
             fact_id=fid, source_id=sid, source_tier=stier, notice_type=nt,
             stage=stage, stage_rank=srank, pub_dt=pub_dt, obs_dt=obs_dt,
             lot_ref=lref, coverage=frozenset(),
@@ -336,7 +344,82 @@ class CellObservationBuildPhase:
             is_rebid=bool(REBID_TITLE_RE.search(title)),
             is_first_round=bool(_FIRST_ROUND_TITLE_RE.search(title)),
             is_shortlist=is_shortlist,
+        )]
+
+    @staticmethod
+    def _is_true_hybrid_consortium_lot(
+        stage: str,
+        is_end: bool,
+        raw_win_entries: list[tuple[list[tuple[str, str | None, str]], Decimal | None]],
+    ) -> bool:
+        if stage != "award" or is_end or len(raw_win_entries) < 2:
+            return False
+        if not any(len(members) >= 2 for members, _ in raw_win_entries):
+            return False
+        if any(bp is None or bp <= ZERO for _, bp in raw_win_entries):
+            return False
+        seen_keys: set[str] = set()
+        for members, _ in raw_win_entries:
+            cur_keys = {m[2] for m in members if m[2]}
+            if not cur_keys.isdisjoint(seen_keys):
+                return False
+            seen_keys.update(cur_keys)
+        return True
+
+    def _build_hybrid_consortium_cells(
+        self,
+        ctx: LedgerReductionContext,
+        *,
+        lref: Any,
+        raw_win_entries: list[tuple[list[tuple[str, str | None, str]], Decimal | None]],
+        fid: str,
+        sid: str,
+        stier: int,
+        nt: str,
+        stage: str,
+        srank: int,
+        pub_dt: Any,
+        obs_dt: Any,
+        title: str,
+        lb: Decimal | None,
+        lmp: Decimal | None,
+        is_exp_b: bool,
+        is_exp_mp: bool,
+        is_shortlist: bool,
+    ) -> list[Any]:
+        LotRef = ctx.helpers["LotRef"]
+        CellObs = ctx.helpers["CellObs"]
+        dedup_cell_winners = ctx.helpers["dedup_cell_winners"]
+        canonical_db_lot_key = ctx.helpers["canonical_db_lot_key"]
+        base_k = canonical_db_lot_key(
+            lref.code_key or (str(min(lref.ordinals)) if lref.ordinals else lref.raw_key) or "1"
         )
+        out_cells: list[Any] = []
+        for b_ord, entry in enumerate(raw_win_entries, start=1):
+            slot_k = f"{base_k}::b{b_ord}"
+            ctx.distinct_codes.add(slot_k)
+            sub_lref = LotRef(
+                raw_key=slot_k, raw_name=lref.raw_name, ordinals=frozenset(),
+                modality=None, code_key=slot_k, is_whole_scope=False, is_unindexed=False,
+            )
+            sub_wlines, sub_wkeys, sub_lead_k = dedup_cell_winners([entry], entry[1], is_notice_level_award=False)
+            sub_eff_aw = sub_wlines[0].full_lot_award_cny if (sub_wlines and sub_wlines[0].full_lot_award_cny is not None) else entry[1]
+            out_cells.append(CellObs(
+                fact_id=fid, source_id=sid, source_tier=stier, notice_type=nt,
+                stage=stage, stage_rank=srank, pub_dt=pub_dt, obs_dt=obs_dt,
+                lot_ref=sub_lref, coverage=frozenset(),
+                budget_cny=lb if b_ord == 1 else None,
+                max_price_cny=lmp if b_ord == 1 else None,
+                award_cny=sub_eff_aw,
+                is_explicit_lot_budget=is_exp_b if b_ord == 1 else False,
+                is_explicit_lot_max_price=is_exp_mp if b_ord == 1 else False,
+                is_ending=False, ending_type=None, title=title,
+                winners=sub_wlines, winner_keys=sub_wkeys, lead_key=sub_lead_k,
+                is_rebid=bool(REBID_TITLE_RE.search(title)),
+                is_first_round=bool(_FIRST_ROUND_TITLE_RE.search(title)),
+                is_shortlist=is_shortlist,
+            ))
+        return out_cells
 
     def _resolve_lot_amounts(
         self,

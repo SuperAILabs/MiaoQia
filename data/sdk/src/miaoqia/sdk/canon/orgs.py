@@ -578,6 +578,8 @@ def is_junk_org(raw: str | None) -> bool:
     ):
         return True
     has_entity_end = bool(c.entity_end_re.search(cleaned))
+    if cleaned.startswith(c.bad_org_prefixes) and not (has_entity_end or c.real_org_suffix_re.search(cleaned)):
+        return True
     if _is_sentence_fragment_org(cleaned, has_entity_end):
         return True
     if len(cleaned) > 80 and not has_entity_end:

@@ -2359,7 +2359,31 @@ def _pick_project_award_amount(round_main: list[dict], merged_lots: list[dict]) 
                         continue
                     seen_multi_winner_sigs.add(sig)
             lot_awards.append(aw)
-        return _sum_money_dicts(lot_awards) if lot_awards else None
+        if not lot_awards:
+            return None
+        summed = _sum_money_dicts(lot_awards)
+        has_unpriced_non_terminal = any(
+            idx not in redundant_idxs
+            and str(l.get("lot_key") or "").strip().lower() != "all"
+            and l.get("status") not in ("failed", "terminated")
+            and not isinstance(l.get("award_amount"), dict)
+            for idx, l in enumerate(merged_lots)
+        )
+        if has_unpriced_non_terminal and summed is not None:
+            sum_d = _cny_decimal(summed)
+            best_top: dict | None = None
+            best_top_d = sum_d or Decimal(0)
+            for m in round_main:
+                top_aw = m.get("award_amount") if isinstance(m, dict) else None
+                if not isinstance(top_aw, dict):
+                    continue
+                top_d = _cny_decimal(top_aw)
+                if top_d is not None and top_d <= MAX_CNY_AMOUNT and top_d > best_top_d:
+                    best_top = top_aw
+                    best_top_d = top_d
+            if best_top is not None:
+                return best_top
+        return summed
     chron_main = sorted(
         round_main,
         key=lambda n: (_member_order_dt(n) or datetime.max.replace(tzinfo=timezone.utc), n["id"]),
@@ -2802,7 +2826,32 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
                 if (len(merged_lots) >= 2 or len(reduced.award_cover) >= 2)
                 else max(Decimal("1"), (led_a or Decimal(0)) * Decimal("0.01"))
             )
-            if award_amount is None or cur_a is None or (led_a is not None and abs(cur_a - led_a) > aw_tol):
+            non_term_lot_cnt = sum(
+                1 for lt in merged_lots
+                if isinstance(lt, dict) and lt.get("lot_key") != "all" and lt.get("status") not in ("failed", "terminated")
+            )
+            if award_amount is None and len(merged_lots) >= 2 and len(reduced.award_cover) < non_term_lot_cnt:
+                best_top: dict | None = None
+                best_top_d = led_a or Decimal(0)
+                for m in round_main:
+                    top_aw = m.get("award_amount") if isinstance(m, dict) else None
+                    if not isinstance(top_aw, dict):
+                        continue
+                    top_d = _cny_decimal(top_aw)
+                    if top_d is not None and top_d <= MAX_CNY_AMOUNT and top_d > best_top_d:
+                        best_top = top_aw
+                        best_top_d = top_d
+                if best_top is not None:
+                    award_amount = best_top
+                    cur_a = best_top_d
+            partial_cover_shrink = (
+                len(merged_lots) >= 2
+                and len(reduced.award_cover) < non_term_lot_cnt
+                and cur_a is not None
+                and led_a is not None
+                and cur_a > led_a
+            )
+            if award_amount is None or cur_a is None or (not partial_cover_shrink and led_a is not None and abs(cur_a - led_a) > aw_tol):
                 award_amount = ledger_award
     if award_amount is not None:
         body["award_amount"] = award_amount
@@ -2820,6 +2869,7 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
     if stage in ("awarded", "contracted") and len(merged_lots) >= 2:
         all_lot_sum = Decimal(0)
         priced_cnt = 0
+        unpriced_non_terminal = 0
         all_cny = True
         first_lot_prov = None
         for lt in merged_lots:
@@ -2827,6 +2877,8 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
                 continue
             la = lt.get("award_amount")
             if not isinstance(la, dict) or la.get("value") is None:
+                if lt.get("lot_key") != "all" and lt.get("status") not in ("failed", "terminated"):
+                    unpriced_non_terminal += 1
                 continue
             if la.get("currency", "CNY") != "CNY":
                 all_cny = False
@@ -2837,6 +2889,8 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
                 priced_cnt += 1
                 if first_lot_prov is None and isinstance(la.get("prov"), dict):
                     first_lot_prov = la["prov"]
+            elif lt.get("lot_key") != "all" and lt.get("status") not in ("failed", "terminated"):
+                unpriced_non_terminal += 1
         cur_pp_aw = _cny_decimal(body.get("award_amount"))
         if (
             all_cny
@@ -2844,6 +2898,7 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
             and all_lot_sum > 0
             and cur_pp_aw is not None
             and abs(cur_pp_aw - all_lot_sum) > Decimal("1.0")
+            and (unpriced_non_terminal == 0 or cur_pp_aw < all_lot_sum)
         ):
             cur_aw_obj = body.get("award_amount")
             aw_prov = cur_aw_obj["prov"] if isinstance(cur_aw_obj, dict) and isinstance(cur_aw_obj.get("prov"), dict) else first_lot_prov

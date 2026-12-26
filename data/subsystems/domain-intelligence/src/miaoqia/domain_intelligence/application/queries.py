@@ -4105,48 +4105,54 @@ class Queries:
                 "发光免疫": ("化学发光", "免疫分析"),
                 "化学发光": ("发光免疫",),
             }
-            syn_alts = _sku_syns.get(q_clean.lower(), ())
+            def _build_single_tok_clause(tok: str, *, key_prefix: str) -> str:
+                syn_alts = _sku_syns.get(tok.lower(), ())
 
-            def _syn_clause(idx: int, alt: str) -> str:
-                pk = f"q_syn_{idx}"
-                if re.fullmatch(r"[A-Za-z0-9]{1,3}", alt):
-                    params[pk] = f"(^|[^A-Za-z0-9_-]){re.escape(alt)}([^A-Za-z0-9_-]|$)"
-                    return f"(q.item_name_norm ~* :{pk} OR q.item_name ~* :{pk})"
-                params[pk] = f"%{cls._escape_like_pattern(alt)}%"
-                return f"(q.item_name_norm ILIKE :{pk} ESCAPE '\\' OR q.item_name ILIKE :{pk} ESCAPE '\\')"
+                def _syn_clause(idx: int, alt: str) -> str:
+                    pk = f"{key_prefix}syn_{idx}"
+                    if re.fullmatch(r"[A-Za-z0-9]{1,3}", alt):
+                        params[pk] = f"(^|[^A-Za-z0-9_-]){re.escape(alt)}([^A-Za-z0-9_-]|$)"
+                        return f"(q.item_name_norm ~* :{pk} OR q.item_name ~* :{pk})"
+                    params[pk] = f"%{cls._escape_like_pattern(alt)}%"
+                    return f"(q.item_name_norm ILIKE :{pk} ESCAPE '\\' OR q.item_name ILIKE :{pk} ESCAPE '\\')"
 
-            if re.fullmatch(r"[A-Za-z0-9]{1,3}", q_clean):
-                # Strict non-hyphen boundary on product-name and brand columns only so
-                # hyphenated model prefixes like CT-3Y04 (folding cot) never pollute CT.
-                params["q_re"] = f"(^|[^A-Za-z0-9_-]){re.escape(q_clean)}([^A-Za-z0-9_-]|$)"
-                tok_clause = (
-                    "(q.item_name_norm ~* :q_re "
-                    "OR q.item_name ~* :q_re "
-                    "OR q.brand_canonical ~* :q_re "
-                    "OR q.brand_raw ~* :q_re)"
-                )
-                if syn_alts:
-                    syn_clauses = [tok_clause, *(_syn_clause(s_idx, alt) for s_idx, alt in enumerate(syn_alts))]
-                    clauses.append("(" + " OR ".join(syn_clauses) + ")")
-                else:
-                    clauses.append(tok_clause)
-            else:
-                q_pat = f"%{cls._escape_like_pattern(q_clean)}%"
-                params["q_pat"] = q_pat
+                if re.fullmatch(r"[A-Za-z0-9]{1,3}", tok):
+                    # Strict non-hyphen boundary on product-name and brand columns only so
+                    # hyphenated model prefixes like CT-3Y04 (folding cot) never pollute CT.
+                    re_k = f"{key_prefix}re"
+                    params[re_k] = f"(^|[^A-Za-z0-9_-]){re.escape(tok)}([^A-Za-z0-9_-]|$)"
+                    tok_clause = (
+                        f"(q.item_name_norm ~* :{re_k} "
+                        f"OR q.item_name ~* :{re_k} "
+                        f"OR q.brand_canonical ~* :{re_k} "
+                        f"OR q.brand_raw ~* :{re_k})"
+                    )
+                    if syn_alts:
+                        syn_clauses = [tok_clause, *(_syn_clause(s_idx, alt) for s_idx, alt in enumerate(syn_alts))]
+                        return "(" + " OR ".join(syn_clauses) + ")"
+                    return tok_clause
+                pat_k = f"{key_prefix}pat"
+                params[pat_k] = f"%{cls._escape_like_pattern(tok)}%"
                 base_clause = (
-                    "(q.item_name_norm ILIKE :q_pat ESCAPE '\\' "
-                    "OR q.item_name ILIKE :q_pat ESCAPE '\\' "
-                    "OR q.brand_canonical ILIKE :q_pat ESCAPE '\\' "
-                    "OR q.brand_raw ILIKE :q_pat ESCAPE '\\' "
-                    "OR q.model_norm ILIKE :q_pat ESCAPE '\\' "
-                    "OR q.model_raw ILIKE :q_pat ESCAPE '\\' "
-                    "OR q.spec_raw ILIKE :q_pat ESCAPE '\\')"
+                    f"(q.item_name_norm ILIKE :{pat_k} ESCAPE '\\' "
+                    f"OR q.item_name ILIKE :{pat_k} ESCAPE '\\' "
+                    f"OR q.brand_canonical ILIKE :{pat_k} ESCAPE '\\' "
+                    f"OR q.brand_raw ILIKE :{pat_k} ESCAPE '\\' "
+                    f"OR q.model_norm ILIKE :{pat_k} ESCAPE '\\' "
+                    f"OR q.model_raw ILIKE :{pat_k} ESCAPE '\\' "
+                    f"OR q.spec_raw ILIKE :{pat_k} ESCAPE '\\')"
                 )
                 if syn_alts:
                     syn_clauses = [base_clause, *(_syn_clause(s_idx, alt) for s_idx, alt in enumerate(syn_alts))]
-                    clauses.append("(" + " OR ".join(syn_clauses) + ")")
-                else:
-                    clauses.append(base_clause)
+                    return "(" + " OR ".join(syn_clauses) + ")"
+                return base_clause
+
+            tokens = [t for t in q_clean.split() if t][:6]
+            if len(tokens) == 1:
+                clauses.append(_build_single_tok_clause(tokens[0], key_prefix="q_"))
+            else:
+                for t_idx, tok in enumerate(tokens):
+                    clauses.append(_build_single_tok_clause(tok, key_prefix=f"q_t{t_idx}_"))
 
         if isinstance(brand, str) and brand.strip():
             b_clean = brand.strip()

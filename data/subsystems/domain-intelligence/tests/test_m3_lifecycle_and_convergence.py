@@ -1,5 +1,16 @@
 """Unit and Real-PG tests for M3 LifecycleStagePolicy, phantom '1' suppression, multi-brand conservation, and CascadeReconciler."""
 from __future__ import annotations
+from pathlib import Path as _LegacyPath
+import importlib.util as _legacy_ilu
+
+def _load_legacy_resolve_cluster_line_activity():
+    _spec = _legacy_ilu.spec_from_file_location("_legacy_line_activity", _LegacyPath(__file__).resolve().parent / "_legacy_line_activity.py")
+    assert _spec is not None and _spec.loader is not None
+    _mod = _legacy_ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    return _mod.resolve_cluster_line_activity
+
+resolve_cluster_line_activity = _load_legacy_resolve_cluster_line_activity()
 
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -473,10 +484,7 @@ def test_batch6_lifecycle_amend_portal_date_and_cst_parity():
 def test_batch_a_lot_suffix_and_voided_status():
     from miaoqia.sdk.title_parser import normalize_subproject_stem
     from miaoqia.domain_intelligence.domain.lifecycle import derive_lot_status
-    from miaoqia.domain_intelligence.domain.award_lines import (
-        extract_award_lines,
-        resolve_cluster_line_activity,
-    )
+    from miaoqia.domain_intelligence.domain.award_lines import extract_award_lines
     from miaoqia.domain_intelligence.domain.notice_projection import _derive_award_amount_cny
 
     # 1) Trailing /标段 suffix strips cleanly so open/awarded sub-lots merge
@@ -627,7 +635,6 @@ def test_r34_batch_e1_structural_closures():
     from datetime import datetime, timezone
     from miaoqia.domain_intelligence.application.backfill import _is_same_project_for_consolidation
     from miaoqia.domain_intelligence.application.projects import _is_project_compatible_for_stitch
-    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
     from miaoqia.domain_intelligence.domain.notice_projection import extract_notice_current
 
     # 1) notice_code fallback + same raw location cross-source exact HE stitch + central-vs-provincial HE stitch
@@ -778,7 +785,7 @@ def test_batch_f_p01_partial_rebid_and_p02_award_conservation():
     """Batch F regressions: multi-lot partial rebid preservation, implicit lot 1 split, single-lot reopen parity, and award conservation."""
     from decimal import Decimal
     from miaoqia.domain_intelligence.application.projects import _build_project_body
-    from miaoqia.domain_intelligence.domain.award_lines import extract_award_lines, resolve_cluster_line_activity
+    from miaoqia.domain_intelligence.domain.award_lines import extract_award_lines
 
     # 1) Multi-lot partial rebid (pp_01M91C06349S9SVYVX0N2XBJP8 shape): untagged (二次) tender MUST NOT wipe awarded lots 2/3/4
     m_tender = {
@@ -943,7 +950,6 @@ def test_batch_f_p01_partial_rebid_and_p02_award_conservation():
 def test_batch_f2_p01_edge_cases():
     """Batch F2 regressions: all-awarded multi-lot untagged tender, partial failure+rebid, content_dup reopen, doc_obtain_end_at, fact_lot_count, and title-matched termination."""
     from miaoqia.domain_intelligence.application.projects import _build_project_body
-    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
 
     # 1) All-awarded multi-lot project + later untagged (第二次招标) tender stays 'awarded' (pp_01M9AK8AKD833K4E4NKZ59W4QV shape)
     ak_aw = {

@@ -272,7 +272,8 @@ def test_gof_pattern_architecture_and_complexity_ratchet() -> None:
 
 
 def test_zero_production_callers_of_legacy_line_activity() -> None:
-    """Ensure deprecated `legacy_line_activity` / `resolve_cluster_line_activity` has ZERO callers in production src/."""
+    """Ensure deprecated `legacy_line_activity` is physically absent from production src/ and has ZERO callers."""
+    assert not (_DOMAIN_DIR / "legacy_line_activity.py").exists(), "legacy_line_activity.py must be deleted from production src/"
     repo_root = _TESTS_DIR.parents[3]
     src_roots = [
         *repo_root.glob("data/**/src"),
@@ -281,8 +282,6 @@ def test_zero_production_callers_of_legacy_line_activity() -> None:
     violations: list[str] = []
     for sroot in src_roots:
         for py_path in sroot.rglob("*.py"):
-            if py_path.name == "legacy_line_activity.py":
-                continue
             tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Call):
@@ -291,8 +290,7 @@ def test_zero_production_callers_of_legacy_line_activity() -> None:
                     if fn_name == "resolve_cluster_line_activity":
                         violations.append(f"{py_path.relative_to(repo_root)}:{node.lineno} calls resolve_cluster_line_activity")
                 elif isinstance(node, ast.ImportFrom) and (node.module or "").endswith("legacy_line_activity"):
-                    if py_path.name != "award_lines.py" or py_path.parent != _DOMAIN_DIR:
-                        violations.append(f"{py_path.relative_to(repo_root)}:{node.lineno} imports legacy_line_activity")
+                    violations.append(f"{py_path.relative_to(repo_root)}:{node.lineno} imports legacy_line_activity")
     assert not violations, f"Deprecated legacy_line_activity leaked into production src/: {violations}"
 
 
@@ -765,6 +763,115 @@ def test_stage_f4_sku_word_boundary_and_consortium_lead_budget() -> None:
     assert lead["max_price_cny"] == Decimal("1900000")
     assert non_lead["budget_cny"] is None
     assert non_lead["max_price_cny"] is None
+
+
+def test_stage_f45_p0_p1_p2_structural_guards() -> None:
+    """Verify Stage F4.5 guards: org prefix junk, paren unit-rate, portal test stub, hybrid consortium, multi-token SKU, partial-lot award."""
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.domain_intelligence.domain.notice_projection import _cny_decimal, is_empty_portal_test_stub
+    from miaoqia.runtime_data.quality_common import is_junk_procurement_org
+    from miaoqia.sdk import canon
+
+    # P2-5: 对项目 rejected symmetrically without hurting real orgs
+    assert canon.is_junk_org("对项目") is True
+    assert canon.clean_org_name("对项目") == ""
+    assert is_junk_procurement_org("对项目") is True
+    assert canon.is_junk_org("对外经济贸易大学") is False
+
+    # P1-1: parenthesized currency unit-rate rejected
+    assert _cny_decimal({"raw": "投标单价（人民币）：115（元）", "value": "115", "currency": "CNY"}) is None
+    assert _cny_decimal({"raw": "115万元", "value": "1150000", "currency": "CNY"}) == Decimal("1150000")
+
+    # P1-2: literal empty portal QA test stubs only
+    assert is_empty_portal_test_stub("测试任务01") is True
+    assert is_empty_portal_test_stub("中南招标测试") is True
+    assert is_empty_portal_test_stub("【测试数据】1204测试项目请勿点击") is True
+    assert is_empty_portal_test_stub("四川测试项目-水利监理-20261119招标公告") is True
+    assert is_empty_portal_test_stub("软件性能测试服务采购") is False
+    assert is_empty_portal_test_stub("测试任务01", buyer_name="某单位") is False
+    assert is_empty_portal_test_stub("测试任务01", budget_cny=Decimal("10000")) is False
+
+    # P2-1: hybrid multi-winner + consortium single-lot notice keeps solo co-winner distinct
+    hybrid = _inflate_notice_spec({
+        "id": "ntc_01F45HYBRID000000000000001",
+        "source_id": "beijing-ggzy",
+        "notice_type": "award",
+        "title": "某区政府法律顾问服务成交公告",
+        "published_at": "2026-12-20T02:00:00Z",
+        "budget": "2000000",
+        "lots": [{
+            "lot_key": "1",
+            "budget": "2000000",
+            "bid_results": [
+                {"stage": "award", "is_winner": True, "price_kind": "total", "price": "200000",
+                 "bidder": {"name_raw": "北京青葵律师事务所、北京市中伦文德律师事务所"}},
+                {"stage": "award", "is_winner": True, "price_kind": "total", "price": "200000",
+                 "bidder": {"name_raw": "北京观韬律师事务所", "uscc": "31110000400841036J"}},
+                {"stage": "award", "is_winner": True, "price_kind": "total", "price": "2000000",
+                 "bidder": {"name_raw": "北京市三维律师事务所、北京市中迈律师事务所、北京市炜衡律师事务所"}},
+            ],
+        }],
+    })
+    al_rows = extract_award_lines(hybrid, source_id="beijing-ggzy", cluster_id="pcl_f45_hybrid")
+    rec = notice_fact_to_ledger_record("ntc_01F45HYBRID000000000000001", "beijing-ggzy", hybrid)
+    red = ProjectLedgerReducer().reduce("pcl_f45_hybrid", [rec])
+    res_rows = apply_reduced_project_to_award_lines(red, al_rows)
+    act = [r for r in res_rows if r["is_project_active"]]
+    assert len(act) == 6
+    assert sum(r["pro_rata_amount_cny"] for r in act) == Decimal("2400000.00")
+    for r in act:
+        assert not _BANNED_LOT_KEY_RE.search(str(r.get("lot_key_norm") or ""))
+    solo = [r for r in act if r["winner_name"] == "北京观韬律师事务所"]
+    assert len(solo) == 1
+    assert solo[0]["lot_key_norm"] == "1::b2"
+    assert solo[0]["consortium_size"] == 1
+    assert solo[0]["winner_role"] == "winner"
+    assert solo[0]["allocation_method"] == "lot_total"
+    assert solo[0]["pro_rata_amount_cny"] == Decimal("200000.00")
+    assert sorted(r["lot_key_norm"] for r in act) == ["1::b1", "1::b1", "1::b2", "1::b3", "1::b3", "1::b3"]
+    assert sum(1 for r in res_rows if r.get("budget_cny") is not None and not r.get("is_lead")) == 0
+    assert sum(1 for r in res_rows if r.get("budget_cny") is not None) == 1
+
+    # P2-2: multi-token SKU query ANDs independent predicates with short-acronym boundary
+    sql_bm, params_bm = Queries._build_award_item_where(query="贝克曼 DXC700AU")
+    assert "q_t0_pat" in params_bm and params_bm["q_t0_pat"] == "%贝克曼%"
+    assert "q_t1_pat" in params_bm and params_bm["q_t1_pat"] == "%DXC700AU%"
+    assert " AND " in sql_bm
+
+    sql_uc, params_uc = Queries._build_award_item_where(query="联影 CT")
+    assert "q_t0_pat" in params_uc and params_uc["q_t0_pat"] == "%联影%"
+    assert "q_t1_re" in params_uc and "[^A-Za-z0-9_-]" in params_uc["q_t1_re"]
+    assert "~* :q_t1_re" in sql_uc
+
+    # P2-3: partial-lot award_amount never shrinks a higher unpartitioned award cover
+    ev = {"evidence_ref": "ev_01HZYXWVUTSRQPONMLKJIHGFED", "method": "rule", "confidence": 0.95, "extractor": "test@1"}
+    m_all_priced = {
+        "id": "ntc_01F45ALLPRICED000000000001", "version": 1, "source_id": "s", "notice_type": "award",
+        "title": {"value": "双标段测试项目", "prov": ev}, "published_at": {"value": "2026-12-10T01:00:00Z", "prov": ev},
+        "observed_at": "2026-12-10T01:00:00Z", "recorded_at": "2026-12-10T01:00:00Z",
+        "lots": [
+            {"lot_key": "1", "status": "awarded", "award_amount": {"value": "2000000", "currency": "CNY", "prov": ev}},
+            {"lot_key": "2", "status": "awarded", "award_amount": {"value": "1000000", "currency": "CNY", "prov": ev}},
+        ],
+    }
+    body_all = _build_project_body([m_all_priced], None)
+    assert Decimal(str(body_all["award_amount"]["value"])) == Decimal("3000000")
+    m_partial_with_ctr = [
+        {
+            "id": "ntc_01F45PARTIAL00000000000001", "version": 1, "source_id": "s", "notice_type": "award",
+            "title": {"value": "多标段测试项目", "prov": ev}, "published_at": {"value": "2026-12-10T01:00:00Z", "prov": ev},
+            "observed_at": "2026-12-10T01:00:00Z", "recorded_at": "2026-12-10T01:00:00Z",
+            "award_amount": {"value": "5000000", "currency": "CNY", "raw": "500万元", "prov": ev},
+            "lots": [
+                {"lot_key": "1", "status": "awarded", "award_amount": {"value": "2000000", "currency": "CNY", "prov": ev}},
+                {"lot_key": "2", "status": "awarded", "award_amount": {"value": "1000000", "currency": "CNY", "prov": ev}},
+                {"lot_key": "3", "status": "awarded"},
+            ],
+        },
+    ]
+    body_partial = _build_project_body(m_partial_with_ctr, None)
+    assert Decimal(str(body_partial["award_amount"]["value"])) == Decimal("5000000")
 
 
 

@@ -3,7 +3,17 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
+from pathlib import Path as _LegacyPath
+import importlib.util as _legacy_ilu
+
+def _load_legacy_resolve_cluster_line_activity():
+    _spec = _legacy_ilu.spec_from_file_location("_legacy_line_activity", _LegacyPath(__file__).resolve().parent / "_legacy_line_activity.py")
+    assert _spec is not None and _spec.loader is not None
+    _mod = _legacy_ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    return _mod.resolve_cluster_line_activity
+
+resolve_cluster_line_activity = _load_legacy_resolve_cluster_line_activity()
 from miaoqia.domain_intelligence.domain.clustering import evaluate_cluster_match
 from miaoqia.domain_intelligence.domain.brand_attribution import (
     classify_brand_attribution_scope,

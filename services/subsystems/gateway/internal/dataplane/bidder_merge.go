@@ -1029,6 +1029,10 @@ func collectNoticeLotWinnersForSummary(
 		winEntry := br
 		if pr, ok := br["price"].(map[string]any); ok {
 			if pk, _ := br["price_kind"].(string); pk == "total" || pk == "" {
+				if isUnitRateOrTinyNonEmallMoney(pr, dpTextVal(nRaw["title"])) {
+					lotWins = append(lotWins, winEntry)
+					continue
+				}
 				lead, _, hasLead := normalizeBidRow(br)
 				if val, ok := pr["value"].(string); ok && strings.TrimSpace(val) != "" {
 					wKey := lead + "|" + normMoneyKey(pr)

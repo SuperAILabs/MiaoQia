@@ -617,6 +617,13 @@ func isJunkOrgSurface(cleaned string) bool {
 		}
 	}
 	hasEntityEnd := orgEntityEndRe.MatchString(cleaned)
+	if !hasEntityEnd && !orgRealOrgSuffixRe.MatchString(cleaned) {
+		for _, pfx := range badOrgPrefixes {
+			if strings.HasPrefix(cleaned, pfx) {
+				return true
+			}
+		}
+	}
 	if isSentenceFragmentOrg(cleaned, hasEntityEnd) {
 		return true
 	}

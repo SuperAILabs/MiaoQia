@@ -15,7 +15,6 @@ from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.canon.orgs import _USCC_KEY_RE as _USCC_RE
 from miaoqia.sdk.fingerprint import extract_explicit_lot_key
 
-from .legacy_line_activity import resolve_cluster_line_activity
 from .lifecycle import is_award_amendment as _lc_is_award_amendment
 from .line_extraction_strategies import NoticeLineContext, NoticeLineExtractorFactory
 from .notice_projection import (
@@ -42,7 +41,6 @@ __all__ = [
     "canonical_lot_key",
     "extract_award_brand_lines",
     "extract_award_lines",
-    "resolve_cluster_line_activity",
     "stage_for_notice_type",
 ]
 

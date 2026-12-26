@@ -14,15 +14,15 @@ import re
 from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.fingerprint import extract_explicit_lot_key
 
-from .clustering import _FRAMEWORK_SHORTLIST_RE, _norm_lot_name
-from .lifecycle import (
+from miaoqia.domain_intelligence.domain.clustering import _FRAMEWORK_SHORTLIST_RE, _norm_lot_name
+from miaoqia.domain_intelligence.domain.lifecycle import (
     MIN_VALID_PUBLISHED_AT,
     REBID_TITLE_RE,
     _FIRST_ROUND_TITLE_RE,
     is_higher_rebid_round,
 )
-from .notice_projection import _instant_dt
-from .project_lots import LotKeyCanonicalizer
+from miaoqia.domain_intelligence.domain.notice_projection import _instant_dt
+from miaoqia.domain_intelligence.domain.project_lots import LotKeyCanonicalizer
 
 _EXPLICIT_LOT1_NAME_RE = re.compile(
     r"(?:^|[\s(\[（【\-—_:：])(?:第?\s*0*[1一Ⅰ]\s*(?:采购包|合同包|品目包|子包|标段|标包|分包|包件|标项|包)|(?:采购包|合同包|品目包|子包|标段|标包|分包|包件|标项|包)\s*0*[1一ⅠA](?![0-9A-Za-z]))"
@@ -1271,8 +1271,8 @@ def resolve_cluster_line_activity(
 
     # Step 2b (W1b-1): Absorb active unpartitioned contract|1 lines whose same-winner amount matches
     # the full sum or a unique subset (size >= 1) of active named award lots in the same cluster.
-    from .project_lot_ledger import ProjectLotLedger
-    from .project_lots import UNPARTITIONED_LOT_KEYS
+    from miaoqia.domain_intelligence.domain.project_lot_ledger import ProjectLotLedger
+    from miaoqia.domain_intelligence.domain.project_lots import UNPARTITIONED_LOT_KEYS
 
     _f_lot_keys_2b: dict[str, set[str]] = {}
     for _r in non_dup:
@@ -1307,7 +1307,7 @@ def resolve_cluster_line_activity(
             cand_lids = [str(ar["line_id"]) for ar in same_win_awards]
             amt_map = {str(ar["line_id"]): _to_dec(ar.get("pro_rata_amount_cny")) for ar in same_win_awards}
             if len(same_win_awards) == 1:
-                from .project_lot_ledger import _within_tolerance
+                from miaoqia.domain_intelligence.domain.project_lot_ledger import _within_tolerance
                 if not _within_tolerance(cr_amt, amt_map[cand_lids[0]]):
                     continue
                 absorbed = cand_lids

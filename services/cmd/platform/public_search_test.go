@@ -5116,4 +5116,13 @@ func TestPublicSearchAndAnalyticsEnforceCanSearchPublic(t *testing.T) {
 	}
 }
 
+func TestStageF45UnitRateParenCurrencyRejected(t *testing.T) {
+	if _, ok := parseCNYRatForField(&publicMoneyField{Value: "115", Currency: "CNY", Raw: "投标单价（人民币）：115（元）"}, false); ok {
+		t.Fatal("expected 投标单价（人民币）：115（元） rejected by parseCNYRatForField")
+	}
+	if got, ok := parseCNYRatForField(&publicMoneyField{Value: "1150000", Currency: "CNY", Raw: "115万元"}, false); !ok || got == nil {
+		t.Fatal("expected normal total award 115万元 accepted by parseCNYRatForField")
+	}
+}
+
 

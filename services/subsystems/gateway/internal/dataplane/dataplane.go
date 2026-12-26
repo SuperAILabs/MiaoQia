@@ -860,6 +860,8 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 	isRejNotice := (ntCur == "award" || ntCur == "contract") && canon.IsNonAwardRejectionTitle(title)
 	if isRejNotice {
 		delete(notice, "award_amount")
+	} else if awMap, okAw := notice["award_amount"].(map[string]any); okAw && isUnitRateOrTinyNonEmallMoney(awMap, title) {
+		delete(notice, "award_amount")
 	}
 	if rawLots, ok := notice["lots"].([]any); ok {
 		procCat, _ := f.raw["procurement_category"].(string)
@@ -2685,6 +2687,85 @@ func extractNoticeMoney(raw map[string]any, key string) (map[string]any, bool) {
 	return nil, false
 }
 
+var (
+	dpUnitRatePrefixRe        = regexp.MustCompile(`(?:(?:(?:年|综合|固定|控制)?单价(?:\s*(?:总价|合计|汇总|总计|小计))?(?:报价)?|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)(?:\s*[（(][^（()）]{1,12}[）)])?\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])`)
+	dpUnitRateCompoundTotalRe = regexp.MustCompile(`单价\s*(?:总价|合计|汇总|总计|小计|报价)`)
+	dpExplicitTotalPriceRe    = regexp.MustCompile(`(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]`)
+	dpUnitRateInlineRe        = regexp.MustCompile(`(?i)(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\p{Han}])`)
+	dpMacroTotalInvestRe      = regexp.MustCompile(`项目总投资|工程总投资|计划总投资|批复总投资|概算总投资|总投资估算|估算总投资|投资总额|总投资|工程概算|项目概算|概算投资|投资估算`)
+	dpLot1OrUnitRawRe         = regexp.MustCompile(`^\s*(?:标包|包|标段|分包|第)\s*[1一]|单价`)
+	dpEmallSmallOrderRe       = regexp.MustCompile(`网上超市|电子卖场|政采云超市|徽采商城|徽采云|商城直购|定点直购|竞价超市|电子商城|网上商城`)
+	dpTenThousandRat          = big.NewRat(10_000, 1)
+	dpThousandRat             = big.NewRat(1_000, 1)
+	dpRatio105                = big.NewRat(105, 100)
+	dpRatio115                = big.NewRat(115, 100)
+	dpRatio150                = big.NewRat(150, 100)
+	dpRatio10                 = big.NewRat(10, 1)
+)
+
+func parsePositiveCNYRat(m map[string]any) (*big.Rat, bool) {
+	if !isPositiveMoneyMap(m) {
+		return nil, false
+	}
+	cur, _ := m["currency"].(string)
+	cur = strings.TrimSpace(cur)
+	if cur != "" && !strings.EqualFold(cur, "CNY") {
+		return nil, false
+	}
+	val, _ := m["value"].(string)
+	r, ok := new(big.Rat).SetString(strings.TrimSpace(val))
+	if !ok || r.Sign() <= 0 {
+		return nil, false
+	}
+	return r, true
+}
+
+func isUnitRateOrTinyNonEmallMoney(m map[string]any, title string) bool {
+	if m == nil {
+		return false
+	}
+	raw, _ := m["raw"].(string)
+	if raw != "" {
+		hasExplicitTotal := dpExplicitTotalPriceRe.MatchString(dpUnitRateCompoundTotalRe.ReplaceAllString(raw, ""))
+		if (dpUnitRatePrefixRe.MatchString(raw) && !hasExplicitTotal) || (!hasExplicitTotal && dpUnitRateInlineRe.MatchString(raw)) {
+			return true
+		}
+	}
+	if r, ok := parsePositiveCNYRat(m); ok && r.Cmp(dpThousandRat) < 0 {
+		if !dpEmallSmallOrderRe.MatchString(title) {
+			return true
+		}
+	}
+	return false
+}
+
+func isInflatedMacroBudgetVsMaxPrice(b, mp map[string]any, procCat string) bool {
+	bRat, okB := parsePositiveCNYRat(b)
+	mpRat, okMP := parsePositiveCNYRat(mp)
+	if !okB || !okMP || mpRat.Cmp(dpTenThousandRat) < 0 {
+		return false
+	}
+	mpRaw, _ := mp["raw"].(string)
+	if mpRaw != "" && dpLot1OrUnitRawRe.MatchString(mpRaw) {
+		return false
+	}
+	bRaw, _ := b["raw"].(string)
+	budgetIsMacro := bRaw != "" && dpMacroTotalInvestRe.MatchString(bRaw)
+	if bRat.Cmp(new(big.Rat).Mul(mpRat, dpRatio10)) > 0 && !budgetIsMacro {
+		return false
+	}
+	if budgetIsMacro && bRat.Cmp(new(big.Rat).Mul(mpRat, dpRatio105)) > 0 {
+		return true
+	}
+	if bRat.Cmp(new(big.Rat).Mul(mpRat, dpRatio150)) > 0 {
+		return true
+	}
+	if procCat == "works" && bRat.Cmp(new(big.Rat).Mul(mpRat, dpRatio115)) > 0 {
+		return true
+	}
+	return false
+}
+
 // enrichSummaryBudgetAndMaxPriceFromMembers fills missing project-level budget and max_price
 // from linked member notices (latest-first) without touching winners/award_amount.
 func enrichSummaryBudgetAndMaxPriceFromMembers(item map[string]any, members []*fact, ppLotCount int) {
@@ -2698,25 +2779,36 @@ func enrichSummaryBudgetAndMaxPriceFromMembers(item map[string]any, members []*f
 	if ppLotCount >= 2 {
 		return
 	}
-	for i := len(members) - 1; i >= 0; i-- {
-		n := members[i]
-		if n == nil {
-			continue
-		}
-		if !hasBudget {
-			if b, ok := extractNoticeMoney(n.raw, "budget"); ok {
-				item["budget"] = b
-				hasBudget = true
+	procCat, _ := item["procurement_category"].(string)
+	// Resolve max_price first so inflated macro parent-capex budgets are not re-injected beside it.
+	if !hasMaxPrice {
+		for i := len(members) - 1; i >= 0; i-- {
+			n := members[i]
+			if n == nil {
+				continue
 			}
-		}
-		if !hasMaxPrice {
 			if mp, ok := extractNoticeMoney(n.raw, "max_price"); ok {
 				item["max_price"] = mp
 				hasMaxPrice = true
+				break
 			}
 		}
-		if hasBudget && hasMaxPrice {
-			break
+	}
+	mpMap, _ := item["max_price"].(map[string]any)
+	if !hasBudget {
+		for i := len(members) - 1; i >= 0; i-- {
+			n := members[i]
+			if n == nil {
+				continue
+			}
+			if b, ok := extractNoticeMoney(n.raw, "budget"); ok {
+				if hasMaxPrice && isInflatedMacroBudgetVsMaxPrice(b, mpMap, procCat) {
+					continue
+				}
+				item["budget"] = b
+				hasBudget = true
+				break
+			}
 		}
 	}
 }

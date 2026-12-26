@@ -46,7 +46,7 @@ _SMALL_FACILITY_OUTLIER_CNY = Decimal("2000000000")
 _MIN_VALID_PUBLISHED_AT = datetime(2010, 1, 1, tzinfo=timezone.utc)
 _WANYUAN_TYPO_RE = re.compile(r"\d{7,}(?:\.\d+)?\s*万元")
 _UNIT_RATE_PREFIX_RE = re.compile(
-    r"(?:(?:(?:年|综合|固定|控制)?单价(?:\s*(?:总价|合计|汇总|总计|小计))?(?:报价)?|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])"
+    r"(?:(?:(?:年|综合|固定|控制)?单价(?:\s*(?:总价|合计|汇总|总计|小计))?(?:报价)?|费率|下浮率|折扣率|优惠率|让利率|报价率|取费率|收费率|得分|评标得分)(?:\s*[（(][^（()）]{1,12}[）)])?\s*[：:]|(?:单价|下浮|折扣|优惠)\s*[0-9])"
 )
 _UNIT_RATE_COMPOUND_TOTAL_RE = re.compile(r"单价\s*(?:总价|合计|汇总|总计|小计|报价)")
 _EXPLICIT_TOTAL_PRICE_RE = re.compile(r"(?:总价|合计|总报价|中标总价|成交总价)\s*[：:]")
@@ -54,6 +54,29 @@ _UNIT_RATE_INLINE_RE = re.compile(
     r"(?:亿元|万元|元|[0-9])\s*/\s*(?:平方米|㎡|m2|m²|m3|m³|立方米|方|kwh|千瓦时|度|台|件|套|项|次|米|km|公里|kg|千克|吨|升|人|天|日|月|年|小时|户|亩|株|棵|块|片|根|支|盒|瓶|袋|包|箱|组|辆|座|条|本|份|页|张|斤|克|g|ml|毫升|m|cm|mm|人次|人天|人月|车次|台班|工日)(?:$|[^A-Za-z0-9\u4e00-\u9fff])",
     re.IGNORECASE,
 )
+_PORTAL_TEST_STUB_TITLE_RE = re.compile(
+    r"(?:招标测试|采购测试|测试任务\d+|测试项目[（(]?(?:勿报名|请勿投标|请勿点击)|【测试数据】|测试项目-.*-20\d{6}|^测试[0-9_-]*$)"
+)
+
+
+def is_empty_portal_test_stub(
+    title: str | None,
+    *,
+    buyer_name: str | None = None,
+    budget_cny: object = None,
+    award_amount_cny: object = None,
+) -> bool:
+    """Return True strictly for literal portal QA test-stub notices with no buyer, budget, or award."""
+    if not isinstance(title, str):
+        return False
+    t = title.strip()
+    if not t:
+        return False
+    if isinstance(buyer_name, str) and buyer_name.strip():
+        return False
+    if budget_cny is not None or award_amount_cny is not None:
+        return False
+    return t in {"测试", "test", "TEST"} or bool(_PORTAL_TEST_STUB_TITLE_RE.search(t))
 def _clean_lot_name(raw: str | None) -> str | None:
     if not isinstance(raw, str):
         return None

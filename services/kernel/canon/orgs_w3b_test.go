@@ -48,4 +48,13 @@ func TestW45BOrgTrailingGlueAndProcurementOffice(t *testing.T) {
 	if !IsJunkOrg("招标办公室") {
 		t.Fatal("bare 招标办公室 must remain junk")
 	}
+	if !IsJunkOrg("对项目") {
+		t.Fatal("对项目 must be classified as junk")
+	}
+	if got := CleanOrgName("对项目"); got != "" {
+		t.Fatalf("CleanOrgName(对项目) = %q, want empty", got)
+	}
+	if IsJunkOrg("对外经济贸易大学") {
+		t.Fatal("对外经济贸易大学 must remain valid")
+	}
 }

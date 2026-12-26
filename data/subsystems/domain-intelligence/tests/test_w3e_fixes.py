@@ -1,5 +1,16 @@
 """W3-E regression tests: single-lot subpackage max_price, 新产业 excludes, and split/unify clusters."""
 from __future__ import annotations
+from pathlib import Path as _LegacyPath
+import importlib.util as _legacy_ilu
+
+def _load_legacy_resolve_cluster_line_activity():
+    _spec = _legacy_ilu.spec_from_file_location("_legacy_line_activity", _LegacyPath(__file__).resolve().parent / "_legacy_line_activity.py")
+    assert _spec is not None and _spec.loader is not None
+    _mod = _legacy_ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    return _mod.resolve_cluster_line_activity
+
+resolve_cluster_line_activity = _load_legacy_resolve_cluster_line_activity()
 
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -389,7 +400,6 @@ def test_split_and_unify_keep_one_cluster_per_project_real_pg():
 
 
 def test_w3e3_same_day_higher_rebid_and_post_award_candidate():
-    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
     from miaoqia.domain_intelligence.domain.lifecycle import (
         active_retender_after_award_stage,
         compute_project_stage,
@@ -468,7 +478,6 @@ def test_w3e3_same_day_higher_rebid_and_post_award_candidate():
 
 
 def test_w3e3_subpackage_lot_prefix_termination_fallback():
-    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
 
     res = resolve_cluster_line_activity([
         {
@@ -707,7 +716,6 @@ def test_w3e7_project_link_derived_cache_and_member_amounts_parity():
 
 
 def test_w3e8_umbrella_unlabelled_award_winner_subbuckets():
-    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
 
     rows = [
         {
@@ -761,7 +769,6 @@ def test_w3e8_umbrella_unlabelled_award_winner_subbuckets():
 
 
 def test_w3e8_umbrella_subbuckets_skip_amendment_correction_and_termination():
-    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
 
     base = [
         {
@@ -812,7 +819,6 @@ def test_w3e8_umbrella_subbuckets_skip_amendment_correction_and_termination():
 
 
 def test_w3e8_cross_stage_contract_supersedes_matching_winner_subbucket_only():
-    from miaoqia.domain_intelligence.domain.award_lines import resolve_cluster_line_activity
 
     rows = [
         {
