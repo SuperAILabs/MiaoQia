@@ -625,8 +625,13 @@ def _active_round_members_for(ordered: list[dict]) -> tuple[int, list[dict]]:
     )
 
 
-def resolve_cluster_post_award_retender_stage(eligible_facts: list[dict], cluster_id: str) -> str | None:
-    """Public application facade evaluating whether an awarded/contracted cluster has an active post-award retender."""
+def resolve_cluster_post_award_retender_stage(
+    eligible_facts: list[dict],
+    cluster_id: str,
+    *,
+    has_positive_reduced_award: bool = False,
+) -> str | None:
+    """Public application facade evaluating post-award stage overrides in exact parity with `_build_project_body`."""
     if not eligible_facts:
         return None
     ord_main = [
@@ -638,7 +643,46 @@ def resolve_cluster_post_award_retender_stage(eligible_facts: list[dict], cluste
     ] or r_mems
     merged_lots_cl, _, _ = _collect_group_project_lots(r_main, cluster_id, r_idx)
     retender_stage = _active_retender_after_award_stage(ord_main, merged_lots=merged_lots_cl)
-    return retender_stage if retender_stage in ("announced", "amended") else None
+    if retender_stage in ("announced", "amended"):
+        return retender_stage
+    max_aw_dt = max(
+        (
+            dt
+            for m in ord_main
+            if _effective_member_type(m) in ("award", "contract")
+            and (dt := (_valid_pub_dt(m) or _member_order_dt(m))) is not None
+        ),
+        default=None,
+    )
+    has_later_tender = max_aw_dt is not None and any(
+        _effective_member_type(m) in (_TENDER_STAGE_TYPES | {"amendment", "clarification"})
+        and (dt := (_valid_pub_dt(m) or _member_order_dt(m))) is not None
+        and dt > max_aw_dt
+        for m in ord_main
+    )
+    if not has_later_tender:
+        return None
+    stage = compute_project_stage(r_main, merged_lots=merged_lots_cl, has_prior_round=(r_idx > 0))
+    raw_award = _pick_project_award_amount(r_main, merged_lots_cl)
+    cur_raw_aw_d = _cny_decimal(raw_award)
+    has_pos_aw = has_positive_reduced_award or (cur_raw_aw_d is not None and cur_raw_aw_d > 0)
+    real_lots = [lt for lt in merged_lots_cl if isinstance(lt, dict) and lt.get("lot_key") != "all"]
+    if (
+        not has_pos_aw
+        and len(real_lots) >= 2
+        and stage == "announced"
+        and any(lt.get("status") == "open" for lt in real_lots)
+    ):
+        return "announced"
+    if (
+        stage == "candidate_published"
+        and len(real_lots) >= 3
+        and any(lt.get("status") == "awarded" for lt in real_lots)
+        and any(lt.get("status") == "candidate_published" for lt in real_lots)
+        and any(lt.get("status") == "open" for lt in real_lots)
+    ):
+        return "candidate_published"
+    return None
 
 
 def _prioritized_members(members: list[dict], selected: dict) -> list[dict]:

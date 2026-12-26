@@ -21,13 +21,19 @@ def resolve_post_award_reopened_stage(
     reduced_stage: str,
     eligible_facts: list[dict],
     cluster_id: str,
+    *,
+    has_positive_reduced_award: bool = False,
 ) -> str | None:
     """Resolve whether an awarded/contracted cluster was reopened by a post-award active retender notice."""
     if reduced_stage not in ("awarded", "contracted") or not eligible_facts:
         return None
     from .projects import resolve_cluster_post_award_retender_stage
 
-    return resolve_cluster_post_award_retender_stage(eligible_facts, cluster_id)
+    return resolve_cluster_post_award_retender_stage(
+        eligible_facts,
+        cluster_id,
+        has_positive_reduced_award=has_positive_reduced_award,
+    )
 from ..domain.award_lines import (
     extract_award_brand_lines,
     extract_award_lines,
@@ -240,7 +246,12 @@ def recompute_cluster_award_lines(
         for fid_s in kept_fids
         if fid_s in fact_content_by_fid
     ]
-    reopened_stage = resolve_post_award_reopened_stage(reduced.stage, eligible_facts, cluster_id)
+    reopened_stage = resolve_post_award_reopened_stage(
+        reduced.stage,
+        eligible_facts,
+        cluster_id,
+        has_positive_reduced_award=bool(reduced.award_amount_cny is not None and reduced.award_amount_cny > 0),
+    )
 
     resolved = apply_reduced_project_to_award_lines(
         reduced,

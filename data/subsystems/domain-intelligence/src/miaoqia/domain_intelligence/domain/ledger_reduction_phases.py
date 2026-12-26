@@ -1319,8 +1319,18 @@ class DisjointMoneyCoverPhase:
                 active_winner_lines.append(self._serialize_winner_line(c.fact_id, c.coverage, c.stage, wl))
 
         if suppressed_aw_covs:
-            surviving = {(frozenset(wl["lk"].split("+")), wl["fid"]) for wl in active_winner_lines}
-            aw_cover = [(cov, amt, fid) for cov, amt, fid in aw_cover if (cov, fid) in surviving or (cov, fid) not in suppressed_aw_covs]
+            surviving_sums = self._sum_surviving_winner_shares(active_winner_lines)
+            aw_cover = [
+                (
+                    cov,
+                    surviving_sums[(cov, fid)]
+                    if (cov, fid) in suppressed_aw_covs and surviving_sums.get((cov, fid), ZERO) > ZERO
+                    else amt,
+                    fid,
+                )
+                for cov, amt, fid in aw_cover
+                if (cov, fid) in surviving_sums or (cov, fid) not in suppressed_aw_covs
+            ]
             award_total = sum((amt for _, amt, _ in aw_cover), ZERO).quantize(ONE_CENT) if aw_cover else None
 
         if partial_multi_win_covs:
@@ -1348,6 +1358,17 @@ class DisjointMoneyCoverPhase:
                     if any(cwk == wl.winner_key and within_rel(wa_cand, camt, Decimal("0.005")) for cwk, camt in seen_ctr_nums):
                         return True
         return False
+
+    def _sum_surviving_winner_shares(
+        self,
+        active_winner_lines: Sequence[Mapping[str, Any]],
+    ) -> dict[tuple[frozenset[str], str], Decimal]:
+        sums: dict[tuple[frozenset[str], str], Decimal] = {}
+        for wl in active_winner_lines:
+            key = (frozenset(str(wl["lk"]).split("+")), str(wl["fid"]))
+            pr_d = parse_money_decimal(wl.get("pr"))
+            sums[key] = (sums.get(key, ZERO) + (pr_d if pr_d is not None and pr_d > ZERO else ZERO)).quantize(ONE_CENT)
+        return sums
 
     def _try_suppress_duplicate_consortium_cell(
         self,

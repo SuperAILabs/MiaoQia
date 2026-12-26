@@ -395,6 +395,45 @@ def test_partial_contract_residual_and_shared_consortium_member_conservation() -
     assert red_c.award_amount_cny == Decimal("1200000.00")
     assert act_sum_c == Decimal("1200000.00")
 
+    # 3. Flattened multi-winner summary notice (4 winners = 34,932,500) + dedicated lot-2 notice (8,469,500) -> aw_cover trims suppressed duplicate share
+    lot2_first = _inflate_notice_spec({
+        "id": "ntc_01F3FLATSUM00000000000001",
+        "source_id": "ccgp-nj",
+        "notice_type": "award",
+        "title": "医疗设备集中采购中标公告采购包2",
+        "published_at": "2026-12-03T04:32:00Z",
+        "lots": [{"lot_key": "2", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "丁国际工程公司"}, "price": "8469500.00"}]}],
+    })
+    flat_second = _inflate_notice_spec({
+        "id": "ntc_01F3FLATSUM00000000000002",
+        "source_id": "ccgp-nj",
+        "notice_type": "award",
+        "title": "医疗设备集中采购中标公告采购包1",
+        "published_at": "2026-12-03T00:00:00Z",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲医健园公司"}, "price": "10590000.00"},
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "丁国际工程公司"}, "price": "8469500.00"},
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "乙赛诺医疗公司"}, "price": "8360000.00"},
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "丙苏豪科技公司"}, "price": "7513000.00"},
+            ],
+        }],
+    })
+    facts_f = [lot2_first, flat_second]
+    recs_f = [notice_fact_to_ledger_record(f["id"], f["source_id"], f, observed_at=f["observed_at"]) for f in facts_f]
+    lines_f = [r for f in facts_f for r in extract_award_lines(f, source_id=f["source_id"], cluster_id="pcl_flatsum_1")]
+    red_f = ProjectLedgerReducer().reduce("pcl_flatsum_1", recs_f)
+    res_f = apply_reduced_project_to_award_lines(red_f, lines_f)
+    act_sum_f = sum(
+        (Decimal(str(r.get("pro_rata_amount_cny") or r.get("effective_amount_cny") or "0")) for r in res_f if r["is_project_active"]),
+        Decimal("0.00"),
+    )
+    body_f = _build_project_body(facts_f, "pp_01F3FLATSUM00000000000001")
+    assert red_f.award_amount_cny == Decimal("34932500.00")
+    assert act_sum_f == Decimal("34932500.00")
+    assert Decimal(body_f["award_amount"]["value"]) == Decimal("34932500.00")
+
 
 def test_post_award_sibling_candidate_does_not_regress_project_stage() -> None:
     """Verify LAW-05 parity: a post-award candidate notice (with no later tender) keeps project stage `awarded`."""
