@@ -295,3 +295,28 @@ def test_zero_production_callers_of_legacy_line_activity() -> None:
                         violations.append(f"{py_path.relative_to(repo_root)}:{node.lineno} imports legacy_line_activity")
     assert not violations, f"Deprecated legacy_line_activity leaked into production src/: {violations}"
 
+
+def test_resolve_post_award_reopened_stage_facade() -> None:
+    """Verify public `resolve_post_award_reopened_stage` facade executes cleanly without private cross-module imports."""
+    from miaoqia.domain_intelligence.application.award_lines import resolve_post_award_reopened_stage
+
+    award_fact = _inflate_notice_spec({
+        "id": "ntc_01F3REOPEN0000000000000001",
+        "source_id": "ccgp-central",
+        "notice_type": "award",
+        "title": "某医院设备采购中标公告",
+        "published_at": "2026-10-01T02:00:00Z",
+        "lots": [{"lot_key": "1", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲公司"}, "price": "1000000.00"}]}],
+    })
+    rebid_fact = _inflate_notice_spec({
+        "id": "ntc_01F3REOPEN0000000000000002",
+        "source_id": "ccgp-central",
+        "notice_type": "tender",
+        "title": "某医院设备采购（二次）公开招标公告",
+        "published_at": "2026-10-20T02:00:00Z",
+        "lots": [{"lot_key": "1", "budget": "1200000.00"}],
+    })
+    assert resolve_post_award_reopened_stage("awarded", [award_fact], "pcl_reopen_1") is None
+    assert resolve_post_award_reopened_stage("awarded", [award_fact, rebid_fact], "pcl_reopen_2") == "announced"
+
+

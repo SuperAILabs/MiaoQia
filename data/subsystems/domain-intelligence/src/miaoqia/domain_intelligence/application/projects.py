@@ -637,7 +637,7 @@ def resolve_cluster_post_award_retender_stage(eligible_facts: list[dict], cluste
         m for m in r_mems if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
     ] or r_mems
     merged_lots_cl, _, _ = _collect_group_project_lots(r_main, cluster_id, r_idx)
-    retender_stage = active_retender_after_award_stage(ord_main, merged_lots=merged_lots_cl)
+    retender_stage = _active_retender_after_award_stage(ord_main, merged_lots=merged_lots_cl)
     return retender_stage if retender_stage in ("announced", "amended") else None
 
 
