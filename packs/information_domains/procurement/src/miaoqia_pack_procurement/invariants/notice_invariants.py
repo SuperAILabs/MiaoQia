@@ -65,6 +65,47 @@ def _money_ctx_is_macro_total_investment(
     return is_macro_total_investment_context("", pre, raw)
 
 
+def _money_quote_violates_left_boundary(
+    doc: Document,
+    evidence_pool: Mapping[str, Mapping[str, Any]],
+    money_obj: Mapping[str, Any],
+) -> bool:
+    """Return True if a money object's anchored evidence span chopped off a leading digit (e.g. '14.946亿' -> '4.946亿')."""
+    prov = money_obj.get("prov")
+    if not isinstance(prov, Mapping):
+        return False
+    ev_ref = prov.get("evidence_ref")
+    if not ev_ref or ev_ref not in evidence_pool:
+        return False
+    loc = evidence_pool[ev_ref].get("locator") or {}
+    b_idx = loc.get("block")
+    cs = loc.get("char_start")
+    ce = loc.get("char_end")
+    if not isinstance(b_idx, int) or not isinstance(cs, int) or not isinstance(ce, int) or cs <= 0 or ce <= cs:
+        return False
+    if not (0 <= b_idx < len(doc.blocks)):
+        return False
+    blk = doc.blocks[b_idx]
+    if blk.get("kind") == "table":
+        r_idx, c_idx = loc.get("row"), loc.get("col")
+        rows = blk.get("rows") or []
+        if not (isinstance(r_idx, int) and isinstance(c_idx, int) and 0 <= r_idx < len(rows) and 0 <= c_idx < len(rows[r_idx])):
+            return False
+        txt = str((rows[r_idx][c_idx] or {}).get("text") or "")
+    else:
+        txt = str(blk.get("text") or "")
+    if cs >= len(txt):
+        return False
+    lead_ws = 0
+    while cs + lead_ws < min(ce, len(txt)) and txt[cs + lead_ws] in " \t\u3000":
+        lead_ws += 1
+    chk = cs + lead_ws
+    if chk <= 0 or chk >= len(txt) or not (txt[chk].isascii() and txt[chk].isdigit()):
+        return False
+    prev_ch = txt[chk - 1]
+    return prev_ch.isascii() and (prev_ch.isdigit() or prev_ch == ".")
+
+
 def _cny_money_decimal(obj: object) -> Decimal | None:
     if not isinstance(obj, Mapping):
         return None
@@ -99,9 +140,15 @@ class NoticeInvariantSpec:
         *,
         block: int | None = None,
         row: int | None = None,
+        numeric_left_boundary: bool = False,
     ) -> Span | None:
-        """Anchor ``quote`` verbatim in ``doc`` with optional ``block`` and table ``row`` constraints."""
-        sp = _sdk_verify_quote_span(doc, quote, hint_block=block)
+        """Anchor ``quote`` verbatim in ``doc`` with optional ``block``, table ``row``, and numeric left-boundary constraints."""
+        sp = _sdk_verify_quote_span(
+            doc,
+            quote,
+            hint_block=block,
+            numeric_left_boundary=numeric_left_boundary,
+        )
         if sp is None:
             return None
         if block is not None and sp.block != block:
@@ -200,21 +247,35 @@ class NoticeInvariantSpec:
         if doc is not None and evidence_pool is not None:
             for mk in ("budget", "max_price", "award_amount"):
                 obj = fact.get(mk)
-                if isinstance(obj, Mapping) and _money_ctx_is_macro_total_investment(doc, evidence_pool, obj):
+                if isinstance(obj, Mapping) and (
+                    _money_ctx_is_macro_total_investment(doc, evidence_pool, obj)
+                    or _money_quote_violates_left_boundary(doc, evidence_pool, obj)
+                ):
                     fact.pop(mk, None)
-                    repairs.append(f"dropped_macro_total_investment:{mk}")
+                    repairs.append(f"dropped_macro_or_truncated_money:{mk}")
+            if isinstance(fact.get("contract"), dict) and isinstance(fact["contract"].get("amount"), Mapping):
+                c_obj = fact["contract"]["amount"]
+                if _money_quote_violates_left_boundary(doc, evidence_pool, c_obj):
+                    fact["contract"].pop("amount", None)
+                    repairs.append("dropped_truncated_contract_amount")
             for idx, lot in enumerate(lots):
                 lk = str(lot.get("lot_key") or idx + 1)
-                for mk in ("budget", "max_price", "estimated_contract_amount"):
+                for mk in ("budget", "max_price", "estimated_contract_amount", "award_amount"):
                     obj = lot.get(mk)
-                    if isinstance(obj, Mapping) and _money_ctx_is_macro_total_investment(doc, evidence_pool, obj):
+                    if isinstance(obj, Mapping) and (
+                        _money_ctx_is_macro_total_investment(doc, evidence_pool, obj)
+                        or _money_quote_violates_left_boundary(doc, evidence_pool, obj)
+                    ):
                         lot.pop(mk, None)
-                        repairs.append(f"dropped_lot_macro_total_investment:{lk}:{mk}")
+                        repairs.append(f"dropped_lot_macro_or_truncated_money:{lk}:{mk}")
                 for br in lot.get("bid_results") or ():
                     if isinstance(br, dict) and isinstance(br.get("price"), Mapping):
-                        if _money_ctx_is_macro_total_investment(doc, evidence_pool, br["price"]):
+                        if (
+                            _money_ctx_is_macro_total_investment(doc, evidence_pool, br["price"])
+                            or _money_quote_violates_left_boundary(doc, evidence_pool, br["price"])
+                        ):
                             br.pop("price", None)
-                            repairs.append(f"dropped_bid_result_macro_total_investment:{lk}")
+                            repairs.append(f"dropped_bid_result_macro_or_truncated_money:{lk}")
         for idx, lot in enumerate(lots):
             l_bgt = _cny_money_decimal(lot.get("budget"))
             l_mp = _cny_money_decimal(lot.get("max_price"))

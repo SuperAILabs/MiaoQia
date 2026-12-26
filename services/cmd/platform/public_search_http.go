@@ -491,6 +491,8 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			ProjectGroupKey       string              `json:"project_group_key"`
 			ProjectStage          string              `json:"project_stage"`
 			ProjectNoticeCount    *int64              `json:"project_notice_count"`
+			HasOpenLots           *bool               `json:"has_open_lots"`
+			ProjectSMEReserved    *bool               `json:"project_sme_reserved"`
 			Buyer                 string              `json:"buyer"`
 			Buyers                []string            `json:"buyers"`
 			BuyerEntities         []searchapi.PublicBuyerEntity `json:"buyer_entities"`
@@ -564,7 +566,7 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 		hasRichMeta := row.ProcurementCategory != "" || len(row.Categories) != 0 || row.Method != "" ||
 			row.TradingSystem != "" || row.ClusterID != "" || row.IsContentDup != nil || row.IsClusterRep != nil || len(row.DedupRoles) != 0 ||
 			row.ProjectID != "" || row.ProjectGroupKey != "" ||
-			row.ProjectStage != "" || row.ProjectNoticeCount != nil ||
+			row.ProjectStage != "" || row.ProjectNoticeCount != nil || row.HasOpenLots != nil || row.ProjectSMEReserved != nil ||
 			row.Buyer != "" || len(row.Buyers) != 0 || len(row.BuyerEntities) != 0 || row.Agency != "" || row.ProjectOwner != "" ||
 			len(row.Winners) != 0 || len(row.WinnerEntries) != 0 || len(row.Candidates) != 0 || len(row.Rank1Candidates) != 0 || len(row.BidEntries) != 0 || row.SingleSourceSupplier != "" || row.FundingSource != "" ||
 			len(row.LotNames) != 0 || len(row.ItemNames) != 0 || len(row.ItemSpecs) != 0 ||
@@ -627,6 +629,8 @@ func decodePublicMutationPage(body io.Reader, after string) (search.PublicMutati
 			ProjectGroupKey:       row.ProjectGroupKey,
 			ProjectStage:          row.ProjectStage,
 			ProjectNoticeCount:    row.ProjectNoticeCount,
+			HasOpenLots:           row.HasOpenLots,
+			ProjectSMEReserved:    row.ProjectSMEReserved,
 			Buyer:                 row.Buyer,
 			Buyers:                row.Buyers,
 			BuyerEntities:         row.BuyerEntities,

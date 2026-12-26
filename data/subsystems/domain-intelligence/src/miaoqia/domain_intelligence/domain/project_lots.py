@@ -90,6 +90,20 @@ class LotKeyCanonicalizer:
         if m:
             tok = m.group(1) or m.group(2) or m.group(3)
             return cls.normalize_lot_num(tok)
+        for sep in ("-", "_"):
+            if sep in s:
+                pref, tail = s.rsplit(sep, 1)
+                pref_s, tail_s = pref.strip(), tail.strip()
+                if (
+                    len(pref_s) >= 10
+                    and tail_s.isascii()
+                    and tail_s.isdigit()
+                    and 1 <= len(tail_s) <= 2
+                    and 1 <= int(tail_s) <= 99
+                    and any(ch.isascii() and ch.isalpha() for ch in pref_s)
+                    and any(ch.isascii() and ch.isdigit() for ch in pref_s)
+                ):
+                    return str(int(tail_s))
         return s.upper() if re.fullmatch(r"[A-Za-z0-9_-]+", s) else s
 
     @staticmethod

@@ -1331,7 +1331,7 @@ def _infer_table_unit_hint(doc: Document, sp: Any) -> str | None:
 
 
 def _verify_money_quote(doc: Document, ctx: ExtractionContext, quote: str, unit_hint: str) -> tuple[dict[str, Any] | None, str | None]:
-    sp = NoticeInvariantSpec.verify_quote_span(doc, quote)
+    sp = NoticeInvariantSpec.verify_quote_span(doc, quote, numeric_left_boundary=True)
     if sp is None:
         return None, None
     explicit_in_quote = any(tok in sp.text for tok in ("亿元", "万元", "元", "万", "亿"))
@@ -1612,7 +1612,7 @@ def verify_sku_detail_micro(
                     repairs.append(f"dropped_ungrounded_sku_{attr}")
 
         if sd.quantity_quote:
-            q_sp = NoticeInvariantSpec.verify_quote_span(doc, sd.quantity_quote)
+            q_sp = NoticeInvariantSpec.verify_quote_span(doc, sd.quantity_quote, numeric_left_boundary=True)
             if q_sp is not None:
                 qty_obj = ctx.quantity(q_sp, unit_span=unit_sp, confidence=0.86, method="model")
                 if qty_obj is not None:
@@ -1755,7 +1755,7 @@ def verify_header_gap_micro(
             repairs.append("dropped_ungrounded_project_code")
 
     if nt in (*_SOLICITATION_TYPES, "award", "contract") and not _fact_has_budget(rule_fact) and parsed.budget_quote:
-        sp = NoticeInvariantSpec.verify_quote_span(doc, parsed.budget_quote)
+        sp = NoticeInvariantSpec.verify_quote_span(doc, parsed.budget_quote, numeric_left_boundary=True)
         if sp is not None:
             lbl, pre, post = _span_context_window(doc, sp)
             if is_macro_total_investment_context(lbl, pre, post):
@@ -1771,7 +1771,7 @@ def verify_header_gap_micro(
             repairs.append("dropped_ungrounded_header_budget")
 
     if nt in (*_SOLICITATION_TYPES, "award") and not _fact_has_max_price(rule_fact) and parsed.max_price_quote:
-        sp = NoticeInvariantSpec.verify_quote_span(doc, parsed.max_price_quote)
+        sp = NoticeInvariantSpec.verify_quote_span(doc, parsed.max_price_quote, numeric_left_boundary=True)
         if sp is not None:
             lbl, pre, post = _span_context_window(doc, sp)
             if is_macro_total_investment_context(lbl, pre, post):
@@ -1833,7 +1833,7 @@ def verify_header_gap_micro(
             overlay["header_winners"] = winners
 
     if nt in ("award", "contract") and not _fact_has_award_amount(rule_fact) and parsed.award_amount_quote:
-        sp = NoticeInvariantSpec.verify_quote_span(doc, parsed.award_amount_quote)
+        sp = NoticeInvariantSpec.verify_quote_span(doc, parsed.award_amount_quote, numeric_left_boundary=True)
         if sp is not None:
             lbl, pre, post = _span_context_window(doc, sp)
             if is_macro_total_investment_context(lbl, pre, post):
@@ -1858,7 +1858,7 @@ def verify_header_gap_micro(
                 cand_entry: dict[str, Any] = {"bidder": org_obj}
                 ev_refs.append(org_obj["prov"]["evidence_ref"])
                 if parsed.candidate_rank1_price_quote:
-                    p_sp = NoticeInvariantSpec.verify_quote_span(doc, parsed.candidate_rank1_price_quote)
+                    p_sp = NoticeInvariantSpec.verify_quote_span(doc, parsed.candidate_rank1_price_quote, numeric_left_boundary=True)
                     if p_sp is not None:
                         lbl, pre, post = _span_context_window(doc, p_sp)
                         if not is_macro_total_investment_context(lbl, pre, post):

@@ -90,6 +90,8 @@ type PublicMutation struct {
 	ProjectGroupKey       string
 	ProjectStage          string
 	ProjectNoticeCount    *int64
+	HasOpenLots           *bool
+	ProjectSMEReserved    *bool
 	Buyer                 string
 	Buyers                []string
 	BuyerEntities         []api.PublicBuyerEntity
@@ -156,6 +158,8 @@ type publicDocument struct {
 	ProjectGroupKey         string               `json:"project_group_key,omitempty"`
 	ProjectStage            string               `json:"project_stage,omitempty"`
 	ProjectNoticeCount      *int64               `json:"project_notice_count,omitempty"`
+	HasOpenLots             *bool                `json:"has_open_lots,omitempty"`
+	ProjectSMEReserved      *bool                `json:"project_sme_reserved,omitempty"`
 	Buyer                   string               `json:"-"`
 	BuyerField              any                  `json:"buyer,omitempty"`
 	Agency                  string                  `json:"agency,omitempty"`
@@ -306,6 +310,8 @@ func (m PublicMutation) document() (publicDocument, error) {
 		}
 		doc.ProjectStage = m.ProjectStage
 		doc.ProjectNoticeCount = m.ProjectNoticeCount
+		doc.HasOpenLots = m.HasOpenLots
+		doc.ProjectSMEReserved = m.ProjectSMEReserved
 		var buyers []string
 		seenBuyers := make(map[string]bool)
 		addBuyer := func(raw string) {
@@ -429,6 +435,8 @@ func (s *PublicOpenSearch) create(ctx context.Context, generation string) error 
 	      "project_group_key": {"type": "keyword"},
 	      "project_stage": {"type": "keyword"},
 	      "project_notice_count": {"type": "integer"},
+	      "has_open_lots": {"type": "boolean"},
+	      "project_sme_reserved": {"type": "boolean"},
 	      "buyer": {"type": "text", "analyzer": "cjk", "fields": {"raw": {"type": "keyword"}}},
 	      "agency": {"type": "text", "analyzer": "cjk", "fields": {"raw": {"type": "keyword"}}},
 	      "project_owner": {"type": "text", "analyzer": "cjk"},

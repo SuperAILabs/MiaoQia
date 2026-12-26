@@ -27,14 +27,38 @@ MACRO_TOTAL_INVESTMENT_LABELS: tuple[str, ...] = (
 MACRO_TOTAL_INVESTMENT_RE = re.compile(
     r"(?:项目总投资|工程总投资|计划总投资|批复总投资|概算总投资|总投资估算|估算总投资|投资总额|总投资|工程概算|项目概算|概算投资|投资估算)"
 )
+PARENT_OVERVIEW_CONTRACT_RE = re.compile(
+    r"(?:(?:起讫里程|全长|合同工期|总工期|计划完工日期|预计开工时间)[^。]{0,60}(?:合同金额|投标报价|中标金额|签约合同价))"
+)
 SELF_BUDGET_SCOPE_RE = re.compile(
-    r"(?:本次招标|本次采购|本标段|本包|本工程招标|本项目采购|合同估算价|招标控制价|最高投标限价|最高限价|预算金额|采购预算|招标预算)"
+    r"(?:本次招标|本次采购|本标段|本包|本批物资|本工程招标|本项目采购|合同估算价|招标控制价|最高投标限价|最高限价|预算金额|采购预算|招标预算)"
 )
 LOT1_OR_UNIT_RAW_RE = re.compile(
     r"(?:单价|控制单价|最高单价|每台|每套|每件|每项|每人|每月|每年|标段[一二三四五六七八九十\d]|包[一二三四五六七八九十\d]|/\s*(?:台|套|件|个|项|次|年|月|天|人|人天|平方米|㎡|米|公里|千米|吨|千克|kg|升|L)|元\s*/)"
 )
 
 SERVICE_BUDGET_OUTLIER_CNY = Decimal("500000000")
+SMALL_FACILITY_OUTLIER_CNY = Decimal("2000000000")
+_SMALL_FACILITY_TITLE_CUES: tuple[str, ...] = (
+    "学校", "中学", "小学", "幼儿园", "运动场", "操场", "村", "社区", "厕所", "公厕", "路灯", "食堂", "宿舍",
+)
+_MAJOR_INFRA_EXEMPT_CUES: tuple[str, ...] = (
+    "城中村", "高速", "铁路", "地铁", "轨道", "轨道交通", "机场", "航道", "港口", "码头", "跨海",
+    "水库", "枢纽", "大桥", "特大桥", "隧道", "引水", "调水", "输水", "核电", "水电", "电站", "抽水蓄能",
+    "变电站", "换流站", "开发区", "产业园", "新区", "片区", "城市更新", "EPC总承包", "工程总承包",
+)
+_WORKS_PROJECT_CUES: tuple[str, ...] = (
+    "建设项目", "建设工程", "改造工程", "新建工程", "扩建工程", "改扩建", "施工总承包", "工程总承包", "市政工程", "道路工程", "公路工程", "水利工程",
+)
+_SMALL_ORDER_EXEMPT_CUES: tuple[str, ...] = (
+    "网上超市", "电子卖场", "协议供货", "商城直购", "政采云超市", "徽采商城", "徽采云", "竞价超市", "定点直购", "电子商城", "网上商城",
+    "零星", "维修", "维保", "保养", "检测", "测绘", "评估", "咨询", "审计", "监理", "代理", "印刷", "耗材", "配件",
+)
+_TITLE_MULTI_LOT_ENUM_RE = re.compile(
+    r"(?:[（(【\[]\s*(?:第\s*[0-9一二三四五六七八九十A-Za-z]+\s*(?:采购包|合同包|标段|标包|包件|分包|标项|包)|(?:采购包|合同包|标段|标包|包件|分包|标项|包)\s*[0-9一二三四五六七八九十A-Za-z]+)"
+    r"(?:\s*[、,，及和与~～\-至]\s*(?:第\s*[0-9一二三四五六七八九十A-Za-z]+\s*(?:采购包|合同包|标段|标包|包件|分包|标项|包)|(?:采购包|合同包|标段|标包|包件|分包|标项|包)?\s*[0-9一二三四五六七八九十A-Za-z]+))+\s*[）)】\]]"
+    r"|第\s*[0-9一二三四五六七八九十]+\s*(?:采购包|合同包|标段|标包|包件|分包|标项|包)(?:\s*[、,，]\s*第\s*[0-9一二三四五六七八九十]+\s*(?:采购包|合同包|标段|标包|包件|分包|标项|包))+)"
+)
 
 
 def _to_pos_cny_decimal(raw: object) -> Decimal | None:
@@ -63,6 +87,8 @@ def is_macro_total_investment_context(
 ) -> bool:
     """Return True when surrounding KV label/prefix/suffix marks parent macro capex rather than tender budget."""
     combined_pre = f"{label_text or ''} {prefix_text or ''}".strip()
+    if PARENT_OVERVIEW_CONTRACT_RE.search(combined_pre):
+        return True
     macro_matches = list(MACRO_TOTAL_INVESTMENT_RE.finditer(combined_pre))
     if not macro_matches:
         return False
@@ -170,6 +196,46 @@ def should_prefer_max_price(
     return False
 
 
+class MoneySanityPolicy:
+    """Single-authority money plausibility policy shared across extraction, notice projection, and award lines."""
+
+    @staticmethod
+    def is_implausible_small_facility_amount(val: object, title: str | None) -> bool:
+        d = _to_pos_cny_decimal(val)
+        if d is None or d < SMALL_FACILITY_OUTLIER_CNY:
+            return False
+        t = title or ""
+        return any(c in t for c in _SMALL_FACILITY_TITLE_CUES) and not any(e in t for e in _MAJOR_INFRA_EXEMPT_CUES)
+
+    @staticmethod
+    def is_implausible_unscaled_works_amount(
+        val: object,
+        raw_text: str | None,
+        title: str | None,
+        *,
+        proc_cat: str | None = None,
+    ) -> bool:
+        """Reject < 10,000 CNY amounts on civil construction projects (omitted '万元' unit on works contracts)."""
+        d = _to_pos_cny_decimal(val)
+        if d is None or not (Decimal("0") < d < Decimal("10000")):
+            return False
+        raw_s = (raw_text or "").strip()
+        if any(u in raw_s for u in ("万", "亿")):
+            return False
+        t = title or ""
+        is_works = proc_cat == "works" or any(w in t for w in _WORKS_PROJECT_CUES)
+        if not is_works:
+            return False
+        return not any(ex in t for ex in _SMALL_ORDER_EXEMPT_CUES)
+
+    @staticmethod
+    def has_unsplit_multilot_title_mismatch(title: str | None, actual_lot_count: int) -> bool:
+        """Return True when title explicitly lists >=2 packages (e.g. '采购包1、2、3') but lots collapsed to 1."""
+        if actual_lot_count != 1 or not title:
+            return False
+        return bool(_TITLE_MULTI_LOT_ENUM_RE.search(title))
+
+
 class NoticeAmountSlotPolicy:
     """Facade exposing canonical procurement amount slot separation rules."""
 
@@ -182,3 +248,6 @@ class NoticeAmountSlotPolicy:
     is_implausible_service_budget = staticmethod(is_implausible_service_budget)
     is_inflated_macro_budget_vs_max_price = staticmethod(is_inflated_macro_budget_vs_max_price)
     should_prefer_max_price = staticmethod(should_prefer_max_price)
+    is_implausible_small_facility_amount = MoneySanityPolicy.is_implausible_small_facility_amount
+    is_implausible_unscaled_works_amount = MoneySanityPolicy.is_implausible_unscaled_works_amount
+    has_unsplit_multilot_title_mismatch = MoneySanityPolicy.has_unsplit_multilot_title_mismatch

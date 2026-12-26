@@ -37,9 +37,11 @@ BUYER_HEADER_NOISE = frozenset({
     "合同金额", "履约期限", "合同名称", "项目名称", "业绩名称",
     "人员类别", "主要人员", "招标人名称", "采购人名称",
     "项目业主", "业主单位", "建设单位", "发包人",
+    "需求分类", "需求单位", "项目分类", "物资分类", "采购分类", "标的分类", "招标分类",
+    "分包名称", "最大中标包数", "一级分类", "二级分类", "三级分类", "文件售价(元)", "文件售价（元）", "文件售价",
 })
 _HORIZONTAL_TABLE_HEADER_RE = re.compile(
-    r"^(?:序号|项目名称|招标人|采购人|项目业主|业主单位|建设单位|发包人|合同签订时间|合同签署时间|签订时间|签约时间|合同金额|履约期限|合同名称|业绩名称|人员类别|开工日期|竣工日期|中标价|投标报价|报价|名称)$"
+    r"^(?:序号|项目名称|标的名称|分包名称|最大中标包数|需求单位|需求分类|招标人|采购人|项目业主|业主单位|建设单位|发包人|合同签订时间|合同签署时间|签订时间|签约时间|合同金额|履约期限|合同名称|业绩名称|人员类别|开工日期|竣工日期|中标价|投标报价|报价|名称|品目号|品目名称|采购标的|报价明细内容|一级分类|二级分类|三级分类)$"
 )
 _CELL_META_LINE_RE = re.compile(
     r"^\s*(?:(?:统一社会)?信用代码|法定代表人|项目负责人|项目经理|联系人|联系?电话|手机|地址|邮编|邮箱|账号|开户行|投标报价|中标价|报价|金额|工期|质量)\s*[：:]"
@@ -479,8 +481,13 @@ def _is_manufacturer_header(h: str) -> bool:
     return bool(re.search(r"制造商|生产厂家|生产厂商", cleaned))
 
 
-def _is_item_name_header(h: str) -> bool:
-    cleaned = re.sub(r"\s+", "", h)
+def _item_name_header_tier(h: str) -> int | None:
+    """Rank item-name column headers by SKU specificity (1=detail, 2=target/name, 3=fiscal catalog)."""
+    cleaned = re.sub(r"\s+", "", h or "")
+    if not cleaned:
+        return None
+    if cleaned in ("报价明细内容", "报价明细", "明细内容", "具体标的", "具体货物名称", "具体产品名称"):
+        return 1
     if any(
         bad in cleaned
         for bad in (
@@ -489,11 +496,30 @@ def _is_item_name_header(h: str) -> bool:
             "代理", "项目", "标段", "包件", "标项",
         )
     ):
-        return False
-    return cleaned == "名称" or any(
+        return None
+    if cleaned in ("采购标的", "名称") or any(
         k in cleaned
-        for k in ("货物名称", "设备名称", "产品名称", "标的名称", "采购内容", "品目名称", "服务名称", "商品名称", "物资名称", "主要标的名称")
-    )
+        for k in ("主要标的名称", "货物名称", "设备名称", "产品名称", "商品名称", "物资名称", "标的名称", "服务名称", "采购内容")
+    ):
+        return 2
+    if "品目名称" in cleaned:
+        return 3
+    return None
+
+
+def _is_item_name_header(h: str) -> bool:
+    return _item_name_header_tier(h) is not None
+
+
+def _detect_ranked_item_name_cols(header: list[str]) -> tuple[int, ...]:
+    """Return all item-name column indices ordered from most specific SKU detail to generic catalog."""
+    tiered: list[tuple[int, int]] = []
+    for idx, h in enumerate(header):
+        tier = _item_name_header_tier(h)
+        if tier is not None:
+            tiered.append((tier, idx))
+    tiered.sort(key=lambda pair: (pair[0], pair[1]))
+    return tuple(idx for _, idx in tiered)
 
 
 def _is_valid_legal_manufacturer(raw: str) -> bool:
@@ -523,7 +549,8 @@ def _detect_item_cols(
 ) -> tuple[int | None, int | None, int | None, int | None, int | None, int | None, int | None, int | None]:
     norm_headers = [re.sub(r"\s+", "", h or "") for h in header]
     mfr_col = next((i for i, h in enumerate(header) if _is_manufacturer_header(h)), None)
-    item_col = next((i for i, h in enumerate(header) if _is_item_name_header(h)), None)
+    ranked_item_cols = _detect_ranked_item_name_cols(header)
+    item_col = ranked_item_cols[0] if ranked_item_cols else None
     brand_col = next((i for i, nh in enumerate(norm_headers) if "品牌" in nh), None)
     model_col = next(
         (i for i, nh in enumerate(norm_headers) if any(k in nh for k in ("规格型号", "型号", "规格")) and "名称" not in nh),

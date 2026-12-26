@@ -5598,6 +5598,12 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.HasOpenLots.Set {
+			e.FieldStart("has_open_lots")
+			s.HasOpenLots.Encode(e)
+		}
+	}
+	{
 		if s.ProjectNoticeCount.Set {
 			e.FieldStart("project_notice_count")
 			s.ProjectNoticeCount.Encode(e)
@@ -5789,7 +5795,7 @@ func (s *PublicHitSummary) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfPublicHitSummary = [35]string{
+var jsonFieldsNameOfPublicHitSummary = [36]string{
 	0:  "notice_type",
 	1:  "procurement_category",
 	2:  "method",
@@ -5798,33 +5804,34 @@ var jsonFieldsNameOfPublicHitSummary = [35]string{
 	5:  "cluster_id",
 	6:  "project_id",
 	7:  "project_stage",
-	8:  "project_notice_count",
-	9:  "published_at",
-	10: "published_at_source",
-	11: "published_at_estimated",
-	12: "observed_at",
-	13: "deadline_at",
-	14: "doc_obtain_end_at",
-	15: "budget_cny",
-	16: "max_price_cny",
-	17: "award_amount_cny",
-	18: "effective_amount_cny",
-	19: "project_effective_amount_cny",
-	20: "buyer",
-	21: "winners",
-	22: "candidates",
-	23: "categories",
-	24: "evaluation_method",
-	25: "consortium_allowed",
-	26: "authorization_required",
-	27: "sme_reserved",
-	28: "sme_policy",
-	29: "brands",
-	30: "semantic_tags",
-	31: "search_keywords",
-	32: "decision_brief",
-	33: "flexible_attributes",
-	34: "primary_evidence_id",
+	8:  "has_open_lots",
+	9:  "project_notice_count",
+	10: "published_at",
+	11: "published_at_source",
+	12: "published_at_estimated",
+	13: "observed_at",
+	14: "deadline_at",
+	15: "doc_obtain_end_at",
+	16: "budget_cny",
+	17: "max_price_cny",
+	18: "award_amount_cny",
+	19: "effective_amount_cny",
+	20: "project_effective_amount_cny",
+	21: "buyer",
+	22: "winners",
+	23: "candidates",
+	24: "categories",
+	25: "evaluation_method",
+	26: "consortium_allowed",
+	27: "authorization_required",
+	28: "sme_reserved",
+	29: "sme_policy",
+	30: "brands",
+	31: "semantic_tags",
+	32: "search_keywords",
+	33: "decision_brief",
+	34: "flexible_attributes",
+	35: "primary_evidence_id",
 }
 
 // Decode decodes PublicHitSummary from json.
@@ -5914,6 +5921,16 @@ func (s *PublicHitSummary) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"project_stage\"")
+			}
+		case "has_open_lots":
+			if err := func() error {
+				s.HasOpenLots.Reset()
+				if err := s.HasOpenLots.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"has_open_lots\"")
 			}
 		case "project_notice_count":
 			if err := func() error {

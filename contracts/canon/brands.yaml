@@ -42,8 +42,8 @@ tier_a_brands:
     context_model_prefixes:
       medical: [Resona, Consona, Nuewa, BeneVision, BeneHeart]
   - canonical: 联影
-    aliases: [联影, 联影医疗, 上海联影, UIH]
-    strong_text_aliases: [联影, 联影医疗, 上海联影]
+    aliases: [联影, 联影医疗, 上海联影, UIH, "United Imaging", "United Imaging Healthcare"]
+    strong_text_aliases: [联影, 联影医疗, 上海联影, "United Imaging", "United Imaging Healthcare"]
     owner_orgs: [上海联影医疗科技股份有限公司]
     model_prefixes: [uCT, uMR, uMI, uDR, uAngio]
   - canonical: 西门子
@@ -58,8 +58,8 @@ tier_a_brands:
     context_model_prefixes:
       medical: [EPIQ, Affiniti, Ingenia, Incisive, Azurion, Brilliance, DigitalDiagnost]
   - canonical: GE
-    aliases: [GE, GE医疗, 通用电气, 通用电气医疗, "GE Healthcare"]
-    strong_text_aliases: [GE医疗, 通用电气, 通用电气医疗, "GE Healthcare"]
+    aliases: [GE, GE医疗, "GE 医疗", 通用电气, 通用电气医疗, "GE Healthcare"]
+    strong_text_aliases: [GE医疗, "GE 医疗", 通用电气, 通用电气医疗, "GE Healthcare"]
     owner_orgs: ["通用电气医疗系统贸易发展(上海)有限公司", "通用电气医疗系统(中国)有限公司"]
     context_aliases:
       medical: [GE]
@@ -99,6 +99,11 @@ tier_a_brands:
     context_aliases:
       medical: [东软, Neusoft]
     model_prefixes: [NeuVision, NeuViz, NeuMR, NeuAngio]
+  - canonical: 安科
+    aliases: [安科, 安科医疗, ANKE]
+    strong_text_aliases: [安科医疗]
+    context_model_prefixes:
+      medical: [ANATOM, ASA-]
   - canonical: 海康威视
     aliases: [海康威视, 海康, 杭州海康, Hikvision]
     strong_text_aliases: [海康威视, 杭州海康, Hikvision]

@@ -77,6 +77,7 @@ from ..domain.notice_projection import (
     TERMINAL_PROJECT_STAGES,
     _cny_decimal,
     _derive_award_amount_cny,
+    _derive_budget_cny,
     _instant_dt,
     _normalize_procurement_category,
     _raw_money_text,
@@ -2242,6 +2243,7 @@ def _pick_project_budget(
         if isinstance(m.get("budget"), dict)
         and not _is_inflated_member_budget(m)
         and not _is_inflated_notice_budget_vs_lot(m)
+        and (m["budget"].get("currency", "CNY") != "CNY" or _derive_budget_cny(m) is not None)
     ]
     if merged_lots and len(merged_lots) == 1 and isinstance(merged_lots[0].get("budget"), dict):
         if amended_lot_budget or not non_inflated_candidates:
@@ -2783,11 +2785,21 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
     if budget is None and len(ord_main) < len(ordered):
         budget = _pick_project_budget(ordered, selected["id"])
     ledger_budget = _money_dict_from_cover(reduced.budget_cover, reduced.budget_cny, ("budget",))
-    if ledger_budget is not None and budget is not None and len(round_main) >= 2:
+    if ledger_budget is not None and budget is not None and len(ord_main) >= 2:
         cur_b = _cny_decimal(budget)
         led_b = _cny_decimal(ledger_budget)
-        if cur_b is not None and led_b is not None and led_b < cur_b - max(Decimal("1"), led_b * Decimal("0.01")):
-            budget = ledger_budget
+        if cur_b is not None and led_b is not None:
+            if len(round_main) >= 2 and led_b < cur_b - max(Decimal("1"), led_b * Decimal("0.01")):
+                budget = ledger_budget
+            elif len(reduced.budget_cover) >= 2 and len(round_main) < len(ord_main) and led_b > cur_b * Decimal("1.05"):
+                budget = ledger_budget
+    elif (
+        ledger_budget is not None
+        and budget is None
+        and len(reduced.budget_cover) >= 2
+        and not any(_is_inflated_member_budget(m) or _is_inflated_notice_budget_vs_lot(m) for m in ordered)
+    ):
+        budget = ledger_budget
     if budget is not None:
         body["budget"] = budget
 
@@ -2916,6 +2928,20 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
             assigned_cover_by_lt_id=assigned_covers,
         )
 
+    has_open_lots = bool(
+        stage not in ("announced", "amended", "intent", "failed", "terminated")
+        and (
+            reduced.has_open_lots
+            or any(
+                isinstance(lt, dict)
+                and lt.get("lot_key") != "all"
+                and lt.get("status") == "open"
+                for lt in merged_lots
+            )
+        )
+    )
+    if has_open_lots:
+        body["has_open_lots"] = True
     body["lots"] = merged_lots
     return body
 
@@ -3339,13 +3365,14 @@ def _legacy_buyer_key(buyer_key: str) -> str | None:
 
 
 def _effective_buyer_opt(notice: dict) -> dict | None:
-    """Return buyer OrgRef, falling back to project_owner when buyer is missing."""
-    buyer = notice.get("buyer")
-    if isinstance(buyer, dict) and (buyer.get("name_raw") or "").strip() and buyer.get("prov"):
-        return buyer
-    owner = notice.get("project_owner")
-    if isinstance(owner, dict) and (owner.get("name_raw") or "").strip() and owner.get("prov"):
-        return owner
+    """Return buyer OrgRef, falling back to project_owner when buyer is missing or junk."""
+    for field_k in ("buyer", "project_owner"):
+        org = notice.get(field_k)
+        if not isinstance(org, dict) or not org.get("prov"):
+            continue
+        raw_nm = str(org.get("name_raw") or "").strip()
+        if raw_nm and not _canon.is_junk_org(raw_nm) and not _canon.is_bare_generic_org_suffix(raw_nm):
+            return org
     return None
 
 

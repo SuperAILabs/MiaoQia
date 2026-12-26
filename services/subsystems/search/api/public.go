@@ -166,6 +166,7 @@ type PublicHitSummary struct {
 	ProjectID             string                    `json:"project_id,omitempty"`
 	ProjectStage          string                    `json:"project_stage,omitempty"`
 	ProjectNoticeCount    *int64                    `json:"project_notice_count,omitempty"`
+	HasOpenLots           *bool                     `json:"has_open_lots,omitempty"`
 }
 
 // PublicHit contains only fields produced by the authority for this request.

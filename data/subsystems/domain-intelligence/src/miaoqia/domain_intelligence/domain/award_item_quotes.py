@@ -35,6 +35,10 @@ from .notice_projection import (
 
 _DISCRETE_UNIT_ALIASES: dict[str, str] = {
     "台": "台",
+    "台/套": "台",
+    "台、套": "台",
+    "台(套)": "台",
+    "台（套）": "台",
     "套": "套",
     "件": "件",
     "个": "个",
@@ -99,6 +103,7 @@ _DISCRETE_UNIT_ALIASES: dict[str, str] = {
 _DISCRETE_UNIT_CANONICAL: frozenset[str] = frozenset(_DISCRETE_UNIT_ALIASES.values())
 _CURRENCY_OR_RATE_TOKENS: frozenset[str] = frozenset({
     "元", "万元", "亿元", "人民币", "rmb", "cny", "%", "％", "折", "‰",
+    "单价(元)", "单价（元）", "单价(万元)", "单价（万元）", "金额(元)", "金额（元）",
 })
 _NON_COMPARABLE_SERVICE_UNITS: frozenset[str] = frozenset({
     "批", "项", "宗", "包件", "标段", "分包", "次", "年", "月", "日", "天", "人天", "人月", "期", "户",
@@ -957,6 +962,46 @@ def build_item_quote_row(
         up_unit_norm = qty_unit_norm
         inherited_qty_unit = True
     tp_cny = _dec_quant4(_positive_decimal(_cny_decimal(item_dict.get("total_price"))))
+    _hw_unit_cats = _EQUIPMENT_CATEGORIES - {"it_software"}
+    _up_raw_currency_only = not up_unit_raw or (
+        unicodedata.normalize("NFKC", up_unit_raw).strip("()（）[]【】 \t/／").lower() in _CURRENCY_OR_RATE_TOKENS
+        or unicodedata.normalize("NFKC", up_unit_raw).strip().lower() in _CURRENCY_OR_RATE_TOKENS
+    )
+    _has_core_product_proxy = any(
+        isinstance(t, str) and "核心产品" in t
+        for t in (item_name, model_raw, spec_raw)
+    )
+    if (
+        up_cny is not None
+        and up_unit_norm == "unknown"
+        and qty_unit_norm == "unknown"
+        and not qty_unit_raw
+        and _up_raw_currency_only
+        and qty_val is not None
+        and qty_val >= Decimal(1)
+        and qty_val == qty_val.to_integral_value()
+        and tp_cny is not None
+        and tp_cny > Decimal(0)
+        and abs(qty_val * up_cny - tp_cny) <= max(Decimal("1.00"), tp_cny * Decimal("0.015"))
+        and brand_canonical is not None
+        and model_norm is not None
+        and not model_norm.endswith("系列")
+        and not _has_core_product_proxy
+        and not is_multi_brand
+        and not is_multi_model
+        and not had_trailing_etc
+        and bool(set(categories) & _hw_unit_cats)
+        and not any(
+            sw in item_name
+            for sw in (
+                "软件许可", "授权许可", "软件订阅", "维保", "运维", "维修",
+                "改造", "工程", "施工", "租赁", "服务", "一批", "配套", "耗材", "试剂",
+            )
+        )
+    ):
+        up_unit_norm = "台"
+        qty_unit_norm = "台"
+        inherited_qty_unit = True
 
     up_ev = _valid_ev_ref(item_dict.get("unit_price"))
     tp_ev = _valid_ev_ref(item_dict.get("total_price"))

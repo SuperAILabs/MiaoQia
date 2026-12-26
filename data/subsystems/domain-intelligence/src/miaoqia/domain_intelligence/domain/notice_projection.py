@@ -86,14 +86,11 @@ def _clean_lot_name(raw: str | None) -> str | None:
     return s
 from miaoqia.sdk.canon.amount_policy import (
     MACRO_TOTAL_INVESTMENT_RE as _TOTAL_INVEST_RAW_RE,
+    MoneySanityPolicy,
     is_implausible_service_budget as _sdk_is_implausible_service_budget,
     should_prefer_max_price as _sdk_should_prefer_max_price,
 )
 _LOT1_OR_UNIT_RAW_RE = re.compile(r"^\s*(?:标包|包|标段|分包|第)\s*[1一]|单价")
-_SMALL_FACILITY_TITLE_RE = re.compile(r"学校|中学|小学|幼儿园|运动场|操场|村|社区|厕所|公厕|路灯|食堂|宿舍")
-_MAJOR_INFRA_EXEMPT_RE = re.compile(
-    r"城中村|片区|高速|铁路|地铁|轨道交通|机场|港口|跨海|特大桥|核电|电站|水库|产业园|城市更新|EPC总承包|工程总承包"
-)
 _EMALL_SMALL_ORDER_RE = re.compile(
     r"网上超市|电子卖场|政采云超市|徽采商城|徽采云|商城直购|定点直购|竞价超市|电子商城|网上商城"
 )
@@ -118,6 +115,44 @@ def _is_negated_sme_policy(value: str | None) -> bool:
 def _classify_sme_reserved(raw: str | None) -> bool | None:
     """Deterministically classify whether an SME policy clause reserves procurement strictly for SMEs."""
     return _canon.classify_sme_reserved(raw)
+
+
+def derive_notice_sme_reserved(fact: object) -> bool | None:
+    """Derive notice-level sme_reserved boolean matching extract_search_metadata_fields & Go computeSMEReserved."""
+    if not isinstance(fact, dict):
+        return None
+    cond_sme_vals: set[bool] = set()
+    req_sme_vals: set[bool] = set()
+    non_elig = fact.get("notice_type") in _STRICT_NON_ELIGIBILITY_NOTICE_TYPES
+    for lot in fact.get("lots") or ():
+        if not isinstance(lot, dict):
+            continue
+        if isinstance(lot.get("sme_reserved"), bool):
+            cond_sme_vals.add(lot["sme_reserved"])
+        cond = lot.get("conditions")
+        if isinstance(cond, dict):
+            if (sr := _classify_sme_reserved(_text_value(cond.get("sme_policy")))) is not None:
+                cond_sme_vals.add(sr)
+        if not non_elig:
+            for req in lot.get("requirements") or ():
+                if isinstance(req, dict):
+                    rtext = _text_value(req.get("text"))
+                    if rtext and not (
+                        is_disqualification_reason_text(rtext)
+                        or _canon.is_junk_requirement_text(rtext)
+                        or _canon.is_non_eligibility_slot_text(rtext)
+                    ):
+                        if (rsr := _classify_sme_reserved(rtext)) is not None:
+                            req_sme_vals.add(rsr)
+    contract = fact.get("contract")
+    if isinstance(contract, dict) and isinstance(contract.get("conditions"), dict):
+        if (csr := _classify_sme_reserved(_text_value(contract["conditions"].get("sme_policy")))) is not None:
+            cond_sme_vals.add(csr)
+    if cond_sme_vals:
+        return True if True in cond_sme_vals else False
+    if req_sme_vals:
+        return True if True in req_sme_vals else False
+    return None
 
 
 def _is_junk_brand(value: str | None, *, is_medical: bool = False) -> bool:
@@ -315,9 +350,14 @@ def _active_round_members_for_deadlines(members: list[dict] | tuple[dict, ...]) 
     return chron[round_start:] or chron
 
 
-def derive_project_effective_deadlines(stage: str | None, members: list[dict] | tuple[dict, ...]) -> dict[str, str]:
-    """Compute canonical project-level effective deadlines (RFC3339 UTC) for active non-terminal projects."""
-    if not stage or stage in TERMINAL_PROJECT_STAGES or not members:
+def derive_project_effective_deadlines(
+    stage: str | None,
+    members: list[dict] | tuple[dict, ...],
+    *,
+    has_open_lots: bool = False,
+) -> dict[str, str]:
+    """Compute canonical project-level effective deadlines (RFC3339 UTC) for active non-terminal or partially open projects."""
+    if not stage or (stage in TERMINAL_PROJECT_STAGES and not has_open_lots) or not members:
         return {}
     active_members = _active_round_members_for_deadlines(members)
     candidates: list[tuple[object, bool, datetime, str, datetime | None, datetime | None]] = []
@@ -335,6 +375,7 @@ def derive_project_effective_deadlines(stage: str | None, members: list[dict] | 
             if not isinstance(lot, dict):
                 continue
             lot_bid_sub: datetime | None = None
+            lot_bid_open: datetime | None = None
             lot_doc_end: datetime | None = None
             lot_doc_end_promoted = False
             for ddl in lot.get("deadlines") or []:
@@ -346,12 +387,16 @@ def derive_project_effective_deadlines(stage: str | None, members: list[dict] | 
                     continue
                 if dtype == "bid_submission" and (lot_bid_sub is None or at > lot_bid_sub):
                     lot_bid_sub = at
+                elif dtype == "bid_opening" and (lot_bid_open is None or at > lot_bid_open):
+                    lot_bid_open = at
                 elif dtype == "doc_obtain_end":
                     raw_at = ddl.get("at")
                     end_at = _doc_obtain_end_dt(raw_at)
                     if end_at is not None and not _is_inverted_deadline(end_at, pub_dt) and (lot_doc_end is None or end_at > lot_doc_end):
                         lot_doc_end = end_at
                         lot_doc_end_promoted = _is_day_end_doc_obtain_end(raw_at, at, end_at)
+            if lot_bid_sub is None and lot_bid_open is not None:
+                lot_bid_sub = lot_bid_open
             lot_doc_end = _clamp_day_doc_obtain_end(lot_doc_end, lot_bid_sub, promoted=lot_doc_end_promoted)
             if lot_bid_sub is not None and (bid_sub is None or (lot_bid_sub > bid_sub if is_amend else lot_bid_sub < bid_sub)):
                 bid_sub = lot_bid_sub
@@ -657,10 +702,22 @@ def _is_implausible_service_budget(val: Decimal | None, title: str, max_price: D
 
 
 def _is_implausible_small_facility_amount(val: Decimal | None, title: str) -> bool:
-    if val is None or val < _SMALL_FACILITY_OUTLIER_CNY:
-        return False
-    t = title or ""
-    return bool(_SMALL_FACILITY_TITLE_RE.search(t) and not _MAJOR_INFRA_EXEMPT_RE.search(t))
+    return MoneySanityPolicy.is_implausible_small_facility_amount(val, title)
+
+
+def _is_implausible_unscaled_works_amount(
+    val: Decimal | None,
+    raw_obj: object,
+    title: str,
+    fact: dict | None = None,
+) -> bool:
+    proc_cat = "works" if (isinstance(fact, dict) and _works_bid_floor(fact, title) is not None) else None
+    return MoneySanityPolicy.is_implausible_unscaled_works_amount(
+        val,
+        _raw_money_text(raw_obj),
+        title,
+        proc_cat=proc_cat,
+    )
 
 
 def _is_implausible_tiny_unit_rate(val: Decimal | None, title: str, *, allow_emall: bool = True) -> bool:
@@ -1182,7 +1239,12 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
                         _add_bounded_unique(requirements, seen_requirements, requirements_bytes, grade)
         _collect_conditions(lot.get("conditions"))
         is_amend_notice = fact.get("notice_type") in ("amendment", "clarification")
+        is_solicitation_or_amend = fact.get("notice_type") in (
+            "tender", "consultation", "inquiry", "negotiation", "comparison",
+            "prequalification", "single_source", "amendment", "clarification",
+        )
         lot_bid_sub: datetime | None = None
+        lot_bid_open: datetime | None = None
         lot_doc_end: datetime | None = None
         lot_doc_end_promoted = False
         for ddl in lot.get("deadlines") or []:
@@ -1195,10 +1257,14 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
                 continue
             if dtype == "bid_submission" and (lot_bid_sub is None or at > lot_bid_sub):
                 lot_bid_sub = at
+            elif dtype == "bid_opening" and (lot_bid_open is None or at > lot_bid_open):
+                lot_bid_open = at
             elif dtype == "doc_obtain_end" and (lot_doc_end is None or at > lot_doc_end):
                 lot_doc_end = at
                 raw_ddl_at = ddl.get("at")
                 lot_doc_end_promoted = _is_day_end_doc_obtain_end(raw_ddl_at, raw_at, at)
+        if lot_bid_sub is None and is_solicitation_or_amend and lot_bid_open is not None:
+            lot_bid_sub = lot_bid_open
         lot_doc_end = _clamp_day_doc_obtain_end(lot_doc_end, lot_bid_sub, promoted=lot_doc_end_promoted)
         if lot_bid_sub is not None and (bid_submission_at is None or (lot_bid_sub > bid_submission_at if is_amend_notice else lot_bid_sub < bid_submission_at)):
             bid_submission_at = lot_bid_sub
@@ -1835,6 +1901,36 @@ def _cny_decimal(obj: object, *, allow_multi_lot: bool = False) -> Decimal | Non
     return val
 
 
+def _has_collapsed_multilot_partial_amount(val: Decimal, title: str, fact: dict) -> bool:
+    lots = fact.get("lots")
+    real_lots = [l for l in lots if isinstance(l, dict) and l.get("lot_key") != "all"] if isinstance(lots, list) else []
+    if not MoneySanityPolicy.has_unsplit_multilot_title_mismatch(title, len(real_lots) or 1):
+        return False
+    ref = _derive_lot_sum_cny(fact, "budget") or _derive_lot_sum_cny(fact, "max_price")
+    if ref is not None and ref >= val * Decimal("2.5"):
+        return True
+    return fact.get("award_amount") is None
+
+
+def has_rejected_raw_award_amount(fact: dict) -> bool:
+    """Return True iff fact carried a positive CNY award/contract raw amount that MoneySanityPolicy rejected."""
+    title = strip_html_tags(_text_value(fact.get("title")) or "").strip()
+    if _derive_award_amount_cny(fact) is not None:
+        return False
+    if _canon.is_non_award_rejection_title(title):
+        return True
+    aw_dec = _cny_decimal(fact.get("award_amount"))
+    if aw_dec is not None and aw_dec > Decimal(0):
+        return True
+    if fact.get("notice_type") == "contract":
+        contract = fact.get("contract")
+        if isinstance(contract, dict) and contract.get("amount_kind") not in ("ceiling", "estimated"):
+            c_dec = _cny_decimal(contract.get("amount"))
+            if c_dec is not None and c_dec > Decimal(0):
+                return True
+    return False
+
+
 def _derive_award_amount_cny(fact: dict) -> Decimal | None:
     title = strip_html_tags(_text_value(fact.get("title")) or "").strip()
     if _canon.is_non_award_rejection_title(title):
@@ -1843,7 +1939,13 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
         val = _cny_decimal(fact.get("award_amount"))
         if val is None or val <= Decimal(0):
             return None
-        if _is_implausible_small_facility_amount(val, title) or _is_implausible_tiny_unit_rate(val, title) or _is_budget_mismatch_tiny_amount(val, fact):
+        if (
+            _is_implausible_small_facility_amount(val, title)
+            or _is_implausible_tiny_unit_rate(val, title)
+            or _is_implausible_unscaled_works_amount(val, fact.get("award_amount"), title, fact)
+            or _is_budget_mismatch_tiny_amount(val, fact)
+            or _has_collapsed_multilot_partial_amount(val, title, fact)
+        ):
             return None
         return val
     if fact.get("notice_type") == "contract":
@@ -1852,7 +1954,12 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
             val = _cny_decimal(contract.get("amount"))
             if val is None or val <= Decimal(0):
                 return None
-            if _is_implausible_small_facility_amount(val, title) or _is_implausible_tiny_unit_rate(val, title) or _is_budget_mismatch_tiny_amount(val, fact):
+            if (
+                _is_implausible_small_facility_amount(val, title)
+                or _is_implausible_tiny_unit_rate(val, title)
+                or _is_implausible_unscaled_works_amount(val, contract.get("amount"), title, fact)
+                or _is_budget_mismatch_tiny_amount(val, fact)
+            ):
                 return None
             return val
         return None
@@ -1914,10 +2021,17 @@ def _derive_award_amount_cny(fact: dict) -> Decimal | None:
         if br.get("price_kind") != "total":
             return None
         price = _cny_decimal(br.get("price"))
-        if price is None:
+        if price is None or _is_implausible_unscaled_works_amount(price, br.get("price"), title, fact):
             return None
         total += price
-    if total <= Decimal(0) or total > MAX_CNY_AMOUNT or _is_implausible_small_facility_amount(total, title) or _is_implausible_tiny_unit_rate(total, title) or _is_budget_mismatch_tiny_amount(total, fact):
+    if (
+        total <= Decimal(0)
+        or total > MAX_CNY_AMOUNT
+        or _is_implausible_small_facility_amount(total, title)
+        or _is_implausible_tiny_unit_rate(total, title)
+        or _is_budget_mismatch_tiny_amount(total, fact)
+        or _has_collapsed_multilot_partial_amount(total, title, fact)
+    ):
         return None
     return total
 
@@ -2183,7 +2297,12 @@ def derive_candidate_rank1_amount_cny(fact: dict) -> Decimal | None:
     if not lot_totals:
         return None
     total = sum(lot_totals, Decimal(0))
-    if total <= Decimal(0) or total > MAX_CNY_AMOUNT or _is_budget_mismatch_tiny_amount(total, fact):
+    if (
+        total <= Decimal(0)
+        or total > MAX_CNY_AMOUNT
+        or _is_budget_mismatch_tiny_amount(total, fact)
+        or (len(lot_totals) == 1 and _has_collapsed_multilot_partial_amount(total, title, fact))
+    ):
         return None
     return total
 
@@ -2540,13 +2659,24 @@ def extract_notice_current(
                             for sc_mapped in subj_mapped:
                                 _add_unique(categories, seen_categories, sc_mapped)
         is_amend_notice = fact.get("notice_type") in ("amendment", "clarification")
+        is_solicitation_or_amend = fact.get("notice_type") in (
+            "tender", "consultation", "inquiry", "negotiation", "comparison",
+            "prequalification", "single_source", "amendment", "clarification",
+        )
         lot_bid_sub: datetime | None = None
+        lot_bid_open: datetime | None = None
         for ddl in lot.get("deadlines") or []:
-            if isinstance(ddl, dict) and ddl.get("type") == "bid_submission":
+            if isinstance(ddl, dict) and ddl.get("type") in ("bid_submission", "bid_opening"):
                 at = _instant_dt(ddl.get("at"))
                 body_pub = _instant_dt(fact.get("published_at")) is not None and not published_at_estimated
-                if at is not None and not _is_inverted_deadline(at, eff_published_at, body_published=body_pub) and (lot_bid_sub is None or at > lot_bid_sub):
+                if at is None or _is_inverted_deadline(at, eff_published_at, body_published=body_pub):
+                    continue
+                if ddl.get("type") == "bid_submission" and (lot_bid_sub is None or at > lot_bid_sub):
                     lot_bid_sub = at
+                elif ddl.get("type") == "bid_opening" and (lot_bid_open is None or at > lot_bid_open):
+                    lot_bid_open = at
+        if lot_bid_sub is None and is_solicitation_or_amend and lot_bid_open is not None:
+            lot_bid_sub = lot_bid_open
         if lot_bid_sub is not None and (
             bid_submission_at is None or (lot_bid_sub > bid_submission_at if is_amend_notice else lot_bid_sub < bid_submission_at)
         ):

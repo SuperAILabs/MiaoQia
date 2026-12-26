@@ -13,6 +13,7 @@ from sqlalchemy import text
 from miaoqia.acquisition.api import ID as SOURCE_ID
 from miaoqia.evidence.api import ProvenanceIntegrityError, Unbound
 from miaoqia.kernel import outbox, payloads
+from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.derivation import fingerprint
 
 from ..api import FACT_RETRACTED, FACT_UPSERTED
@@ -33,7 +34,9 @@ from ..domain.notice_projection import (
     TERMINAL_DEADLINE_NOTICE_TYPES,
     TERMINAL_PROJECT_STAGES,
     _instant_dt,
+    collapsed_project_notice_count,
     derive_fallback_project_stage,
+    derive_notice_sme_reserved,
     derive_project_effective_amount_cny,
     derive_project_effective_deadlines,
     effective_region_code,
@@ -1079,7 +1082,21 @@ class Projection:
                     for pid, (doc, p_srcs) in pp_by_pid.items():
                         meta = {"project_id": pid, "project_group_key": pid, "_proj_sources": p_srcs}
                         stage_val = doc.get("stage")
+                        has_open_lots_val = bool(doc.get("has_open_lots"))
+                        if has_open_lots_val:
+                            meta["has_open_lots"] = True
                         m_contents = member_contents_by_pid.get(pid) or ()
+                        m_sme_vals = [
+                            sr
+                            for mc in m_contents
+                            if isinstance(mc, dict)
+                            and not mc.get("is_content_dup")
+                            and (sr := derive_notice_sme_reserved(mc)) is not None
+                        ]
+                        if any(v is True for v in m_sme_vals):
+                            meta["_project_sme_reserved"] = True
+                        elif any(v is False for v in m_sme_vals):
+                            meta["_project_sme_reserved"] = False
                         if isinstance(stage_val, str) and stage_val:
                             meta["project_stage"] = stage_val
                             if stage_val in ("announced", "amended", "candidate_published"):
@@ -1095,7 +1112,6 @@ class Projection:
                         p_nids = doc.get("notice_ids")
                         raw_cnt = max(1, len(p_nids) if isinstance(p_nids, list) else 1)
                         if m_contents:
-                            from ..domain.notice_projection import collapsed_project_notice_count
                             meta["project_notice_count"] = collapsed_project_notice_count(m_contents)
                         else:
                             meta["project_notice_count"] = raw_cnt
@@ -1121,9 +1137,11 @@ class Projection:
                                 if finer_regs and len({r[:4] for r in finer_regs}) == 1:
                                     districts = [r for r in finer_regs if not r.endswith("00")]
                                     meta["_project_region"] = districts[0] if districts else finer_regs[0]
-                        if isinstance(stage_val, str) and stage_val not in TERMINAL_PROJECT_STAGES:
+                        if isinstance(stage_val, str) and (stage_val not in TERMINAL_PROJECT_STAGES or has_open_lots_val):
                             if m_contents:
-                                for ts_key, ts_val in derive_project_effective_deadlines(stage_val, m_contents).items():
+                                for ts_key, ts_val in derive_project_effective_deadlines(
+                                    stage_val, m_contents, has_open_lots=has_open_lots_val
+                                ).items():
                                     meta[f"_effective_{ts_key}"] = ts_val
                         resolved_project_by_fid[pid] = meta
                 for nid_k, pid_v in list(pid_by_nid.items()):
@@ -1153,6 +1171,16 @@ class Projection:
                            al.pro_rata_amount_cny, al.effective_amount_cny, al.candidate_rank1_amount_cny,
                            al.published_at, al.amount_evidence_ref, al.item_name, al.model_spec,
                            n.title, n.first_observed_at AS observed_at, n.bid_submission_at,
+                           (
+                               SELECT jsonb_agg(val)
+                               FROM (
+                                   SELECT l->'conditions'->'sme_policy'->>'value' AS val
+                                   FROM jsonb_array_elements(CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN dv.content->'lots' ELSE '[]'::jsonb END) l
+                                   UNION ALL
+                                   SELECT CASE WHEN jsonb_typeof(dv.content->'contract') = 'object' THEN dv.content->'contract'->'conditions'->'sme_policy'->>'value' END
+                               ) s
+                               WHERE val IS NOT NULL AND val <> ''
+                           ) AS raw_sme_policies,
                            (
                                SELECT MAX(d->'at'->>'value')
                                FROM jsonb_array_elements(CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN dv.content->'lots' ELSE '[]'::jsonb END) l,
@@ -1361,6 +1389,23 @@ class Projection:
 
                     is_rep = any(bool(r.get("is_project_active")) for r in fact_lines)
                     is_dup = bool(fact_lines) and all(r.get("superseded_reason") == "content_dup" for r in fact_lines)
+                    cl_sme: bool | None = None
+                    for r in cluster_lines:
+                        if str(r.get("source_id") or "") not in approved or bool(r.get("is_content_dup")):
+                            continue
+                        for pol_txt in r.get("raw_sme_policies") or ():
+                            sr_val = _canon.classify_sme_reserved(pol_txt)
+                            if sr_val is True:
+                                cl_sme = True
+                                break
+                            if sr_val is False:
+                                cl_sme = False
+                        if cl_sme is True:
+                            break
+                    if cl_sme is not None and proj_meta is not None and "_project_sme_reserved" not in proj_meta:
+                        proj_meta["_project_sme_reserved"] = cl_sme
+                    elif cl_sme is not None and proj_meta is None:
+                        proj_meta = {"_project_sme_reserved": cl_sme}
                     cluster_state = (
                         al_cid if al_cid.startswith("pcl_") else None,
                         is_rep,
@@ -1424,10 +1469,25 @@ class Projection:
                             approved,
                             allow_row_project_stage=proj_meta is not None,
                         )
+                        fb_sme: bool | None = None
+                        for mr in fb_members_by_cluster[fb_cid]:
+                            m_src = str(mr["source_id"])
+                            if m_src in unapproved_fb or bool(mr.get("is_content_dup", False)):
+                                continue
+                            sr_fb = derive_notice_sme_reserved(mr.get("content"))
+                            if sr_fb is True:
+                                fb_sme = True
+                                break
+                            if sr_fb is False:
+                                fb_sme = False
                         all_fb_brands = [br for brs in raw_br_by_fid.values() for br in brs]
-                        cached = (res_cl, all_fb_brands, fb_stage)
+                        cached = (res_cl, all_fb_brands, fb_stage, fb_sme)
                         fallback_resolved_cache[fb_cache_key] = cached
-                    res_cl, all_fb_brands, fb_stage = cached
+                    res_cl, all_fb_brands, fb_stage, fb_sme = cached
+                    if fb_sme is not None and proj_meta is not None and "_project_sme_reserved" not in proj_meta:
+                        proj_meta["_project_sme_reserved"] = fb_sme
+                    elif fb_sme is not None and proj_meta is None:
+                        proj_meta = {"_project_sme_reserved": fb_sme}
                     fact_lines = [r for r in res_cl if str(r["fact_id"]) == fid]
                     fact_sa = any(bool(r.get("is_stage_active")) for r in fact_lines)
                     fact_pa = any(bool(r.get("is_project_active")) for r in fact_lines)
@@ -1553,8 +1613,13 @@ class Projection:
                     proj_eff_amt = proj_meta.pop("_project_effective_amount_cny", None)
                     proj_union_cats = proj_meta.pop("_project_categories", None)
                     proj_union_pc = proj_meta.pop("_project_procurement_category", None)
+                    proj_sme_res = proj_meta.pop("_project_sme_reserved", None)
                     stage_reopened = bool(proj_meta.pop("_stage_reopened", False))
                     mutation.update(proj_meta)
+                    if proj_sme_res is True:
+                        mutation["project_sme_reserved"] = True
+                    if isinstance(proj_sme_res, bool) and "sme_reserved" not in mutation:
+                        mutation["sme_reserved"] = proj_sme_res
                     if isinstance(proj_eff_amt, (int, float)) and not isinstance(proj_eff_amt, bool) and proj_eff_amt > 0:
                         mutation["project_effective_amount_cny"] = float(proj_eff_amt)
                     if proj_union_cats and not mutation.get("categories"):
@@ -1571,7 +1636,7 @@ class Projection:
                         and cur_reg[:2] == proj_region[:2]
                     ):
                         mutation["region"] = proj_region
-                    if fact.get("notice_type") not in TERMINAL_DEADLINE_NOTICE_TYPES:
+                    if fact.get("notice_type") not in TERMINAL_DEADLINE_NOTICE_TYPES or mutation.get("has_open_lots") is True:
                         prefer_amended = proj_meta.get("project_stage") == "amended"
                         if eff_bid:
                             eff_bid_dt = _instant_dt(eff_bid)
@@ -1588,6 +1653,8 @@ class Projection:
                     if fallback_stage:
                         mutation["project_stage"] = fallback_stage
                     mutation.setdefault("project_notice_count", 1)
+                if mutation.get("sme_reserved") is True:
+                    mutation["project_sme_reserved"] = True
                 if mutation.get("effective_amount_cny") is not None:
                     mutation.setdefault("project_effective_amount_cny", mutation["effective_amount_cny"])
                 if (

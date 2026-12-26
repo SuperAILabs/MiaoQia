@@ -405,4 +405,42 @@ def test_batch4_bare_unit_price_column_verified_from_winner_total_and_wan_guard(
     assert aitems_neg
     assert all("unit_price" not in a for a in aitems_neg)
 
+    # 3) Stage F5 WS6: 9-column CCGP result table prefers concrete SKU column (采购标的/报价明细内容)
+    # over generic fiscal catalog umbrella ("其他信息化设备" in 品目名称)
+    doc_9col = _doc([
+        {"index": 0, "kind": "heading", "text": "某厅网络安全防护能力提升项目中标（成交）结果公告"},
+        {
+            "index": 1,
+            "kind": "table",
+            "rows": [
+                [{"text": "供应商名称"}, {"text": "供应商地址"}, {"text": "中标（成交）金额"}],
+                [{"text": "某网络安全技术有限公司"}, {"text": "北京市海淀区"}, {"text": "170,000.00元"}],
+            ],
+        },
+        {
+            "index": 2,
+            "kind": "table",
+            "rows": [
+                [
+                    {"text": "序号"}, {"text": "供应商名称"}, {"text": "品目号"}, {"text": "品目名称"},
+                    {"text": "采购标的"}, {"text": "品牌"}, {"text": "规格型号"}, {"text": "数量（单位）"}, {"text": "单价(元)"},
+                ],
+                [
+                    {"text": "1"}, {"text": "某网络安全技术有限公司"}, {"text": "1-1"}, {"text": "其他信息化设备"},
+                    {"text": "下一代防火墙设备"}, {"text": "华为"}, {"text": "USG6635E"}, {"text": "2(台)"}, {"text": "85000.00"},
+                ],
+            ],
+        },
+        {"index": 3, "kind": "paragraph", "text": "采购人：某厅信息中心"},
+    ])
+    ctx_9col = ExtractionContext(doc_9col, f"{ex.id}@{ex.version}")
+    res_9col = ex.extract(doc_9col, ctx_9col)
+    assert res_9col.facts
+    _validate(doc_9col, res_9col.facts, ctx_9col.evidence)
+    aitems_9col = res_9col.facts[0]["lots"][0]["bid_results"][0]["awarded_items"]
+    assert len(aitems_9col) == 1
+    assert aitems_9col[0]["name"]["value"] == "下一代防火墙设备"
+    assert aitems_9col[0]["brand"]["value"] == "华为"
+
+
 

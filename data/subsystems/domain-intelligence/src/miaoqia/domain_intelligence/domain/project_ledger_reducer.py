@@ -19,6 +19,7 @@ from miaoqia.sdk.fingerprint import (
     _CORE_TITLE_STAGE_SUFFIX_RE,
     _PUNCT_SPACE_RE,
     dice_3gram,
+    is_footnote_or_junk_lot_key,
 )
 
 from .lifecycle import (
@@ -43,11 +44,14 @@ from .line_activity_policies import (
 )
 from .notice_projection import (
     _cny_decimal,
+    _derive_budget_cny,
     _is_budget_mismatch_tiny_amount,
     _is_implausible_service_budget,
     _is_implausible_small_facility_amount,
     _is_implausible_tiny_unit_rate,
+    _is_implausible_unscaled_works_amount,
     _works_bid_floor,
+    has_rejected_raw_award_amount,
 )
 from .typed_project_codes import (
     MAX_CNY_AMOUNT,
@@ -268,6 +272,9 @@ class ReducedProject:
     max_price_cover: list[tuple[list[str], str, str]]
     award_cover: list[tuple[list[str], str, str]]
     cell_lot_keys: dict[str, str] = field(default_factory=dict)
+    has_open_lots: bool = False
+    reopened_lot_keys: frozenset[str] = frozenset()
+    suppressed_umbrella_fids: frozenset[str] = frozenset()
 
 
 def split_dec(total: Decimal, k: int) -> list[Decimal]:
@@ -1032,7 +1039,32 @@ class ProjectLedgerReducer:
             max_price_cover=[(sorted(cov), str(amt), fid) for cov, amt, fid in ctx.max_price_cover],
             award_cover=[(sorted(cov), str(amt), fid) for cov, amt, fid in ctx.award_cover],
             cell_lot_keys=ctx.cell_lot_keys,
+            has_open_lots=ctx.has_open_lots,
+            reopened_lot_keys=frozenset(ctx.reopened_lot_keys),
+            suppressed_umbrella_fids=frozenset(ctx.suppressed_umbrella_fids),
         )
+
+
+def _resolve_top_level_lot_ending(
+    fact: Mapping[str, Any],
+    lot: Mapping[str, Any],
+    total_lots: int,
+    val_fn: Callable[[object], Any],
+) -> Any:
+    ending_obj = lot.get("ending")
+    end_val = (
+        val_fn(ending_obj.get("ending_type"))
+        if isinstance(ending_obj, Mapping)
+        else (val_fn(lot.get("ending_type")) or val_fn(lot.get("status")))
+    )
+    if end_val is not None or not isinstance(fact.get("ending"), Mapping):
+        return end_val
+    top_end = fact["ending"]
+    top_lks = top_end.get("lot_keys")
+    lot_k = str(val_fn(lot.get("lot_key")) or val_fn(lot.get("lot_no")) or "").strip()
+    if not top_lks or total_lots <= 1 or (lot_k and lot_k in {str(x).strip() for x in top_lks}):
+        return val_fn(top_end.get("ending_type"))
+    return None
 
 
 def notice_fact_to_ledger_record(
@@ -1047,9 +1079,16 @@ def notice_fact_to_ledger_record(
     def _val(obj: object) -> Any:
         return obj.get("value") if isinstance(obj, Mapping) and "value" in obj else obj
 
+    fact_dict = dict(fact)
     title_val = str(_val(fact.get("title")) or "")
     n_mp_raw = _val(fact.get("max_price"))
-    works_floor = _works_bid_floor(dict(fact), title_val)
+    works_floor = _works_bid_floor(fact_dict, title_val)
+    derived_budget = _derive_budget_cny(fact_dict)
+    raw_has_budget = fact.get("budget") is not None or any(
+        isinstance(l, Mapping) and l.get("budget") is not None for l in (fact.get("lots") or ())
+    )
+    budget_rejected = raw_has_budget and derived_budget is None
+    award_rejected = has_rejected_raw_award_amount(fact_dict)
 
     def _clean_money(
         raw_obj: object,
@@ -1059,20 +1098,22 @@ def notice_fact_to_ledger_record(
         allow_emall: bool = True,
         min_floor: Decimal | None = None,
     ) -> str | None:
-        d: Decimal | None = None
-        if isinstance(raw_obj, Mapping) and ("value" in raw_obj or "currency" in raw_obj):
-            d = _cny_decimal(raw_obj, allow_multi_lot=is_budget)
-        else:
-            d = parse_money_decimal(_val(raw_obj))
-        if d is None or d <= ZERO:
+        if is_budget and budget_rejected:
             return None
-        if min_floor is not None and d < min_floor:
+        d = (
+            _cny_decimal(raw_obj, allow_multi_lot=is_budget)
+            if isinstance(raw_obj, Mapping) and ("value" in raw_obj or "currency" in raw_obj)
+            else parse_money_decimal(_val(raw_obj))
+        )
+        if d is None or d <= ZERO or (min_floor is not None and d < min_floor):
             return None
-        if _is_implausible_small_facility_amount(d, title_val):
+        if (
+            _is_implausible_small_facility_amount(d, title_val)
+            or _is_implausible_tiny_unit_rate(d, title_val, allow_emall=allow_emall)
+            or _is_budget_mismatch_tiny_amount(d, fact_dict)
+        ):
             return None
-        if _is_implausible_tiny_unit_rate(d, title_val, allow_emall=allow_emall):
-            return None
-        if _is_budget_mismatch_tiny_amount(d, dict(fact)):
+        if not is_budget and _is_implausible_unscaled_works_amount(d, raw_obj, title_val, fact_dict):
             return None
         if is_budget:
             if d < Decimal("1000"):
@@ -1083,6 +1124,8 @@ def notice_fact_to_ledger_record(
         return str(d)
 
     buyer = fact.get("buyer") if isinstance(fact.get("buyer"), Mapping) else {}
+    bn_raw = _val(buyer.get("name_raw")) or _val(buyer.get("name"))
+    bn_clean = None if (isinstance(bn_raw, str) and _canon.is_junk_org(bn_raw)) else bn_raw
     ctr_raw = fact.get("contract") if isinstance(fact.get("contract"), Mapping) else None
     ctr_out = None
     if ctr_raw:
@@ -1097,26 +1140,32 @@ def notice_fact_to_ledger_record(
         ctr_out = {
             "code": _val(ctr_raw.get("code")) or _val(ctr_raw.get("contract_code")),
             "kind": _val(ctr_raw.get("amount_kind")),
-            "amt": _clean_money(ctr_raw.get("amount"), min_floor=works_floor),
+            "amt": None if award_rejected else _clean_money(ctr_raw.get("amount"), min_floor=works_floor),
             "td": term_days,
             "ann": ctr_is_ann,
             "sup": {"n": _val(sup.get("name_raw")) or _val(sup.get("name")), "u": _val(sup.get("uscc"))} if sup else None,
         }
     amd_raw = fact.get("amendment") if isinstance(fact.get("amendment"), Mapping) else None
+    raw_lots_all = [lot for lot in (fact.get("lots") or ()) if isinstance(lot, Mapping)]
+    if len(raw_lots_all) >= 2:
+        filtered_lots = [
+            lot for lot in raw_lots_all
+            if not is_footnote_or_junk_lot_key(str(_val(lot.get("lot_key")) or _val(lot.get("lot_no")) or "1"))
+        ]
+        if filtered_lots:
+            raw_lots_all = filtered_lots
     lots_out: list[dict[str, Any]] = []
     any_aw_annual = False
-    for lot in fact.get("lots") or ():
-        if not isinstance(lot, Mapping):
-            continue
+    for lot in raw_lots_all:
         br_out = []
         for br in lot.get("bid_results") or ():
             if not isinstance(br, Mapping):
                 continue
             bidder = br.get("bidder") if isinstance(br.get("bidder"), Mapping) else {}
-            cm_out = []
-            for cm in br.get("consortium_members") or ():
-                if isinstance(cm, Mapping):
-                    cm_out.append({"n": _val(cm.get("name_raw")) or _val(cm.get("name")), "u": _val(cm.get("uscc"))})
+            cm_out = [
+                {"n": _val(cm.get("name_raw")) or _val(cm.get("name")), "u": _val(cm.get("uscc"))}
+                for cm in (br.get("consortium_members") or ()) if isinstance(cm, Mapping)
+            ]
             pk = str(_val(br.get("price_kind")) or "").strip().lower()
             if pk == "annual_unit_sum":
                 any_aw_annual = True
@@ -1137,49 +1186,31 @@ def notice_fact_to_ledger_record(
                             item_sum += Decimal(tp)
                             item_ok = True
                             continue
-                        up_raw = it.get("unit_price")
-                        qty_raw = _val(it.get("quantity"))
-                        if up_raw is not None and qty_raw is not None:
-                            try:
-                                q_d = Decimal(str(qty_raw).strip())
-                            except Exception:
-                                q_d = None
-                            if q_d is not None and q_d == Decimal("1"):
-                                up_c = _clean_money(up_raw)
-                                if up_c is not None:
-                                    item_sum += Decimal(up_c)
-                                    item_ok = True
+                        up_raw, qty_raw = it.get("unit_price"), _val(it.get("quantity"))
+                        if up_raw is not None and qty_raw is not None and str(qty_raw).strip() in ("1", "1.0", "1.00"):
+                            up_c = _clean_money(up_raw)
+                            if up_c is not None:
+                                item_sum += Decimal(up_c)
+                                item_ok = True
                     if item_ok and item_sum > ZERO:
                         br_p = _clean_money(str(item_sum), min_floor=works_floor)
             br_out.append({
                 "b": {"n": _val(bidder.get("name_raw")) or _val(bidder.get("name")), "u": _val(bidder.get("uscc"))} if bidder else None,
-                "cm": cm_out,
-                "p": br_p,
-                "a": br_a,
-                "hi": bool(br.get("awarded_items")),
-                "rn": _val(br.get("rank")),
-                "st": _val(br.get("stage")),
-                "iw": _val(br.get("is_winner")),
-                "rk": _val(br.get("result_kind")),
+                "cm": cm_out, "p": br_p, "a": br_a, "hi": bool(br.get("awarded_items")),
+                "rn": _val(br.get("rank")), "st": _val(br.get("stage")),
+                "iw": _val(br.get("is_winner")), "rk": _val(br.get("result_kind")),
             })
         ws_out = []
         for w in lot.get("winners") or ():
-            if not isinstance(w, Mapping):
-                continue
-            wpk = str(_val(w.get("price_kind")) or "").strip().lower()
-            w_allowed = wpk in ("", "total")
-            ws_out.append({
-                "b": {"n": _val(w.get("name_raw")) or _val(w.get("name")), "u": _val(w.get("uscc"))},
-                "p": (_clean_money(w.get("price"), min_floor=works_floor) or _clean_money(w.get("amount"), min_floor=works_floor)) if w_allowed else None,
-                "iw": True,
-                "st": "award",
-            })
-        ending_obj = lot.get("ending")
-        end_val = (
-            _val(ending_obj.get("ending_type"))
-            if isinstance(ending_obj, Mapping)
-            else (_val(lot.get("ending_type")) or _val(lot.get("status")))
-        )
+            if isinstance(w, Mapping):
+                wpk = str(_val(w.get("price_kind")) or "").strip().lower()
+                w_allowed = wpk in ("", "total")
+                ws_out.append({
+                    "b": {"n": _val(w.get("name_raw")) or _val(w.get("name")), "u": _val(w.get("uscc"))},
+                    "p": (_clean_money(w.get("price"), min_floor=works_floor) or _clean_money(w.get("amount"), min_floor=works_floor)) if w_allowed else None,
+                    "iw": True, "st": "award",
+                })
+        end_val = _resolve_top_level_lot_ending(fact, lot, len(raw_lots_all), _val)
         lot_mp_raw = lot.get("max_price") if lot.get("max_price") is not None else n_mp_raw
         lot_cond = lot.get("conditions") if isinstance(lot.get("conditions"), Mapping) else {}
         lots_out.append({
@@ -1187,38 +1218,23 @@ def notice_fact_to_ledger_record(
             "n": _val(lot.get("name")) or _val(lot.get("lot_name")),
             "b": _clean_money(lot.get("budget"), is_budget=True, max_price_raw=lot_mp_raw),
             "mp": _clean_money(lot.get("max_price")),
-            "aw": _clean_money(lot.get("award_amount"), min_floor=works_floor),
+            "aw": None if award_rejected else _clean_money(lot.get("award_amount"), min_floor=works_floor),
             "hcp": isinstance(lot_cond.get("contract_pricing"), Mapping),
-            "end": end_val,
-            "br": br_out,
-            "ws": ws_out,
+            "end": end_val, "br": br_out, "ws": ws_out,
         })
     return {
-        "fid": fact_id,
-        "sid": source_id,
-        "nt": _val(fact.get("notice_type")),
-        "t": _val(fact.get("title")),
-        "pc": _val(fact.get("project_code")),
-        "nc": _val(fact.get("notice_code")),
-        "ac": _val(fact.get("approval_code")),
-        "pcat": _val(fact.get("procurement_category")),
-        "ann_aw": any_aw_annual,
-        "bn": _val(buyer.get("name_raw")) or _val(buyer.get("name")),
-        "bu": _val(buyer.get("uscc")),
-        "pub": _val(fact.get("published_at")),
-        "obs": observed_at,
+        "fid": fact_id, "sid": source_id, "nt": _val(fact.get("notice_type")), "t": _val(fact.get("title")),
+        "pc": _val(fact.get("project_code")), "nc": _val(fact.get("notice_code")), "ac": _val(fact.get("approval_code")),
+        "pcat": _val(fact.get("procurement_category")), "ann_aw": any_aw_annual,
+        "bn": bn_clean, "bu": _val(buyer.get("uscc")),
+        "pub": _val(fact.get("published_at")) or _val(fact.get("_portal_published_at")), "obs": observed_at,
         "b": _clean_money(fact.get("budget"), is_budget=True, max_price_raw=n_mp_raw),
         "mp": _clean_money(fact.get("max_price")),
-        "aw": _clean_money(fact.get("award_amount"), min_floor=works_floor),
-        "reg": _val(fact.get("region_code")),
-        "ctr": ctr_out,
+        "aw": None if award_rejected else _clean_money(fact.get("award_amount"), min_floor=works_floor),
+        "reg": _val(fact.get("region_code")), "ctr": ctr_out,
         "amd": (
-            {
-                "orig": _val(amd_raw.get("original_notice_code")) or _val(amd_raw.get("original_project_code")),
-                "amended_stage": _val(amd_raw.get("amended_stage")),
-            }
-            if amd_raw
-            else None
+            {"orig": _val(amd_raw.get("original_notice_code")) or _val(amd_raw.get("original_project_code")), "amended_stage": _val(amd_raw.get("amended_stage"))}
+            if amd_raw else None
         ),
         "lots": lots_out,
         "ck": {"tier": source_tier, "bsha": fact.get("body_sha256")},

@@ -5866,6 +5866,196 @@ def check_conservation_laws(
             + int(law10_row["excl_q"])
         )
 
+        # LAW-11: MoneySanityPolicy cross-table reject parity — zero active priced award/contract rows on notices
+        # whose sanitized dom_proc_notices_current.award_amount_cny was rejected to NULL despite raw JSON carrying
+        # a positive top-level award_amount or non-ceiling/non-estimated contract.amount.
+        law11_reject_cnt = int(
+            conn.execute(
+                text("""
+                    SELECT count(*)::int
+                    FROM dom_award_lines a
+                    JOIN dom_proc_notices_current cur ON cur.fact_id = a.fact_id
+                    JOIN dom_facts df ON df.id = a.fact_id
+                    JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
+                    WHERE a.is_project_active = true
+                      AND NOT a.is_content_dup
+                      AND NOT (a.source_id = ANY(:excl))
+                      AND a.stage IN ('award', 'contract')
+                      AND COALESCE(a.pro_rata_amount_cny, a.effective_amount_cny, a.full_lot_award_cny, 0) > 0
+                      AND cur.award_amount_cny IS NULL
+                      AND (
+                          (
+                              COALESCE(dv.content->'award_amount'->>'currency', 'CNY') = 'CNY'
+                              AND COALESCE(dv.content->'award_amount'->>'value', '') ~ '^[0-9]+(\\.[0-9]+)?$'
+                              AND (dv.content->'award_amount'->>'value')::numeric > 0
+                          )
+                          OR (
+                              cur.notice_type = 'contract'
+                              AND COALESCE(dv.content->'contract'->>'amount_kind', '') NOT IN ('ceiling', 'estimated')
+                              AND COALESCE(dv.content->'contract'->'amount'->>'currency', 'CNY') = 'CNY'
+                              AND COALESCE(dv.content->'contract'->'amount'->>'value', '') ~ '^[0-9]+(\\.[0-9]+)?$'
+                              AND (dv.content->'contract'->'amount'->>'value')::numeric > 0
+                          )
+                      )
+                """),
+                {"excl": excl},
+            ).scalar_one()
+        )
+        law11_cand_dup_cnt = int(
+            conn.execute(
+                text("""
+                    SELECT count(*)::int
+                    FROM (
+                        SELECT cluster_id, lot_key_norm
+                        FROM dom_award_lines
+                        WHERE stage = 'candidate'
+                          AND is_stage_active = true
+                          AND NOT is_content_dup
+                          AND cluster_id IS NOT NULL
+                          AND NOT (source_id = ANY(:excl))
+                        GROUP BY cluster_id, lot_key_norm
+                        HAVING count(DISTINCT fact_id) > 1
+                    ) cand_dup
+                """),
+                {"excl": excl},
+            ).scalar_one()
+        )
+        law11_cnt = law11_reject_cnt + law11_cand_dup_cnt
+        law11_detail = {
+            "money_sanity_reject_parity": law11_reject_cnt,
+            "candidate_multi_fact_lot_dups": law11_cand_dup_cnt,
+        }
+
+        # LAW-12: 3-Band Umbrella Award vs Sub-Contract conservation — zero clusters where the same winner has BOTH
+        # an active award row (A) and active partial sub-contract row(s) (sum(C_i) < 0.95 * A) on overlapping lots
+        # or title-residual sub-contract scopes (1::* / k:D:* / k:L1:D:*), and zero active rows carrying
+        # superseded_reason = 'sub_contract_of_umbrella_award'.
+        law12_row = conn.execute(
+            text("""
+                WITH active_res AS (
+                    SELECT cluster_id, stage, lot_key_norm,
+                           COALESCE(NULLIF(winner_org_id, ''), translate(lower(btrim(COALESCE(winner_name, ''))), '（） 　', '()')) AS wk,
+                           COALESCE(pro_rata_amount_cny, effective_amount_cny, 0) AS amt
+                    FROM dom_award_lines
+                    WHERE is_project_active = true
+                      AND NOT is_content_dup
+                      AND stage IN ('award', 'contract')
+                      AND cluster_id IS NOT NULL
+                      AND NOT (source_id = ANY(:excl))
+                ),
+                by_wk AS (
+                    SELECT cluster_id, wk,
+                           sum(amt) FILTER (WHERE stage = 'award') AS aw_sum,
+                           sum(amt) FILTER (WHERE stage = 'contract') AS ctr_sum,
+                           count(*) FILTER (WHERE stage = 'award' AND amt > 0) AS aw_cnt,
+                           count(*) FILTER (WHERE stage = 'contract' AND amt > 0) AS ctr_cnt,
+                           count(DISTINCT lot_key_norm) FILTER (WHERE amt > 0) AS distinct_lots,
+                           bool_or(
+                               lot_key_norm LIKE '1::%'
+                               OR lot_key_norm LIKE 'k:D:%'
+                               OR lot_key_norm LIKE 'k:L1:D:%'
+                           ) AS has_residual_scope
+                    FROM active_res
+                    WHERE wk <> ''
+                    GROUP BY cluster_id, wk
+                )
+                SELECT
+                    (SELECT count(*)::int FROM by_wk
+                     WHERE aw_cnt >= 1 AND ctr_cnt >= 1
+                       AND aw_sum > 0 AND ctr_sum > 0
+                       AND ctr_sum < aw_sum * 0.95
+                       AND (has_residual_scope OR distinct_lots < (aw_cnt + ctr_cnt))) AS umbrella_plus_partial_sub,
+                    (SELECT count(*)::int FROM dom_award_lines
+                     WHERE is_project_active = true
+                       AND superseded_reason = 'sub_contract_of_umbrella_award'
+                       AND NOT (source_id = ANY(:excl))) AS active_suppressed_sub
+            """),
+            {"excl": excl},
+        ).mappings().one()
+        law12_cnt = int(law12_row["umbrella_plus_partial_sub"]) + int(law12_row["active_suppressed_sub"])
+
+        # LAW-13: Non-tautological Organization solo_award_cny vs pro_rata share conservation —
+        # (13a) zero active multi-winner rows missing pro_rata_amount_cny when full_lot_award_cny > effective_amount_cny;
+        # (13b) live read-model get_organization_dossier statistics.solo_award_cny on multi-winner orgs equals true pro_rata sum
+        #       (never inflated by full_lot_award_cny, e.g. Guangxi centralized CT +58.2% bug).
+        law13_missing_pr = int(
+            conn.execute(
+                text("""
+                    SELECT count(*)::int
+                    FROM dom_award_lines
+                    WHERE is_project_active = true
+                      AND NOT is_content_dup
+                      AND NOT (source_id = ANY(:excl))
+                      AND stage IN ('award', 'contract')
+                      AND full_lot_award_cny > 0
+                      AND pro_rata_amount_cny IS NULL
+                      AND COALESCE(effective_amount_cny, 0) > 0
+                """),
+                {"excl": excl},
+            ).scalar_one()
+        )
+        multi_win_orgs = conn.execute(
+            text("""
+                WITH won_lots AS (
+                    SELECT DISTINCT ON (winner_org_id, COALESCE(cluster_id, fact_id), lot_key_norm)
+                        winner_org_id,
+                        consortium_size,
+                        full_lot_award_cny,
+                        pro_rata_amount_cny,
+                        effective_amount_cny
+                    FROM dom_award_lines
+                    WHERE is_project_active = true
+                      AND NOT is_content_dup
+                      AND stage IN ('award', 'contract')
+                      AND winner_role IN ('winner', 'consortium_member', 'supplier')
+                      AND winner_org_id IS NOT NULL
+                      AND NOT (source_id = ANY(:excl))
+                    ORDER BY
+                        winner_org_id,
+                        COALESCE(cluster_id, fact_id),
+                        lot_key_norm,
+                        stage_rank DESC,
+                        is_lead DESC,
+                        full_lot_award_cny DESC NULLS LAST,
+                        published_at DESC,
+                        fact_id DESC,
+                        line_id ASC
+                )
+                SELECT winner_org_id,
+                       COALESCE(SUM(COALESCE(pro_rata_amount_cny, effective_amount_cny, full_lot_award_cny)) FILTER (WHERE consortium_size = 1), 0) AS expected_solo_cny,
+                       COALESCE(SUM(COALESCE(full_lot_award_cny, effective_amount_cny)) FILTER (WHERE consortium_size = 1), 0) AS raw_full_solo_cny
+                FROM won_lots
+                GROUP BY winner_org_id
+                HAVING COALESCE(SUM(COALESCE(full_lot_award_cny, effective_amount_cny)) FILTER (WHERE consortium_size = 1), 0)
+                     > COALESCE(SUM(COALESCE(pro_rata_amount_cny, effective_amount_cny, full_lot_award_cny)) FILTER (WHERE consortium_size = 1), 0) + 1.0
+                ORDER BY raw_full_solo_cny DESC
+                LIMIT 25
+            """),
+            {"excl": excl},
+        ).mappings().all()
+        allowed_srcs_law13 = frozenset(
+            str(r[0])
+            for r in conn.execute(
+                text("SELECT DISTINCT source_id FROM dom_award_lines WHERE source_id IS NOT NULL AND NOT (source_id = ANY(:excl))"),
+                {"excl": excl},
+            ).all()
+            if r[0]
+        )
+
+    law13_dossier_drift = 0
+    if multi_win_orgs and allowed_srcs_law13:
+        from miaoqia.domain_intelligence.application.queries import Queries as _DomQueries
+        dom_q = _DomQueries(dom_db)
+        with reqctx.use(reqctx.service("mq-invariant-gate")):
+            for mw_row in multi_win_orgs:
+                oid = str(mw_row["winner_org_id"])
+                exp_solo = float(mw_row["expected_solo_cny"])
+                stats_res = dom_q.org_statistics_from_award_lines([oid], allowed_sources=allowed_srcs_law13)
+                got_solo = float((stats_res or {}).get("solo_award_cny") or 0.0)
+                if abs(got_solo - exp_solo) > max(1.0, exp_solo * 0.001):
+                    law13_dossier_drift += 1
+    law13_cnt = law13_missing_pr + law13_dossier_drift
+
     return [
         _law_result("LAW-01", "Cross-lot winner award+contract mutual exclusion", law01_cnt, samples=[dict(r) for r in law01_rows]),
         _law_result("LAW-02", "Cross-lot award same-amount 2x zero overlap", law02_cnt),
@@ -5877,6 +6067,9 @@ def check_conservation_laws(
         _law_result("LAW-08", "Disjoint budget/max_price cover conservation", law08_cnt, detail=dict(law08_row)),
         _law_result("LAW-09", "Cross-surface cluster/stage/line parity", law09_cnt, detail=dict(law09_row)),
         _law_result("LAW-10", "Zero boq:* phantom or excluded_sources active rows", law10_cnt, detail=dict(law10_row)),
+        _law_result("LAW-11", "MoneySanityPolicy notice vs line reject parity", law11_cnt, detail=law11_detail),
+        _law_result("LAW-12", "3-Band umbrella award vs sub-contract conservation", law12_cnt, detail=dict(law12_row)),
+        _law_result("LAW-13", "Organization solo+consortium award sum conservation", law13_cnt),
     ]
 
 

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2387,4 +2388,132 @@ func TestPublicSearchRequestCacheQueryParam(t *testing.T) {
 		}
 	}
 }
+
+func TestStageF5BoundedCursorRefillAndOpportunityStageWeighting(t *testing.T) {
+	// 1. Opportunity ranking query must boost open stages / has_open_lots and demote closed results.
+	oppRaw, err := json.Marshal(wrapRankingQuery(map[string]any{}, api.PublicSortOpportunity, time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oppStr := string(oppRaw)
+	for _, want := range []string{`"has_open_lots":true`, `"weight":1.85`, `"weight":0.15`} {
+		if !strings.Contains(oppStr, want) {
+			t.Fatalf("opportunity ranking query missing %s: %s", want, oppStr)
+		}
+	}
+
+	// 2. Bounded cursor refill loop: when batch 1 (from=0, 40 candidates) has 36 candidates withheld by
+	// authority (only 4 < page_size=6 verified) and batch 2 (from=40, 10 candidates) has 5 verified,
+	// Search() refills seamlessly to return a full 6-hit page plus a NextCursor for the remaining 3 hits.
+	const gen = "abcdef0123456789abcdef0123456789"
+	const pitID = "pit-refill-f5"
+	physical, alias := "mq-public-procurement-"+gen, "mq-public-procurement-current"
+	activation := gen + ":1795068000000"
+
+	mkID := func(i int) string {
+		s := strings.Repeat("0", 26)
+		num := strconv.Itoa(i)
+		return "ntc_" + s[:26-len(num)] + num
+	}
+	validIDs := map[string]bool{}
+	for _, idx := range []int{2, 11, 23, 37, 41, 43, 45, 47, 49} {
+		validIDs[mkID(idx)] = true
+	}
+
+	var searchCalls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/_alias/"):
+			publicAliasFixture(t, w, physical, alias, activation)
+		case strings.HasSuffix(r.URL.Path, "/_search/point_in_time"):
+			putPublicJSON(t, w, map[string]any{"pit_id": pitID, "_shards": map[string]any{"failed": 0}})
+		case r.Method == http.MethodDelete && r.URL.Path == "/_search/point_in_time":
+			putPublicJSON(t, w, map[string]any{"succeeded": true})
+		case strings.HasSuffix(r.URL.Path, "/_search"):
+			searchCalls.Add(1)
+			var reqBody struct {
+				From int `json:"from"`
+				Size int `json:"size"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			end := min(reqBody.From+reqBody.Size, 50)
+			hits := make([]any, 0, max(0, end-reqBody.From))
+			for i := reqBody.From; i < end; i++ {
+				ref := api.PublicRef{Kind: api.PublicNotice, Domain: "INF-PROC", ID: mkID(i), Version: "1"}
+				hits = append(hits, map[string]any{
+					"_source": map[string]any{"ref": ref},
+					"sort":    []any{1.0, publicKey(ref)},
+					"inner_hits": map[string]any{
+						"cluster_rep": map[string]any{
+							"hits": map[string]any{
+								"hits": []any{map[string]any{"_source": map[string]any{"ref": ref}}},
+							},
+						},
+					},
+				})
+			}
+			putPublicJSON(t, w, map[string]any{
+				"timed_out": false,
+				"_shards":   map[string]any{"failed": 0},
+				"hits": map[string]any{
+					"total": map[string]any{"value": 50, "relation": "eq"},
+					"hits":  hits,
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	idx, err := NewPublicOpenSearch(srv.URL, "procurement", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := publicAuthorityFunc(func(_ context.Context, _ api.PublicQuery, refs []api.PublicRef) ([]api.PublicHit, error) {
+		out := make([]api.PublicHit, 0, len(refs))
+		for _, ref := range refs {
+			if validIDs[ref.ID] {
+				out = append(out, api.PublicHit{Ref: ref, Title: ref.ID})
+			}
+		}
+		return out, nil
+	})
+	key := sha256.Sum256([]byte("stage-f5-cursor-refill-test-key"))
+	searcher, err := NewPublicSearcher(idx, auth, key[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := reqctx.With(context.Background(), publicUser())
+	page1, err := searcher.Search(ctx, api.PublicSearchRequest{
+		Query:    api.PublicQuery{Kind: api.PublicNotice, Domain: "INF-PROC"},
+		GroupBy:  api.PublicGroupByProject,
+		PageSize: 6,
+	})
+	if err != nil {
+		t.Fatalf("page1 search failed: %v", err)
+	}
+	if len(page1.Hits) != 6 {
+		t.Fatalf("expected refilled page1 to return 6 hits, got %d", len(page1.Hits))
+	}
+	if page1.NextCursor == "" {
+		t.Fatalf("expected non-empty NextCursor after refill when 9 total hits are authorized")
+	}
+	if searchCalls.Load() < 2 {
+		t.Fatalf("expected >=2 OpenSearch batch calls for refill, got %d", searchCalls.Load())
+	}
+	page2, err := searcher.Search(ctx, api.PublicSearchRequest{
+		Query:    api.PublicQuery{Kind: api.PublicNotice, Domain: "INF-PROC"},
+		GroupBy:  api.PublicGroupByProject,
+		PageSize: 6,
+		Cursor:   page1.NextCursor,
+	})
+	if err != nil {
+		t.Fatalf("page2 search failed: %v", err)
+	}
+	if len(page2.Hits) != 3 || page2.NextCursor != "" {
+		t.Fatalf("expected page2 to return remaining 3 hits and empty NextCursor, got hits=%d next=%q", len(page2.Hits), page2.NextCursor)
+	}
+}
+
 

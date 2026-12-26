@@ -398,6 +398,7 @@ components:
         member_count: {type: integer, format: int64, minimum: 1}
         is_content_dup: {type: boolean}
         is_cluster_rep: {type: boolean}
+        project_sme_reserved: {type: boolean}
     FactProjectLink:
       type: object
       additionalProperties: false
@@ -408,6 +409,8 @@ components:
         notice_count: {type: integer, format: int64, minimum: 1}
         project_region: {type: string, pattern: '^[0-9]{6}$'}
         project_effective_amount_cny: {type: number, minimum: 0, maximum: 50000000000}
+        has_open_lots: {type: boolean}
+        project_sme_reserved: {type: boolean}
         bid_submission_at: {type: string, format: date-time}
         doc_obtain_end_at: {type: string, format: date-time}
     Fact:

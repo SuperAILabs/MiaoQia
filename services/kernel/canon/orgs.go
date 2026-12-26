@@ -495,6 +495,13 @@ func cleanOrgSurface(raw string) string {
 			cleaned = strings.TrimSpace(orgConsortiumTailGlueRe.ReplaceAllString(cleaned, ""))
 		}
 		cleaned = strings.TrimRight(strings.TrimLeft(trimUnbalancedBrackets(cleaned), ">＞·•:：、，,;；/／ "), "、，,;；/／:： ")
+		if utf8.RuneCountInString(cleaned) >= 6 && (strings.HasPrefix(cleaned, "与") || strings.HasPrefix(cleaned, "及")) {
+			_, w := utf8.DecodeRuneInString(cleaned)
+			tailOrg := strings.TrimSpace(cleaned[w:])
+			if utf8.RuneCountInString(tailOrg) >= 5 && (orgCorpEntityEndRe.MatchString(tailOrg) || orgPublicInstitutionEndRe.MatchString(tailOrg)) {
+				cleaned = tailOrg
+			}
+		}
 		cleaned = StripCJKInnerSpaces(cleaned)
 		if cleaned == prev {
 			break
@@ -1201,6 +1208,29 @@ func splitParentheticalConsortium(cleaned string) ([]string, bool) {
 	return out, len(out) >= 2
 }
 
+func isMultiEntityDunhaoList(s string) bool {
+	if !strings.Contains(s, "、") {
+		return false
+	}
+	rawParts := strings.Split(s, "、")
+	nonEmpty := 0
+	entityParts := 0
+	for _, p := range rawParts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		nonEmpty++
+		for _, m := range []string{"有限", "公司", "集团", "股份", "医院", "大学", "学院", "研究院", "设计院", "研究所", "事务所"} {
+			if strings.Contains(p, m) {
+				entityParts++
+				break
+			}
+		}
+	}
+	return nonEmpty >= 2 && entityParts >= 2
+}
+
 // SplitConsortiumOrgs splits joint consortium strings into unique cleaned organization names.
 func SplitConsortiumOrgs(raw string) []string {
 	ensureInit()
@@ -1248,7 +1278,7 @@ func SplitConsortiumOrgs(raw string) []string {
 					endRe = orgDashSplitEntityEndRe
 				}
 				subParts := splitTopLevel(cleaned, splitRe, splitRe == orgSuffixSplitRe)
-				var cleanSubs []string
+				var validSubs []string
 				validMulti := true
 				nonEmpty := 0
 				for _, p := range subParts {
@@ -1257,14 +1287,17 @@ func SplitConsortiumOrgs(raw string) []string {
 					}
 					nonEmpty++
 					sc := splitCleanPart(p)
+					if splitRe == orgPunctSplitRe && utf8.RuneCountInString(sc) >= 4 && strings.HasSuffix(sc, "有限公") {
+						sc += "司"
+					}
 					if utf8.RuneCountInString(sc) < 4 || !endRe.MatchString(sc) || isJunkOrgSurface(sc) {
 						validMulti = false
-						break
+						continue
 					}
-					cleanSubs = append(cleanSubs, sc)
+					validSubs = append(validSubs, sc)
 				}
-				if validMulti && nonEmpty > 1 {
-					for _, sc := range cleanSubs {
+				if nonEmpty > 1 && (validMulti || (splitRe == orgPunctSplitRe && len(validSubs) > 0 && isMultiEntityDunhaoList(cleaned))) {
+					for _, sc := range validSubs {
 						emit(sc, depth+1)
 					}
 					return

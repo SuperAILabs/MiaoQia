@@ -4030,11 +4030,12 @@ func (s *FactHistoryRequest) SetLimit(val int) {
 
 // Ref: #/components/schemas/FactNoticeCluster
 type FactNoticeCluster struct {
-	ClusterID    string `json:"cluster_id"`
-	ClusterStage string `json:"cluster_stage"`
-	MemberCount  int64  `json:"member_count"`
-	IsContentDup bool   `json:"is_content_dup"`
-	IsClusterRep bool   `json:"is_cluster_rep"`
+	ClusterID          string  `json:"cluster_id"`
+	ClusterStage       string  `json:"cluster_stage"`
+	MemberCount        int64   `json:"member_count"`
+	IsContentDup       bool    `json:"is_content_dup"`
+	IsClusterRep       bool    `json:"is_cluster_rep"`
+	ProjectSmeReserved OptBool `json:"project_sme_reserved"`
 }
 
 // GetClusterID returns the value of ClusterID.
@@ -4062,6 +4063,11 @@ func (s *FactNoticeCluster) GetIsClusterRep() bool {
 	return s.IsClusterRep
 }
 
+// GetProjectSmeReserved returns the value of ProjectSmeReserved.
+func (s *FactNoticeCluster) GetProjectSmeReserved() OptBool {
+	return s.ProjectSmeReserved
+}
+
 // SetClusterID sets the value of ClusterID.
 func (s *FactNoticeCluster) SetClusterID(val string) {
 	s.ClusterID = val
@@ -4085,6 +4091,11 @@ func (s *FactNoticeCluster) SetIsContentDup(val bool) {
 // SetIsClusterRep sets the value of IsClusterRep.
 func (s *FactNoticeCluster) SetIsClusterRep(val bool) {
 	s.IsClusterRep = val
+}
+
+// SetProjectSmeReserved sets the value of ProjectSmeReserved.
+func (s *FactNoticeCluster) SetProjectSmeReserved(val OptBool) {
+	s.ProjectSmeReserved = val
 }
 
 // Ref: #/components/schemas/FactNoticeTemporal
@@ -4238,6 +4249,8 @@ type FactProjectLink struct {
 	NoticeCount               int64       `json:"notice_count"`
 	ProjectRegion             OptString   `json:"project_region"`
 	ProjectEffectiveAmountCny OptFloat64  `json:"project_effective_amount_cny"`
+	HasOpenLots               OptBool     `json:"has_open_lots"`
+	ProjectSmeReserved        OptBool     `json:"project_sme_reserved"`
 	BidSubmissionAt           OptDateTime `json:"bid_submission_at"`
 	DocObtainEndAt            OptDateTime `json:"doc_obtain_end_at"`
 }
@@ -4265,6 +4278,16 @@ func (s *FactProjectLink) GetProjectRegion() OptString {
 // GetProjectEffectiveAmountCny returns the value of ProjectEffectiveAmountCny.
 func (s *FactProjectLink) GetProjectEffectiveAmountCny() OptFloat64 {
 	return s.ProjectEffectiveAmountCny
+}
+
+// GetHasOpenLots returns the value of HasOpenLots.
+func (s *FactProjectLink) GetHasOpenLots() OptBool {
+	return s.HasOpenLots
+}
+
+// GetProjectSmeReserved returns the value of ProjectSmeReserved.
+func (s *FactProjectLink) GetProjectSmeReserved() OptBool {
+	return s.ProjectSmeReserved
 }
 
 // GetBidSubmissionAt returns the value of BidSubmissionAt.
@@ -4300,6 +4323,16 @@ func (s *FactProjectLink) SetProjectRegion(val OptString) {
 // SetProjectEffectiveAmountCny sets the value of ProjectEffectiveAmountCny.
 func (s *FactProjectLink) SetProjectEffectiveAmountCny(val OptFloat64) {
 	s.ProjectEffectiveAmountCny = val
+}
+
+// SetHasOpenLots sets the value of HasOpenLots.
+func (s *FactProjectLink) SetHasOpenLots(val OptBool) {
+	s.HasOpenLots = val
+}
+
+// SetProjectSmeReserved sets the value of ProjectSmeReserved.
+func (s *FactProjectLink) SetProjectSmeReserved(val OptBool) {
+	s.ProjectSmeReserved = val
 }
 
 // SetBidSubmissionAt sets the value of BidSubmissionAt.

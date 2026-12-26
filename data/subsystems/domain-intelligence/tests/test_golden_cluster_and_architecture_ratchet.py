@@ -874,6 +874,268 @@ def test_stage_f45_p0_p1_p2_structural_guards() -> None:
     assert Decimal(str(body_partial["award_amount"]["value"])) == Decimal("5000000")
 
 
+def test_stage_f5_ws1_money_sanity_and_left_boundary_guards() -> None:
+    """Verify Stage F5 WS1 MoneySanityPolicy, numeric left-boundary quote guard, and bid_opening fallback."""
+    from datetime import datetime, timezone
+    from miaoqia.domain_intelligence.domain.award_item_quotes import build_item_quote_row
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        _derive_award_amount_cny,
+        derive_project_effective_deadlines,
+    )
+    from miaoqia.sdk.canon.amount_policy import PARENT_OVERVIEW_CONTRACT_RE
+    from miaoqia.sdk.document import Document
+    from miaoqia.sdk.extraction import verify_quote_span
+    from miaoqia.sdk.testing import html_to_document
+
+    # 1. Numeric left-boundary quote verification rejects leading-digit truncation ("14.946亿元" -> "4.946亿元")
+    doc_inv = Document(html_to_document("<p>项目估算总投资14.946亿元，计划工期730日历天</p>", "snp_01HZYXWVUTSRQPONMLKJIHGFED"))
+    assert verify_quote_span(doc_inv, "4.946亿元", numeric_left_boundary=True) is None
+    assert verify_quote_span(doc_inv, "14.946亿元", numeric_left_boundary=True) is not None
+    assert PARENT_OVERVIEW_CONTRACT_RE.search("主线起讫里程K0+000~K48+200，全长48.2公里，合同工期36个月，签约合同价500000万元")
+
+    # 2. ¥297 Hospital Water Supply Pump Room facility notice rejected across projection, award_lines, and reducer
+    pump_ctr = _inflate_notice_spec({
+        "id": "ntc_01F5PUMP00000000000000001",
+        "source_id": "ccgp-local",
+        "notice_type": "contract",
+        "title": "某人民医院二次供水泵房设备维修改造工程合同公告",
+        "published_at": "2026-12-10T02:00:00Z",
+        "award_amount": "297.00",
+        "contract": {"amount": "297.00", "supplier": {"name_raw": "某水务工程有限公司"}},
+        "lots": [{"lot_key": "1"}],
+    })
+    assert _derive_award_amount_cny(pump_ctr) is None
+    pump_lines = extract_award_lines(pump_ctr, source_id="ccgp-local", cluster_id="pcl_f5_pump")
+    assert all(r["full_lot_award_cny"] is None and r["pro_rata_amount_cny"] is None for r in pump_lines)
+    pump_rec = notice_fact_to_ledger_record("ntc_01F5PUMP00000000000000001", "ccgp-local", pump_ctr)
+    assert pump_rec["aw"] is None and pump_rec["ctr"]["amt"] is None
+
+    # 3. Unscaled works 10,000x unit mismatch rejected ("7856.32" vs 100M budget)
+    unscaled_works = _inflate_notice_spec({
+        "id": "ntc_01F5UNSCALED0000000000001",
+        "source_id": "ggzy-local",
+        "notice_type": "award",
+        "procurement_category": "works",
+        "title": "某市政道路及排水管网建设工程施工中标结果公告",
+        "published_at": "2026-12-10T02:00:00Z",
+        "budget": "100000000.00",
+        "lots": [{
+            "lot_key": "1",
+            "budget": "100000000.00",
+            "bid_results": [{"stage": "award", "is_winner": True, "price_kind": "total", "price": "7856.32", "bidder": {"name_raw": "某路桥建设有限公司"}}],
+        }],
+    })
+    assert _derive_award_amount_cny(unscaled_works) is None
+
+    # 4. Unsplit multi-lot title ("第1包、第2包、第3包") vs single-lot partial amount rejected
+    unsplit_ml = _inflate_notice_spec({
+        "id": "ntc_01F5UNSPLIT00000000000001",
+        "source_id": "ccgp-local",
+        "notice_type": "award",
+        "title": "某中心医疗设备采购项目第1包、第2包、第3包中标公告",
+        "published_at": "2026-12-10T02:00:00Z",
+        "budget": "3600000.00",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{"stage": "award", "is_winner": True, "price_kind": "total", "price": "450000.00", "bidder": {"name_raw": "某医疗器械有限公司"}}],
+        }],
+    })
+    assert _derive_award_amount_cny(unsplit_ml) is None
+
+    # 5. bid_opening conservative fallback when bid_submission is absent on solicitation notice
+    ev = {"evidence_ref": "ev_01HZYXWVUTSRQPONMLKJIHGFED", "method": "rule", "confidence": 0.95, "extractor": "test@1"}
+    open_only_tender = {
+        "id": "ntc_01F5BIDOPEN00000000000001",
+        "version": 1,
+        "notice_type": "tender",
+        "title": {"value": "某市智慧政务云平台采购项目公开招标公告", "prov": ev},
+        "published_at": {"value": "2026-12-10T01:00:00Z", "prov": ev},
+        "observed_at": "2026-12-10T01:00:00Z",
+        "lots": [{
+            "lot_key": "1",
+            "deadlines": [{"type": "bid_opening", "at": {"value": "2026-12-30T01:30:00Z", "precision": "minute", "prov": ev}}],
+        }],
+    }
+    ddls = derive_project_effective_deadlines("announced", [open_only_tender])
+    assert ddls.get("bid_submission_at") == "2026-12-30T01:30:00Z"
+
+    # 6. Discrete medical equipment unit inference ("台") when qty * unit_price == total_price without division
+    quote_row = build_item_quote_row(
+        item_dict={
+            "name": {"value": "64排螺旋CT", "prov": ev},
+            "brand": {"value": "United Imaging", "prov": ev},
+            "model": {"value": "uCT 760", "prov": ev},
+            "quantity": {"value": "2", "prov": ev},
+            "unit_price": {"value": "4500000.00", "currency": "CNY", "prov": ev},
+            "total_price": {"value": "9000000.00", "currency": "CNY", "prov": ev},
+        },
+        fact_id="ntc_01F5CTQUOTE00000000000001",
+        fact_version=1,
+        snapshot_ref="snp_01HZYXWVUTSRQPONMLKJIHGFED",
+        revision_ref="exr_01HZYXWVUTSRQPONMLKJIHGFED",
+        source_id="ccgp-guangxi",
+        notice_type="award",
+        project_id="pp_01F5CTQUOTE00000000000001",
+        cluster_id="pcl_01F5CTQUOTE00000000000001",
+        lot_key_norm="1",
+        quote_source="body_item",
+        row_ordinal=0,
+        winner_name="广西某医疗设备有限公司",
+        winner_org_id=None,
+        winner_evidence_ref=ev["evidence_ref"],
+        buyer_name="某壮族自治区卫生健康委员会",
+        buyer_org_id=None,
+        region_code="450100",
+        province_code="450000",
+        categories=["medical_equipment"],
+        published_at=None,
+        observed_at=datetime(2026, 12, 10, 2, 0, 0, tzinfo=timezone.utc),
+        is_medical=True,
+    )
+    assert quote_row is not None
+    assert quote_row["brand_canonical"] == "联影"
+    assert quote_row["unit_price_unit_norm"] == "台"
+    assert quote_row["is_comparable_unit_price"] is True
+
+
+def test_stage_f5_ws2_ws5_lot_scope_algebra_umbrella_candidate_and_9col_ccgp() -> None:
+    """Verify Stage F5 WS2 LotScopeAlgebra, umbrella/candidate dedup, has_open_lots, and WS5/WS6 canon/table fixes."""
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+    from miaoqia.domain_intelligence.domain.notice_projection import derive_project_effective_deadlines
+    from miaoqia.domain_intelligence.domain.project_lots import LotKeyCanonicalizer
+    from miaoqia.sdk import canon as _canon
+    from miaoqia.sdk.fingerprint import is_footnote_or_junk_lot_key
+
+    ev = {"evidence_ref": "ev_01HZYXWVUTSRQPONMLKJIHGFED", "method": "rule", "confidence": 0.95, "extractor": "test@1"}
+
+    # 1. Sibling open lot tender after Lot 1 award preserves stage='awarded', award_amount=25.18M, and has_open_lots=True
+    m_lot1_aw = {
+        "id": "ntc_01F5LOT1AW000000000000001", "version": 1, "source_id": "s", "notice_type": "award",
+        "project_code": {"value": "2026BFFGZ51515", "prov": ev},
+        "title": {"value": "某市数字底座建设项目第1包中标结果公告", "prov": ev},
+        "buyer": {"name_raw": "某市大数据局", "prov": ev},
+        "published_at": {"value": "2026-12-05T01:00:00Z", "prov": ev}, "observed_at": "2026-12-05T01:00:00Z",
+        "lots": [{
+            "lot_key": "2026BFFGZ51515-1",
+            "name": {"value": "第1包", "prov": ev},
+            "award_amount": {"value": "25180000.00", "currency": "CNY", "prov": ev},
+            "bid_results": [{"stage": "award", "is_winner": True, "price_kind": "total", "price": {"value": "25180000.00", "currency": "CNY", "prov": ev}, "bidder": {"name_raw": "甲数字科技有限公司", "prov": ev}}],
+        }],
+    }
+    m_lot3_open = {
+        "id": "ntc_01F5LOT3OP000000000000002", "version": 1, "source_id": "s", "notice_type": "tender",
+        "project_code": {"value": "2026BFFGZ51515", "prov": ev},
+        "title": {"value": "某市数字底座建设项目第3包公开招标公告", "prov": ev},
+        "buyer": {"name_raw": "某市大数据局", "prov": ev},
+        "published_at": {"value": "2026-12-15T01:00:00Z", "prov": ev}, "observed_at": "2026-12-15T01:00:00Z",
+        "lots": [{
+            "lot_key": "2026BFFGZ51515-3",
+            "name": {"value": "第3包", "prov": ev},
+            "budget": {"value": "8000000.00", "currency": "CNY", "prov": ev},
+            "deadlines": [{"type": "bid_submission", "at": {"value": "2027-01-10T01:30:00Z", "precision": "minute", "prov": ev}}],
+        }],
+    }
+    assert LotKeyCanonicalizer.canonical_lot_key("2026BFFGZ51515-1") == "1"
+    assert LotKeyCanonicalizer.canonical_lot_key("2026BFFGZ51515-3") == "3"
+    body_sib = _build_project_body([m_lot1_aw, m_lot3_open], "pp_" + "S" * 26)
+    assert body_sib["stage"] == "awarded"
+    assert body_sib["has_open_lots"] is True
+    assert Decimal(str(body_sib["award_amount"]["value"])) == Decimal("25180000")
+    eff_ddls = derive_project_effective_deadlines("awarded", [m_lot1_aw, m_lot3_open], has_open_lots=True)
+    assert eff_ddls.get("bid_submission_at") == "2027-01-10T01:30:00Z"
+
+    # 2. Umbrella award (lot_key='1', 35M) + 2 per-lot contracts (lot 1: 20M, lot 2: 15M) -> umbrella suppressed (LAW-12)
+    umb_aw = _inflate_notice_spec({
+        "id": "ntc_01F5UMBAW0000000000000001", "source_id": "ccgp-anhui", "notice_type": "award",
+        "project_code": "2026BFFGZ51515",
+        "title": "某高校实验室建设项目中标结果公告",
+        "published_at": "2026-11-01T02:00:00Z",
+        "award_amount": "35000000.00",
+        "lots": [{
+            "lot_key": "1",
+            "award_amount": "35000000.00",
+            "bid_results": [
+                {"stage": "award", "is_winner": True, "price_kind": "total", "price": "20000000.00", "bidder": {"name_raw": "甲仪器有限公司"}},
+                {"stage": "award", "is_winner": True, "price_kind": "total", "price": "15000000.00", "bidder": {"name_raw": "乙设备有限公司"}},
+            ],
+        }],
+    })
+    ctr_l1 = _inflate_notice_spec({
+        "id": "ntc_01F5UMBCTR100000000000002", "source_id": "ccgp-anhui", "notice_type": "contract",
+        "project_code": "2026BFFGZ51515",
+        "title": "某高校实验室建设项目第1包合同公告",
+        "published_at": "2026-11-15T02:00:00Z",
+        "contract": {"amount": "20000000.00", "supplier": {"name_raw": "甲仪器有限公司"}},
+        "lots": [{"lot_key": "2026BFFGZ51515-1"}],
+    })
+    ctr_l2 = _inflate_notice_spec({
+        "id": "ntc_01F5UMBCTR200000000000003", "source_id": "ccgp-anhui", "notice_type": "contract",
+        "project_code": "2026BFFGZ51515",
+        "title": "某高校实验室建设项目第2包合同公告",
+        "published_at": "2026-11-16T02:00:00Z",
+        "contract": {"amount": "15000000.00", "supplier": {"name_raw": "乙设备有限公司"}},
+        "lots": [{"lot_key": "2026BFFGZ51515-2"}],
+    })
+    umb_cluster = "pcl_f5_umbrella"
+    raw_umb_lines = [
+        *extract_award_lines(umb_aw, source_id="ccgp-anhui", cluster_id=umb_cluster),
+        *extract_award_lines(ctr_l1, source_id="ccgp-anhui", cluster_id=umb_cluster),
+        *extract_award_lines(ctr_l2, source_id="ccgp-anhui", cluster_id=umb_cluster),
+    ]
+    umb_red = ProjectLedgerReducer().reduce(umb_cluster, [
+        notice_fact_to_ledger_record("ntc_01F5UMBAW0000000000000001", "ccgp-anhui", umb_aw),
+        notice_fact_to_ledger_record("ntc_01F5UMBCTR100000000000002", "ccgp-anhui", ctr_l1),
+        notice_fact_to_ledger_record("ntc_01F5UMBCTR200000000000003", "ccgp-anhui", ctr_l2),
+    ])
+    res_umb = apply_reduced_project_to_award_lines(umb_red, raw_umb_lines)
+    act_umb = [r for r in res_umb if r["is_project_active"]]
+    assert sum(r["pro_rata_amount_cny"] for r in act_umb) == Decimal("35000000.00")
+    assert all(r["fact_id"] != "ntc_01F5UMBAW0000000000000001" for r in act_umb)
+
+    # 3. Cross-source candidate stage dedup (LAW-11: <=1 active candidate fact_id per cluster_id + lot_key_norm)
+    cand_a = _inflate_notice_spec({
+        "id": "ntc_01F5CANDA0000000000000001", "source_id": "ggzy-prov", "notice_type": "candidate",
+        "title": "某水库除险加固工程中标候选人公示",
+        "published_at": "2026-12-01T02:00:00Z",
+        "lots": [{"lot_key": "1", "bid_results": [
+            {"stage": "candidate", "rank": 1, "is_winner": False, "price_kind": "total", "price": "18000000.00", "bidder": {"name_raw": "甲水利工程有限公司"}},
+        ]}],
+    })
+    cand_b = _inflate_notice_spec({
+        "id": "ntc_01F5CANDB0000000000000002", "source_id": "ggzy-nat", "notice_type": "candidate",
+        "title": "某水库除险加固工程中标候选人公示",
+        "published_at": "2026-12-01T03:00:00Z",
+        "lots": [{"lot_key": "1", "bid_results": [
+            {"stage": "candidate", "rank": 1, "is_winner": False, "price_kind": "total", "price": "18000000.00", "bidder": {"name_raw": "甲水利工程有限公司"}},
+        ]}],
+    })
+    cand_cl = "pcl_f5_cand_dedup"
+    raw_cand = [
+        *extract_award_lines(cand_a, source_id="ggzy-prov", cluster_id=cand_cl),
+        *extract_award_lines(cand_b, source_id="ggzy-nat", cluster_id=cand_cl),
+    ]
+    cand_red = ProjectLedgerReducer().reduce(cand_cl, [
+        notice_fact_to_ledger_record("ntc_01F5CANDA0000000000000001", "ggzy-prov", cand_a, source_tier=2),
+        notice_fact_to_ledger_record("ntc_01F5CANDB0000000000000002", "ggzy-nat", cand_b, source_tier=3),
+    ])
+    res_cand = apply_reduced_project_to_award_lines(cand_red, raw_cand)
+    active_cand_fids = {r["fact_id"] for r in res_cand if r["stage"] == "candidate" and r["is_stage_active"]}
+    assert len(active_cand_fids) == 1
+
+    # 4. WS5: Junk lot headers, org conjunction/enumeration hygiene, brand/taxonomy aliases
+    assert is_footnote_or_junk_lot_key("一、项目基本情况")
+    assert is_footnote_or_junk_lot_key("二、采购需求目录")
+    assert _canon.clean_org_name("与中国中元国际工程有限公司") == "中国中元国际工程有限公司"
+    assert _canon.split_consortium_orgs("甲工程有限公、乙建设集团有限公司") == ["甲工程有限公司", "乙建设集团有限公司"]
+    assert _canon.org_profile_key("甲工程有限公司、乙建设集团有限公司", None) is None
+    assert _canon.is_junk_org("品目名称") and _canon.is_junk_org("采购标的")
+    assert _canon.classify_brand("United Imaging", is_medical=True).canonical == "联影"
+    assert _canon.classify_brand("GE 医疗", is_medical=True).canonical == "GE"
+    assert _canon.classify_brand("安科医疗", is_medical=True).canonical == "安科"
+    assert "security_weak_current" in _canon.classify_title_subject_categories("某大厦电子与智能化专业承包工程招标公告")
+
+
+
 
 
 

@@ -4088,6 +4088,7 @@ type PublicHitSummary struct {
 	ClusterID                 OptString                                `json:"cluster_id"`
 	ProjectID                 OptString                                `json:"project_id"`
 	ProjectStage              OptString                                `json:"project_stage"`
+	HasOpenLots               OptBool                                  `json:"has_open_lots"`
 	ProjectNoticeCount        OptInt64                                 `json:"project_notice_count"`
 	PublishedAt               OptDateTime                              `json:"published_at"`
 	PublishedAtSource         OptPublicHitSummaryPublishedAtSource     `json:"published_at_source"`
@@ -4155,6 +4156,11 @@ func (s *PublicHitSummary) GetProjectID() OptString {
 // GetProjectStage returns the value of ProjectStage.
 func (s *PublicHitSummary) GetProjectStage() OptString {
 	return s.ProjectStage
+}
+
+// GetHasOpenLots returns the value of HasOpenLots.
+func (s *PublicHitSummary) GetHasOpenLots() OptBool {
+	return s.HasOpenLots
 }
 
 // GetProjectNoticeCount returns the value of ProjectNoticeCount.
@@ -4330,6 +4336,11 @@ func (s *PublicHitSummary) SetProjectID(val OptString) {
 // SetProjectStage sets the value of ProjectStage.
 func (s *PublicHitSummary) SetProjectStage(val OptString) {
 	s.ProjectStage = val
+}
+
+// SetHasOpenLots sets the value of HasOpenLots.
+func (s *PublicHitSummary) SetHasOpenLots(val OptBool) {
+	s.HasOpenLots = val
 }
 
 // SetProjectNoticeCount sets the value of ProjectNoticeCount.

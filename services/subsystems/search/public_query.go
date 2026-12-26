@@ -27,6 +27,7 @@ const (
 	publicCursorTTL             = 15 * time.Minute
 	maxPublicCursor             = 16384
 	minPublicAuthChunk          = 8
+	maxPublicAuthRefills        = 6
 	maxPublicAmountCNY          = 1e15
 	maxPublicFilterItems        = 32
 	maxCollapseWindow            = 10000
@@ -91,12 +92,16 @@ func collapseInnerHitsSort(sort api.PublicSort) []any {
 }
 
 type publicCandidate struct {
-	Ref  api.PublicRef
-	Sort []json.RawMessage
+	Ref            api.PublicRef
+	Sort           []json.RawMessage
+	CollapseOffset int
 }
 
 type publicFindResult struct {
 	Candidates    []publicCandidate
+	RawHitCount   int
+	RequestedSize int
+	LastSort      []json.RawMessage
 	TotalHits     *int64
 	TotalRelation string
 	Facets        *api.PublicSearchFacets
@@ -210,6 +215,10 @@ func buildMultiFilterClause(vals []string, fn func(string) any) any {
 }
 
 func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSources ...[]string) map[string]any {
+	return buildPublicBoolQueryForScope(q, defaultNoticeKind, false, allowedSources...)
+}
+
+func buildPublicBoolQueryForScope(q api.PublicQuery, defaultNoticeKind bool, projectScoped bool, allowedSources ...[]string) map[string]any {
 	filters := []any{term("withdrawn", false)}
 	forcesNoticeKind := (defaultNoticeKind || len(q.ExcludeProjectStages) > 0 || len(q.ExcludeCategories) > 0 || len(q.ExcludeMethods) > 0 || q.ConsortiumRole != "" || q.SMEReserved != nil || q.ExcludeSMEReserved != nil) && q.Kind == ""
 	if len(allowedSources) > 0 && allowedSources[0] != nil {
@@ -283,7 +292,14 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 		filters = append(filters, term("authorization_required", *q.AuthorizationRequired))
 	}
 	if q.SMEReserved != nil {
-		filters = append(filters, term("sme_reserved", *q.SMEReserved))
+		if projectScoped && *q.SMEReserved {
+			filters = append(filters, map[string]any{"bool": map[string]any{
+				"should":               []any{term("sme_reserved", true), term("project_sme_reserved", true)},
+				"minimum_should_match": 1,
+			}})
+		} else {
+			filters = append(filters, term("sme_reserved", *q.SMEReserved))
+		}
 	}
 	if dates := timeRange(q.From, q.Before); len(dates) != 0 {
 		filters = append(filters, map[string]any{"range": map[string]any{"effective_published_at": dates}})
@@ -438,6 +454,9 @@ func buildPublicBoolQuery(q api.PublicQuery, defaultNoticeKind bool, allowedSour
 	}
 	if q.ExcludeSMEReserved != nil && *q.ExcludeSMEReserved {
 		mustNot = append(mustNot, term("sme_reserved", true))
+		if projectScoped {
+			mustNot = append(mustNot, term("project_sme_reserved", true))
+		}
 	}
 	if len(mustNot) > 0 {
 		query["must_not"] = mustNot
@@ -487,7 +506,7 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 	if len(allowedSources) > 0 {
 		srcFilter = allowedSources[0]
 	}
-	query := buildPublicBoolQuery(q, defaultNoticeKind, srcFilter)
+	query := buildPublicBoolQueryForScope(q, defaultNoticeKind, groupBy == api.PublicGroupByProject, srcFilter)
 	size := maxPublicCandidates
 	if pageSize > 0 {
 		if groupBy == api.PublicGroupByProject {
@@ -625,12 +644,14 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 	}
 	candidates := make([]publicCandidate, 0, len(result.Hits.Hits))
 	seen := make(map[string]bool, len(result.Hits.Hits))
-	for _, hit := range result.Hits.Hits {
+	var lastSort []json.RawMessage
+	for hitIdx, hit := range result.Hits.Hits {
 		outerRef := hit.Source.Ref
 		outerKey := publicKey(outerRef)
 		if !validPublicRef(outerRef) || !validPublicSort(hit.Sort, sort, outerKey) {
 			return publicFindResult{}, errors.New("search: invalid public candidate")
 		}
+		lastSort = hit.Sort
 		ref := outerRef
 		if groupBy == api.PublicGroupByProject {
 			if ih, ok := hit.InnerHits["cluster_rep"]; ok && len(ih.Hits.Hits) > 0 {
@@ -645,9 +666,14 @@ func (s *PublicOpenSearch) findInGeneration(ctx context.Context, generation stri
 			continue
 		}
 		seen[key] = true
-		candidates = append(candidates, publicCandidate{Ref: ref, Sort: hit.Sort})
+		candidates = append(candidates, publicCandidate{Ref: ref, Sort: hit.Sort, CollapseOffset: from + hitIdx})
 	}
-	out := publicFindResult{Candidates: candidates}
+	out := publicFindResult{
+		Candidates:    candidates,
+		RawHitCount:   len(result.Hits.Hits),
+		RequestedSize: size,
+		LastSort:      lastSort,
+	}
 	if len(result.Hits.Total) != 0 {
 		var totalObj struct {
 			Value    int64  `json:"value"`
@@ -976,6 +1002,21 @@ func wrapRankingQuery(boolQuery map[string]any, sort api.PublicSort, anchoredAt 
 			"functions": []any{
 				map[string]any{"exp": map[string]any{"effective_published_at": map[string]any{"origin": origin, "offset": "2d", "scale": "10d", "decay": 0.5}}},
 				map[string]any{"filter": map[string]any{"bool": map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": "effective_published_at"}}}}}, "weight": 0.3},
+				map[string]any{"filter": map[string]any{"bool": map[string]any{
+					"should": []any{
+						terms("project_stage", []string{"announced", "amended", "intent"}),
+						term("has_open_lots", true),
+					},
+					"minimum_should_match": 1,
+				}}, "weight": 1.85},
+				map[string]any{"filter": map[string]any{"bool": map[string]any{
+					"must_not": []any{term("has_open_lots", true)},
+					"should": []any{
+						terms("notice_type", []string{"award", "candidate", "contract", "termination", "failure", "acceptance"}),
+						terms("project_stage", []string{"awarded", "contracted", "candidate_published", "failed", "terminated", "accepted", "shortlisted"}),
+					},
+					"minimum_should_match": 1,
+				}}, "weight": 0.15},
 				map[string]any{"filter": map[string]any{"range": map[string]any{"bid_submission_at": map[string]any{"gt": origin}}}, "weight": 1.35},
 				map[string]any{"filter": map[string]any{"range": map[string]any{"bid_submission_at": map[string]any{"lte": origin}}}, "weight": 0.55},
 				map[string]any{"filter": map[string]any{"range": map[string]any{"doc_obtain_end_at": map[string]any{"lte": origin}}}, "weight": 0.45},
@@ -1281,7 +1322,7 @@ func (s *publicSearcher) Search(ctx context.Context, request api.PublicSearchReq
 		token.CovLatest = found.CovLatest
 		token.CovSources = found.CovSources
 	}
-	page, err := s.authorizedPage(ctx, request, token, current, found, allowedSources)
+	page, err := s.authorizedPage(ctx, request, effectiveSort, defaultNoticeKind, token, current, found, allowedSources)
 	if err == nil && page.NextCursor != "" {
 		keepPIT = true
 	}
@@ -1359,7 +1400,7 @@ func validPublicQuery(request api.PublicSearchRequest) bool {
 	return validPublicQueryFilters(q)
 }
 
-func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicSearchRequest, token publicPageToken, current PublicPublication, found publicFindResult, allowedSources []string) (api.PublicSearchPage, error) {
+func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicSearchRequest, effectiveSort api.PublicSort, defaultNoticeKind bool, token publicPageToken, current PublicPublication, found publicFindResult, allowedSources []string) (api.PublicSearchPage, error) {
 	candidates := found.Candidates
 	cov := buildBaseCoverageContext(current, allowedSources, token.CovEarliest, token.CovLatest, token.CovSources, nil)
 	page := api.PublicSearchPage{
@@ -1394,8 +1435,9 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 		enrichCoverageContext(ctx, s.authority, page.CoverageContext, true)
 		return page, nil
 	}
-	baseOffset := token.Offset
+	batchBaseOffset := token.Offset
 	withheldAny := false
+	seenHitRefs := make(map[api.PublicRef]bool, request.PageSize+8)
 	stripUnverifiedAggs := func() {
 		if withheldAny {
 			page.Facets = nil
@@ -1404,95 +1446,152 @@ func (s *publicSearcher) authorizedPage(ctx context.Context, request api.PublicS
 		}
 		enrichCoverageContext(ctx, s.authority, page.CoverageContext, withheldAny || len(page.Hits) == 0)
 	}
-	for offset := 0; offset < len(candidates); {
-		// Authorize progressively in bounded chunks so small page_size requests
-		// do not verify all 256 candidates when the first chunk already yields
-		// page_size hits plus one verified lookahead for next_cursor.
-		need := request.PageSize + 1 - len(page.Hits)
-		chunkLen := max(need, minPublicAuthChunk)
-		end := min(offset+chunkLen, len(candidates))
-		chunk := candidates[offset:end]
+	for refill := 0; ; refill++ {
+		for offset := 0; offset < len(candidates); {
+			// Authorize progressively in bounded chunks so small page_size requests
+			// do not verify all 256 candidates when the first chunk already yields
+			// page_size hits plus one verified lookahead for next_cursor.
+			need := request.PageSize + 1 - len(page.Hits)
+			chunkLen := max(need, minPublicAuthChunk)
+			end := min(offset+chunkLen, len(candidates))
+			chunk := candidates[offset:end]
 
-		refs := make([]api.PublicRef, len(chunk))
-		allowed := make(map[api.PublicRef]*api.PublicHit, len(chunk))
-		for i, candidate := range chunk {
-			refs[i] = candidate.Ref
-			allowed[candidate.Ref] = nil
-		}
-		var verified []api.PublicHit
-		var err error
-		detailedAuth := false
-		rightsDeniedOrStale := false
-		if detailed, ok := s.authority.(api.PublicDetailedAuthority); ok {
-			detailedAuth = true
-			var batch api.PublicSearchAuthBatch
-			batch, err = detailed.AuthorizePublicSearchDetailed(ctx, request.Query, refs)
-			verified = batch.Hits
-			rightsDeniedOrStale = batch.RightsDeniedOrStale
-		} else {
-			verified, err = s.authority.AuthorizePublicSearch(ctx, request.Query, refs)
-		}
-		if errors.Is(err, api.ErrPublicDenied) {
-			return api.PublicSearchPage{}, api.ErrPublicDenied
-		}
-		if err != nil || ctx.Err() != nil {
-			return api.PublicSearchPage{}, api.ErrPublicUnavailable
-		}
-		if !time.Now().Before(token.Expires) {
-			return api.PublicSearchPage{}, api.ErrPublicCursor
-		}
-		if detailedAuth && rightsDeniedOrStale {
-			withheldAny = true
-		}
-		for i := range verified {
-			hit := verified[i]
-			if prior, inBatch := allowed[hit.Ref]; !inBatch || prior != nil {
+			refs := make([]api.PublicRef, len(chunk))
+			allowed := make(map[api.PublicRef]*api.PublicHit, len(chunk))
+			for i, candidate := range chunk {
+				refs[i] = candidate.Ref
+				allowed[candidate.Ref] = nil
+			}
+			var verified []api.PublicHit
+			var err error
+			detailedAuth := false
+			rightsDeniedOrStale := false
+			if detailed, ok := s.authority.(api.PublicDetailedAuthority); ok {
+				detailedAuth = true
+				var batch api.PublicSearchAuthBatch
+				batch, err = detailed.AuthorizePublicSearchDetailed(ctx, request.Query, refs)
+				verified = batch.Hits
+				rightsDeniedOrStale = batch.RightsDeniedOrStale
+			} else {
+				verified, err = s.authority.AuthorizePublicSearch(ctx, request.Query, refs)
+			}
+			if errors.Is(err, api.ErrPublicDenied) {
+				return api.PublicSearchPage{}, api.ErrPublicDenied
+			}
+			if err != nil || ctx.Err() != nil {
 				return api.PublicSearchPage{}, api.ErrPublicUnavailable
 			}
-			allowed[hit.Ref] = &hit
-		}
-		for idxInChunk, candidate := range chunk {
-			hit := allowed[candidate.Ref]
-			if hit == nil {
-				if !detailedAuth {
-					withheldAny = true
-				}
-				continue
+			if !time.Now().Before(token.Expires) {
+				return api.PublicSearchPage{}, api.ErrPublicCursor
 			}
-			if len(page.Hits) == request.PageSize {
-				if request.GroupBy == api.PublicGroupByProject && token.Offset >= maxCollapseWindow {
+			if detailedAuth && rightsDeniedOrStale {
+				withheldAny = true
+			}
+			for i := range verified {
+				hit := verified[i]
+				if prior, inBatch := allowed[hit.Ref]; !inBatch || prior != nil {
+					return api.PublicSearchPage{}, api.ErrPublicUnavailable
+				}
+				allowed[hit.Ref] = &hit
+			}
+			for idxInChunk, candidate := range chunk {
+				hit := allowed[candidate.Ref]
+				if hit == nil {
+					if !detailedAuth {
+						withheldAny = true
+					}
+					continue
+				}
+				if seenHitRefs[hit.Ref] {
+					continue
+				}
+				if len(page.Hits) == request.PageSize {
+					if request.GroupBy == api.PublicGroupByProject && token.Offset >= maxCollapseWindow {
+						stripUnverifiedAggs()
+						return page, nil
+					}
+					if withheldAny {
+						token.TotalHits = nil
+						token.TotalRelation = ""
+						token.CovEarliest = nil
+						token.CovLatest = nil
+						token.CovSources = 0
+					} else if page.TotalHits != nil {
+						th := *page.TotalHits
+						token.TotalHits = &th
+						token.TotalRelation = page.TotalRelation
+					}
+					token.Expires = time.Now().Add(publicCursorTTL).UTC()
+					// The next request checks this lookahead again under current rights.
+					page.NextCursor, err = s.encode(token)
+					if err != nil {
+						return api.PublicSearchPage{}, api.ErrPublicUnavailable
+					}
 					stripUnverifiedAggs()
 					return page, nil
 				}
-				if withheldAny {
-					token.TotalHits = nil
-					token.TotalRelation = ""
-					token.CovEarliest = nil
-					token.CovLatest = nil
-					token.CovSources = 0
-				} else if page.TotalHits != nil {
-					th := *page.TotalHits
-					token.TotalHits = &th
-					token.TotalRelation = page.TotalRelation
+				seenHitRefs[hit.Ref] = true
+				page.Hits = append(page.Hits, *hit)
+				if request.GroupBy == api.PublicGroupByProject {
+					colOff := candidate.CollapseOffset
+					if colOff == 0 && (batchBaseOffset > 0 || offset > 0 || idxInChunk > 0) {
+						colOff = batchBaseOffset + offset + idxInChunk
+					}
+					token.Offset = colOff + 1
+					token.After = nil
+				} else {
+					token.After = candidate.Sort
 				}
-				token.Expires = time.Now().Add(publicCursorTTL).UTC()
-				// The next request checks this lookahead again under current rights.
-				page.NextCursor, err = s.encode(token)
-				if err != nil {
-					return api.PublicSearchPage{}, api.ErrPublicUnavailable
-				}
-				stripUnverifiedAggs()
-				return page, nil
 			}
-			page.Hits = append(page.Hits, *hit)
-			if request.GroupBy == api.PublicGroupByProject {
-				token.Offset = baseOffset + offset + idxInChunk + 1
-				token.After = nil
-			} else {
-				token.After = candidate.Sort
-			}
+			offset = end
 		}
-		offset = end
+
+		// Bounded cursor refill: if authority filtered out enough candidates that we have not
+		// yet collected page_size + 1 verified hits, and OpenSearch returned a full batch, fetch
+		// the next batch within the same generation/snapshot instead of truncating the page or cursor.
+		if refill >= maxPublicAuthRefills || found.RequestedSize <= 0 || found.RawHitCount < found.RequestedSize || token.AnchoredAt == nil {
+			break
+		}
+		var nextAfter []json.RawMessage
+		nextFrom := 0
+		if request.GroupBy == api.PublicGroupByProject {
+			nextFrom = batchBaseOffset + found.RawHitCount
+			if nextFrom >= maxCollapseWindow {
+				break
+			}
+		} else {
+			if len(found.LastSort) == 0 {
+				break
+			}
+			nextAfter = found.LastSort
+		}
+		nextFound, err := s.index.findInGeneration(
+			ctx, current.Generation, token.PIT, request.Query, effectiveSort,
+			request.GroupBy, defaultNoticeKind, *token.AnchoredAt, nextAfter, nextFrom,
+			request.PageSize, allowedSources,
+		)
+		if err != nil {
+			if request.Cursor != "" && errors.Is(err, errPublicPIT) {
+				return api.PublicSearchPage{}, api.ErrPublicCursor
+			}
+			return api.PublicSearchPage{}, api.ErrPublicUnavailable
+		}
+		recheck, err := s.index.Current(ctx)
+		if err != nil {
+			return api.PublicSearchPage{}, api.ErrPublicUnavailable
+		}
+		if recheck.Generation != current.Generation || recheck.Activation != current.Activation {
+			if request.Cursor != "" {
+				return api.PublicSearchPage{}, api.ErrPublicCursor
+			}
+			return api.PublicSearchPage{}, api.ErrPublicUnavailable
+		}
+		found = nextFound
+		candidates = nextFound.Candidates
+		batchBaseOffset = nextFrom
+		if len(candidates) == 0 {
+			break
+		}
 	}
 	if len(page.Hits) == 0 {
 		// Every raw candidate was withheld by authority; do not leak filtered-out index totals/facets.

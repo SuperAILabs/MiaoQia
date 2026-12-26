@@ -2970,6 +2970,9 @@
             "maxItems": 8,
             "type": "array"
           },
+          "has_open_lots": {
+            "type": "boolean"
+          },
           "max_price_cny": {
             "maximum": 1000000000000000,
             "minimum": 0,

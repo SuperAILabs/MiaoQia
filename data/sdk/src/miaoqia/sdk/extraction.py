@@ -27,21 +27,55 @@ def _validate_method(method: str) -> str:
     return method
 
 
-def verify_quote_span(doc: Document, quote: str, *, hint_block: int | None = None) -> Span | None:
+def _is_numeric_quote_head(quote: str) -> bool:
+    s = quote.lstrip(" \t\u3000￥¥$")
+    return bool(s and s[0].isascii() and s[0].isdigit())
+
+
+def _violates_numeric_left_boundary(text: str, pos: int, quote: str) -> bool:
+    lead_ws = 0
+    while lead_ws < len(quote) and quote[lead_ws] in " \t\u3000":
+        lead_ws += 1
+    check_pos = pos + lead_ws
+    if check_pos <= 0 or check_pos >= len(text):
+        return False
+    cur_ch = text[check_pos]
+    if not (cur_ch.isascii() and cur_ch.isdigit()):
+        return False
+    prev_ch = text[check_pos - 1]
+    return prev_ch.isascii() and (prev_ch.isdigit() or prev_ch == ".")
+
+
+def verify_quote_span(
+    doc: Document,
+    quote: str,
+    *,
+    hint_block: int | None = None,
+    numeric_left_boundary: bool = False,
+) -> Span | None:
     """在规范化文档中做严格逐字子串匹配，返回精确 Span；未精确命中返回 None。
 
     禁止模糊、改写或归一匹配：返回的 Span 必须严格满足 doc.quote(span.locator()) == quote。
+    当 numeric_left_boundary=True 且 quote 以数字开头时，拒绝左侧紧邻 [0-9.] 的截断子串（如 14.946 -> 4.946）。
     """
     if not isinstance(quote, str) or not quote or not quote.strip():
         return None
+    enforce_num_left = numeric_left_boundary and _is_numeric_quote_head(quote)
 
     def _find_in(units) -> Span | None:
         for unit in units:
-            pos = unit.text.find(quote)
-            if pos >= 0:
+            search_from = 0
+            while True:
+                pos = unit.text.find(quote, search_from)
+                if pos < 0:
+                    break
+                if enforce_num_left and _violates_numeric_left_boundary(unit.text, pos, quote):
+                    search_from = pos + 1
+                    continue
                 span = unit.span(pos, pos + len(quote))
                 if doc.quote(span.locator()) == quote:
                     return span
+                search_from = pos + 1
         return None
 
     all_units = list(doc.units())
@@ -69,26 +103,40 @@ def _lenient_norm_with_map(text: str) -> tuple[str, list[int]]:
     return "".join(norm_chars), idx_map
 
 
-def verify_quote_span_lenient(doc: Document, quote: str, *, hint_block: int | None = None) -> Span | None:
+def verify_quote_span_lenient(
+    doc: Document,
+    quote: str,
+    *,
+    hint_block: int | None = None,
+    numeric_left_boundary: bool = False,
+) -> Span | None:
     """Level 2/3 宽松原文锚定：先走严格逐字匹配，未中再做全半角/空格/大小写对齐，仍返回逐字 Span。"""
-    if (strict := verify_quote_span(doc, quote, hint_block=hint_block)) is not None:
+    if (strict := verify_quote_span(doc, quote, hint_block=hint_block, numeric_left_boundary=numeric_left_boundary)) is not None:
         return strict
     if not isinstance(quote, str) or not quote.strip():
         return None
     norm_quote, _ = _lenient_norm_with_map(quote)
     if not norm_quote:
         return None
+    enforce_num_left = numeric_left_boundary and _is_numeric_quote_head(quote)
 
     def _find_lenient(units) -> Span | None:
         for unit in units:
             norm_unit, idx_map = _lenient_norm_with_map(unit.text)
-            pos = norm_unit.find(norm_quote)
-            if pos >= 0:
+            search_from = 0
+            while True:
+                pos = norm_unit.find(norm_quote, search_from)
+                if pos < 0:
+                    break
                 orig_start = idx_map[pos]
+                if enforce_num_left and _violates_numeric_left_boundary(unit.text, orig_start, unit.text[orig_start : orig_start + 1]):
+                    search_from = pos + 1
+                    continue
                 orig_end = idx_map[pos + len(norm_quote) - 1] + 1
                 span = unit.span(orig_start, orig_end)
                 if span.text == unit.text[orig_start:orig_end] and doc.quote(span.locator()) == span.text:
                     return span
+                search_from = pos + 1
         return None
 
     all_units = list(doc.units())

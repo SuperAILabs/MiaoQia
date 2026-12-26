@@ -172,9 +172,11 @@ func (a publicSearchAuthority) refreshSourceHealth(ctx context.Context, fetchTim
 		summary, cfgActive, err := fetch()
 		nowAfter := a.healthCache.clockNow()
 		if err != nil || isDegradedSourceHealth(summary) {
-			negTTL := min(a.healthCache.ttl, 15*time.Second)
-			if err == nil {
-				negTTL = sourceHealthEmptyRetryTTL
+			negTTL := sourceHealthEmptyRetryTTL
+			if err != nil {
+				if prev, _, hasPrev, _ := a.healthCache.getWithStale(nowAfter); hasPrev && !isDegradedSourceHealth(prev) {
+					negTTL = min(a.healthCache.ttl, 15*time.Second)
+				}
 			}
 			resSummary, resCfg := a.healthCache.recordFailure(nowAfter, negTTL)
 			return healthRes{summary: resSummary, cfgActive: resCfg}, nil
@@ -3073,7 +3075,7 @@ func (f publicFactFields) earliestDeadline(kind string) (time.Time, bool) {
 			}
 		}
 	}
-	if f.ProjectLink != nil && !isTerminalDeadlineNoticeType(string(f.NoticeType)) {
+	if f.ProjectLink != nil && (!isTerminalDeadlineNoticeType(string(f.NoticeType)) || f.ProjectLink.HasOpenLots.Or(false)) {
 		switch kind {
 		case "bid_submission":
 			if ts, ok := f.ProjectLink.BidSubmissionAt.Get(); ok && !ts.IsZero() {
@@ -3523,6 +3525,23 @@ func (f *publicFactFields) smeReserved() (bool, bool) {
 		f.cachedSMEReservedHas = ok
 	}
 	return val, ok
+}
+
+func (f *publicFactFields) effectiveSMEReserved() (bool, bool) {
+	if val, ok := f.smeReserved(); ok {
+		return val, true
+	}
+	if f.ProjectLink != nil {
+		if val, ok := f.ProjectLink.ProjectSmeReserved.Get(); ok {
+			return val, true
+		}
+	}
+	if f.NoticeCluster != nil {
+		if val, ok := f.NoticeCluster.ProjectSmeReserved.Get(); ok {
+			return val, true
+		}
+	}
+	return false, false
 }
 
 func (f *publicFactFields) computeSMEReserved() (bool, bool) {
@@ -4022,7 +4041,7 @@ func buildNoticeHitForQuery(ref searchapi.PublicRef, f *publicFactFields, query 
 	if smes := f.smePolicies(); len(smes) > 0 {
 		summary.SMEPolicy = truncateUTF8Bytes(smes[0], 512)
 	}
-	if sr, ok := f.smeReserved(); ok {
+	if sr, ok := f.effectiveSMEReserved(); ok {
 		summary.SMEReserved = &sr
 	}
 	summary.SemanticTags = f.semanticTags()
@@ -4034,6 +4053,9 @@ func buildNoticeHitForQuery(ref searchapi.PublicRef, f *publicFactFields, query 
 		if f.ProjectLink.NoticeCount > 0 {
 			cnt := f.ProjectLink.NoticeCount
 			summary.ProjectNoticeCount = &cnt
+		}
+		if hol, ok := f.ProjectLink.HasOpenLots.Get(); ok && hol {
+			summary.HasOpenLots = &hol
 		}
 	}
 	if f.NoticeCluster != nil {
@@ -4085,7 +4107,7 @@ func hasSummaryContent(s *searchapi.PublicHitSummary) bool {
 		s.Buyer != "" || len(s.Winners) > 0 || len(s.Candidates) > 0 || len(s.Categories) > 0 || s.EvaluationMethod != "" ||
 		s.ConsortiumAllowed != nil || s.AuthorizationRequired != nil || s.SMEReserved != nil || s.SMEPolicy != "" || len(s.Brands) > 0 ||
 		len(s.SemanticTags) > 0 || len(s.SearchKeywords) > 0 || s.DecisionBrief != "" || len(s.FlexibleAttributes) > 0 ||
-		s.PrimaryEvidenceID != "" || s.ClusterID != "" || s.ProjectID != "" || s.ProjectStage != "" || s.ProjectNoticeCount != nil
+		s.PrimaryEvidenceID != "" || s.ClusterID != "" || s.ProjectID != "" || s.ProjectStage != "" || s.ProjectNoticeCount != nil || s.HasOpenLots != nil
 }
 
 func validEvidenceID(s string) bool {
@@ -4446,13 +4468,13 @@ func (f *publicFactFields) matchesQueryFilters(q searchapi.PublicQuery, ref sear
 		}
 	}
 	if q.SMEReserved != nil {
-		val, ok := f.smeReserved()
+		val, ok := f.effectiveSMEReserved()
 		if !ok || val != *q.SMEReserved {
 			return false
 		}
 	}
 	if q.ExcludeSMEReserved != nil && *q.ExcludeSMEReserved {
-		val, ok := f.smeReserved()
+		val, ok := f.effectiveSMEReserved()
 		if ok && val {
 			return false
 		}

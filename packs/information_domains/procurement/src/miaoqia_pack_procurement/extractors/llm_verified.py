@@ -187,7 +187,7 @@ def _verify_text(
     quote, hb = _unwrap_quote(raw, hint_block)
     if quote is None:
         return None
-    span = verify_quote_span(doc, quote, hint_block=hb)
+    span = verify_quote_span(doc, quote, hint_block=hb, numeric_left_boundary=True)
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选文本未在原文逐字命中：{quote!r}")
         return None
@@ -580,7 +580,7 @@ def _verify_money(
     quote, hb = _unwrap_quote(raw, hint_block)
     if quote is None:
         return None
-    span = verify_quote_span(doc, quote, hint_block=hb)
+    span = verify_quote_span(doc, quote, hint_block=hb, numeric_left_boundary=True)
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选金额未在原文逐字命中：{quote!r}")
         return None
@@ -645,7 +645,7 @@ def _verify_instant(
     quote, hb = _unwrap_quote(raw, hint_block)
     if quote is None:
         return None
-    span = verify_quote_span(doc, quote, hint_block=hb)
+    span = verify_quote_span(doc, quote, hint_block=hb, numeric_left_boundary=True)
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选时间未在原文逐字命中：{quote!r}")
         return None
@@ -1046,7 +1046,7 @@ def _verify_lot_items(
 
         qty_q, qty_hb = _unwrap_quote(item.get("quantity_quote"), _hint_block(item, "quantity"))
         if qty_q is not None:
-            qty_span = verify_quote_span(doc, qty_q, hint_block=qty_hb)
+            qty_span = verify_quote_span(doc, qty_q, hint_block=qty_hb, numeric_left_boundary=True)
             if qty_span is None:
                 _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"{item_path}/quantity",
                       f"模型候选数量未在原文逐字命中：{qty_q!r}")
@@ -1298,7 +1298,7 @@ def _verify_awarded_items(
 
         qty_q, qty_hb = _unwrap_quote(item.get("quantity_quote"), _hint_block(item, "quantity"))
         if qty_q is not None:
-            qty_span = verify_quote_span(doc, qty_q, hint_block=qty_hb)
+            qty_span = verify_quote_span(doc, qty_q, hint_block=qty_hb, numeric_left_boundary=True)
             if qty_span is None:
                 _warn(warnings, "UNVERIFIED_MODEL_QUOTE", f"{item_path}/quantity",
                       f"模型候选成交数量未在原文逐字命中：{qty_q!r}")

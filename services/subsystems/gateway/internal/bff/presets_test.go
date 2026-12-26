@@ -759,4 +759,12 @@ func TestWave18A6dColdPresetsBoundedSyncTimeoutAndWarmCache(t *testing.T) {
 	if snapCalls.Load() != 1 {
 		t.Fatalf("expected ContextSnapshot called once, got %d", snapCalls.Load())
 	}
+
+	// 3. Stage F5 DX: distributor & supplier role aliases resolve to ROLE-DEALER presets
+	for _, alias := range []string{"distributor", "ROLE-DISTRIBUTOR", "supplier", "ROLE-SUPPLIER"} {
+		aliasRes, aErr := svc.ListSearchPresets(user, alias, "", "", false)
+		if aErr != nil || len(aliasRes.Presets) == 0 {
+			t.Fatalf("expected role=%q to resolve non-empty ROLE-DEALER presets, got len=%d err=%v", alias, len(aliasRes.Presets), aErr)
+		}
+	}
 }

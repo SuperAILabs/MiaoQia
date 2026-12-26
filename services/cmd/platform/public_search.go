@@ -189,8 +189,25 @@ func bindPublicSearchQuery(env *runtime.Env, index *search.PublicOpenSearch) err
 	env.Bindings.Provide(searchapi.PublicSearchBinding, searcher)
 	env.Bindings.Provide(searchapi.PublicAnalyticsBinding, analyzer)
 	env.Bindings.Provide(publicSearchWarmupBinding, func(warmCtx context.Context) error {
+		healthDone := make(chan struct{})
+		go func() {
+			defer close(healthDone)
+			for attempt := range 3 {
+				auth.WarmSourceHealth(warmCtx)
+				if snap, _ := auth.SourceHealth(sourceHealthServiceCtx(warmCtx)); !isDegradedSourceHealth(snap) {
+					return
+				}
+				if attempt < 2 {
+					select {
+					case <-warmCtx.Done():
+						return
+					case <-time.After(900 * time.Millisecond):
+					}
+				}
+			}
+		}()
 		err := index.Warmup(warmCtx)
-		auth.WarmSourceHealth(warmCtx)
+		<-healthDone
 		return err
 	})
 	env.Bindings.Provide(publicIndexStatusBinding, func(statusCtx context.Context) (search.PublicPublication, error) {

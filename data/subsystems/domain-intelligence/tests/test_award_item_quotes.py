@@ -1505,6 +1505,71 @@ def test_batch_b_macro_taxonomy_future_date_and_sku_units() -> None:
     assert res["is_comparable_unit_price"] is False
 
 
+def test_stage_f5_unitless_equipment_guards_never_fabricate_over_stated_or_proxy_rows() -> None:
+    from miaoqia.domain_intelligence.domain.award_item_quotes import build_item_quote_row, normalize_unit
+
+    ev = ids.new("ev")
+    snp = ids.new("snp")
+    exr = ids.new("exr")
+    fid = ids.new("ntc")
+    now = datetime(2026, 12, 27, 0, 0, tzinfo=timezone.utc)
+
+    def _mk(name: str, *, brand: str | None, model: str | None, qty: str = "1", qty_u: str | None = None, up: str = "5000000", up_u: str | None = "元", tp: str = "5000000"):
+        item: dict = {
+            "name": {"value": name, "prov": {"evidence_ref": ev}},
+            "quantity": {"value": qty, **({"unit_raw": qty_u} if qty_u else {})},
+            "unit_price": {"value": up, "currency": "CNY", "prov": {"evidence_ref": ev}},
+            "total_price": {"value": tp, "currency": "CNY", "prov": {"evidence_ref": ev}},
+        }
+        if brand is not None:
+            item["brand"] = {"value": brand, "prov": {"evidence_ref": ev}}
+        if model is not None:
+            item["model"] = {"value": model, "prov": {"evidence_ref": ev}}
+        if up_u is not None:
+            item["unit_price_unit"] = {"value": up_u}
+        return build_item_quote_row(
+            fact_id=fid, fact_version=1, snapshot_ref=snp, revision_ref=exr,
+            source_id="src-a", notice_type="award", project_id=None, cluster_id=None,
+            lot_key_norm="1", quote_source="body_item", row_ordinal=0,
+            item_dict=item, winner_name="某医疗器械公司", winner_org_id=None, winner_evidence_ref=ev,
+            buyer_name="某医院", buyer_org_id=None, region_code="330100", province_code="330000",
+            categories=["medical_equipment"], published_at=now, observed_at=now, is_medical=True,
+        )
+
+    assert normalize_unit("台/套") == "台"
+    assert normalize_unit("台、套") == "台"
+    assert normalize_unit("单价(元)") == "unknown"
+
+    # 1. Explicit non-comparable '批' MUST NOT be overwritten to '台'
+    r_batch = _mk("医用磁共振成像设备", brand="飞利浦", model="Ingenia Elition", qty="1", qty_u="批", up="15885000", tp="15885000")
+    assert r_batch is not None
+    assert r_batch["is_comparable_unit_price"] is False
+    assert r_batch["unit_price_unit_norm"] != "台"
+
+    # 2. CCGP '(核心产品)' multi-item proxy MUST NOT become comparable '台'
+    r_core = _mk("交通管理设备", brand="海康威视", model="IDS-TCEC00(核心产品)", qty="1", qty_u=None, up="3056073", tp="3056073")
+    assert r_core is not None
+    assert r_core["is_comparable_unit_price"] is False
+
+    # 3. Engineering/repair item name MUST NOT become comparable '台'
+    r_repair = _mk("病房电梯更换及维修", brand="蒂森克虏伯", model="MATE200MR", qty="1", qty_u=None, up="2563600", tp="2563600")
+    assert r_repair is not None
+    assert r_repair["is_comparable_unit_price"] is False
+
+    # 4. Product family '系列' MUST NOT become comparable '台' without disclosed unit
+    r_series = _mk("CT系统", brand="GE", model="Revolution系列", qty="1", qty_u=None, up="9685000", tp="9685000")
+    assert r_series is not None
+    assert r_series["is_comparable_unit_price"] is False
+
+    # 5. Genuine unitless discrete medical device with exact arithmetic & concrete brand+model normalizes unit without fabricating raw text
+    r_mri = _mk("放疗模拟定位3.0T磁共振成像系统", brand="联影", model="uMR Omega", qty="1", qty_u=None, up="24500000", up_u="单价(元)", tp="24500000")
+    assert r_mri is not None
+    assert r_mri["quantity_unit_raw"] is None
+    assert r_mri["unit_price_unit_norm"] == "台"
+    assert r_mri["is_comparable_unit_price"] is True
+
+
+
 
 
 

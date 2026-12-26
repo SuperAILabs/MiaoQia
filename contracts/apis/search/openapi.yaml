@@ -380,6 +380,7 @@ components:
         cluster_id: {type: string, pattern: '^pcl_[0-9A-HJKMNP-TV-Z]{26}$'}
         project_id: {type: string, pattern: '^pp_[0-9A-HJKMNP-TV-Z]{26}$'}
         project_stage: {type: string, minLength: 1, maxLength: 64}
+        has_open_lots: {type: boolean}
         project_notice_count: {type: integer, format: int64, minimum: 1}
         published_at: *instant
         published_at_source: {type: string, enum: [notice_body, portal_list, observed_fallback]}

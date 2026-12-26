@@ -897,7 +897,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 			map[string]any{"effective_published_at": map[string]any{"order": "desc", "missing": "_last"}},
 			map[string]string{"key": "asc"},
 		},
-		"query": map[string]any{"bool": buildPublicBoolQuery(req.Query, true, srcFilter)},
+		"query": map[string]any{"bool": buildPublicBoolQueryForScope(req.Query, true, dedupMode != api.PublicDedupModeRaw, srcFilter)},
 		"aggs":  aggs,
 	}
 
@@ -1088,6 +1088,16 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 
 	stageBreakdownAgg := dedupScope.StageBreakdown
 	ntBreakdownAgg := dedupScope.NoticeTypeBreakdown
+	topWinners := convertNestedAnalyticsBuckets(ag.TopWinners, req.RankBy, int64(req.TopN), totalProjects)
+	if req.AmountField == api.PublicAmountCandidateBid {
+		// Winners do not carry candidate_bid amounts; zero out AmountSumCNY so award pro-rata is never mislabeled as candidate_bid.
+		for i := range topWinners {
+			topWinners[i].AmountSumCNY = 0
+		}
+		if req.RankBy == api.PublicRankByAmount {
+			sortBucketsByProjectCount(topWinners)
+		}
+	}
 
 	return api.PublicAnalyticsResponse{
 		TotalNotices:        totalNotices,
@@ -1099,7 +1109,7 @@ func (s *PublicOpenSearch) analyze(ctx context.Context, generation string, req a
 		AmountStats:         stats,
 		CoverageContext:     buildBaseCoverageContext(PublicPublication{Generation: generation}, srcFilter, parseCovDate(ag.CovMinPub), parseCovDate(ag.CovMaxPub), parseCovSourceCount(&ag.rawCoverageAggs), ag.CovAlloc),
 		TopBuyers:           convertNestedAnalyticsBuckets(ag.TopBuyers, req.RankBy, int64(req.TopN), totalProjects),
-		TopWinners:          convertNestedAnalyticsBuckets(ag.TopWinners, req.RankBy, int64(req.TopN), totalProjects),
+		TopWinners:          topWinners,
 		TopCandidates:       convertCandidateAnalyticsBuckets(pickCandidates(), req.RankBy, int64(req.TopN), totalProjects),
 		TopAgencies:         finalizeAnalyticsBuckets(convertAnalyticsBuckets(pickTerms(dedupScope.TopAgencies, ag.TopAgencies), totalProjects), req.RankBy, req.TopN),
 		TopBrands:            convertBrandNestedAnalyticsBuckets(ag.TopBrands, req.RankBy, int64(req.TopN), totalProjects),

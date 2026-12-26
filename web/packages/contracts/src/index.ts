@@ -1136,6 +1136,10 @@ export type ProcurementProject = PublicFactMeta & {
   notice_ids: [string, ...string[]];
   first_published_at?: Instant;
   /**
+   * 项目下是否仍存在在招/二次重招标包（与单调顶层 stage 正交，多包局部中标+局部在招时为 true）。
+   */
+  has_open_lots?: boolean;
+  /**
    * 已确认标包；空数组表示尚无已确认标包，不能把公告默认容器1推断成跨公告标包。
    *
    * @minItems 0

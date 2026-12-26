@@ -324,7 +324,83 @@ def recompute_cluster_quote_state(conn: Connection, cluster_id: str) -> int:
         """),
         {"cid": cluster_id},
     )
-    return int((lk_res.rowcount or 0) + (act_res.rowcount or 0) + (dedup_res.rowcount or 0))
+    mirror_dedup_res = conn.execute(
+        text("""
+            WITH scope_projects AS (
+                SELECT DISTINCT project_id
+                FROM dom_award_item_quotes
+                WHERE cluster_id = :cid AND project_id IS NOT NULL
+            ),
+            mirror_ranked AS (
+                SELECT quote_id,
+                       lot_key_norm,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY
+                               COALESCE(project_id, cluster_id, fact_id),
+                               item_name_norm,
+                               COALESCE(model_norm, ''),
+                               unit_price_cny,
+                               COALESCE(NULLIF(winner_org_id, ''), lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), '')
+                           ORDER BY
+                               (CASE WHEN lot_key_norm <> '1' THEN 0 ELSE 1 END) ASC,
+                               (CASE quote_source WHEN 'boq_attachment' THEN 0 WHEN 'contract_item' THEN 1 ELSE 2 END) ASC,
+                               (CASE WHEN is_comparable_unit_price THEN 0 ELSE 1 END) ASC,
+                               published_at ASC NULLS LAST,
+                               quote_id ASC
+                       ) AS rn,
+                       MIN(fact_id) OVER (
+                           PARTITION BY
+                               COALESCE(project_id, cluster_id, fact_id),
+                               item_name_norm,
+                               COALESCE(model_norm, ''),
+                               unit_price_cny,
+                               COALESCE(NULLIF(winner_org_id, ''), lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), '')
+                       ) AS min_fid,
+                       MAX(fact_id) OVER (
+                           PARTITION BY
+                               COALESCE(project_id, cluster_id, fact_id),
+                               item_name_norm,
+                               COALESCE(model_norm, ''),
+                               unit_price_cny,
+                               COALESCE(NULLIF(winner_org_id, ''), lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), '')
+                       ) AS max_fid,
+                       BOOL_OR(lot_key_norm = '1') OVER (
+                           PARTITION BY
+                               COALESCE(project_id, cluster_id, fact_id),
+                               item_name_norm,
+                               COALESCE(model_norm, ''),
+                               unit_price_cny,
+                               COALESCE(NULLIF(winner_org_id, ''), lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), '')
+                       ) AS has_lot1,
+                       BOOL_OR(lot_key_norm <> '1') OVER (
+                           PARTITION BY
+                               COALESCE(project_id, cluster_id, fact_id),
+                               item_name_norm,
+                               COALESCE(model_norm, ''),
+                               unit_price_cny,
+                               COALESCE(NULLIF(winner_org_id, ''), lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), '')
+                       ) AS has_named_lot
+                FROM dom_award_item_quotes
+                WHERE (cluster_id = :cid OR project_id IN (SELECT project_id FROM scope_projects))
+                  AND is_project_active = true
+                  AND is_stage_active = true
+                  AND NOT is_content_dup
+                  AND unit_price_cny IS NOT NULL
+            )
+            UPDATE dom_award_item_quotes AS q
+            SET is_project_active = false,
+                updated_at = now()
+            FROM mirror_ranked r
+            WHERE q.quote_id = r.quote_id
+              AND r.min_fid <> r.max_fid
+              AND r.has_lot1
+              AND r.has_named_lot
+              AND r.rn > 1
+              AND q.lot_key_norm = '1'
+        """),
+        {"cid": cluster_id},
+    )
+    return int((lk_res.rowcount or 0) + (act_res.rowcount or 0) + (dedup_res.rowcount or 0) + (mirror_dedup_res.rowcount or 0))
 
 
 def backfill_body_item_quotes(

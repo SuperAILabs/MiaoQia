@@ -9405,14 +9405,21 @@ func (s *FactNoticeCluster) encodeFields(e *jx.Encoder) {
 		e.FieldStart("is_cluster_rep")
 		e.Bool(s.IsClusterRep)
 	}
+	{
+		if s.ProjectSmeReserved.Set {
+			e.FieldStart("project_sme_reserved")
+			s.ProjectSmeReserved.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfFactNoticeCluster = [5]string{
+var jsonFieldsNameOfFactNoticeCluster = [6]string{
 	0: "cluster_id",
 	1: "cluster_stage",
 	2: "member_count",
 	3: "is_content_dup",
 	4: "is_cluster_rep",
+	5: "project_sme_reserved",
 }
 
 // Decode decodes FactNoticeCluster from json.
@@ -9483,6 +9490,16 @@ func (s *FactNoticeCluster) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"is_cluster_rep\"")
+			}
+		case "project_sme_reserved":
+			if err := func() error {
+				s.ProjectSmeReserved.Reset()
+				if err := s.ProjectSmeReserved.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_sme_reserved\"")
 			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
@@ -9914,6 +9931,18 @@ func (s *FactProjectLink) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.HasOpenLots.Set {
+			e.FieldStart("has_open_lots")
+			s.HasOpenLots.Encode(e)
+		}
+	}
+	{
+		if s.ProjectSmeReserved.Set {
+			e.FieldStart("project_sme_reserved")
+			s.ProjectSmeReserved.Encode(e)
+		}
+	}
+	{
 		if s.BidSubmissionAt.Set {
 			e.FieldStart("bid_submission_at")
 			s.BidSubmissionAt.Encode(e, json.EncodeDateTime)
@@ -9927,14 +9956,16 @@ func (s *FactProjectLink) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfFactProjectLink = [7]string{
+var jsonFieldsNameOfFactProjectLink = [9]string{
 	0: "project_id",
 	1: "stage",
 	2: "notice_count",
 	3: "project_region",
 	4: "project_effective_amount_cny",
-	5: "bid_submission_at",
-	6: "doc_obtain_end_at",
+	5: "has_open_lots",
+	6: "project_sme_reserved",
+	7: "bid_submission_at",
+	8: "doc_obtain_end_at",
 }
 
 // Decode decodes FactProjectLink from json.
@@ -9942,7 +9973,7 @@ func (s *FactProjectLink) Decode(d *jx.Decoder) error {
 	if s == nil {
 		return errors.New("invalid: unable to decode FactProjectLink to nil")
 	}
-	var requiredBitSet [1]uint8
+	var requiredBitSet [2]uint8
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
@@ -10002,6 +10033,26 @@ func (s *FactProjectLink) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"project_effective_amount_cny\"")
 			}
+		case "has_open_lots":
+			if err := func() error {
+				s.HasOpenLots.Reset()
+				if err := s.HasOpenLots.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"has_open_lots\"")
+			}
+		case "project_sme_reserved":
+			if err := func() error {
+				s.ProjectSmeReserved.Reset()
+				if err := s.ProjectSmeReserved.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"project_sme_reserved\"")
+			}
 		case "bid_submission_at":
 			if err := func() error {
 				s.BidSubmissionAt.Reset()
@@ -10031,8 +10082,9 @@ func (s *FactProjectLink) Decode(d *jx.Decoder) error {
 	}
 	// Validate required fields.
 	var failures []validate.FieldError
-	for i, mask := range [1]uint8{
+	for i, mask := range [2]uint8{
 		0b00000111,
+		0b00000000,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

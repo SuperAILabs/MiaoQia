@@ -452,6 +452,10 @@ def clean_org_surface(raw: str, *, normalize_inner_spaces: bool = True) -> str:
         if not cleaned.endswith(_SENTENCE_FRAG_SUFFIXES):
             cleaned = c.consortium_tail_glue_re.sub("", cleaned).strip()
         cleaned = _trim_unbalanced_brackets(cleaned).lstrip(">＞·•:：、，,;；/／ ").rstrip("、，,;；/／:： ")
+        if len(cleaned) >= 6 and cleaned[0] in ("与", "及"):
+            tail_org = cleaned[1:].lstrip()
+            if len(tail_org) >= 5 and (c.corp_entity_end_re.search(tail_org) or c.public_institution_end_re.search(tail_org)):
+                cleaned = tail_org
         if normalize_inner_spaces:
             cleaned = strip_cjk_inner_spaces(cleaned)
         if cleaned == prev:
@@ -770,6 +774,16 @@ def org_match_key(raw: str | None) -> str:
     return cleaned.lower() if cleaned else ""
 
 
+_ENUM_ORG_MARKERS = ("有限", "公司", "集团", "股份", "医院", "大学", "学院", "研究院", "设计院", "研究所", "事务所")
+
+
+def _is_multi_entity_dunhao_list(s: str) -> bool:
+    if "、" not in s:
+        return False
+    parts = [p.strip() for p in s.split("、") if p.strip()]
+    return len(parts) >= 2 and sum(1 for p in parts if any(m in p for m in _ENUM_ORG_MARKERS)) >= 2
+
+
 def org_profile_key(name_raw: str | None, uscc: str | None = None) -> str | None:
     """Derive deterministic entity-graph profile_key ('uscc:...' or 'name:...'), or None if invalid/junk."""
     if isinstance(uscc, str):
@@ -777,7 +791,7 @@ def org_profile_key(name_raw: str | None, uscc: str | None = None) -> str | None
         if clean_u and _USCC_KEY_RE.fullmatch(clean_u):
             return f"uscc:{clean_u}"
     cleaned = clean_org_name(name_raw)
-    if not cleaned or is_junk_org(cleaned) or is_bare_generic_org_suffix(cleaned):
+    if not cleaned or is_junk_org(cleaned) or is_bare_generic_org_suffix(cleaned) or _is_multi_entity_dunhao_list(cleaned):
         return None
     norm = strip_cjk_inner_spaces(to_halfwidth_ascii(cleaned))
     if not norm or len(norm.encode("utf-8")) > MAX_ORG_NAME_BYTES:
@@ -960,12 +974,20 @@ def split_consortium_orgs(raw: str | None) -> list[str]:
                         split_re,
                         require_entity_before_conj=(split_re is c.org_suffix_split_re),
                     )
-                    clean_subs = [_split_clean_part(sp) for sp in sub_parts if sp.strip()]
-                    if len(clean_subs) > 1 and all(
-                        len(sc) >= 4 and end_re.search(sc) and not is_junk_org(sc)
-                        for sc in clean_subs
+                    clean_subs: list[str] = []
+                    for sp in sub_parts:
+                        if not sp.strip():
+                            continue
+                        sc = _split_clean_part(sp)
+                        if split_re is c.org_punct_split_re and len(sc) >= 4 and sc.endswith("有限公"):
+                            sc = sc + "司"
+                        clean_subs.append(sc)
+                    valid_subs = [sc for sc in clean_subs if len(sc) >= 4 and end_re.search(sc) and not is_junk_org(sc)]
+                    if len(clean_subs) > 1 and (
+                        len(valid_subs) == len(clean_subs)
+                        or (split_re is c.org_punct_split_re and valid_subs and _is_multi_entity_dunhao_list(cleaned))
                     ):
-                        for sc in clean_subs:
+                        for sc in valid_subs:
                             _emit(sc, depth + 1)
                         return
         _add(cleaned)

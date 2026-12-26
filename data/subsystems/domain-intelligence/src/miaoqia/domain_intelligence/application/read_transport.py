@@ -1207,9 +1207,9 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
         }
         need_summary_meta = (
             (bool(target_org_ids and admitted_sources) and (
-                section in ("summary", "registration") or (uscc_val is not None and reg_uscc_ev is None)
+                section in ("summary", "statistics", "registration") or (uscc_val is not None and reg_uscc_ev is None)
             ))
-            or (bool(owner_brands) and (section in ("summary", "registration") or not admitted_sources))
+            or (bool(owner_brands) and (section in ("summary", "statistics", "registration") or not admitted_sources))
         )
         if need_summary_meta:
             try:
@@ -1713,6 +1713,19 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
                 rb = stats_obj.setdefault("roles_breakdown", {})
                 if isinstance(rb, dict):
                     rb["manufacturer"] = max(int(rb.get("manufacturer", 0)), int(oem_ch_cnt))
+            max_role_cnt = max(
+                (int(v) for v in (stats_obj.get("roles_breakdown") or {}).values() if isinstance(v, (int, float))),
+                default=0,
+            )
+            stats_obj["distinct_notice_count"] = max(
+                int(stats_obj.get("distinct_notice_count") or 0),
+                int(oem_ch_cnt),
+                max_role_cnt,
+            )
+            stats_obj["mention_count"] = max(
+                int(stats_obj.get("mention_count") or 0),
+                int(stats_obj["distinct_notice_count"]),
+            )
             if f_iso := _isoformat_utc(min_obs):
                 stats_obj["first_seen_at"] = f_iso
             if l_iso := _isoformat_utc(max_obs):

@@ -241,6 +241,11 @@ def is_footnote_or_junk_lot_key(raw: object) -> bool:
         return True
     if _FOOTNOTE_LOT_PREFIX_RE.match(s) or _FOOTNOTE_LOT_BODY_RE.search(s):
         return True
+    if not any(u in s for u in ("标段", "标包", "采购包", "合同包", "品目包", "子包", "分包", "包件", "标项")):
+        if len(s) >= 4 and s[1:2] == "、" and s[0] in "一二三四五六七八九十":
+            return True
+        if s.endswith(("目录", "清单", "一览表", "汇总表", "明细表")) and len(s) >= 5:
+            return True
     if len(s) > 40 and re.search(r"[，,。；;]", s):
         return True
     return False

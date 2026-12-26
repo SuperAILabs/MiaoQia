@@ -24,6 +24,7 @@ from .notice_projection import (
     _is_budget_mismatch_tiny_amount,
     _is_implausible_small_facility_amount,
     _is_implausible_tiny_unit_rate,
+    _is_implausible_unscaled_works_amount,
     _owner_brands_exact_or_branch,
     _text_value,
     extract_fact_amounts_cny,
@@ -72,6 +73,7 @@ class NoticeLineContext:
     valid_ev_ref: Callable[[object], str | None]
     safe_org_id: Callable[[str | None, str | None], str | None]
     split_dec: Callable[[Decimal, int], list[Decimal]]
+    award_sanitized_rejected: bool = False
 
     @property
     def is_maintenance_notice(self) -> bool:
@@ -211,7 +213,10 @@ class AwardStageLineStrategy:
             if not members:
                 continue
             br_price = _bid_entry_total_cny(raw_entry, ctx.title, allow_emall=True, min_amount=ctx.works_floor)
-            if br_price is not None and _is_budget_mismatch_tiny_amount(br_price, dict(ctx.fact)):
+            if br_price is not None and (
+                _is_budget_mismatch_tiny_amount(br_price, dict(ctx.fact))
+                or _is_implausible_unscaled_works_amount(br_price, raw_entry.get("price"), ctx.title, dict(ctx.fact))
+            ):
                 br_price = None
             br_price_ev = ctx.valid_ev_ref(raw_entry.get("price")) if br_price is not None else None
             dedup_k = (
@@ -238,6 +243,7 @@ class AwardStageLineStrategy:
             if lot_aw is not None and not (
                 _is_implausible_small_facility_amount(lot_aw, ctx.title)
                 or _is_implausible_tiny_unit_rate(lot_aw, ctx.title, allow_emall=True)
+                or _is_implausible_unscaled_works_amount(lot_aw, lot.get("award_amount"), ctx.title, dict(ctx.fact))
                 or _is_budget_mismatch_tiny_amount(lot_aw, dict(ctx.fact))
             ):
                 b0, br0, m0, _, _ = lot_entries[0]
@@ -511,6 +517,8 @@ class ContractStageLineStrategy:
         )
 
     def _resolve_contract_amount(self, ctx: NoticeLineContext, contract: Mapping[str, Any]) -> tuple[Decimal | None, str | None]:
+        if ctx.award_sanitized_rejected:
+            return None, None
         c_kind = str(contract.get("amount_kind") or "").strip().lower()
         c_raw_amt = None if c_kind in ("ceiling", "estimated") else _cny_decimal(contract.get("amount"))
         if ctx.notice_award_cny is not None:
@@ -522,6 +530,7 @@ class ContractStageLineStrategy:
         if c_amt is not None and (
             _is_implausible_small_facility_amount(c_amt, ctx.title)
             or _is_implausible_tiny_unit_rate(c_amt, ctx.title, allow_emall=True)
+            or _is_implausible_unscaled_works_amount(c_amt, contract.get("amount"), ctx.title, dict(ctx.fact))
         ):
             return None, None
         return c_amt, c_amt_ev

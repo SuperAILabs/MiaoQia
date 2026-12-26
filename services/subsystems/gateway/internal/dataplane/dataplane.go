@@ -208,7 +208,7 @@ var (
 )
 
 // 采购项目概要的字段白名单（契约 procurement-project.schema.json）；版本元数据（权利标签、快照与修订引用、分级）不返回。
-var summaryFields = []string{"title", "stage", "trading_system", "method", "procurement_category", "project_code", "approval_code",
+var summaryFields = []string{"title", "stage", "has_open_lots", "trading_system", "method", "procurement_category", "project_code", "approval_code",
 	"investment_project_id", "buyer", "agency", "project_owner", "location", "budget", "max_price", "award_amount", "first_published_at"}
 
 // 公告时间线每条的字段白名单（契约 notice.schema.json）。
@@ -857,10 +857,11 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 	normalizeNoticeTemporalFields(f.raw, notice, f.temporal)
 	title := dpTextVal(f.raw["title"])
 	ntCur, _ := notice["notice_type"].(string)
+	procCatCur, _ := f.raw["procurement_category"].(string)
 	isRejNotice := (ntCur == "award" || ntCur == "contract") && canon.IsNonAwardRejectionTitle(title)
 	if isRejNotice {
 		delete(notice, "award_amount")
-	} else if awMap, okAw := notice["award_amount"].(map[string]any); okAw && isUnitRateOrTinyNonEmallMoney(awMap, title) {
+	} else if awMap, okAw := notice["award_amount"].(map[string]any); okAw && isImplausibleNoticeAwardMoney(awMap, title, procCatCur) {
 		delete(notice, "award_amount")
 	}
 	if rawLots, ok := notice["lots"].([]any); ok {
@@ -932,7 +933,7 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 				}
 				if _, hasAw := notice["award_amount"]; !hasAw {
 					if ak, _ := ctr["amount_kind"].(string); ak != "ceiling" && ak != "estimated" {
-						if camt, okA := ctr["amount"].(map[string]any); okA && hasPositiveMoneyMap(camt) {
+						if camt, okA := ctr["amount"].(map[string]any); okA && hasPositiveMoneyMap(camt) && !isImplausibleNoticeAwardMoney(camt, title, procCatCur) {
 							notice["award_amount"] = camt
 						}
 					}
@@ -2695,6 +2696,11 @@ var (
 	dpMacroTotalInvestRe      = regexp.MustCompile(`项目总投资|工程总投资|计划总投资|批复总投资|概算总投资|总投资估算|估算总投资|投资总额|总投资|工程概算|项目概算|概算投资|投资估算`)
 	dpLot1OrUnitRawRe         = regexp.MustCompile(`^\s*(?:标包|包|标段|分包|第)\s*[1一]|单价`)
 	dpEmallSmallOrderRe       = regexp.MustCompile(`网上超市|电子卖场|政采云超市|徽采商城|徽采云|商城直购|定点直购|竞价超市|电子商城|网上商城`)
+	dpSmallFacilityOutlierRat = new(big.Rat).SetInt64(2_000_000_000)
+	dpSmallFacilityTitleRe    = regexp.MustCompile(`学校|中学|小学|幼儿园|运动场|操场|村|社区|厕所|公厕|路灯|食堂|宿舍`)
+	dpMajorInfraExemptRe      = regexp.MustCompile(`城中村|高速|铁路|地铁|轨道|机场|航道|港口|码头|跨海|水库|枢纽|大桥|特大桥|隧道|引水|调水|输水|核电|水电|电站|抽水蓄能|变电站|换流站|开发区|产业园|新区|片区|城市更新|EPC总承包|工程总承包`)
+	dpWorksProjectTitleRe     = regexp.MustCompile(`建设项目|建设工程|改造工程|新建工程|扩建工程|改扩建|施工总承包|工程总承包|市政工程|道路工程|公路工程|水利工程`)
+	dpSmallOrderExemptRe      = regexp.MustCompile(`网上超市|电子卖场|协议供货|商城直购|政采云超市|徽采商城|徽采云|竞价超市|定点直购|电子商城|网上商城|零星|维修|维保|保养|检测|测绘|评估|咨询|审计|监理|代理|印刷|耗材|配件`)
 	dpTenThousandRat          = big.NewRat(10_000, 1)
 	dpThousandRat             = big.NewRat(1_000, 1)
 	dpRatio105                = big.NewRat(105, 100)
@@ -2734,6 +2740,28 @@ func isUnitRateOrTinyNonEmallMoney(m map[string]any, title string) bool {
 	if r, ok := parsePositiveCNYRat(m); ok && r.Cmp(dpThousandRat) < 0 {
 		if !dpEmallSmallOrderRe.MatchString(title) {
 			return true
+		}
+	}
+	return false
+}
+
+func isImplausibleNoticeAwardMoney(m map[string]any, title, procCat string) bool {
+	if isUnitRateOrTinyNonEmallMoney(m, title) {
+		return true
+	}
+	r, ok := parsePositiveCNYRat(m)
+	if !ok {
+		return false
+	}
+	if r.Cmp(dpSmallFacilityOutlierRat) >= 0 && dpSmallFacilityTitleRe.MatchString(title) && !dpMajorInfraExemptRe.MatchString(title) {
+		return true
+	}
+	if r.Cmp(dpTenThousandRat) < 0 {
+		raw, _ := m["raw"].(string)
+		if !strings.Contains(raw, "万") && !strings.Contains(raw, "亿") {
+			if (procCat == "works" || dpWorksProjectTitleRe.MatchString(title)) && !dpSmallOrderExemptRe.MatchString(title) {
+				return true
+			}
 		}
 	}
 	return false
@@ -4147,6 +4175,81 @@ func projectHasAggregator(f *fact) bool {
 	return false
 }
 
+func populateTimelineNoticeAwardAmount(raw, target map[string]any) {
+	title := dpTextVal(raw["title"])
+	procCat, _ := raw["procurement_category"].(string)
+	nt, _ := target["notice_type"].(string)
+	if (nt == "award" || nt == "contract") && canon.IsNonAwardRejectionTitle(title) {
+		delete(target, "award_amount")
+		return
+	}
+	if awMap, okAw := target["award_amount"].(map[string]any); okAw {
+		if isImplausibleNoticeAwardMoney(awMap, title, procCat) {
+			delete(target, "award_amount")
+		} else if hasPositiveMoneyMap(awMap) {
+			return
+		}
+	}
+	if nt == "contract" {
+		if ctr, okC := raw["contract"].(map[string]any); okC {
+			if ak, _ := ctr["amount_kind"].(string); ak != "ceiling" && ak != "estimated" {
+				if camt, okA := ctr["amount"].(map[string]any); okA && hasPositiveMoneyMap(camt) && !isImplausibleNoticeAwardMoney(camt, title, procCat) {
+					target["award_amount"] = camt
+					return
+				}
+			}
+		}
+	}
+	if nt != "award" && nt != "contract" {
+		return
+	}
+	rawLots, ok := raw["lots"].([]any)
+	if !ok || len(rawLots) == 0 {
+		return
+	}
+	noticeAw, _ := raw["award_amount"].(map[string]any)
+	var awardPrices []map[string]any
+	seenWP := map[string]bool{}
+	for _, l := range rawLots {
+		if lot, okLot := l.(map[string]any); okLot {
+			nl := normalizeLotBiddersWithContext(lot, title, procCat, len(rawLots), noticeAw)
+			collectNoticeLotWinnersForSummary(raw, nl, len(rawLots), &awardPrices, seenWP)
+		}
+	}
+	if len(awardPrices) == 1 && hasPositiveMoneyMap(awardPrices[0]) && !isImplausibleNoticeAwardMoney(awardPrices[0], title, procCat) {
+		target["award_amount"] = awardPrices[0]
+		return
+	}
+	if len(awardPrices) > 1 {
+		sum := new(big.Rat)
+		cnt := 0
+		allCNY := true
+		for _, pm := range awardPrices {
+			if !hasPositiveMoneyMap(pm) {
+				continue
+			}
+			cur, _ := pm["currency"].(string)
+			if cur != "" && cur != "CNY" {
+				allCNY = false
+				break
+			}
+			valStr, _ := pm["value"].(string)
+			r, okR := new(big.Rat).SetString(strings.TrimSpace(valStr))
+			if !okR || r.Sign() <= 0 {
+				continue
+			}
+			sum.Add(sum, r)
+			cnt++
+		}
+		if allCNY && cnt >= 1 && sum.Sign() > 0 {
+			target["award_amount"] = map[string]any{
+				"value":    sum.FloatString(2),
+				"currency": "CNY",
+			}
+		}
+	}
+}
+
 func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fact, out *api.SectionData) (*api.SectionData, error) {
 	refs, err := refsOf(f)
 	if err != nil {
@@ -4175,6 +4278,7 @@ func (p PublicData) timeline(ctx context.Context, req api.SectionRequest, f *fac
 			item[k] = v
 		}
 		normalizeNoticeTemporalFields(n.raw, item, n.temporal)
+		populateTimelineNoticeAwardAmount(n.raw, item)
 		if nt, _ := n.raw["notice_type"].(string); nt == "amendment" || nt == "clarification" {
 			round := noticeRoundMembers(id, loadedSoFar)
 			if resolved := resolveAmendsNoticeIDs(id, n.raw, round, nil); len(resolved) > 0 {

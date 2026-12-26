@@ -1922,6 +1922,9 @@ type ProcurementProject struct {
 	// FirstPublishedAt corresponds to the JSON schema field "first_published_at".
 	FirstPublishedAt *Instant `json:"first_published_at,omitempty,omitzero"`
 
+	// 项目下是否仍存在在招/二次重招标包（与单调顶层 stage 正交，多包局部中标+局部在招时为 true）。
+	HasOpenLots *bool `json:"has_open_lots,omitempty,omitzero"`
+
 	// Id corresponds to the JSON schema field "id".
 	Id UlidId `json:"id"`
 

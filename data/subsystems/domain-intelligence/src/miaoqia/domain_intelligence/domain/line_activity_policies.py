@@ -47,7 +47,11 @@ class LineActivityContext:
 
     @property
     def is_reopened_cluster(self) -> bool:
-        return (not self.is_terminal_cluster) and (self.reopened_stage in ("announced", "amended"))
+        if self.is_terminal_cluster:
+            return False
+        if len(self.reduced.atomic_basis) >= 2 and (self.reduced.active_winner_lines or self.reduced.award_cover):
+            return False
+        return self.reopened_stage in ("announced", "amended")
 
     def row_pub_ts(self, idx: int) -> float:
         dt = parse_dt_utc(self.out[idx].get("published_at"))
@@ -429,11 +433,20 @@ class AwardedClusterActivityStrategy:
 
     def _tag_non_activated_rows_in_awarded_cluster(self, ctx: LineActivityContext) -> None:
         has_ctr_win = any(str(ctx.out[j].get("stage") or "") == "contract" for j in ctx.activated_idxs)
+        reopened_db_lks = {ctx.canonical_db_lot_key(k) for k in getattr(ctx.reduced, "reopened_lot_keys", ())}
+        umb_fids = set(getattr(ctx.reduced, "suppressed_umbrella_fids", ()))
         for i in ctx.usable_idxs:
             if i in ctx.activated_idxs:
                 continue
             stg = str(ctx.out[i].get("stage") or "")
-            if stg in ("award", "contract"):
+            fid_i = str(ctx.out[i].get("fact_id") or "")
+            lk_i = ctx.resolved_row_lot_key(i)
+            if stg == "contract" and fid_i in umb_fids:
+                ctx.out[i]["is_stage_active"] = True
+                ctx.out[i]["superseded_reason"] = "sub_contract_of_umbrella_award"
+            elif stg in ("award", "contract", "candidate") and lk_i in reopened_db_lks:
+                ctx.out[i]["superseded_reason"] = "reopened_retender"
+            elif stg in ("award", "contract"):
                 ctx.out[i]["superseded_reason"] = "higher_stage" if (stg == "award" and has_ctr_win) else "same_stage_duplicate"
             elif stg in ("tender", "candidate"):
                 ctx.out[i]["superseded_reason"] = "higher_stage"
@@ -518,6 +531,9 @@ class ContractSupersedesAwardPolicy:
         for ci, cwk, cnm, clk, camt, cfull in active_contracts:
             same_w = (awk and cwk and awk == cwk) or (anm and cnm and anm == cnm)
             same_lot = alk == clk
+            is_partial_sub = aamt is not None and camt is not None and aamt > ZERO and camt < aamt * Decimal("0.95")
+            if is_partial_sub:
+                continue
             same_amt = any(
                 xa is not None and xa > ZERO and xc is not None and xc > ZERO and within_rel(xa, xc, Decimal("0.005"))
                 for xa in (aamt, afull) for xc in (camt, cfull)
@@ -758,6 +774,34 @@ class DisjointBudgetCoverPolicy:
             seen_budget_lks.update((eff_lk, lk_db))
             covered_atoms.update(cov_fs)
             covered_atoms.update(eff_atoms)
+        if not seen_budget_lks:
+            self._activate_fallback_open_tender_budgets(ctx, seen_budget_lks, covered_atoms)
+
+    def _activate_fallback_open_tender_budgets(
+        self,
+        ctx: LineActivityContext,
+        seen_budget_lks: set[str],
+        covered_atoms: set[str],
+    ) -> None:
+        tender_cands = sorted(
+            (
+                i for i in ctx.usable_idxs
+                if str(ctx.out[i].get("stage") or "") == "tender"
+                and ctx.row_has_valid_amount_fn(ctx.out[i], "budget_cny", "max_price_cny") is not None
+            ),
+            key=lambda i: (1 if i in ctx.activated_idxs else 0, ctx.row_pub_ts(i), str(ctx.out[i]["line_id"])),
+            reverse=True,
+        )
+        for idx in tender_cands:
+            lk_db = ctx.resolved_row_lot_key(idx)
+            atoms = set(lk_db.split("+")) if lk_db else set()
+            if lk_db in seen_budget_lks or (atoms and not atoms.isdisjoint(covered_atoms)):
+                continue
+            ctx.out[idx]["is_budget_active"] = True
+            ctx.out[idx]["lot_key_norm"] = lk_db
+            ctx.out[idx]["attribution_scope"] = "project_envelope" if len(atoms) >= 2 else "lot_exact"
+            seen_budget_lks.add(lk_db)
+            covered_atoms.update(atoms)
 
 
 class CanonicalLotKeyPropagationPolicy:
@@ -797,8 +841,42 @@ class OrthogonalStageRepresentativePolicy:
             )
             ctx.out[pick]["is_stage_active"] = True
 
+        self._dedup_overlapping_candidate_stage_reps(ctx)
         if not ctx.is_reopened_cluster:
             self._restore_award_stage_reps(ctx)
+
+    def _dedup_overlapping_candidate_stage_reps(self, ctx: LineActivityContext) -> None:
+        cand_active = sorted(
+            (i for i in ctx.usable_idxs if str(ctx.out[i].get("stage") or "") == "candidate" and bool(ctx.out[i].get("is_stage_active"))),
+            key=lambda i: (
+                1 if i in ctx.activated_idxs else 0,
+                0 if "+" in str(ctx.out[i].get("lot_key_norm") or "1") else (0 if str(ctx.out[i].get("lot_key_norm") or "1") == "1" else 1),
+                1 if ctx.row_has_valid_amount_fn(ctx.out[i], "candidate_rank1_amount_cny", "effective_amount_cny") is not None else 0,
+                ctx.row_pub_ts(i),
+                str(ctx.out[i]["line_id"]),
+            ),
+            reverse=True,
+        )
+        if len(cand_active) < 2:
+            return
+        covered_atoms: set[str] = set()
+        seen_wk_amts: list[tuple[str, Decimal]] = []
+        for idx in cand_active:
+            lk_s = ctx.canonical_db_lot_key(ctx.out[idx].get("lot_key_norm"))
+            atoms = set(lk_s.split("+")) if lk_s else {"1"}
+            wk = ctx.row_winner_key_fn(ctx.out[idx], ctx.cluster_uscc_map) or ctx.row_winner_norm_name_fn(ctx.out[idx])
+            amt = ctx.row_has_valid_amount_fn(ctx.out[idx], "candidate_rank1_amount_cny", "effective_amount_cny")
+            same_wk_amt = bool(
+                wk and amt is not None and any(pw == wk and within_rel(amt, pa, Decimal("0.005")) for pw, pa in seen_wk_amts)
+            )
+            if (not atoms.isdisjoint(covered_atoms) and idx not in ctx.activated_idxs) or same_wk_amt:
+                ctx.out[idx]["is_stage_active"] = False
+                if not ctx.out[idx]["is_project_active"]:
+                    ctx.out[idx]["superseded_reason"] = "same_stage_duplicate"
+                continue
+            covered_atoms.update(atoms)
+            if wk and amt is not None:
+                seen_wk_amts.append((wk, amt))
 
     def _restore_award_stage_reps(self, ctx: LineActivityContext) -> None:
         dead_lks = {ctx.canonical_db_lot_key(k) for k, st in (ctx.reduced.lot_statuses or {}).items() if st in ("failed", "terminated")}

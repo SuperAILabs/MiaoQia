@@ -94,6 +94,9 @@ class LedgerReductionContext:
     active_winner_lines: list[dict[str, Any]] = field(default_factory=list)
     project_stage: str = "announced"
     cell_lot_keys: dict[str, str] = field(default_factory=dict)
+    has_open_lots: bool = False
+    reopened_lot_keys: set[str] = field(default_factory=set)
+    suppressed_umbrella_fids: set[str] = field(default_factory=set)
 
 
 class LedgerReductionPhase(Protocol):
@@ -330,6 +333,19 @@ class CellObservationBuildPhase:
                 if br.get("rn") in (1, "1", None):
                     eff_aw = eff_aw or parse_money_decimal(br.get("p")) or parse_money_decimal(br.get("a"))
                     break
+        if stage == "candidate" and not raw_win_entries:
+            cand_rank1_entries: list[tuple[list[tuple[str, str | None, str]], Decimal | None]] = []
+            for br in br_dicts:
+                if br.get("rn") in (1, "1", None) and br.get("iw") is not False:
+                    members = self._extract_br_entity_members(ctx, br)
+                    if members:
+                        bp = parse_money_decimal(br.get("p")) or parse_money_decimal(br.get("a"))
+                        cand_rank1_entries.append((members, bp))
+                        break
+            if cand_rank1_entries:
+                _, cand_wks, cand_lk = dedup_cell_winners(cand_rank1_entries, None, is_notice_level_award=False)
+                wkeys, lead_k = cand_wks, cand_lk
+
         if is_end:
             eff_aw = None
 
@@ -733,11 +749,15 @@ class PhysicalLotBasisPhase:
         if not any(o >= 2 for o in ctx.distinct_ordinals):
             return
         LotRef = ctx.helpers["LotRef"]
-        ge2_win_amts = [
-            (rc.winner_keys, rc.award_cny)
-            for rc in ctx.raw_cells
-            if any(o >= 2 for o in rc.lot_ref.ordinals) and rc.winner_keys and rc.award_cny is not None
-        ]
+        ge2_wks: set[str] = set()
+        l1_explicit_wks: set[str] = set()
+        for rc in ctx.raw_cells:
+            if not rc.winner_keys or rc.is_ending:
+                continue
+            if any(o >= 2 for o in rc.lot_ref.ordinals):
+                ge2_wks.update(rc.winner_keys)
+            elif rc.lot_ref.ordinals == frozenset({1}) and not rc.lot_ref.is_unindexed:
+                l1_explicit_wks.update(rc.winner_keys)
         for c in ctx.raw_cells:
             lr = c.lot_ref
             if not (
@@ -747,11 +767,9 @@ class PhysicalLotBasisPhase:
                 and c.stage in ("award", "contract")
             ):
                 continue
-            matches_ge2 = (
-                c.award_cny is not None and bool(c.winner_keys)
-                and any((c.winner_keys & wk2) and within_rel(c.award_cny, am2, Decimal("0.05")) for wk2, am2 in ge2_win_amts)
-            )
-            if not matches_ge2:
+            belongs_to_ge2 = bool(c.winner_keys and (c.winner_keys & ge2_wks))
+            conflicts_l1_explicit = bool(c.winner_keys and l1_explicit_wks and c.winner_keys.isdisjoint(l1_explicit_wks))
+            if not belongs_to_ge2 and not conflicts_l1_explicit:
                 c.lot_ref = LotRef(lr.raw_key, lr.raw_name, frozenset({1}), None, None, False, False)
                 ctx.distinct_ordinals.add(1)
 
@@ -769,9 +787,16 @@ class BipartiteFollowUpAlignmentPhase:
 
     def _align_unindexed_cells(self, ctx: LedgerReductionContext) -> None:
         subset_sum_match = ctx.helpers["subset_sum_match"]
+        basis_sort_key = ctx.helpers["basis_sort_key"]
         indexed_by_winner: dict[str, list[tuple[frozenset[str], Decimal, str]]] = defaultdict(list)
         for c in ctx.raw_cells:
-            if c.coverage and c.stage in ("award", "contract", "candidate") and not c.is_ending and c.award_cny is not None:
+            if (
+                c.coverage
+                and not all(k.startswith("D:") for k in c.coverage)
+                and c.stage in ("award", "contract", "candidate")
+                and not c.is_ending
+                and c.award_cny is not None
+            ):
                 for wk in c.winner_keys:
                     indexed_by_winner[wk].append((c.coverage, c.award_cny, c.stage))
 
@@ -780,16 +805,39 @@ class BipartiteFollowUpAlignmentPhase:
             for c in ctx.raw_cells:
                 if len(c.coverage) == 1 and c.stage == stg_pref and not c.is_ending and c.award_cny is not None:
                     lk = next(iter(c.coverage))
-                    for wk in c.winner_keys:
-                        lot_winner_amts[wk].setdefault(lk, c.award_cny)
+                    if not lk.startswith("D:"):
+                        for wk in c.winner_keys:
+                            lot_winner_amts[wk].setdefault(lk, c.award_cny)
 
+        realigned_disc = False
         for c in ctx.raw_cells:
-            if c.coverage:
+            is_disc_unindexed = (
+                len(c.coverage) == 1
+                and next(iter(c.coverage)).startswith("D:")
+                and c.lot_ref.is_unindexed
+                and c.stage in ("award", "contract")
+                and not c.is_ending
+                and bool(ctx.distinct_codes or len(ctx.distinct_ordinals) >= 2)
+            )
+            if c.coverage and not is_disc_unindexed:
                 continue
             if c.stage not in ("award", "contract") or c.is_ending:
-                c.coverage = frozenset(ctx.basis)
+                if not c.coverage:
+                    c.coverage = frozenset(ctx.basis)
                 continue
-            c.coverage = self._match_single_unindexed_cell(ctx, c, indexed_by_winner, lot_winner_amts, subset_sum_match)
+            matched_cov = self._match_single_unindexed_cell(ctx, c, indexed_by_winner, lot_winner_amts, subset_sum_match)
+            if is_disc_unindexed and (matched_cov == frozenset(ctx.basis) or any(k.startswith(("K:", "D:")) for k in matched_cov)):
+                continue
+            if is_disc_unindexed and matched_cov != c.coverage:
+                realigned_disc = True
+            c.coverage = matched_cov
+
+        if realigned_disc:
+            used_atoms = {k for rc in ctx.raw_cells for k in rc.coverage}
+            ctx.basis = sorted(
+                [k for k in ctx.basis if not k.startswith("D:") or k in used_atoms] or ["L1"],
+                key=basis_sort_key,
+            )
 
     def _match_single_unindexed_cell(
         self,
@@ -807,6 +855,13 @@ class BipartiteFollowUpAlignmentPhase:
                 for cov_o, amt_o, stg_o in indexed_by_winner.get(wk, ())
                 if stg_o in ("award", "contract") and within_rel(c.award_cny, amt_o, Decimal("0.005"))
             }
+            if not comp_hits:
+                comp_hits = {
+                    cov_o
+                    for wk in c.winner_keys
+                    for cov_o, amt_o, stg_o in indexed_by_winner.get(wk, ())
+                    if stg_o == "candidate" and within_rel(c.award_cny, amt_o, Decimal("0.005"))
+                }
             if len(comp_hits) == 1:
                 return next(iter(comp_hits))
         cand_lots: dict[str, Decimal] = {}
@@ -814,7 +869,11 @@ class BipartiteFollowUpAlignmentPhase:
             cand_lots.update(lot_winner_amts.get(wk, {}))
         if len(cand_lots) == 1:
             only_lk, only_amt = next(iter(cand_lots.items()))
-            if c.award_cny is None or within_rel(c.award_cny, only_amt, rel_tol):
+            if (
+                c.award_cny is None
+                or within_rel(c.award_cny, only_amt, rel_tol)
+                or (c.stage == "contract" and c.award_cny <= only_amt * Decimal("1.05"))
+            ):
                 return frozenset({only_lk})
         elif len(cand_lots) >= 2 and c.award_cny is not None:
             matched = subset_sum_match(c.award_cny, sorted(cand_lots.items()), Decimal("0.005"))
@@ -867,6 +926,8 @@ class BipartiteFollowUpAlignmentPhase:
                 continue
             umbrella_ctrs = self._detect_umbrella_contracts(ctx, ctr_cells)
             split_ctrs = [c for c in ctr_cells if c.fact_id not in umbrella_ctrs]
+            if self._is_partial_subcontract_group_under_award(ctx, cov, split_ctrs):
+                continue
             aw_amts = {c.award_cny for c in ctx.raw_cells if c.stage == "award" and not c.is_ending and c.coverage == cov and c.award_cny is not None}
             if len(aw_amts) == 1 and not has_distinct_codes and any(c.award_cny == next(iter(aw_amts)) for c in split_ctrs) and len({c.award_cny for c in split_ctrs}) == 1:
                 continue
@@ -904,6 +965,30 @@ class BipartiteFollowUpAlignmentPhase:
                 ctx.basis.extend(uk for uk in new_sub_keys if uk not in ctx.basis)
             ctx.basis = sorted(set(ctx.basis), key=basis_sort_key)
 
+    def _is_partial_subcontract_group_under_award(
+        self,
+        ctx: LedgerReductionContext,
+        cov: frozenset[str],
+        split_ctrs: Sequence[Any],
+    ) -> bool:
+        aw_cells = [
+            c for c in ctx.raw_cells
+            if c.stage == "award" and not c.is_ending and c.coverage == cov and c.award_cny is not None and c.award_cny > ZERO
+        ]
+        if not aw_cells or not split_ctrs:
+            return False
+        best_aw = max(aw_cells, key=lambda x: (1 if x.winners else 0, -x.source_tier, cell_timestamp(x)))
+        w_ctr = set().union(*(c.winner_keys for c in split_ctrs))
+        if best_aw.winner_keys and w_ctr and not w_ctr.issubset(best_aw.winner_keys):
+            return False
+        uniq_amts: dict[str, Decimal] = {}
+        for cc in split_ctrs:
+            if cc.award_cny is not None and cc.award_cny > ZERO:
+                sig = ctx.ctr_code_by_fid.get(cc.fact_id) or (f"{cc.lead_key}:{cc.award_cny}" if cc.lead_key else cc.fact_id)
+                uniq_amts[sig] = max(uniq_amts.get(sig, ZERO), cc.award_cny)
+        ctr_sum = sum(uniq_amts.values(), ZERO)
+        return ZERO < ctr_sum < best_aw.award_cny * Decimal("0.95")
+
     def _detect_umbrella_contracts(self, ctx: LedgerReductionContext, ctr_cells: Sequence[Any]) -> set[str]:
         priced_ctrs = [c for c in ctr_cells if c.award_cny is not None and c.award_cny > ZERO]
         if len(priced_ctrs) < 3:
@@ -926,33 +1011,36 @@ class BipartiteFollowUpAlignmentPhase:
     def _partition_disjoint_l1_packages(self, ctx: LedgerReductionContext) -> None:
         amend_words = ctx.helpers["AMEND_WORDS"]
         basis_sort_key = ctx.helpers["basis_sort_key"]
-        l1_fs = frozenset({"L1"})
-        cand_l1_aws = [
-            c for c in ctx.raw_cells
-            if c.stage == "award" and not c.is_ending and c.coverage == l1_fs
-            and (c.lot_ref.is_unindexed or len(c.lot_ref.ordinals) >= 2)
-            and c.winner_keys and c.lead_key and not c.is_rebid
-            and not any(w in (c.title or "") for w in amend_words)
-        ]
-        if len(cand_l1_aws) < 2:
-            return
-        by_wkset: dict[frozenset[str], Any] = {}
-        for c in sorted(cand_l1_aws, key=lambda x: (cell_timestamp(x), -x.source_tier, x.fact_id)):
-            by_wkset[c.winner_keys] = c
-        uniq_aws = list(by_wkset.values())
-        if len(uniq_aws) < 2 or not self._are_packages_safely_disjoint(ctx, uniq_aws, l1_fs, amend_words):
-            return
-        ordered_uniq = sorted(uniq_aws, key=lambda x: (cell_timestamp(x), x.fact_id))
-        new_akeys: list[str] = []
-        for pkg_idx, c in enumerate(ordered_uniq, start=1):
-            ak = f"P:L1:{pkg_idx}"
-            c.coverage = frozenset({ak})
-            new_akeys.append(ak)
-        new_akeys_fs = frozenset(new_akeys)
-        for c in ctx.raw_cells:
-            if c.coverage == l1_fs and c not in uniq_aws:
-                c.coverage = new_akeys_fs
-        ctx.basis = sorted(set([x for x in ctx.basis if x != "L1"] + new_akeys), key=basis_sort_key)
+        target_atoms = [k for k in list(ctx.basis) if k == "L1" or k.startswith("D:")]
+        for atom_k in target_atoms:
+            atom_fs = frozenset({atom_k})
+            cand_aws = [
+                c for c in ctx.raw_cells
+                if c.stage == "award" and not c.is_ending and c.coverage == atom_fs
+                and (c.lot_ref.is_unindexed or len(c.lot_ref.ordinals) >= 2)
+                and c.winner_keys and c.lead_key and not c.is_rebid
+                and not any(w in (c.title or "") for w in amend_words)
+            ]
+            if len(cand_aws) < 2:
+                continue
+            by_wkset: dict[frozenset[str], Any] = {}
+            for c in sorted(cand_aws, key=lambda x: (cell_timestamp(x), -x.source_tier, x.fact_id)):
+                by_wkset[c.winner_keys] = c
+            uniq_aws = list(by_wkset.values())
+            if len(uniq_aws) < 2 or not self._are_packages_safely_disjoint(ctx, uniq_aws, atom_fs, amend_words):
+                continue
+            ordered_uniq = sorted(uniq_aws, key=lambda x: (cell_timestamp(x), x.fact_id))
+            pref_tag = "L1" if atom_k == "L1" else f"D{target_atoms.index(atom_k) + 1}"
+            new_akeys: list[str] = []
+            for pkg_idx, c in enumerate(ordered_uniq, start=1):
+                ak = f"P:{pref_tag}:{pkg_idx}"
+                c.coverage = frozenset({ak})
+                new_akeys.append(ak)
+            new_akeys_fs = frozenset(new_akeys)
+            for c in ctx.raw_cells:
+                if c.coverage == atom_fs and c not in uniq_aws:
+                    c.coverage = new_akeys_fs
+            ctx.basis = sorted(set([x for x in ctx.basis if x != atom_k] + new_akeys), key=basis_sort_key)
 
     def _are_packages_safely_disjoint(
         self,
@@ -1103,15 +1191,54 @@ class LotLifecycleEvaluationPhase:
                     return True
             return False
 
+        reopen_ts_by_lk: dict[str, float] = {}
         for lk in ctx.basis:
             lk_cells = [c for c in ctx.raw_cells if lk in c.coverage]
             live_cells = [c for c in lk_cells if not c.is_ending and not _is_superseded_by_ending(c)]
+            reopen_ts = self._lot_post_award_rebid_ts(lk, live_cells, len(ctx.basis))
+            if reopen_ts is not None:
+                reopen_ts_by_lk[lk] = reopen_ts
+                ctx.reopened_lot_keys.add(lk)
+                live_cells = [
+                    c for c in live_cells
+                    if not (c.stage in ("award", "contract", "candidate") and cell_timestamp(c) < reopen_ts)
+                ]
             end_cells = [c for c in lk_cells if c.is_ending] + [c for c in whole_ends if c not in lk_cells]
             max_live_ts = max((cell_timestamp(c) for c in live_cells), default=-1.0)
             max_end_ts = max((cell_timestamp(c) for c in end_cells), default=-1.0)
             ctx.lot_statuses[lk] = self._resolve_single_lot_status(live_cells, end_cells, max_live_ts, max_end_ts)
 
-        ctx.active_cells_for_award = [c for c in ctx.raw_cells if not c.is_ending and not _is_superseded_by_ending(c)]
+        ctx.active_cells_for_award = [
+            c for c in ctx.raw_cells
+            if not c.is_ending
+            and not _is_superseded_by_ending(c)
+            and not (
+                c.stage in ("award", "contract", "candidate")
+                and bool(c.coverage)
+                and all(lk in reopen_ts_by_lk and cell_timestamp(c) < reopen_ts_by_lk[lk] for lk in c.coverage)
+            )
+        ]
+
+    @staticmethod
+    def _lot_post_award_rebid_ts(lk: str, live_cells: Sequence[Any], total_basis: int) -> float | None:
+        aw_ts_vals = [cell_timestamp(c) for c in live_cells if c.stage in ("award", "contract") and cell_timestamp(c) > 0]
+        if not aw_ts_vals:
+            return None
+        max_aw_ts = max(aw_ts_vals)
+        rebid_ts_vals = [
+            cell_timestamp(c)
+            for c in live_cells
+            if c.stage == "tender"
+            and c.is_rebid
+            and cell_timestamp(c) > max_aw_ts
+            and (total_basis == 1 or c.coverage == frozenset({lk}))
+        ]
+        if not rebid_ts_vals:
+            return None
+        t_reopen = max(rebid_ts_vals)
+        if any(c.stage in ("award", "contract") and cell_timestamp(c) >= t_reopen for c in live_cells):
+            return None
+        return t_reopen
 
     def _resolve_single_lot_status(
         self,
@@ -1318,15 +1445,23 @@ class DisjointMoneyCoverPhase:
             if a_aw is None or a_aw <= ZERO:
                 continue
             s_ctr = self._sum_distinct_contracts(ctx, c_list)
-            if s_ctr <= ZERO or s_ctr >= a_aw * Decimal("0.80"):
+            if s_ctr <= ZERO or s_ctr >= a_aw * Decimal("0.95"):
                 continue
             w_aw = best_aw.winner_keys
             w_ctr = set().union(*(x.winner_keys for x in c_list))
             if w_aw and w_aw.issubset(all_ctr_wks):
-                if self._is_installment_contract(ctx, a_aw, s_ctr, w_aw, w_ctr, c_list):
-                    suppressed.update((cov, cc.fact_id) for cc in c_list)
+                suppressed.update((cov, cc.fact_id) for cc in c_list)
+                ctx.suppressed_umbrella_fids.update(cc.fact_id for cc in c_list)
                 continue
             if w_aw and w_ctr and w_ctr.issubset(w_aw) and len(w_ctr) < len(w_aw):
+                w_ctr_aw_share = sum(
+                    (wl.pro_rata_amount_cny or ZERO for wl in best_aw.winners if wl.winner_key in w_ctr),
+                    ZERO,
+                )
+                if w_ctr_aw_share > ZERO and s_ctr < w_ctr_aw_share * Decimal("0.95"):
+                    suppressed.update((cov, cc.fact_id) for cc in c_list)
+                    ctx.suppressed_umbrella_fids.update(cc.fact_id for cc in c_list)
+                    continue
                 missing_wls = [wl for wl in best_aw.winners if wl.winner_key not in all_ctr_wks]
                 sibling_sum = sum((ctr_amt_by_wk.get(wk, ZERO) for wk in (w_aw - w_ctr) if wk in all_ctr_wks), ZERO)
                 rem_amt = (a_aw - s_ctr - sibling_sum).quantize(ONE_CENT)
@@ -1334,6 +1469,7 @@ class DisjointMoneyCoverPhase:
                     partial_multi[cov] = (rem_amt, missing_wls, best_aw.fact_id)
                     continue
             suppressed.update((cov, cc.fact_id) for cc in c_list)
+            ctx.suppressed_umbrella_fids.update(cc.fact_id for cc in c_list)
 
         for cov, c_list in ct_by_cov.items():
             for ac in aw_by_cov.get(cov, ()):
@@ -1342,7 +1478,52 @@ class DisjointMoneyCoverPhase:
                         td_days, _ = ctx.ctr_meta_by_fid.get(cc.fact_id, (None, False))
                         if cc.award_cny is not None and cc.award_cny >= ac.award_cny * Decimal("1.80") and (td_days is None or td_days >= 500):
                             suppressed.discard((cov, cc.fact_id))
+        self._reconcile_cross_scope_umbrella_sub_contracts(ctx, suppressed)
         return suppressed, partial_multi
+
+    def _reconcile_cross_scope_umbrella_sub_contracts(
+        self,
+        ctx: LedgerReductionContext,
+        suppressed: set[tuple[frozenset[str], str]],
+    ) -> None:
+        def _is_residual_cov(cov: frozenset[str]) -> bool:
+            return bool(cov) and any(k.startswith(("D:", "K:D:", "K:L1:D:")) for k in cov)
+
+        def _is_umbrella_cov(cov: frozenset[str]) -> bool:
+            return bool(cov) and all(k == "L1" or k.startswith(("D:", "K:D:", "K:L1:D:")) for k in cov)
+
+        aw_by_wk: dict[str, list[tuple[Any, Decimal]]] = defaultdict(list)
+        ct_by_wk: dict[str, list[Any]] = defaultdict(list)
+        for c in ctx.active_cells_for_award:
+            if not c.coverage or (c.coverage, c.fact_id) in suppressed:
+                continue
+            if c.stage == "award" and _is_umbrella_cov(c.coverage):
+                for wl in c.winners:
+                    sh = wl.pro_rata_amount_cny or c.award_cny
+                    if wl.winner_key and sh is not None and sh > ZERO:
+                        aw_by_wk[wl.winner_key].append((c, sh))
+            elif c.stage == "contract" and _is_residual_cov(c.coverage) and c.award_cny is not None and c.award_cny > ZERO:
+                for wk in c.winner_keys:
+                    ct_by_wk[wk].append(c)
+
+        for wk, c_cells in ct_by_wk.items():
+            a_entries = aw_by_wk.get(wk)
+            if not a_entries:
+                continue
+            aw_covs = {ac.coverage for ac, _ in a_entries}
+            cross_ctrs = [cc for cc in c_cells if cc.coverage not in aw_covs]
+            if not cross_ctrs:
+                continue
+            a_sum = sum((sh for _, sh in a_entries), ZERO)
+            c_sum = self._sum_distinct_contracts(ctx, cross_ctrs)
+            if ZERO < c_sum < a_sum * Decimal("0.95"):
+                for cc in cross_ctrs:
+                    suppressed.add((cc.coverage, cc.fact_id))
+                    ctx.suppressed_umbrella_fids.add(cc.fact_id)
+            elif a_sum * Decimal("0.95") <= c_sum <= a_sum * Decimal("1.05"):
+                for ac, _ in a_entries:
+                    if len(ac.winner_keys) <= 1:
+                        suppressed.add((ac.coverage, ac.fact_id))
 
     def _sum_distinct_contracts(self, ctx: LedgerReductionContext, c_list: Sequence[Any]) -> Decimal:
         priced_c = [x for x in c_list if x.award_cny is not None and x.award_cny > ZERO]
@@ -1653,6 +1834,7 @@ class ProjectStageRollupPhase:
     def execute(self, ctx: LedgerReductionContext) -> None:
         canonical_db_lot_key = ctx.helpers["canonical_db_lot_key"]
         statuses = set(ctx.lot_statuses.values())
+        ctx.has_open_lots = bool(statuses & {"announced", "amended"})
         non_ending_nts = {c.notice_type for c in ctx.active_cells_for_award}
         ctx.project_stage = "announced"
         for stage_name, predicate in self._STAGE_PRECEDENCE_RULES:

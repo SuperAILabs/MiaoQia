@@ -29,6 +29,7 @@ from .notice_projection import (
     derive_fallback_project_stage,
     extract_brand_entries,
     extract_notice_current,
+    has_rejected_raw_award_amount,
 )
 from .project_ledger_reducer import is_award_amendment
 from .project_lots import LotKeyCanonicalizer
@@ -528,6 +529,7 @@ def extract_award_lines(
         budget_cny=budget_cny,
         max_price_cny=max_price_cny,
         notice_award_cny=proj.get("award_amount_cny"),
+        award_sanitized_rejected=has_rejected_raw_award_amount(fact),
         works_floor=_works_bid_floor(fact, title),
         award_ev_fallback=_valid_ev_ref(fact.get("award_amount")),
         budget_ev_fallback=_valid_ev_ref(fact.get("budget")) or _valid_ev_ref(fact.get("max_price")),

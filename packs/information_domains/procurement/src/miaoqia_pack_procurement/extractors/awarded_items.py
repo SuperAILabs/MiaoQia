@@ -21,6 +21,7 @@ from .table_grid import (
     _build_item_quantity,
     _detect_item_cols,
     _detect_lot_cols,
+    _detect_ranked_item_name_cols,
     _is_candidate_name_header,
     _is_header_noise_org,
     _is_manufacturer_header,
@@ -520,6 +521,50 @@ def _infer_verified_winner_money_unit(
     return cand_unit
 
 
+_GENERIC_ITEM_TITLE_ECHO_SUFFIXES = (
+    "采购项目", "招标项目", "建设项目", "改造项目", "工程项目", "智能化项目", "信息化项目", "服务项目",
+)
+
+
+def _is_generic_or_project_echo_item_name(text: str) -> bool:
+    s = " ".join((text or "").split()).strip()
+    if not s:
+        return True
+    if s.startswith("其他") and len(s) <= 20:
+        return True
+    return len(s) >= 8 and s.endswith(_GENERIC_ITEM_TITLE_ECHO_SUFFIXES)
+
+
+def _pick_ranked_item_cell(
+    row: list[Span | None],
+    ranked_cols: tuple[int, ...],
+    *,
+    row_idx: int | None = None,
+) -> Span | None:
+    """Pick the most SKU-specific valid item cell across ranked item-name columns."""
+    fallback_cell: Span | None = None
+    for col_i in ranked_cols:
+        if col_i < 0 or col_i >= len(row):
+            continue
+        cell = row[col_i]
+        if cell is None or not cell.text.strip():
+            continue
+        if row_idx is not None and (cell.row != row_idx or cell.col != col_i):
+            continue
+        if (
+            _is_header_noise_org(cell.text)
+            or is_org_name_column_shift(cell.text)
+            or PLACEHOLDER_ORG.fullmatch(cell.text.strip())
+            or PENDING.search(cell.text)
+        ):
+            continue
+        if not _is_generic_or_project_echo_item_name(cell.text):
+            return cell
+        if fallback_cell is None:
+            fallback_cell = cell
+    return fallback_cell
+
+
 def extract_table_awarded_item(
     ctx: ExtractionContext,
     row: list[Span | None],
@@ -540,18 +585,18 @@ def extract_table_awarded_item(
     doc_for_tax: Document | None = None,
     table_block_idx: int | None = None,
     fallback_money_unit: str | None = None,
+    ranked_item_cols: tuple[int, ...] | None = None,
 ) -> dict | None:
     """Extract one structured awarded-item dict (name, brand, model/spec, manufacturer, quantity, unit_price, total_price)."""
-    if item_col is None or item_col >= len(row):
-        return None
-    item_cell = row[item_col]
-    if (
-        item_cell is None
-        or _is_header_noise_org(item_cell.text)
-        or is_org_name_column_shift(item_cell.text)
-        or PLACEHOLDER_ORG.fullmatch(item_cell.text.strip())
-        or PENDING.search(item_cell.text)
-    ):
+    eff_item_cols = (
+        ranked_item_cols
+        if ranked_item_cols
+        else (_detect_ranked_item_name_cols(list(header)) if header else ((item_col,) if item_col is not None else ()))
+    )
+    if not eff_item_cols and item_col is not None:
+        eff_item_cols = (item_col,)
+    item_cell = _pick_ranked_item_cell(row, eff_item_cols)
+    if item_cell is None:
         return None
     entry: dict = {"name": ctx.text(item_cell)}
     if brand_col is not None and brand_col < len(row):
@@ -765,6 +810,7 @@ def attach_awarded_items_by_lot(
         if any(_is_winner_name_header(h) or _is_candidate_name_header(h) for h in header) and not has_combined_winner_item:
             continue
         norm_headers = [re.sub(r"\s+", "", h) for h in header]
+        ranked_item_cols = _detect_ranked_item_name_cols(header)
         mfr_col, item_col, brand_col, model_col, qty_col, unit_price_col, item_unit_col, total_price_col = _detect_item_cols(header)
         if item_col is None or (
             brand_col is None and model_col is None and qty_col is None and unit_price_col is None and total_price_col is None
@@ -824,15 +870,8 @@ def attach_awarded_items_by_lot(
                 RowRole.HEADER,
             ):
                 continue
-            item_cell = row[item_col] if item_col < len(row) else None
-            if (
-                item_cell is None
-                or item_cell.row != r
-                or item_cell.col != item_col
-                or _is_header_noise_org(item_cell.text)
-                or PLACEHOLDER_ORG.fullmatch(item_cell.text.strip())
-                or PENDING.search(item_cell.text)
-            ):
+            item_cell = _pick_ranked_item_cell(row, ranked_item_cols or (item_col,), row_idx=r)
+            if item_cell is None:
                 continue
             valid_rows.append((r, row, item_cell))
         if not valid_rows:
@@ -933,6 +972,7 @@ def attach_awarded_items_by_lot(
                 doc_for_tax=doc,
                 table_block_idx=b["index"],
                 fallback_money_unit=inferred_unit_by_winner.get(id(target_br)),
+                ranked_item_cols=ranked_item_cols,
             )
             if entry is None or not any(
                 k in entry for k in ("brand", "model", "spec", "manufacturer", "quantity", "unit_price", "total_price")

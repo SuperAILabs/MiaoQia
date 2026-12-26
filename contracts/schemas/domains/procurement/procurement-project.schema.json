@@ -99,6 +99,10 @@
     "first_published_at": {
       "$ref": "../../common/types.schema.json#/$defs/instant"
     },
+    "has_open_lots": {
+      "type": "boolean",
+      "description": "项目下是否仍存在在招/二次重招标包（与单调顶层 stage 正交，多包局部中标+局部在招时为 true）。"
+    },
     "lots": {
       "type": "array",
       "minItems": 0,

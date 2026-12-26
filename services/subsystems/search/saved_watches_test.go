@@ -1110,4 +1110,13 @@ func TestSavedWatchEnforcesCanSearchPublic(t *testing.T) {
 	} else if we, ok := err.(*watchError); !ok || we.Status != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 watchError, got %#v", err)
 	}
+
+	// Stage F5 DX: passing notice_type ("tender") in watch stages returns actionable hint explaining query.notice_types
+	_, stageErr := normalizeSavedWatchQuery(savedWatchQuery{Stages: []string{"tender"}})
+	if stageErr == nil {
+		t.Fatal("expected stages=['tender'] to fail validation")
+	}
+	if we, ok := stageErr.(*watchError); !ok || we.Status != http.StatusBadRequest || !strings.Contains(we.Detail, "query.notice_types") {
+		t.Fatalf("expected 400 watchError with query.notice_types hint, got %#v", stageErr)
+	}
 }

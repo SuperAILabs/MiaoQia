@@ -340,6 +340,7 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
             for l in m_lots_aw:
                 _add_explicit_lot(l.get("lot_key"), l.get("name"))
     reopen_dts: list[datetime] = []
+    reopened_awarded_keys: set[str] = set()
     for m in members:
         nt = effective_member_type(m)
         title = (((m.get("title") or {}).get("value") or "") if isinstance(m.get("title"), dict) else "").strip()
@@ -349,6 +350,7 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
         mdt = valid_pub_dt(m)
         if mdt is None or mdt <= t_res:
             continue
+        matched_key: str | None = None
         if awarded_keys:
             m_lk = _notice_explicit_lot_key_norm(m)
             if m_lk is None:
@@ -360,8 +362,11 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
                 )
                 if not (awarded_keys == {"1"} and len(m_lots) <= 1 and lot0_norm == "1"):
                     continue
+                matched_key = "1"
             elif m_lk not in awarded_keys:
                 continue
+            else:
+                matched_key = m_lk
         else:
             m_lk = _notice_explicit_lot_key_norm(m)
             if m_lk:
@@ -381,7 +386,11 @@ def active_retender_after_award_stage(members: list[dict], *, merged_lots: list[
                         continue
         if is_rebid_cand or REBID_TITLE_RE.search(title) or member_has_future_bid_deadline(m, t_res):
             reopen_dts.append(mdt)
+            if matched_key is not None:
+                reopened_awarded_keys.add(matched_key)
     if not reopen_dts:
+        return None
+    if len(real_lots) >= 2 and awarded_keys and not awarded_keys.issubset(reopened_awarded_keys):
         return None
     t_reopen = max(reopen_dts)
     if any(
@@ -820,6 +829,10 @@ def compute_project_stage(
         real_lots = [l for l in (merged_lots or ()) if isinstance(l, dict) and l.get("lot_key") != "all"]
         if len(real_lots) >= 2:
             lot_statuses = {l.get("status") for l in real_lots}
+            if "contracted" in lot_statuses:
+                return "contracted"
+            if "awarded" in lot_statuses:
+                return "awarded"
             if "candidate_published" in lot_statuses:
                 return "candidate_published"
             if "open" in lot_statuses and not has_project_wide_term:
@@ -1009,6 +1022,10 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
     has_multi_lot_award = False
     round_max_lots = 0
     _disc = extract_lot_disc or (lambda _m: None)
+    all_distinct_discs = {d for om in ordered if (d := _disc(om)) is not None}
+    cluster_has_multiple_lots = len(all_distinct_discs) >= 2 or any(
+        sum(1 for l in (om.get("lots") or ()) if isinstance(l, dict)) >= 2 for om in ordered
+    )
     for idx, m in enumerate(ordered):
         nt = effective_member_type(m)
         mdt = member_order_dt(m)
@@ -1122,7 +1139,9 @@ def split_active_round(ordered: list[dict], *, extract_lot_disc=None) -> tuple[i
             other_lot_partial = _is_other_lot_partial_rebid(
                 disc, seen_tender_discs, has_prior_award=(last_award_dt is not None)
             )
-            is_multi_lot_partial_rebid = bool(has_multi_lot_award and len(m_lots) <= 1)
+            is_multi_lot_partial_rebid = bool((has_multi_lot_award or cluster_has_multiple_lots) and len(m_lots) <= 1 and disc is not None)
+            if has_multi_lot_award and len(m_lots) <= 1:
+                is_multi_lot_partial_rebid = True
             reopened_after_tender = (
                 nt in TENDER_STAGE_TYPES
                 and last_tender_dt is not None

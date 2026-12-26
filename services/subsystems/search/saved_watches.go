@@ -415,10 +415,24 @@ func normalizeEnumFilterList(field string, items []string, allowed map[string]st
 	for _, raw := range cleaned {
 		val := strings.ToLower(raw)
 		if _, ok := allowed[val]; !ok {
+			detail := fmt.Sprintf("%s 包含不支持的枚举值 %q", field, raw)
+			if field == "stages" || field == "exclude_project_stages" {
+				if NoticeTypeCodeLabels[val] != "" || NoticeTypeAliases[val] != "" {
+					detail = fmt.Sprintf(
+						"%s 包含不支持的项目阶段枚举值 %q（%q 是公告类型，请改用 query.notice_types: [%q]，或使用项目阶段枚举值：intent, announced, amended, candidate_published, awarded, contracted, failed, terminated）",
+						field, raw, raw, val,
+					)
+				} else {
+					detail = fmt.Sprintf(
+						"%s 包含不支持的项目阶段枚举值 %q（支持的项目阶段：intent, announced, amended, evaluating, candidate_published, shortlisted, awarded, contracted, acceptance_pending, partially_accepted, accepted, acceptance_failed, failed, terminated）",
+						field, raw,
+					)
+				}
+			}
 			return nil, &watchError{
 				Status: http.StatusBadRequest,
 				Code:   "invalid_watch_filter",
-				Detail: fmt.Sprintf("%s 包含不支持的枚举值 %q", field, raw),
+				Detail: detail,
 			}
 		}
 		if _, dup := seen[val]; dup {

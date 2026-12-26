@@ -474,7 +474,7 @@ func canonicalPresetRole(role string) string {
 		return "ROLE-MFR"
 	case "ROLE-PRIME", "PRIME", "EPC":
 		return "ROLE-PRIME"
-	case "ROLE-DEALER", "DEALER", "CHANNEL":
+	case "ROLE-DEALER", "DEALER", "CHANNEL", "DISTRIBUTOR", "ROLE-DISTRIBUTOR", "SUPPLIER", "ROLE-SUPPLIER":
 		return "ROLE-DEALER"
 	default:
 		return strings.ToUpper(trimmed)
