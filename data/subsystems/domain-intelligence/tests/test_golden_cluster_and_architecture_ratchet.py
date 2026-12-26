@@ -691,5 +691,20 @@ def test_stage_f4_works_renorm_and_multilot_award_conservation() -> None:
     assert abs(pp_aw - lot_sum) <= Decimal("0.01")
 
 
+def test_shared_he_buyer_witness() -> None:
+    from miaoqia.domain_intelligence.application.clusters import _shared_he_buyer_witness
+
+    row_a = [
+        {"code_high_entropy": True, "code_norm": "E4512002876004242", "buyer_equiv_key": "name:某投资公司"},
+        {"code_high_entropy": False, "code_norm": None, "buyer_equiv_key": "name:某旧名公司"},
+    ]
+    row_b = [{"code_high_entropy": True, "code_norm": "E4512002876004242", "buyer_equiv_key": "name:某投资公司"}]
+    assert _shared_he_buyer_witness(row_a, row_b) is True
+    assert _shared_he_buyer_witness(row_a, [{"code_high_entropy": True, "code_norm": "E4512002876009999", "buyer_equiv_key": "name:某投资公司"}]) is False
+    assert _shared_he_buyer_witness(row_a, [{"code_high_entropy": True, "code_norm": "E4512002876004242", "buyer_equiv_key": "name:另一家公司"}]) is False
+    assert _shared_he_buyer_witness(row_a, [{"code_high_entropy": True, "code_norm": "SHORT1", "buyer_equiv_key": "name:某投资公司"}]) is False
+
+
+
 
 

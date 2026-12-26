@@ -2181,6 +2181,30 @@ def split_conflicting_clusters(database, *, dry_run: bool = False, batch_size: i
     }
 
 
+def _shared_he_buyer_witness(rows_a: list[dict[str, Any]], rows_b: list[dict[str, Any]]) -> bool:
+    """Return True iff both project groups share an exact high-entropy (code_norm, buyer_equiv_key) witness."""
+    pairs_a = {
+        (str(r.get("code_norm")), str(r.get("buyer_equiv_key")))
+        for r in rows_a
+        if r.get("code_high_entropy")
+        and isinstance(r.get("code_norm"), str)
+        and len(r["code_norm"]) >= 8
+        and isinstance(r.get("buyer_equiv_key"), str)
+        and r["buyer_equiv_key"]
+    }
+    if not pairs_a:
+        return False
+    return any(
+        r.get("code_high_entropy")
+        and isinstance(r.get("code_norm"), str)
+        and len(r["code_norm"]) >= 8
+        and isinstance(r.get("buyer_equiv_key"), str)
+        and r["buyer_equiv_key"]
+        and (r["code_norm"], r["buyer_equiv_key"]) in pairs_a
+        for r in rows_b
+    )
+
+
 def reconcile_cluster_single_project(
     conn: Connection,
     *,
@@ -2323,6 +2347,7 @@ def reconcile_cluster_single_project(
                     and len(str(a.get("code_norm"))) >= 8
                     and a.get("code_norm") == b.get("code_norm")
                 )
+                shared_he_witness = _shared_he_buyer_witness(by_pid[pa], by_pid[str(b["project_id"])])
                 buyer_ok = _buyers_compatible(
                     a.get("buyer_equiv_key"),
                     b.get("buyer_equiv_key"),
@@ -2331,11 +2356,19 @@ def reconcile_cluster_single_project(
                 ) or (
                     exact_he_cross
                     and (not a.get("buyer_name_norm") or not b.get("buyer_name_norm"))
+                ) or shared_he_witness
+                same_core_title = bool(
+                    a.get("core_title_norm") and a.get("core_title_norm") == b.get("core_title_norm")
                 )
                 if (
                     has_hard_cluster_conflict(a, b)
                     or _pair_is_cluster_split_conflict(a, b, has_whole_project_parent=has_whole_project_parent)
-                    or (not is_aw_ctr and not shared_ndrc_bridge and _has_conflicting_he_codes(a, b))
+                    or (
+                        not is_aw_ctr
+                        and not shared_ndrc_bridge
+                        and not (shared_he_witness and same_core_title)
+                        and _has_conflicting_he_codes(a, b)
+                    )
                     or not buyer_ok
                 ):
                     compatible = False
