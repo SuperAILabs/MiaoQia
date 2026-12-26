@@ -226,12 +226,12 @@ class AwardedClusterActivityStrategy:
 
     def activate(self, ctx: LineActivityContext) -> None:
         used_winner_per_flk: set[tuple[str, str, str]] = set()
-        expected_fl_by_flk: dict[tuple[str, str], Decimal] = {}
+        expected_pr_by_flk: dict[tuple[str, str], tuple[Decimal, int]] = {}
         activated_by_flk: dict[tuple[str, str], list[int]] = defaultdict(list)
         unmatched: list[tuple] = []
 
         for wl in ctx.reduced.active_winner_lines:
-            parsed = self._parse_winner_spec(ctx, wl, expected_fl_by_flk)
+            parsed = self._parse_winner_spec(ctx, wl, expected_pr_by_flk)
             cand_idxs = self._candidate_row_idxs(ctx, parsed[1], parsed[2])
             if not cand_idxs:
                 continue
@@ -248,7 +248,7 @@ class AwardedClusterActivityStrategy:
             if matched_idx is not None and self._activate_winner_row(ctx, matched_idx, parsed, used_winner_per_flk):
                 activated_by_flk[(parsed[1], parsed[4])].append(matched_idx)
 
-        self._resplit_partial_persisted_consortiums(ctx, activated_by_flk, expected_fl_by_flk)
+        self._resplit_partial_persisted_consortiums(ctx, activated_by_flk, expected_pr_by_flk)
         self._activate_anonymous_award_covers(ctx)
 
         if not ctx.activated_idxs:
@@ -256,7 +256,12 @@ class AwardedClusterActivityStrategy:
         else:
             self._tag_non_activated_rows_in_awarded_cluster(ctx)
 
-    def _parse_winner_spec(self, ctx: LineActivityContext, wl: Mapping[str, Any], expected_fl_by_flk: dict[tuple[str, str], Decimal]) -> tuple:
+    def _parse_winner_spec(
+        self,
+        ctx: LineActivityContext,
+        wl: Mapping[str, Any],
+        expected_pr_by_flk: dict[tuple[str, str], tuple[Decimal, int]],
+    ) -> tuple:
         wl_fid = str(wl["fid"])
         wl_stage = str(wl["stage"])
         wl_lk_raw = str(wl["lk"])
@@ -267,10 +272,9 @@ class AwardedClusterActivityStrategy:
         wl_pr = parse_money_decimal(wl.get("pr"))
         wl_fl = parse_money_decimal(wl.get("fl"))
         wl_am = str(wl.get("am") or "lot_total")
-        if wl_fl is not None and wl_fl > ZERO:
-            prev = expected_fl_by_flk.get((wl_fid, wl_lk_db))
-            if prev is None or wl_fl > prev:
-                expected_fl_by_flk[(wl_fid, wl_lk_db)] = wl_fl
+        prev_sum, prev_cnt = expected_pr_by_flk.get((wl_fid, wl_lk_db), (ZERO, 0))
+        add_pr = wl_pr if (wl_pr is not None and wl_pr > ZERO) else ZERO
+        expected_pr_by_flk[(wl_fid, wl_lk_db)] = (prev_sum + add_pr, prev_cnt + 1)
         return (wl, wl_fid, wl_stage, wl_lk_raw, wl_lk_db, wl_scope, wl_wk, wl_wn_norm, wl_pr, wl_fl, wl_am)
 
     def _candidate_row_idxs(self, ctx: LineActivityContext, wl_fid: str, wl_stage: str) -> list[int]:
@@ -358,20 +362,22 @@ class AwardedClusterActivityStrategy:
         self,
         ctx: LineActivityContext,
         activated_by_flk: Mapping[tuple[str, str], list[int]],
-        expected_fl_by_flk: Mapping[tuple[str, str], Decimal],
+        expected_pr_by_flk: Mapping[tuple[str, str], tuple[Decimal, int]],
     ) -> None:
         for flk_pair, idxs in activated_by_flk.items():
-            expected_fl = expected_fl_by_flk.get(flk_pair)
-            if not idxs or expected_fl is None or expected_fl <= ZERO:
+            expected_pr_sum, expected_cnt = expected_pr_by_flk.get(flk_pair, (ZERO, 0))
+            if not idxs or len(idxs) >= expected_cnt or expected_pr_sum <= ZERO:
                 continue
             cur_sum = sum((parse_money_decimal(ctx.out[idx].get("pro_rata_amount_cny")) or ZERO for idx in idxs), ZERO)
-            if cur_sum > ZERO and cur_sum < expected_fl * Decimal("0.99"):
+            if cur_sum > ZERO and cur_sum < expected_pr_sum * Decimal("0.99"):
                 ordered = sorted(idxs, key=lambda idx: (0 if bool(ctx.out[idx].get("is_lead")) else 1, idx))
-                shares = ctx.split_dec_fn(expected_fl, len(ordered))
+                shares = ctx.split_dec_fn(expected_pr_sum, len(ordered))
                 for idx, sh in zip(ordered, shares):
                     ctx.out[idx]["pro_rata_amount_cny"] = sh
                     ctx.out[idx]["effective_amount_cny"] = sh
-                    ctx.out[idx]["full_lot_award_cny"] = expected_fl
+                    cur_fl = parse_money_decimal(ctx.out[idx].get("full_lot_award_cny")) or ZERO
+                    if cur_fl < expected_pr_sum:
+                        ctx.out[idx]["full_lot_award_cny"] = expected_pr_sum
                     if len(ordered) == 1:
                         ctx.out[idx]["allocation_method"] = "lot_total"
 

@@ -320,3 +320,133 @@ def test_resolve_post_award_reopened_stage_facade() -> None:
     assert resolve_post_award_reopened_stage("awarded", [award_fact, rebid_fact], "pcl_reopen_2") == "announced"
 
 
+def test_partial_contract_residual_and_shared_consortium_member_conservation() -> None:
+    """Verify LAW-09 parity on partial-contract residuals and distinct consortium contracts sharing one member."""
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+
+    # 1. Multi-winner award (1,765,500 = 1,192,000 + 573,500) + single contract (573,500) -> residual 1,192,000 conserved
+    aw_fact = _inflate_notice_spec({
+        "id": "ntc_01F3PARTIAL000000000000001",
+        "source_id": "ccgp-dl",
+        "notice_type": "award",
+        "title": "某学院中央奖补资金采购项目中标结果公告",
+        "published_at": "2026-11-12T00:00:00Z",
+        "award_amount": "1765500.00",
+        "lots": [{
+            "lot_key": "1",
+            "award_amount": "1765500.00",
+            "bid_results": [
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲科技有限公司"}, "price": "1765500.00"},
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "乙书店有限公司"}, "price": "573500.00"},
+            ],
+        }],
+    })
+    ctr_fact = _inflate_notice_spec({
+        "id": "ntc_01F3PARTIAL000000000000002",
+        "source_id": "ccgp-dl",
+        "notice_type": "contract",
+        "title": "某学院中央奖补资金采购项目合同公告",
+        "published_at": "2026-12-09T00:00:00Z",
+        "contract": {"amount": "573500.00", "supplier": {"name_raw": "乙书店有限公司"}},
+        "lots": [{"lot_key": "1"}],
+    })
+    facts_p = [aw_fact, ctr_fact]
+    recs_p = [notice_fact_to_ledger_record(f["id"], f["source_id"], f, observed_at=f["observed_at"]) for f in facts_p]
+    lines_p = [r for f in facts_p for r in extract_award_lines(f, source_id=f["source_id"], cluster_id="pcl_partial_1")]
+    red_p = ProjectLedgerReducer().reduce("pcl_partial_1", recs_p)
+    res_p = apply_reduced_project_to_award_lines(red_p, lines_p)
+    act_sum_p = sum(
+        (Decimal(str(r.get("pro_rata_amount_cny") or r.get("effective_amount_cny") or "0")) for r in res_p if r["is_project_active"]),
+        Decimal("0.00"),
+    )
+    body_p = _build_project_body(facts_p, "pp_01F3PARTIAL000000000000001")
+    assert red_p.award_amount_cny == Decimal("1765500.00")
+    assert act_sum_p == Decimal("1765500.00")
+    assert Decimal(body_p["award_amount"]["value"]) == Decimal("1765500.00")
+
+    # 2. Two distinct contracts (600,000 each) with different consortiums sharing one member (甲研究院)
+    c1_fact = _inflate_notice_spec({
+        "id": "ntc_01F3CONSK00000000000000001",
+        "source_id": "ccgp-zj",
+        "notice_type": "contract",
+        "title": "标准化战略重大项目辅助服务合同公告",
+        "published_at": "2026-12-09T01:00:00Z",
+        "contract": {"contract_code": "ZJ-CTR-01", "amount": "600000.00", "supplier": {"name_raw": "乙大学,甲研究院"}},
+        "lots": [{"lot_key": "1"}],
+    })
+    c2_fact = _inflate_notice_spec({
+        "id": "ntc_01F3CONSK00000000000000002",
+        "source_id": "ccgp-zj",
+        "notice_type": "contract",
+        "title": "标准化战略重大项目辅助服务合同公告",
+        "published_at": "2026-12-10T01:00:00Z",
+        "contract": {"contract_code": "ZJ-CTR-02", "amount": "600000.00", "supplier": {"name_raw": "甲研究院,丙协会"}},
+        "lots": [{"lot_key": "1"}],
+    })
+    facts_c = [c1_fact, c2_fact]
+    recs_c = [notice_fact_to_ledger_record(f["id"], f["source_id"], f, observed_at=f["observed_at"]) for f in facts_c]
+    lines_c = [r for f in facts_c for r in extract_award_lines(f, source_id=f["source_id"], cluster_id="pcl_consk_1")]
+    red_c = ProjectLedgerReducer().reduce("pcl_consk_1", recs_c)
+    res_c = apply_reduced_project_to_award_lines(red_c, lines_c)
+    act_sum_c = sum(
+        (Decimal(str(r.get("pro_rata_amount_cny") or r.get("effective_amount_cny") or "0")) for r in res_c if r["is_project_active"]),
+        Decimal("0.00"),
+    )
+    assert red_c.award_amount_cny == Decimal("1200000.00")
+    assert act_sum_c == Decimal("1200000.00")
+
+
+def test_post_award_sibling_candidate_does_not_regress_project_stage() -> None:
+    """Verify LAW-05 parity: a post-award candidate notice (with no later tender) keeps project stage `awarded`."""
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+
+    t_fact = _inflate_notice_spec({
+        "id": "ntc_01F3SIBCAND000000000000001",
+        "source_id": "ggzy-gov",
+        "notice_type": "tender",
+        "title": "某供电局配网设备材料7个标的框架公开招标公告",
+        "published_at": "2026-11-09T11:50:00Z",
+        "lots": [{"lot_key": str(i), "budget": "1000000.00"} for i in range(1, 5)],
+    })
+    c1_fact = _inflate_notice_spec({
+        "id": "ntc_01F3SIBCAND000000000000002",
+        "source_id": "csg-bidding",
+        "notice_type": "candidate",
+        "title": "某供电局配网设备材料（标的3、4）中标公示",
+        "published_at": "2026-12-10T16:00:00Z",
+        "lots": [
+            {"lot_key": "标的3", "bid_results": [{"stage": "candidate", "rank": 1, "bidder": {"name_raw": "甲通信公司"}}]},
+            {"lot_key": "标的4", "bid_results": [{"stage": "candidate", "rank": 1, "bidder": {"name_raw": "乙塑胶公司"}}]},
+        ],
+    })
+    aw_fact = _inflate_notice_spec({
+        "id": "ntc_01F3SIBCAND000000000000003",
+        "source_id": "csg-bidding",
+        "notice_type": "award",
+        "title": "某供电局配网设备材料框架公开招标中标公告",
+        "published_at": "2026-12-16T16:00:00Z",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲通信公司"}},
+                {"stage": "award", "is_winner": True, "bidder": {"name_raw": "乙塑胶公司"}},
+            ],
+        }],
+    })
+    c2_fact = _inflate_notice_spec({
+        "id": "ntc_01F3SIBCAND000000000000004",
+        "source_id": "csg-bidding",
+        "notice_type": "candidate",
+        "title": "某供电局配网设备材料框架公开招标中标公示",
+        "published_at": "2026-12-22T16:00:00Z",
+        "lots": [{"lot_key": "1", "bid_results": [{"stage": "candidate", "rank": 1, "bidder": {"name_raw": "丙电气公司"}}]}],
+    })
+    facts = [t_fact, c1_fact, aw_fact, c2_fact]
+    recs = [notice_fact_to_ledger_record(f["id"], f["source_id"], f, observed_at=f["observed_at"]) for f in facts]
+    red = ProjectLedgerReducer().reduce("pcl_sibcand_1", recs)
+    body = _build_project_body(facts, "pp_01F3SIBCAND000000000000001")
+    assert red.stage == "awarded"
+    assert body["stage"] == "awarded"
+
+
+

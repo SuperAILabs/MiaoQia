@@ -1288,36 +1288,33 @@ class DisjointMoneyCoverPhase:
         seen_ctr_pairs: set[tuple[str, str]] = set()
         seen_aw_pairs: set[tuple[str, str]] = set()
         seen_ctr_nums: list[tuple[str, Decimal]] = []
+        seen_aw_nums: list[tuple[str, str, Decimal]] = []
         suppressed_aw_covs: set[tuple[frozenset[str], str]] = set()
         active_winner_lines: list[dict[str, Any]] = []
 
         cell_order = sorted(
-            [c for c in ctx.active_cells_for_award if c.stage in ("award", "contract") and c.winners and c.award_cny is not None and (c.coverage, c.fact_id) in aw_cover_map],
+            [
+                c for c in ctx.active_cells_for_award
+                if c.stage in ("award", "contract") and c.winners and c.award_cny is not None and (c.coverage, c.fact_id) in aw_cover_map
+            ],
             key=lambda x: (-x.stage_rank, x.source_tier, x.fact_id),
         )
         for c in cell_order:
             if c.stage == "award" and self._matches_seen_contract(c, seen_ctr_nums):
                 suppressed_aw_covs.add((c.coverage, c.fact_id))
                 continue
+            if self._try_suppress_duplicate_consortium_cell(c, seen_ctr_pairs, seen_aw_pairs, seen_ctr_nums, seen_aw_nums):
+                suppressed_aw_covs.add((c.coverage, c.fact_id))
+                continue
+            is_cons_cell = len(c.winners) >= 2 and any(w.consortium_size >= 2 for w in c.winners)
             for wl in c.winners:
                 k = (c.coverage, wl.winner_key)
                 if k in seen_active_cov_winners:
                     continue
-                wa_amt = wl.full_lot_award_cny if (wl.consortium_size >= 2 and wl.full_lot_award_cny is not None) else wl.pro_rata_amount_cny
-                wa_key = (wl.winner_key, str(wa_amt)) if wa_amt is not None else None
-                if wa_key is not None:
-                    if c.stage == "award" and (wa_key in seen_ctr_pairs or wa_key in seen_aw_pairs):
-                        suppressed_aw_covs.add((c.coverage, c.fact_id))
-                        continue
-                    if c.stage == "contract" and wa_key in seen_ctr_pairs:
-                        suppressed_aw_covs.add((c.coverage, c.fact_id))
-                        continue
-                    if c.stage == "award":
-                        seen_aw_pairs.add(wa_key)
-                    else:
-                        seen_ctr_pairs.add(wa_key)
-                        if wa_amt is not None and wa_amt > ZERO:
-                            seen_ctr_nums.append((wl.winner_key, wa_amt))
+                if not is_cons_cell and self._record_or_suppress_solo_winner(
+                    c, wl, seen_ctr_pairs, seen_aw_pairs, seen_ctr_nums, seen_aw_nums, suppressed_aw_covs
+                ):
+                    continue
                 seen_active_cov_winners.add(k)
                 active_winner_lines.append(self._serialize_winner_line(c.fact_id, c.coverage, c.stage, wl))
 
@@ -1350,6 +1347,74 @@ class DisjointMoneyCoverPhase:
                 if wa_cand is not None and wa_cand > ZERO:
                     if any(cwk == wl.winner_key and within_rel(wa_cand, camt, Decimal("0.005")) for cwk, camt in seen_ctr_nums):
                         return True
+        return False
+
+    def _try_suppress_duplicate_consortium_cell(
+        self,
+        c: Any,
+        seen_ctr_pairs: set[tuple[str, str]],
+        seen_aw_pairs: set[tuple[str, str]],
+        seen_ctr_nums: list[tuple[str, Decimal]],
+        seen_aw_nums: list[tuple[str, str, Decimal]],
+    ) -> bool:
+        if not (len(c.winners) >= 2 and any(w.consortium_size >= 2 for w in c.winners)):
+            return False
+        ckey = "cons:" + "+".join(sorted(w.winner_key for w in c.winners if w.winner_key))
+        camt = c.award_cny
+        if camt is None or camt <= ZERO:
+            return False
+        pair = (ckey, str(camt))
+        near_aw = c.stage == "award" and any(
+            pfid != c.fact_id and pk == ckey and within_rel(camt, pamt, Decimal("0.005"))
+            for pfid, pk, pamt in seen_aw_nums
+        )
+        if c.stage == "award" and (pair in seen_ctr_pairs or pair in seen_aw_pairs or near_aw):
+            return True
+        if c.stage == "contract" and pair in seen_ctr_pairs:
+            return True
+        if c.stage == "award":
+            seen_aw_pairs.add(pair)
+            seen_aw_nums.append((c.fact_id, ckey, camt))
+        else:
+            seen_ctr_pairs.add(pair)
+            for wl in c.winners:
+                if wl.is_lead and wl.winner_key:
+                    seen_ctr_nums.append((wl.winner_key, camt))
+        return False
+
+    def _record_or_suppress_solo_winner(
+        self,
+        c: Any,
+        wl: Any,
+        seen_ctr_pairs: set[tuple[str, str]],
+        seen_aw_pairs: set[tuple[str, str]],
+        seen_ctr_nums: list[tuple[str, Decimal]],
+        seen_aw_nums: list[tuple[str, str, Decimal]],
+        suppressed_aw_covs: set[tuple[frozenset[str], str]],
+    ) -> bool:
+        wa_amt = wl.full_lot_award_cny if (wl.consortium_size >= 2 and wl.full_lot_award_cny is not None) else wl.pro_rata_amount_cny
+        if wa_amt is None:
+            return False
+        wa_key = (wl.winner_key, str(wa_amt))
+        near_aw = (
+            c.stage == "award"
+            and wa_amt > ZERO
+            and any(pfid != c.fact_id and pk == wl.winner_key and within_rel(wa_amt, pamt, Decimal("0.005")) for pfid, pk, pamt in seen_aw_nums)
+        )
+        if c.stage == "award" and (wa_key in seen_ctr_pairs or wa_key in seen_aw_pairs or near_aw):
+            suppressed_aw_covs.add((c.coverage, c.fact_id))
+            return True
+        if c.stage == "contract" and wa_key in seen_ctr_pairs:
+            suppressed_aw_covs.add((c.coverage, c.fact_id))
+            return True
+        if c.stage == "award":
+            seen_aw_pairs.add(wa_key)
+            if wa_amt > ZERO:
+                seen_aw_nums.append((c.fact_id, wl.winner_key, wa_amt))
+        else:
+            seen_ctr_pairs.add(wa_key)
+            if wa_amt > ZERO:
+                seen_ctr_nums.append((wl.winner_key, wa_amt))
         return False
 
     def _serialize_winner_line(

@@ -2525,7 +2525,7 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         for m in ord_main
     )
     has_later_tender = max_aw_dt is not None and any(
-        _effective_member_type(m) in _ACTIVE_REOPEN_TYPES
+        _effective_member_type(m) in (_TENDER_STAGE_TYPES | {"amendment", "clarification"})
         and (dt := (_valid_pub_dt(m) or _member_order_dt(m))) is not None
         and dt > max_aw_dt
         for m in ord_main
@@ -2632,7 +2632,7 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
     )
     is_reopened_open = (
         stage in ("announced", "amended")
-        and (has_future_reopen or reopened_retender in ("announced", "amended"))
+        and reopened_retender in ("announced", "amended")
     )
     if stage not in ("accepted", "partially_accepted", "acceptance_failed") and not preserve_unpriced_partial:
         if not is_reopened_open and not is_partial_subproject_cand and reduced.stage:
