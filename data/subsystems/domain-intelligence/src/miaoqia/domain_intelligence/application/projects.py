@@ -2817,6 +2817,42 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
             _money_dict_from_cover,
             out_assigned_covers=assigned_covers,
         )
+    if stage in ("awarded", "contracted") and len(merged_lots) >= 2:
+        all_lot_sum = Decimal(0)
+        priced_cnt = 0
+        all_cny = True
+        first_lot_prov = None
+        for lt in merged_lots:
+            if not isinstance(lt, dict):
+                continue
+            la = lt.get("award_amount")
+            if not isinstance(la, dict) or la.get("value") is None:
+                continue
+            if la.get("currency", "CNY") != "CNY":
+                all_cny = False
+                break
+            dv = _cny_decimal(la)
+            if dv is not None and dv > 0:
+                all_lot_sum += dv
+                priced_cnt += 1
+                if first_lot_prov is None and isinstance(la.get("prov"), dict):
+                    first_lot_prov = la["prov"]
+        cur_pp_aw = _cny_decimal(body.get("award_amount"))
+        if (
+            all_cny
+            and priced_cnt >= 2
+            and all_lot_sum > 0
+            and cur_pp_aw is not None
+            and abs(cur_pp_aw - all_lot_sum) > Decimal("1.0")
+        ):
+            cur_aw_obj = body.get("award_amount")
+            aw_prov = cur_aw_obj["prov"] if isinstance(cur_aw_obj, dict) and isinstance(cur_aw_obj.get("prov"), dict) else first_lot_prov
+            if aw_prov is not None:
+                body["award_amount"] = {
+                    "value": str(all_lot_sum.quantize(Decimal("0.01"))),
+                    "currency": "CNY",
+                    "prov": aw_prov,
+                }
     if stage in ("awarded", "contracted"):
         _reconcile_lot_winner_prices(
             merged_lots,

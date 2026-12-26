@@ -632,4 +632,64 @@ def test_stage_f4_consortium_norm_rebid_quarantine_orphan_org_and_sku() -> None:
     assert lines_em[0]["effective_amount_cny"] == Decimal("200.00")
 
 
+def test_stage_f4_works_renorm_and_multilot_award_conservation() -> None:
+    """Verify post-category works->services renorm and exact multi-lot award_amount conservation."""
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        extract_notice_current,
+        extract_search_metadata_fields,
+    )
+
+    # 1. works -> services re-normalization once reconcile_notice_categories infers consulting_design
+    works_fact = _inflate_notice_spec({
+        "id": "ntc_01F4WL00000000000000000001",
+        "source_id": "s",
+        "notice_type": "failure",
+        "title": "关于深汕合作区智慧交通提升工程项目第三方测评服务的采购失败公告",
+        "published_at": "2026-12-01T00:00:00Z",
+    })
+    works_fact["version"] = 1
+    works_fact["procurement_category"] = "works"
+    works_fact["subject_categories"] = [{"category": {"code": "consulting_design"}}]
+    meta = extract_search_metadata_fields(works_fact, source_id="s")
+    cur = extract_notice_current(works_fact, source_id="s")
+    assert "consulting_design" in (meta.get("categories") or [])
+    assert meta.get("procurement_category") == "services"
+    assert cur.get("procurement_category") == "services"
+
+    # 2. _build_project_body aligns top-level award_amount to exact sum(lots[].award_amount) when <1% drift exists
+    aw_fact = _inflate_notice_spec({
+        "id": "ntc_01F4ML00000000000000000001",
+        "source_id": "s",
+        "notice_type": "award",
+        "title": "某单位双标段设备采购中标公告",
+        "published_at": "2026-12-10T02:00:00Z",
+        "award_amount": "4255014.00",
+        "lots": [
+            {
+                "lot_key": "1",
+                "award_amount": "2000000.00",
+                "bid_results": [
+                    {"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲公司"}, "price": "2000000.00"},
+                ],
+            },
+            {
+                "lot_key": "2",
+                "award_amount": "2254964.00",
+                "bid_results": [
+                    {"stage": "award", "is_winner": True, "bidder": {"name_raw": "乙公司"}, "price": "2254964.00"},
+                ],
+            },
+        ],
+    })
+    aw_fact["version"] = 1
+    body = _build_project_body([aw_fact], "pp_01F4ML00000000000000000001")
+    assert body["stage"] == "awarded"
+    lot_sum = sum((Decimal(str(lt["award_amount"]["value"])) for lt in body["lots"]), Decimal(0))
+    pp_aw = Decimal(str(body["award_amount"]["value"]))
+    assert lot_sum == Decimal("4254964.00")
+    assert abs(pp_aw - lot_sum) <= Decimal("0.01")
+
+
+
 

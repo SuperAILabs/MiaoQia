@@ -1335,6 +1335,13 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
             categories = _filter_blocked_categories(fb_cats, title_str, procurement_category=norm_proc_cat)
     if categories:
         out["categories"] = categories[:64]
+        final_proc_cat = _normalize_procurement_category(norm_proc_cat, title_str, out["categories"])
+        if final_proc_cat is not None and final_proc_cat != norm_proc_cat:
+            norm_proc_cat = final_proc_cat
+            out["procurement_category"] = norm_proc_cat
+            ts_val2 = derive_trading_system(ts_fact, source_id=source_id, procurement_category=norm_proc_cat)
+            if ts_val2:
+                out["trading_system"] = ts_val2
 
     buyer_parts = _safe_org_names(buyer)
     if buyer_parts:
@@ -2545,6 +2552,8 @@ def extract_notice_current(
     categories = _filter_blocked_categories(categories, title, procurement_category=norm_proc_cat)
     search_meta = extract_search_metadata_fields(fact, source_id=source_id)
     categories = list(search_meta.get("categories") or ())
+    if categories:
+        norm_proc_cat = _normalize_procurement_category(norm_proc_cat, title, categories)
     raw_brands = search_meta.get("brands") or []
     brands_clean = list(dict.fromkeys(b.strip()[:128] for b in raw_brands if isinstance(b, str) and b.strip()))[:16]
     eff_method = search_meta.get("method") or fact.get("method")

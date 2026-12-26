@@ -72,7 +72,7 @@ def upsert_proc_notice_current(
                 winner_names         = EXCLUDED.winner_names,
                 winner_usccs         = EXCLUDED.winner_usccs,
                 categories           = CASE
-                    WHEN cardinality(EXCLUDED.categories) > 0 THEN EXCLUDED.categories
+                    WHEN cardinality(EXCLUDED.categories) > 0 OR :clear_empty_categories THEN EXCLUDED.categories
                     ELSE dom_proc_notices_current.categories
                 END,
                 brands               = EXCLUDED.brands,
@@ -146,7 +146,7 @@ def upsert_proc_notice_current(
                 recorded_at          = EXCLUDED.recorded_at
             WHERE dom_proc_notices_current.current_version {op} EXCLUDED.current_version
         """),
-        projected,
+        {**projected, "clear_empty_categories": bool(force)},
     )
 
 
