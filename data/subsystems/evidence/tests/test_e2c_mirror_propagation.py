@@ -77,7 +77,7 @@ def _insert_snapshot_and_rule(
         {"id": sid, "src": source_id, "sk": source_key, "nh": nhash, "bsha": body_sha256, "aref": rref, "dref": dref},
     )
     doc = Document(doc_payload)
-    ctx = ExtractionContext(doc, "proc.tender-notice@0.5.29")
+    ctx = ExtractionContext(doc, "proc.tender-notice@0.5.30")
     t_sp = NoticeInvariantSpec.verify_quote_span(doc, title)
     assert t_sp is not None
     rule_fact = {
@@ -95,7 +95,7 @@ def _insert_snapshot_and_rule(
         text("""
             INSERT INTO evd_extraction_revisions
                 (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
-            VALUES (:id, :sid, 'proc.tender-notice@0.5.29', 'INF-PROC', '0.1.0', CAST(:facts AS jsonb), 'ok', '[]'::jsonb)
+            VALUES (:id, :sid, 'proc.tender-notice@0.5.30', 'INF-PROC', '0.1.0', CAST(:facts AS jsonb), 'ok', '[]'::jsonb)
         """),
         {"id": rev_id, "sid": sid, "facts": json.dumps([rule_fact], ensure_ascii=False)},
     )

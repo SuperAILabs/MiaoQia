@@ -289,7 +289,7 @@ def _has_positive_consortium_doc_cue(doc: Document) -> bool:
 
 class ResultNoticeExtractor:
     id = "proc.result-notice"
-    version = "0.2.35"
+    version = "0.2.36"
     fact_types = ("tendering.notice",)
     gold_notice_types = ("award", "candidate")
     # 与人工映射对照评测的关键字段（mq-corpus check --gold reviewed）；* 匹配数组下标。

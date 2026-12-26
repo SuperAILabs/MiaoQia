@@ -39,7 +39,7 @@ _SUSPECT_UNIT_THRESHOLD_CNY = Decimal("500000000")
 
 class IntentNoticeExtractor:
     id = "proc.intent-notice"
-    version = "0.3.2"
+    version = "0.3.3"
     fact_types = ("tendering.notice",)
 
     def applies(self, doc: Document, source: dict) -> bool:

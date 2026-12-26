@@ -124,7 +124,7 @@ def test_body_level_voided_and_terminated_result_notices_p6_26_p6_35():
             {"index": 2, "kind": "paragraph", "text": "二、项目终止的原因\n采购任务取消"},
         ],
     })
-    r_term = ResultNoticeExtractor().extract(doc_term, ExtractionContext(doc_term, "proc.result-notice@0.2.35"))
+    r_term = ResultNoticeExtractor().extract(doc_term, ExtractionContext(doc_term, "proc.result-notice@0.2.36"))
     assert r_term.facts
     assert r_term.facts[0]["notice_type"] == "termination"
     assert r_term.facts[0]["ending"]["ending_type"] == "terminated"
@@ -141,7 +141,7 @@ def test_body_level_voided_and_terminated_result_notices_p6_26_p6_35():
             {"index": 2, "kind": "paragraph", "text": "八、废标理由：有效投标人不足三家"},
         ],
     })
-    r_void = ResultNoticeExtractor().extract(doc_void, ExtractionContext(doc_void, "proc.result-notice@0.2.35"))
+    r_void = ResultNoticeExtractor().extract(doc_void, ExtractionContext(doc_void, "proc.result-notice@0.2.36"))
     assert r_void.facts
     assert r_void.facts[0]["notice_type"] == "failure"
     assert r_void.facts[0]["ending"]["ending_type"] == "voided"

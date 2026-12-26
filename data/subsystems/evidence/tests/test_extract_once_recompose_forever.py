@@ -522,7 +522,7 @@ def test_tiered_routing_and_empty_digest_terminal_checkpoint(pg_factory, tmp_pat
             text("""
                 INSERT INTO evd_extraction_revisions
                     (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
-                VALUES (:id, :sid, 'proc.tender-notice@0.5.29', 'INF-PROC', '0.1.0',
+                VALUES (:id, :sid, 'proc.tender-notice@0.5.30', 'INF-PROC', '0.1.0',
                         '[{"notice_type":"tender","title":{"value":""},"subject_categories":[]}]'::jsonb, 'ok', '[]'::jsonb)
             """),
             {"id": "exr_" + "Z" * 26, "sid": sid},

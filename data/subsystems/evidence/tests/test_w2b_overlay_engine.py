@@ -854,7 +854,7 @@ def test_w3a_header_gap_micro_schema_notice_sku_propagation_and_autobatch(pg_fac
         }],
     }
     t_doc = Document({**t_dict, "snapshot_ref": "snp_" + "A" * 26})
-    t_ctx = ExtractionContext(t_doc, "proc.tender-notice@0.5.29")
+    t_ctx = ExtractionContext(t_doc, "proc.tender-notice@0.5.30")
     t_sp = NoticeInvariantSpec.verify_quote_span(t_doc, "某医院彩超采购公开招标公告")
     assert t_sp is not None
     t_rule = {
@@ -902,7 +902,7 @@ def test_w3a_header_gap_micro_schema_notice_sku_propagation_and_autobatch(pg_fac
         }],
     }
     a_doc = Document({**a_dict, "snapshot_ref": "snp_" + "B" * 26})
-    a_ctx = ExtractionContext(a_doc, "proc.result-notice@0.2.35")
+    a_ctx = ExtractionContext(a_doc, "proc.result-notice@0.2.36")
     at_sp = NoticeInvariantSpec.verify_quote_span(a_doc, "监护仪采购结果公告")
     d_raw_sp = NoticeInvariantSpec.verify_quote_span(a_doc, "交货期：30天")
     assert at_sp is not None and d_raw_sp is not None
@@ -976,7 +976,7 @@ def test_w3a_header_gap_micro_schema_notice_sku_propagation_and_autobatch(pg_fac
                 INSERT INTO evd_extraction_revisions
                     (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
                 VALUES
-                    (:id, :sid, 'proc.tender-notice@0.5.29', 'INF-PROC', '0.1.0', CAST(:facts AS jsonb), 'ok', '[]'::jsonb)
+                    (:id, :sid, 'proc.tender-notice@0.5.30', 'INF-PROC', '0.1.0', CAST(:facts AS jsonb), 'ok', '[]'::jsonb)
             """),
             {"id": "exr_" + "A" * 26, "sid": sid_t, "facts": json.dumps([t_rule], ensure_ascii=False)},
         )
@@ -1063,7 +1063,7 @@ def test_w3a_recall_first_digests_header_sku_creation_and_concurrent_workers(pg_
             {"index": 5, "kind": "paragraph", "text": "响应文件提交截止时间：2026年12月28日14时00分"},
         ],
     })
-    hdr_ctx = ExtractionContext(hdr_doc, "proc.tender-notice@0.5.29")
+    hdr_ctx = ExtractionContext(hdr_doc, "proc.tender-notice@0.5.30")
     hdr_title_sp = NoticeInvariantSpec.verify_quote_span(hdr_doc, "某中心CT设备采购磋商公告")
     assert hdr_title_sp is not None
     hdr_rule = {
@@ -1182,7 +1182,7 @@ def test_w3a_recall_first_digests_header_sku_creation_and_concurrent_workers(pg_
             {"index": 2, "kind": "paragraph", "text": "以上报价均含税，含安装调试及免费质保2年。中标供应商：乙医疗有限公司"},
         ],
     })
-    awd_ctx = ExtractionContext(awd_doc, "proc.result-notice@0.2.35")
+    awd_ctx = ExtractionContext(awd_doc, "proc.result-notice@0.2.36")
     at_sp = NoticeInvariantSpec.verify_quote_span(awd_doc, "某医院设备采购中标结果公告")
     w_sp = NoticeInvariantSpec.verify_quote_span(awd_doc, "乙医疗有限公司")
     assert at_sp is not None and w_sp is not None
@@ -1256,7 +1256,7 @@ def test_w3a_recall_first_digests_header_sku_creation_and_concurrent_workers(pg_
             "text": "彩超采购招标公告 标的：彩超机 品牌：GE 型号：Logiq E10 单价：300000元/台",
         }],
     })
-    tnd_ctx = ExtractionContext(tnd_doc, "proc.tender-notice@0.5.29")
+    tnd_ctx = ExtractionContext(tnd_doc, "proc.tender-notice@0.5.30")
     tt_sp = NoticeInvariantSpec.verify_quote_span(tnd_doc, "彩超采购招标公告")
     assert tt_sp is not None
     tnd_rule = {
@@ -1335,7 +1335,7 @@ def test_w3a_recall_first_digests_header_sku_creation_and_concurrent_workers(pg_
         sid = "snp_" + idx_ch * 26
         sids.append(sid)
         d_obj = Document({**d_dict, "snapshot_ref": sid})
-        c_ctx = ExtractionContext(d_obj, "proc.tender-notice@0.5.29")
+        c_ctx = ExtractionContext(d_obj, "proc.tender-notice@0.5.30")
         sp_t = NoticeInvariantSpec.verify_quote_span(d_obj, f"某院监护仪采购公开招标公告{idx_ch}")
         assert sp_t is not None
         r_fact = {
@@ -1358,7 +1358,7 @@ def test_w3a_recall_first_digests_header_sku_creation_and_concurrent_workers(pg_
                 text("""
                     INSERT INTO evd_extraction_revisions
                         (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
-                    VALUES (:id, :sid, 'proc.tender-notice@0.5.29', 'INF-PROC', '0.1.0', CAST(:facts AS jsonb), 'ok', '[]'::jsonb)
+                    VALUES (:id, :sid, 'proc.tender-notice@0.5.30', 'INF-PROC', '0.1.0', CAST(:facts AS jsonb), 'ok', '[]'::jsonb)
                 """),
                 {"id": "exr_" + idx_ch * 26, "sid": sid, "facts": json.dumps([r_fact], ensure_ascii=False)},
             )
@@ -1454,7 +1454,7 @@ def test_w3a_full_notice_enrichment_overlay_e2e(pg_factory, tmp_path):
     store.put(rref, raw)
     sid = "snp_" + "J" * 26
     doc_obj = Document({**doc_dict, "snapshot_ref": sid})
-    r_ctx = ExtractionContext(doc_obj, "proc.result-notice@0.2.35")
+    r_ctx = ExtractionContext(doc_obj, "proc.result-notice@0.2.36")
     t_sp = NoticeInvariantSpec.verify_quote_span(doc_obj, "某市医院员工体检中心配套项目中标结果公告")
     pc_sp = NoticeInvariantSpec.verify_quote_span(doc_obj, "ZJ-2026-FULL01")
     assert t_sp is not None and pc_sp is not None
@@ -1479,7 +1479,7 @@ def test_w3a_full_notice_enrichment_overlay_e2e(pg_factory, tmp_path):
             text("""
                 INSERT INTO evd_extraction_revisions
                     (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings)
-                VALUES (:id, :sid, 'proc.result-notice@0.2.35', 'INF-PROC', '0.1.0', CAST(:facts AS jsonb), 'ok', '[]'::jsonb)
+                VALUES (:id, :sid, 'proc.result-notice@0.2.36', 'INF-PROC', '0.1.0', CAST(:facts AS jsonb), 'ok', '[]'::jsonb)
             """),
             {"id": "exr_" + "J" * 26, "sid": sid, "facts": json.dumps([rule_fact], ensure_ascii=False)},
         )
@@ -1887,7 +1887,7 @@ def test_w3a_shared_span_no_eviction_corrupt_rule_upgrades_and_consortium_split(
             {"index": 0, "kind": "paragraph", "text": "某项目中标公告 采购人：隆回县第二中学 项目编号：0747-2660SCCZUL26 中标人：沐川县交通建设发展有限公司（贵州中辰建筑设计有限公司）"},
         ],
     })
-    ctx_up = ExtractionContext(doc_up, "proc.result-notice@0.2.35")
+    ctx_up = ExtractionContext(doc_up, "proc.result-notice@0.2.36")
     t_sp = NoticeInvariantSpec.verify_quote_span(doc_up, "某项目中标公告")
     b_sp = NoticeInvariantSpec.verify_quote_span(doc_up, "隆回县第二中学")
     c_sp = NoticeInvariantSpec.verify_quote_span(doc_up, "0747-2660SCCZUL26")
@@ -1992,7 +1992,7 @@ def test_w3a_audit_ambiguity_triggers_and_candidate_ranks_merge():
         "media_type": "text/html",
         "blocks": [{"index": 0, "kind": "paragraph", "text": "第一：甲公司；第二：乙公司；第三：丙公司。"}],
     })
-    c_ctx = ExtractionContext(cand_doc, "proc.result-notice@0.2.35")
+    c_ctx = ExtractionContext(cand_doc, "proc.result-notice@0.2.36")
     sp_a = NoticeInvariantSpec.verify_quote_span(cand_doc, "甲公司")
     sp_b = NoticeInvariantSpec.verify_quote_span(cand_doc, "乙公司")
     sp_c = NoticeInvariantSpec.verify_quote_span(cand_doc, "丙公司")
