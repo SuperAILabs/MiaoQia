@@ -3914,8 +3914,17 @@ func TestStageF3ReadNoticeNonAwardRejectionAndMultiLotSMEOr(t *testing.T) {
 	f, p := setup(t)
 	ctx := user("tnt_f3")
 	nRej := "ntc_01F3REJ0000000000000000001"
+	nRejNoLots := "ntc_01F3REJ0000000000000000003"
 	nSME := "ntc_01F3SME0000000000000000002"
 
+	f.versions[nRejNoLots] = []map[string]any{{
+		"id": nRejNoLots, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-12-01T08:00:00Z",
+		"rights_tags": []any{"public:sichuan-ggzy"}, "classification": "public",
+		"notice_type":  "award",
+		"title":        text("某医院检验试剂采购项目未入围公示"),
+		"published_at": map[string]any{"value": "2026-12-01T08:00:00Z"},
+		"award_amount": map[string]any{"value": "1950000", "currency": "CNY"},
+	}}
 	f.versions[nRej] = []map[string]any{{
 		"id": nRej, "version": 1, "info_domain": "INF-PROC", "recorded_at": "2026-12-01T08:00:00Z",
 		"rights_tags": []any{"public:sichuan-ggzy"}, "classification": "public",
@@ -3965,6 +3974,17 @@ func TestStageF3ReadNoticeNonAwardRejectionAndMultiLotSMEOr(t *testing.T) {
 	}
 	if _, hasLA := rl0["award_amount"]; hasLA {
 		t.Fatalf("expected lot award_amount stripped on 未入围公示, got %+v", rl0["award_amount"])
+	}
+	if _, hasBR := rl0["bid_results"]; hasBR {
+		t.Fatalf("expected lot bid_results stripped on 未入围公示, got %+v", rl0["bid_results"])
+	}
+
+	rejNoLotsOut, err := p.ReadNotice(ctx, nRejNoLots, current)
+	if err != nil {
+		t.Fatalf("ReadNotice(nRejNoLots) failed: %v", err)
+	}
+	if _, hasAw := rejNoLotsOut.Notice["award_amount"]; hasAw {
+		t.Fatalf("expected top-level award_amount stripped on lot-less 未入围公示, got %+v", rejNoLotsOut.Notice["award_amount"])
 	}
 
 	smeOut, err := p.ReadNotice(ctx, nSME, current)

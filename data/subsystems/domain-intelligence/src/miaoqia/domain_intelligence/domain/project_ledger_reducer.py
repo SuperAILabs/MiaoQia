@@ -1261,7 +1261,14 @@ def canonical_db_lot_key(lk: str | None) -> str:
         return tok
 
     mapped = "+".join(_map_atom(p) for p in parts)[:256]
-    if "::w:" in mapped or "::d:" in mapped or ":name:" in mapped.lower() or ":uscc:" in mapped.lower():
+    mapped_low = mapped.lower()
+    if (
+        "::w:" in mapped_low
+        or "::d:" in mapped_low
+        or mapped_low.startswith(("name:", "uscc:", "a:l", "u:"))
+        or ":name:" in mapped_low
+        or ":uscc:" in mapped_low
+    ):
         return "1"
     return mapped or "1"
 

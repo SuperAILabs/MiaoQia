@@ -3331,41 +3331,101 @@ class Queries:
                             (SELECT bool_or(m_has_brand) FROM filtered) AS has_direct_brand,
                             (SELECT EXISTS(
                                 SELECT 1 FROM dom_award_brand_lines abl
+                                JOIN dom_fact_versions dv_abl
+                                  ON dv_abl.fact_id = abl.fact_id AND dv_abl.version = abl.fact_version
                                 WHERE abl.winner_org_ids && CAST(:oids AS text[])
                                   AND abl.is_project_active = true
                                   AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
                                   AND abl.source_id = ANY(:sources)
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM dom_fact_retractions fr
+                                      WHERE fr.fact_id = abl.fact_id AND fr.fact_version >= abl.fact_version
+                                  )
+                                  {"AND dv_abl.recorded_at <= :cutoff" if recorded_cutoff is not None else ""}
                             ) OR EXISTS(
                                 SELECT 1 FROM dom_award_item_quotes q
+                                JOIN dom_fact_versions dv_q
+                                  ON dv_q.fact_id = q.fact_id AND dv_q.version = q.fact_version
                                 WHERE q.winner_org_id = ANY(CAST(:oids AS text[]))
                                   AND q.brand_canonical IS NOT NULL AND q.brand_canonical <> ''
                                   AND q.is_project_active = true
                                   AND NOT q.is_content_dup
                                   AND q.source_id = ANY(:sources)
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM dom_fact_retractions fr
+                                      WHERE fr.fact_id = q.fact_id AND fr.fact_version >= q.fact_version
+                                  )
+                                  {"AND dv_q.recorded_at <= :cutoff" if recorded_cutoff is not None else ""}
                             ) OR EXISTS(
                                 SELECT 1
                                 FROM dom_award_lines w
+                                JOIN dom_fact_versions dv_w
+                                  ON dv_w.fact_id = w.fact_id AND dv_w.version = w.fact_version
                                 WHERE w.winner_org_id = ANY(CAST(:oids AS text[]))
                                   AND w.is_project_active = true
                                   AND NOT w.is_content_dup
-                                  AND (w.stage IN ('award', 'contract') OR w.notice_type = 'single_source')
+                                  AND w.stage IN ('award', 'contract')
+                                  AND w.winner_role IN ('winner', 'consortium_member', 'supplier')
                                   AND w.source_id = ANY(:sources)
                                   AND w.cluster_id IS NOT NULL
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM dom_fact_retractions fr
+                                      WHERE fr.fact_id = w.fact_id AND fr.fact_version >= w.fact_version
+                                  )
+                                  {"AND dv_w.recorded_at <= :cutoff" if recorded_cutoff is not None else ""}
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM dom_award_lines lw
+                                      WHERE lw.fact_id = w.fact_id
+                                        AND lw.lot_key_norm = w.lot_key_norm
+                                        AND lw.winner_org_id IS DISTINCT FROM w.winner_org_id
+                                  )
                                   AND (
                                       EXISTS(
                                           SELECT 1 FROM dom_award_brand_lines abl2
+                                          JOIN dom_fact_versions dv_abl2
+                                            ON dv_abl2.fact_id = abl2.fact_id AND dv_abl2.version = abl2.fact_version
                                           WHERE abl2.cluster_id = w.cluster_id
+                                            AND abl2.fact_id <> w.fact_id
                                             AND abl2.stage IN ('tender', 'candidate', 'award', 'contract')
                                             AND (abl2.is_stage_active = true OR abl2.is_project_active = true)
                                             AND abl2.source_id = ANY(:sources)
+                                            AND (
+                                                NOT EXISTS (
+                                                    SELECT 1 FROM dom_award_lines w2
+                                                    WHERE w2.fact_id = w.fact_id
+                                                      AND w2.winner_org_id IS DISTINCT FROM w.winner_org_id
+                                                )
+                                                OR (w.lot_key_norm IS NOT NULL AND abl2.lot_key_norm = w.lot_key_norm)
+                                            )
+                                            AND NOT EXISTS (
+                                                SELECT 1 FROM dom_fact_retractions fr
+                                                WHERE fr.fact_id = abl2.fact_id AND fr.fact_version >= abl2.fact_version
+                                            )
+                                            {"AND dv_abl2.recorded_at <= :cutoff" if recorded_cutoff is not None else ""}
                                       )
                                       OR EXISTS(
                                           SELECT 1 FROM dom_award_item_quotes q2
+                                          JOIN dom_fact_versions dv_q2
+                                            ON dv_q2.fact_id = q2.fact_id AND dv_q2.version = q2.fact_version
                                           WHERE q2.cluster_id = w.cluster_id
+                                            AND q2.fact_id <> w.fact_id
                                             AND q2.brand_canonical IS NOT NULL AND q2.brand_canonical <> ''
                                             AND q2.is_project_active = true
                                             AND NOT q2.is_content_dup
                                             AND q2.source_id = ANY(:sources)
+                                            AND (
+                                                NOT EXISTS (
+                                                    SELECT 1 FROM dom_award_lines w2
+                                                    WHERE w2.fact_id = w.fact_id
+                                                      AND w2.winner_org_id IS DISTINCT FROM w.winner_org_id
+                                                )
+                                                OR (w.lot_key_norm IS NOT NULL AND q2.lot_key_norm = w.lot_key_norm)
+                                            )
+                                            AND NOT EXISTS (
+                                                SELECT 1 FROM dom_fact_retractions fr
+                                                WHERE fr.fact_id = q2.fact_id AND fr.fact_version >= q2.fact_version
+                                            )
+                                            {"AND dv_q2.recorded_at <= :cutoff" if recorded_cutoff is not None else ""}
                                       )
                                   )
                             )) AS has_abl_brand,

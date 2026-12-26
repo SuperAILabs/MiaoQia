@@ -922,6 +922,8 @@ def build_item_quote_row(
                 return None
             if len(norm_org) >= 4 and norm_org in norm_item_cmp and len(norm_item_cmp) <= len(norm_org) + 6:
                 return None
+    winner_name = _clean_inline_ws(winner_name)
+    buyer_name = _clean_inline_ws(buyer_name)
     brand_raw = _clean_inline_ws(_text_value(item_dict.get("brand")))
     model_raw = _clean_inline_ws(_text_value(item_dict.get("model")))
     spec_raw = _clean_inline_ws(_text_value(item_dict.get("spec")))

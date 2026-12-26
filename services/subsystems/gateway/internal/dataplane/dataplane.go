@@ -855,13 +855,13 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 		cleanOrgDisplayField(notice, k)
 	}
 	normalizeNoticeTemporalFields(f.raw, notice, f.temporal)
+	title := dpTextVal(f.raw["title"])
+	ntCur, _ := notice["notice_type"].(string)
+	isRejNotice := (ntCur == "award" || ntCur == "contract") && canon.IsNonAwardRejectionTitle(title)
+	if isRejNotice {
+		delete(notice, "award_amount")
+	}
 	if rawLots, ok := notice["lots"].([]any); ok {
-		title := dpTextVal(f.raw["title"])
-		ntCur, _ := notice["notice_type"].(string)
-		isRejNotice := (ntCur == "award" || ntCur == "contract") && canon.IsNonAwardRejectionTitle(title)
-		if isRejNotice {
-			delete(notice, "award_amount")
-		}
 		procCat, _ := f.raw["procurement_category"].(string)
 		noticeAw, _ := f.raw["award_amount"].(map[string]any)
 		var awardPrices []map[string]any
@@ -875,7 +875,7 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 				if isRejNotice {
 					cloned := make(map[string]any, len(nl))
 					for k, v := range nl {
-						if k == "winners" || k == "award_amount" {
+						if k == "winners" || k == "award_amount" || k == "bid_results" {
 							continue
 						}
 						cloned[k] = v
