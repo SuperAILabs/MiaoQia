@@ -211,6 +211,8 @@ class AwardStageLineStrategy:
             if not members:
                 continue
             br_price = _bid_entry_total_cny(raw_entry, ctx.title, allow_emall=True, min_amount=ctx.works_floor)
+            if br_price is not None and _is_budget_mismatch_tiny_amount(br_price, dict(ctx.fact)):
+                br_price = None
             br_price_ev = ctx.valid_ev_ref(raw_entry.get("price")) if br_price is not None else None
             dedup_k = (
                 lkey,
@@ -236,6 +238,7 @@ class AwardStageLineStrategy:
             if lot_aw is not None and not (
                 _is_implausible_small_facility_amount(lot_aw, ctx.title)
                 or _is_implausible_tiny_unit_rate(lot_aw, ctx.title, allow_emall=True)
+                or _is_budget_mismatch_tiny_amount(lot_aw, dict(ctx.fact))
             ):
                 b0, br0, m0, _, _ = lot_entries[0]
                 lot_entries[0] = (b0, br0, m0, lot_aw, ctx.valid_ev_ref(lot.get("award_amount")))
@@ -777,7 +780,9 @@ class OpenOrTerminalStageLineStrategy:
             ctx.make_row(
                 lot_key_norm=lkey, lot_name=lot_name, lot_idx=lot_idx, br_idx=0, member_idx=0, item_idx=0,
                 brands=l_brands, row_budget_cny=lb, row_max_price_cny=lmp,
-                lot_amount_cny=(lb or lmp), pro_rata_amount_cny=(lb or lmp), effective_amount_cny=(lb or lmp),
+                lot_amount_cny=(lmp if (lb is not None and lmp is not None and lb > lmp * Decimal("1.5")) else (lb or lmp)),
+                pro_rata_amount_cny=(lmp if (lb is not None and lmp is not None and lb > lmp * Decimal("1.5")) else (lb or lmp)),
+                effective_amount_cny=(lmp if (lb is not None and lmp is not None and lb > lmp * Decimal("1.5")) else (lb or lmp)),
                 allocation_method="budget_estimate" if (lb or lmp) is not None else "unallocated",
                 is_budget_active=(lb is not None or lmp is not None),
                 amount_evidence_ref=lb_ev or ctx.budget_ev_fallback,

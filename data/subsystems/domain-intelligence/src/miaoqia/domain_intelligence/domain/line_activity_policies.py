@@ -579,6 +579,7 @@ class ConsortiumShareConservationPolicy:
             idxs = self._ensure_consortium_lead(ctx, fid_k, lk_k, idxs)
             if not idxs:
                 continue
+            self._normalize_consortium_group(ctx, idxs)
             am_vals = {str(ctx.out[i].get("allocation_method") or "lot_total") for i in idxs if ctx.out[i].get("pro_rata_amount_cny") is not None}
             if len(am_vals) >= 2:
                 dom_am = "consortium_pro_rata" if any(int(ctx.out[i].get("consortium_size") or 1) > 1 for i in idxs) else "equal_split"
@@ -587,10 +588,46 @@ class ConsortiumShareConservationPolicy:
                         ctx.out[i]["allocation_method"] = dom_am
             sum_pr = sum((parse_money_decimal(ctx.out[i].get("pro_rata_amount_cny")) or ZERO for i in idxs), ZERO)
             max_fl = max((parse_money_decimal(ctx.out[i].get("full_lot_award_cny")) or ZERO for i in idxs), default=ZERO)
-            if max_fl > ZERO and sum_pr > max_fl * Decimal("1.05"):
+            is_complete_cons = (
+                sum_pr > ZERO
+                and all(str(ctx.out[i].get("allocation_method") or "") == "consortium_pro_rata" for i in idxs)
+                and len(idxs) == int(ctx.out[idxs[0]].get("consortium_size") or 1)
+                and abs(sum_pr - max_fl) > Decimal("0.05")
+            )
+            if (max_fl > ZERO and sum_pr > max_fl * Decimal("1.05")) or is_complete_cons:
                 fixed_fl = sum_pr.quantize(ONE_CENT)
                 for i in idxs:
                     ctx.out[i]["full_lot_award_cny"] = fixed_fl
+
+    def _normalize_consortium_group(self, ctx: LineActivityContext, idxs: list[int]) -> None:
+        if len(idxs) < 2:
+            return
+        is_cons = any(
+            str(ctx.out[i].get("allocation_method") or "") == "consortium_pro_rata"
+            or int(ctx.out[i].get("consortium_size") or 1) >= 2
+            for i in idxs
+        )
+        if not is_cons:
+            return
+        lead_i = max(
+            idxs,
+            key=lambda i: (
+                1 if bool(ctx.out[i].get("is_lead")) else 0,
+                int(ctx.out[i].get("consortium_size") or 1),
+                -i,
+            ),
+        )
+        csz_norm = len(idxs)
+        for i in idxs:
+            row = ctx.out[i]
+            row["consortium_size"] = csz_norm
+            row["allocation_method"] = "consortium_pro_rata"
+            if i == lead_i:
+                row["is_lead"] = True
+                row["winner_role"] = "supplier" if str(row.get("stage") or "") == "contract" else "winner"
+            else:
+                row["is_lead"] = False
+                row["winner_role"] = "consortium_member"
 
     def _ensure_consortium_lead(self, ctx: LineActivityContext, fid_k: str, lk_k: str, idxs: list[int]) -> list[int]:
         has_csz2 = any(int(ctx.out[i].get("consortium_size") or 1) >= 2 for i in idxs)
@@ -628,6 +665,11 @@ class ConsortiumShareConservationPolicy:
                     ctx.out[x]["pro_rata_amount_cny"] = sh
                     ctx.out[x]["effective_amount_cny"] = sh
                     ctx.out[x]["allocation_method"] = "consortium_pro_rata"
+            return idxs
+        if not any(bool(ctx.out[x].get("is_lead")) for x in idxs):
+            lead_x = idxs[0]
+            ctx.out[lead_x]["is_lead"] = True
+            ctx.out[lead_x]["winner_role"] = "winner"
             return idxs
         for x in idxs:
             if not bool(ctx.out[x].get("is_lead")):
@@ -794,10 +836,57 @@ class OrthogonalStageRepresentativePolicy:
                     seen_stage_win.add(wk)
 
 
+class NonEmptyClusterActivityPolicy:
+    """Guarantee non-terminal clusters with usable non-dup rows retain at least one authoritative active row."""
+
+    _STAGE_ORDER = {"contract": 4, "award": 3, "candidate": 2, "tender": 1}
+
+    def apply(self, ctx: LineActivityContext) -> None:
+        if not ctx.usable_idxs or ctx.activated_idxs or ctx.is_terminal_cluster:
+            return
+        by_lot: dict[str, list[int]] = defaultdict(list)
+        for i in ctx.usable_idxs:
+            if str(ctx.out[i].get("superseded_reason") or "") in ("source_excluded", "content_dup"):
+                continue
+            by_lot[ctx.canonical_db_lot_key(ctx.out[i].get("lot_key_norm"))].append(i)
+        if not by_lot:
+            return
+        for lk_db, idxs in by_lot.items():
+            best_i = max(
+                idxs,
+                key=lambda i: (
+                    self._STAGE_ORDER.get(str(ctx.out[i].get("stage") or ""), 0),
+                    1 if ctx.row_has_valid_amount_fn(ctx.out[i], "pro_rata_amount_cny", "effective_amount_cny", "lot_amount_cny", "budget_cny", "max_price_cny") is not None else 0,
+                    1 if bool(ctx.out[i].get("winner_name")) else 0,
+                    ctx.row_pub_ts(i),
+                    str(ctx.out[i]["line_id"]),
+                ),
+            )
+            best_fid = str(ctx.out[best_i]["fact_id"])
+            best_stg = str(ctx.out[best_i].get("stage") or "")
+            seen_w: set[str] = set()
+            for i in idxs:
+                if str(ctx.out[i]["fact_id"]) != best_fid or str(ctx.out[i].get("stage") or "") != best_stg:
+                    continue
+                wk = ctx.row_winner_key_fn(ctx.out[i], ctx.cluster_uscc_map) or ctx.row_winner_norm_name_fn(ctx.out[i]) or str(i)
+                if wk in seen_w:
+                    continue
+                seen_w.add(wk)
+                row = ctx.out[i]
+                row["lot_key_norm"] = lk_db
+                row["is_project_active"] = True
+                row["is_stage_active"] = True
+                row["superseded_reason"] = None
+                row["superseded_by_line_id"] = None
+                ctx.activated_idxs.add(i)
+
+
 class SupersededLineLinkagePolicy:
     """Link inactive usable rows to deterministic minimum active `line_id` (`reopened_next_round` vs `higher_stage`)."""
 
     def apply(self, ctx: LineActivityContext) -> None:
+        if not ctx.activated_idxs and ctx.usable_idxs and not ctx.is_terminal_cluster:
+            AwardedClusterActivityStrategy()._activate_unpriced_fallback(ctx)
         first_active_lid = min((str(ctx.out[i]["line_id"]) for i in ctx.activated_idxs), default=None)
         if first_active_lid is None:
             return
@@ -812,14 +901,42 @@ class SupersededLineLinkagePolicy:
 
 
 class EntityAndAllocationHygienePolicy:
-    """Backfill cluster-scoped USCC/`org_*` equivalence (`F-01`) and seal `F-03`/`F-06` allocation invariants."""
+    """Backfill cluster-scoped USCC/`org_*` equivalence (`F-01`) and seal `F-03`/`F-06`/`lot_total` invariants."""
 
     def apply(self, ctx: LineActivityContext) -> None:
+        active_by_flk: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         for r in ctx.out:
             self._backfill_cluster_uscc(ctx, r)
             if bool(r.get("is_project_active")) and not bool(r.get("is_content_dup")):
                 self._normalize_active_allocation_method(r)
-                self._reconcile_lot_amount_ceiling(r)
+                active_by_flk[(str(r["fact_id"]), str(r.get("lot_key_norm") or "1"))].append(r)
+        for grp_rows in active_by_flk.values():
+            self._reconcile_group_allocation_and_lot_amt(grp_rows)
+
+    def _reconcile_group_allocation_and_lot_amt(self, grp_rows: list[dict[str, Any]]) -> None:
+        aw_rows = [r for r in grp_rows if str(r.get("stage") or "") in ("award", "contract")]
+        if len(aw_rows) >= 2:
+            lot_tot_split = [
+                r for r in aw_rows
+                if str(r.get("allocation_method") or "") == "lot_total"
+                and (pr := parse_money_decimal(r.get("pro_rata_amount_cny"))) is not None and pr > ZERO
+                and (fl := parse_money_decimal(r.get("full_lot_award_cny"))) is not None and fl > ZERO
+                and pr < fl * Decimal("0.99")
+            ]
+            if lot_tot_split:
+                prs = {parse_money_decimal(r.get("pro_rata_amount_cny")) for r in lot_tot_split}
+                new_am = "equal_split" if len(prs) == 1 else "explicit_line_price"
+                for r in lot_tot_split:
+                    r["allocation_method"] = new_am
+        for r in aw_rows:
+            if str(r.get("allocation_method") or "") == "lot_total":
+                la_d = parse_money_decimal(r.get("lot_amount_cny"))
+                pr_d = parse_money_decimal(r.get("pro_rata_amount_cny"))
+                fl_d = parse_money_decimal(r.get("full_lot_award_cny"))
+                if pr_d is not None and pr_d > ZERO and la_d is not None and la_d > ZERO and abs(pr_d - la_d) > Decimal("0.01"):
+                    r["lot_amount_cny"] = pr_d
+                elif la_d is not None and fl_d is not None and la_d > ZERO and fl_d > ZERO and fl_d < la_d * Decimal("0.95"):
+                    r["lot_amount_cny"] = fl_d
 
     def _backfill_cluster_uscc(self, ctx: LineActivityContext, r: dict[str, Any]) -> None:
         if r.get("winner_uscc") or not r.get("winner_name"):
@@ -853,11 +970,19 @@ class EntityAndAllocationHygienePolicy:
             r["allocation_method"] = "unallocated"
 
     def _reconcile_lot_amount_ceiling(self, r: dict[str, Any]) -> None:
-        if str(r.get("stage") or "") in ("award", "contract") and str(r.get("allocation_method") or "") == "lot_total":
-            la_d = parse_money_decimal(r.get("lot_amount_cny"))
-            fl_d = parse_money_decimal(r.get("full_lot_award_cny"))
-            if la_d is not None and fl_d is not None and la_d > ZERO and fl_d > ZERO and fl_d < la_d * Decimal("0.95"):
-                r["lot_amount_cny"] = fl_d
+        if str(r.get("stage") or "") not in ("award", "contract") or str(r.get("allocation_method") or "") != "lot_total":
+            return
+        pr_d = parse_money_decimal(r.get("pro_rata_amount_cny"))
+        fl_d = parse_money_decimal(r.get("full_lot_award_cny"))
+        la_d = parse_money_decimal(r.get("lot_amount_cny"))
+        if pr_d is not None and pr_d > ZERO:
+            if fl_d is not None and fl_d > ZERO and pr_d < fl_d * Decimal("0.99"):
+                r["allocation_method"] = "equal_split"
+                return
+            r["lot_amount_cny"] = pr_d
+            r["full_lot_award_cny"] = pr_d
+        elif la_d is not None and fl_d is not None and la_d > ZERO and fl_d > ZERO and fl_d < la_d * Decimal("0.95"):
+            r["lot_amount_cny"] = fl_d
 
 
 DEFAULT_LINE_INVARIANT_POLICIES: tuple[LineInvariantPolicy, ...] = (
@@ -867,6 +992,7 @@ DEFAULT_LINE_INVARIANT_POLICIES: tuple[LineInvariantPolicy, ...] = (
     DisjointBudgetCoverPolicy(),
     CanonicalLotKeyPropagationPolicy(),
     OrthogonalStageRepresentativePolicy(),
+    NonEmptyClusterActivityPolicy(),
     SupersededLineLinkagePolicy(),
     EntityAndAllocationHygienePolicy(),
 )

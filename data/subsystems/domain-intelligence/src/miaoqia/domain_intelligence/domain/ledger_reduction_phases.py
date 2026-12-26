@@ -885,24 +885,39 @@ class BipartiteFollowUpAlignmentPhase:
             seen_wks.update(c.winner_keys)
         for ia, ca in enumerate(uniq_aws):
             an = (ca.lead_key or "").removeprefix("name:")
+            at = _PUNCT_SPACE_RE.sub("", to_halfwidth(ca.title or "")).lower()
             for cb in uniq_aws[ia + 1:]:
                 bn = (cb.lead_key or "").removeprefix("name:")
-                if (
+                bt = _PUNCT_SPACE_RE.sub("", to_halfwidth(cb.title or "")).lower()
+                same_amt_05 = (
                     ca.award_cny is not None and cb.award_cny is not None
                     and within_rel(ca.award_cny, cb.award_cny, Decimal("0.005"))
-                    and an and bn and (an.startswith(bn) or bn.startswith(an))
+                )
+                if same_amt_05 and an and bn and (an.startswith(bn) or bn.startswith(an)):
+                    return False
+                if (
+                    len(at) >= 10 and at == bt
+                    and abs(cell_timestamp(ca) - cell_timestamp(cb)) >= 86400
+                    and ca.award_cny is not None and cb.award_cny is not None
+                    and within_rel(ca.award_cny, cb.award_cny, Decimal("0.05"))
                 ):
                     return False
         min_ts = min(cell_timestamp(x) for x in uniq_aws)
         max_ts = max(cell_timestamp(x) for x in uniq_aws)
         has_intervening = any(
-            (c.is_ending or c.notice_type == "amendment") and c.pub_dt is not None and min_ts < c.pub_dt.timestamp() < max_ts
+            (c.is_ending or c.notice_type == "amendment" or c.is_rebid)
+            and c.pub_dt is not None and min_ts < c.pub_dt.timestamp() < max_ts
             for c in ctx.raw_cells
         )
         if has_intervening:
             return False
         aw_sum = sum((x.award_cny for x in uniq_aws if x.award_cny is not None), ZERO)
-        ref_vals = [nb[0] for nb in ctx.notice_level_budgets] + [nmp[0] for nmp in ctx.notice_level_max_prices]
+        ref_vals = (
+            [nb[0] for nb in ctx.notice_level_budgets]
+            + [nmp[0] for nmp in ctx.notice_level_max_prices]
+            + [c.budget_cny for c in ctx.raw_cells if c.budget_cny is not None and c.budget_cny > ZERO]
+            + [c.max_price_cny for c in ctx.raw_cells if c.max_price_cny is not None and c.max_price_cny > ZERO]
+        )
         if ref_vals and aw_sum > max(ref_vals) * Decimal("1.05"):
             return False
         return not any(
@@ -1492,7 +1507,7 @@ class DisjointMoneyCoverPhase:
                     "fid": aw_fid, "lk": "+".join(sorted(cov)), "stage": "award",
                     "wk": wl.winner_key, "wn": wl.winner_name, "uscc": wl.uscc,
                     "lead": wl.is_lead, "csz": wl.consortium_size, "fl": fl_s, "pr": pr_s,
-                    "am": "equal_split" if len(missing_wls) > 1 else "lot_total",
+                    "am": "equal_split",
                 })
                 cov_extra += shares[idx_m]
                 extra_rem += shares[idx_m]

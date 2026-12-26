@@ -2797,7 +2797,12 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
         if ledger_award is not None:
             cur_a = _cny_decimal(award_amount)
             led_a = _cny_decimal(ledger_award)
-            if award_amount is None or cur_a is None or (led_a is not None and abs(cur_a - led_a) > max(Decimal("1"), led_a * Decimal("0.01"))):
+            aw_tol = (
+                Decimal("1")
+                if (len(merged_lots) >= 2 or len(reduced.award_cover) >= 2)
+                else max(Decimal("1"), (led_a or Decimal(0)) * Decimal("0.01"))
+            )
+            if award_amount is None or cur_a is None or (led_a is not None and abs(cur_a - led_a) > aw_tol):
                 award_amount = ledger_award
     if award_amount is not None:
         body["award_amount"] = award_amount

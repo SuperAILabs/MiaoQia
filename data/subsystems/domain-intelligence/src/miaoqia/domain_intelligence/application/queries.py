@@ -4093,20 +4093,44 @@ class Queries:
 
         if isinstance(query, str) and query.strip():
             q_clean = query.strip()
+            _sku_syns: dict[str, tuple[str, ...]] = {
+                "mri": ("磁共振", "核磁"),
+                "磁共振": ("MRI", "核磁"),
+                "ct": ("计算机断层", "CT"),
+                "彩超": ("彩色多普勒超声", "超声诊断"),
+                "笔记本": ("便携式计算机", "笔记本电脑"),
+                "笔记本电脑": ("便携式计算机", "笔记本"),
+                "台式机": ("台式计算机", "台式电脑"),
+                "台式电脑": ("台式计算机", "台式机"),
+                "发光免疫": ("化学发光", "免疫分析"),
+                "化学发光": ("发光免疫",),
+            }
+            syn_alts = _sku_syns.get(q_clean.lower(), ())
             if re.fullmatch(r"[A-Za-z0-9]{1,3}", q_clean):
                 # Strict non-hyphen boundary on product-name and brand columns only so
                 # hyphenated model prefixes like CT-3Y04 (folding cot) never pollute CT.
                 params["q_re"] = f"(^|[^A-Za-z0-9_-]){re.escape(q_clean)}([^A-Za-z0-9_-]|$)"
-                clauses.append(
+                tok_clause = (
                     "(q.item_name_norm ~* :q_re "
                     "OR q.item_name ~* :q_re "
                     "OR q.brand_canonical ~* :q_re "
                     "OR q.brand_raw ~* :q_re)"
                 )
+                if syn_alts:
+                    syn_clauses = [tok_clause]
+                    for s_idx, alt in enumerate(syn_alts):
+                        pk = f"q_syn_{s_idx}"
+                        params[pk] = f"%{cls._escape_like_pattern(alt)}%"
+                        syn_clauses.append(
+                            f"(q.item_name_norm ILIKE :{pk} ESCAPE '\\' OR q.item_name ILIKE :{pk} ESCAPE '\\')"
+                        )
+                    clauses.append("(" + " OR ".join(syn_clauses) + ")")
+                else:
+                    clauses.append(tok_clause)
             else:
                 q_pat = f"%{cls._escape_like_pattern(q_clean)}%"
                 params["q_pat"] = q_pat
-                clauses.append(
+                base_clause = (
                     "(q.item_name_norm ILIKE :q_pat ESCAPE '\\' "
                     "OR q.item_name ILIKE :q_pat ESCAPE '\\' "
                     "OR q.brand_canonical ILIKE :q_pat ESCAPE '\\' "
@@ -4115,6 +4139,17 @@ class Queries:
                     "OR q.model_raw ILIKE :q_pat ESCAPE '\\' "
                     "OR q.spec_raw ILIKE :q_pat ESCAPE '\\')"
                 )
+                if syn_alts:
+                    syn_clauses = [base_clause]
+                    for s_idx, alt in enumerate(syn_alts):
+                        pk = f"q_syn_{s_idx}"
+                        params[pk] = f"%{cls._escape_like_pattern(alt)}%"
+                        syn_clauses.append(
+                            f"(q.item_name_norm ILIKE :{pk} ESCAPE '\\' OR q.item_name ILIKE :{pk} ESCAPE '\\')"
+                        )
+                    clauses.append("(" + " OR ".join(syn_clauses) + ")")
+                else:
+                    clauses.append(base_clause)
 
         if isinstance(brand, str) and brand.strip():
             b_clean = brand.strip()
@@ -4602,7 +4637,7 @@ class Queries:
 
             raw_items = conn.execute(
                 text(f"""
-                    WITH deduped_items AS (
+                    WITH deduped_raw_lot AS (
                         SELECT DISTINCT ON (
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
@@ -4630,6 +4665,25 @@ class Queries:
                             CASE WHEN q.is_comparable_unit_price THEN 0 ELSE 1 END ASC,
                             CASE WHEN q.arithmetic_consistent IS TRUE THEN 0 ELSE 1 END ASC,
                             CASE WHEN q.tax_regime IS DISTINCT FROM 'unknown' THEN 0 ELSE 1 END ASC,
+                            q.published_at DESC NULLS LAST,
+                            q.quote_id DESC
+                    ),
+                    deduped_items AS (
+                        SELECT DISTINCT ON (
+                            COALESCE(q.project_id, q.cluster_id, q.fact_id),
+                            CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
+                            COALESCE(q.model_norm, ''),
+                            COALESCE(q.unit_price_cny, q.total_price_cny, -1),
+                            q.unit_price_unit_norm
+                        )
+                            q.*
+                        FROM deduped_raw_lot q
+                        ORDER BY
+                            COALESCE(q.project_id, q.cluster_id, q.fact_id),
+                            CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
+                            COALESCE(q.model_norm, ''),
+                            COALESCE(q.unit_price_cny, q.total_price_cny, -1),
+                            q.unit_price_unit_norm,
                             q.published_at DESC NULLS LAST,
                             q.quote_id DESC
                     )

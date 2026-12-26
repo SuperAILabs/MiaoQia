@@ -415,7 +415,7 @@ def clean_org_surface(raw: str, *, normalize_inner_spaces: bool = True) -> str:
         prev = cleaned
         if "<" in cleaned:
             cleaned = _HTML_TAG_RE.sub("", cleaned)
-        cleaned = cleaned.strip().lstrip(">＞·•:：、，,;；/／ ").rstrip("、，,;；/／:： ")
+        cleaned = cleaned.strip().lstrip("#>＞·•:：、，,;；/／ ").rstrip("#、，,;；/／:： ")
         cleaned = c.eseal_re.sub("", cleaned)
         if m := c.outer_contract_role_re.match(cleaned):
             cleaned = m.group(1).strip()

@@ -449,7 +449,7 @@ func cleanOrgSurface(raw string) string {
 		if strings.ContainsRune(cleaned, '<') {
 			cleaned = orgHTMLTagRe.ReplaceAllString(cleaned, "")
 		}
-		cleaned = strings.TrimRight(strings.TrimLeft(strings.TrimSpace(cleaned), ">＞·•:：、，,;；/／ "), "、，,;；/／:： ")
+		cleaned = strings.TrimRight(strings.TrimLeft(strings.TrimSpace(cleaned), "#>＞·•:：、，,;；/／ "), "#、，,;；/／:： ")
 		cleaned = orgEsealRe.ReplaceAllString(cleaned, "")
 		if m := orgOuterContractRoleRe.FindStringSubmatch(cleaned); len(m) == 2 {
 			cleaned = strings.TrimSpace(m[1])

@@ -5332,12 +5332,24 @@ def check_conservation_laws(
                       )
                     GROUP BY a.fact_id, a.lot_key_norm
                     HAVING count(*) FILTER (WHERE a.is_lead = true) = 0
+                ),
+                bad_consortium_grp AS (
+                    SELECT fact_id, lot_key_norm
+                    FROM active_flk
+                    GROUP BY fact_id, lot_key_norm
+                    HAVING bool_or(allocation_method = 'consortium_pro_rata')
+                       AND (
+                           count(DISTINCT consortium_size) > 1
+                           OR count(*) FILTER (WHERE is_lead = true) <> 1
+                           OR min(consortium_size) <> count(*)
+                       )
                 )
                 SELECT
                     (SELECT count(*)::int FROM grp WHERE max_fl > 0 AND sum_pr > max_fl * 1.05) AS over_fl,
                     (SELECT count(*)::int FROM grp WHERE am_cnt > 1) AS multi_am,
                     (SELECT count(*)::int FROM dup_w) AS dup_winner,
                     (SELECT count(*)::int FROM missing_lead_grp) AS missing_lead,
+                    (SELECT count(*)::int FROM bad_consortium_grp) AS bad_consortium_grp,
                     (SELECT count(*)::int FROM dom_award_lines
                      WHERE is_project_active = true AND NOT is_content_dup
                        AND allocation_method = 'unallocated'
@@ -5354,6 +5366,7 @@ def check_conservation_laws(
             + int(law04_row["multi_am"])
             + int(law04_row["dup_winner"])
             + int(law04_row["missing_lead"])
+            + int(law04_row["bad_consortium_grp"])
             + int(law04_row["active_unallocated_priced"])
             + int(law04_row["full_lot_lt_lot_amt"])
         )

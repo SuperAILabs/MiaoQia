@@ -1128,7 +1128,7 @@ def extract_body_item_quotes(
     rows: list[dict[str, Any]] = []
     ordinal = 0
 
-    fact_tax_raws: list[str | None] = []
+    fact_tax_raws: list[str | None] = [proj.get("title") or _text_value(fact.get("title"))]
     if isinstance(fact.get("award_amount"), dict):
         fact_tax_raws.append(fact["award_amount"].get("raw"))
     if isinstance(fact.get("contract"), dict) and isinstance(fact["contract"].get("amount"), dict):

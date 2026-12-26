@@ -488,4 +488,148 @@ def test_post_award_sibling_candidate_does_not_regress_project_stage() -> None:
     assert body["stage"] == "awarded"
 
 
+def test_stage_f4_consortium_norm_rebid_quarantine_orphan_org_and_sku() -> None:
+    """Regression ratchet for Stage F4: LAW-04g consortium norm, intervening rebid quarantine, non-empty cluster, lot_total parity, org junk, tiny awards & SKU synonyms."""
+    from miaoqia.domain_intelligence.application.queries import Queries
+    from miaoqia.domain_intelligence.domain.line_activity_policies import NonEmptyClusterActivityPolicy
+    from miaoqia.domain_intelligence.domain.project_ledger_reducer import ReducedProject
+    from miaoqia.runtime_data.quality_common import is_junk_procurement_org
+    from miaoqia.sdk import canon as _canon
+
+    # 1. Consortium uniform consortium_size & sole lead (LAW-04g)
+    raw_cons = [
+        {"line_id": "awl_1", "fact_id": "ntc_01F4CONS1", "source_id": "s", "notice_type": "award", "stage": "award",
+         "lot_key_norm": "1", "winner_name": "中铁二十三局集团有限公司", "consortium_size": 3, "is_lead": True,
+         "winner_role": "winner", "allocation_method": "consortium_pro_rata", "full_lot_award_cny": "3000.00",
+         "pro_rata_amount_cny": "1000.00", "effective_amount_cny": "1000.00", "published_at": "2026-12-01T00:00:00Z"},
+        {"line_id": "awl_2", "fact_id": "ntc_01F4CONS1", "source_id": "s", "notice_type": "award", "stage": "award",
+         "lot_key_norm": "1", "winner_name": "中建港航局集团有限公司", "consortium_size": 3, "is_lead": False,
+         "winner_role": "consortium_member", "allocation_method": "consortium_pro_rata", "full_lot_award_cny": "3000.00",
+         "pro_rata_amount_cny": "1000.00", "effective_amount_cny": "1000.00", "published_at": "2026-12-01T00:00:00Z"},
+        {"line_id": "awl_3", "fact_id": "ntc_01F4CONS1", "source_id": "s", "notice_type": "award", "stage": "award",
+         "lot_key_norm": "1", "winner_name": "机械工业第六设计研究院有限公司", "consortium_size": 1, "is_lead": True,
+         "winner_role": "winner", "allocation_method": "consortium_pro_rata", "full_lot_award_cny": "3000.00",
+         "pro_rata_amount_cny": "1000.00", "effective_amount_cny": "1000.00", "published_at": "2026-12-01T00:00:00Z"},
+    ]
+    red_cons = ReducedProject(
+        cluster_id="pcl_f4_cons",
+        member_fids=["ntc_01F4CONS1"],
+        atomic_basis=["L1"],
+        stage="awarded",
+        budget_cny=None,
+        max_price_cny=None,
+        award_amount_cny=Decimal("3000.00"),
+        lot_statuses={"L1": "awarded"},
+        active_winner_lines=[
+            {"fid": "ntc_01F4CONS1", "lk": "L1", "stage": "award", "wk": "", "wn": "中铁二十三局集团有限公司", "pr": "1000.00", "fl": "3000.00", "am": "consortium_pro_rata", "csz": 3, "lead": True},
+            {"fid": "ntc_01F4CONS1", "lk": "L1", "stage": "award", "wk": "", "wn": "中建港航局集团有限公司", "pr": "1000.00", "fl": "3000.00", "am": "consortium_pro_rata", "csz": 3, "lead": False},
+            {"fid": "ntc_01F4CONS1", "lk": "L1", "stage": "award", "wk": "", "wn": "机械工业第六设计研究院有限公司", "pr": "1000.00", "fl": "3000.00", "am": "consortium_pro_rata", "csz": 1, "lead": True},
+        ],
+        budget_cover=[],
+        max_price_cover=[],
+        award_cover=[(["L1"], "3000.00", "ntc_01F4CONS1")],
+        cell_lot_keys={},
+    )
+    res_cons = apply_reduced_project_to_award_lines(red_cons, raw_cons)
+    assert all(r["consortium_size"] == 3 for r in res_cons)
+    assert sum(1 for r in res_cons if r["is_lead"]) == 1
+    assert next(r for r in res_cons if "第六设计研究院" in r["winner_name"])["winner_role"] == "consortium_member"
+
+    # 2. Intervening rebid candidate + identical title re-award must NOT sum into 2x (p:L1:1 + p:L1:2)
+    aw1 = _inflate_notice_spec({
+        "id": "ntc_01F4XZ00000000000000000001", "source_id": "xuzhou-ggzy", "notice_type": "award",
+        "title": "某市中心医院集团康复医院新院建设项目施工中标结果公告", "published_at": "2026-11-09T02:00:00Z",
+        "award_amount": "276222484.25",
+        "lots": [{"lot_key": "1", "award_amount": "276222484.25", "bid_results": [
+            {"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲建工有限公司"},
+             "consortium_members": [{"name_raw": "乙建筑有限公司"}], "price": "276222484.25"},
+        ]}],
+    })
+    rebid_c = _inflate_notice_spec({
+        "id": "ntc_01F4XZ00000000000000000002", "source_id": "xuzhou-ggzy", "notice_type": "candidate",
+        "title": "某市中心医院集团康复医院新院建设项目施工中标候选人公示第2次", "published_at": "2026-12-15T02:00:00Z",
+        "lots": [{"lot_key": "1", "bid_results": [
+            {"stage": "candidate", "rank": 1, "bidder": {"name_raw": "丙建工有限公司"}},
+        ]}],
+    })
+    aw2 = _inflate_notice_spec({
+        "id": "ntc_01F4XZ00000000000000000003", "source_id": "xuzhou-ggzy", "notice_type": "award",
+        "title": "某市中心医院集团康复医院新院建设项目施工中标结果公告", "published_at": "2026-12-22T02:00:00Z",
+        "award_amount": "275282025.25",
+        "lots": [{"lot_key": "1", "award_amount": "275282025.25", "bid_results": [
+            {"stage": "award", "is_winner": True, "bidder": {"name_raw": "丙建工有限公司"},
+             "consortium_members": [{"name_raw": "丁建筑有限公司"}], "price": "275282025.25"},
+        ]}],
+    })
+    recs_xz = [notice_fact_to_ledger_record(f["id"], f["source_id"], f, observed_at=f["observed_at"]) for f in (aw1, rebid_c, aw2)]
+    red_xz = ProjectLedgerReducer().reduce("pcl_f4_xz", recs_xz)
+    assert red_xz.award_amount_cny == Decimal("275282025.25")
+
+    # 3. NonEmptyClusterActivityPolicy guarantees awarded cluster with empty active_winner_lines keeps >=1 active row
+    red_empty = ReducedProject(
+        cluster_id="pcl_f4_emp",
+        member_fids=["ntc_e1"],
+        atomic_basis=["L1"],
+        stage="awarded",
+        budget_cny=None,
+        max_price_cny=None,
+        award_amount_cny=None,
+        lot_statuses={"L1": "awarded"},
+        active_winner_lines=[],
+        budget_cover=[],
+        max_price_cover=[],
+        award_cover=[],
+        cell_lot_keys={},
+    )
+    rows_emp = [
+        {"line_id": "awl_e1", "fact_id": "ntc_e1", "source_id": "s", "notice_type": "award", "stage": "award",
+         "lot_key_norm": "1", "winner_name": "某设计院有限公司", "published_at": "2026-12-01T00:00:00Z"},
+    ]
+    res_emp = apply_reduced_project_to_award_lines(red_empty, rows_emp)
+    assert any(r["is_project_active"] for r in res_emp)
+    assert NonEmptyClusterActivityPolicy is not None
+
+    # 4. Org junk & hash stripping + genuine agency preservation
+    assert _canon.clean_org_name("#中铁十四局集团有限公司#") == "中铁十四局集团有限公司"
+    assert _canon.clean_org_name("#招标人名称#") == ""
+    assert is_junk_procurement_org("完全响应招标文件")
+    assert is_junk_procurement_org("核心交换机")
+    assert is_junk_procurement_org("文件售价(元)")
+    assert not is_junk_procurement_org("深圳市光明区建筑工务署")
+    assert not is_junk_procurement_org("Elsevier B.V.")
+
+    # 5. Medical taxonomy excludes sterilant / disinfectant from medical_equipment
+    assert "medical_equipment" not in _canon.reconcile_notice_categories(
+        ["medical_equipment"], "某中医院内镜灭菌剂中标(成交)结果公告", procurement_category="goods"
+    )
+
+    # 6. SKU synonym expansion in _build_award_item_where
+    sql_mri, params_mri = Queries._build_award_item_where(query="MRI")
+    assert "q_syn_0" in params_mri and "磁共振" in params_mri["q_syn_0"] and "q_syn_0" in sql_mri
+    sql_nb, params_nb = Queries._build_award_item_where(query="笔记本")
+    assert "q_syn_0" in params_nb and "便携式计算机" in params_nb["q_syn_0"] and "q_syn_0" in sql_nb
+
+    # 7. Non-e-mall < 1000 unit-rate award suppressed vs e-mall small order preserved
+    tiny_non_emall = _inflate_notice_spec({
+        "id": "ntc_01F4TINY1", "source_id": "s", "notice_type": "award",
+        "title": "某市不动产登记档案数字化项目成交公告", "published_at": "2026-12-01T00:00:00Z",
+        "award_amount": "0.48",
+        "lots": [{"lot_key": "1", "award_amount": "0.48", "bid_results": [
+            {"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲公司"}, "price": "0.48", "price_kind": "total"},
+        ]}],
+    })
+    tiny_emall = _inflate_notice_spec({
+        "id": "ntc_01F4TINY2", "source_id": "s", "notice_type": "award",
+        "title": "某单位关于交换机的网上超市采购项目成交公告", "published_at": "2026-12-01T00:00:00Z",
+        "award_amount": "200.00",
+        "lots": [{"lot_key": "1", "award_amount": "200.00", "bid_results": [
+            {"stage": "award", "is_winner": True, "bidder": {"name_raw": "乙公司"}, "price": "200.00", "price_kind": "total"},
+        ]}],
+    })
+    lines_ne = extract_award_lines(tiny_non_emall, source_id="s", cluster_id="pcl_t1")
+    assert all(r["effective_amount_cny"] is None for r in lines_ne)
+    lines_em = extract_award_lines(tiny_emall, source_id="s", cluster_id="pcl_t2")
+    assert lines_em[0]["effective_amount_cny"] == Decimal("200.00")
+
+
 

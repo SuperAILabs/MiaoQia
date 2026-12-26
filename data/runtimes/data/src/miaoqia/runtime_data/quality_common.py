@@ -31,7 +31,6 @@ from miaoqia.sdk.canon import (
     clean_org_name,
     is_bare_generic_org_suffix,
     is_junk_org,
-    is_valid_org,
     to_halfwidth_ascii,
 )
 
@@ -138,7 +137,7 @@ def is_junk_procurement_org(raw: str | None) -> bool:
     if not isinstance(raw, str) or not raw.strip():
         return True
     s = raw.strip()
-    return bool(is_junk_org(s) or is_bare_generic_org_suffix(s) or not is_valid_org(s) or HEADER_OR_EXPERT_NOISE_RE.match(s))
+    return bool(is_junk_org(s) or is_bare_generic_org_suffix(s) or HEADER_OR_EXPERT_NOISE_RE.match(s))
 
 
 def check_org_list_hygiene(items: Iterable[str]) -> list[str]:
