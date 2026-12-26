@@ -281,6 +281,8 @@ def recompute_cluster_award_lines(
     is_leads: list[bool] = []
     w_roles: list[str | None] = []
     lot_amts: list[object] = []
+    budgets: list[object] = []
+    max_prices: list[object] = []
     for upd in resolved:
         orig = by_lid[upd["line_id"]]
         new_lk = str(upd.get("lot_key_norm") or "1")[:256]
@@ -296,6 +298,8 @@ def recompute_cluster_award_lines(
         new_lead = bool(upd.get("is_lead"))
         new_wrole = upd.get("winner_role")
         new_la = upd.get("lot_amount_cny")
+        new_bud = upd.get("budget_cny")
+        new_mp = upd.get("max_price_cny")
         if (
             str(orig.get("lot_key_norm") or "1") != new_lk
             or bool(orig["is_content_dup"]) != bool(upd["is_content_dup"])
@@ -316,6 +320,8 @@ def recompute_cluster_award_lines(
             or bool(orig.get("is_lead")) != new_lead
             or orig.get("winner_role") != new_wrole
             or orig.get("lot_amount_cny") != new_la
+            or orig.get("budget_cny") != new_bud
+            or orig.get("max_price_cny") != new_mp
         ):
             lids.append(str(upd["line_id"]))
             lks.append(new_lk)
@@ -337,6 +343,8 @@ def recompute_cluster_award_lines(
             is_leads.append(new_lead)
             w_roles.append(new_wrole)
             lot_amts.append(new_la)
+            budgets.append(new_bud)
+            max_prices.append(new_mp)
 
     if lids:
         conn.execute(
@@ -349,6 +357,8 @@ def recompute_cluster_award_lines(
                     is_budget_active = u.ba,
                     superseded_by_line_id = u.sup_by,
                     superseded_reason = u.sup_reason,
+                    budget_cny = u.budget_cny,
+                    max_price_cny = u.max_price_cny,
                     lot_amount_cny = COALESCE(u.lot_amt, t.lot_amount_cny),
                     full_lot_award_cny = u.full_lot,
                     pro_rata_amount_cny = u.pro_rata,
@@ -382,8 +392,10 @@ def recompute_cluster_award_lines(
                     CAST(:cszs AS integer[]),
                     CAST(:is_leads AS boolean[]),
                     CAST(:w_roles AS text[]),
-                    CAST(:lot_amts AS numeric[])
-                ) AS u(lid, lot_key_norm, is_dup, sa, pa, ba, sup_by, sup_reason, full_lot, pro_rata, eff_amt, alloc_method, attr_scope, rule_ver, w_uscc, w_oid, csz, is_lead, w_role, lot_amt)
+                    CAST(:lot_amts AS numeric[]),
+                    CAST(:budgets AS numeric[]),
+                    CAST(:max_prices AS numeric[])
+                ) AS u(lid, lot_key_norm, is_dup, sa, pa, ba, sup_by, sup_reason, full_lot, pro_rata, eff_amt, alloc_method, attr_scope, rule_ver, w_uscc, w_oid, csz, is_lead, w_role, lot_amt, budget_cny, max_price_cny)
                 WHERE t.line_id = u.lid
             """),
             {
@@ -407,6 +419,8 @@ def recompute_cluster_award_lines(
                 "is_leads": is_leads,
                 "w_roles": w_roles,
                 "lot_amts": lot_amts,
+                "budgets": budgets,
+                "max_prices": max_prices,
             },
         )
 
