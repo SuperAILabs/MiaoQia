@@ -140,6 +140,7 @@ NOT_RESULT = re.compile(
     r"(?:更正|澄清|变更|补充|补遗|答疑|延期|修改|终止|中止|废标|流标|失败|取消|验收|合同|资格(?:预审|后审|审查))(?:结果)?(?:公告|公示|通知|函)"
     r"|(?:中标|成交|结果|候选人|候选供应商|入围)(?:更正|澄清|变更|补充|补遗|答疑|延期|修改|终止|中止|废标|流标|取消)(?:公告|公示|通知|函)?"
     r"|入围(?:公开)?(?:招标|采购|遴选|比选|磋商|谈判|询价|询比)公告"
+    r"|未(?:入围|中标|成交)|否决投标|被否决|无效(?:投标|标)|不合格投标|资格审查未通过|评审未通过"
     r"|采购意向|招标计划(?:公开|公告|公示)?"
 )   # 结果的更正与其他阶段由各自解析器处理
 BODY_CANDIDATE_HEAD = re.compile(
@@ -1353,15 +1354,16 @@ class ResultNoticeExtractor:
             if (money := self._money(ctx, price_span)) is not None:
                 result["price"] = money
                 is_unit = is_unit_rate_price(u.text, end_pos=m.end(3)) or is_reagent_sub_1k_unit_price(money, f"{title_hint} {u.text}")
+                is_annual = bool(m.group(2)) or any(cue in u.text[max(0, m.start(3) - 8) : m.end(3) + 6] for cue in ("/年", "每年", "年度报价", "年费", "年度服务费"))
                 kind_span = u.span(m.start(2), m.end(2)) if m.group(2) else price_span
-                if m.group(2):
+                if is_annual:
                     result["price_kind"] = "annual_unit_sum"
                 elif is_unit:
                     result["price_kind"] = "unit"
                 else:
                     result["price_kind"] = "total"
                 result["price_kind_prov"] = ctx.prov(kind_span, 0.95)
-                unit_sum = unit_sum or bool(m.group(2))
+                unit_sum = unit_sum or is_annual
             results.append(result)
         for u in doc.units():
             if (m := re.search(r"中标签约价[：:][^\n]*", u.text)):

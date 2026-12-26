@@ -596,7 +596,7 @@ _SENTENCE_ENTITY_MARKERS = (
 )
 _SENTENCE_TAIL_TOKENS = (
     "联合体投标", "参加", "参与", "负责", "承建", "组织", "进行", "组成",
-    "的招标", "的采购", "的施工", "招标", "投标", "中标", "成交", "报价",
+    "的招标", "的采购", "的施工", "招标", "投标", "中标", "成交", "报价", "对项目",
 )
 _SENTENCE_LONG_TOKENS = (
     "的招标", "的采购", "的施工", "联合体投标", "参加投标", "参与投标", "组成的", "关于", "以及",
@@ -1035,9 +1035,12 @@ def expand_org_query(raw: str | None) -> tuple[list[str], list[str]]:
         return list(exp), list(exc)
     expanded = expand_org_aliases(raw)
     if _is_full_legal_entity_name(surface) and len(expanded) > 1:
+        is_hospital_query = surface.endswith("医院")
         filtered = [
             a for a in expanded
-            if strip_cjk_inner_spaces(a).lower() == key or _is_full_legal_entity_name(a)
+            if strip_cjk_inner_spaces(a).lower() == key
+            or _is_full_legal_entity_name(a)
+            or (is_hospital_query and len(strip_cjk_inner_spaces(a)) >= 3 and strip_cjk_inner_spaces(a).endswith("院"))
         ]
         if filtered:
             return filtered, []

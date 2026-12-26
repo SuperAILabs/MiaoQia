@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from miaoqia.sdk import Document
+from miaoqia.sdk import canon as _canon
 from miaoqia.sdk.document import Span
 
 EDITION = r"(?:[(（](?:第\S{1,3}次|二次|三次|重新招标|重招|预采购(?:项目)?|(?:采购包|包|标段)[A-Za-z0-9、,，-]+|[A-Za-z0-9]+包|[一二三四五六七八九十\d]+)[)）]|\[\d{4}\]|\[(?:不见面开标|电子标|电子化|重新招标|二次|三次)\]|【(?:不见面开标|电子标|电子化|重新招标|二次|三次|预采购)】)*"
@@ -96,6 +97,8 @@ def classify_title_text(raw_title: str) -> TitleKind | None:
     if INTENT_TITLE.search(title):
         return "intent"
     if OTHER_TITLE.search(title):
+        return "other"
+    if _canon.is_non_award_rejection_title(title):
         return "other"
     if FULL_TENDER_TITLE.fullmatch(title) and not NOT_TENDER.search(title):
         return "tender"

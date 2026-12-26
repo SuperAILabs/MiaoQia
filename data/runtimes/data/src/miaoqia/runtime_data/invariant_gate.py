@@ -5150,31 +5150,46 @@ def check_conservation_laws(
         conn.execute(text("SET TRANSACTION READ ONLY"))
 
         # LAW-01: Cross-lot (cluster_id, winner_key) simultaneous is_project_active in award AND contract
-        # (matching exact amount or overlapping lot_key_norm -> contract must suppress award).
+        # (matching winner via org_id OR lower(btrim(name)) on overlapping lot_key_norm or matching amount/full_lot_award_cny,
+        # OR same (cluster_id, lot_key_norm) with matching full_lot_award_cny to catch consortium member-vs-lead overlaps).
         law01_rows = conn.execute(
             text("""
                 WITH active_aw AS (
                     SELECT cluster_id, fact_id, lot_key_norm, stage,
-                           COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk,
-                           COALESCE(pro_rata_amount_cny, effective_amount_cny) AS amt
+                           COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk_oid,
+                           lower(btrim(COALESCE(winner_name, ''))) AS wk_name,
+                           COALESCE(pro_rata_amount_cny, effective_amount_cny) AS amt,
+                           full_lot_award_cny AS full_amt
                     FROM dom_award_lines
                     WHERE is_project_active = true
                       AND NOT is_content_dup
                       AND stage IN ('award', 'contract')
-                      AND COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name)), '') <> ''
                 )
-                SELECT a.cluster_id, a.wk, a.lot_key_norm AS aw_lot, c.lot_key_norm AS ctr_lot,
-                       a.amt AS aw_amt, c.amt AS ctr_amt
+                SELECT DISTINCT a.cluster_id, a.wk_oid AS wk, a.lot_key_norm AS aw_lot, c.lot_key_norm AS ctr_lot,
+                       a.amt AS aw_amt, c.amt AS ctr_amt, a.full_amt AS aw_full_amt, c.full_amt AS ctr_full_amt
                 FROM active_aw a
                 JOIN active_aw c
                   ON c.cluster_id = a.cluster_id
-                 AND c.wk = a.wk
                  AND a.stage = 'award'
                  AND c.stage = 'contract'
                  AND (
-                     a.lot_key_norm = c.lot_key_norm
-                     OR (a.amt IS NOT NULL AND c.amt IS NOT NULL AND a.amt > 0 AND c.amt > 0
-                         AND abs(a.amt - c.amt) <= greatest(1.0, greatest(a.amt, c.amt) * 0.005))
+                     (
+                         ((a.wk_oid <> '' AND a.wk_oid = c.wk_oid) OR (a.wk_name <> '' AND a.wk_name = c.wk_name))
+                         AND (
+                             a.lot_key_norm = c.lot_key_norm
+                             OR (a.amt IS NOT NULL AND c.amt IS NOT NULL AND a.amt > 0 AND c.amt > 0
+                                 AND abs(a.amt - c.amt) <= greatest(1.0, greatest(a.amt, c.amt) * 0.005))
+                             OR (a.full_amt IS NOT NULL AND c.amt IS NOT NULL AND a.full_amt > 0 AND c.amt > 0
+                                 AND abs(a.full_amt - c.amt) <= greatest(1.0, greatest(a.full_amt, c.amt) * 0.005))
+                             OR (a.full_amt IS NOT NULL AND c.full_amt IS NOT NULL AND a.full_amt > 0 AND c.full_amt > 0
+                                 AND abs(a.full_amt - c.full_amt) <= greatest(1.0, greatest(a.full_amt, c.full_amt) * 0.005))
+                         )
+                     )
+                     OR (
+                         a.lot_key_norm = c.lot_key_norm
+                         AND a.full_amt IS NOT NULL AND c.full_amt IS NOT NULL AND a.full_amt > 0 AND c.full_amt > 0
+                         AND abs(a.full_amt - c.full_amt) <= greatest(1.0, greatest(a.full_amt, c.full_amt) * 0.005)
+                     )
                  )
                 LIMIT 20
             """)
@@ -5184,26 +5199,43 @@ def check_conservation_laws(
                 text("""
                     WITH active_aw AS (
                         SELECT cluster_id, fact_id, lot_key_norm, stage,
-                               COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk,
-                               COALESCE(pro_rata_amount_cny, effective_amount_cny) AS amt
+                               COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk_oid,
+                               lower(btrim(COALESCE(winner_name, ''))) AS wk_name,
+                               COALESCE(pro_rata_amount_cny, effective_amount_cny) AS amt,
+                               full_lot_award_cny AS full_amt
                         FROM dom_award_lines
                         WHERE is_project_active = true
                           AND NOT is_content_dup
                           AND stage IN ('award', 'contract')
-                          AND COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name)), '') <> ''
                     )
                     SELECT count(*)::int
-                    FROM active_aw a
-                    JOIN active_aw c
-                      ON c.cluster_id = a.cluster_id
-                     AND c.wk = a.wk
-                     AND a.stage = 'award'
-                     AND c.stage = 'contract'
-                     AND (
-                         a.lot_key_norm = c.lot_key_norm
-                         OR (a.amt IS NOT NULL AND c.amt IS NOT NULL AND a.amt > 0 AND c.amt > 0
-                             AND abs(a.amt - c.amt) <= greatest(1.0, greatest(a.amt, c.amt) * 0.005))
-                     )
+                    FROM (
+                        SELECT DISTINCT a.cluster_id, a.fact_id, a.lot_key_norm, c.fact_id AS cfid, c.lot_key_norm AS clot
+                        FROM active_aw a
+                        JOIN active_aw c
+                          ON c.cluster_id = a.cluster_id
+                         AND a.stage = 'award'
+                         AND c.stage = 'contract'
+                         AND (
+                             (
+                                 ((a.wk_oid <> '' AND a.wk_oid = c.wk_oid) OR (a.wk_name <> '' AND a.wk_name = c.wk_name))
+                                 AND (
+                                     a.lot_key_norm = c.lot_key_norm
+                                     OR (a.amt IS NOT NULL AND c.amt IS NOT NULL AND a.amt > 0 AND c.amt > 0
+                                         AND abs(a.amt - c.amt) <= greatest(1.0, greatest(a.amt, c.amt) * 0.005))
+                                     OR (a.full_amt IS NOT NULL AND c.amt IS NOT NULL AND a.full_amt > 0 AND c.amt > 0
+                                         AND abs(a.full_amt - c.amt) <= greatest(1.0, greatest(a.full_amt, c.amt) * 0.005))
+                                     OR (a.full_amt IS NOT NULL AND c.full_amt IS NOT NULL AND a.full_amt > 0 AND c.full_amt > 0
+                                         AND abs(a.full_amt - c.full_amt) <= greatest(1.0, greatest(a.full_amt, c.full_amt) * 0.005))
+                                 )
+                             )
+                             OR (
+                                 a.lot_key_norm = c.lot_key_norm
+                                 AND a.full_amt IS NOT NULL AND c.full_amt IS NOT NULL AND a.full_amt > 0 AND c.full_amt > 0
+                                 AND abs(a.full_amt - c.full_amt) <= greatest(1.0, greatest(a.full_amt, c.full_amt) * 0.005)
+                             )
+                         )
+                    ) t
                 """)
             ).scalar_one()
         )
@@ -5214,43 +5246,54 @@ def check_conservation_laws(
                 text("""
                     WITH aw AS (
                         SELECT cluster_id, fact_id, lot_key_norm,
-                               COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk,
+                               COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name))) AS wk_oid,
+                               lower(btrim(COALESCE(winner_name, ''))) AS wk_name,
                                COALESCE(pro_rata_amount_cny, effective_amount_cny) AS amt
                         FROM dom_award_lines
                         WHERE is_project_active = true
                           AND NOT is_content_dup
                           AND stage = 'award'
                           AND COALESCE(pro_rata_amount_cny, effective_amount_cny) > 0
-                          AND COALESCE(NULLIF(winner_org_id, ''), lower(btrim(winner_name)), '') <> ''
                     )
                     SELECT count(*)::int
-                    FROM aw a
-                    JOIN aw b
-                      ON b.cluster_id = a.cluster_id
-                     AND b.wk = a.wk
-                     AND a.fact_id <> b.fact_id
-                     AND (a.fact_id, a.lot_key_norm) < (b.fact_id, b.lot_key_norm)
-                     AND (
-                         a.lot_key_norm = b.lot_key_norm
-                         OR abs(a.amt - b.amt) <= 1.0
-                     )
+                    FROM (
+                        SELECT DISTINCT a.cluster_id, a.fact_id, a.lot_key_norm, b.fact_id AS bfid, b.lot_key_norm AS blot
+                        FROM aw a
+                        JOIN aw b
+                          ON b.cluster_id = a.cluster_id
+                         AND a.fact_id <> b.fact_id
+                         AND (a.fact_id, a.lot_key_norm) < (b.fact_id, b.lot_key_norm)
+                         AND (
+                             (a.wk_oid <> '' AND a.wk_oid = b.wk_oid)
+                             OR (a.wk_name <> '' AND a.wk_name = b.wk_name)
+                         )
+                         AND (
+                             a.lot_key_norm = b.lot_key_norm
+                             OR abs(a.amt - b.amt) <= greatest(1.0, greatest(a.amt, b.amt) * 0.005)
+                         )
+                    ) t
                 """)
             ).scalar_one()
         )
 
-        # LAW-03: Zero '%::w:%' synthetic lot_key_norm in active dom_award_lines.
+        # LAW-03: Zero winner-encoded synthetic lot_key_norm ('::w:', 'A:L*:(name|uscc):', 'u:(name|uscc):') in active dom_award_lines.
         law03_cnt = int(
             conn.execute(
                 text("""
                     SELECT count(*)::int
                     FROM dom_award_lines
                     WHERE (is_project_active = true OR is_stage_active = true)
-                      AND lot_key_norm LIKE '%::w:%'
+                      AND (
+                          lot_key_norm LIKE '%::w:%'
+                          OR lot_key_norm ~ '^A:L[0-9]+:(name|uscc):'
+                          OR lot_key_norm ~ '^u:(name|uscc):'
+                      )
                 """)
             ).scalar_one()
         )
 
-        # LAW-04: Intra-(fact_id, lot_key_norm) conservation (4a pro_rata <= 1.05*full_lot, 4b single allocation_method, 4c unique winner, 4d consortium missing_lead).
+        # LAW-04: Intra-(fact_id, lot_key_norm) conservation (4a pro_rata <= 1.05*full_lot, 4b single allocation_method,
+        # 4c unique winner, 4d consortium missing_lead, 4e active unallocated with >0 CNY, 4f full_lot_award_cny < 0.95*lot_amount_cny).
         law04_row = conn.execute(
             text("""
                 WITH active_flk AS (
@@ -5293,7 +5336,16 @@ def check_conservation_laws(
                     (SELECT count(*)::int FROM grp WHERE max_fl > 0 AND sum_pr > max_fl * 1.05) AS over_fl,
                     (SELECT count(*)::int FROM grp WHERE am_cnt > 1) AS multi_am,
                     (SELECT count(*)::int FROM dup_w) AS dup_winner,
-                    (SELECT count(*)::int FROM missing_lead_grp) AS missing_lead
+                    (SELECT count(*)::int FROM missing_lead_grp) AS missing_lead,
+                    (SELECT count(*)::int FROM dom_award_lines
+                     WHERE is_project_active = true AND NOT is_content_dup
+                       AND allocation_method = 'unallocated'
+                       AND COALESCE(effective_amount_cny, 0) > 0) AS active_unallocated_priced,
+                    (SELECT count(*)::int FROM dom_award_lines
+                     WHERE is_project_active = true AND NOT is_content_dup
+                       AND stage IN ('award', 'contract')
+                       AND lot_amount_cny > 0 AND full_lot_award_cny > 0
+                       AND full_lot_award_cny < lot_amount_cny * 0.95) AS full_lot_lt_lot_amt
             """)
         ).mappings().one()
         law04_cnt = (
@@ -5301,11 +5353,14 @@ def check_conservation_laws(
             + int(law04_row["multi_am"])
             + int(law04_row["dup_winner"])
             + int(law04_row["missing_lead"])
+            + int(law04_row["active_unallocated_priced"])
+            + int(law04_row["full_lot_lt_lot_amt"])
         )
 
-        # LAW-05: Monotonic stage lattice — (5a) no member_count >= 2 cluster stuck at 'announced' with active award/contract
-        # without a strictly later tender/re-tender/failure/termination notice;
-        # (5b) no active pp_* in ('announced','amended','intent','failed','terminated') carrying award_amount > 0.
+        # LAW-05: Monotonic stage lattice — (5a) no member_count >= 2 cluster stuck at 'announced'/'candidate_published'
+        # with active non-rejection award/contract without a strictly later tender/re-tender/failure/termination notice;
+        # (5b) no active pp_* in ('announced','amended','intent','failed','terminated') carrying award_amount > 0;
+        # (5c) no active award/contract line on a pure non-award rejection notice (未入围/未中标/未成交/否决投标).
         law05_row = conn.execute(
             text("""
                 WITH stuck AS (
@@ -5313,8 +5368,9 @@ def check_conservation_laws(
                            max(a.published_at) AS max_aw_pub
                     FROM dom_project_clusters c
                     JOIN dom_award_lines a ON a.cluster_id = c.cluster_id
+                    JOIN dom_proc_notices_current cur ON cur.fact_id = a.fact_id
                     WHERE c.member_count >= 2
-                      AND c.cluster_stage = 'announced'
+                      AND c.cluster_stage IN ('announced', 'candidate_published')
                       AND a.is_project_active = true
                       AND NOT a.is_content_dup
                       AND a.stage IN ('award', 'contract')
@@ -5322,6 +5378,7 @@ def check_conservation_laws(
                           COALESCE(a.pro_rata_amount_cny, a.effective_amount_cny) > 0
                           OR COALESCE(NULLIF(a.winner_name, ''), '') <> ''
                       )
+                      AND COALESCE(cur.title, '') !~ '(未入围|未中标|未成交|否决投标|废标|流标)'
                     GROUP BY c.cluster_id
                 ),
                 stuck_unreopened AS (
@@ -5350,14 +5407,29 @@ def check_conservation_laws(
                       AND pv.content->>'stage' IN ('announced', 'amended', 'intent', 'failed', 'terminated')
                       AND COALESCE(pv.content->'award_amount'->>'value', '') ~ '^[0-9]+(\\.[0-9]+)?$'
                       AND (pv.content->'award_amount'->>'value')::numeric > 0
+                ),
+                non_award_rej AS (
+                    SELECT count(*)::int AS cnt
+                    FROM dom_award_lines a
+                    JOIN dom_proc_notices_current cur ON cur.fact_id = a.fact_id
+                    WHERE a.is_project_active = true
+                      AND NOT a.is_content_dup
+                      AND a.stage IN ('award', 'contract')
+                      AND COALESCE(cur.title, '') ~ '(未入围|未中标|未成交|否决投标)'
+                      AND COALESCE(cur.title, '') !~ '(中标.*及未中标|入围.*及未入围|成交.*及未成交)'
                 )
                 SELECT
                     (SELECT count(*)::int FROM stuck_unreopened) AS stuck_announced,
-                    (SELECT count(*)::int FROM pp_open_aw) AS pp_open_or_terminal_with_award
+                    (SELECT count(*)::int FROM pp_open_aw) AS pp_open_or_terminal_with_award,
+                    (SELECT cnt FROM non_award_rej) AS non_award_rejection_active
             """),
             {"excl": excl},
         ).mappings().one()
-        law05_cnt = int(law05_row["stuck_announced"]) + int(law05_row["pp_open_or_terminal_with_award"])
+        law05_cnt = (
+            int(law05_row["stuck_announced"])
+            + int(law05_row["pp_open_or_terminal_with_award"])
+            + int(law05_row["non_award_rejection_active"])
+        )
 
         # LAW-06: Statutory tender code non-collision — no cluster merging >=2 distinct HE code_base_norm
         # not justified by a per-(cluster, c1, c2) witness (orig_ref_code, body_sha256, wrapper-XOR subject,

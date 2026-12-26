@@ -2598,8 +2598,10 @@ class Queries:
                             al.fact_id,
                             al.winner_role,
                             al.consortium_size,
+                            al.allocation_method,
                             al.full_lot_award_cny,
                             al.pro_rata_amount_cny,
+                            al.effective_amount_cny,
                             al.region_code,
                             al.categories,
                             al.stage_rank,
@@ -2676,7 +2678,12 @@ class Queries:
                             count(DISTINCT ckey) FILTER (WHERE winner_role = 'supplier')::bigint AS supplier_count,
                             count(DISTINCT ckey) FILTER (WHERE winner_role = 'consortium_member')::bigint AS cons_cluster_count,
                             count(DISTINCT ckey) FILTER (WHERE winner_role IN ('winner', 'consortium_member'))::bigint AS winner_cluster_count,
-                            COALESCE(sum(full_lot_award_cny) FILTER (WHERE consortium_size = 1), 0) AS solo_award_cny,
+                            COALESCE(sum(
+                                CASE WHEN allocation_method = 'equal_split'
+                                     THEN COALESCE(pro_rata_amount_cny, effective_amount_cny, full_lot_award_cny)
+                                     ELSE full_lot_award_cny
+                                END
+                            ) FILTER (WHERE consortium_size = 1), 0) AS solo_award_cny,
                             COALESCE(sum(full_lot_award_cny) FILTER (WHERE consortium_size > 1), 0) AS consortium_award_cny,
                             COALESCE(sum(pro_rata_amount_cny) FILTER (WHERE consortium_size > 1), 0) AS consortium_award_pro_rata_cny
                         FROM won_lots
@@ -2941,10 +2948,15 @@ class Queries:
                               AND al.source_id = ANY(:sources)
                               {cut_where}
                               AND NOT EXISTS (
-                                  SELECT 1 FROM dom_award_brand_lines self_abl WHERE self_abl.fact_id = al.fact_id
+                                  SELECT 1 FROM dom_award_brand_lines self_abl
+                                  WHERE self_abl.fact_id = al.fact_id
+                                    AND self_abl.lot_key_norm = al.lot_key_norm
                               )
                               AND NOT EXISTS (
-                                  SELECT 1 FROM dom_award_lines peer WHERE peer.fact_id = al.fact_id AND cardinality(peer.brands) > 0
+                                  SELECT 1 FROM dom_award_lines peer
+                                  WHERE peer.fact_id = al.fact_id
+                                    AND peer.lot_key_norm = al.lot_key_norm
+                                    AND cardinality(peer.brands) > 0
                               )
                               AND NOT EXISTS (
                                   SELECT 1 FROM dom_award_lines lw
@@ -2963,11 +2975,25 @@ class Queries:
                             tb.fact_id AS tender_fact_id,
                             w.categories
                         FROM won_no_brand w
-                        JOIN dom_award_brand_lines tb
+                        JOIN (
+                            SELECT abl.cluster_id, abl.fact_id, abl.lot_key_norm, abl.brand,
+                                   abl.brand_evidence_ref, abl.published_at, abl.fact_version, abl.source_id
+                            FROM dom_award_brand_lines abl
+                            WHERE abl.stage IN ('tender', 'candidate', 'award', 'contract')
+                              AND (abl.is_stage_active = true OR abl.is_project_active = true)
+                              AND abl.source_id = ANY(:sources)
+                            UNION ALL
+                            SELECT q.cluster_id, q.fact_id, q.lot_key_norm, q.brand_canonical AS brand,
+                                   COALESCE(q.brand_evidence_ref, q.item_evidence_ref) AS brand_evidence_ref,
+                                   q.published_at, q.fact_version, q.source_id
+                            FROM dom_award_item_quotes q
+                            WHERE q.brand_canonical IS NOT NULL AND q.brand_canonical <> ''
+                              AND q.is_project_active = true
+                              AND NOT q.is_content_dup
+                              AND q.source_id = ANY(:sources)
+                        ) tb
                           ON tb.cluster_id = w.cluster_id
-                         AND tb.stage = 'tender'
-                         AND tb.is_stage_active = true
-                         AND tb.source_id = ANY(:sources)
+                         AND tb.fact_id <> w.fact_id
                          AND (w.is_single_winner_notice OR (w.lot_key_norm IS NOT NULL AND tb.lot_key_norm = w.lot_key_norm))
                         {tb_cut_join}
                         {tb_cut_where}
@@ -3240,6 +3266,9 @@ class Queries:
         uscc_ev: str | None = None
         channel_source_latest: dict[str, datetime] = {}
 
+        has_won = False
+        has_procured = False
+        has_brands = False
         with self.database.tx(deadline=deadline) as conn:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             if oids and srcs:
@@ -3250,21 +3279,27 @@ class Queries:
                     text(f"""
                         WITH matched AS (
                             SELECT al.fact_id, al.fact_version, al.winner_uscc, al.buyer_uscc,
-                                   al.winner_evidence_ref, al.observed_at
+                                   al.winner_evidence_ref, al.observed_at,
+                                   'won' AS m_kind,
+                                   (cardinality(al.brands) > 0) AS m_has_brand
                             FROM dom_award_lines al
                             WHERE al.winner_org_id = ANY(CAST(:oids AS text[]))
                               AND al.source_id = ANY(:sources)
                               AND al.superseded_reason IS DISTINCT FROM 'source_excluded'
                             UNION ALL
                             SELECT al.fact_id, al.fact_version, al.winner_uscc, al.buyer_uscc,
-                                   al.winner_evidence_ref, al.observed_at
+                                   al.winner_evidence_ref, al.observed_at,
+                                   'procured' AS m_kind,
+                                   false AS m_has_brand
                             FROM dom_award_lines al
                             WHERE al.buyer_org_id = ANY(CAST(:oids AS text[]))
                               AND al.source_id = ANY(:sources)
                               AND al.superseded_reason IS DISTINCT FROM 'source_excluded'
                             UNION ALL
                             SELECT al.fact_id, al.fact_version, al.winner_uscc, al.buyer_uscc,
-                                   al.winner_evidence_ref, al.observed_at
+                                   al.winner_evidence_ref, al.observed_at,
+                                   'procured' AS m_kind,
+                                   false AS m_has_brand
                             FROM dom_award_lines al
                             WHERE al.buyer_org_ids && CAST(:oids AS text[])
                               AND NOT (COALESCE(al.buyer_org_id, '') = ANY(CAST(:oids AS text[])))
@@ -3273,7 +3308,7 @@ class Queries:
                         ),
                         filtered AS (
                             SELECT m.fact_id, m.fact_version, m.winner_uscc, m.buyer_uscc,
-                                   m.winner_evidence_ref, m.observed_at, dv.recorded_at
+                                   m.winner_evidence_ref, m.observed_at, m.m_kind, m.m_has_brand, dv.recorded_at
                             FROM matched m
                             JOIN dom_fact_versions dv
                               ON dv.fact_id = m.fact_id AND dv.version = m.fact_version
@@ -3291,6 +3326,16 @@ class Queries:
                         )
                         SELECT
                             (SELECT count(*)::bigint FROM filtered) AS row_cnt,
+                            (SELECT bool_or(m_kind = 'won') FROM filtered) AS has_won,
+                            (SELECT bool_or(m_kind = 'procured') FROM filtered) AS has_procured,
+                            (SELECT bool_or(m_has_brand) FROM filtered) AS has_direct_brand,
+                            (SELECT EXISTS(
+                                SELECT 1 FROM dom_award_brand_lines abl
+                                WHERE abl.winner_org_ids && CAST(:oids AS text[])
+                                  AND abl.is_project_active = true
+                                  AND (abl.stage IN ('award', 'contract') OR abl.notice_type = 'single_source')
+                                  AND abl.source_id = ANY(:sources)
+                            )) AS has_abl_brand,
                             (SELECT max(recorded_at) FROM filtered) AS latest_recorded_at,
                             (SELECT winner_evidence_ref FROM uscc_cand) AS uscc_winner_ev,
                             (SELECT content FROM uscc_cand) AS uscc_content
@@ -3298,6 +3343,9 @@ class Queries:
                     q_params,
                 ).mappings().one()
                 has_direct_rows = int(row["row_cnt"] or 0) > 0
+                has_won = bool(row["has_won"])
+                has_procured = bool(row["has_procured"])
+                has_brands = bool(row["has_direct_brand"] or row["has_abl_brand"])
                 latest_recorded_at = row["latest_recorded_at"]
                 if clean_uscc:
                     content = row["uscc_content"] if isinstance(row["uscc_content"], dict) else None
@@ -3340,6 +3388,7 @@ class Queries:
         for sid, dt in channel_source_latest.items():
             if sid in allowed_sources:
                 has_rows = True
+                has_brands = True
                 if latest_recorded_at is None or dt > latest_recorded_at:
                     latest_recorded_at = dt
 
@@ -3348,6 +3397,11 @@ class Queries:
             "latest_recorded_at": latest_recorded_at,
             "uscc_evidence_ref": uscc_ev,
             "channel_source_latest": channel_source_latest,
+            "section_availability": {
+                "won_history": "available" if has_won else "empty",
+                "procured_history": "available" if has_procured else "empty",
+                "supplied_brands": "available" if has_brands else "empty",
+            },
         }
 
     def org_later_count_from_award_lines(
@@ -4212,10 +4266,10 @@ class Queries:
                         SELECT DISTINCT ON (
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
-                            q.unit_price_unit_norm
+                            q.unit_price_unit_norm,
+                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), '')
                         )
                             q.*
                         FROM dom_award_item_quotes q
@@ -4224,10 +4278,10 @@ class Queries:
                         ORDER BY
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,
+                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
                             CASE q.quote_source
                                 WHEN 'boq_attachment' THEN 0
                                 WHEN 'contract_item' THEN 1
@@ -4284,10 +4338,10 @@ class Queries:
                         SELECT DISTINCT ON (
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
-                            q.unit_price_unit_norm
+                            q.unit_price_unit_norm,
+                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), '')
                         )
                             q.quote_source
                         FROM dom_award_item_quotes q
@@ -4296,10 +4350,10 @@ class Queries:
                         ORDER BY
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,
+                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
                             CASE q.quote_source
                                 WHEN 'boq_attachment' THEN 0
                                 WHEN 'contract_item' THEN 1
@@ -4324,10 +4378,10 @@ class Queries:
                         SELECT DISTINCT ON (
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
-                            q.unit_price_unit_norm
+                            q.unit_price_unit_norm,
+                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), '')
                         )
                             q.unit_price_unit_norm
                         FROM dom_award_item_quotes q
@@ -4336,10 +4390,10 @@ class Queries:
                         ORDER BY
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,
+                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
                             CASE q.quote_source
                                 WHEN 'boq_attachment' THEN 0
                                 WHEN 'contract_item' THEN 1
@@ -4364,10 +4418,10 @@ class Queries:
                         SELECT DISTINCT ON (
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
-                            q.unit_price_unit_norm
+                            q.unit_price_unit_norm,
+                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), '')
                         )
                             q.brand_canonical,
                             q.model_norm,
@@ -4393,10 +4447,10 @@ class Queries:
                         ORDER BY
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,
+                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
                             CASE q.quote_source
                                 WHEN 'boq_attachment' THEN 0
                                 WHEN 'contract_item' THEN 1
@@ -4459,10 +4513,10 @@ class Queries:
                         SELECT DISTINCT ON (
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
-                            q.unit_price_unit_norm
+                            q.unit_price_unit_norm,
+                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), '')
                         )
                             q.*
                         FROM dom_award_item_quotes q
@@ -4471,10 +4525,10 @@ class Queries:
                         ORDER BY
                             COALESCE(q.project_id, q.cluster_id, q.fact_id),
                             q.lot_key_norm,
-                            COALESCE(NULLIF(lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(q.winner_org_id, ''), ''),
                             CASE WHEN q.model_norm IS NOT NULL AND q.model_norm <> '' THEN COALESCE(lower(q.brand_canonical), '') ELSE q.item_name_norm END,
                             COALESCE(q.model_norm, ''),
                             q.unit_price_unit_norm,
+                            COALESCE(NULLIF(q.winner_org_id, ''), lower(regexp_replace(COALESCE(q.winner_name, ''), '\\s+', '', 'g')), ''),
                             CASE q.quote_source
                                 WHEN 'boq_attachment' THEN 0
                                 WHEN 'contract_item' THEN 1

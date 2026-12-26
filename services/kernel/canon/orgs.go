@@ -638,7 +638,7 @@ var (
 	}
 	sentenceTailTokens = []string{
 		"联合体投标", "参加", "参与", "负责", "承建", "组织", "进行", "组成",
-		"的招标", "的采购", "的施工", "招标", "投标", "中标", "成交", "报价",
+		"的招标", "的采购", "的施工", "招标", "投标", "中标", "成交", "报价", "对项目",
 	}
 	sentenceLongTokens = []string{
 		"的招标", "的采购", "的施工", "联合体投标", "参加投标", "参与投标", "组成的", "关于", "以及",
@@ -1351,9 +1351,12 @@ func ExpandOrgQuery(raw string) ([]string, []string) {
 	}
 	expanded := ExpandOrgAliases(raw)
 	if isFullLegalEntityName(surface) && len(expanded) > 1 {
+		isHospitalQuery := strings.HasSuffix(surface, "医院")
 		filtered := make([]string, 0, len(expanded))
 		for _, a := range expanded {
-			if strings.EqualFold(StripCJKInnerSpaces(a), surface) || isFullLegalEntityName(a) {
+			na := StripCJKInnerSpaces(a)
+			if strings.EqualFold(na, surface) || isFullLegalEntityName(a) ||
+				(isHospitalQuery && len([]rune(na)) >= 3 && strings.HasSuffix(na, "院")) {
 				filtered = append(filtered, a)
 			}
 		}

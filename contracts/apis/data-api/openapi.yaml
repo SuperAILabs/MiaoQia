@@ -927,6 +927,11 @@ components:
           items: {$ref: '#/components/schemas/OrganizationSuppliedBrand'}
         statistics: {$ref: '#/components/schemas/OrganizationStatistics'}
         later_count: {type: integer, format: int64, minimum: 0}
+        section_availability:
+          type: object
+          additionalProperties:
+            type: string
+            enum: [available, empty, not_connected]
     OrganizationLookupRequest:
       type: object
       additionalProperties: false

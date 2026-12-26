@@ -411,11 +411,11 @@ portals:
     verticals: [university_lab, medical_equipment, it_security, construction_epc]
     primary_domain: bidding.sysu.edu.cn
     alt_domains: []
-    status: active
+    status: deferred_access_review
     linked_source_id: sysu-cg
     tech:
       engine_family: drupal_cms
-      access_mode: http_html
+      access_mode: auth_or_challenge_gated
       channels: { tender: true, award: true, candidate: null, contract: null, amendment: true, termination: null }
       endpoints:
         home_url: https://bidding.sysu.edu.cn/
@@ -424,12 +424,12 @@ portals:
         detail_url_pattern: "https://bidding.sysu.edu.cn/article/{id}"
         sample_detail_url: https://bidding.sysu.edu.cn/article/19294
     probes:
-      last_probed_at: "2026-12-24"
+      last_probed_at: "2026-12-26"
       local_mac_result: "HTTP 200 /cat/117 + /article/19294 (5,155 chars)"
-      cn_vps_result: "Stage E2-B recovered active (V4 verified healthy ok_page_capped)"
+      cn_vps_result: "Active runtime yielded 0 notices in dom_proc_notices_current despite HTTP ok_page_capped"
       detail_verified: true
-      blocker_reason: null
-      recheck_after: null
+      blocker_reason: "cg1.sysu.edu.cn procurement portal requires SSO login; public /information/notice carries sparse non-procurement notices yielding 0 facts"
+      recheck_after: "2027-03-01"
     priority: P2
     notes: "Drupal 公开栏仅含少量银行/代理机构遴选且缺预算买方，主采购系统 cg1.sysu.edu.cn 需统一认证 SSO 登录；暂留 staged 并按 AGENTS.md §4 归类 deferred_access_review。"
 

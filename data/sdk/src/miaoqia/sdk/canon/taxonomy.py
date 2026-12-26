@@ -528,6 +528,22 @@ def is_pure_guard_notice(title: str | None, quote: str = "") -> bool:
     return is_blocked_it_software_title(title, quote) and is_blocked_security_weak_current_title(title, quote)
 
 
+def is_blocked_property_service_title(title: str | None, quote: str = "") -> bool:
+    """Return True when title triggers property_service.negative_guards (e.g. cybersec/infosec)."""
+    t = title or ""
+    if not t:
+        return False
+    spec = _compiled().spec_by_code.get("property_service")
+    if spec is None or not spec.neg_res:
+        return False
+    if not any(p.search(t) for p in spec.neg_res):
+        return False
+    if spec.neg_override_re is not None:
+        if spec.neg_override_re.search(t) or (quote and spec.neg_override_re.search(quote)):
+            return False
+    return True
+
+
 def is_blocked_office_supplies_title(title: str | None, quote: str = "") -> bool:
     t = title or ""
     if not t:
@@ -850,6 +866,9 @@ def filter_blocked_categories(
         elif c == "office_supplies":
             if is_blocked_office_supplies_title(t) or procurement_category == "works":
                 continue
+        elif c == "property_service":
+            if is_blocked_property_service_title(masked) or procurement_category == "works":
+                continue
         elif c in ("building_materials", "food_catering"):
             if procurement_category == "works":
                 continue
@@ -896,6 +915,8 @@ def classify_title_subject_categories(title: str | None) -> list[str]:
             continue
         if spec.code == "office_supplies" and is_blocked_office_supplies_title(text):
             continue
+        if spec.code == "property_service" and is_blocked_property_service_title(text):
+            continue
         if spec.code == "water_conservancy_agriculture" and any(p.search(text) for p in spec.uncond_neg_res):
             continue
         if spec.code == "construction_engineering" and (is_pure_ancillary_title(t_work) or is_epc_material_goods_title(t_work)):
@@ -904,6 +925,35 @@ def classify_title_subject_categories(title: str | None) -> list[str]:
         if len(codes) >= 3:
             break
     return codes
+
+
+def reconcile_notice_categories(
+    raw_cats: list[str] | tuple[str, ...],
+    title: str | None,
+    *,
+    procurement_category: str | None = None,
+    masked_title: str | None = None,
+    max_cats: int = 4,
+) -> list[str]:
+    """Single-canon reconciliation merging filtered persisted categories with title-derived categories."""
+    t = title or ""
+    merged = filter_blocked_categories(raw_cats, t, procurement_category=procurement_category)
+    seen = set(merged)
+    title_cats = classify_title_subject_categories(masked_title if masked_title is not None else t)
+    if not merged:
+        for tc in title_cats:
+            if tc not in seen:
+                merged.append(tc)
+                seen.add(tc)
+    else:
+        for tc in title_cats:
+            if tc in ("it_software", "security_weak_current") and tc not in seen:
+                merged.append(tc)
+                seen.add(tc)
+    out = filter_blocked_categories(merged, t, procurement_category=procurement_category)
+    if max_cats > 0 and len(out) > max_cats:
+        out = out[:max_cats]
+    return out
 
 
 def _has_design_and_construction_joint(text: str) -> bool:

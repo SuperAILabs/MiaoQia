@@ -1402,6 +1402,23 @@ def verify_taxonomy_micro(
             "prov": prov,
         })
     if verified_cats:
+        from miaoqia.sdk.canon import filter_blocked_categories
+        raw_codes = [vc["category"]["code"] for vc in verified_cats]
+        title_str = ""
+        if doc.blocks:
+            title_str = str(doc.blocks[0].get("text") or "").strip().splitlines()[0].strip() if doc.blocks[0].get("text") else ""
+        allowed_codes = set(
+            filter_blocked_categories(
+                raw_codes,
+                title_str,
+                procurement_category=overlay.get("procurement_category"),
+            )
+        )
+        dropped = [c for c in raw_codes if c not in allowed_codes]
+        for dc in dropped:
+            repairs.append(f"dropped_blocked_category:{dc}")
+        verified_cats = [vc for vc in verified_cats if vc["category"]["code"] in allowed_codes]
+    if verified_cats:
         overlay["subject_categories"] = verified_cats
     if parsed.sme_reserved != "unknown" and parsed.sme_quote:
         sp = NoticeInvariantSpec.verify_quote_span(doc, parsed.sme_quote)

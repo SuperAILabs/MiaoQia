@@ -21,11 +21,21 @@ from miaoqia.sdk.fingerprint import (
     dice_3gram,
 )
 
-from .lifecycle import REBID_TITLE_RE, RESULT_AMEND_TITLE_RE, _FIRST_ROUND_TITLE_RE
+from .lifecycle import (
+    REBID_TITLE_RE,
+    RESULT_AMEND_TITLE_RE,
+    _AWARD_AMEND_SUBSTRINGS,
+    _FIRST_ROUND_TITLE_RE,
+    is_award_amendment as _lc_is_award_amendment,
+)
+from .bidder_merge import BidderMergePolicy
 from .notice_projection import (
+    _cny_decimal,
+    _is_budget_mismatch_tiny_amount,
     _is_implausible_service_budget,
     _is_implausible_small_facility_amount,
     _is_implausible_tiny_unit_rate,
+    _works_bid_floor,
 )
 from .typed_project_codes import (
     MAX_CNY_AMOUNT,
@@ -76,8 +86,7 @@ _AMEND_WORDS = ("更正", "变更", "调整")
 _MULTI_SEPS = ("、", ",", "，", "及", "和", "与", "/")
 _RANGE_SEPS = ("-", "~", "—", "至", "到")
 _LOT_UNIT_WORDS = ("采购包", "合同包", "品目包", "子包", "标段", "标包", "分包", "包件", "标项", "包", "标")
-_AWARD_AMEND_CUES = (
-    "中标结果更正", "中标结果变更", "成交结果更正", "成交结果变更",
+_AWARD_AMEND_CUES = _AWARD_AMEND_SUBSTRINGS + (
     "中标公告更正", "成交公告更正", "中标结果澄清", "成交结果澄清",
     "中标结果补充", "成交结果补充", "中标更正", "成交更正",
 )
@@ -85,12 +94,71 @@ _AWARD_AMEND_CUES = (
 
 def is_award_amendment(title: str | None, amended_stage: str | None = None) -> bool:
     """Single-truth classifier for amendment notices modifying an award/result stage."""
-    if str(amended_stage or "") == "award":
+    if _lc_is_award_amendment({"amended_stage": amended_stage}, title=title or ""):
         return True
     t = title or ""
     if not t:
         return False
-    return bool(RESULT_AMEND_TITLE_RE.search(t)) or any(cue in t for cue in _AWARD_AMEND_CUES)
+    return any(cue in t for cue in _AWARD_AMEND_CUES)
+
+
+def build_cluster_org_uscc_map(notices_or_rows: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """Build strictly unambiguous cluster-scoped norm_name -> 18-char USCC bijection."""
+    candidates: dict[str, set[str]] = defaultdict(set)
+
+    def _record(name: object, uscc: object) -> None:
+        if not isinstance(name, str) or not isinstance(uscc, str):
+            return
+        u = uscc.strip().upper()
+        if len(u) != 18:
+            return
+        cleaned = _canon.clean_org_name(name) or name.strip()
+        nk = _PUNCT_SPACE_RE.sub("", to_halfwidth(cleaned)).lower()
+        if len(nk) >= 4:
+            candidates[nk].add(u)
+
+    for obj in notices_or_rows:
+        if not isinstance(obj, Mapping):
+            continue
+        # Award-line dict shape
+        if "winner_name" in obj or "winner_uscc" in obj:
+            _record(obj.get("winner_name"), obj.get("winner_uscc"))
+        if "buyer_name" in obj or "buyer_uscc" in obj:
+            _record(obj.get("buyer_name"), obj.get("buyer_uscc"))
+        # Ledger record shape
+        _record(obj.get("bn"), obj.get("bu"))
+        ctr = obj.get("ctr")
+        if isinstance(ctr, Mapping):
+            sup = ctr.get("sup")
+            if isinstance(sup, Mapping):
+                _record(sup.get("n"), sup.get("u"))
+        for lot in obj.get("lots") or ():
+            if not isinstance(lot, Mapping):
+                continue
+            for br in lot.get("br") or ():
+                if not isinstance(br, Mapping):
+                    continue
+                b = br.get("b")
+                if isinstance(b, Mapping):
+                    _record(b.get("n"), b.get("u"))
+                for cm in br.get("cm") or ():
+                    if isinstance(cm, Mapping):
+                        _record(cm.get("n"), cm.get("u"))
+            for w in lot.get("ws") or ():
+                if isinstance(w, Mapping):
+                    b = w.get("b")
+                    if isinstance(b, Mapping):
+                        _record(b.get("n"), b.get("u"))
+
+    return {nk: next(iter(us)) for nk, us in candidates.items() if len(us) == 1}
+
+
+def _norm_whole_scope_token(tok: str) -> str:
+    s = (tok or "").strip().lower()
+    for suf in ("标段", "标包", "分包", "包件", "标项", "项目", "工程"):
+        if s.endswith(suf) and len(s) > len(suf):
+            s = s[: -len(suf)].strip()
+    return s
 _INLINE_CONSORTIUM_CUES = (
     "联合体成员方", "联合体成员", "成员方", "成员单位", "成员",
 )
@@ -540,7 +608,11 @@ def _dedup_cell_winners(
     all_priced = len(priced) == len(folded) and len(folded) > 0
     if cell_award_fallback is not None and len(folded) == 1:
         ep = folded[0][1]
-        if ep is None or ep > cell_award_fallback * Decimal("1.05"):
+        if (
+            ep is None
+            or ep > cell_award_fallback * Decimal("1.05")
+            or (cell_award_fallback >= Decimal("1000") and ep < cell_award_fallback * Decimal("0.05"))
+        ):
             folded[0] = (folded[0][0], cell_award_fallback)
             priced = [cell_award_fallback]
             all_priced = True
@@ -888,6 +960,16 @@ class ProjectLedgerReducer:
 
     def reduce(self, cluster_id: str, notices: Sequence[Mapping[str, Any]]) -> ReducedProject:
         notice_list = list(notices)
+        cluster_uscc_map = build_cluster_org_uscc_map(notice_list)
+
+        def _ck(name: str | None, uscc: str | None) -> str | None:
+            u = str(uscc or "").strip().upper()
+            if len(u) != 18 and isinstance(name, str) and name.strip():
+                cleaned = _canon.clean_org_name(name) or name.strip()
+                nk = _PUNCT_SPACE_RE.sub("", to_halfwidth(cleaned)).lower()
+                u = cluster_uscc_map.get(nk, "")
+            return self._canon_org_key(name, u or None)
+
         code_stems: set[str] = set()
         for rec in notice_list:
             prof = extract_notice_code_profile(rec)  # type: ignore[arg-type]
@@ -901,6 +983,8 @@ class ProjectLedgerReducer:
         distinct_codes: set[str] = set()
         notice_level_budgets: list[tuple[Decimal, str, int, float]] = []
         notice_level_max_prices: list[tuple[Decimal, str, int, float]] = []
+        ctr_meta_by_fid: dict[str, tuple[int | None, bool]] = {}
+        aw_annual_fids: set[str] = set()
 
         unindexed_ctr_keys: set[str] = set()
         ctr_code_by_fid: dict[str, str] = {}
@@ -914,8 +998,12 @@ class ProjectLedgerReducer:
                         ccode = nc_raw
                 if ccode:
                     ctr_code_by_fid[rec["fid"]] = ccode
+                td_raw = ctr_d.get("td")
+                td_val = int(td_raw) if isinstance(td_raw, (int, float)) else None
+                ctr_meta_by_fid[str(rec["fid"])] = (td_val, bool(ctr_d.get("ann")))
                 sup_n = (ctr_d.get("sup") or {}).get("n") if isinstance(ctr_d.get("sup"), dict) else None
-                sup_k = self._canon_org_key(sup_n, None) if sup_n else None
+                sup_u = (ctr_d.get("sup") or {}).get("u") if isinstance(ctr_d.get("sup"), dict) else None
+                sup_k = _ck(sup_n, sup_u) if sup_n else None
                 camt = str(parse_money_decimal(ctr_d.get("amt")) or parse_money_decimal(rec.get("aw")) or "")
                 ckey = ccode or (f"{sup_k}:{camt}" if sup_k else (f"{rec['fid']}:{camt}" if camt else rec["fid"]))
                 unindexed_ctr_keys.add(ckey)
@@ -930,6 +1018,10 @@ class ProjectLedgerReducer:
             nt = str(rec.get("nt") or "tender")
             stage, srank = _STAGE_MAP.get(nt, ("tender", 0))
             title = str(rec.get("t") or "")
+            if rec.get("ann_aw"):
+                aw_annual_fids.add(fid)
+            if nt in ("award", "contract") and _canon.is_non_award_rejection_title(title):
+                stage, srank = ("other", -1)
             amd_info = rec.get("amd") if isinstance(rec.get("amd"), dict) else None
             if nt == "amendment" and is_award_amendment(title, amd_info.get("amended_stage") if amd_info is not None else None):
                 stage, srank = ("award", 3)
@@ -940,7 +1032,7 @@ class ProjectLedgerReducer:
 
             n_budget = parse_money_decimal(rec.get("b"))
             n_max_price = parse_money_decimal(rec.get("mp"))
-            n_award = parse_money_decimal(rec.get("aw"))
+            n_award = None if stage == "other" else parse_money_decimal(rec.get("aw"))
             n_ts = pub_dt.timestamp() if pub_dt else (obs_dt.timestamp() if obs_dt else 0.0)
             if n_budget is not None and stage != "ending":
                 if not (n_max_price is not None and n_max_price > ZERO and n_budget >= n_max_price * Decimal("10")):
@@ -953,7 +1045,7 @@ class ProjectLedgerReducer:
             ctr = rec.get("ctr")
             ctr_amt = None
             ctr_members: list[tuple[str, str | None, str]] = []
-            if isinstance(ctr, dict):
+            if isinstance(ctr, dict) and stage != "other":
                 if str(ctr.get("kind") or "").lower() not in ("ceiling", "estimated"):
                     ctr_amt = parse_money_decimal(ctr.get("amt"))
                 sup = ctr.get("sup")
@@ -961,7 +1053,7 @@ class ProjectLedgerReducer:
                     raw_names = self._split_members(sup["n"])
                     su = (str(sup.get("u") or "").strip().upper()) or None
                     for nm in raw_names:
-                        wk = self._canon_org_key(nm, su if len(raw_names) == 1 else None)
+                        wk = _ck(nm, su if len(raw_names) == 1 else None)
                         if wk:
                             ctr_members.append((nm, su if len(raw_names) == 1 else None, wk))
 
@@ -1029,7 +1121,53 @@ class ProjectLedgerReducer:
                     and any(br.get("rk") is None and br.get("rn") is not None for br in br_dicts)
                 )
                 if stage in ("award", "contract") and not is_end:
-                    for src_list in (lot.get("br") or (), lot.get("ws") or ()):
+                    # Fold unfolded works consortium rows before member extraction when sharing a single lot/notice total.
+                    cand_br_list: list[dict[str, Any]] = [
+                        b for b in (lot.get("br") or ())
+                        if isinstance(b, dict)
+                        and b.get("rk") != "framework_shortlist"
+                        and not (has_explicit_contract_award and b.get("rk") != "contract_award")
+                        and (
+                            (stage == "award" and ((b.get("st") == "award" and b.get("iw") is not False) or b.get("iw") is True))
+                            or (stage == "contract" and b.get("iw") is not False)
+                        )
+                    ]
+                    if stage == "award" and 2 <= len(cand_br_list) <= 10 and not any(b.get("cm") for b in cand_br_list) and not any(b.get("hi") for b in cand_br_list):
+                        bm_input = [
+                            {
+                                "stage": b.get("st") or "award",
+                                "is_winner": b.get("iw"),
+                                "result_kind": b.get("rk"),
+                                "bidder": {"name_raw": (b.get("b") or {}).get("n"), "uscc": (b.get("b") or {}).get("u")},
+                                "price": {"value": b.get("p") or b.get("a"), "currency": "CNY"} if (b.get("p") or b.get("a")) else None,
+                            }
+                            for b in cand_br_list
+                            if isinstance(b.get("b"), dict) and (b.get("b") or {}).get("n")
+                        ]
+                        if len(bm_input) == len(cand_br_list):
+                            ref_aw_val = law if law is not None else n_award
+                            folded_bm = BidderMergePolicy.fold_single_lot_award_consortiums(
+                                bm_input,
+                                title=title,
+                                procurement_category=str(rec.get("pcat") or "") or None,
+                                total_lots=1,
+                                notice_award_amount={"value": str(ref_aw_val), "currency": "CNY"} if ref_aw_val is not None else None,
+                                has_contract_pricing=bool(lot.get("hcp")),
+                            )
+                            if len(folded_bm) < len(bm_input):
+                                cand_br_list = [
+                                    {
+                                        "b": {"n": (fb.get("bidder") or {}).get("name_raw"), "u": (fb.get("bidder") or {}).get("uscc")},
+                                        "cm": [{"n": m.get("name_raw"), "u": m.get("uscc")} for m in (fb.get("consortium_members") or ())],
+                                        "p": (fb.get("price") or {}).get("value") if isinstance(fb.get("price"), dict) else None,
+                                        "a": None,
+                                        "st": fb.get("stage"),
+                                        "iw": fb.get("is_winner"),
+                                        "rk": fb.get("result_kind"),
+                                    }
+                                    for fb in folded_bm
+                                ]
+                    for src_list in (cand_br_list, lot.get("ws") or ()):
                         for br in src_list:
                             if not isinstance(br, dict) or br.get("rk") == "framework_shortlist":
                                 continue
@@ -1051,7 +1189,7 @@ class ProjectLedgerReducer:
                                 parts = self._split_members(m_obj["n"])
                                 mu = (str(m_obj.get("u") or "").strip().upper()) or None
                                 for nm in parts:
-                                    wk = self._canon_org_key(nm, mu if len(parts) == 1 else None)
+                                    wk = _ck(nm, mu if len(parts) == 1 else None)
                                     if wk and wk not in seen_mk:
                                         seen_mk.add(wk)
                                         members.append((nm, mu if len(parts) == 1 else None, wk))
@@ -1142,6 +1280,9 @@ class ProjectLedgerReducer:
                 def _valid_scope_pair(ra: str, rb: str) -> bool:
                     if len(ra) < 2 or len(rb) < 2 or ra in rb or rb in ra:
                         return False
+                    na, nb = _norm_whole_scope_token(ra), _norm_whole_scope_token(rb)
+                    if na in _WHOLE_SCOPE_KEYS and nb in _WHOLE_SCOPE_KEYS:
+                        return False
                     if dice_3gram(ra, rb) < 0.50:
                         return True
                     ta, tb = _alnum_code_tokens(ra), _alnum_code_tokens(rb)
@@ -1155,6 +1296,7 @@ class ProjectLedgerReducer:
                     fa, ra = res_fids[ia], res_map[res_fids[ia]]
                     ca_list = cell_by_fid.get(fa, [])
                     sa_set = {c.stage for c in ca_list}
+                    wa_set = set().union(*(c.winner_keys for c in ca_list if c.winner_keys)) if ca_list else set()
                     aa_vals = [c.award_cny or c.max_price_cny or c.budget_cny for c in ca_list if (c.award_cny or c.max_price_cny or c.budget_cny)]
                     for ib in range(ia + 1, len(res_fids)):
                         fb, rb = res_fids[ib], res_map[res_fids[ib]]
@@ -1162,13 +1304,24 @@ class ProjectLedgerReducer:
                             continue
                         cb_list = cell_by_fid.get(fb, [])
                         sb_set = {c.stage for c in cb_list}
+                        wb_set = set().union(*(c.winner_keys for c in cb_list if c.winner_keys)) if cb_list else set()
                         ab_vals = [c.award_cny or c.max_price_cny or c.budget_cny for c in cb_list if (c.award_cny or c.max_price_cny or c.budget_cny)]
+                        same_stem = bool(stat_by_fid.get(fa) and stat_by_fid.get(fa) == stat_by_fid.get(fb))
+                        cross_stage_pair = bool(sa_set & sb_set) or (
+                            bool((sa_set | sb_set) <= {"tender", "award", "contract"})
+                        )
                         if (
-                            stat_by_fid.get(fa)
-                            and stat_by_fid.get(fa) == stat_by_fid.get(fb)
-                            and bool(sa_set & sb_set)
+                            same_stem
+                            and cross_stage_pair
                             and aa_vals and ab_vals
-                            and within_rel(max(aa_vals), max(ab_vals), Decimal("0.001"))
+                            and within_rel(max(aa_vals), max(ab_vals), Decimal("0.005"))
+                        ):
+                            continue
+                        if (
+                            same_stem
+                            and wa_set and wb_set and bool(wa_set & wb_set)
+                            and aa_vals and ab_vals
+                            and within_rel(max(aa_vals), max(ab_vals), Decimal("0.005"))
                         ):
                             continue
                         activate_res = True
@@ -1306,15 +1459,17 @@ class ProjectLedgerReducer:
                             c.coverage = frozenset(matched)
                             continue
                     if c.stage == "contract" and has_multi_distinct_contracts:
-                        c_tag = ctr_code_by_fid.get(c.fact_id) or (f"{c.lead_key}:{c.award_cny}" if c.lead_key else c.fact_id)
+                        c_tag = ctr_code_by_fid.get(c.fact_id) or f"fid_{c.fact_id}"
                         u_key = f"K:{c_tag}"
                         c.coverage = frozenset({u_key})
                         if u_key not in basis:
                             basis.append(u_key)
                     elif c.lead_key:
-                        c.coverage = frozenset({f"U:{c.lead_key}"})
-                        if f"U:{c.lead_key}" not in basis:
-                            basis.append(f"U:{c.lead_key}")
+                        slot_idx = sum(1 for x in basis if x.startswith("K:U:")) + 1
+                        u_key = f"K:U:{slot_idx}"
+                        c.coverage = frozenset({u_key})
+                        if u_key not in basis:
+                            basis.append(u_key)
                     else:
                         c.coverage = frozenset(basis)
                 else:
@@ -1397,7 +1552,7 @@ class ProjectLedgerReducer:
         ]
         if len(cand_l1_aws) >= 2:
             by_wkset: dict[frozenset[str], CellObs] = {}
-            for c in sorted(cand_l1_aws, key=lambda x: ((x.pub_dt.timestamp() if x.pub_dt else 0.0), -x.source_tier)):
+            for c in sorted(cand_l1_aws, key=lambda x: ((x.pub_dt.timestamp() if x.pub_dt else 0.0), -x.source_tier, x.fact_id)):
                 by_wkset[c.winner_keys] = c
             uniq_aws = list(by_wkset.values())
             if len(uniq_aws) >= 2:
@@ -1442,12 +1597,15 @@ class ProjectLedgerReducer:
                     for c in raw_cells
                 )
                 if all_disjoint and not has_intervening and ref_ok and not other_l1_rebid:
+                    ordered_uniq = sorted(
+                        uniq_aws,
+                        key=lambda x: ((x.pub_dt.timestamp() if x.pub_dt else 0.0), x.fact_id),
+                    )
                     new_akeys: list[str] = []
-                    for c in uniq_aws:
-                        ak = f"A:L1:{c.lead_key}"
+                    for pkg_idx, c in enumerate(ordered_uniq, start=1):
+                        ak = f"P:L1:{pkg_idx}"
                         c.coverage = frozenset({ak})
-                        if ak not in new_akeys:
-                            new_akeys.append(ak)
+                        new_akeys.append(ak)
                     new_akeys_fs = frozenset(new_akeys)
                     for c in raw_cells:
                         if c.coverage == l1_fs and c not in uniq_aws:
@@ -1531,7 +1689,7 @@ class ProjectLedgerReducer:
             end_cells = [c for c in lk_cells if c.is_ending and (lk in c.coverage or _is_whole_end(c))]
             max_live_ts = max((_ts(c) for c in live_cells), default=-1.0)
             max_end_ts = max((_ts(c) for c in end_cells), default=-1.0)
-            if any(c.stage == "contract" and ((c.award_cny is not None and c.award_cny > ZERO) or bool(c.winners)) for c in live_cells):
+            if any(c.stage == "contract" for c in live_cells):
                 lot_statuses[lk] = "contracted"
             elif any(c.stage == "award" and ((c.award_cny is not None and c.award_cny > ZERO) or bool(c.winners)) and not c.is_shortlist for c in live_cells):
                 lot_statuses[lk] = "awarded"
@@ -1710,6 +1868,20 @@ class ProjectLedgerReducer:
             if s_ctr >= a_aw * Decimal("0.80"):
                 continue
             if w_aw and w_aw.issubset(all_ctr_winner_keys):
+                # F-08: Do not let a single annual/installment contract override a full multi-year award
+                # for a solo winner on a single contract covering the same lot.
+                is_installment_ctr = False
+                if len(w_aw) == 1 and len(c_list) == 1 and len(priced_c) == 1 and w_ctr == w_aw:
+                    c0 = priced_c[0]
+                    td_days, is_ann_ctr = ctr_meta_by_fid.get(c0.fact_id, (None, False))
+                    ratio = float(a_aw / s_ctr) if s_ctr > ZERO else 0.0
+                    near_int_mult = any(abs(ratio - n) <= n * 0.05 for n in range(2, 11))
+                    if is_ann_ctr or (td_days is not None and td_days <= 400) or near_int_mult or s_ctr <= a_aw * Decimal("0.55"):
+                        is_installment_ctr = True
+                if not is_installment_ctr:
+                    continue
+                for cc in c_list:
+                    suppressed_partial_ctr_fids.add((cov, cc.fact_id))
                 continue
             if w_aw and w_ctr and w_ctr.issubset(w_aw) and len(w_ctr) < len(w_aw):
                 missing_wls = [wl for wl in best_aw.winners if wl.winner_key not in all_ctr_winner_keys]
@@ -1720,13 +1892,27 @@ class ProjectLedgerReducer:
                     ZERO,
                 )
                 rem_amt = (a_aw - s_ctr - sibling_ctr_sum).quantize(ONE_CENT)
-                if rem_amt <= ZERO:
+                rem_floor = max(Decimal("100"), a_aw * Decimal("0.005"))
+                if rem_amt <= ZERO or rem_amt < rem_floor:
                     continue
                 if all(wl.is_lead and wl.consortium_size == 1 for wl in missing_wls):
                     partial_multi_win_covs[cov] = (rem_amt, missing_wls, best_aw.fact_id)
                     continue
             for cc in c_list:
                 suppressed_partial_ctr_fids.add((cov, cc.fact_id))
+
+        # Evaluate annualized award vs multi-year contract preference
+        for cov, c_list in ct_by_cov.items():
+            a_list = aw_by_cov.get(cov)
+            if not a_list:
+                continue
+            for ac in a_list:
+                if ac.fact_id not in aw_annual_fids or ac.award_cny is None or ac.award_cny <= ZERO:
+                    continue
+                for cc in c_list:
+                    td_days, _ = ctr_meta_by_fid.get(cc.fact_id, (None, False))
+                    if cc.award_cny is not None and cc.award_cny >= ac.award_cny * Decimal("1.80") and (td_days is None or td_days >= 500):
+                        suppressed_partial_ctr_fids.discard((cov, cc.fact_id))
 
         aw_items: list[tuple[frozenset[str], Decimal, tuple, str]] = []
         for c in active_cells_for_award:
@@ -1752,7 +1938,27 @@ class ProjectLedgerReducer:
             key=lambda x: (-x.stage_rank, x.source_tier, x.fact_id),
         )
         suppressed_aw_covs: set[tuple[frozenset[str], str]] = set()
+        seen_cluster_win_amt_contract_num: list[tuple[str, Decimal]] = []
         for c in cell_order:
+            # Cell/consortium-level pre-check: if ANY member of an award cell matches an already-emitted
+            # contract winner+amount (within 0.5%), suppress the ENTIRE award cell (lead + members).
+            if c.stage == "award" and seen_cluster_win_amt_contract_num:
+                cell_suppressed = False
+                for wl in c.winners:
+                    for wa_cand in (wl.full_lot_award_cny, wl.pro_rata_amount_cny):
+                        if wa_cand is None or wa_cand <= ZERO:
+                            continue
+                        if any(
+                            cwk == wl.winner_key and within_rel(wa_cand, camt, Decimal("0.005"))
+                            for cwk, camt in seen_cluster_win_amt_contract_num
+                        ):
+                            cell_suppressed = True
+                            break
+                    if cell_suppressed:
+                        break
+                if cell_suppressed:
+                    suppressed_aw_covs.add((c.coverage, c.fact_id))
+                    continue
             for wl in c.winners:
                 k = (c.coverage, wl.winner_key)
                 if k in seen_active_cov_winners:
@@ -1770,6 +1976,8 @@ class ProjectLedgerReducer:
                             suppressed_aw_covs.add((c.coverage, c.fact_id))
                             continue
                         seen_cluster_win_amt_contract.add(wa_key)
+                        if wa_amt is not None and wa_amt > ZERO:
+                            seen_cluster_win_amt_contract_num.append((wl.winner_key, wa_amt))
                 seen_active_cov_winners.add(k)
                 active_winner_lines.append({
                     "fid": c.fact_id,
@@ -1817,7 +2025,7 @@ class ProjectLedgerReducer:
                         "uscc": wl.uscc,
                         "lead": wl.is_lead,
                         "csz": wl.consortium_size,
-                        "fl": str(rem),
+                        "fl": str(wl.full_lot_award_cny) if wl.full_lot_award_cny is not None and wl.full_lot_award_cny >= rem else str(rem),
                         "pr": pr_s,
                         "am": "equal_split" if len(missing_wls) > 1 else "lot_total",
                     })
@@ -1942,6 +2150,7 @@ def notice_fact_to_ledger_record(
 
     title_val = str(_val(fact.get("title")) or "")
     n_mp_raw = _val(fact.get("max_price"))
+    works_floor = _works_bid_floor(dict(fact), title_val)
 
     def _clean_money(
         raw_obj: object,
@@ -1949,16 +2158,26 @@ def notice_fact_to_ledger_record(
         is_budget: bool = False,
         max_price_raw: object = None,
         allow_emall: bool = True,
+        min_floor: Decimal | None = None,
     ) -> str | None:
-        raw_v = _val(raw_obj)
-        d = parse_money_decimal(raw_v)
-        if d is None:
+        d: Decimal | None = None
+        if isinstance(raw_obj, Mapping) and ("value" in raw_obj or "currency" in raw_obj):
+            d = _cny_decimal(raw_obj, allow_multi_lot=is_budget)
+        else:
+            d = parse_money_decimal(_val(raw_obj))
+        if d is None or d <= ZERO:
+            return None
+        if min_floor is not None and d < min_floor:
             return None
         if _is_implausible_small_facility_amount(d, title_val):
             return None
         if _is_implausible_tiny_unit_rate(d, title_val, allow_emall=allow_emall):
             return None
+        if _is_budget_mismatch_tiny_amount(d, dict(fact)):
+            return None
         if is_budget:
+            if d < Decimal("1000"):
+                return None
             mp_d = parse_money_decimal(_val(max_price_raw)) if max_price_raw is not None else None
             if _is_implausible_service_budget(d, title_val, mp_d):
                 return None
@@ -1969,14 +2188,24 @@ def notice_fact_to_ledger_record(
     ctr_out = None
     if ctr_raw:
         sup = ctr_raw.get("supplier") if isinstance(ctr_raw.get("supplier"), Mapping) else {}
+        ts_dt = parse_dt_utc(_val(ctr_raw.get("term_start")))
+        te_dt = parse_dt_utc(_val(ctr_raw.get("term_end")))
+        term_days = (te_dt - ts_dt).days if (ts_dt is not None and te_dt is not None and te_dt >= ts_dt) else None
+        amt_raw_txt = str(ctr_raw.get("amount", {}).get("raw") or "") if isinstance(ctr_raw.get("amount"), Mapping) else ""
+        ctr_name_txt = str(_val(ctr_raw.get("name")) or "")
+        ann_blob = f"{title_val} {ctr_name_txt} {amt_raw_txt}"
+        ctr_is_ann = any(cue in ann_blob for cue in ("/年", "每年", "年度合同", "年度服务费", "第一年", "第1年"))
         ctr_out = {
             "code": _val(ctr_raw.get("code")) or _val(ctr_raw.get("contract_code")),
             "kind": _val(ctr_raw.get("amount_kind")),
-            "amt": _clean_money(ctr_raw.get("amount")),
+            "amt": _clean_money(ctr_raw.get("amount"), min_floor=works_floor),
+            "td": term_days,
+            "ann": ctr_is_ann,
             "sup": {"n": _val(sup.get("name_raw")) or _val(sup.get("name")), "u": _val(sup.get("uscc"))} if sup else None,
         }
     amd_raw = fact.get("amendment") if isinstance(fact.get("amendment"), Mapping) else None
     lots_out: list[dict[str, Any]] = []
+    any_aw_annual = False
     for lot in fact.get("lots") or ():
         if not isinstance(lot, Mapping):
             continue
@@ -1989,9 +2218,13 @@ def notice_fact_to_ledger_record(
             for cm in br.get("consortium_members") or ():
                 if isinstance(cm, Mapping):
                     cm_out.append({"n": _val(cm.get("name_raw")) or _val(cm.get("name")), "u": _val(cm.get("uscc"))})
+            pk = str(_val(br.get("price_kind")) or "").strip().lower()
+            if pk == "annual_unit_sum":
+                any_aw_annual = True
+            price_allowed = pk in ("", "total")
             br_had_raw_price = br.get("price") is not None or br.get("amount") is not None
-            br_p = _clean_money(br.get("price"))
-            br_a = _clean_money(br.get("amount"))
+            br_p = _clean_money(br.get("price"), min_floor=works_floor) if price_allowed else None
+            br_a = _clean_money(br.get("amount"), min_floor=works_floor) if price_allowed else None
             if br_p is None and br_a is None and not br_had_raw_price:
                 aw_items = br.get("awarded_items")
                 if isinstance(aw_items, Sequence) and not isinstance(aw_items, (str, bytes)) and aw_items:
@@ -2018,12 +2251,13 @@ def notice_fact_to_ledger_record(
                                     item_sum += Decimal(up_c)
                                     item_ok = True
                     if item_ok and item_sum > ZERO:
-                        br_p = _clean_money(str(item_sum))
+                        br_p = _clean_money(str(item_sum), min_floor=works_floor)
             br_out.append({
                 "b": {"n": _val(bidder.get("name_raw")) or _val(bidder.get("name")), "u": _val(bidder.get("uscc"))} if bidder else None,
                 "cm": cm_out,
                 "p": br_p,
                 "a": br_a,
+                "hi": bool(br.get("awarded_items")),
                 "rn": _val(br.get("rank")),
                 "st": _val(br.get("stage")),
                 "iw": _val(br.get("is_winner")),
@@ -2033,9 +2267,11 @@ def notice_fact_to_ledger_record(
         for w in lot.get("winners") or ():
             if not isinstance(w, Mapping):
                 continue
+            wpk = str(_val(w.get("price_kind")) or "").strip().lower()
+            w_allowed = wpk in ("", "total")
             ws_out.append({
                 "b": {"n": _val(w.get("name_raw")) or _val(w.get("name")), "u": _val(w.get("uscc"))},
-                "p": _clean_money(w.get("price")) or _clean_money(w.get("amount")),
+                "p": (_clean_money(w.get("price"), min_floor=works_floor) or _clean_money(w.get("amount"), min_floor=works_floor)) if w_allowed else None,
                 "iw": True,
                 "st": "award",
             })
@@ -2046,12 +2282,14 @@ def notice_fact_to_ledger_record(
             else (_val(lot.get("ending_type")) or _val(lot.get("status")))
         )
         lot_mp_raw = lot.get("max_price") if lot.get("max_price") is not None else n_mp_raw
+        lot_cond = lot.get("conditions") if isinstance(lot.get("conditions"), Mapping) else {}
         lots_out.append({
             "k": _val(lot.get("lot_key")) or _val(lot.get("lot_no")),
             "n": _val(lot.get("name")) or _val(lot.get("lot_name")),
             "b": _clean_money(lot.get("budget"), is_budget=True, max_price_raw=lot_mp_raw),
             "mp": _clean_money(lot.get("max_price")),
-            "aw": _clean_money(lot.get("award_amount")),
+            "aw": _clean_money(lot.get("award_amount"), min_floor=works_floor),
+            "hcp": isinstance(lot_cond.get("contract_pricing"), Mapping),
             "end": end_val,
             "br": br_out,
             "ws": ws_out,
@@ -2064,13 +2302,15 @@ def notice_fact_to_ledger_record(
         "pc": _val(fact.get("project_code")),
         "nc": _val(fact.get("notice_code")),
         "ac": _val(fact.get("approval_code")),
+        "pcat": _val(fact.get("procurement_category")),
+        "ann_aw": any_aw_annual,
         "bn": _val(buyer.get("name_raw")) or _val(buyer.get("name")),
         "bu": _val(buyer.get("uscc")),
         "pub": _val(fact.get("published_at")),
         "obs": observed_at,
         "b": _clean_money(fact.get("budget"), is_budget=True, max_price_raw=n_mp_raw),
         "mp": _clean_money(fact.get("max_price")),
-        "aw": _clean_money(fact.get("award_amount")),
+        "aw": _clean_money(fact.get("award_amount"), min_floor=works_floor),
         "reg": _val(fact.get("region_code")),
         "ctr": ctr_out,
         "amd": (
@@ -2100,8 +2340,10 @@ def canonical_db_lot_key(lk: str | None) -> str:
 
     def _map_atom(tok: str) -> str:
         if tok.startswith("L") and ":D:" in tok:
-            tag = tok.split(":D:", 1)[1].strip()
-            return f"1::{tag}" if tag else tok[1:].split(":D:", 1)[0]
+            ord_part, tag = tok[1:].split(":D:", 1)
+            ord_part = ord_part.strip() or "1"
+            tag = tag.strip()
+            return f"{ord_part}::{tag}" if tag else ord_part
         if tok.startswith("D:"):
             tag = tok[2:].strip()
             return f"1::{tag}" if tag else "1"
@@ -2111,10 +2353,12 @@ def canonical_db_lot_key(lk: str | None) -> str:
             return tok[2:].strip() or "1"
         if tok.startswith("M:"):
             return tok[2:].strip() or "1"
+        if tok.startswith("P:"):
+            return f"p:{tok[2:].strip()}"
         if tok.startswith("K:"):
             return f"k:{tok[2:].strip()}"
         if tok.startswith("U:"):
-            return f"u:{tok[2:].strip()}"
+            return f"k:u:{tok[2:].strip()}"
         return tok
 
     mapped = "+".join(_map_atom(p) for p in parts)
@@ -2122,13 +2366,21 @@ def canonical_db_lot_key(lk: str | None) -> str:
     return mapped or "1"
 
 
-def _row_winner_key(row: Mapping[str, Any]) -> str:
-    org_id = str(row.get("winner_org_id") or "").strip()
-    if org_id:
-        return org_id
+def _row_winner_key(row: Mapping[str, Any], uscc_map: Mapping[str, str] | None = None) -> str:
     uscc = str(row.get("winner_uscc") or "").strip().upper()
     if len(uscc) == 18:
         return f"uscc:{uscc}"
+    if uscc_map:
+        nm = str(row.get("winner_name") or "").strip()
+        if nm:
+            cleaned = _canon.clean_org_name(nm) or nm
+            nk = _PUNCT_SPACE_RE.sub("", to_halfwidth(cleaned)).lower()
+            mapped_u = uscc_map.get(nk)
+            if mapped_u:
+                return f"uscc:{mapped_u}"
+    org_id = str(row.get("winner_org_id") or "").strip()
+    if org_id:
+        return org_id
     return _default_org_key(row.get("winner_name"), row.get("winner_uscc")) or ""
 
 
@@ -2166,6 +2418,7 @@ def apply_reduced_project_to_award_lines(
 
     excl = frozenset(str(s) for s in excluded_sources if s)
     out: list[dict[str, Any]] = [dict(r) for r in raw_lines]
+    cluster_uscc_map = build_cluster_org_uscc_map(out)
 
     for r in out:
         old_lk = str(r.get("lot_key_norm") or "1").strip()
@@ -2255,7 +2508,7 @@ def apply_reduced_project_to_award_lines(
     if not is_terminal_cluster and not is_reopened_cluster:
         def _activate_wl_row(matched_idx: int, wl: Mapping[str, Any], wl_fid: str, wl_lk_raw: str, wl_lk_db: str, wl_scope: str, wl_wk: str, wl_wn_norm: str, wl_pr: Decimal | None, wl_fl: Decimal | None, wl_am: str) -> bool:
             r = out[matched_idx]
-            row_wk = _row_winner_key(r) or wl_wk or wl_wn_norm or str(matched_idx)
+            row_wk = _row_winner_key(r, cluster_uscc_map) or wl_wk or wl_wn_norm or str(matched_idx)
             flk_key = (wl_fid, wl_lk_db, row_wk)
             if flk_key in used_winner_per_flk:
                 return False
@@ -2269,6 +2522,16 @@ def apply_reduced_project_to_award_lines(
             r["full_lot_award_cny"] = wl_fl
             r["pro_rata_amount_cny"] = wl_pr
             r["effective_amount_cny"] = wl_pr if wl_pr is not None else wl_fl
+            if wl.get("csz") is not None:
+                csz_val = max(1, int(wl["csz"]))
+                r["consortium_size"] = csz_val
+                if "lead" in wl:
+                    is_lead_val = bool(wl["lead"])
+                    r["is_lead"] = is_lead_val
+                    if csz_val >= 2:
+                        r["winner_role"] = "winner" if is_lead_val else "consortium_member"
+                    elif str(r.get("winner_role") or "") not in ("supplier", "winner"):
+                        r["winner_role"] = "winner" if is_lead_val else "consortium_member"
             active_cov_by_fid[wl_fid].append((frozenset(wl_lk_raw.split("+")), wl_lk_db))
             return True
 
@@ -2435,50 +2698,65 @@ def apply_reduced_project_to_award_lines(
             out[pick_i]["full_lot_award_cny"] = amt_d
             out[pick_i]["pro_rata_amount_cny"] = amt_d
             out[pick_i]["effective_amount_cny"] = amt_d
+            if amt_d is not None and amt_d > ZERO:
+                out[pick_i]["allocation_method"] = "lot_total"
             activated_idxs.add(pick_i)
             active_cov_by_fid[fid_s].append((cov_fs, lk_db))
 
-        # Resolved LAW-01 guard: contract suppresses same winner_org_id award on same lot or within 0.5% amount.
-        active_contracts: list[tuple[int, str, str, Decimal | None]] = []
+        # Resolved LAW-01 guard: contract suppresses same winner (via cluster USCC equivalence or norm name)
+        # on same lot or matching pro_rata/full_lot_award_cny within 0.5%, with full consortium closure.
+        active_contracts: list[tuple[int, str, str, str, Decimal | None, Decimal | None]] = []
         for ci in sorted(activated_idxs):
             if str(out[ci].get("stage") or "") == "contract":
-                cwk = _row_winner_key(out[ci])
-                if cwk:
+                cwk = _row_winner_key(out[ci], cluster_uscc_map)
+                cnm = _row_winner_norm_name(out[ci])
+                if cwk or cnm:
                     active_contracts.append((
                         ci,
                         cwk,
+                        cnm,
                         str(out[ci].get("lot_key_norm") or "1"),
                         _row_has_valid_amount(out[ci], "pro_rata_amount_cny", "effective_amount_cny"),
+                        _row_has_valid_amount(out[ci], "full_lot_award_cny"),
                     ))
         if active_contracts:
             drop_aw: dict[int, str] = {}
             for ai in sorted(activated_idxs):
                 if str(out[ai].get("stage") or "") != "award":
                     continue
-                awk = _row_winner_key(out[ai])
-                if not awk:
+                awk = _row_winner_key(out[ai], cluster_uscc_map)
+                anm = _row_winner_norm_name(out[ai])
+                if not awk and not anm:
                     continue
                 alk = str(out[ai].get("lot_key_norm") or "1")
                 aamt = _row_has_valid_amount(out[ai], "pro_rata_amount_cny", "effective_amount_cny")
-                for ci, cwk, clk, camt in active_contracts:
-                    if cwk != awk:
-                        continue
+                afull = _row_has_valid_amount(out[ai], "full_lot_award_cny")
+                for ci, cwk, cnm, clk, camt, cfull in active_contracts:
+                    same_w = (awk and cwk and awk == cwk) or (anm and cnm and anm == cnm)
                     same_lot = alk == clk
-                    same_amt = (
-                        aamt is not None
-                        and camt is not None
-                        and aamt > ZERO
-                        and camt > ZERO
-                        and within_rel(aamt, camt, Decimal("0.005"))
+                    same_amt = False
+                    for xa in (aamt, afull):
+                        if xa is None or xa <= ZERO:
+                            continue
+                        for xc in (camt, cfull):
+                            if xc is not None and xc > ZERO and within_rel(xa, xc, Decimal("0.005")):
+                                same_amt = True
+                                break
+                        if same_amt:
+                            break
+                    same_lot_full = (
+                        same_lot
+                        and afull is not None and cfull is not None and afull > ZERO and cfull > ZERO
+                        and within_rel(afull, cfull, Decimal("0.005"))
                     )
-                    if same_lot or same_amt:
+                    if (same_w and (same_lot or same_amt)) or same_lot_full:
                         drop_aw[ai] = str(out[ci]["line_id"])
                         break
-            # Consortium closure: if contract suppresses a consortium's lead row, also suppress sibling
-            # non-lead award rows on the same (fact_id, lot_key_norm) so LAW-04d never sees an orphaned member.
+            # Consortium closure: if contract suppresses ANY member (lead OR non-lead) of a consortium,
+            # also suppress sibling award rows on the same (fact_id, lot_key_norm).
             extra_drop: dict[int, str] = {}
             for ai, sup_lid in drop_aw.items():
-                if bool(out[ai].get("is_lead")) and int(out[ai].get("consortium_size") or 1) >= 2:
+                if int(out[ai].get("consortium_size") or 1) >= 2:
                     afid = str(out[ai]["fact_id"])
                     alk = str(out[ai].get("lot_key_norm") or "1")
                     for sib_i in activated_idxs:
@@ -2504,15 +2782,20 @@ def apply_reduced_project_to_award_lines(
         )
         kept_awards: list[tuple[int, str, str, str, Decimal | None]] = []
         for ai in award_active:
-            awk = _row_winner_key(out[ai])
-            if not awk:
+            awk = _row_winner_key(out[ai], cluster_uscc_map)
+            anm = _row_winner_norm_name(out[ai])
+            if not awk and not anm:
                 continue
             afid = str(out[ai]["fact_id"])
             alk = str(out[ai].get("lot_key_norm") or "1")
             aamt = _row_has_valid_amount(out[ai], "pro_rata_amount_cny", "effective_amount_cny")
             dup_of_lid: str | None = None
             for ki, kfid, kwk, klk, kamt in kept_awards:
-                if kfid == afid or kwk != awk:
+                if kfid == afid:
+                    continue
+                knm = _row_winner_norm_name(out[ki])
+                same_w = (awk and kwk and awk == kwk) or (anm and knm and anm == knm)
+                if not same_w:
                     continue
                 same_lot = alk == klk
                 same_amt = (
@@ -2520,7 +2803,7 @@ def apply_reduced_project_to_award_lines(
                     and kamt is not None
                     and aamt > ZERO
                     and kamt > ZERO
-                    and abs(aamt - kamt) <= Decimal("1.00")
+                    and within_rel(aamt, kamt, Decimal("0.005"))
                 )
                 if same_lot or same_amt:
                     dup_of_lid = str(out[ki]["line_id"])
@@ -2961,5 +3244,48 @@ def apply_reduced_project_to_award_lines(
                 out[i]["superseded_reason"] = sup_def
                 if out[i]["superseded_by_line_id"] is None:
                     out[i]["superseded_by_line_id"] = first_active_lid
+
+    # Final F-06 invariant pass: no active priced row keeps allocation_method='unallocated',
+    # and cluster-scoped unambiguous USCC/org_id is propagated onto every matching winner row.
+    for r in out:
+        if not r.get("winner_uscc") and r.get("winner_name"):
+            cleaned_wn = _canon.clean_org_name(str(r["winner_name"])) or str(r["winner_name"]).strip()
+            nk = _PUNCT_SPACE_RE.sub("", to_halfwidth(cleaned_wn)).lower()
+            if (mapped_u := cluster_uscc_map.get(nk)):
+                r["winner_uscc"] = mapped_u
+                oid = _canon.public_org_id_for(f"uscc:{mapped_u}")
+                if oid:
+                    r["winner_org_id"] = oid
+        if bool(r.get("is_project_active")) and not bool(r.get("is_content_dup")):
+            eff_d = parse_money_decimal(r.get("effective_amount_cny"))
+            if eff_d is not None and eff_d > ZERO:
+                if str(r.get("allocation_method") or "unallocated") == "unallocated":
+                    stg = str(r.get("stage") or "")
+                    if stg in ("award", "contract"):
+                        pr_d = parse_money_decimal(r.get("pro_rata_amount_cny"))
+                        fl_d = parse_money_decimal(r.get("full_lot_award_cny"))
+                        if int(r.get("consortium_size") or 1) > 1:
+                            r["allocation_method"] = "consortium_pro_rata"
+                        elif pr_d is not None and fl_d is not None and fl_d > ZERO and pr_d < fl_d * Decimal("0.99"):
+                            r["allocation_method"] = "equal_split"
+                        else:
+                            r["allocation_method"] = "lot_total"
+                    else:
+                        r["allocation_method"] = "budget_estimate"
+            else:
+                if str(r.get("allocation_method") or "") != "unallocated" and r.get("pro_rata_amount_cny") is None:
+                    r["allocation_method"] = "unallocated"
+        # Keep lot_amount_cny coherent when reducer overrides stale equal_split/notice-level lot_amount_cny
+        # with the authoritative single-winner lot_total full_lot_award_cny (F-03).
+        if (
+            bool(r.get("is_project_active"))
+            and not bool(r.get("is_content_dup"))
+            and str(r.get("stage") or "") in ("award", "contract")
+            and str(r.get("allocation_method") or "") == "lot_total"
+        ):
+            la_d = parse_money_decimal(r.get("lot_amount_cny"))
+            fl_d = parse_money_decimal(r.get("full_lot_award_cny"))
+            if la_d is not None and fl_d is not None and la_d > ZERO and fl_d > ZERO and fl_d < la_d * Decimal("0.95"):
+                r["lot_amount_cny"] = fl_d
 
     return out

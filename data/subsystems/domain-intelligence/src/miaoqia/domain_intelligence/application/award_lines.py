@@ -106,7 +106,7 @@ def recompute_cluster_award_lines(
                    a.lot_key_norm, a.lot_name, a.stage, a.stage_rank,
                    a.is_stage_active, a.is_project_active, a.is_budget_active,
                    a.superseded_by_line_id, a.superseded_reason,
-                   a.winner_name, a.winner_uscc, a.winner_org_id, a.consortium_size, a.is_lead,
+                   a.winner_name, a.winner_uscc, a.winner_org_id, a.winner_role, a.consortium_size, a.is_lead,
                    a.budget_cny, a.max_price_cny,
                    a.lot_amount_cny, a.full_lot_award_cny, a.pro_rata_amount_cny, a.effective_amount_cny,
                    a.allocation_method, a.attribution_scope, a.projection_rule_ver,
@@ -254,24 +254,10 @@ def recompute_cluster_award_lines(
         cand_stage = compute_project_stage(r_main, merged_lots=merged_lots_cl, has_prior_round=(r_idx > 0))
         if cand_stage not in ("announced", "amended"):
             cand_stage = active_retender_after_award_stage(ord_main, merged_lots=merged_lots_cl)
+        else:
+            cand_stage = active_retender_after_award_stage(ord_main, merged_lots=merged_lots_cl)
         if cand_stage in ("announced", "amended"):
-            max_aw_dt = max(
-                (
-                    dt
-                    for m in ord_main
-                    if effective_member_type(m) in ("award", "contract")
-                    and (dt := (valid_pub_dt(m) or member_order_dt(m))) is not None
-                ),
-                default=None,
-            )
-            has_later_tender = max_aw_dt is not None and any(
-                effective_member_type(m) in ACTIVE_REOPEN_TYPES
-                and (dt := (valid_pub_dt(m) or member_order_dt(m))) is not None
-                and dt > max_aw_dt
-                for m in ord_main
-            )
-            if has_later_tender:
-                reopened_stage = cand_stage
+            reopened_stage = cand_stage
 
     resolved = apply_reduced_project_to_award_lines(
         reduced,
@@ -295,6 +281,12 @@ def recompute_cluster_award_lines(
     alloc_methods: list[str | None] = []
     attr_scopes: list[str] = []
     rule_vers: list[str] = []
+    w_usccs: list[str | None] = []
+    w_oids: list[str | None] = []
+    cszs: list[int] = []
+    is_leads: list[bool] = []
+    w_roles: list[str | None] = []
+    lot_amts: list[object] = []
     for upd in resolved:
         orig = by_lid[upd["line_id"]]
         new_lk = str(upd.get("lot_key_norm") or "1")[:256]
@@ -304,6 +296,12 @@ def recompute_cluster_award_lines(
         new_am = upd.get("allocation_method")
         new_as = str(upd.get("attribution_scope") or "lot_exact")
         new_rv = str(upd.get("projection_rule_ver") or PROJECTION_RULE_VER)
+        new_wu = upd.get("winner_uscc")
+        new_woid = upd.get("winner_org_id")
+        new_csz = max(1, int(upd.get("consortium_size") or 1))
+        new_lead = bool(upd.get("is_lead"))
+        new_wrole = upd.get("winner_role")
+        new_la = upd.get("lot_amount_cny")
         if (
             str(orig.get("lot_key_norm") or "1") != new_lk
             or bool(orig["is_content_dup"]) != bool(upd["is_content_dup"])
@@ -318,6 +316,12 @@ def recompute_cluster_award_lines(
             or orig.get("allocation_method") != new_am
             or str(orig.get("attribution_scope") or "lot_exact") != new_as
             or orig.get("projection_rule_ver") != new_rv
+            or orig.get("winner_uscc") != new_wu
+            or orig.get("winner_org_id") != new_woid
+            or int(orig.get("consortium_size") or 1) != new_csz
+            or bool(orig.get("is_lead")) != new_lead
+            or orig.get("winner_role") != new_wrole
+            or orig.get("lot_amount_cny") != new_la
         ):
             lids.append(str(upd["line_id"]))
             lks.append(new_lk)
@@ -333,6 +337,12 @@ def recompute_cluster_award_lines(
             alloc_methods.append(new_am)
             attr_scopes.append(new_as)
             rule_vers.append(new_rv)
+            w_usccs.append(new_wu)
+            w_oids.append(new_woid)
+            cszs.append(new_csz)
+            is_leads.append(new_lead)
+            w_roles.append(new_wrole)
+            lot_amts.append(new_la)
 
     if lids:
         conn.execute(
@@ -345,12 +355,18 @@ def recompute_cluster_award_lines(
                     is_budget_active = u.ba,
                     superseded_by_line_id = u.sup_by,
                     superseded_reason = u.sup_reason,
+                    lot_amount_cny = COALESCE(u.lot_amt, t.lot_amount_cny),
                     full_lot_award_cny = u.full_lot,
                     pro_rata_amount_cny = u.pro_rata,
                     effective_amount_cny = u.eff_amt,
                     allocation_method = u.alloc_method,
                     attribution_scope = u.attr_scope,
                     projection_rule_ver = u.rule_ver,
+                    winner_uscc = COALESCE(u.w_uscc, t.winner_uscc),
+                    winner_org_id = COALESCE(u.w_oid, t.winner_org_id),
+                    consortium_size = u.csz,
+                    is_lead = u.is_lead,
+                    winner_role = COALESCE(u.w_role, t.winner_role),
                     updated_at = now()
                 FROM unnest(
                     CAST(:lids AS text[]),
@@ -366,8 +382,14 @@ def recompute_cluster_award_lines(
                     CAST(:eff_amts AS numeric[]),
                     CAST(:alloc_methods AS text[]),
                     CAST(:attr_scopes AS text[]),
-                    CAST(:rule_vers AS text[])
-                ) AS u(lid, lot_key_norm, is_dup, sa, pa, ba, sup_by, sup_reason, full_lot, pro_rata, eff_amt, alloc_method, attr_scope, rule_ver)
+                    CAST(:rule_vers AS text[]),
+                    CAST(:w_usccs AS text[]),
+                    CAST(:w_oids AS text[]),
+                    CAST(:cszs AS integer[]),
+                    CAST(:is_leads AS boolean[]),
+                    CAST(:w_roles AS text[]),
+                    CAST(:lot_amts AS numeric[])
+                ) AS u(lid, lot_key_norm, is_dup, sa, pa, ba, sup_by, sup_reason, full_lot, pro_rata, eff_amt, alloc_method, attr_scope, rule_ver, w_uscc, w_oid, csz, is_lead, w_role, lot_amt)
                 WHERE t.line_id = u.lid
             """),
             {
@@ -385,6 +407,12 @@ def recompute_cluster_award_lines(
                 "alloc_methods": alloc_methods,
                 "attr_scopes": attr_scopes,
                 "rule_vers": rule_vers,
+                "w_usccs": w_usccs,
+                "w_oids": w_oids,
+                "cszs": cszs,
+                "is_leads": is_leads,
+                "w_roles": w_roles,
+                "lot_amts": lot_amts,
             },
         )
 
@@ -452,11 +480,31 @@ def recompute_cluster_award_lines(
             ) AS lk_agg
             WHERE b.cluster_id = :cid
               AND b.fact_id = lk_agg.fact_id
-              AND (b.lot_key_norm = '1' OR starts_with(b.lot_key_norm, '1::'))
+              AND (b.lot_key_norm = '1' OR b.lot_key_norm ~ '^[0-9]+::')
               AND b.lot_key_norm IS DISTINCT FROM lk_agg.lk
         """),
         {"cid": cluster_id},
     )
+    # Sync 1-to-1 cluster-unified winner_org_id remaps onto dom_award_brand_lines (never merge distinct winners on a shared lot).
+    oid_remap: dict[str, str] = {}
+    for upd in resolved:
+        orig = by_lid[upd["line_id"]]
+        old_o = str(orig.get("winner_org_id") or "").strip()
+        new_o = str(upd.get("winner_org_id") or "").strip()
+        if old_o and new_o and old_o != new_o:
+            oid_remap[old_o] = new_o
+    if oid_remap:
+        for old_o, new_o in oid_remap.items():
+            conn.execute(
+                text("""
+                    UPDATE dom_award_brand_lines
+                    SET winner_org_ids = array_replace(winner_org_ids, :old_o, :new_o),
+                        updated_at = now()
+                    WHERE cluster_id = :cid
+                      AND :old_o = ANY(winner_org_ids)
+                """),
+                {"cid": cluster_id, "old_o": old_o, "new_o": new_o},
+            )
     conn.execute(
         text("""
             WITH lot_agg AS (

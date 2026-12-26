@@ -627,11 +627,13 @@ def _iter_lines_with_offsets(text: str):
 
 
 def sanitize_lot_name(raw: str | None) -> str | None:
-    """Filter out checkbox policy lines and contract-fulfillment clauses leaked as lot names."""
+    """Filter out checkbox policy lines, placeholders, and contract-fulfillment clauses leaked as lot names."""
+    from miaoqia.sdk.canon import is_junk_lot_name
+
     if not isinstance(raw, str):
         return None
     s = raw.strip()
-    if not s or PLACEHOLDER_TEXT.fullmatch(s):
+    if not s or PLACEHOLDER_TEXT.fullmatch(s) or is_junk_lot_name(s):
         return None
     if _JUNK_LOT_NAME_PREFIX_RE.match(s) or _JUNK_LOT_NAME_CLAUSE_RE.search(s):
         return None

@@ -15,6 +15,38 @@ from miaoqia.sdk.title_parser import is_ancillary_utility_sublot_title
 from .project_lots import LotKeyCanonicalizer
 
 RESULT_AMEND_TITLE_RE = re.compile(r"(?:中标|成交|采购)结果(?:变更|更正)公告|中标变更公告")
+_AWARD_AMEND_SUBSTRINGS: tuple[str, ...] = (
+    "中标结果变更",
+    "中标结果更正",
+    "成交结果变更",
+    "成交结果更正",
+    "采购结果变更",
+    "采购结果更正",
+    "中标变更公告",
+    "结果更正公告",
+    "结果变更公告",
+    "中标（成交）结果更正",
+    "中标(成交)结果更正",
+)
+
+
+def is_award_amendment(member: dict | None = None, *, title: str = "") -> bool:
+    """Single SSOT determining whether an amendment notice amends an award/result stage."""
+    t = title
+    if isinstance(member, dict):
+        if not t:
+            t_obj = member.get("title")
+            t = str(t_obj.get("value") or "") if isinstance(t_obj, dict) else str(t_obj or "")
+        if member.get("amended_stage") == "award":
+            return True
+        for lot in member.get("lots") or ():
+            if isinstance(lot, dict):
+                for br in lot.get("bid_results") or ():
+                    if isinstance(br, dict) and br.get("stage") == "award" and br.get("is_winner") is not False:
+                        return True
+    if not t:
+        return False
+    return any(sub in t for sub in _AWARD_AMEND_SUBSTRINGS) or bool(RESULT_AMEND_TITLE_RE.search(t))
 REBID_TITLE_RE = re.compile(r"二次|三次|四次|五次|第[二三四五2-9]次|重新招标|重新采购|重招|重发|再次")
 _FIRST_ROUND_TITLE_RE = re.compile(r"第[1一]次|首次|初次|一次(?:招标|采购|磋商|谈判|询价|废标|终止|流标)")
 _REBID_ROUND_TOKENS: tuple[tuple[int, tuple[str, ...]], ...] = (
@@ -90,6 +122,8 @@ def stage_from_notice_type(
 ) -> str:
     """Map a notice's own notice_type (+ acceptance result / result-amend title) to its canonical lifecycle stage."""
     nt = (notice_type or "").strip()
+    if title and _canon.is_non_award_rejection_title(title) and nt in ("award", "contract"):
+        return "announced"
     if nt == "acceptance":
         if acceptance_result == "failed":
             return "acceptance_failed"
@@ -107,7 +141,7 @@ def stage_from_notice_type(
     if nt == "candidate":
         return "candidate_published"
     if nt in ("amendment", "clarification"):
-        if nt == "amendment" and title and RESULT_AMEND_TITLE_RE.search(title):
+        if nt == "amendment" and title and is_award_amendment(title=title):
             return "awarded"
         return "amended"
     if nt in TENDER_STAGE_TYPES:
@@ -202,7 +236,11 @@ def notice_timeline_sort_key(m: dict) -> tuple:
 
 def effective_member_type(m: dict) -> str | None:
     nt = m.get("notice_type")
-    if nt == "amendment" and RESULT_AMEND_TITLE_RE.search(((m.get("title") or {}).get("value") or "")):
+    t_obj = m.get("title")
+    title = str(t_obj.get("value") or "") if isinstance(t_obj, dict) else str(t_obj or "")
+    if nt in ("award", "contract") and _canon.is_non_award_rejection_title(title):
+        return "other"
+    if nt == "amendment" and is_award_amendment(m, title=title):
         return "award"
     return nt
 

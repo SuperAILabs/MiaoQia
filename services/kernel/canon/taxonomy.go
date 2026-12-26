@@ -634,6 +634,32 @@ func IsPureGuardNotice(title, quote string) bool {
 	return isSpecBlockedTitle("it_software", title, quote) && isSpecBlockedTitle("security_weak_current", title, quote)
 }
 
+// IsBlockedPropertyServiceTitle detects titles disqualified from property_service (e.g. cybersec/infosec).
+func IsBlockedPropertyServiceTitle(title string) bool {
+	ensureInit()
+	if title == "" {
+		return false
+	}
+	spec, ok := taxSpecByCode["property_service"]
+	if !ok || len(spec.negRes) == 0 {
+		return false
+	}
+	negHit := false
+	for _, r := range spec.negRes {
+		if r.MatchString(title) {
+			negHit = true
+			break
+		}
+	}
+	if !negHit {
+		return false
+	}
+	if spec.negOverride != nil && spec.negOverride.MatchString(title) {
+		return false
+	}
+	return true
+}
+
 // IsBlockedOfficeSuppliesTitle detects titles disqualified from office_supplies (e.g. uniforms/construction).
 func IsBlockedOfficeSuppliesTitle(title string) bool {
 	ensureInit()
@@ -1139,6 +1165,10 @@ func IsCategoryAllowedForNotice(code, title, procCat string) bool {
 		if IsBlockedOfficeSuppliesTitle(title) || procCat == "works" {
 			return false
 		}
+	case "property_service":
+		if IsBlockedPropertyServiceTitle(masked) || procCat == "works" {
+			return false
+		}
 	case "building_materials", "food_catering":
 		if procCat == "works" {
 			return false
@@ -1213,6 +1243,10 @@ func FilterBlockedCategoriesWithProcCat(categories []string, title, procCat stri
 			}
 		case "office_supplies":
 			if IsBlockedOfficeSuppliesTitle(title) || procCat == "works" {
+				continue
+			}
+		case "property_service":
+			if IsBlockedPropertyServiceTitle(masked) || procCat == "works" {
 				continue
 			}
 		case "building_materials", "food_catering":
@@ -1302,6 +1336,9 @@ func ClassifyTitleSubjectCategories(title string) []string {
 		if spec.code == "office_supplies" && IsBlockedOfficeSuppliesTitle(text) {
 			continue
 		}
+		if spec.code == "property_service" && IsBlockedPropertyServiceTitle(text) {
+			continue
+		}
 		if spec.code == "water_conservancy_agriculture" && hasRegexMatch(spec.uncondNegRes, text) {
 			continue
 		}
@@ -1314,6 +1351,41 @@ func ClassifyTitleSubjectCategories(title string) []string {
 		}
 	}
 	return codes
+}
+
+// ReconcileNoticeCategories merges filtered persisted categories with title-derived canonical categories.
+func ReconcileNoticeCategories(rawCats []string, title, procCat, maskedTitle string, maxCats int) []string {
+	merged := FilterBlockedCategoriesWithProcCat(rawCats, title, procCat)
+	seen := make(map[string]struct{}, len(merged)+3)
+	for _, c := range merged {
+		seen[c] = struct{}{}
+	}
+	subjTitle := title
+	if maskedTitle != "" {
+		subjTitle = maskedTitle
+	}
+	if len(merged) == 0 {
+		for _, tc := range ClassifyTitleSubjectCategories(subjTitle) {
+			if _, ok := seen[tc]; !ok {
+				merged = append(merged, tc)
+				seen[tc] = struct{}{}
+			}
+		}
+	} else {
+		for _, tc := range ClassifyTitleSubjectCategories(subjTitle) {
+			if (tc == "it_software" || tc == "security_weak_current") {
+				if _, ok := seen[tc]; !ok {
+					merged = append(merged, tc)
+					seen[tc] = struct{}{}
+				}
+			}
+		}
+	}
+	out := FilterBlockedCategoriesWithProcCat(merged, title, procCat)
+	if maxCats > 0 && len(out) > maxCats {
+		out = out[:maxCats]
+	}
+	return out
 }
 
 func hasRegexMatch(res []*regexp.Regexp, s string) bool {

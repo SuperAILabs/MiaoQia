@@ -14110,6 +14110,40 @@ func (s *OptNilString) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes OrganizationDossierReadSectionAvailability as json.
+func (o OptOrganizationDossierReadSectionAvailability) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes OrganizationDossierReadSectionAvailability from json.
+func (o *OptOrganizationDossierReadSectionAvailability) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptOrganizationDossierReadSectionAvailability to nil")
+	}
+	o.Set = true
+	o.Value = make(OrganizationDossierReadSectionAvailability)
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptOrganizationDossierReadSectionAvailability) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptOrganizationDossierReadSectionAvailability) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes OrganizationDossierSection as json.
 func (o OptOrganizationDossierSection) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -14520,9 +14554,15 @@ func (s *OrganizationDossierRead) encodeFields(e *jx.Encoder) {
 			s.LaterCount.Encode(e)
 		}
 	}
+	{
+		if s.SectionAvailability.Set {
+			e.FieldStart("section_availability")
+			s.SectionAvailability.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfOrganizationDossierRead = [17]string{
+var jsonFieldsNameOfOrganizationDossierRead = [18]string{
 	0:  "basis",
 	1:  "org_id",
 	2:  "requested_org_id",
@@ -14540,6 +14580,7 @@ var jsonFieldsNameOfOrganizationDossierRead = [17]string{
 	14: "supplied_brands",
 	15: "statistics",
 	16: "later_count",
+	17: "section_availability",
 }
 
 // Decode decodes OrganizationDossierRead from json.
@@ -14764,6 +14805,16 @@ func (s *OrganizationDossierRead) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"later_count\"")
 			}
+		case "section_availability":
+			if err := func() error {
+				s.SectionAvailability.Reset()
+				if err := s.SectionAvailability.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"section_availability\"")
+			}
 		default:
 			return errors.Errorf("unexpected field %q", k)
 		}
@@ -14858,6 +14909,102 @@ func (s OrganizationDossierReadIdentityBasis) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OrganizationDossierReadIdentityBasis) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s OrganizationDossierReadSectionAvailability) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields implements json.Marshaler.
+func (s OrganizationDossierReadSectionAvailability) encodeFields(e *jx.Encoder) {
+	for k, elem := range s {
+		e.FieldStart(k)
+
+		elem.Encode(e)
+	}
+}
+
+// Decode decodes OrganizationDossierReadSectionAvailability from json.
+func (s *OrganizationDossierReadSectionAvailability) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode OrganizationDossierReadSectionAvailability to nil")
+	}
+	m := s.init()
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		var elem OrganizationDossierReadSectionAvailabilityItem
+		if err := func() error {
+			if err := elem.Decode(d); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			return errors.Wrapf(err, "decode field %q", k)
+		}
+		m[string(k)] = elem
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode OrganizationDossierReadSectionAvailability")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OrganizationDossierReadSectionAvailability) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OrganizationDossierReadSectionAvailability) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes OrganizationDossierReadSectionAvailabilityItem as json.
+func (s OrganizationDossierReadSectionAvailabilityItem) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes OrganizationDossierReadSectionAvailabilityItem from json.
+func (s *OrganizationDossierReadSectionAvailabilityItem) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode OrganizationDossierReadSectionAvailabilityItem to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch OrganizationDossierReadSectionAvailabilityItem(v) {
+	case OrganizationDossierReadSectionAvailabilityItemAvailable:
+		*s = OrganizationDossierReadSectionAvailabilityItemAvailable
+	case OrganizationDossierReadSectionAvailabilityItemEmpty:
+		*s = OrganizationDossierReadSectionAvailabilityItemEmpty
+	case OrganizationDossierReadSectionAvailabilityItemNotConnected:
+		*s = OrganizationDossierReadSectionAvailabilityItemNotConnected
+	default:
+		*s = OrganizationDossierReadSectionAvailabilityItem(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OrganizationDossierReadSectionAvailabilityItem) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OrganizationDossierReadSectionAvailabilityItem) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

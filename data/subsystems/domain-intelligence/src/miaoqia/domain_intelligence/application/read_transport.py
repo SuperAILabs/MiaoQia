@@ -1288,6 +1288,8 @@ def routes(facts, evidence, *, admit, evidence_groups, notice_chunks=None, bind_
             "source_coverage": source_coverage,
             "rights_tags": rights_tags,
         }
+        if isinstance(summary_meta.get("section_availability"), dict):
+            payload["section_availability"] = dict(summary_meta["section_availability"])
         if uscc_val is not None:
             payload["uscc"] = uscc_val
             uscc_ev = reg_uscc_ev or summary_meta.get("uscc_evidence_ref")

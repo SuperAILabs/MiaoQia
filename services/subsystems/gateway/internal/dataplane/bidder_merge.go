@@ -1085,6 +1085,24 @@ func normalizeLotBiddersWithContext(lot map[string]any, title, procCat string, t
 				}
 			}
 		}
+		if !deriveSME {
+			if reqs, ok := lot["requirements"].([]any); ok {
+				for _, rRaw := range reqs {
+					if rm, ok := rRaw.(map[string]any); ok {
+						rt := dpTextVal(rm["text"])
+						if rt == "" {
+							rt, _ = rm["value"].(string)
+						}
+						if rt != "" && (strings.Contains(rt, "中小企业") || strings.Contains(rt, "小微企业")) {
+							if v, okC := canon.ClassifySMEReserved(rt); okC {
+								smeVal, deriveSME = v, true
+								break
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 	rawAuth, hasAuth := lot["authorization_required"].(bool)
 	var authVal, deriveAuth bool

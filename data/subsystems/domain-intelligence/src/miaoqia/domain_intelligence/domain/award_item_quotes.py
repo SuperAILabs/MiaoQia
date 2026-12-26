@@ -679,6 +679,13 @@ def _strip_brand_prefix_from_model(
     return cur or None
 
 
+def _clean_inline_ws(val: str | None) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = " ".join(val.split())
+    return s or None
+
+
 def _resolve_brand_and_model(
     *,
     brand_raw: str | None,
@@ -686,8 +693,8 @@ def _resolve_brand_and_model(
     item_name: str,
     is_medical: bool,
 ) -> tuple[str | None, str | None, bool]:
-    eff_brand_raw = unicodedata.normalize("NFKC", brand_raw).strip() if isinstance(brand_raw, str) and brand_raw.strip() else None
-    eff_model_raw = _clean_model_surface(model_raw)
+    eff_brand_raw = unicodedata.normalize("NFKC", " ".join(brand_raw.split())).strip() if isinstance(brand_raw, str) and brand_raw.strip() else None
+    eff_model_raw = _clean_model_surface(_clean_inline_ws(model_raw))
     is_multi_brand = False
     stripped_leading_brand = False
 
@@ -735,7 +742,25 @@ def _resolve_brand_and_model(
                     and not _canon.is_junk_brand(p, is_medical=is_medical)
                     and not (re.search(r"[0-9]", p) and _PURE_ASCII_ALNUM_RE.fullmatch(p))
                 ]
-                if len(set(non_junk_parts)) >= 2:
+                resolved_identities: list[str] = []
+                seen_ids: set[str] = set()
+                for p in non_junk_parts:
+                    p_cls = _canon.classify_brand(p, is_medical=is_medical)
+                    if p_cls.tier == "A" and p_cls.canonical:
+                        ident = p_cls.canonical
+                    else:
+                        ident = (_canon.normalize_brand(p, is_medical=is_medical) or p).strip().lower()
+                    if ident and ident not in seen_ids:
+                        seen_ids.add(ident)
+                        resolved_identities.append(ident)
+                if len(resolved_identities) == 1 and len(non_junk_parts) >= 2:
+                    p0_cls = _canon.classify_brand(non_junk_parts[0], is_medical=is_medical)
+                    if p0_cls.tier == "A" and p0_cls.canonical:
+                        eff_brand_raw = p0_cls.canonical
+                    else:
+                        eff_brand_raw = canon_brands[0] if len(canon_brands) == 1 else non_junk_parts[0]
+                    is_multi_brand = False
+                elif len(resolved_identities) >= 2:
                     is_multi_brand = True
         elif not is_multi_brand and (pair := _extract_leading_brand_model_pair(eff_brand_raw)):
             b_part, m_part = pair
@@ -887,9 +912,19 @@ def build_item_quote_row(
     item_name, had_trailing_etc, reject_reason = clean_sku_item_name_with_flags(raw_item_name)
     if reject_reason is not None or not item_name or _is_invalid_item_name(item_name):
         return None
-    brand_raw = _text_value(item_dict.get("brand"))
-    model_raw = _text_value(item_dict.get("model"))
-    spec_raw = _text_value(item_dict.get("spec"))
+    norm_item_cmp = "".join(item_name.split()).lower()
+    for org_cand in (winner_name, buyer_name):
+        if isinstance(org_cand, str) and org_cand.strip():
+            org_clean = _canon.clean_org_name(org_cand) or org_cand.strip()
+            norm_org = "".join(org_clean.split()).lower()
+            norm_org_raw = "".join(org_cand.strip().split()).lower()
+            if norm_item_cmp and (norm_item_cmp == norm_org or norm_item_cmp == norm_org_raw):
+                return None
+            if len(norm_org) >= 4 and norm_org in norm_item_cmp and len(norm_item_cmp) <= len(norm_org) + 6:
+                return None
+    brand_raw = _clean_inline_ws(_text_value(item_dict.get("brand")))
+    model_raw = _clean_inline_ws(_text_value(item_dict.get("model")))
+    spec_raw = _clean_inline_ws(_text_value(item_dict.get("spec")))
     brand_canonical, model_norm, is_multi_brand = _resolve_brand_and_model(
         brand_raw=brand_raw,
         model_raw=model_raw,
@@ -902,17 +937,18 @@ def build_item_quote_row(
     mfr_name = None
     mfr_org_id = None
     if isinstance(mfr_obj, dict):
-        mfr_name = (mfr_obj.get("name_raw") or "").strip() or None
+        mfr_name = _clean_inline_ws(mfr_obj.get("name_raw"))
         mfr_org_id = (mfr_obj.get("org_id") or "").strip() or _safe_org_id(
             _canon.clean_org_name(mfr_name) if mfr_name else None,
             _clean_uscc(mfr_obj.get("uscc")),
         )
 
     qty_val, qty_unit_raw = _qty_decimal(item_dict.get("quantity"))
+    qty_unit_raw = _clean_inline_ws(qty_unit_raw)
     qty_unit_norm = normalize_unit(qty_unit_raw)
 
     up_cny = _dec_quant4(_positive_decimal(_cny_decimal(item_dict.get("unit_price"))))
-    up_unit_raw = _text_value(item_dict.get("unit_price_unit"))
+    up_unit_raw = _clean_inline_ws(_text_value(item_dict.get("unit_price_unit")))
     up_unit_norm = normalize_unit(up_unit_raw) if up_cny is not None else "unknown"
     inherited_qty_unit = False
     if up_cny is not None and up_unit_norm == "unknown" and is_discrete_unit(qty_unit_norm):

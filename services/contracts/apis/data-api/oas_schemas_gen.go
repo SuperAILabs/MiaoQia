@@ -7110,6 +7110,52 @@ func (o OptNilString) Or(d string) string {
 	return d
 }
 
+// NewOptOrganizationDossierReadSectionAvailability returns new OptOrganizationDossierReadSectionAvailability with value set to v.
+func NewOptOrganizationDossierReadSectionAvailability(v OrganizationDossierReadSectionAvailability) OptOrganizationDossierReadSectionAvailability {
+	return OptOrganizationDossierReadSectionAvailability{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptOrganizationDossierReadSectionAvailability is optional OrganizationDossierReadSectionAvailability.
+type OptOrganizationDossierReadSectionAvailability struct {
+	Value OrganizationDossierReadSectionAvailability
+	Set   bool
+}
+
+// IsSet returns true if OptOrganizationDossierReadSectionAvailability was set.
+func (o OptOrganizationDossierReadSectionAvailability) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptOrganizationDossierReadSectionAvailability) Reset() {
+	var v OrganizationDossierReadSectionAvailability
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptOrganizationDossierReadSectionAvailability) SetTo(v OrganizationDossierReadSectionAvailability) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptOrganizationDossierReadSectionAvailability) Get() (v OrganizationDossierReadSectionAvailability, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptOrganizationDossierReadSectionAvailability) Or(d OrganizationDossierReadSectionAvailability) OrganizationDossierReadSectionAvailability {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptOrganizationDossierSection returns new OptOrganizationDossierSection with value set to v.
 func NewOptOrganizationDossierSection(v OrganizationDossierSection) OptOrganizationDossierSection {
 	return OptOrganizationDossierSection{
@@ -7528,23 +7574,24 @@ func (o OptString) Or(d string) string {
 // null。.
 // Ref: #/components/schemas/OrganizationDossierRead
 type OrganizationDossierRead struct {
-	Basis             Basis                                `json:"basis"`
-	OrgID             string                               `json:"org_id"`
-	RequestedOrgID    string                               `json:"requested_org_id"`
-	Name              string                               `json:"name"`
-	Uscc              OptString                            `json:"uscc"`
-	UsccEvidenceRef   OptString                            `json:"uscc_evidence_ref"`
-	IdentityBasis     OrganizationDossierReadIdentityBasis `json:"identity_basis"`
-	RegistryConfirmed bool                                 `json:"registry_confirmed"`
-	SourceCoverage    string                               `json:"source_coverage"`
-	AsOf              OptDateTime                          `json:"as_of"`
-	Aliases           []string                             `json:"aliases"`
-	RightsTags        []string                             `json:"rights_tags"`
-	Registration      OptOrganizationRegistrationInfo      `json:"registration"`
-	HistoryItems      []OrganizationHistoryItem            `json:"history_items"`
-	SuppliedBrands    []OrganizationSuppliedBrand          `json:"supplied_brands"`
-	Statistics        OptOrganizationStatistics            `json:"statistics"`
-	LaterCount        OptInt64                             `json:"later_count"`
+	Basis               Basis                                         `json:"basis"`
+	OrgID               string                                        `json:"org_id"`
+	RequestedOrgID      string                                        `json:"requested_org_id"`
+	Name                string                                        `json:"name"`
+	Uscc                OptString                                     `json:"uscc"`
+	UsccEvidenceRef     OptString                                     `json:"uscc_evidence_ref"`
+	IdentityBasis       OrganizationDossierReadIdentityBasis          `json:"identity_basis"`
+	RegistryConfirmed   bool                                          `json:"registry_confirmed"`
+	SourceCoverage      string                                        `json:"source_coverage"`
+	AsOf                OptDateTime                                   `json:"as_of"`
+	Aliases             []string                                      `json:"aliases"`
+	RightsTags          []string                                      `json:"rights_tags"`
+	Registration        OptOrganizationRegistrationInfo               `json:"registration"`
+	HistoryItems        []OrganizationHistoryItem                     `json:"history_items"`
+	SuppliedBrands      []OrganizationSuppliedBrand                   `json:"supplied_brands"`
+	Statistics          OptOrganizationStatistics                     `json:"statistics"`
+	LaterCount          OptInt64                                      `json:"later_count"`
+	SectionAvailability OptOrganizationDossierReadSectionAvailability `json:"section_availability"`
 }
 
 // GetBasis returns the value of Basis.
@@ -7632,6 +7679,11 @@ func (s *OrganizationDossierRead) GetLaterCount() OptInt64 {
 	return s.LaterCount
 }
 
+// GetSectionAvailability returns the value of SectionAvailability.
+func (s *OrganizationDossierRead) GetSectionAvailability() OptOrganizationDossierReadSectionAvailability {
+	return s.SectionAvailability
+}
+
 // SetBasis sets the value of Basis.
 func (s *OrganizationDossierRead) SetBasis(val Basis) {
 	s.Basis = val
@@ -7717,6 +7769,11 @@ func (s *OrganizationDossierRead) SetLaterCount(val OptInt64) {
 	s.LaterCount = val
 }
 
+// SetSectionAvailability sets the value of SectionAvailability.
+func (s *OrganizationDossierRead) SetSectionAvailability(val OptOrganizationDossierReadSectionAvailability) {
+	s.SectionAvailability = val
+}
+
 type OrganizationDossierReadIdentityBasis string
 
 const (
@@ -7752,6 +7809,65 @@ func (s *OrganizationDossierReadIdentityBasis) UnmarshalText(data []byte) error 
 		return nil
 	case OrganizationDossierReadIdentityBasisNameOnly:
 		*s = OrganizationDossierReadIdentityBasisNameOnly
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type OrganizationDossierReadSectionAvailability map[string]OrganizationDossierReadSectionAvailabilityItem
+
+func (s *OrganizationDossierReadSectionAvailability) init() OrganizationDossierReadSectionAvailability {
+	m := *s
+	if m == nil {
+		m = map[string]OrganizationDossierReadSectionAvailabilityItem{}
+		*s = m
+	}
+	return m
+}
+
+type OrganizationDossierReadSectionAvailabilityItem string
+
+const (
+	OrganizationDossierReadSectionAvailabilityItemAvailable    OrganizationDossierReadSectionAvailabilityItem = "available"
+	OrganizationDossierReadSectionAvailabilityItemEmpty        OrganizationDossierReadSectionAvailabilityItem = "empty"
+	OrganizationDossierReadSectionAvailabilityItemNotConnected OrganizationDossierReadSectionAvailabilityItem = "not_connected"
+)
+
+// AllValues returns all OrganizationDossierReadSectionAvailabilityItem values.
+func (OrganizationDossierReadSectionAvailabilityItem) AllValues() []OrganizationDossierReadSectionAvailabilityItem {
+	return []OrganizationDossierReadSectionAvailabilityItem{
+		OrganizationDossierReadSectionAvailabilityItemAvailable,
+		OrganizationDossierReadSectionAvailabilityItemEmpty,
+		OrganizationDossierReadSectionAvailabilityItemNotConnected,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s OrganizationDossierReadSectionAvailabilityItem) MarshalText() ([]byte, error) {
+	switch s {
+	case OrganizationDossierReadSectionAvailabilityItemAvailable:
+		return []byte(s), nil
+	case OrganizationDossierReadSectionAvailabilityItemEmpty:
+		return []byte(s), nil
+	case OrganizationDossierReadSectionAvailabilityItemNotConnected:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *OrganizationDossierReadSectionAvailabilityItem) UnmarshalText(data []byte) error {
+	switch OrganizationDossierReadSectionAvailabilityItem(data) {
+	case OrganizationDossierReadSectionAvailabilityItemAvailable:
+		*s = OrganizationDossierReadSectionAvailabilityItemAvailable
+		return nil
+	case OrganizationDossierReadSectionAvailabilityItemEmpty:
+		*s = OrganizationDossierReadSectionAvailabilityItemEmpty
+		return nil
+	case OrganizationDossierReadSectionAvailabilityItemNotConnected:
+		*s = OrganizationDossierReadSectionAvailabilityItemNotConnected
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)

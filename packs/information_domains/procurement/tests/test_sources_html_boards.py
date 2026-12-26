@@ -37,6 +37,7 @@ def test_new_sources_with_handlers_have_an_explicit_parsing_decision():
         "shaanxi-ggzy-construction",
         "shaanxi-government-procurement",
         "shanxi-prec",
+        "sysu-cg",
         "luzhou-ggzy-tzgg",
         "cotenders-news",
         "chnenergy-bidding",

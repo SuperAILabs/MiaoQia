@@ -6,15 +6,21 @@ trailing-"等" bundles are handled identically everywhere.
 """
 from __future__ import annotations
 
-_ORG_NAME_SUFFIXES: tuple[str, ...] = (
+_STRICT_CORP_ORG_SUFFIXES: tuple[str, ...] = (
     "有限责任公司",
     "股份有限公司",
     "集团有限公司",
     "有限公司",
+    "合伙企业",
+    "有限合伙",
+    "普通合伙",
     "出版社",
     "事务所",
     "研究院",
     "设计院",
+)
+
+_INST_ORG_SUFFIXES: tuple[str, ...] = (
     "医院",
     "学院",
     "大学",
@@ -37,6 +43,8 @@ _ORG_NAME_SUFFIXES: tuple[str, ...] = (
     "委员会",
     "局",
 )
+
+_ORG_NAME_SUFFIXES: tuple[str, ...] = _STRICT_CORP_ORG_SUFFIXES + _INST_ORG_SUFFIXES
 
 _PRODUCT_EVIDENCE_WORDS: tuple[str, ...] = (
     "加工中心",
@@ -66,6 +74,19 @@ _PRODUCT_EVIDENCE_WORDS: tuple[str, ...] = (
 _LEADING_BULLETS = "▲★●*•▪◆◇□■·-—–"
 
 
+def _strip_trailing_org_paren(s: str) -> str:
+    """Strip one optional trailing parenthetical branch/partnership qualifier."""
+    if s.endswith(")") and "(" in s:
+        base = s[: s.rfind("(")].strip()
+        if base:
+            return base
+    if s.endswith("）") and "（" in s:
+        base = s[: s.rfind("（")].strip()
+        if base:
+            return base
+    return s
+
+
 def is_org_name_column_shift(name: str | None) -> bool:
     """Return True when a parsed SKU ``item_name`` is a column-shifted organization name."""
     if not isinstance(name, str):
@@ -73,9 +94,12 @@ def is_org_name_column_shift(name: str | None) -> bool:
     s = name.strip()
     if not s:
         return False
+    base = _strip_trailing_org_paren(s)
+    if any(s.endswith(suf) or base.endswith(suf) for suf in _STRICT_CORP_ORG_SUFFIXES):
+        return True
     if any(w in s for w in _PRODUCT_EVIDENCE_WORDS):
         return False
-    return any(s.endswith(suf) for suf in _ORG_NAME_SUFFIXES)
+    return any(s.endswith(suf) for suf in _INST_ORG_SUFFIXES)
 
 
 def clean_sku_item_name_with_flags(name: str | None) -> tuple[str | None, bool, str | None]:

@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Callable
 
 from miaoqia.sdk import Document, ExtractionContext
+from miaoqia.sdk.sku_hygiene import is_org_name_column_shift
 from miaoqia.sdk.canon import is_junk_brand
 from miaoqia.sdk.document import Span, TextUnit
 from miaoqia.sdk.zh import parse_strict_grouped_decimal
@@ -547,6 +548,7 @@ def extract_table_awarded_item(
     if (
         item_cell is None
         or _is_header_noise_org(item_cell.text)
+        or is_org_name_column_shift(item_cell.text)
         or PLACEHOLDER_ORG.fullmatch(item_cell.text.strip())
         or PENDING.search(item_cell.text)
     ):
@@ -961,6 +963,7 @@ def _assemble_kv_item(
     if (
         not name_val
         or _is_header_noise_org(name_val)
+        or is_org_name_column_shift(name_val)
         or PLACEHOLDER_ORG.fullmatch(name_val)
         or PENDING.search(name_val)
         or doc.quote(name_sp.locator()) != name_sp.text

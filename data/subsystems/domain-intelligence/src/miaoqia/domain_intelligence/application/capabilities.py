@@ -218,7 +218,7 @@ class DomainCapabilitiesReader:
                 text("""
                     SELECT
                         COUNT(*)::bigint AS total_notices,
-                        COUNT(DISTINCT c.project_id) FILTER (WHERE c.project_id IS NOT NULL)::bigint AS total_projects,
+                        COUNT(DISTINCT COALESCE(cm.cluster_id, c.project_id, c.fact_id)) FILTER (WHERE NOT COALESCE(cm.is_content_dup, false))::bigint AS total_projects,
                         COUNT(DISTINCT c.source_id) FILTER (WHERE c.observed_at >= now() - interval '7 days')::bigint AS notices_produced_7d,
                         MIN(c.published_at) AS earliest_published_at,
                         MAX(c.published_at) AS latest_published_at,
@@ -232,6 +232,7 @@ class DomainCapabilitiesReader:
                         COUNT(*) FILTER (WHERE COALESCE(cardinality(c.brands), 0) > 0)::bigint AS fill_brands,
                         COUNT(*) FILTER (WHERE COALESCE(cardinality(c.categories), 0) > 0)::bigint AS fill_categories
                     FROM dom_proc_notices_current c
+                    LEFT JOIN dom_project_cluster_members cm ON cm.fact_id = c.fact_id
                     WHERE c.source_id = ANY(CAST(:approved_ids AS text[]))
                       AND NOT EXISTS (
                           SELECT 1 FROM dom_fact_retractions fr
@@ -332,6 +333,8 @@ class DomainCapabilitiesReader:
                     SELECT al.allocation_method, COUNT(*)::bigint AS row_count
                     FROM dom_award_lines al
                     WHERE al.source_id = ANY(CAST(:approved_ids AS text[]))
+                      AND al.is_project_active = true
+                      AND NOT al.is_content_dup
                       AND NOT EXISTS (
                           SELECT 1 FROM dom_fact_retractions fr
                           WHERE fr.fact_id = al.fact_id

@@ -860,6 +860,8 @@ def collect_canonical_brands_from_parts(
         elif cls.tier == "C":
             for parent in _canon.extract_brands_from_text(part, is_medical=is_medical, strong_only=False):
                 _push_brand(parent)
+            if inferred := _canon.infer_brand_from_model(part, is_medical=is_medical):
+                _push_brand(inferred)
             cleaned_c = _canon.normalize_brand(part, is_medical=is_medical)
             if cleaned_c and cleaned_c not in seen_s:
                 seen_s.add(cleaned_c)
@@ -868,11 +870,19 @@ def collect_canonical_brands_from_parts(
             for parent in _canon.extract_brands_from_text(part, is_medical=is_medical, strong_only=False):
                 _push_brand(parent)
     for iname in item_names:
+        found_in_name = False
         for parent in _canon.extract_brands_from_text(iname, is_medical=is_medical, strong_only=True):
             _push_brand(parent)
+            found_in_name = True
+        if not found_in_name and (inferred := _canon.infer_brand_from_model(iname, is_medical=is_medical)):
+            _push_brand(inferred)
     for m_val in raw_model_parts:
+        found_in_model = False
         for parent in _canon.extract_brands_from_text(m_val, is_medical=is_medical, strong_only=True):
             _push_brand(parent)
+            found_in_model = True
+        if not found_in_model and (inferred := _canon.infer_brand_from_model(m_val, is_medical=is_medical)):
+            _push_brand(inferred)
     if not is_medical and "富士施乐" in brands_out and "富士" in brands_out:
         brands_out = [b for b in brands_out if b != "富士"]
     return brands_out, specs_out
@@ -1262,7 +1272,13 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
     if ts_val:
         out["trading_system"] = ts_val
 
-    categories = _filter_blocked_categories(categories, title_str, procurement_category=norm_proc_cat)
+    categories = _canon.reconcile_notice_categories(
+        categories,
+        title_str,
+        procurement_category=norm_proc_cat,
+        masked_title=masked_cat_title,
+        max_cats=64,
+    )
     if not categories and norm_proc_cat != "works":
         title_fb_cats: list[str] = []
         seen_fb: set[str] = set()
@@ -1791,6 +1807,8 @@ def _cny_decimal(obj: object, *, allow_multi_lot: bool = False) -> Decimal | Non
 
 def _derive_award_amount_cny(fact: dict) -> Decimal | None:
     title = strip_html_tags(_text_value(fact.get("title")) or "").strip()
+    if _canon.is_non_award_rejection_title(title):
+        return None
     if fact.get("award_amount") is not None:
         val = _cny_decimal(fact.get("award_amount"))
         if val is None or val <= Decimal(0):
@@ -2503,18 +2521,19 @@ def extract_notice_current(
             bid_submission_at is None or (lot_bid_sub > bid_submission_at if is_amend_notice else lot_bid_sub < bid_submission_at)
         ):
             bid_submission_at = lot_bid_sub
-        for br in lot.get("bid_results") or []:
-            if not isinstance(br, dict):
-                continue
-            if (
-                (br.get("stage") == "award" and br.get("is_winner") is not False and br.get("result_kind") != "framework_shortlist")
-                or br.get("is_winner") is True
-            ):
-                _collect_bid_result_orgs(br, winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
+        if not _canon.is_non_award_rejection_title(strip_html_tags(_text_value(fact.get("title")) or "").strip()):
+            for br in lot.get("bid_results") or []:
+                if not isinstance(br, dict):
+                    continue
+                if (
+                    (br.get("stage") == "award" and br.get("is_winner") is not False and br.get("result_kind") != "framework_shortlist")
+                    or br.get("is_winner") is True
+                ):
+                    _collect_bid_result_orgs(br, winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
 
     # Contract notices also carry an explicit awarded supplier.
     contract = fact.get("contract")
-    if isinstance(contract, dict) and fact.get("notice_type") == "contract":
+    if isinstance(contract, dict) and fact.get("notice_type") == "contract" and not _canon.is_non_award_rejection_title(strip_html_tags(_text_value(fact.get("title")) or "").strip()):
         _collect_org(contract.get("supplier"), winner_names, seen_winner_names, winner_usccs, seen_winner_usccs)
 
     title = strip_html_tags(_text_value(fact.get("title")) or "").strip()

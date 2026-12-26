@@ -280,15 +280,11 @@ def recompute_cluster_quote_state(conn: Connection, cluster_id: str) -> int:
                 SELECT quote_id,
                        ROW_NUMBER() OVER (
                            PARTITION BY
-                               CASE
-                                   WHEN model_norm IS NOT NULL AND model_norm <> ''
-                                   THEN COALESCE(lower(brand_canonical), '')
-                                   ELSE item_name_norm
-                               END,
-                               COALESCE(model_norm, ''),
+                               COALESCE(project_id, cluster_id, fact_id),
+                               lot_key_norm,
+                               COALESCE(NULLIF(model_norm, ''), item_name_norm),
                                COALESCE(unit_price_unit_norm, 'unknown'),
-                               COALESCE(unit_price_cny, total_price_cny, -1),
-                               COALESCE(NULLIF(lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(winner_org_id, ''), '')
+                               COALESCE(NULLIF(winner_org_id, ''), lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), '')
                            ORDER BY
                                (CASE quote_source WHEN 'boq_attachment' THEN 0 WHEN 'contract_item' THEN 1 ELSE 2 END) ASC,
                                (CASE WHEN is_comparable_unit_price THEN 0 ELSE 1 END) ASC,
@@ -298,27 +294,19 @@ def recompute_cluster_quote_state(conn: Connection, cluster_id: str) -> int:
                        ) AS rn,
                        MIN(fact_id) OVER (
                            PARTITION BY
-                               CASE
-                                   WHEN model_norm IS NOT NULL AND model_norm <> ''
-                                   THEN COALESCE(lower(brand_canonical), '')
-                                   ELSE item_name_norm
-                               END,
-                               COALESCE(model_norm, ''),
+                               COALESCE(project_id, cluster_id, fact_id),
+                               lot_key_norm,
+                               COALESCE(NULLIF(model_norm, ''), item_name_norm),
                                COALESCE(unit_price_unit_norm, 'unknown'),
-                               COALESCE(unit_price_cny, total_price_cny, -1),
-                               COALESCE(NULLIF(lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(winner_org_id, ''), '')
+                               COALESCE(NULLIF(winner_org_id, ''), lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), '')
                        ) AS min_fid,
                        MAX(fact_id) OVER (
                            PARTITION BY
-                               CASE
-                                   WHEN model_norm IS NOT NULL AND model_norm <> ''
-                                   THEN COALESCE(lower(brand_canonical), '')
-                                   ELSE item_name_norm
-                               END,
-                               COALESCE(model_norm, ''),
+                               COALESCE(project_id, cluster_id, fact_id),
+                               lot_key_norm,
+                               COALESCE(NULLIF(model_norm, ''), item_name_norm),
                                COALESCE(unit_price_unit_norm, 'unknown'),
-                               COALESCE(unit_price_cny, total_price_cny, -1),
-                               COALESCE(NULLIF(lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), ''), NULLIF(winner_org_id, ''), '')
+                               COALESCE(NULLIF(winner_org_id, ''), lower(regexp_replace(COALESCE(winner_name, ''), '\\s+', '', 'g')), '')
                        ) AS max_fid
                 FROM dom_award_item_quotes
                 WHERE (cluster_id = :cid OR project_id IN (SELECT project_id FROM scope_projects))

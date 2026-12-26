@@ -98,6 +98,7 @@ class LotKeyCanonicalizer:
         return bool(
             s
             and not PLACEHOLDER_LOT_NAME_RE.fullmatch(s)
+            and not _canon.is_junk_lot_name(s)
             and not _JUNK_LOT_NAME_PREFIX_RE.match(s)
             and not _JUNK_LOT_NAME_CLAUSE_RE.search(s)
         )

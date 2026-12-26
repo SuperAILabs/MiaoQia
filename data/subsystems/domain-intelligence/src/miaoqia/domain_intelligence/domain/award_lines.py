@@ -21,6 +21,7 @@ from .lifecycle import (
     REBID_TITLE_RE,
     RESULT_AMEND_TITLE_RE,
     _FIRST_ROUND_TITLE_RE,
+    is_award_amendment as _lc_is_award_amendment,
     is_higher_rebid_round,
 )
 from .notice_projection import (
@@ -40,6 +41,7 @@ from .notice_projection import (
     _works_bid_floor,
     derive_fallback_project_stage,
     extract_brand_entries,
+    extract_fact_amounts_cny,
     extract_notice_current,
 )
 from .project_lots import LotKeyCanonicalizer
@@ -312,7 +314,9 @@ def extract_award_lines(
     notice_type = str(fact.get("notice_type") or "tender")
     stage, stage_rank = stage_for_notice_type(notice_type)
     raw_title = str((fact.get("title") or {}).get("value") or "") if isinstance(fact.get("title"), dict) else ""
-    if notice_type == "award" and re.search(r"流标|废标", raw_title) and not any(
+    if notice_type in ("award", "contract") and _canon.is_non_award_rejection_title(raw_title):
+        stage, stage_rank = ("other", -1)
+    elif notice_type == "award" and re.search(r"流标|废标", raw_title) and not any(
         isinstance(br, dict) and (br.get("is_winner") is True or (br.get("stage") == "award" and br.get("is_winner") is not False))
         for lot in (fact.get("lots") or ())
         if isinstance(lot, dict)
@@ -321,7 +325,7 @@ def extract_award_lines(
         stage, stage_rank = ("other", -1)
     elif notice_type == "amendment":
         amd_obj = fact.get("amendment") if isinstance(fact.get("amendment"), dict) else None
-        if is_award_amendment(raw_title, amd_obj.get("amended_stage") if amd_obj is not None else None):
+        if _lc_is_award_amendment(fact, title=raw_title) or is_award_amendment(raw_title, amd_obj.get("amended_stage") if amd_obj is not None else None):
             stage, stage_rank = stage_for_notice_type("award")
         elif any(
             isinstance(br, dict) and br.get("stage") == "candidate"
@@ -447,7 +451,7 @@ def extract_award_lines(
             "cluster_id": cluster_id,
             "is_content_dup": bool(is_content_dup),
             "lot_key_norm": lot_key_norm,
-            "lot_name": lot_name[:512] if isinstance(lot_name, str) and lot_name.strip() else None,
+            "lot_name": (lot_name.strip()[:512] if isinstance(lot_name, str) and lot_name.strip() and not _canon.is_junk_lot_name(lot_name.strip()) else None),
             "stage": eff_stage,
             "stage_rank": eff_stage_rank,
             "is_stage_active": not bool(is_content_dup),
@@ -1171,8 +1175,19 @@ def extract_award_lines(
             lb = _cny_decimal(lot.get("budget"))
             lb_ev = _valid_ev_ref(lot.get("budget"))
             lmp = _cny_decimal(lot.get("max_price"))
-            if lb is not None and (_is_implausible_small_facility_amount(lb, title) or _is_implausible_tiny_unit_rate(lb, title)):
+            if lb is not None and (
+                lb < Decimal("1000")
+                or _is_implausible_small_facility_amount(lb, title)
+                or _is_implausible_tiny_unit_rate(lb, title)
+            ):
                 lb = None
+            if lmp is not None and (
+                lmp < Decimal("1000")
+                or _is_implausible_small_facility_amount(lmp, title)
+                or _is_implausible_tiny_unit_rate(lmp, title)
+                or _is_budget_mismatch_tiny_amount(lmp, fact)
+            ):
+                lmp = None
             l_brands = _extract_items_brands(lot.get("items"), is_medical=is_medical, is_awarded=False) or notice_brands
             lot_budgets.append((lot_idx, lkey, lot_name, lb, lb_ev, lmp, l_brands))
 
@@ -1243,7 +1258,14 @@ def extract_award_lines(
         project_code=project_code,
         lot_name=first_name,
     )
-    eff = budget_cny if budget_cny is not None else (max_price_cny if max_price_cny is not None else notice_award_cny)
+    eff_amts_ssot = extract_fact_amounts_cny(fact, norm_proc_cat=proc_cat)
+    eff_raw = eff_amts_ssot.get("effective_amount_cny")
+    if eff_raw is not None:
+        eff = Decimal(str(eff_raw))
+    else:
+        eff = budget_cny if budget_cny is not None else (max_price_cny if max_price_cny is not None else notice_award_cny)
+    if eff is not None and (eff <= Decimal(0) or (budget_cny is not None and eff == budget_cny and eff < Decimal("1000"))):
+        eff = None
     alloc = "budget_estimate" if eff is not None else "unallocated"
     rows.append(_make_row(
         lot_key_norm=lkey,
@@ -1333,7 +1355,9 @@ def extract_award_brand_lines(
     notice_type = str(fact.get("notice_type") or "tender")
     stage, stage_rank = stage_for_notice_type(notice_type)
     raw_title = str((fact.get("title") or {}).get("value") or "") if isinstance(fact.get("title"), dict) else ""
-    if notice_type == "award" and re.search(r"流标|废标", raw_title) and not any(
+    if notice_type in ("award", "contract") and _canon.is_non_award_rejection_title(raw_title):
+        stage, stage_rank = ("other", -1)
+    elif notice_type == "award" and re.search(r"流标|废标", raw_title) and not any(
         isinstance(br, dict) and (br.get("is_winner") is True or (br.get("stage") == "award" and br.get("is_winner") is not False))
         for lot in (fact.get("lots") or ())
         if isinstance(lot, dict)
@@ -1342,7 +1366,7 @@ def extract_award_brand_lines(
         stage, stage_rank = ("other", -1)
     elif notice_type == "amendment":
         amd_obj = fact.get("amendment") if isinstance(fact.get("amendment"), dict) else None
-        if is_award_amendment(raw_title, amd_obj.get("amended_stage") if amd_obj is not None else None):
+        if _lc_is_award_amendment(fact, title=raw_title) or is_award_amendment(raw_title, amd_obj.get("amended_stage") if amd_obj is not None else None):
             stage, stage_rank = stage_for_notice_type("award")
         elif any(
             isinstance(br, dict) and br.get("stage") == "candidate"

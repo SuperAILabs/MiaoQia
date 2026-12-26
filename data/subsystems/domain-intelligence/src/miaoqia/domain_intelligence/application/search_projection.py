@@ -298,7 +298,12 @@ _STAGE_FROM_NOTICE_TYPE = {
 }
 
 
-def _build_two_grain_search_entries(fact_lines: list[dict], fact_brand_lines: list[dict]) -> dict:
+def _build_two_grain_search_entries(
+    fact_lines: list[dict],
+    fact_brand_lines: list[dict],
+    *,
+    root_effective_amount_cny: object = None,
+) -> dict:
     """Build dedup_roles, active_*_cny totals, and active-only nested entries from Two-Grain lines."""
     roles: list[str] = []
     if any(bool(r.get("is_project_active")) for r in fact_lines):
@@ -318,12 +323,20 @@ def _build_two_grain_search_entries(fact_lines: list[dict], fact_brand_lines: li
     if act_aw_vals and (fv := _safe_float_cny(sum(act_aw_vals, Decimal(0)))) is not None:
         out["active_award_amount_cny"] = fv
 
+    has_partial_supersession = (
+        any(bool(r.get("is_project_active")) for r in fact_lines)
+        and any(not bool(r.get("is_project_active")) for r in fact_lines)
+    )
     act_eff_vals = [
         Decimal(str(r["effective_amount_cny"]))
         for r in fact_lines
         if bool(r.get("is_project_active")) and r.get("effective_amount_cny") is not None
     ]
-    if act_eff_vals and (fv := _safe_float_cny(sum(act_eff_vals, Decimal(0)))) is not None:
+    if has_partial_supersession and act_eff_vals and (fv := _safe_float_cny(sum(act_eff_vals, Decimal(0)))) is not None:
+        out["active_effective_amount_cny"] = fv
+    elif not has_partial_supersession and root_effective_amount_cny is not None and (fv := _safe_float_cny(root_effective_amount_cny)) is not None:
+        out["active_effective_amount_cny"] = fv
+    elif act_eff_vals and (fv := _safe_float_cny(sum(act_eff_vals, Decimal(0)))) is not None:
         out["active_effective_amount_cny"] = fv
 
     act_bud_vals = [
@@ -1662,7 +1675,11 @@ class Projection:
                         nbr["is_budget_active"] = ba
                         fact_brand_lines.append(nbr)
 
-                tg = _build_two_grain_search_entries(fact_lines, fact_brand_lines)
+                tg = _build_two_grain_search_entries(
+                    fact_lines,
+                    fact_brand_lines,
+                    root_effective_amount_cny=mutation.get("effective_amount_cny"),
+                )
                 mutation["dedup_roles"] = tg["dedup_roles"]
                 mutation.pop("brand_entries", None)
                 for tg_key in (

@@ -646,6 +646,11 @@ def merge_verified_fact(
                         target_lot[lf] = copy.deepcopy(llm_list)
                         lot_meta_added.add(f"lots.{lf}")
                 elif lf not in target_lot:
+                    if lf == "name":
+                        val = llm_lot[lf]
+                        name_str = val.get("value") if isinstance(val, dict) else val
+                        if _canon.is_junk_lot_name(name_str):
+                            continue
                     target_lot[lf] = copy.deepcopy(llm_lot[lf])
                     lot_meta_added.add(f"lots.{lf}")
 

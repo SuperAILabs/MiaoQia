@@ -360,12 +360,19 @@ def has_oem_auth_positive_cue(text: str | None) -> bool:
     return bool(_compiled().oem_pos_window_re.search(masked))
 
 
+_JUNK_LOT_TRAIL_PUNCT = "。；;.,，:：/\\-—"
+_JUNK_LOT_PLACEHOLDERS = frozenset({"无", "暂无", "空", "不涉及", "见附件", "无标段", "不适用", "N/A", "n/a"})
+
+
 def is_junk_lot_name(raw: object) -> bool:
-    """Return True when a parsed lot name is a checkbox glyph or clause fragment."""
+    """Return True when a parsed lot name is a checkbox glyph, placeholder, or clause fragment."""
     if not isinstance(raw, str):
         return True
     s = raw.strip()
     if not s:
+        return True
+    stripped = s.rstrip(_JUNK_LOT_TRAIL_PUNCT).strip()
+    if not stripped or stripped in _JUNK_LOT_PLACEHOLDERS:
         return True
     c = _compiled()
     if s[0] in c.junk_prefix_chars:
@@ -373,6 +380,41 @@ def is_junk_lot_name(raw: object) -> bool:
     if any(s.startswith(p) for p in c.junk_clause_prefixes):
         return True
     return any(sub in s for sub in c.junk_clause_substrings)
+
+
+_NON_AWARD_REJECTION_CUES: tuple[str, ...] = (
+    "未入围",
+    "未中标",
+    "未成交",
+    "否决投标",
+    "被否决",
+    "无效投标",
+    "无效标",
+    "不合格投标",
+    "资格审查未通过",
+    "评审未通过",
+)
+_COMBINED_AWARD_AND_REJECTION_CUES: tuple[str, ...] = (
+    "中标结果及未中标",
+    "中标及未中标",
+    "入围及未入围",
+    "中标候选人及未入围",
+    "成交及未成交",
+)
+
+
+def is_non_award_rejection_title(title: str | None) -> bool:
+    """Return True when a notice title reports only rejected/disqualified/unshortlisted bidders."""
+    if not isinstance(title, str) or not title:
+        return False
+    t = title.strip()
+    if not t:
+        return False
+    if any(cue in t for cue in _COMBINED_AWARD_AND_REJECTION_CUES):
+        return False
+    if any(cue in t for cue in _NON_AWARD_REJECTION_CUES):
+        return True
+    return "淘汰" in t and ("公示" in t or "公告" in t)
 
 
 def owner_brands_exact_or_branch(org_name: str | None, *, allow_branch_strip: bool = False) -> tuple[str, ...]:

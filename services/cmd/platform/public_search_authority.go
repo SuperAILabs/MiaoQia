@@ -3709,7 +3709,7 @@ func (f *publicFactFields) filteredCategories() []string {
 	if f.cachedFilteredCatsOK {
 		return f.cachedFilteredCatsVal
 	}
-	filtered := canon.FilterBlockedCategoriesWithProcCat(f.rawCategoryCodes(), f.Title.Value, f.effectiveProcurementCategory())
+	filtered := canon.ReconcileNoticeCategories(f.rawCategoryCodes(), f.Title.Value, f.effectiveProcurementCategory(), "", 8)
 	if f.memoizeCanon {
 		f.cachedFilteredCatsVal = filtered
 		f.cachedFilteredCatsOK = true

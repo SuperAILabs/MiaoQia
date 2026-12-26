@@ -859,13 +859,112 @@ func (p PublicData) ReadNotice(ctx context.Context, id string, b api.Basis) (*ap
 		title := dpTextVal(f.raw["title"])
 		procCat, _ := f.raw["procurement_category"].(string)
 		noticeAw, _ := f.raw["award_amount"].(map[string]any)
+		var awardPrices []map[string]any
+		seenWP := map[string]bool{}
 		normLots := make([]any, 0, len(rawLots))
+		var topSMEVal bool
+		hasTopSME := false
 		for _, l := range rawLots {
 			if lot, okLot := l.(map[string]any); okLot {
-				normLots = append(normLots, normalizeLotBiddersWithContext(lot, title, procCat, len(rawLots), noticeAw))
+				nl := normalizeLotBiddersWithContext(lot, title, procCat, len(rawLots), noticeAw)
+				lotWins, lotCands := collectNoticeLotWinnersForSummary(f.raw, nl, len(rawLots), &awardPrices, seenWP)
+				needClone := false
+				if _, hasW := nl["winners"]; !hasW && len(lotWins) > 0 {
+					needClone = true
+				}
+				if _, hasC := nl["candidates"]; !hasC && len(lotCands) > 0 {
+					needClone = true
+				}
+				if needClone {
+					cloned := make(map[string]any, len(nl)+2)
+					for k, v := range nl {
+						cloned[k] = v
+					}
+					if _, hasW := cloned["winners"]; !hasW && len(lotWins) > 0 {
+						cloned["winners"] = lotWins
+					}
+					if _, hasC := cloned["candidates"]; !hasC && len(lotCands) > 0 {
+						cloned["candidates"] = lotCands
+					}
+					nl = cloned
+				}
+				if sv, okS := nl["sme_reserved"].(bool); okS && !hasTopSME {
+					topSMEVal = sv
+					hasTopSME = true
+				}
+				normLots = append(normLots, nl)
 			}
 		}
+		// Fallback: for contract notices lacking lot winners, surface contract.supplier.
+		if nt, _ := notice["notice_type"].(string); nt == "contract" && len(normLots) > 0 {
+			if ctr, okC := f.raw["contract"].(map[string]any); okC {
+				if sup, okS := ctr["supplier"].(map[string]any); okS {
+					if l0, okL := normLots[0].(map[string]any); okL {
+						if _, hasW := l0["winners"]; !hasW {
+							cloned := make(map[string]any, len(l0)+1)
+							for k, v := range l0 {
+								cloned[k] = v
+							}
+							cloned["winners"] = []any{map[string]any{"bidder": sup, "stage": "contract", "is_winner": true}}
+							normLots[0] = cloned
+						}
+					}
+				}
+				if _, hasAw := notice["award_amount"]; !hasAw {
+					if ak, _ := ctr["amount_kind"].(string); ak != "ceiling" && ak != "estimated" {
+						if camt, okA := ctr["amount"].(map[string]any); okA && hasPositiveMoneyMap(camt) {
+							notice["award_amount"] = camt
+						}
+					}
+				}
+			}
+		}
+		// Derive top-level award_amount from single/summed positive CNY award prices when missing.
+		if _, hasAw := notice["award_amount"]; !hasAw && len(awardPrices) > 0 {
+			if len(awardPrices) == 1 && hasPositiveMoneyMap(awardPrices[0]) {
+				notice["award_amount"] = awardPrices[0]
+			} else {
+				sum := new(big.Rat)
+				cnt := 0
+				allCNY := true
+				for _, pm := range awardPrices {
+					if !hasPositiveMoneyMap(pm) {
+						continue
+					}
+					cur, _ := pm["currency"].(string)
+					if cur != "" && cur != "CNY" {
+						allCNY = false
+						break
+					}
+					valStr, _ := pm["value"].(string)
+					if valStr == "" {
+						continue
+					}
+					r, okR := new(big.Rat).SetString(strings.TrimSpace(valStr))
+					if !okR || r.Sign() <= 0 {
+						continue
+					}
+					sum.Add(sum, r)
+					cnt++
+				}
+				if allCNY && cnt >= 1 && sum.Sign() > 0 {
+					notice["award_amount"] = map[string]any{
+						"value":    sum.FloatString(2),
+						"currency": "CNY",
+					}
+				}
+			}
+		}
+		// Hoist sme_reserved when derived from any lot.
+		if _, hasTop := notice["sme_reserved"]; !hasTop && hasTopSME {
+			notice["sme_reserved"] = topSMEVal
+		}
 		notice["lots"] = normLots
+	}
+	if _, hasElig := notice["eligibility"]; !hasElig {
+		if elig := extractEligibility(f, nil); len(elig) > 0 {
+			notice["eligibility"] = elig
+		}
 	}
 	var projID string
 	if f.projectLink != nil && ppID.MatchString(f.projectLink.ProjectID) {
@@ -4439,23 +4538,31 @@ func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequ
 		if res.RegistryConfirmed {
 			regAvail = "available"
 		}
+		secAvail := map[string]string{
+			"summary":          "available",
+			"registration":     regAvail,
+			"people":           "not_connected",
+			"credit":           "not_connected",
+			"won_history":      "available",
+			"procured_history": "available",
+			"supplied_brands":  "available",
+			"statistics":       "available",
+		}
+		if res.SectionAvailability.IsSet() {
+			for k, v := range res.SectionAvailability.Value {
+				if v != "" {
+					secAvail[k] = string(v)
+				}
+			}
+		}
 		item := map[string]any{
-			"org_id":             res.OrgID,
-			"requested_org_id":   res.RequestedOrgID,
-			"name":               res.Name,
-			"identity_basis":     string(res.IdentityBasis),
-			"registry_confirmed": res.RegistryConfirmed,
-			"source_coverage":    res.SourceCoverage,
-			"section_availability": map[string]string{
-				"summary":          "available",
-				"registration":     regAvail,
-				"people":           "not_connected",
-				"credit":           "not_connected",
-				"won_history":      "available",
-				"procured_history": "available",
-				"supplied_brands":  "available",
-				"statistics":       "available",
-			},
+			"org_id":               res.OrgID,
+			"requested_org_id":     res.RequestedOrgID,
+			"name":                 res.Name,
+			"identity_basis":       string(res.IdentityBasis),
+			"registry_confirmed":   res.RegistryConfirmed,
+			"source_coverage":      res.SourceCoverage,
+			"section_availability": secAvail,
 		}
 		if u, ok := res.Uscc.Get(); ok {
 			item["uscc"] = u
@@ -4591,7 +4698,7 @@ func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequ
 		if res.RegistryConfirmed {
 			regAvail = "available"
 		}
-		item["section_availability"] = map[string]string{
+		secAvail := map[string]string{
 			"summary":          "available",
 			"registration":     regAvail,
 			"people":           "not_connected",
@@ -4601,6 +4708,14 @@ func (p PublicData) organizationSection(ctx context.Context, req api.SectionRequ
 			"supplied_brands":  "available",
 			"statistics":       "available",
 		}
+		if res.SectionAvailability.IsSet() {
+			for k, v := range res.SectionAvailability.Value {
+				if v != "" {
+					secAvail[k] = string(v)
+				}
+			}
+		}
+		item["section_availability"] = secAvail
 		if len(res.Aliases) > 0 {
 			item["aliases"] = append([]string{}, res.Aliases...)
 		}
