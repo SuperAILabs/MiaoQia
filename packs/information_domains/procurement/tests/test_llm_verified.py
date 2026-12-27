@@ -2726,3 +2726,147 @@ def test_implausible_unit_max_price_without_budget_no_keyerror():
     assert "max_price" not in res.facts[0]
     assert any(w.get("code") == "UNVERIFIED_MODEL_UNIT_PRICE" for w in res.warnings)
 
+
+def test_phase1_tolerant_money_quote_org_verification():
+    """Phase 1: bare money with left-prefix unit, bracketed money, label prefix, zero-fee, newline wrap, and 本级 org suffix."""
+    doc = Document({
+        "snapshot_ref": "snp_" + "p" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "湖南省体育彩票管理中心服务器采购招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：湖南省体育彩票管理中心"},
+            {"index": 2, "kind": "paragraph", "text": "预算金额（元）：1437500"},
+            {"index": 3, "kind": "paragraph", "text": "最高限价（元）：1000000.00"},
+            {"index": 4, "kind": "paragraph", "text": "招标文件售价（元）：0，本项目不需要投标保证金。"},
+            {"index": 5, "kind": "paragraph", "text": "获取招标文件时间：2026年12月18日至\n2026年12月24日"},
+            {"index": 6, "kind": "paragraph", "text": "参考控制价：【2.65】万元（不含税）"},
+        ],
+    })
+    ctx = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    res = verify_model_extraction(doc, ctx, {
+        "notice_type": "tender",
+        "title_quote": "湖南省体育彩票管理中心服务器采购招标公告",
+        "buyer_quote": "湖南省体育彩票管理中心本级",
+        "buyer_block_index": 1,
+        "budget_quote": "1437500",
+        "budget_block_index": 2,
+        "max_price_quote": "1000000.00",
+        "max_price_block_index": 3,
+        "lots": [{
+            "lot_key": "1",
+            "budget_quote": "【2.65】万元（不含税）",
+            "budget_block_index": 6,
+            "document_fee_quote": "售价（元）：0",
+            "document_fee_block_index": 4,
+            "bid_bond_quote": "本项目不需要投标保证金。",
+            "bid_bond_block_index": 4,
+            "deadlines": [{
+                "type": "doc_obtain_end",
+                "at_quote": "2026年12月18日至 2026年12月24日",
+                "at_block_index": 5,
+            }],
+        }],
+    }, default_confidence=0.9)
+    assert res.facts
+    fact = res.facts[0]
+    assert fact["buyer"]["name_raw"] == "湖南省体育彩票管理中心"
+    assert fact["budget"]["value"] == "1437500"
+    assert fact["budget"]["currency"] == "CNY"
+    assert fact["max_price"]["value"] == "1000000"
+    lot = fact["lots"][0]
+    assert lot["budget"]["value"] == "26500"
+    assert lot["document_fee"]["value"] == "0"
+    assert lot["bid_bond"]["value"] == "0"
+    assert lot["deadlines"][0]["at"]["value"].startswith("2026-12-24")
+    # Label-prefixed money quote directly
+    ctx2 = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    res2 = verify_model_extraction(doc, ctx2, {
+        "notice_type": "tender",
+        "title_quote": "湖南省体育彩票管理中心服务器采购招标公告",
+        "budget_quote": "预算金额（元）：1437500",
+        "budget_block_index": 2,
+    }, default_confidence=0.9)
+    assert res2.facts[0]["budget"]["value"] == "1437500"
+
+
+def test_phase1_decision_brief_table_pipe_ellipsis_partial_salvage_and_doc_grounding():
+    """Phase 1: table | and ellipsis citations, multi-citation partial salvage, doc-wide grounding, fee amounts, strict negatives."""
+    doc = Document({
+        "snapshot_ref": "snp_" + "q" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某市政道路提升工程招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "资质要求：投标人须具备市政公用工程注册建造师执业资格，本项目专门面向中小企业采购。"},
+            {"index": 2, "kind": "paragraph", "text": "售价（元）：1000，投标保证金（万元）：2"},
+            {
+                "index": 3,
+                "kind": "table",
+                "rows": [
+                    [{"text": "标段"}, {"text": "预算金额（元）"}, {"text": "备注"}],
+                    [{"text": "第一标段市政改造"}, {"text": "4500000"}, {"text": "工期120天"}],
+                    [{"text": "第二标段绿化亮化"}, {"text": "1200000"}, {"text": "工期60天"}],
+                ],
+            },
+        ],
+    })
+    # 1. Table-row pipe + ellipsis citation + partial salvage of 1 bad citation + doc-wide grounding + fee amounts
+    ctx = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    res = verify_model_extraction(doc, ctx, {
+        "notice_type": "tender",
+        "title_quote": "某市政道路提升工程招标公告",
+        "lots": [{
+            "lot_key": "1",
+            "requirements": [{
+                "kind": "qualification",
+                "text_quote": "投标人须具备市政公用工程注册建造师执业资格",
+                "text_block_index": 1,
+            }],
+            "conditions": {
+                "sme_policy_quote": "本项目专门面向中小企业采购",
+                "sme_policy_block_index": 1,
+            },
+        }],
+        "decision_brief": {
+            "summary": "市政道路工程招标，要求注册建造师并专门面向中小企业，文件售价1000元，保证金2万元。",
+            "citations": [
+                {"claim": "第一标段改造", "block_index": 3, "row_index": 1, "evidence_quote": "第一标段市政改造 | 4500000 | 工期120天"},
+                {"claim": "第二标段", "block_index": 3, "row_index": 2, "evidence_quote": "第二标段……工期60天"},
+                {"claim": "坏引用", "block_index": 3, "row_index": 1, "evidence_quote": "不存在的文本"},
+            ],
+        },
+    }, default_confidence=0.9)
+    assert res.facts
+    assert "decision_brief" in res.facts[0]
+    assert "注册建造师" in res.facts[0]["decision_brief"]["summary"]
+
+    # 2. Fabricated qualification STILL REJECTED!
+    ctx_bad = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    res_bad = verify_model_extraction(doc, ctx_bad, {
+        "notice_type": "tender",
+        "title_quote": "某市政道路提升工程招标公告",
+        "decision_brief": {
+            "summary": "市政道路工程招标，须具备医疗器械经营许可证。",
+            "citations": [
+                {"claim": "第一标段改造", "block_index": 3, "row_index": 1, "evidence_quote": "第一标段市政改造 | 4500000"},
+            ],
+        },
+    }, default_confidence=0.9)
+    assert "decision_brief" not in res_bad.facts[0]
+
+    # 3. Single wrong-row_index citation STILL REJECTED (no cross-row fallback)!
+    ctx_row = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+    res_row = verify_model_extraction(doc, ctx_row, {
+        "notice_type": "tender",
+        "title_quote": "某市政道路提升工程招标公告",
+        "decision_brief": {
+            "summary": "某市政道路提升工程招标第一标段改造。",
+            "citations": [
+                {"claim": "第一标段改造", "block_index": 3, "row_index": 2, "evidence_quote": "第一标段市政改造 | 4500000"},
+            ],
+        },
+    }, default_confidence=0.9)
+    assert "decision_brief" not in res_row.facts[0]
+
+

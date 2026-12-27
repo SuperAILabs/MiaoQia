@@ -187,7 +187,7 @@ def _verify_text(
     quote, hb = _unwrap_quote(raw, hint_block)
     if quote is None:
         return None
-    span = verify_quote_span(doc, quote, hint_block=hb, numeric_left_boundary=True)
+    span = verify_quote_span_lenient(doc, quote, hint_block=hb, numeric_left_boundary=True)
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选文本未在原文逐字命中：{quote!r}")
         return None
@@ -385,6 +385,102 @@ def _infer_table_money_unit(doc: Document, span) -> str | None:
     return next(iter(matched_units)) if len(matched_units) == 1 else None
 
 
+def _strip_wrapped_money_brackets(text: str) -> str:
+    """Strip 【】/[] only when directly wrapping a digit/decimal run."""
+    if not any(ch in text for ch in ("【", "】", "[", "]")):
+        return text
+    out: list[str] = []
+    n = len(text)
+    for i, ch in enumerate(text):
+        if ch in ("【", "["):
+            nxt = text[i + 1] if i + 1 < n else ""
+            if nxt.isdigit():
+                continue
+        elif ch in ("】", "]"):
+            prv = text[i - 1] if i > 0 else ""
+            if prv.isdigit():
+                continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _extract_colon_num_tail(text: str) -> str:
+    """Return stripped numeric tail after the last ':' or '：', or '' if absent."""
+    sep = max(text.rfind(":"), text.rfind("："))
+    if sep < 0:
+        return ""
+    tail = text[sep + 1 :].strip()
+    for ch in ("【", "】", "[", "]", "￥", "¥"):
+        tail = tail.replace(ch, "")
+    tail = tail.strip()
+    for sfx in ("（不含税）", "(不含税)", "（含税）", "(含税)", "。"):
+        if tail.endswith(sfx):
+            tail = tail[: -len(sfx)].strip()
+    return tail
+
+
+def _span_source_text(doc: Document, span) -> str:
+    block_idx = getattr(span, "block", None)
+    if block_idx is None or not (0 <= block_idx < len(doc.blocks)):
+        return ""
+    blk = doc.blocks[block_idx]
+    if not isinstance(blk, dict):
+        return ""
+    if blk.get("kind") == "table":
+        rows = blk.get("rows") or []
+        r_i, c_i = getattr(span, "row", None), getattr(span, "col", None)
+        if r_i is not None and c_i is not None and 0 <= r_i < len(rows) and 0 <= c_i < len(rows[r_i]):
+            cell = rows[r_i][c_i]
+            return cell.get("text") or "" if isinstance(cell, dict) else ""
+        return ""
+    return blk.get("text") or ""
+
+
+def _infer_money_unit_from_context(doc: Document, span) -> str | None:
+    """Infer CNY currency unit from span header, left same-line prefix, immediate right suffix, or table headers."""
+    span_txt = span.text or ""
+    if _has_foreign_currency(span_txt):
+        return None
+    if (u := _extract_header_money_unit(span_txt)) is not None:
+        return u
+    stripped = span_txt.strip()
+    num_candidate = stripped if _is_bare_number_str(stripped) else _extract_colon_num_tail(stripped)
+    if num_candidate and _is_bare_number_str(num_candidate):
+        src_txt = _span_source_text(doc, span)
+        if src_txt and 0 <= span.char_start <= span.char_end <= len(src_txt):
+            nl_before = src_txt.rfind("\n", 0, span.char_start)
+            left_start = max(0, nl_before + 1, span.char_start - 64)
+            left_ctx = src_txt[left_start : span.char_start]
+            if left_ctx and not _has_foreign_currency(left_ctx):
+                if (u := _extract_header_money_unit(left_ctx)) is not None:
+                    return u
+            right_end = min(len(src_txt), span.char_end + 14)
+            nl_after = src_txt.find("\n", span.char_end, right_end)
+            if nl_after >= 0:
+                right_end = nl_after
+            right_ctx = src_txt[span.char_end : right_end].lstrip(" \t】]")
+            if right_ctx and not right_ctx.startswith("/") and not _has_foreign_currency(right_ctx):
+                for pfx, unit in (
+                    ("（亿元）", "亿元"),
+                    ("(亿元)", "亿元"),
+                    ("（万元）", "万元"),
+                    ("(万元)", "万元"),
+                    ("（元）", "元"),
+                    ("(元)", "元"),
+                    ("亿元", "亿元"),
+                    ("万元", "万元"),
+                ):
+                    if right_ctx.startswith(pfx):
+                        return unit
+                if right_ctx.startswith("元"):
+                    after_yuan = right_ctx[1:2]
+                    if not after_yuan or (
+                        not after_yuan.isalnum() and not ("\u4e00" <= after_yuan <= "\u9fff")
+                    ):
+                        return "元"
+    return _infer_table_money_unit(doc, span)
+
+
 from miaoqia.sdk.canon.amount_policy import (
     MACRO_TOTAL_INVESTMENT_RE as _TOTAL_INVESTMENT_CONTEXT_RE,
     SELF_BUDGET_SCOPE_RE as _SELF_BUDGET_CONTEXT_RE,
@@ -580,23 +676,19 @@ def _verify_money(
     quote, hb = _unwrap_quote(raw, hint_block)
     if quote is None:
         return None
-    span = verify_quote_span(doc, quote, hint_block=hb, numeric_left_boundary=True)
+    span = verify_quote_span_lenient(doc, quote, hint_block=hb, numeric_left_boundary=True)
+    if span is None and (":" in quote or "：" in quote):
+        sep = max(quote.rfind(":"), quote.rfind("："))
+        tail = quote[sep + 1 :].strip()
+        if tail and any(ch.isdigit() for ch in tail):
+            span = verify_quote_span_lenient(doc, tail, hint_block=hb, numeric_left_boundary=True)
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选金额未在原文逐字命中：{quote!r}")
         return None
-    if 0 <= span.block < len(doc.blocks) and span.text:
-        blk = doc.blocks[span.block]
-        src_txt = ""
-        if blk.get("kind") == "table":
-            rows = blk.get("rows") or []
-            r_i, c_i = getattr(span, "row", None), getattr(span, "col", None)
-            if r_i is not None and c_i is not None and 0 <= r_i < len(rows) and 0 <= c_i < len(rows[r_i]):
-                src_txt = rows[r_i][c_i].get("text") or ""
-        else:
-            src_txt = blk.get("text") or ""
-        if src_txt and span.text[0].isdigit() and span.char_start > 0 and src_txt[span.char_start - 1] in "0123456789.":
-            _warn(warnings, "UNVERIFIED_MODEL_MONEY", field_path, f"模型候选金额截断了前置数字/小数点：{span.text!r}")
-            return None
+    src_txt = _span_source_text(doc, span)
+    if src_txt and span.text and span.text[0].isdigit() and span.char_start > 0 and src_txt[span.char_start - 1] in "0123456789.":
+        _warn(warnings, "UNVERIFIED_MODEL_MONEY", field_path, f"模型候选金额截断了前置数字/小数点：{span.text!r}")
+        return None
     if target_lot_key:
         span = _narrow_span_for_single_lot_budget(doc, span, target_lot_key)
     if "%" in span.text or "％" in span.text or _span_followed_by_rate_marker(doc, span):
@@ -617,9 +709,49 @@ def _verify_money(
         return None
     money_obj = ctx.money(span, confidence=confidence, method="model")
     if money_obj is None:
-        table_unit = _infer_table_money_unit(doc, span)
-        if table_unit is not None:
-            money_obj = ctx.money(span, confidence=confidence, default_unit=table_unit, method="model")
+        debracketed = _strip_wrapped_money_brackets(span.text)
+        if debracketed != span.text:
+            parsed_br = parse_money(debracketed)
+            if parsed_br is not None:
+                val, cur = parsed_br
+                money_obj = {
+                    "value": val,
+                    "currency": cur,
+                    "raw": span.text,
+                    "prov": ctx.prov(span, confidence=confidence, method="model"),
+                }
+    if money_obj is None:
+        ctx_unit = _infer_money_unit_from_context(doc, span)
+        if ctx_unit is not None:
+            money_obj = ctx.money(span, confidence=confidence, default_unit=ctx_unit, method="model")
+            if money_obj is None and (":" in span.text or "：" in span.text):
+                num_tail = _extract_colon_num_tail(span.text)
+                if num_tail and _is_bare_number_str(num_tail):
+                    parsed_tail = parse_money(num_tail, default_unit=ctx_unit)
+                    if parsed_tail is not None:
+                        val, cur = parsed_tail
+                        money_obj = {
+                            "value": val,
+                            "currency": cur,
+                            "raw": span.text,
+                            "prov": ctx.prov(span, confidence=confidence, method="model"),
+                        }
+    if money_obj is None and field_path.endswith(("/bid_bond", "/document_fee")):
+        fee_txt = span.text
+        fee_ctx = f"{_span_prefix_text(doc, span)} {fee_txt}"
+        is_zero_fee = any(
+            tok in fee_txt for tok in ("免费", "不收取", "不需要", "免收", "免缴", "不交纳", "不缴纳")
+        ) or (
+            fee_txt.strip() in ("0", "0.0", "0.00")
+            and any(tok in fee_ctx for tok in ("保证金", "售价", "文件费", "工本费", "标书费", "费用"))
+        )
+        if is_zero_fee:
+            money_obj = {
+                "value": "0",
+                "currency": "CNY",
+                "raw": fee_txt,
+                "prov": ctx.prov(span, confidence=confidence, method="model"),
+            }
     if money_obj is None:
         _warn(warnings, "UNVERIFIED_MODEL_MONEY", field_path, f"模型候选金额无法确定性解析：{span.text!r}")
         return None
@@ -645,7 +777,7 @@ def _verify_instant(
     quote, hb = _unwrap_quote(raw, hint_block)
     if quote is None:
         return None
-    span = verify_quote_span(doc, quote, hint_block=hb, numeric_left_boundary=True)
+    span = verify_quote_span_lenient(doc, quote, hint_block=hb, numeric_left_boundary=True)
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选时间未在原文逐字命中：{quote!r}")
         return None
@@ -676,9 +808,17 @@ def _verify_org(
         return None
     # Strip accidental label prefix (e.g. "招标人：某公司") while still verifying verbatim in doc.
     stripped = _strip_org_label_prefix(quote).strip()
-    span = verify_quote_span(doc, stripped, hint_block=hb) if stripped else None
+    span = verify_quote_span_lenient(doc, stripped, hint_block=hb) if stripped else None
     if span is None and stripped != quote:
-        span = verify_quote_span(doc, quote, hint_block=hb)
+        span = verify_quote_span_lenient(doc, quote, hint_block=hb)
+    if span is None and stripped:
+        for sfx in ("（本级）", "(本级)", "本级"):
+            if stripped.endswith(sfx):
+                stem = stripped[: -len(sfx)].strip()
+                if stem:
+                    span = verify_quote_span_lenient(doc, stem, hint_block=hb)
+                    if span is not None:
+                        break
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选组织名未在原文逐字命中：{quote!r}")
         return None

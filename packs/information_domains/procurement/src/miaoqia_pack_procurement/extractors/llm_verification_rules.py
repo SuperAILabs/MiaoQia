@@ -456,24 +456,47 @@ def _verify_quote_in_block_row(
 
     if not units:
         return None
-    for unit in units:
-        pos = unit.text.find(quote)
-        if pos >= 0:
-            span = unit.span(pos, pos + len(quote))
-            if doc.quote(span.locator()) == quote:
-                return span
-    norm_quote, _ = _lenient_norm_with_map(quote)
-    if not norm_quote:
+
+    def _match_in_units(candidate: str) -> Span | None:
+        for unit in units:
+            pos = unit.text.find(candidate)
+            if pos >= 0:
+                span = unit.span(pos, pos + len(candidate))
+                if doc.quote(span.locator()) == candidate:
+                    return span
+        norm_cand, _ = _lenient_norm_with_map(candidate)
+        if not norm_cand:
+            return None
+        for unit in units:
+            norm_unit, idx_map = _lenient_norm_with_map(unit.text)
+            pos = norm_unit.find(norm_cand)
+            if pos >= 0:
+                orig_start = idx_map[pos]
+                orig_end = idx_map[pos + len(norm_cand) - 1] + 1
+                span = unit.span(orig_start, orig_end)
+                if span.text == unit.text[orig_start:orig_end] and doc.quote(span.locator()) == span.text:
+                    return span
         return None
-    for unit in units:
-        norm_unit, idx_map = _lenient_norm_with_map(unit.text)
-        pos = norm_unit.find(norm_quote)
-        if pos >= 0:
-            orig_start = idx_map[pos]
-            orig_end = idx_map[pos + len(norm_quote) - 1] + 1
-            span = unit.span(orig_start, orig_end)
-            if span.text == unit.text[orig_start:orig_end] and doc.quote(span.locator()) == span.text:
-                return span
+
+    if (direct := _match_in_units(quote)) is not None:
+        return direct
+    if any(sep in quote for sep in ("|", "……", "...", "…")):
+        parts = [quote]
+        for sep in ("|", "……", "...", "…"):
+            next_parts: list[str] = []
+            for p in parts:
+                next_parts.extend(p.split(sep))
+            parts = next_parts
+        cleaned_parts = [p.strip() for p in parts if p.strip()]
+        long_parts = [p for p in cleaned_parts if len(p) >= 4]
+        cand_parts = sorted(
+            long_parts if long_parts else [p for p in cleaned_parts if len(p) >= 2],
+            key=len,
+            reverse=True,
+        )
+        for seg in cand_parts:
+            if (seg_span := _match_in_units(seg)) is not None:
+                return seg_span
     return None
 
 
@@ -714,6 +737,12 @@ def _collect_text_and_fact_amounts(texts: list[str], facts: list[dict | None]) -
             except InvalidOperation:
                 pass
 
+    def _add_item_prices(items: object) -> None:
+        for it in items or ():
+            if isinstance(it, dict):
+                _add_cny(it.get("unit_price"))
+                _add_cny(it.get("total_price"))
+
     for fact in facts:
         if not isinstance(fact, dict):
             continue
@@ -722,19 +751,58 @@ def _collect_text_and_fact_amounts(texts: list[str], facts: list[dict | None]) -
         contract = fact.get("contract")
         if isinstance(contract, dict):
             _add_cny(contract.get("amount"))
+            _add_item_prices(contract.get("items"))
         for lot in fact.get("lots") or []:
             if isinstance(lot, dict):
-                for k in ("budget", "max_price"):
+                for k in ("budget", "max_price", "bid_bond", "document_fee", "estimated_contract_amount"):
                     _add_cny(lot.get(k))
+                _add_item_prices(lot.get("items"))
                 for br in lot.get("bid_results") or []:
                     if isinstance(br, dict):
                         _add_cny(br.get("price"))
+                        _add_item_prices(br.get("awarded_items"))
     for txt in texts:
         for m in _MONEY_MENTION_RE.finditer(txt):
             try:
                 amounts.append(Decimal(re.sub(r"[,\s]+", "", m.group(1))) * _BRIEF_MONEY_UNITS[m.group(2)])
             except (InvalidOperation, KeyError):
                 pass
+        for line in txt.splitlines():
+            for sep_idx, ch in enumerate(line):
+                if ch not in (":", "："):
+                    continue
+                prefix = line[max(0, sep_idx - 36) : sep_idx]
+                mult: Decimal | None = None
+                for tok, unit_mult in (
+                    ("（亿元）", Decimal("100000000")),
+                    ("(亿元)", Decimal("100000000")),
+                    ("（万元）", Decimal("10000")),
+                    ("(万元)", Decimal("10000")),
+                    ("（元）", Decimal("1")),
+                    ("(元)", Decimal("1")),
+                ):
+                    if tok in prefix:
+                        mult = unit_mult
+                        break
+                if mult is None:
+                    continue
+                tail = line[sep_idx + 1 :].strip().lstrip("￥¥【[ ")
+                num_chars: list[str] = []
+                seen_dot = False
+                for dch in tail:
+                    if dch.isdigit() or dch == ",":
+                        num_chars.append(dch)
+                    elif dch == "." and not seen_dot and num_chars:
+                        seen_dot = True
+                        num_chars.append(dch)
+                    else:
+                        break
+                if num_chars:
+                    num_str = "".join(num_chars).replace(",", "")
+                    try:
+                        amounts.append(Decimal(num_str) * mult)
+                    except InvalidOperation:
+                        pass
     return amounts
 
 
@@ -744,17 +812,33 @@ def _collect_doc_and_fact_amounts(doc: Document, facts: list[dict | None]) -> li
 
 def _fact_requirement_texts(facts: list[dict | None]) -> str:
     parts: list[str] = []
+
+    def _add_val(obj: object) -> None:
+        if isinstance(obj, str) and obj.strip():
+            parts.append(obj)
+        elif isinstance(obj, dict) and isinstance(obj.get("value"), str) and obj["value"].strip():
+            parts.append(obj["value"])
+
     for fobj in facts:
         if not isinstance(fobj, dict):
             continue
+        _add_val(fobj.get("title"))
+        for attr in fobj.get("flexible_attributes") or ():
+            if isinstance(attr, dict):
+                _add_val(attr.get("value"))
         for lot in fobj.get("lots") or ():
             if not isinstance(lot, dict):
                 continue
             for req in lot.get("requirements") or ():
                 if isinstance(req, dict):
-                    desc = req.get("description")
-                    if isinstance(desc, dict) and isinstance(desc.get("value"), str):
-                        parts.append(desc["value"])
+                    _add_val(req.get("text"))
+                    _add_val(req.get("description"))
+                    _add_val(req.get("grade_required"))
+            cond = lot.get("conditions")
+            if isinstance(cond, dict):
+                for cv in cond.values():
+                    if isinstance(cv, dict) and isinstance(cv.get("value"), str):
+                        parts.append(cv["value"])
     return " ".join(parts)
 
 
@@ -857,9 +941,12 @@ def _verify_decision_brief(
             return None
         verified_spans: list[Span] = []
         cited_texts: list[str] = []
+        allow_salvage = len(raw_cits) >= 2
         for idx, cit in enumerate(raw_cits):
             if not isinstance(cit, dict):
                 _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用格式非法")
+                if allow_salvage:
+                    continue
                 return None
             claim_txt = _clean_single_line(cit.get("claim"), min_len=1, max_len=200)
             b_idx = cit.get("block_index")
@@ -867,31 +954,46 @@ def _verify_decision_brief(
             ev_q = cit.get("evidence_quote")
             if claim_txt is None or (r_idx is not None and (isinstance(r_idx, bool) or not isinstance(r_idx, int))):
                 _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用字段缺失或行号非法")
+                if allow_salvage:
+                    continue
                 return None
             sp = _verify_quote_in_block_row(doc, ev_q, block_index=b_idx, row_index=r_idx)
             if sp is None:
                 _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用未在对应正文块/行逐字命中：{ev_q!r}")
+                if allow_salvage:
+                    continue
                 return None
             unit_txt = _block_row_text(doc, b_idx, r_idx)
-            cited_texts.append(unit_txt)
             if (cit_claim_err := _brief_claims_grounded(
                 claim_txt, doc, verified_fact, base_fact, cited_text=unit_txt,
             )) is not None:
                 _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用论断与该块原文不符：{cit_claim_err}")
+                if allow_salvage:
+                    continue
                 return None
             claim_money = list(_MONEY_MENTION_RE.finditer(claim_txt))
             if claim_money:
                 cit_amounts = _collect_text_and_fact_amounts([unit_txt], [verified_fact, base_fact])
+                money_failed = False
                 for cm in claim_money:
                     try:
                         cval = Decimal(re.sub(r"[,\s]+", "", cm.group(1))) * _BRIEF_MONEY_UNITS[cm.group(2)]
                     except (InvalidOperation, KeyError):
                         _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用包含不可解析金额：{cm.group(0)!r}")
-                        return None
+                        money_failed = True
+                        break
                     if not any(abs(cval - k) <= _BRIEF_NUMERIC_TOLERANCE for k in cit_amounts):
                         _warn(warnings, "UNVERIFIED_MODEL_DECISION_BRIEF", "/decision_brief", f"决策摘要第 {idx + 1} 条引用金额未在该引用块核验：{cm.group(0)!r}")
-                        return None
+                        money_failed = True
+                        break
+                if money_failed:
+                    if allow_salvage:
+                        continue
+                    return None
             verified_spans.append(sp)
+            cited_texts.append(unit_txt)
+        if not verified_spans:
+            return None
         non_title_spans = [
             sp for sp in verified_spans
             if not _locator_is_title_only(sp.locator(), resolved_title_loc)

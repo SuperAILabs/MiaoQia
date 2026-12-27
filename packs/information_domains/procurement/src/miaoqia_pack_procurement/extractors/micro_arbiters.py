@@ -1042,16 +1042,106 @@ def _has_long_digit_run(text: str, min_len: int = 7) -> bool:
     return False
 
 
+_ROLE_TAG_PAREN_CUES = (
+    "异议受理", "投诉受理", "监督部门", "监管部门", "交易中心", "采购中心", "代建单位", "招标代理",
+)
+_INTERMEDIARY_CENTER_SUFFIXES = (
+    "公共资源交易中心", "交易中心", "政府采购中心", "建设技术服务中心", "招投标中心", "监管中心",
+)
+_SUB_ADMIN_SUFFIXES = ("村", "居委会", "社区")
+_FORMAL_LEGAL_ENTITY_SUFFIXES = (
+    "公司", "局", "委", "医院", "大学", "学院", "中心", "政府", "研究院", "事务所",
+)
+
+
+def _has_cjk_inner_space(text: str) -> bool:
+    n = len(text)
+    i = 0
+    while i < n:
+        if text[i].isspace():
+            j = i
+            while j < n and text[j].isspace():
+                j += 1
+            if i > 0 and j < n:
+                prev_ch = text[i - 1]
+                next_ch = text[j]
+                if "\u4e00" <= prev_ch <= "\u9fff" and "\u4e00" <= next_ch <= "\u9fff":
+                    return True
+            i = j
+        else:
+            i += 1
+    return False
+
+
+def _has_trailing_role_tag_paren(name: str) -> bool:
+    s = name.strip()
+    if not s:
+        return False
+    if s.endswith("）"):
+        open_idx = s.rfind("（")
+    elif s.endswith(")"):
+        open_idx = s.rfind("(")
+    else:
+        return False
+    if open_idx <= 0:
+        return False
+    inner = s[open_idx + 1 : -1]
+    return any(tok in inner for tok in _ROLE_TAG_PAREN_CUES)
+
+
 def _is_corrupt_rule_org_name(name: str) -> bool:
     if is_junk_org(name) or any(tok in name for tok in _ORG_TAIL_NOISE_TOKENS):
         return True
     if _has_long_digit_run(name, 7):
         return True
+    if _has_cjk_inner_space(name):
+        return True
+    if _has_trailing_role_tag_paren(name):
+        return True
+    if "、" in name:
+        parts = split_consortium_orgs(name)
+        if len(parts) >= 2 and sum(1 for p in parts if is_valid_org(p)) >= 2:
+            return True
     if any(t in name for t in _PERSON_TITLE_CUES) and not any(s in name for s in _LEGAL_ORG_SUFFIX_CUES):
         return True
     if len(name) > 28 and "、" in name and any(a in name for a in _ADDR_NOISE_CUES):
         return True
     return False
+
+
+def _fact_has_valid_award_winner(fact: Mapping[str, Any]) -> bool:
+    for lt in fact.get("lots") or ():
+        if not isinstance(lt, Mapping):
+            continue
+        for br in lt.get("bid_results") or ():
+            if (
+                isinstance(br, Mapping)
+                and br.get("is_winner") is True
+                and str(br.get("stage") or "award") == "award"
+                and isinstance(br.get("winner"), Mapping)
+                and bool(str(br["winner"].get("name_raw") or "").strip())
+            ):
+                return True
+    return False
+
+
+def _fact_has_candidate_results(fact: Mapping[str, Any]) -> bool:
+    for lt in fact.get("lots") or ():
+        if not isinstance(lt, Mapping):
+            continue
+        for br in lt.get("bid_results") or ():
+            if isinstance(br, Mapping) and (
+                str(br.get("stage") or "") == "candidate" or br.get("rank") is not None
+            ):
+                return True
+    return False
+
+
+def _fact_has_contract_evidence(fact: Mapping[str, Any]) -> bool:
+    ctr = fact.get("contract")
+    return isinstance(ctr, Mapping) and (
+        isinstance(ctr.get("supplier"), Mapping) or ctr.get("amount") is not None
+    )
 
 
 def _is_corrupt_rule_project_code(pc: str) -> bool:
@@ -2482,12 +2572,18 @@ class ProcurementEnrichmentCleaner:
         nt = str(composed.get("notice_type") or "").strip()
         llm_nt = str(full_fact.get("notice_type") or "").strip()
 
-        # 1. Notice type upgrade (termination/failure/amendment/clarification)
+        # 1. Notice type upgrade (termination/failure/amendment/clarification + bidirectional award/candidate/contract)
         has_bid_results = any(
             isinstance(lt, Mapping) and lt.get("bid_results")
             for lt in (composed.get("lots") or ())
         )
-        if llm_nt and llm_nt != nt:
+        nt_prov = composed.get("notice_type_prov")
+        nt_locked_tier_a = (
+            isinstance(nt_prov, Mapping) and nt_prov.get("source_tier") in _TIER_A_SOURCE_TIERS
+        )
+        title_obj = composed.get("title")
+        title_text = str(title_obj.get("value") or "") if isinstance(title_obj, Mapping) else ""
+        if llm_nt and llm_nt != nt and not nt_locked_tier_a:
             if (
                 (
                     nt in ("amendment", "clarification", "tender")
@@ -2507,6 +2603,42 @@ class ProcurementEnrichmentCleaner:
                 composed["amendment"] = copy.deepcopy(dict(full_fact["amendment"]))
                 nt = llm_nt
                 applied.append("notice_type")
+            elif (
+                nt == "award"
+                and llm_nt == "candidate"
+                and not _fact_has_valid_award_winner(composed)
+                and _fact_has_candidate_results(full_fact)
+            ):
+                composed["notice_type"] = "candidate"
+                composed.pop("award_amount", None)
+                nt = "candidate"
+                applied.append("notice_type")
+            elif (
+                nt == "candidate"
+                and llm_nt == "award"
+                and _fact_has_valid_award_winner(full_fact)
+                and "候选人" not in title_text
+            ):
+                composed["notice_type"] = "award"
+                nt = "award"
+                applied.append("notice_type")
+            elif (
+                nt in ("tender", "other", "inquiry", "consultation", "amendment")
+                and llm_nt in ("award", "candidate", "contract")
+                and not has_bid_results
+                and not _fact_has_contract_evidence(composed)
+            ):
+                has_target_evidence = (
+                    (llm_nt == "award" and _fact_has_valid_award_winner(full_fact))
+                    or (llm_nt == "candidate" and _fact_has_candidate_results(full_fact))
+                    or (llm_nt == "contract" and _fact_has_contract_evidence(full_fact))
+                )
+                if has_target_evidence:
+                    composed["notice_type"] = llm_nt
+                    if llm_nt == "contract" and not composed.get("contract") and isinstance(full_fact.get("contract"), Mapping):
+                        composed["contract"] = copy.deepcopy(dict(full_fact["contract"]))
+                    nt = llm_nt
+                    applied.append("notice_type")
 
         if nt in ("amendment", "clarification") and isinstance(composed.get("amendment"), dict) and isinstance(full_fact.get("amendment"), Mapping):
             b_amd = composed["amendment"]
@@ -2571,8 +2703,47 @@ class ProcurementEnrichmentCleaner:
                     composed[org_field] = copy.deepcopy(dict(l_org))
                     applied.append(org_field)
                 elif self.field_tier(org_field, c_org, ambiguities=ambiguities) == "tier_a":
-                    if "uscc" not in c_org and "uscc" in l_org and "uscc_prov" in l_org:
-                        if clean_org_name(c_name) == clean_org_name(str(l_org.get("name_raw") or "")):
+                    c_prov = c_org.get("prov")
+                    c_uscc = c_org.get("uscc")
+                    c_genuine_tier_a = (
+                        (isinstance(c_prov, Mapping) and c_prov.get("source_tier") in _TIER_A_SOURCE_TIERS)
+                        or (
+                            isinstance(c_uscc, str)
+                            and is_plausible_uscc(c_uscc, require_checksum=True)
+                            and isinstance(c_org.get("uscc_prov"), Mapping)
+                        )
+                    )
+                    l_name = str(l_org.get("name_raw") or "")
+                    c_clean = clean_org_name(c_name)
+                    l_clean = clean_org_name(l_name)
+                    l_has_valid_uscc = (
+                        isinstance(l_org.get("uscc"), str)
+                        and is_plausible_uscc(str(l_org.get("uscc")), require_checksum=True)
+                        and isinstance(l_org.get("uscc_prov"), Mapping)
+                    )
+                    l_in_title_not_c = (
+                        bool(title_text)
+                        and len(l_clean) >= 4
+                        and l_clean in title_text
+                        and (not c_clean or c_clean not in title_text)
+                    )
+                    c_is_intermediary = (
+                        c_name.endswith(_INTERMEDIARY_CENTER_SUFFIXES)
+                        and not l_name.endswith(_INTERMEDIARY_CENTER_SUFFIXES)
+                    )
+                    c_is_sub_admin = (
+                        c_name.endswith(_SUB_ADMIN_SUFFIXES)
+                        and l_name.endswith(_FORMAL_LEGAL_ENTITY_SUFFIXES)
+                    )
+                    if (
+                        org_field == "buyer"
+                        and not c_genuine_tier_a
+                        and (l_has_valid_uscc or l_in_title_not_c or c_is_intermediary or c_is_sub_admin)
+                    ):
+                        composed[org_field] = copy.deepcopy(dict(l_org))
+                        applied.append(org_field)
+                    elif "uscc" not in c_org and "uscc" in l_org and "uscc_prov" in l_org:
+                        if c_clean == l_clean:
                             c_org["uscc"] = l_org["uscc"]
                             c_org["uscc_prov"] = copy.deepcopy(l_org["uscc_prov"])
                             applied.append(f"{org_field}.uscc")
