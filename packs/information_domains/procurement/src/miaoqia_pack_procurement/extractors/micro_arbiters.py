@@ -18,7 +18,7 @@ import typing
 from typing import Any, Literal
 
 from miaoqia.sdk import Document, ExtractionContext
-from miaoqia.sdk.canon import clean_org_name, is_junk_lot_name, is_junk_org, is_plausible_uscc, is_valid_org
+from miaoqia.sdk.canon import clean_org_name, is_junk_lot_name, is_junk_org, is_plausible_uscc, is_valid_org, split_consortium_orgs
 from miaoqia.sdk.canon.brands import is_junk_brand as _canon_is_junk_brand
 from miaoqia.sdk.canon.amount_policy import is_macro_total_investment_context
 from miaoqia.sdk.extraction import _ulid_like
@@ -2820,9 +2820,16 @@ class ProcurementEnrichmentCleaner:
                                 if not isinstance(tb, dict):
                                     continue
                                 if isinstance(tb.get("bidder"), Mapping):
-                                    bn = clean_org_name(str(tb["bidder"].get("name_raw") or ""))
+                                    raw_bn = str(tb["bidder"].get("name_raw") or "")
+                                    bn = clean_org_name(raw_bn)
                                     if bn:
                                         by_bname.setdefault(bn, tb)
+                                    parts = split_consortium_orgs(raw_bn)
+                                    if len(parts) >= 2:
+                                        for pt in parts:
+                                            pt_n = clean_org_name(pt)
+                                            if pt_n:
+                                                member_to_tb.setdefault(pt_n, tb)
                                 for cm in tb.get("consortium_members") or ():
                                     if isinstance(cm, Mapping):
                                         mn = clean_org_name(str(cm.get("name_raw") or ""))
@@ -2939,9 +2946,16 @@ class ProcurementEnrichmentCleaner:
                         for dbr in dlot.get("bid_results") or ():
                             if not isinstance(dbr, dict) or dbr.get("is_winner") is not True or not isinstance(dbr.get("bidder"), Mapping):
                                 continue
-                            dn = clean_org_name(str(dbr["bidder"].get("name_raw") or ""))
+                            raw_dn = str(dbr["bidder"].get("name_raw") or "")
+                            dn = clean_org_name(raw_dn)
                             if dn:
                                 dom_win_hits.setdefault(dn, []).append(dbr)
+                            d_parts = split_consortium_orgs(raw_dn)
+                            if len(d_parts) >= 2:
+                                for pt in d_parts:
+                                    pt_n = clean_org_name(pt)
+                                    if pt_n and pt_n != dn:
+                                        dom_win_hits.setdefault(pt_n, []).append(dbr)
                     ovl_win_ai_hits: dict[str, list[list[Any]]] = {}
                     for olot in llm_lots:
                         if not isinstance(olot, Mapping):

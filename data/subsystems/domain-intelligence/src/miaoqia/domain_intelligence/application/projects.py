@@ -2838,11 +2838,15 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
                 if (len(merged_lots) >= 2 or len(reduced.award_cover) >= 2)
                 else max(Decimal("1"), (led_a or Decimal(0)) * Decimal("0.01"))
             )
+            has_content_dup_members = any(dup_by_fid.values())
             non_term_lot_cnt = sum(
                 1 for lt in merged_lots
-                if isinstance(lt, dict) and lt.get("lot_key") != "all" and lt.get("status") not in ("failed", "terminated")
+                if isinstance(lt, dict)
+                and lt.get("lot_key") != "all"
+                and lt.get("status") not in ("failed", "terminated")
+                and (bool(lt.get("winners")) or lt.get("status") in ("awarded", "contracted"))
             )
-            if award_amount is None and len(merged_lots) >= 2 and len(reduced.award_cover) < non_term_lot_cnt:
+            if award_amount is None and not has_content_dup_members and len(merged_lots) >= 2 and len(reduced.award_cover) < non_term_lot_cnt:
                 best_top: dict | None = None
                 best_top_d = led_a or Decimal(0)
                 for m in round_main:
@@ -2857,7 +2861,8 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
                     award_amount = best_top
                     cur_a = best_top_d
             partial_cover_shrink = (
-                len(merged_lots) >= 2
+                not has_content_dup_members
+                and len(merged_lots) >= 2
                 and len(reduced.award_cover) < non_term_lot_cnt
                 and cur_a is not None
                 and led_a is not None
@@ -2904,8 +2909,17 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
             elif lt.get("lot_key") != "all" and lt.get("status") not in ("failed", "terminated"):
                 unpriced_non_terminal += 1
         cur_pp_aw = _cny_decimal(body.get("award_amount"))
+        has_dup_mem = any(dup_by_fid.values())
+        led_a_chk = _cny_decimal(ledger_award) if ledger_award is not None else None
+        over_ledger = (
+            led_a_chk is not None
+            and all_lot_sum > led_a_chk * Decimal("1.01")
+            and len(reduced.award_cover) < priced_cnt
+        )
         if (
             all_cny
+            and not has_dup_mem
+            and not over_ledger
             and priced_cnt >= 2
             and all_lot_sum > 0
             and cur_pp_aw is not None

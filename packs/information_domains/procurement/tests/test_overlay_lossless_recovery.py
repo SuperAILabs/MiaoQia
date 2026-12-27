@@ -441,3 +441,42 @@ def test_unique_bidder_cross_lot_awarded_items_rescue():
     assert "lots.bid_results.awarded_items.cross_lot_rescue" in applied
     lot3_br = composed["lots"][1]["bid_results"][0]
     assert lot3_br["awarded_items"][0]["name"]["value"] == "肺功能仪"
+
+
+def test_consortium_slash_split_matches_lead_awarded_items():
+    cleaner = ProcurementEnrichmentCleaner()
+    composed = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "深圳金鑫华机电有限公司//深圳三图建设集团有限公司"},
+                    }
+                ],
+            }
+        ],
+    }
+    full_fact = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "深圳金鑫华机电有限公司"},
+                        "awarded_items": [{"name": {"value": "企业配套安防监控、水质监测设备"}}],
+                    }
+                ],
+            }
+        ],
+    }
+    applied, _ = cleaner.apply_overlay(composed, {"full_notice_fact": full_fact})
+    assert "lots.bid_results.awarded_items" in applied
+    ai = composed["lots"][0]["bid_results"][0]["awarded_items"]
+    assert ai[0]["name"]["value"] == "企业配套安防监控、水质监测设备"

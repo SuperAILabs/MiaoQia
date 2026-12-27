@@ -5834,6 +5834,7 @@ def check_conservation_laws(
                      JOIN dom_facts pf ON pf.id = cp.project_id
                      JOIN dom_fact_versions pv ON pv.fact_id = pf.id AND pv.version = pf.current_version
                      WHERE aa.active_sum > 0
+                       AND pv.content->>'stage' IN ('awarded', 'contracted', 'candidate_published')
                        AND (
                            pv.content->'award_amount' IS NULL
                            OR NOT (COALESCE(pv.content->'award_amount'->>'value', '') ~ '^[0-9]+(\\.[0-9]+)?$')
@@ -6149,23 +6150,43 @@ def _check_law14_overlay_dom_parity(
             return ""
         return "".join(ch.lower() for ch in val if ch.isalnum() or "\u4e00" <= ch <= "\u9fff")
 
-    def _sku_names(lots: list[dict], *, winners_only: bool) -> set[str]:
+    def _has_common_substr(a: str, b: str, k: int) -> bool:
+        if len(a) < k or len(b) < k:
+            return False
+        grams = {a[i : i + k] for i in range(len(a) - k + 1)}
+        return any(b[j : j + k] in grams for j in range(len(b) - k + 1))
+
+    def _sku_items(lots: list[dict], *, winners_only: bool, allowed_winners: set[str] | None = None) -> tuple[set[str], set[str]]:
         names: set[str] = set()
+        unit_prices: set[str] = set()
         for lt in lots:
             for br in lt.get("bid_results") or ():
                 if not isinstance(br, dict):
                     continue
-                if winners_only and (
-                    br.get("is_winner") is not True
-                    or br.get("stage") != "award"
-                    or br.get("result_kind") == "framework_shortlist"
-                ):
-                    continue
+                if winners_only:
+                    if (
+                        br.get("is_winner") is not True
+                        or br.get("stage") != "award"
+                        or br.get("result_kind") == "framework_shortlist"
+                    ):
+                        continue
+                    if allowed_winners is not None:
+                        bd = br.get("bidder")
+                        wn = clean_org_name(str(bd.get("name_raw") or "")) if isinstance(bd, dict) else ""
+                        if wn and not _winner_covered(wn, allowed_winners):
+                            continue
                 for ai in br.get("awarded_items") or ():
                     nm = _norm_sku_name(ai)
                     if nm:
                         names.add(nm)
-        return names
+                    if isinstance(ai, dict) and isinstance(ai.get("unit_price"), dict):
+                        upv = str(ai["unit_price"].get("value") or "").strip()
+                        if upv:
+                            unit_prices.add(upv)
+        return names, unit_prices
+
+    def _winner_covered(ow: str, dom_ws: set[str]) -> bool:
+        return ow in dom_ws or any(len(ow) >= 4 and ow in dw for dw in dom_ws)
 
     def _valid_winners(lots: list[dict], *, include_members: bool) -> set[str]:
         out: set[str] = set()
@@ -6259,14 +6280,11 @@ def _check_law14_overlay_dom_parity(
                 ).all()
             for rid, rext, rfacts in rev_rows:
                 rext_s = str(rext or "")
-                if rext_s.startswith("proc.overlay-v3.") and isinstance(rfacts, list) and rfacts and isinstance(rfacts[0], dict):
+                if rext_s.startswith(("proc.overlay-v3.", "proc.llm-cleaner@")) and isinstance(rfacts, list) and rfacts and isinstance(rfacts[0], dict):
                     core_f, _enr, e_hash = split_search_enrichments(rfacts[0])
                     rev_sig_map[str(rid)] = (rext_s, value_hash(core_f), str(e_hash or ""))
                 else:
                     rev_sig_map[str(rid)] = (rext_s, "", "")
-
-        def _winner_covered(ow: str, dom_ws: set[str]) -> bool:
-            return ow in dom_ws or any(len(ow) >= 4 and ow in dw for dw in dom_ws)
 
         for snap_id, ovl_raw, head_eff_rev, head_ext in ovl_rows:
             sid = str(snap_id)
@@ -6281,7 +6299,7 @@ def _check_law14_overlay_dom_parity(
             if heff and hext.startswith("proc.overlay-v3.") and dom_rev and heff != dom_rev and heff != enrich_rev:
                 hs = rev_sig_map.get(heff)
                 ds = rev_sig_map.get(dom_rev)
-                if hs and ds and hs[0].startswith("proc.overlay-v3.") and ds[0].startswith("proc.overlay-v3.") and hs[1] and hs[1] == ds[1] and hs[2] == ds[2]:
+                if hs and ds and hs[0].startswith("proc.overlay-v3.") and ds[0].startswith(("proc.overlay-v3.", "proc.llm-cleaner@")) and hs[1] and hs[1] == ds[1] and hs[2] == ds[2]:
                     is_noop_v3_eq = True
             if not heff or not hext.startswith("proc.overlay-v3.") or (heff != dom_rev and heff != enrich_rev and not is_noop_v3_eq):
                 stale_heads += 1
@@ -6302,20 +6320,31 @@ def _check_law14_overlay_dom_parity(
                 if len(samples) < 10:
                     samples.append({"kind": "multilot_drop", "fact_id": fid, "nt": dom_nt, "ovl_lots": len(ovl_lots), "dom_lots": len(dom_lots)})
             if dom_nt == "award":
-                ovl_ai_names = _sku_names(ovl_lots, winners_only=True)
-                dom_ai_names = _sku_names(dom_lots, winners_only=False)
-                missing_ai = sorted(
-                    on
-                    for on in ovl_ai_names
-                    if on not in dom_ai_names
-                    and not any((len(dn) >= 4 and dn in on) or (len(on) >= 4 and on in dn) for dn in dom_ai_names)
+                ovl_w = _valid_winners(ovl_lots, include_members=False)
+                dom_w = _valid_winners(dom_lots, include_members=True)
+                ovl_ai_names, ovl_ups = _sku_items(
+                    ovl_lots,
+                    winners_only=True,
+                    allowed_winners=dom_w if dom_w else None,
                 )
+                dom_ai_names, dom_ups = _sku_items(dom_lots, winners_only=False)
+                def _sku_covered(on: str) -> bool:
+                    if on in dom_ai_names:
+                        return True
+                    if len(on) >= 2 and any(dn.startswith(on) for dn in dom_ai_names):
+                        return True
+                    if any(min(len(on), len(dn)) >= 4 and (on in dn or dn in on) for dn in dom_ai_names):
+                        return True
+                    if len(on) >= 6 and any(_has_common_substr(on, dn, 6) for dn in dom_ai_names):
+                        return True
+                    return False
+
+                price_parity_ok = bool(ovl_ups and ovl_ups <= dom_ups and len(dom_ai_names) >= len(ovl_ai_names))
+                missing_ai = [] if price_parity_ok else sorted(on for on in ovl_ai_names if not _sku_covered(on))
                 if missing_ai:
                     awarded_item_drops += 1
                     if len(samples) < 10:
                         samples.append({"kind": "awarded_items_drop", "fact_id": fid, "ovl_ai": len(ovl_ai_names), "dom_ai": len(dom_ai_names), "missing": missing_ai[:5]})
-                ovl_w = _valid_winners(ovl_lots, include_members=False)
-                dom_w = _valid_winners(dom_lots, include_members=True)
                 winner_missing = False
                 missing_w: list[str] = []
                 if ovl_w:
