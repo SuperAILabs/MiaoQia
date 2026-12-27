@@ -1397,7 +1397,7 @@ def _is_model_prov_obj(obj: object) -> bool:
     if not isinstance(prov, dict):
         return False
     ext = str(prov.get("extractor") or "")
-    return prov.get("method") == "model" or ext.startswith("proc.llm-cleaner@")
+    return prov.get("method") == "model" or ext.startswith(("proc.llm-cleaner@", "proc.overlay-v3."))
 
 
 def _clean_overlay_brand(val: object) -> dict | None:

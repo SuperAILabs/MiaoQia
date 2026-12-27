@@ -6218,10 +6218,10 @@ def _check_law14_overlay_dom_parity(
             dconn.execute(text("SET TRANSACTION READ ONLY"))
             rows = dconn.execute(
                 text("""
-                    SELECT v.snapshot_ref, df.id, v.revision_ref, COALESCE(e.revision_ref, ''), v.content
+                    SELECT v.snapshot_ref, df.id, v.revision_ref, COALESCE(e.revision_ref, ''), COALESCE(e.enrichment_hash, ''), v.content
                     FROM dom_fact_versions v
                     JOIN dom_facts df ON df.id = v.fact_id AND df.current_version = v.version
-                    LEFT JOIN dom_notice_search_enrichments e ON e.fact_id = df.id
+                    LEFT JOIN dom_notice_search_enrichments e ON e.fact_id = df.id AND e.fact_version = df.current_version
                     WHERE v.snapshot_ref = ANY(:sids)
                       AND df.info_domain = 'INF-PROC'
                       AND df.object_type = 'tendering.notice'
@@ -6234,8 +6234,14 @@ def _check_law14_overlay_dom_parity(
                 """),
                 {"sids": batch, "excl": excl},
             ).all()
-            for sref, fid, drev, erev, content in rows:
-                dom_map[str(sref)] = (str(fid), str(drev or ""), content if isinstance(content, dict) else {}, str(erev or ""))
+            for sref, fid, drev, erev, ehash, content in rows:
+                dom_map[str(sref)] = (
+                    str(fid),
+                    str(drev or ""),
+                    content if isinstance(content, dict) else {},
+                    str(erev or ""),
+                    str(ehash or ""),
+                )
 
         with evd_db.tx() as econn:
             econn.execute(text("SET TRANSACTION READ ONLY"))
@@ -6254,13 +6260,13 @@ def _check_law14_overlay_dom_parity(
 
         overlays_checked += len(ovl_rows)
         # Pre-fetch candidate revision pairs where both head & dom are proc.overlay-v3.* but IDs differ
-        # so content-identical (core value_hash + enrichment hash) no-op recomposes are not falsely flagged.
+        # so content-identical (core value_hash + live sidecar enrichment_hash) no-op recomposes are not falsely flagged.
         cand_rev_ids: set[str] = set()
         for snap_id, _ovl_raw, head_eff_rev, head_ext in ovl_rows:
             drow = dom_map.get(str(snap_id))
             if drow is None:
                 continue
-            _fid, dom_rev, _dc, enrich_rev = drow
+            _fid, dom_rev, _dc, enrich_rev, _enrich_hash = drow
             heff = str(head_eff_rev or "")
             hext = str(head_ext or "")
             if heff and hext.startswith("proc.overlay-v3.") and dom_rev and heff != dom_rev and heff != enrich_rev:
@@ -6292,14 +6298,15 @@ def _check_law14_overlay_dom_parity(
             if drow is None:
                 continue
             matched_active_dom += 1
-            fid, dom_rev, dom_content, enrich_rev = drow
+            fid, dom_rev, dom_content, enrich_rev, enrich_hash = drow
             heff = str(head_eff_rev or "")
             hext = str(head_ext or "")
             is_noop_v3_eq = False
             if heff and hext.startswith("proc.overlay-v3.") and dom_rev and heff != dom_rev and heff != enrich_rev:
                 hs = rev_sig_map.get(heff)
                 ds = rev_sig_map.get(dom_rev)
-                if hs and ds and hs[0].startswith("proc.overlay-v3.") and ds[0].startswith(("proc.overlay-v3.", "proc.llm-cleaner@")) and hs[1] and hs[1] == ds[1] and hs[2] == ds[2]:
+                eff_dom_eh = enrich_hash if enrich_hash else split_search_enrichments(dom_content)[2]
+                if hs and ds and hs[0].startswith("proc.overlay-v3.") and ds[0].startswith(("proc.overlay-v3.", "proc.llm-cleaner@")) and hs[1] and hs[1] == ds[1] and hs[2] == eff_dom_eh:
                     is_noop_v3_eq = True
             if not heff or not hext.startswith("proc.overlay-v3.") or (heff != dom_rev and heff != enrich_rev and not is_noop_v3_eq):
                 stale_heads += 1

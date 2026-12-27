@@ -434,12 +434,16 @@ def _populate_evd_keep_temp_table(
             SELECT DISTINCT ON (snapshot_id) id AS revision_id
             FROM public.evd_extraction_revisions
             WHERE extractor NOT LIKE 'proc.llm-cleaner@%'
+              AND extractor NOT LIKE 'proc.overlay-v3.%'
+              AND extractor NOT LIKE '%.overlay-v3@%'
             ORDER BY snapshot_id, created_at DESC, id DESC
             """,
             """
             SELECT DISTINCT ON (snapshot_id) id AS revision_id
             FROM public.evd_extraction_revisions
             WHERE extractor LIKE 'proc.llm-cleaner@%'
+               OR extractor LIKE 'proc.overlay-v3.%'
+               OR extractor LIKE '%.overlay-v3@%'
             ORDER BY snapshot_id, created_at DESC, id DESC
             """,
         ]

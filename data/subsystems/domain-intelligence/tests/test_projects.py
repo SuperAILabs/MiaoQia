@@ -872,6 +872,19 @@ def test_wave6_project_ancillary_isolation_result_amendment_and_llm_auto_refresh
     (auto_p2,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W6-AUTO-001"]
     assert auto_p2["version"] == 2 and auto_p2["location"]["code"] == "340100"
 
+    # 3b. proc.overlay-v3.* recomposition/arbitration revision also refreshes pp_ in real time!
+    t_ovl_v3 = copy.deepcopy(t_llm_v2)
+    t_ovl_v3[0]["budget"] = {"value": "1680000.00", "currency": "CNY", "prov": prov}
+    _materialize(plane, dataclasses.replace(
+        tender,
+        id=ids.new("exr"),
+        extractor="proc.overlay-v3.777061aa595b@3.0.0",
+        source_key="w6-auto-1",
+        facts=tuple(t_ovl_v3),
+    ))
+    (auto_p3,) = [p for p in _projects(plane) if p["project_code"]["value"] == "W6-AUTO-001"]
+    assert auto_p3["version"] == 3 and auto_p3["budget"]["value"] == "1680000.00"
+
 
 def test_wave7b_multilot_title_split_and_budget_aggregation(plane):
     """Wave 7B: split single-lot multi-notice projects when >=2 distinct lot discriminators exist, sum budgets, skip inflated budgets, and avoid over-splitting normal tender+award."""

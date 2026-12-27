@@ -5632,7 +5632,10 @@ def aggregate_notice(
                     new_code = ((notice.get("project_code") or {}).get("value") or "").strip()
                     conflicting_code = bool(prev_code and new_code and prev_code != new_code)
                     cur_ext = str(getattr(revision, "extractor", "") or "")
-                    is_llm_clean = cur_ext.startswith("proc.llm-cleaner@")
+                    is_llm_clean = (
+                        cur_ext.startswith(("proc.llm-cleaner@", "proc.overlay-v3."))
+                        or ".overlay-v3@" in cur_ext
+                    )
                     old_member = next((m for m in members if m.get("id") == notice["id"]), None)
                     old_ext = ""
                     if isinstance(old_member, dict):
