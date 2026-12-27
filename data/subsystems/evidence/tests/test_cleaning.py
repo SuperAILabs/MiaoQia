@@ -3231,3 +3231,85 @@ def test_anti_overwrite_budget_greatest_and_noop_kinds_preserve_overlays(cleanin
         ).one()
         assert head_oid == active_oid
         assert active_oids == [active_oid]
+
+
+def test_recompose_active_heads_legacy_llm_cleaner_base_fallback(cleaning_env):
+    """Legacy snapshots whose only non-overlay base is proc.llm-cleaner@* must still recompose at 0 tokens."""
+    from miaoqia.evidence.application import overlay_composer
+    from miaoqia.kernel import ids, reqctx
+    from sqlalchemy import text
+
+    database, store, _, _dsns = cleaning_env
+    sid = ids.new("snp")
+    legacy_rev = ids.new("exr")
+    ovl_id = ids.new("ovl")
+    doc_ref = f"normalized/{sid.lower()}"
+    doc_bytes = json.dumps({
+        "snapshot_ref": sid,
+        "pipeline_version": "doc.html@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "paragraph", "text": "某医院医疗设备采购公告 标包1：超声诊断仪；标包2：监护仪"},
+        ],
+    }, ensure_ascii=False).encode("utf-8")
+    store.put(doc_ref, doc_bytes)
+    legacy_fact = {
+        "notice_type": "tender",
+        "title": {"value": "某医院医疗设备采购公告"},
+        "lots": [{"lot_key": "1", "name": {"value": "超声诊断仪"}}],
+    }
+    ovl_fact = {
+        "full_notice_fact": {
+            "notice_type": "tender",
+            "title": {"value": "某医院医疗设备采购公告"},
+            "lots": [
+                {"lot_key": "1", "name": {"value": "超声诊断仪"}},
+                {"lot_key": "2", "name": {"value": "监护仪"}},
+            ],
+        }
+    }
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO evd_snapshots (id, source_id, source_key, seq, normalized_hash, raw_sha256, artifact_ref, document_ref, media_type, pipeline_version, rights_tags, observed_at) "
+                "VALUES (:id, 'anhui-ggzy-construction', 'notice:legacy-base', 1, :h, :h, :aref, :ref, 'text/html', 'doc.html@1.0.0', '[\"public:anhui-ggzy-construction\"]'::jsonb, now())"
+            ),
+            {"id": sid, "aref": f"raw/{sid.lower()}", "ref": doc_ref, "h": "sha256:" + "d" * 64},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings) "
+                "VALUES (:id, :sid, 'proc.llm-cleaner@0.8.2', 'INF-PROC', '1.0.0', CAST(:f AS jsonb), 'ok', '[]'::jsonb)"
+            ),
+            {"id": legacy_rev, "sid": sid, "f": json.dumps([legacy_fact], ensure_ascii=False)},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO evd_enrichment_overlays (overlay_id, snapshot_id, base_rule_revision_id, pack_id, micro_schema_kind, prompt_ver, model, reasoning_effort, overlay_facts, evidence_refs, invariant_repairs, ambiguous_flags, input_tokens, output_tokens, reasoning_tokens, latency_ms, status) "
+                "VALUES (:oid, :sid, :base, 'INF-PROC', 'full_notice_enrichment', 'full@3.0.0', 'gpt-6.1-terra', 'medium', CAST(:ovl AS jsonb), '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, 10, 10, 0, 10, 'active')"
+            ),
+            {"oid": ovl_id, "sid": sid, "base": legacy_rev, "ovl": json.dumps(ovl_fact, ensure_ascii=False)},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO evd_snapshot_heads (snapshot_id, rule_revision_id, effective_revision_id, overlay_id, active_overlay_ids, gap_class, ambiguous_flags) "
+                "VALUES (:sid, :base, :base, :oid, CAST(:oids AS jsonb), 'none', '[]'::jsonb)"
+            ),
+            {"sid": sid, "base": legacy_rev, "oid": ovl_id, "oids": json.dumps([ovl_id])},
+        )
+    summary = overlay_composer.recompose_active_heads_zero_token(
+        database, store, PACKS, snapshot_ids=[sid], limit=10,
+    )
+    assert summary["errors"] == 0
+    assert summary["heads_updated"] == 1
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        eff_ext, eff_facts = conn.execute(
+            text(
+                "SELECT er.extractor, er.facts FROM evd_snapshot_heads h "
+                "JOIN evd_extraction_revisions er ON er.id = h.effective_revision_id "
+                "WHERE h.snapshot_id = :s"
+            ),
+            {"s": sid},
+        ).one()
+        assert eff_ext.startswith("proc.overlay-v3.")
+        assert len(eff_facts[0]["lots"]) == 2

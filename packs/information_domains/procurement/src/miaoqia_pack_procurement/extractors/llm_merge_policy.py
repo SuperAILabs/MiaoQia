@@ -311,6 +311,40 @@ def _lot_names_conflict(name_a: str, name_b: str) -> bool:
     return jaccard < 0.25
 
 
+def _merge_awarded_items_union(
+    existing_items: Any,
+    overlay_items: Any,
+) -> list[dict]:
+    """Union-append awarded_items by normalized SKU name (exact or len>=4 containment dedup)."""
+    def _norm(ai: Any) -> str:
+        if not isinstance(ai, dict):
+            return ""
+        raw = ai.get("name")
+        val = raw.get("value") if isinstance(raw, dict) else raw
+        if not isinstance(val, str):
+            return ""
+        return "".join(ch.lower() for ch in val if ch.isalnum() or "\u4e00" <= ch <= "\u9fff")
+
+    out: list[dict] = []
+    seen_keys: list[str] = []
+    for src_list in (existing_items, overlay_items):
+        if not isinstance(src_list, list):
+            continue
+        for item in src_list:
+            if not isinstance(item, dict):
+                continue
+            nk = _norm(item)
+            if nk and any(
+                nk == ek or (min(len(nk), len(ek)) >= 4 and (nk in ek or ek in nk))
+                for ek in seen_keys
+            ):
+                continue
+            out.append(copy.deepcopy(item))
+            if nk:
+                seen_keys.append(nk)
+    return out
+
+
 def _lot_winner_names(lot: dict) -> set[str]:
     names: set[str] = set()
     for br in lot.get("bid_results") or ():
@@ -319,12 +353,12 @@ def _lot_winner_names(lot: dict) -> set[str]:
         bidder = br.get("bidder")
         if isinstance(bidder, dict):
             raw = str(bidder.get("name_raw") or "").strip()
-            if raw and not _is_junk_org_placeholder(raw):
+            if raw and not _is_junk_org_placeholder(raw) and not is_junk_org_name(raw) and _canon.is_valid_org(raw, uscc=bidder.get("uscc")):
                 names.add(_canon.clean_org_name(raw) or raw)
         for mem in br.get("consortium_members") or ():
             if isinstance(mem, dict):
                 mraw = str(mem.get("name_raw") or "").strip()
-                if mraw and not _is_junk_org_placeholder(mraw):
+                if mraw and not _is_junk_org_placeholder(mraw) and not is_junk_org_name(mraw) and _canon.is_valid_org(mraw, uscc=mem.get("uscc")):
                     names.add(_canon.clean_org_name(mraw) or mraw)
     return names
 
@@ -553,8 +587,10 @@ def reconcile_overlay_lots(
                                     lbr["bidder"]["uscc_prov"] = copy.deepcopy(t_bidder["uscc_prov"])
                                 if tbr.get("consortium_members") and not lbr.get("consortium_members"):
                                     lbr["consortium_members"] = copy.deepcopy(tbr["consortium_members"])
-                                if tbr.get("awarded_items") and not lbr.get("awarded_items"):
-                                    lbr["awarded_items"] = copy.deepcopy(tbr["awarded_items"])
+                                if tbr.get("awarded_items"):
+                                    merged_ai = _merge_awarded_items_union(lbr.get("awarded_items"), tbr.get("awarded_items"))
+                                    if merged_ai:
+                                        lbr["awarded_items"] = merged_ai
                                 break
                 return valid_llm_lots, [], [], drops
 
@@ -647,8 +683,15 @@ def reconcile_overlay_lots(
     # Remaining unmatched LLM lots: append genuinely disjoint substantive lots with unique keys
     appended_lots: list[dict] = []
     used_keys = {str(bl.get("lot_key") or "") for bl in base_lots if isinstance(bl, dict)}
-    for l_idx, ll, _lk, _lck, _lbc, _lname, _lwins in llm_meta:
+    all_base_winners: set[str] = set()
+    if notice_type == "award":
+        for _bi, _bl, _bk, _bck, _bbc, _bname, bwins in base_meta:
+            all_base_winners |= bwins
+    for l_idx, ll, _lk, _lck, _lbc, _lname, lwins in llm_meta:
         if l_idx in used_llm_idxs:
+            continue
+        if notice_type == "award" and lwins and lwins <= all_base_winners:
+            drops["intentional_duplicate_llm_lot_skipped"] = drops.get("intentional_duplicate_llm_lot_skipped", 0) + 1
             continue
         if not same_nt or not _is_substantive_overlay_lot(ll, notice_type):
             drops["unmatched_lot_skipped"] = drops.get("unmatched_lot_skipped", 0) + 1

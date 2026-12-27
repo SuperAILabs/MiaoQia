@@ -973,3 +973,75 @@ def test_e31d_letter_lot_rebid_failure_does_not_collide_other_lot():
     assert res.stage == "awarded"
     assert res.award_amount_cny == Decimal("397000.00")
     assert len(res.active_winner_lines) == 1
+
+
+def test_disjoint_budget_cover_no_collision_and_uniform_explicit_line_price():
+    from miaoqia.domain_intelligence.domain.line_activity_policies import (
+        DisjointBudgetCoverPolicy,
+        EntityAndAllocationHygienePolicy,
+        LineActivityContext,
+    )
+    from miaoqia.domain_intelligence.domain.project_ledger_reducer import (
+        ReducedProject,
+        canonical_db_lot_key,
+    )
+
+    # 1. DisjointBudgetCoverPolicy must not rewrite lot 1 onto lot 2 when another activated row owns lot 2
+    reduced = ReducedProject(
+        cluster_id="pcl_test",
+        member_fids=["ntc_1"],
+        atomic_basis=["L1", "L2"],
+        stage="awarded",
+        budget_cny=Decimal("1000000.00"),
+        max_price_cny=None,
+        award_amount_cny=Decimal("7789000.00"),
+        lot_statuses={},
+        active_winner_lines=[],
+        budget_cover=[(["L2"], "1000000.00", "ntc_1")],
+        max_price_cover=[],
+        award_cover=[],
+    )
+    rows = [
+        {"line_id": "al_1", "fact_id": "ntc_1", "source_id": "s1", "notice_type": "award", "lot_key_norm": "1", "stage": "award", "is_content_dup": False, "is_project_active": True, "is_stage_active": True, "is_budget_active": False, "budget_cny": Decimal("1000000.00"), "max_price_cny": None, "lot_amount_cny": Decimal("2219000.00"), "full_lot_award_cny": Decimal("2219000.00"), "pro_rata_amount_cny": Decimal("2219000.00"), "effective_amount_cny": Decimal("2219000.00"), "allocation_method": "lot_total", "consortium_size": 1, "is_lead": True, "winner_name": "甲公司"},
+        {"line_id": "al_2", "fact_id": "ntc_1", "source_id": "s1", "notice_type": "award", "lot_key_norm": "2", "stage": "award", "is_content_dup": False, "is_project_active": True, "is_stage_active": True, "is_budget_active": False, "budget_cny": Decimal("1000000.00"), "max_price_cny": None, "lot_amount_cny": Decimal("5570000.00"), "full_lot_award_cny": Decimal("5570000.00"), "pro_rata_amount_cny": Decimal("5570000.00"), "effective_amount_cny": Decimal("5570000.00"), "allocation_method": "lot_total", "consortium_size": 1, "is_lead": True, "winner_name": "乙公司"},
+    ]
+    ctx = LineActivityContext(
+        reduced=reduced,
+        out=rows,
+        excluded_sources=frozenset(),
+        reopened_stage=None,
+        cluster_uscc_map={},
+        canonical_db_lot_key=canonical_db_lot_key,
+        row_winner_key_fn=lambda r, m=None: r.get("winner_name", ""),
+        row_winner_norm_name_fn=lambda r: r.get("winner_name", ""),
+        row_has_valid_amount_fn=lambda r, *ks: next((r[k] for k in ks if r.get(k) is not None), None),
+        split_dec_fn=lambda total, n: [total / n] * n,
+        projection_rule_ver="e1.ledger.v1",
+    )
+    ctx.activated_idxs.update({0, 1})
+    ctx.by_fid["ntc_1"] = [0, 1]
+    DisjointBudgetCoverPolicy().apply(ctx)
+    assert rows[0]["lot_key_norm"] == "1"
+    assert rows[1]["lot_key_norm"] == "2"
+    assert rows[1]["is_budget_active"] is True
+
+    # 2. EntityAndAllocationHygienePolicy must normalize 99.14% + 0.86% split uniformly to explicit_line_price
+    split_rows = [
+        {"line_id": "al_a", "fact_id": "ntc_s", "source_id": "s1", "notice_type": "award", "lot_key_norm": "1", "stage": "award", "is_content_dup": False, "is_project_active": True, "is_stage_active": True, "is_budget_active": False, "lot_amount_cny": Decimal("28248050.00"), "full_lot_award_cny": Decimal("28493050.00"), "pro_rata_amount_cny": Decimal("28248050.00"), "effective_amount_cny": Decimal("28248050.00"), "allocation_method": "lot_total", "consortium_size": 1, "is_lead": True, "winner_name": "电信数智"},
+        {"line_id": "al_b", "fact_id": "ntc_s", "source_id": "s1", "notice_type": "award", "lot_key_norm": "1", "stage": "award", "is_content_dup": False, "is_project_active": True, "is_stage_active": True, "is_budget_active": False, "lot_amount_cny": Decimal("245000.00"), "full_lot_award_cny": Decimal("28493050.00"), "pro_rata_amount_cny": Decimal("245000.00"), "effective_amount_cny": Decimal("245000.00"), "allocation_method": "lot_total", "consortium_size": 1, "is_lead": True, "winner_name": "逸群咨询"},
+    ]
+    ctx2 = LineActivityContext(
+        reduced=reduced,
+        out=split_rows,
+        excluded_sources=frozenset(),
+        reopened_stage=None,
+        cluster_uscc_map={},
+        canonical_db_lot_key=canonical_db_lot_key,
+        row_winner_key_fn=lambda r, m=None: r.get("winner_name", ""),
+        row_winner_norm_name_fn=lambda r: r.get("winner_name", ""),
+        row_has_valid_amount_fn=lambda r, *ks: next((r[k] for k in ks if r.get(k) is not None), None),
+        split_dec_fn=lambda total, n: [total / n] * n,
+        projection_rule_ver="e1.ledger.v1",
+    )
+    EntityAndAllocationHygienePolicy().apply(ctx2)
+    assert [r["allocation_method"] for r in split_rows] == ["explicit_line_price", "explicit_line_price"]

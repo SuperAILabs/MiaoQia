@@ -753,12 +753,32 @@ class DisjointBudgetCoverPolicy:
                 continue
             amt_d = parse_money_decimal(amt_s)
             best_b = next(
-                (i for i in cand_b if amt_d is not None and (rb := ctx.row_has_valid_amount_fn(ctx.out[i], "budget_cny", "max_price_cny")) is not None and within_rel(rb, amt_d, Decimal("0.02"))),
-                next((i for i in cand_b if i in ctx.activated_idxs), cand_b[0]),
+                (
+                    i for i in cand_b
+                    if amt_d is not None
+                    and str(ctx.out[i].get("lot_key_norm") or "1") == lk_db
+                    and (rb := ctx.row_has_valid_amount_fn(ctx.out[i], "budget_cny", "max_price_cny")) is not None
+                    and within_rel(rb, amt_d, Decimal("0.02"))
+                ),
+                next(
+                    (
+                        i for i in cand_b
+                        if amt_d is not None
+                        and (rb := ctx.row_has_valid_amount_fn(ctx.out[i], "budget_cny", "max_price_cny")) is not None
+                        and within_rel(rb, amt_d, Decimal("0.02"))
+                    ),
+                    next((i for i in cand_b if i in ctx.activated_idxs), cand_b[0]),
+                ),
             )
             r_b = ctx.out[best_b]
             cur_lk = str(r_b.get("lot_key_norm") or "1").strip()
-            if best_b in ctx.activated_idxs and cur_lk == "1" and lk_db != "1" and lk_db not in seen_budget_lks:
+            lk_taken_by_other = any(
+                i != best_b
+                and i in ctx.activated_idxs
+                and str(ctx.out[i].get("lot_key_norm") or "1") == lk_db
+                for i in cand_b
+            )
+            if best_b in ctx.activated_idxs and cur_lk == "1" and lk_db != "1" and lk_db not in seen_budget_lks and not lk_taken_by_other:
                 eff_lk = lk_db
                 r_b["lot_key_norm"] = lk_db
                 r_b["attribution_scope"] = "project_envelope" if len(cov_fs) >= 2 else "lot_exact"
@@ -1000,17 +1020,25 @@ class EntityAndAllocationHygienePolicy:
     def _reconcile_group_allocation_and_lot_amt(self, grp_rows: list[dict[str, Any]]) -> None:
         aw_rows = [r for r in grp_rows if str(r.get("stage") or "") in ("award", "contract")]
         if len(aw_rows) >= 2:
-            lot_tot_split = [
+            lot_tot_rows = [
                 r for r in aw_rows
                 if str(r.get("allocation_method") or "") == "lot_total"
-                and (pr := parse_money_decimal(r.get("pro_rata_amount_cny"))) is not None and pr > ZERO
-                and (fl := parse_money_decimal(r.get("full_lot_award_cny"))) is not None and fl > ZERO
-                and pr < fl * Decimal("0.99")
             ]
-            if lot_tot_split:
-                prs = {parse_money_decimal(r.get("pro_rata_amount_cny")) for r in lot_tot_split}
-                new_am = "equal_split" if len(prs) == 1 else "explicit_line_price"
-                for r in lot_tot_split:
+            has_sub_lot_split = any(
+                (pr := parse_money_decimal(r.get("pro_rata_amount_cny"))) is not None and pr > ZERO
+                and (fl := parse_money_decimal(r.get("full_lot_award_cny"))) is not None and fl > ZERO
+                and pr < fl - Decimal("0.01")
+                for r in lot_tot_rows
+            )
+            if has_sub_lot_split:
+                all_prs = {
+                    parse_money_decimal(r.get("pro_rata_amount_cny"))
+                    for r in aw_rows
+                    if parse_money_decimal(r.get("pro_rata_amount_cny")) is not None
+                    and parse_money_decimal(r.get("pro_rata_amount_cny")) > ZERO
+                }
+                new_am = "equal_split" if len(all_prs) == 1 else "explicit_line_price"
+                for r in lot_tot_rows:
                     r["allocation_method"] = new_am
         for r in aw_rows:
             if str(r.get("allocation_method") or "") == "lot_total":

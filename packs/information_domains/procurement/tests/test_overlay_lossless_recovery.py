@@ -290,3 +290,154 @@ def test_estimated_tokens_for_kind_and_contract_enrichment():
     assert composed["contract"]["supplier"]["uscc"] == "91330100123456789X"
     assert composed["contract"]["amount_kind"] == "ceiling"
     assert composed["contract"]["conditions"]["delivery_period"]["value"] == "合同签订后30日内"
+
+
+def test_junk_rule_winner_replaced_by_valid_llm_winner():
+    cleaner = ProcurementEnrichmentCleaner()
+    composed = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "分包名称",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "result_kind": "contract_award",
+                        "bidder": {"name_raw": "折扣率"},
+                    }
+                ],
+            }
+        ],
+    }
+    full_fact = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "result_kind": "contract_award",
+                        "bidder": {"name_raw": "佳风工程设计有限公司"},
+                        "awarded_items": [{"name": {"value": "初步设计服务"}}],
+                    },
+                    {
+                        "stage": "award",
+                        "is_winner": False,
+                        "bidder": {"name_raw": "中兴胜工程设计有限公司"},
+                    },
+                ],
+            }
+        ],
+    }
+    applied, _ = cleaner.apply_overlay(composed, {"full_notice_fact": full_fact})
+    assert "lots.bid_results.junk_winner_replaced" in applied
+    brs = composed["lots"][0]["bid_results"]
+    assert len(brs) == 1
+    assert brs[0]["bidder"]["name_raw"] == "佳风工程设计有限公司"
+    assert brs[0]["awarded_items"][0]["name"]["value"] == "初步设计服务"
+
+
+def test_same_bidder_multi_sku_union_does_not_collapse_distinct_items():
+    cleaner = ProcurementEnrichmentCleaner()
+    composed = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "金华市仁道贸易有限公司"},
+                        "awarded_items": [{"name": {"value": "腹腔镜训练及考核系统（学生机）"}}],
+                    }
+                ],
+            }
+        ],
+    }
+    full_fact = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "金华市仁道贸易有限公司"},
+                        "awarded_items": [{"name": {"value": "腹腔镜训练及考核系统（学生机）"}}],
+                    },
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "金华市仁道贸易有限公司"},
+                        "awarded_items": [{"name": {"value": "临床医学模拟病人系统（学生机）"}}],
+                    },
+                ],
+            }
+        ],
+    }
+    cleaner.apply_overlay(composed, {"full_notice_fact": full_fact})
+    names = [ai["name"]["value"] for ai in composed["lots"][0]["bid_results"][0]["awarded_items"]]
+    assert "腹腔镜训练及考核系统（学生机）" in names
+    assert "临床医学模拟病人系统（学生机）" in names
+
+
+def test_unique_bidder_cross_lot_awarded_items_rescue():
+    cleaner = ProcurementEnrichmentCleaner()
+    composed = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "康复设备-2包",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "邢台中睿医药科技有限公司"},
+                        "awarded_items": [{"name": {"value": "气道廓清排痰仪"}}],
+                    }
+                ],
+            },
+            {
+                "lot_key": "康复设备-3包",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "河北畅渠医疗器械贸易有限公司"},
+                    }
+                ],
+            },
+        ],
+    }
+    full_fact = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "2",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "邢台中睿医药科技有限公司"},
+                        "awarded_items": [{"name": {"value": "气道廓清排痰仪"}}],
+                    },
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "河北畅渠医疗器械贸易有限公司"},
+                        "awarded_items": [{"name": {"value": "肺功能仪"}}],
+                    },
+                ],
+            },
+            {"lot_key": "3", "bid_results": []},
+        ],
+    }
+    applied, _ = cleaner.apply_overlay(composed, {"full_notice_fact": full_fact})
+    assert "lots.bid_results.awarded_items.cross_lot_rescue" in applied
+    lot3_br = composed["lots"][1]["bid_results"][0]
+    assert lot3_br["awarded_items"][0]["name"]["value"] == "肺功能仪"

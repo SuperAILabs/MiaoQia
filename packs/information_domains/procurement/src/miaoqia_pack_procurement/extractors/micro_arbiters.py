@@ -31,8 +31,11 @@ from miaoqia.sdk.zh import parse_money, parse_strict_grouped_decimal
 from ..invariants import NoticeInvariantSpec
 from ..validation import validate as procurement_validate
 from .llm_merge_policy import (
+    _clean_awarded_items_brands,
     _is_implausible_cny_money,
+    _is_junk_org_placeholder,
     _is_unconfirmed_placeholder_lot,
+    _merge_awarded_items_union,
     _merge_expanded_tender_lots,
     extract_model_only_overlay,
     reconcile_overlay_lots,
@@ -2376,7 +2379,20 @@ class ProcurementEnrichmentCleaner:
         if existing is not None:
             return existing
         if len(base_items) == 1 and len(llm_items) == 1 and isinstance(base_items[0], dict):
-            return base_items[0]
+            b0 = base_items[0]
+            l0 = llm_items[0] if isinstance(llm_items[0], Mapping) else {}
+            b_nm = str((b0.get("name") or {}).get("value") or "").strip() if isinstance(b0.get("name"), Mapping) else ""
+            b_nk = _norm_sku_match_key(b_nm)
+            b_up = _has_cny_money(b0.get("unit_price"))
+            l_up = _has_cny_money(l0.get("unit_price"))
+            same_up = b_up is not None and l_up is not None and b_up == l_up
+            prefix_len = 0
+            for c1, c2 in zip(b_nk, nk):
+                if c1 != c2:
+                    break
+                prefix_len += 1
+            if not b_nk or same_up or prefix_len >= 4:
+                return b0
         if len(nk) >= 4:
             sub_hits = [
                 obj for k_ex, obj in by_norm.items()
@@ -2764,6 +2780,40 @@ class ProcurementEnrichmentCleaner:
                                 target["bid_results"] = new_brs
                                 applied.append("lots.bid_results")
                         else:
+                            def _is_valid_winner_br(br_obj: Mapping[str, Any]) -> bool:
+                                if br_obj.get("is_winner") is not True:
+                                    return False
+                                bd = br_obj.get("bidder")
+                                if not isinstance(bd, Mapping):
+                                    return False
+                                bn_raw = str(bd.get("name_raw") or "").strip()
+                                return bool(
+                                    bn_raw
+                                    and not _is_junk_org_placeholder(bn_raw)
+                                    and not is_junk_org(bn_raw)
+                                    and is_valid_org(bn_raw, uscc=bd.get("uscc"))
+                                )
+
+                            if nt == "award":
+                                t_winners = [tb for tb in t_brs if isinstance(tb, Mapping) and tb.get("is_winner") is True]
+                                t_has_valid_winner = any(_is_valid_winner_br(tb) for tb in t_winners)
+                                l_valid_winners = [
+                                    lbr for lbr in l_lot["bid_results"]
+                                    if isinstance(lbr, Mapping) and _is_valid_winner_br(lbr)
+                                ]
+                                if t_winners and not t_has_valid_winner and l_valid_winners:
+                                    repl_brs: list[dict[str, Any]] = []
+                                    for lbr in l_valid_winners:
+                                        brc = copy.deepcopy(dict(lbr))
+                                        if _is_implausible_cny_money(brc.get("price")):
+                                            brc.pop("price", None)
+                                            brc.pop("price_kind", None)
+                                            brc.pop("price_kind_prov", None)
+                                        repl_brs.append(brc)
+                                    target["bid_results"] = repl_brs
+                                    applied.append("lots.bid_results.junk_winner_replaced")
+                                    continue
+
                             by_bname: dict[str, dict[str, Any]] = {}
                             member_to_tb: dict[str, dict[str, Any]] = {}
                             for tb in t_brs:
@@ -2881,6 +2931,40 @@ class ProcurementEnrichmentCleaner:
                 if appended_lots:
                     base_lots.extend(appended_lots)
                     applied.append("lots.appended")
+                if nt == "award" and isinstance(base_lots, list) and isinstance(llm_lots, list):
+                    dom_win_hits: dict[str, list[dict[str, Any]]] = {}
+                    for dlot in base_lots:
+                        if not isinstance(dlot, Mapping):
+                            continue
+                        for dbr in dlot.get("bid_results") or ():
+                            if not isinstance(dbr, dict) or dbr.get("is_winner") is not True or not isinstance(dbr.get("bidder"), Mapping):
+                                continue
+                            dn = clean_org_name(str(dbr["bidder"].get("name_raw") or ""))
+                            if dn:
+                                dom_win_hits.setdefault(dn, []).append(dbr)
+                    ovl_win_ai_hits: dict[str, list[list[Any]]] = {}
+                    for olot in llm_lots:
+                        if not isinstance(olot, Mapping):
+                            continue
+                        for obr in olot.get("bid_results") or ():
+                            if not isinstance(obr, Mapping) or obr.get("is_winner") is not True or not isinstance(obr.get("bidder"), Mapping):
+                                continue
+                            o_ai = obr.get("awarded_items")
+                            if not isinstance(o_ai, list) or not o_ai:
+                                continue
+                            on = clean_org_name(str(obr["bidder"].get("name_raw") or ""))
+                            if on:
+                                ovl_win_ai_hits.setdefault(on, []).append(o_ai)
+                    for dn, dbrs in dom_win_hits.items():
+                        if len(dbrs) != 1 or dbrs[0].get("awarded_items"):
+                            continue
+                        o_lists = ovl_win_ai_hits.get(dn) or []
+                        if len(o_lists) != 1:
+                            continue
+                        cleaned_ai = _clean_awarded_items_brands(o_lists[0])
+                        if cleaned_ai:
+                            dbrs[0]["awarded_items"] = _merge_awarded_items_union([], cleaned_ai)
+                            applied.append("lots.bid_results.awarded_items.cross_lot_rescue")
         if blocked_tier_a:
             _bump_drop("intentional_tier_a_protected", len(set(blocked_tier_a)))
 

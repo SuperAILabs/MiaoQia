@@ -5486,12 +5486,14 @@ def check_conservation_laws(
                                            (
                                                a.code_base_norm ~ '^[0-9]{15}'
                                                OR a.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
+                                               OR a.code_base_norm ~ '^CGXM20[0-9]{14}$'
                                                OR a.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
                                            )
                                            <>
                                            (
                                                b.code_base_norm ~ '^[0-9]{15}'
                                                OR b.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
+                                               OR b.code_base_norm ~ '^CGXM20[0-9]{14}$'
                                                OR b.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
                                            )
                                        )
@@ -5546,12 +5548,14 @@ def check_conservation_laws(
                                                        (
                                                            a.code_base_norm ~ '^[0-9]{15}'
                                                            OR a.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
+                                                           OR a.code_base_norm ~ '^CGXM20[0-9]{14}$'
                                                            OR a.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
                                                        )
                                                        <>
                                                        (
                                                            b.code_base_norm ~ '^[0-9]{15}'
                                                            OR b.code_base_norm ~ '^[A-Z]{2}20[0-9]{14}$'
+                                                           OR b.code_base_norm ~ '^CGXM20[0-9]{14}$'
                                                            OR b.code_base_norm ~ '^[A-Z][0-9]{6}[A-Z0-9]{10,18}$'
                                                        )
                                                    )
@@ -6088,6 +6092,8 @@ def _check_law14_overlay_dom_parity(
 
     Streams in 1,000-snapshot batches so peak RSS stays bounded even on large corpora.
     """
+    from miaoqia.domain_intelligence.application.search_enrichments import split_search_enrichments
+    from miaoqia.domain_intelligence.domain.versions import value_hash
     from miaoqia.sdk.canon import clean_org_name, is_valid_org
     from miaoqia.sdk.fingerprint import is_footnote_or_junk_lot_key
 
@@ -6226,6 +6232,42 @@ def _check_law14_overlay_dom_parity(
             ).all()
 
         overlays_checked += len(ovl_rows)
+        # Pre-fetch candidate revision pairs where both head & dom are proc.overlay-v3.* but IDs differ
+        # so content-identical (core value_hash + enrichment hash) no-op recomposes are not falsely flagged.
+        cand_rev_ids: set[str] = set()
+        for snap_id, _ovl_raw, head_eff_rev, head_ext in ovl_rows:
+            drow = dom_map.get(str(snap_id))
+            if drow is None:
+                continue
+            _fid, dom_rev, _dc, enrich_rev = drow
+            heff = str(head_eff_rev or "")
+            hext = str(head_ext or "")
+            if heff and hext.startswith("proc.overlay-v3.") and dom_rev and heff != dom_rev and heff != enrich_rev:
+                cand_rev_ids.add(heff)
+                cand_rev_ids.add(dom_rev)
+        rev_sig_map: dict[str, tuple[str, str, str]] = {}
+        if cand_rev_ids:
+            with evd_db.tx() as econn:
+                econn.execute(text("SET TRANSACTION READ ONLY"))
+                rev_rows = econn.execute(
+                    text("""
+                        SELECT id, extractor, facts
+                        FROM public.evd_extraction_revisions
+                        WHERE id = ANY(:rids)
+                    """),
+                    {"rids": sorted(cand_rev_ids)},
+                ).all()
+            for rid, rext, rfacts in rev_rows:
+                rext_s = str(rext or "")
+                if rext_s.startswith("proc.overlay-v3.") and isinstance(rfacts, list) and rfacts and isinstance(rfacts[0], dict):
+                    core_f, _enr, e_hash = split_search_enrichments(rfacts[0])
+                    rev_sig_map[str(rid)] = (rext_s, value_hash(core_f), str(e_hash or ""))
+                else:
+                    rev_sig_map[str(rid)] = (rext_s, "", "")
+
+        def _winner_covered(ow: str, dom_ws: set[str]) -> bool:
+            return ow in dom_ws or any(len(ow) >= 4 and ow in dw for dw in dom_ws)
+
         for snap_id, ovl_raw, head_eff_rev, head_ext in ovl_rows:
             sid = str(snap_id)
             drow = dom_map.get(sid)
@@ -6235,7 +6277,13 @@ def _check_law14_overlay_dom_parity(
             fid, dom_rev, dom_content, enrich_rev = drow
             heff = str(head_eff_rev or "")
             hext = str(head_ext or "")
-            if not heff or not hext.startswith("proc.overlay-v3.") or (heff != dom_rev and heff != enrich_rev):
+            is_noop_v3_eq = False
+            if heff and hext.startswith("proc.overlay-v3.") and dom_rev and heff != dom_rev and heff != enrich_rev:
+                hs = rev_sig_map.get(heff)
+                ds = rev_sig_map.get(dom_rev)
+                if hs and ds and hs[0].startswith("proc.overlay-v3.") and ds[0].startswith("proc.overlay-v3.") and hs[1] and hs[1] == ds[1] and hs[2] == ds[2]:
+                    is_noop_v3_eq = True
+            if not heff or not hext.startswith("proc.overlay-v3.") or (heff != dom_rev and heff != enrich_rev and not is_noop_v3_eq):
                 stale_heads += 1
                 if len(samples) < 10:
                     samples.append({"kind": "stale_head", "fact_id": fid, "snapshot_id": sid, "head_ext": hext, "head_rev": heff, "dom_rev": dom_rev})
@@ -6274,9 +6322,9 @@ def _check_law14_overlay_dom_parity(
                     if not dom_w:
                         winner_missing = True
                         missing_w = sorted(ovl_w)[:5]
-                    elif len(ovl_lots) > len(dom_lots) and not (ovl_w <= dom_w):
+                    elif len(ovl_lots) > len(dom_lots) and any(not _winner_covered(ow, dom_w) for ow in ovl_w):
                         winner_missing = True
-                        missing_w = sorted(ovl_w - dom_w)[:5]
+                        missing_w = sorted(ow for ow in ovl_w if not _winner_covered(ow, dom_w))[:5]
                     else:
                         dom_by_key = {str(lt.get("lot_key") or "").strip(): lt for lt in dom_lots}
                         for olt in ovl_lots:

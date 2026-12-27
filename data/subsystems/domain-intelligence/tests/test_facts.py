@@ -1362,3 +1362,33 @@ def test_ws4_amount_slot_policy_and_multilot_prefer_max_price():
     assert amts3["effective_amount_cny"] == 10000000.0
 
 
+def test_accept_snapshot_allows_active_snapshot_ref_when_progress_ahead(plane):
+    """No-op seq=2 fetch bumped dom_snapshot_progress; overlay on active seq=1 snapshot_ref must still materialize."""
+    from sqlalchemy import text
+
+    _evd_db, dom_db, _pipeline, materializer, _dsns = plane
+    _deliver(plane, [CORPUS / "official-award-20261014"])
+    f1 = _facts(dom_db)[0]
+    ref = _events(_evd_db, "evidence.extraction.revised.v1")[0]["data"]["revision_ref"]
+    rev = materializer.extractions.revision(ref)
+
+    with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+        # Simulate a later no-op snapshot bumping dom_snapshot_progress to seq=2 while dom stays on rev.snapshot_ref (seq=1)
+        conn.execute(
+            text(
+                "INSERT INTO dom_snapshot_progress (info_domain, source_id, source_key, snapshot_seq) "
+                "VALUES (:d, :s, :k, :seq) "
+                "ON CONFLICT (info_domain, source_id, source_key) DO UPDATE SET snapshot_seq = EXCLUDED.snapshot_seq"
+            ),
+            {"d": rev.pack_id, "s": rev.source_id, "k": rev.source_key, "seq": (rev.snapshot_seq or 1) + 1},
+        )
+        # Active snapshot_ref MUST be accepted
+        assert materializer._accept_snapshot(conn, dataclasses.replace(rev, snapshot_seq=1)) is True
+        # Superseded/different snapshot_ref MUST still be rejected
+        assert materializer._accept_snapshot(
+            conn,
+            dataclasses.replace(rev, snapshot_ref="snp_" + "0" * 26, snapshot_seq=1),
+        ) is False
+        assert f1["id"]
+
+

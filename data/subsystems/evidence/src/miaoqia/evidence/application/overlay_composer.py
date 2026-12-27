@@ -1666,6 +1666,38 @@ def _load_latest_rule_revision_row(conn: Connection, snapshot_id: str) -> Mappin
     return row
 
 
+def _load_legacy_base_revision_row(conn: Connection, snapshot_id: str) -> Mapping[str, Any] | None:
+    """Fallback base revision for legacy snapshots whose base was `proc.llm-cleaner@*`."""
+    row = conn.execute(
+        text("""
+            SELECT er.id, er.pack_id, er.pack_version, er.extractor, er.facts
+            FROM public.evd_snapshot_heads h
+            JOIN public.evd_extraction_revisions er ON er.id = h.rule_revision_id
+            WHERE h.snapshot_id = :sid
+              AND er.extractor NOT LIKE 'proc.overlay-v3.%'
+              AND er.extractor NOT LIKE '%.overlay-v3@%'
+              AND er.extractor NOT LIKE 'proc.retract.%'
+              AND jsonb_array_length(er.facts) > 0
+            LIMIT 1
+        """),
+        {"sid": snapshot_id},
+    ).mappings().first()
+    if row is not None:
+        return row
+    return conn.execute(
+        text("""
+            SELECT id, pack_id, pack_version, extractor, facts
+            FROM public.evd_extraction_revisions
+            WHERE snapshot_id = :sid
+              AND extractor LIKE 'proc.llm-cleaner@%'
+              AND jsonb_array_length(facts) > 0
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+        """),
+        {"sid": snapshot_id},
+    ).mappings().first()
+
+
 def reverify_proposals_zero_token(
     database: Any,
     object_store: Any,
@@ -1751,7 +1783,7 @@ def reverify_proposals_zero_token(
                     ).mappings().first()
                     if snap is None or not snap.get("body_sha256"):
                         continue
-                    rule_rev = _load_latest_rule_revision_row(conn, sid)
+                    rule_rev = _load_latest_rule_revision_row(conn, sid) or _load_legacy_base_revision_row(conn, sid)
                     if rule_rev is None:
                         continue
                     props = list(
@@ -1969,7 +2001,7 @@ def recompose_active_heads_zero_token(
                     ).mappings().first()
                     if snap is None:
                         continue
-                    rule_rev = _load_latest_rule_revision_row(conn, sid)
+                    rule_rev = _load_latest_rule_revision_row(conn, sid) or _load_legacy_base_revision_row(conn, sid)
                     if rule_rev is None:
                         continue
                     prev_head = conn.execute(

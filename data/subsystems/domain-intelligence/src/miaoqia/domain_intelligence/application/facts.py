@@ -507,7 +507,19 @@ class Materializer:
             VALUES (:d, :s, :k, :seq)
             ON CONFLICT (info_domain, source_id, source_key) DO UPDATE SET snapshot_seq = EXCLUDED.snapshot_seq
         """), {**key, "seq": max(current, revision.snapshot_seq)})
-        return revision.snapshot_seq >= current
+        if revision.snapshot_seq >= current:
+            return True
+        cur_snap = conn.execute(
+            text("""
+                SELECT v.snapshot_ref
+                FROM dom_facts f
+                JOIN dom_fact_versions v ON v.fact_id = f.id AND v.version = f.current_version
+                WHERE f.info_domain = :d AND f.source_id = :s AND f.source_key = :k
+                LIMIT 1
+            """),
+            key,
+        ).scalar_one_or_none()
+        return cur_snap == revision.snapshot_ref
 
 
 def write_version(conn, revision, fact, *, fact_id, version, prev, object_type, model, schema_version,
