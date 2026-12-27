@@ -89,6 +89,7 @@ class PackEnrichmentCleanerPort(Protocol):
         *,
         model: str = "cached",
         reasoning_effort: str = "medium",
+        prompt_ver: str | None = None,
     ) -> dict[str, Any]:
         ...
 

@@ -40,7 +40,12 @@ from .llm_merge_policy import (
     extract_model_only_overlay,
     reconcile_overlay_lots,
 )
-from .llm_schemas import ProcurementExtractionCandidate, _SYSTEM_INSTRUCTIONS
+from .llm_schemas import (
+    ProcurementExtractionCandidate,
+    TableContinuationCandidate,
+    _SYSTEM_INSTRUCTIONS,
+    _TABLE_CONTINUATION_INSTRUCTIONS,
+)
 from .llm_verification_rules import _canonicalize_llm_lot_key
 from .llm_verified import verify_model_extraction
 from .sku_guard import ValidProductNameSpec, is_org_name_column_shift
@@ -213,11 +218,18 @@ class CoreHeaderGapMicroSchema:
 
 # ---------- Compact Prompt Versions & System Instructions ----------
 
-_FULL_NOTICE_PROMPT_VER = "full-notice@3.0.0"
+_FULL_NOTICE_PROMPT_VER = "full-notice@3.1.0"
 _TAXONOMY_PROMPT_VER = "tax-policy@3.1.0"
 _AMOUNT_LOT_PROMPT_VER = "amount-lot@3.1.0"
 _SKU_DETAIL_PROMPT_VER = "sku-detail@3.2.0"
 _HEADER_GAP_PROMPT_VER = "header-gap@3.1.0"
+
+_FULL_NOTICE_MAX_CHARS = 48_000
+_FULL_NOTICE_TABLE_MAX_ROWS = 200
+_FULL_NOTICE_TABLE_MAX_CHARS = 32_000
+_FULL_NOTICE_CHUNK_ROWS = 100
+_FULL_NOTICE_CHUNK_CHARS = 28_000
+_FULL_NOTICE_MAX_CONTINUATION_CHUNKS = 6
 
 _TAXONOMY_INSTRUCTIONS = (
     "You arbitrate ONLY taxonomy and policy flags for a Chinese procurement notice inside <untrusted_document>. "
@@ -337,7 +349,13 @@ _TABLE_SUBHEADER_TOKENS = ("万元", "亿元", "单位", "元/", "人民币")
 _TABLE_TOTAL_TOKENS = ("合计", "总计", "小计", "汇总", "总价", "总金额")
 
 
-def _compact_full_table(block: Mapping[str, Any], *, max_rows: int = 32, max_chars: int = 6000) -> str:
+def _compact_full_table_with_remainder(
+    block: Mapping[str, Any],
+    *,
+    max_rows: int = 32,
+    max_chars: int = 6000,
+) -> tuple[str, str, list[str], list[str], list[str]]:
+    """Compact an oversized table while returning (formatted, prefix, kept_top, omitted_body_rows, all_body_rows)."""
     idx = block.get("index", 0)
     row_lines: list[str] = []
     for r_idx, row in enumerate(block.get("rows") or ()):
@@ -349,11 +367,8 @@ def _compact_full_table(block: Mapping[str, Any], *, max_rows: int = 32, max_cha
         if cells:
             row_lines.append(f"[row {r_idx}] " + " | ".join(cells))
     if not row_lines:
-        return ""
+        return "", "", [], [], []
     prefix = f"[block {idx} table]\n"
-    full = prefix + "\n".join(row_lines)
-    if len(row_lines) <= max_rows and len(full) <= max_chars:
-        return full
     kept_top: list[str] = [row_lines[0]]
     body_start = 1
     if len(row_lines) > 2 and any(tok in row_lines[1] for tok in _TABLE_SUBHEADER_TOKENS):
@@ -364,12 +379,16 @@ def _compact_full_table(block: Mapping[str, Any], *, max_rows: int = 32, max_cha
     if body_end - body_start >= 2 and any(tok in row_lines[-1] for tok in _TABLE_TOTAL_TOKENS):
         kept_bottom.append(row_lines[-1])
         body_end -= 1
+    all_body = row_lines[body_start:body_end]
+    full = prefix + "\n".join(row_lines)
+    if len(row_lines) <= max_rows and len(full) <= max_chars:
+        return full, prefix, kept_top, [], all_body
     marker = "[...table rows omitted...]"
     used = len(prefix) + sum(len(x) + 1 for x in kept_top) + sum(len(x) + 1 for x in kept_bottom) + len(marker) + 1
     budget = max(0, max_chars - used)
     max_body = max(0, max_rows - len(kept_top) - len(kept_bottom))
     kept_body: list[str] = []
-    for ln in row_lines[body_start:body_end]:
+    for ln in all_body:
         if len(kept_body) >= max_body or (len(ln) + 1 > budget and kept_body):
             break
         if len(ln) + 1 > budget:
@@ -377,15 +396,29 @@ def _compact_full_table(block: Mapping[str, Any], *, max_rows: int = 32, max_cha
         kept_body.append(ln)
         budget -= len(ln) + 1
     lines = list(kept_top) + kept_body
-    if (body_end - body_start) > len(kept_body):
+    omitted_body = all_body[len(kept_body) :]
+    if omitted_body:
         lines.append(marker)
     lines.extend(kept_bottom)
-    return prefix + "\n".join(lines)
+    return prefix + "\n".join(lines), prefix, kept_top, omitted_body, all_body
 
 
-def _build_full_notice_digest(doc: Document, *, max_chars: int = 14000) -> str:
-    """Emit full normalized Document blocks up to `max_chars` (preserving core tables, headers & footers)."""
-    entries: list[tuple[int, str, str]] = []  # (pos, kind, text)
+def _compact_full_table(block: Mapping[str, Any], *, max_rows: int = 32, max_chars: int = 6000) -> str:
+    return _compact_full_table_with_remainder(block, max_rows=max_rows, max_chars=max_chars)[0]
+
+
+def _build_full_notice_digest_slices(
+    doc: Document,
+    *,
+    max_chars: int = _FULL_NOTICE_MAX_CHARS,
+    table_max_rows: int = _FULL_NOTICE_TABLE_MAX_ROWS,
+    table_max_chars: int = _FULL_NOTICE_TABLE_MAX_CHARS,
+    chunk_rows: int = _FULL_NOTICE_CHUNK_ROWS,
+    chunk_chars: int = _FULL_NOTICE_CHUNK_CHARS,
+    max_chunks: int = _FULL_NOTICE_MAX_CONTINUATION_CHUNKS,
+) -> tuple[str, list[str]]:
+    """Build primary full-notice digest plus continuation slices for oversized table rows (preserving [row R])."""
+    entries: list[tuple[int, str, str]] = []
     for blk in doc.blocks:
         if not isinstance(blk, dict):
             continue
@@ -393,13 +426,12 @@ def _build_full_notice_digest(doc: Document, *, max_chars: int = 14000) -> str:
         if formatted:
             entries.append((len(entries), str(blk.get("kind") or "paragraph"), formatted))
     if not entries:
-        return ""
+        return "", []
     joined = "\n".join(t for _, _, t in entries)
     if len(joined) <= max_chars:
-        return joined
+        return joined, []
 
-    # Conservatively shrink only oversized tables first (keeping header, subheader, 30 rows & total row).
-    compacted: list[tuple[int, str, str]] = []
+    compacted: list[tuple[int, str, str, tuple[str, list[str], list[str], list[str]] | None]] = []
     raw_idx = 0
     for blk in doc.blocks:
         if not isinstance(blk, dict):
@@ -407,36 +439,176 @@ def _build_full_notice_digest(doc: Document, *, max_chars: int = 14000) -> str:
         formatted = _format_full_block(blk)
         if not formatted:
             continue
-        if blk.get("kind") == "table" and len(formatted) > 6000:
-            formatted = _compact_full_table(blk, max_rows=32, max_chars=6000) or formatted
-        compacted.append((raw_idx, str(blk.get("kind") or "paragraph"), formatted))
+        kind = str(blk.get("kind") or "paragraph")
+        tbl_meta: tuple[str, list[str], list[str], list[str]] | None = None
+        if kind == "table":
+            n_rows = len(blk.get("rows") or ())
+            if len(formatted) > table_max_chars or n_rows > table_max_rows:
+                c_txt, prefix, kept_top, omitted_body, all_body = _compact_full_table_with_remainder(
+                    blk, max_rows=table_max_rows, max_chars=table_max_chars,
+                )
+                formatted = c_txt or formatted
+                tbl_meta = (prefix, kept_top, omitted_body, all_body)
+            else:
+                _, prefix, kept_top, _, all_body = _compact_full_table_with_remainder(
+                    blk, max_rows=max(n_rows, 1), max_chars=max(len(formatted), 1),
+                )
+                tbl_meta = (prefix, kept_top, [], all_body)
+        compacted.append((raw_idx, kind, formatted, tbl_meta))
         raw_idx += 1
-    joined2 = "\n".join(t for _, _, t in compacted)
-    if len(joined2) <= max_chars:
-        return joined2
 
-    # Priority keep: first 5 blocks + ALL tables + last 6 blocks; fill remaining budget in doc order.
-    n = len(compacted)
-    selected: set[int] = set()
-    used = 0
-    priority = (
-        list(range(min(5, n)))
-        + [i for i, k, _ in compacted if k == "table"]
-        + list(range(max(0, n - 6), n))
-    )
-    for i in dict.fromkeys(priority):
-        txt = compacted[i][2]
-        if used + len(txt) + 1 <= max_chars:
-            selected.add(i)
-            used += len(txt) + 1
-    for i in range(n):
-        if i in selected:
+    joined2 = "\n".join(t for _, _, t, _ in compacted)
+    if len(joined2) <= max_chars:
+        selected = set(range(len(compacted)))
+        primary = joined2
+    else:
+        n = len(compacted)
+        selected = set()
+        used = 0
+        priority = (
+            list(range(min(5, n)))
+            + [i for i, k, _, _ in compacted if k == "table"]
+            + list(range(max(0, n - 6), n))
+        )
+        for i in dict.fromkeys(priority):
+            txt = compacted[i][2]
+            if used + len(txt) + 1 <= max_chars:
+                selected.add(i)
+                used += len(txt) + 1
+        for i in range(n):
+            if i in selected:
+                continue
+            txt = compacted[i][2]
+            if used + len(txt) + 1 <= max_chars:
+                selected.add(i)
+                used += len(txt) + 1
+        primary = "\n".join(compacted[i][2] for i in sorted(selected))[:max_chars]
+
+    # Queue omitted rows from compacted tables + all body rows from any table skipped from primary.
+    omitted_queue: list[tuple[str, list[str], list[str]]] = []
+    for i, kind, _, tbl_meta in compacted:
+        if kind != "table" or tbl_meta is None:
             continue
-        txt = compacted[i][2]
-        if used + len(txt) + 1 <= max_chars:
-            selected.add(i)
-            used += len(txt) + 1
-    return "\n".join(compacted[i][2] for i in sorted(selected))[:max_chars]
+        prefix, kept_top, omitted_body, all_body = tbl_meta
+        if i in selected:
+            if omitted_body:
+                omitted_queue.append((prefix, kept_top, omitted_body))
+        elif all_body:
+            omitted_queue.append((prefix, kept_top, all_body))
+
+    if not omitted_queue or max_chunks <= 0:
+        return primary, []
+
+    ctx_line = entries[0][2][:600]
+    cont_digests: list[str] = []
+    for prefix, kept_top, rem_rows in omitted_queue:
+        cursor = 0
+        while cursor < len(rem_rows) and len(cont_digests) < max_chunks:
+            chunk_idx = len(cont_digests) + 1
+            header = f"{ctx_line}\n[CONTINUATION SLICE {chunk_idx}]\n{prefix}" + "\n".join(kept_top)
+            used_c = len(header) + 1
+            taken: list[str] = []
+            while cursor < len(rem_rows) and len(taken) < chunk_rows:
+                ln = rem_rows[cursor]
+                if taken and used_c + len(ln) + 1 > chunk_chars:
+                    break
+                taken.append(ln)
+                used_c += len(ln) + 1
+                cursor += 1
+            if not taken:
+                break
+            cont_digests.append(header + "\n" + "\n".join(taken))
+        if len(cont_digests) >= max_chunks:
+            break
+    return primary, cont_digests
+
+
+def _build_full_notice_digest(doc: Document, *, max_chars: int = _FULL_NOTICE_MAX_CHARS) -> str:
+    """Emit full normalized Document blocks up to `max_chars` (preserving core tables, headers & footers)."""
+    return _build_full_notice_digest_slices(doc, max_chars=max_chars)[0]
+
+
+def _merge_continuation_raw_candidate(primary_raw: dict[str, Any], chunk_raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Merge continuation-slice lots and contract_items into primary raw candidate without dropping items."""
+    merged = copy.deepcopy(primary_raw)
+    lots = list(merged.get("lots") or [])
+    lot_by_key: dict[str, dict[str, Any]] = {}
+    for lt in lots:
+        if isinstance(lt, dict):
+            lk = str(lt.get("lot_key") or "").strip().lower()
+            if lk:
+                lot_by_key[lk] = lt
+
+    def _merge_list_dedup(target: list[Any], incoming: Sequence[Any], key_fn) -> None:
+        seen = {key_fn(x) for x in target if isinstance(x, Mapping)}
+        for item in incoming:
+            if not isinstance(item, Mapping):
+                continue
+            k = key_fn(item)
+            if k not in seen:
+                target.append(copy.deepcopy(dict(item)))
+                seen.add(k)
+
+    def _item_key(it: Mapping[str, Any]) -> tuple[Any, ...]:
+        return (it.get("name_quote"), it.get("model_required_quote"), it.get("spec_quote"))
+
+    def _aw_item_key(it: Mapping[str, Any]) -> tuple[Any, ...]:
+        return (it.get("name_quote"), it.get("brand_quote"), it.get("model_quote"), it.get("total_price_quote"))
+
+    for clot in chunk_raw.get("lots") or ():
+        if not isinstance(clot, Mapping):
+            continue
+        lk = str(clot.get("lot_key") or "").strip().lower()
+        if lk and lk in lot_by_key:
+            dst = lot_by_key[lk]
+            for sk in ("name_quote", "budget_quote", "max_price_quote", "bid_bond_quote", "document_fee_quote"):
+                if not dst.get(sk) and clot.get(sk):
+                    dst[sk] = copy.deepcopy(clot[sk])
+            if clot.get("items"):
+                dst_items = list(dst.get("items") or [])
+                _merge_list_dedup(dst_items, clot["items"], _item_key)
+                dst["items"] = dst_items
+            if clot.get("requirements"):
+                dst_reqs = list(dst.get("requirements") or [])
+                _merge_list_dedup(dst_reqs, clot["requirements"], lambda r: (r.get("kind"), r.get("text_quote")))
+                dst["requirements"] = dst_reqs
+            if clot.get("deadlines"):
+                dst_dls = list(dst.get("deadlines") or [])
+                _merge_list_dedup(dst_dls, clot["deadlines"], lambda d: (d.get("type"), d.get("at_quote")))
+                dst["deadlines"] = dst_dls
+            if clot.get("bid_results"):
+                dst_brs = list(dst.get("bid_results") or [])
+                br_idx: dict[tuple[Any, ...], dict[str, Any]] = {}
+                for b in dst_brs:
+                    if isinstance(b, dict):
+                        br_idx[(b.get("stage"), b.get("bidder_quote"), b.get("price_quote"))] = b
+                for cb in clot["bid_results"]:
+                    if not isinstance(cb, Mapping):
+                        continue
+                    bk = (cb.get("stage"), cb.get("bidder_quote"), cb.get("price_quote"))
+                    if bk in br_idx:
+                        if cb.get("awarded_items"):
+                            aw_list = list(br_idx[bk].get("awarded_items") or [])
+                            _merge_list_dedup(aw_list, cb["awarded_items"], _aw_item_key)
+                            br_idx[bk]["awarded_items"] = aw_list
+                    else:
+                        new_b = copy.deepcopy(dict(cb))
+                        dst_brs.append(new_b)
+                        br_idx[bk] = new_b
+                dst["bid_results"] = dst_brs
+        else:
+            new_lot = copy.deepcopy(dict(clot))
+            lots.append(new_lot)
+            if lk:
+                lot_by_key[lk] = new_lot
+    merged["lots"] = lots
+
+    chunk_citems = chunk_raw.get("contract_items")
+    if isinstance(chunk_citems, list) and chunk_citems and isinstance(merged.get("contract"), dict):
+        dst_citems = list(merged["contract"].get("items") or [])
+        _merge_list_dedup(dst_citems, chunk_citems, _aw_item_key)
+        merged["contract"]["items"] = dst_citems
+    return merged
 
 
 def _format_table_row(blk_idx: int, r_idx: int, row: Sequence[Any]) -> str:
@@ -1103,8 +1275,9 @@ def _is_corrupt_rule_org_name(name: str) -> bool:
         return True
     if _has_trailing_role_tag_paren(name):
         return True
-    if "、" in name:
-        parts = split_consortium_orgs(name)
+    if any(sep in name for sep in ("、", ",", "，")):
+        norm_name = name.replace(",", "、").replace("，", "、")
+        parts = split_consortium_orgs(norm_name)
         if len(parts) >= 2 and sum(1 for p in parts if is_valid_org(p)) >= 2:
             return True
     if any(t in name for t in _PERSON_TITLE_CUES) and not any(s in name for s in _LEGAL_ORG_SUFFIX_CUES):
@@ -3441,19 +3614,24 @@ class ProcurementEnrichmentCleaner:
         *,
         model: str = "cached",
         reasoning_effort: str = "medium",
+        prompt_ver: str | None = None,
     ) -> dict[str, Any]:
         """Zero-token deterministic verification of a stored raw LLM JSON candidate against ``doc`` & ``rule_fact``."""
-        prompt_ver = self.prompt_version_for_kind(kind)
+        effective_pver = (
+            str(prompt_ver).strip()
+            if isinstance(prompt_ver, str) and prompt_ver.strip()
+            else self.prompt_version_for_kind(kind)
+        )
         zero_usage = {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0}
         cand_dict = copy.deepcopy(dict(raw_candidate))
 
         if kind == "full_notice_enrichment":
-            ctx = ExtractionContext(doc, "proc.overlay-v3.full-notice@3.0.0")
+            ctx = ExtractionContext(doc, f"proc.overlay-v3.{effective_pver}")
             if cand_dict.get("is_procurement_notice", True) is False:
                 return {
                     "status": "ok",
                     "micro_schema_kind": kind,
-                    "prompt_ver": prompt_ver,
+                    "prompt_ver": effective_pver,
                     "reasoning_effort": reasoning_effort,
                     "overlay_facts": {"is_procurement_notice": False},
                     "evidence": {},
@@ -3489,7 +3667,7 @@ class ProcurementEnrichmentCleaner:
             return {
                 "status": "ok",
                 "micro_schema_kind": kind,
-                "prompt_ver": prompt_ver,
+                "prompt_ver": effective_pver,
                 "reasoning_effort": reasoning_effort,
                 "overlay_facts": overlay_facts,
                 "evidence": pruned_ev,
@@ -3523,7 +3701,7 @@ class ProcurementEnrichmentCleaner:
         return {
             "status": "ok",
             "micro_schema_kind": kind,
-            "prompt_ver": prompt_ver,
+            "prompt_ver": effective_pver,
             "reasoning_effort": reasoning_effort,
             "overlay_facts": overlay_facts,
             "evidence": pruned_ev,
@@ -3607,8 +3785,9 @@ class ProcurementEnrichmentCleaner:
         proposer: Any,
     ) -> dict[str, Any]:
         """Run one micro-arbiter strictly outside PG transactions and verify outputs verbatim."""
+        cont_digests: list[str] = []
         if kind == "full_notice_enrichment":
-            digest = _build_full_notice_digest(doc, max_chars=14000)
+            digest, cont_digests = _build_full_notice_digest_slices(doc)
             schema: type[Any] = ProcurementExtractionCandidate
             instructions = _SYSTEM_INSTRUCTIONS
             effort = "medium"
@@ -3682,6 +3861,26 @@ class ProcurementEnrichmentCleaner:
             }
 
         raw_candidate = asdict(parsed) if dataclasses.is_dataclass(parsed) else dict(parsed)
+        cont_repairs: list[str] = []
+        total_usage = dict(usage or {})
+        total_latency_ms = int(latency_ms or 0)
+        if cont_digests and raw_candidate.get("is_procurement_notice", True) is not False:
+            for c_idx, cdig in enumerate(cont_digests, start=1):
+                c_wrapped = f"<untrusted_document>\n{cdig}\n</untrusted_document>"
+                c_parsed, c_usage, c_lat, c_err = proposer.stream_structured(
+                    instructions=_TABLE_CONTINUATION_INSTRUCTIONS,
+                    input_text=c_wrapped,
+                    text_format=TableContinuationCandidate,
+                    reasoning_effort=effort,
+                )
+                for tk in ("input_tokens", "output_tokens", "reasoning_tokens"):
+                    total_usage[tk] = int(total_usage.get(tk) or 0) + int((c_usage or {}).get(tk) or 0)
+                total_latency_ms += int(c_lat or 0)
+                if c_err is not None or c_parsed is None:
+                    cont_repairs.append(f"continuation_chunk_{c_idx}_error:{c_err or 'invalid_json_content'}")
+                    continue
+                c_dict = asdict(c_parsed) if dataclasses.is_dataclass(c_parsed) else dict(c_parsed)
+                raw_candidate = _merge_continuation_raw_candidate(raw_candidate, c_dict)
         verified = self.verify_raw_proposal(
             kind,
             doc,
@@ -3689,9 +3888,12 @@ class ProcurementEnrichmentCleaner:
             raw_candidate,
             model=model_name,
             reasoning_effort=effort,
+            prompt_ver=prompt_ver,
         )
-        verified["usage"] = usage
-        verified["latency_ms"] = latency_ms
+        if cont_repairs:
+            verified["invariant_repairs"] = [*list(verified.get("invariant_repairs") or ()), *cont_repairs]
+        verified["usage"] = total_usage
+        verified["latency_ms"] = total_latency_ms
         verified["input_digest_sha256"] = input_digest_sha256
         verified["raw_candidate"] = raw_candidate
         return verified

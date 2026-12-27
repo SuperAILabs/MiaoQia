@@ -873,3 +873,36 @@ def test_wave18c_taxonomy_region_display_and_org_hygiene():
     assert "medical_consumables" not in canon.classify_title_subject_categories("某市IVD产业园建设项目")
     assert "medical_consumables" not in canon.classify_title_subject_categories("某检验检测中心液相色谱进样瓶及隔垫耗材采购项目")
     assert "water_conservancy_agriculture" not in canon.classify_title_subject_categories("某县森林防火视频监控设备采购项目")
+
+
+def test_phase2_tier_a_brand_expansion_and_noise_hygiene():
+    """Phase 2: +14 new high-frequency medical/IT/office Tier-A brands + 新华医疗 aliases and 详见文件/详见开标 noise blocking."""
+    from miaoqia.sdk import canon
+
+    assert canon.classify_brand("山东新华").canonical == "新华医疗"
+    assert canon.classify_brand("新华", is_medical=True).canonical == "新华医疗"
+    assert canon.classify_brand("新华", is_medical=False).tier == "C"
+    assert "新华医疗" not in canon.extract_brands_from_text("新华路排水改造工程招标公告", is_medical=False)
+    for raw, expected in (
+        ("希沃", "希沃"),
+        ("seewo", "希沃"),
+        ("翔宇医疗", "翔宇医疗"),
+        ("欧谱曼迪", "欧谱曼迪"),
+        ("伟思医疗", "伟思医疗"),
+        ("依瑞德", "依瑞德"),
+        ("博睿康", "博睿康"),
+        ("爱尔康", "爱尔康"),
+        ("Alcon", "爱尔康"),
+        ("麦科田", "麦科田"),
+        ("山外山", "山外山"),
+        ("图湃", "图湃"),
+        ("格之格", "格之格"),
+        ("科密", "科密"),
+        ("印美佳", "印美佳"),
+        ("印爽", "印爽"),
+    ):
+        cls = canon.classify_brand(raw)
+        assert cls.tier == "A" and cls.canonical == expected, (raw, cls)
+    for junk in ("详见文件", "详见开标一览表明细", "见附件", "见清单", "见报价", "详见参数"):
+        assert canon.is_junk_brand(junk) is True, junk
+

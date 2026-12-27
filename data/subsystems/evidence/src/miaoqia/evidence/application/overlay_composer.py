@@ -1807,8 +1807,10 @@ def reverify_proposals_zero_token(
                     existing_evs = _load_snapshot_evidence_records(conn, sid)
                     prev_head_row = conn.execute(
                         text("""
-                            SELECT rule_revision_id, effective_revision_id
-                            FROM public.evd_snapshot_heads WHERE snapshot_id = :sid
+                            SELECT h.rule_revision_id, h.effective_revision_id, r.extractor AS effective_extractor
+                            FROM public.evd_snapshot_heads h
+                            LEFT JOIN public.evd_extraction_revisions r ON r.id = h.effective_revision_id
+                            WHERE h.snapshot_id = :sid
                         """),
                         {"sid": sid},
                     ).mappings().first()
@@ -1845,6 +1847,7 @@ def reverify_proposals_zero_token(
                         dict(p["raw_candidate_json"]),
                         model=str(p["model"]),
                         reasoning_effort=str(p["reasoning_effort"]),
+                        prompt_ver=str(p["prompt_ver"]),
                     )
                     out["proposal_id"] = str(p["proposal_id"])
                     out["prompt_ver"] = str(p["prompt_ver"])
@@ -1855,10 +1858,52 @@ def reverify_proposals_zero_token(
                 summary["reverified_snapshots"] += 1
                 if dry_run:
                     continue
-                if all_overlays_identical:
-                    summary["unchanged_heads"] += 1
-                    continue
                 prev_head = str(prev_head_row["effective_revision_id"]) if (prev_head_row and prev_head_row.get("effective_revision_id")) else None
+                if all_overlays_identical:
+                    with database.tx() as conn:
+                        prior_oids_all, prior_ov_facts_all = _load_active_overlays(conn, sid)
+                    composed_chk = compose(
+                        doc,
+                        rule_fact,
+                        prior_ov_facts_all,
+                        cleaner_port=cleaner_port,
+                        rule_evidence=existing_evs,
+                        overlay_evidence=existing_evs,
+                        ambiguities=ambiguities,
+                    )
+                    expected_ext = _overlay_extractor_ref(
+                        prior_oids_all,
+                        rule_revision_id=str(rule_rev["id"]),
+                        composed_fact=composed_chk.composed_fact,
+                    )
+                    prev_ext = str((prev_head_row or {}).get("effective_extractor") or "")
+                    if composed_chk.fell_back_to_rule or not prior_oids_all or expected_ext == prev_ext:
+                        summary["unchanged_heads"] += 1
+                        continue
+                    with database.tx() as conn:
+                        new_rev = materialize_composed_head(
+                            conn,
+                            snapshot_id=sid,
+                            pipeline_version=str(snap["pipeline_version"]),
+                            rule_revision_id=str(rule_rev["id"]),
+                            composed_fact=composed_chk.composed_fact,
+                            evidence_records=composed_chk.evidence,
+                            pack_id=str(rule_rev["pack_id"]),
+                            pack_version=str(rule_rev["pack_version"]),
+                            extractor_ref=expected_ext,
+                            source_id=str(snap["source_id"]),
+                            source_key=str(snap["source_key"]),
+                            rights_tags=list(snap["rights_tags"] or ()),
+                            gap_class="none" if not ambiguities else "arbitrated",
+                            ambiguous_flags=ambiguities,
+                            overlay_id=prior_oids_all[-1],
+                            active_overlay_ids=prior_oids_all,
+                        )
+                    if str(prev_head or "") == new_rev:
+                        summary["unchanged_heads"] += 1
+                    else:
+                        summary["heads_updated"] += 1
+                    continue
 
                 new_kinds = [str(o["micro_schema_kind"]) for o in verified_results]
                 with database.tx() as conn:

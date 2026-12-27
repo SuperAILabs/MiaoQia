@@ -1125,10 +1125,17 @@
       {
         "aliases": [
           "新华医疗",
+          "山东新华",
+          "山东新华医疗",
+          "SHINVA",
           "Shinva"
         ],
         "canonical": "新华医疗",
-        "context_aliases": {},
+        "context_aliases": {
+          "medical": [
+            "新华"
+          ]
+        },
         "context_model_prefixes": {},
         "exclude_patterns": [],
         "model_prefixes": [],
@@ -1137,6 +1144,9 @@
         ],
         "strong_text_aliases": [
           "新华医疗",
+          "山东新华",
+          "山东新华医疗",
+          "SHINVA",
           "Shinva"
         ]
       },
@@ -3197,6 +3207,263 @@
           "赛诺龙",
           "Candela",
           "Syneron Candela"
+        ]
+      },
+      {
+        "aliases": [
+          "希沃",
+          "seewo",
+          "SEEWO"
+        ],
+        "canonical": "希沃",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [
+          "广州视睿电子科技有限公司"
+        ],
+        "strong_text_aliases": [
+          "希沃",
+          "seewo",
+          "SEEWO"
+        ]
+      },
+      {
+        "aliases": [
+          "翔宇医疗",
+          "Xiangyu"
+        ],
+        "canonical": "翔宇医疗",
+        "context_aliases": {
+          "medical": [
+            "翔宇"
+          ]
+        },
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [
+          "河南翔宇医疗设备股份有限公司"
+        ],
+        "strong_text_aliases": [
+          "翔宇医疗"
+        ]
+      },
+      {
+        "aliases": [
+          "欧谱曼迪",
+          "OptoMedic",
+          "OPTOMEDIC"
+        ],
+        "canonical": "欧谱曼迪",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [
+          "广东欧谱曼迪科技股份有限公司"
+        ],
+        "strong_text_aliases": [
+          "欧谱曼迪",
+          "OptoMedic",
+          "OPTOMEDIC"
+        ]
+      },
+      {
+        "aliases": [
+          "伟思医疗",
+          "Vishee"
+        ],
+        "canonical": "伟思医疗",
+        "context_aliases": {
+          "medical": [
+            "伟思"
+          ]
+        },
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [
+          "南京伟思医疗科技股份有限公司"
+        ],
+        "strong_text_aliases": [
+          "伟思医疗",
+          "Vishee"
+        ]
+      },
+      {
+        "aliases": [
+          "依瑞德",
+          "武汉依瑞德",
+          "Yiruide"
+        ],
+        "canonical": "依瑞德",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [
+          "武汉依瑞德医疗设备新技术有限公司"
+        ],
+        "strong_text_aliases": [
+          "依瑞德",
+          "武汉依瑞德",
+          "Yiruide"
+        ]
+      },
+      {
+        "aliases": [
+          "博睿康",
+          "Neuracle"
+        ],
+        "canonical": "博睿康",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [
+          "博睿康科技(常州)股份有限公司"
+        ],
+        "strong_text_aliases": [
+          "博睿康",
+          "Neuracle"
+        ]
+      },
+      {
+        "aliases": [
+          "爱尔康",
+          "Alcon"
+        ],
+        "canonical": "爱尔康",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [
+          "爱尔康(中国)眼科产品有限公司"
+        ],
+        "strong_text_aliases": [
+          "爱尔康",
+          "Alcon"
+        ]
+      },
+      {
+        "aliases": [
+          "麦科田",
+          "Medcaptain"
+        ],
+        "canonical": "麦科田",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [
+          "深圳麦科田生物医疗技术股份有限公司"
+        ],
+        "strong_text_aliases": [
+          "麦科田",
+          "Medcaptain"
+        ]
+      },
+      {
+        "aliases": [
+          "山外山",
+          "重庆山外山"
+        ],
+        "canonical": "山外山",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [
+          "重庆山外山血液净化技术股份有限公司"
+        ],
+        "strong_text_aliases": [
+          "山外山",
+          "重庆山外山"
+        ]
+      },
+      {
+        "aliases": [
+          "图湃",
+          "图湃医疗",
+          "TowardPi"
+        ],
+        "canonical": "图湃",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [
+          "图湃(北京)医疗科技有限公司"
+        ],
+        "strong_text_aliases": [
+          "图湃",
+          "图湃医疗",
+          "TowardPi"
+        ]
+      },
+      {
+        "aliases": [
+          "格之格"
+        ],
+        "canonical": "格之格",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [
+          "珠海纳思达打印科技有限公司"
+        ],
+        "strong_text_aliases": [
+          "格之格"
+        ]
+      },
+      {
+        "aliases": [
+          "科密",
+          "广州科密"
+        ],
+        "canonical": "科密",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [
+          "广州科密股份有限公司"
+        ],
+        "strong_text_aliases": [
+          "科密",
+          "广州科密"
+        ]
+      },
+      {
+        "aliases": [
+          "印美佳"
+        ],
+        "canonical": "印美佳",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [],
+        "strong_text_aliases": [
+          "印美佳"
+        ]
+      },
+      {
+        "aliases": [
+          "印爽"
+        ],
+        "canonical": "印爽",
+        "context_aliases": {},
+        "context_model_prefixes": {},
+        "exclude_patterns": [],
+        "model_prefixes": [],
+        "owner_orgs": [],
+        "strong_text_aliases": [
+          "印爽"
         ]
       }
     ],
@@ -7025,6 +7292,18 @@
       "详见清单",
       "详见投标",
       "详见响应",
+      "详见文件",
+      "详见开标",
+      "详见标书",
+      "详见评标",
+      "详见结果",
+      "详见合同",
+      "详见公告",
+      "详见参数",
+      "详见规格",
+      "见附件",
+      "见清单",
+      "见报价",
       "同等或优于",
       "相当档次",
       "不低于"

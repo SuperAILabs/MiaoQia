@@ -237,8 +237,10 @@ tier_a_brands:
     context_model_prefixes:
       medical: [新东方1000, 新东方]
   - canonical: 新华医疗
-    aliases: [新华医疗, Shinva]
-    strong_text_aliases: [新华医疗, Shinva]
+    aliases: [新华医疗, 山东新华, 山东新华医疗, SHINVA, Shinva]
+    strong_text_aliases: [新华医疗, 山东新华, 山东新华医疗, SHINVA, Shinva]
+    context_aliases:
+      medical: [新华]
     owner_orgs: [山东新华医疗器械股份有限公司]
   - canonical: 美敦力
     aliases: [美敦力, Medtronic]
@@ -637,6 +639,64 @@ tier_a_brands:
     aliases: [赛诺龙, Candela, "Syneron Candela"]
     strong_text_aliases: [赛诺龙, Candela, "Syneron Candela"]
     model_prefixes: [Vbeam, PicoWay, GentleMax]
+  - canonical: 希沃
+    aliases: [希沃, seewo, SEEWO]
+    strong_text_aliases: [希沃, seewo, SEEWO]
+    owner_orgs: [广州视睿电子科技有限公司]
+  - canonical: 翔宇医疗
+    aliases: [翔宇医疗, Xiangyu]
+    strong_text_aliases: [翔宇医疗]
+    context_aliases:
+      medical: [翔宇]
+    owner_orgs: [河南翔宇医疗设备股份有限公司]
+  - canonical: 欧谱曼迪
+    aliases: [欧谱曼迪, OptoMedic, OPTOMEDIC]
+    strong_text_aliases: [欧谱曼迪, OptoMedic, OPTOMEDIC]
+    owner_orgs: [广东欧谱曼迪科技股份有限公司]
+  - canonical: 伟思医疗
+    aliases: [伟思医疗, Vishee]
+    strong_text_aliases: [伟思医疗, Vishee]
+    context_aliases:
+      medical: [伟思]
+    owner_orgs: [南京伟思医疗科技股份有限公司]
+  - canonical: 依瑞德
+    aliases: [依瑞德, 武汉依瑞德, Yiruide]
+    strong_text_aliases: [依瑞德, 武汉依瑞德, Yiruide]
+    owner_orgs: [武汉依瑞德医疗设备新技术有限公司]
+  - canonical: 博睿康
+    aliases: [博睿康, Neuracle]
+    strong_text_aliases: [博睿康, Neuracle]
+    owner_orgs: ["博睿康科技(常州)股份有限公司"]
+  - canonical: 爱尔康
+    aliases: [爱尔康, Alcon]
+    strong_text_aliases: [爱尔康, Alcon]
+    owner_orgs: ["爱尔康(中国)眼科产品有限公司"]
+  - canonical: 麦科田
+    aliases: [麦科田, Medcaptain]
+    strong_text_aliases: [麦科田, Medcaptain]
+    owner_orgs: [深圳麦科田生物医疗技术股份有限公司]
+  - canonical: 山外山
+    aliases: [山外山, 重庆山外山]
+    strong_text_aliases: [山外山, 重庆山外山]
+    owner_orgs: [重庆山外山血液净化技术股份有限公司]
+  - canonical: 图湃
+    aliases: [图湃, 图湃医疗, TowardPi]
+    strong_text_aliases: [图湃, 图湃医疗, TowardPi]
+    owner_orgs: ["图湃(北京)医疗科技有限公司"]
+  - canonical: 格之格
+    aliases: [格之格]
+    strong_text_aliases: [格之格]
+    owner_orgs: [珠海纳思达打印科技有限公司]
+  - canonical: 科密
+    aliases: [科密, 广州科密]
+    strong_text_aliases: [科密, 广州科密]
+    owner_orgs: [广州科密股份有限公司]
+  - canonical: 印美佳
+    aliases: [印美佳]
+    strong_text_aliases: [印美佳]
+  - canonical: 印爽
+    aliases: [印爽]
+    strong_text_aliases: [印爽]
 
 tier_b_noise:
   auto_include_regions: true
@@ -803,6 +863,18 @@ tier_b_noise:
     - 详见清单
     - 详见投标
     - 详见响应
+    - 详见文件
+    - 详见开标
+    - 详见标书
+    - 详见评标
+    - 详见结果
+    - 详见合同
+    - 详见公告
+    - 详见参数
+    - 详见规格
+    - 见附件
+    - 见清单
+    - 见报价
     - 同等或优于
     - 相当档次
     - 不低于

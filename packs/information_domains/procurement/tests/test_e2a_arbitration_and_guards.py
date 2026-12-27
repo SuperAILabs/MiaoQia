@@ -718,3 +718,127 @@ def test_phase1_bidirectional_notice_type_arbitration():
     assert comp2_amd.composed_fact["notice_type"] == "contract"
     assert "amendment" not in comp2_amd.composed_fact
 
+
+def test_phase2_anti_truncation_slices_continuation_merge_and_schema():
+    """Phase 2: 30k-char/120-row single pass, 260-row continuation slices, mock multi-slice merge, strict JSON schema."""
+    from miaoqia.evidence.infrastructure.llm_proposer import resolve_strict_pydantic_model
+    from openai.lib._pydantic import to_strict_json_schema
+    from miaoqia_pack_procurement.extractors.llm_schemas import (
+        ProcurementExtractionCandidate,
+        TableContinuationCandidate,
+    )
+    from miaoqia_pack_procurement.extractors.micro_arbiters import (
+        _build_full_notice_digest_slices,
+        _is_corrupt_rule_org_name,
+    )
+
+    # 1. Strict OpenAI JSON schemas compile with additionalProperties: false
+    for sc in (ProcurementExtractionCandidate, TableContinuationCandidate):
+        schema = to_strict_json_schema(resolve_strict_pydantic_model(sc))
+        assert schema["additionalProperties"] is False
+
+    # 2. 120-row table (~24k chars) stays 100% untruncated in a single pass
+    rows_120 = [[{"text": "包号"}, {"text": "中标单位"}, {"text": "金额"}]]
+    for i in range(1, 121):
+        rows_120.append([{"text": f"包{i}"}, {"text": f"公司{i}有限公司"}, {"text": f"{i * 10}万元"}])
+    doc_120 = Document({
+        "snapshot_ref": "snp_" + "m" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "多标段设备采购中标结果公告"},
+            {"index": 1, "kind": "table", "rows": rows_120},
+        ],
+    })
+    p120, c120 = _build_full_notice_digest_slices(doc_120)
+    assert c120 == []
+    assert "[row 120]" in p120
+
+    # 3. Oversized 260-row table (>48k chars) triggers primary (0..199) + continuation slice preserving table header & [row 200..260]
+    rows_260 = [[{"text": "包号"}, {"text": "中标单位"}, {"text": "金额"}, {"text": "规格参数"}]]
+    spec_pad = "核心设备规格参数及三年原厂维保交付标准说明" * 7
+    for i in range(1, 261):
+        rows_260.append([{"text": f"包{i}"}, {"text": f"华测{i}科技有限公司"}, {"text": f"{i + 100}万元"}, {"text": spec_pad}])
+    doc_260 = Document({
+        "snapshot_ref": "snp_" + "n" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "大型集采260包中标结果公告"},
+            {"index": 1, "kind": "table", "rows": rows_260},
+        ],
+    })
+    p260, c260 = _build_full_notice_digest_slices(doc_260)
+    assert len(c260) >= 1
+    assert "[row 1]" in p260
+    assert "[CONTINUATION SLICE 1]" in c260[0]
+    assert "[block 1 table]" in c260[0]
+    assert "[row 0] 包号 | 中标单位 | 金额 | 规格参数" in c260[0]
+    assert any("[row 259]" in sl for sl in c260)
+
+    # 4. arbitrate_micro runs continuation pass, accumulates tokens, merges late-row lots & verifies verbatim
+    calls: list[str] = []
+
+    class _MockSliceProposer:
+        model = "gpt-6.1-terra"
+
+        def stream_structured(self, *, instructions, input_text, text_format, reasoning_effort=None):
+            calls.append(text_format.__name__)
+            if text_format is ProcurementExtractionCandidate:
+                return (
+                    {
+                        "is_procurement_notice": True,
+                        "notice_type": "award",
+                        "title_quote": "大型集采260包中标结果公告",
+                        "lots": [{
+                            "lot_key": "包1",
+                            "bid_results": [{
+                                "stage": "award",
+                                "is_winner": True,
+                                "bidder_quote": "华测1科技有限公司",
+                                "price_quote": "101万元",
+                            }],
+                        }],
+                    },
+                    {"input_tokens": 1000, "output_tokens": 200, "reasoning_tokens": 50},
+                    120,
+                    None,
+                )
+            return (
+                {
+                    "lots": [{
+                        "lot_key": "包259",
+                        "bid_results": [{
+                            "stage": "award",
+                            "is_winner": True,
+                            "bidder_quote": "华测259科技有限公司",
+                            "price_quote": "359万元",
+                        }],
+                    }],
+                    "contract_items": [],
+                },
+                {"input_tokens": 400, "output_tokens": 100, "reasoning_tokens": 20},
+                80,
+                None,
+            )
+
+    cleaner = ProcurementEnrichmentCleaner()
+    res = cleaner.arbitrate_micro(
+        "full_notice_enrichment",
+        doc_260,
+        {"notice_type": "award"},
+        _MockSliceProposer(),
+    )
+    assert res["status"] == "ok"
+    assert res["prompt_ver"] == "full-notice@3.1.0"
+    assert calls == ["ProcurementExtractionCandidate", "TableContinuationCandidate"]
+    assert res["usage"] == {"input_tokens": 1400, "output_tokens": 300, "reasoning_tokens": 70}
+    assert res["latency_ms"] == 200
+    lot_keys = [lt["lot_key"] for lt in res["overlay_facts"]["full_notice_fact"]["lots"]]
+    assert "包1" in lot_keys and "包259" in lot_keys
+
+    # 5. Phase 1 carryover: ASCII-comma glued buyer is flagged corrupt
+    assert _is_corrupt_rule_org_name("山东金城建设有限公司,中建八局第二建设有限公司,烟台兴路建设工程有限责任公司") is True
+    assert _is_corrupt_rule_org_name("山东金城建设有限公司") is False
+
+
