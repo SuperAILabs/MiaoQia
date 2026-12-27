@@ -780,10 +780,16 @@ def _collect_text_and_fact_amounts(texts: list[str], facts: list[dict | None]) -
                 for tok, unit_mult in (
                     ("（亿元）", Decimal("100000000")),
                     ("(亿元)", Decimal("100000000")),
+                    ("(亿元）", Decimal("100000000")),
+                    ("（亿元)", Decimal("100000000")),
                     ("（万元）", Decimal("10000")),
                     ("(万元)", Decimal("10000")),
+                    ("(万元）", Decimal("10000")),
+                    ("（万元)", Decimal("10000")),
                     ("（元）", Decimal("1")),
                     ("(元)", Decimal("1")),
+                    ("(元）", Decimal("1")),
+                    ("（元)", Decimal("1")),
                 ):
                     if tok in prefix:
                         mult = unit_mult
@@ -810,8 +816,100 @@ def _collect_text_and_fact_amounts(texts: list[str], facts: list[dict | None]) -
     return amounts
 
 
+_BRIEF_FOREIGN_CURRENCY_TOKENS = ("美元", "USD", "EUR", "欧元", "港元", "港币", "日元", "JPY", "英镑", "GBP")
+_BRIEF_TBL_UNIT_TOKENS: tuple[tuple[str, Decimal], ...] = (
+    ("（亿元）", Decimal("100000000")),
+    ("(亿元)", Decimal("100000000")),
+    ("(亿元）", Decimal("100000000")),
+    ("（亿元)", Decimal("100000000")),
+    ("单位：亿元", Decimal("100000000")),
+    ("单位:亿元", Decimal("100000000")),
+    ("（万元）", Decimal("10000")),
+    ("(万元)", Decimal("10000")),
+    ("(万元）", Decimal("10000")),
+    ("（万元)", Decimal("10000")),
+    ("单位：万元", Decimal("10000")),
+    ("单位:万元", Decimal("10000")),
+    ("（元）", Decimal("1")),
+    ("(元)", Decimal("1")),
+    ("(元）", Decimal("1")),
+    ("（元)", Decimal("1")),
+    ("单位：元", Decimal("1")),
+    ("单位:元", Decimal("1")),
+)
+_BRIEF_NEGATION_CUES = (
+    "未列明", "未说明", "未提及", "未明确", "未要求", "未规定",
+    "无", "不要求", "无需", "非专门", "不涉及", "未涉及",
+)
+
+
+def _table_label_money_mult(label: str) -> Decimal | None:
+    if not label or len(label) > 64:
+        return None
+    upper = label.upper()
+    if any(tok in label or tok in upper for tok in _BRIEF_FOREIGN_CURRENCY_TOKENS):
+        return None
+    for tok, mult in _BRIEF_TBL_UNIT_TOKENS:
+        if tok in label:
+            return mult
+    return None
+
+
+def _parse_bare_decimal_str(s: str) -> Decimal | None:
+    clean = s.replace(",", "").strip()
+    if not clean:
+        return None
+    seen_dot = False
+    for i, ch in enumerate(clean):
+        if ch.isdigit():
+            continue
+        if ch == "." and not seen_dot and i > 0 and i + 1 < len(clean):
+            seen_dot = True
+            continue
+        return None
+    try:
+        return Decimal(clean)
+    except InvalidOperation:
+        return None
+
+
 def _collect_doc_and_fact_amounts(doc: Document, facts: list[dict | None]) -> list[Decimal]:
-    return _collect_text_and_fact_amounts([u.text for u in doc.units()], facts)
+    amounts = _collect_text_and_fact_amounts([u.text for u in doc.units()], facts)
+    for blk in doc.blocks:
+        if not isinstance(blk, dict) or blk.get("kind") != "table":
+            continue
+        rows = blk.get("rows") or []
+        if not rows:
+            continue
+        row0 = rows[0] if isinstance(rows[0], list) else []
+        row1 = rows[1] if len(rows) > 1 and isinstance(rows[1], list) else []
+        hdr_mult_0 = [
+            _table_label_money_mult((c.get("text") or "").strip()) if isinstance(c, dict) else None
+            for c in row0
+        ]
+        hdr_mult_1 = [
+            _table_label_money_mult((c.get("text") or "").strip()) if isinstance(c, dict) else None
+            for c in row1
+        ]
+        for r_i, row in enumerate(rows):
+            if not isinstance(row, list):
+                continue
+            for c_i, cell in enumerate(row):
+                if not isinstance(cell, dict):
+                    continue
+                dec = _parse_bare_decimal_str((cell.get("text") or "").strip())
+                if dec is None:
+                    continue
+                mult: Decimal | None = None
+                if c_i > 0 and isinstance(row[c_i - 1], dict):
+                    mult = _table_label_money_mult((row[c_i - 1].get("text") or "").strip())
+                if mult is None and r_i > 0 and c_i < len(hdr_mult_0):
+                    mult = hdr_mult_0[c_i]
+                if mult is None and r_i > 1 and c_i < len(hdr_mult_1):
+                    mult = hdr_mult_1[c_i]
+                if mult is not None:
+                    amounts.append(dec * mult)
+    return amounts
 
 
 def _fact_requirement_texts(facts: list[dict | None]) -> str:
@@ -861,9 +959,28 @@ def _brief_claims_grounded(
         else _doc_full_text(doc)
     )
     compact_scope = re.sub(r"\s+", "", source_scope).upper()
+    def _has_unnegated_phrase(text: str, phrase: str) -> bool:
+        start = 0
+        while True:
+            idx = text.find(phrase, start)
+            if idx < 0:
+                return False
+            pre_raw = text[max(0, idx - 18) : idx]
+            cut = max(pre_raw.rfind("。"), pre_raw.rfind("；"), pre_raw.rfind(";"), pre_raw.rfind("，"), pre_raw.rfind(","))
+            pre = pre_raw[cut + 1 :] if cut >= 0 else pre_raw
+            if not any(neg in pre for neg in _BRIEF_NEGATION_CUES):
+                return True
+            start = idx + len(phrase)
+
     for m in _QUAL_CLAIM_RE.finditer(summary):
         tok = re.sub(r"\s+", "", m.group(0)).upper()
         if tok not in compact_scope:
+            if tok.endswith("资质") and len(tok) >= 4:
+                stem = tok[:-2]
+                if stem.endswith("及以上") and len(stem) > 3:
+                    level = stem[:-3]
+                    if f"{level}资质及以上" in compact_scope or f"{level}级资质及以上" in compact_scope:
+                        continue
             return f"决策摘要包含未在引用来源核验的资质/认证声明：{m.group(0)!r}"
 
     def _has_flag(key: str) -> bool:
@@ -882,10 +999,18 @@ def _brief_claims_grounded(
                             return True
         return False
 
-    if _BRIEF_SME_CLAIM_PHRASE in summary and _BRIEF_SME_CLAIM_PHRASE not in compact_scope and not _has_flag("sme_reserved"):
+    if (
+        _has_unnegated_phrase(summary, _BRIEF_SME_CLAIM_PHRASE)
+        and _BRIEF_SME_CLAIM_PHRASE not in compact_scope
+        and not _has_flag("sme_reserved")
+    ):
         return f"决策摘要包含未在引用来源核验的政策声明：{_BRIEF_SME_CLAIM_PHRASE!r}"
     for phrase in _BRIEF_AUTH_CLAIM_PHRASES:
-        if phrase in summary and phrase not in compact_scope and not _has_flag("authorization_required"):
+        if (
+            _has_unnegated_phrase(summary, phrase)
+            and phrase not in compact_scope
+            and not _has_flag("authorization_required")
+        ):
             return f"决策摘要包含未在引用来源核验的授权声明：{phrase!r}"
     return None
 

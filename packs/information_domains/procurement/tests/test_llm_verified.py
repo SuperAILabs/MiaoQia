@@ -3088,4 +3088,122 @@ def test_smoke5_long_table_header_unit_and_bidirectional_notice_type_and_award_i
     assert res_hal.facts[0]["notice_type"] == "award"
 
 
+def test_phase3_gate2_money_zerofee_and_decision_brief_fixes():
+    # 1. Stray semicolon before currency parens: '238380.0000;（元）'
+    doc_semi = Document({
+        "snapshot_ref": "snp_" + "f" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某NAS服务器采购成交结果公告"},
+            {"index": 1, "kind": "paragraph", "text": "供应商名称：深圳市恒曦伟业信息技术有限公司"},
+            {"index": 2, "kind": "paragraph", "text": "中标（成交）金额：238380.0000;（元）"},
+        ],
+    })
+    res_semi = verify_model_extraction(doc_semi, ExtractionContext(doc_semi, "proc.llm-cleaner@0.8.0"), {
+        "is_procurement_notice": True,
+        "notice_type": "award",
+        "title_quote": "某NAS服务器采购成交结果公告",
+        "award_amount_quote": "238380.0000;（元）",
+        "lots": [{"lot_key": "1", "bid_results": [{"stage": "award", "is_winner": True, "bidder_quote": "深圳市恒曦伟业信息技术有限公司", "price_quote": "238380.0000;（元）"}]}],
+    }, default_confidence=0.9)
+    assert res_semi.facts[0]["award_amount"]["value"] == "238380"
+    assert res_semi.facts[0]["award_amount"]["currency"] == "CNY"
+
+    # 2. Split-block bare-number contract amount: ['2.合同金额（元）：', '15198.00']
+    doc_split = Document({
+        "snapshot_ref": "snp_" + "g" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某软件采购合同公告"},
+            {"index": 1, "kind": "paragraph", "text": "供应商：北京金山办公软件股份有限公司"},
+            {"index": 2, "kind": "paragraph", "text": "2.合同金额（元）："},
+            {"index": 3, "kind": "paragraph", "text": "15198.00"},
+        ],
+    })
+    res_split = verify_model_extraction(doc_split, ExtractionContext(doc_split, "proc.llm-cleaner@0.8.0"), {
+        "is_procurement_notice": True,
+        "notice_type": "contract",
+        "title_quote": "某软件采购合同公告",
+        "contract": {"supplier_quote": "北京金山办公软件股份有限公司", "amount_quote": "15198.00"},
+    }, default_confidence=0.9)
+    assert res_split.facts[0]["contract"]["amount"]["value"] == "15198"
+
+    # 3. Zero-fee variants: '磋商保证金：无', '本项目不要求缴纳。', and table bare '0' under 售价 header
+    doc_fee = Document({
+        "snapshot_ref": "snp_" + "h" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某服务磋商公告"},
+            {"index": 1, "kind": "paragraph", "text": "磋商保证金：无"},
+            {"index": 2, "kind": "paragraph", "text": "本项目不要求缴纳。"},
+            {"index": 3, "kind": "table", "rows": [[{"text": "标段"}, {"text": "售价"}], [{"text": "1"}, {"text": "0"}]]},
+        ],
+    })
+    res_fee = verify_model_extraction(doc_fee, ExtractionContext(doc_fee, "proc.llm-cleaner@0.8.0"), {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "某服务磋商公告",
+        "lots": [
+            {"lot_key": "1", "bid_bond_quote": "磋商保证金：无", "document_fee_quote": "0"},
+            {"lot_key": "2", "bid_bond_quote": "本项目不要求缴纳。"},
+        ],
+    }, default_confidence=0.9)
+    assert res_fee.facts[0]["lots"][0]["bid_bond"]["value"] == "0"
+    assert res_fee.facts[0]["lots"][0]["document_fee"]["value"] == "0"
+    assert res_fee.facts[0]["lots"][1]["bid_bond"]["value"] == "0"
+
+    # 4. decision_brief: table bare-number amounts (incl. mixed parens), negated OEM disclaimer, 二级及以上资质 word order
+    doc_br = Document({
+        "snapshot_ref": "snp_" + "i" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某公路排水改造招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "须具备公路机电工程专业承包二级资质及以上。"},
+            {"index": 2, "kind": "table", "rows": [
+                [{"text": "项目名称"}, {"text": "预算金额(元）"}, {"text": "投标最高限价（元）"}],
+                [{"text": "排水改造"}, {"text": "102400"}, {"text": "40028560.92"}],
+            ]},
+        ],
+    })
+    res_br_ok = verify_model_extraction(doc_br, ExtractionContext(doc_br, "proc.llm-cleaner@0.8.0"), {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "某公路排水改造招标公告",
+        "decision_brief": {
+            "summary": "某公路排水改造预算102400元，最高限价40028560.92元，投标人须具备二级及以上资质；公告未列明原厂授权要求。",
+            "citations": [
+                {"claim": "资质", "block_index": 1, "row_index": None, "evidence_quote": "须具备公路机电工程专业承包二级资质及以上。"},
+            ],
+        },
+    }, default_confidence=0.9)
+    assert "decision_brief" in res_br_ok.facts[0]
+
+    # Negative: non-negated fabricated 原厂授权 and fabricated amount MUST still be rejected!
+    res_br_bad_auth = verify_model_extraction(doc_br, ExtractionContext(doc_br, "proc.llm-cleaner@0.8.0"), {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "某公路排水改造招标公告",
+        "decision_brief": {
+            "summary": "某公路排水改造招标，投标人须提供原厂授权。",
+            "citations": [{"claim": "资质", "block_index": 1, "row_index": None, "evidence_quote": "须具备公路机电工程专业承包二级资质及以上。"}],
+        },
+    }, default_confidence=0.9)
+    assert "decision_brief" not in res_br_bad_auth.facts[0]
+
+    res_br_bad_amt = verify_model_extraction(doc_br, ExtractionContext(doc_br, "proc.llm-cleaner@0.8.0"), {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "某公路排水改造招标公告",
+        "decision_brief": {
+            "summary": "某公路排水改造预算999999元，公告未列明原厂授权要求。",
+            "citations": [{"claim": "资质", "block_index": 1, "row_index": None, "evidence_quote": "须具备公路机电工程专业承包二级资质及以上。"}],
+        },
+    }, default_confidence=0.9)
+    assert "decision_brief" not in res_br_bad_amt.facts[0]
+
+
 

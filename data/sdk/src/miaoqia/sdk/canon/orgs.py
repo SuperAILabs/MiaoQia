@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 import re
 
@@ -408,6 +409,7 @@ def _trim_unbalanced_brackets(text: str) -> str:
     return s.strip()
 
 
+@lru_cache(maxsize=8192)
 def clean_org_surface(raw: str, *, normalize_inner_spaces: bool = True) -> str:
     c = _compiled()
     cleaned = raw
@@ -531,6 +533,7 @@ def _strip_trailing_paren(s: str) -> str:
     return s
 
 
+@lru_cache(maxsize=8192)
 def is_junk_org(raw: str | None) -> bool:
     if not isinstance(raw, str):
         return True
@@ -727,6 +730,7 @@ def is_valid_org(name: str | None, *, uscc: str | None = None) -> bool:
     return False
 
 
+@lru_cache(maxsize=8192)
 def clean_org_name(raw: str | None) -> str:
     """Clean and normalize an organization name with unified halfwidth parentheses; returns '' if junk."""
     if not isinstance(raw, str):

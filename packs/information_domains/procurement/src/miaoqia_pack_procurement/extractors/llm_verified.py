@@ -513,6 +513,26 @@ def _infer_money_unit_from_context(doc: Document, span) -> str | None:
                         not after_yuan.isalnum() and not ("\u4e00" <= after_yuan <= "\u9fff")
                     ):
                         return "元"
+        if (
+            src_txt
+            and src_txt.strip() == num_candidate
+            and isinstance(getattr(span, "block", None), int)
+            and span.block > 0
+            and span.block < len(doc.blocks)
+            and isinstance(doc.blocks[span.block], dict)
+            and doc.blocks[span.block].get("kind") != "table"
+        ):
+            prev_blk = doc.blocks[span.block - 1]
+            if isinstance(prev_blk, dict) and prev_blk.get("kind") != "table":
+                prev_txt = (prev_blk.get("text") or "").strip()
+                if (
+                    prev_txt
+                    and len(prev_txt) <= 64
+                    and prev_txt[-1] in (":", "：")
+                    and not _has_foreign_currency(prev_txt)
+                ):
+                    if (u := _extract_header_money_unit(prev_txt)) is not None:
+                        return u
     return _infer_table_money_unit(doc, span)
 
 
@@ -762,6 +782,23 @@ def _verify_money(
                     "raw": span.text,
                     "prov": ctx.prov(span, confidence=confidence, method="model"),
                 }
+        if money_obj is None and (";" in debracketed or "；" in debracketed):
+            cleaned_semi = (
+                debracketed.replace(";（", "（")
+                .replace("；（", "（")
+                .replace(";(", "(")
+                .replace("；(", "(")
+            )
+            if cleaned_semi != debracketed:
+                parsed_semi = parse_money(cleaned_semi)
+                if parsed_semi is not None:
+                    val, cur = parsed_semi
+                    money_obj = {
+                        "value": val,
+                        "currency": cur,
+                        "raw": span.text,
+                        "prov": ctx.prov(span, confidence=confidence, method="model"),
+                    }
     if money_obj is None:
         ctx_unit = _infer_money_unit_from_context(doc, span)
         if ctx_unit is not None:
@@ -780,12 +817,38 @@ def _verify_money(
                         }
     if money_obj is None and field_path.endswith(("/bid_bond", "/document_fee")):
         fee_txt = span.text
+        fee_stripped = fee_txt.strip()
         fee_ctx = f"{_span_prefix_text(doc, span)} {fee_txt}"
+        fee_cues = ("保证金", "售价", "文件费", "工本费", "标书费", "费用")
+        if (
+            fee_stripped in ("0", "0.0", "0.00")
+            and not any(tok in fee_ctx for tok in fee_cues)
+            and isinstance(getattr(span, "block", None), int)
+            and 0 <= span.block < len(doc.blocks)
+            and isinstance(doc.blocks[span.block], dict)
+            and doc.blocks[span.block].get("kind") == "table"
+        ):
+            t_rows = doc.blocks[span.block].get("rows") or []
+            c_i = getattr(span, "col", None)
+            if isinstance(c_i, int):
+                hdr_parts = []
+                for hr in (0, 1):
+                    if hr < len(t_rows) and 0 <= c_i < len(t_rows[hr]) and isinstance(t_rows[hr][c_i], dict):
+                        ht = (t_rows[hr][c_i].get("text") or "").strip()
+                        if ht:
+                            hdr_parts.append(ht)
+                if hdr_parts:
+                    fee_ctx = f"{fee_ctx} {' '.join(hdr_parts)}"
+        has_fee_cue = any(tok in fee_ctx for tok in fee_cues)
         is_zero_fee = any(
-            tok in fee_txt for tok in ("免费", "不收取", "不需要", "免收", "免缴", "不交纳", "不缴纳")
+            tok in fee_txt
+            for tok in ("免费", "不收取", "不需要", "免收", "免缴", "不交纳", "不缴纳", "不要求缴纳", "不要求交纳")
         ) or (
-            fee_txt.strip() in ("0", "0.0", "0.00")
-            and any(tok in fee_ctx for tok in ("保证金", "售价", "文件费", "工本费", "标书费", "费用"))
+            has_fee_cue
+            and (
+                fee_stripped in ("0", "0.0", "0.00", "无")
+                or fee_stripped.endswith(("：无", ":无"))
+            )
         )
         if is_zero_fee:
             money_obj = {

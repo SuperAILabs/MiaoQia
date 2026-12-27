@@ -3981,4 +3981,35 @@ def test_project_links_and_search_projection_share_candidate_effective_amount_ss
             assert lite.get(ak) == full_meta.get(ak), f"{ak} mismatch: {lite} vs {full_meta}"
 
 
+def test_extract_search_metadata_fields_752_bidders_fast_and_masks_buyer():
+    from miaoqia.domain_intelligence.domain.notice_projection import (
+        _collect_brand_mask_orgs,
+        extract_search_metadata_fields,
+    )
+
+    bid_results = [
+        {
+            "stage": "candidate",
+            "rank": i + 1,
+            "is_winner": False,
+            "bidder": {"name_raw": f"第{i}测试工程建设集团有限公司"},
+        }
+        for i in range(752)
+    ]
+    fact = {
+        "notice_type": "candidate",
+        "title": {"value": "某人民医院医共体建设项目（迈瑞）中标候选人公示"},
+        "buyer": {"name_raw": "某市安防工程建设集团有限公司"},
+        "lots": [{"lot_key": "1", "bid_results": bid_results}],
+    }
+    t0 = time.monotonic()
+    meta = extract_search_metadata_fields(fact)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.5, f"Expected <0.5s for 752 candidate bidders, got {elapsed:.3f}s"
+    assert isinstance(meta, dict)
+    # Verify brand-mask haystack preserves unconditional buyer masking even with >30 candidates
+    masked = _collect_brand_mask_orgs(fact, haystack=fact["title"]["value"])
+    assert "某市安防工程建设集团有限公司" in masked
+
+
 

@@ -861,25 +861,36 @@ def _owner_brands_exact_or_branch(org: object, *, allow_branch_strip: bool = Fal
     return _canon.owner_brands_exact_or_branch(raw if isinstance(raw, str) else None, allow_branch_strip=allow_branch_strip)
 
 
-def _collect_brand_mask_orgs(fact: dict) -> tuple[str, ...]:
+def _collect_brand_mask_orgs(fact: dict, *, haystack: str | None = None) -> tuple[str, ...]:
     names: list[str] = []
     seen: set[str] = set()
+    seen_raw: set[str] = set()
 
-    def _add_org_variants(org: object) -> None:
+    def _add_org_variants(org: object, *, filter_by_haystack: bool = False) -> None:
         if not isinstance(org, dict):
             return
         raw = org.get("name_raw")
         candidates: list[str] = []
+        cleaned = ""
         if isinstance(raw, str) and raw.strip():
-            candidates.append(raw.strip())
-            cleaned = _canon.clean_org_name(raw)
+            raw_s = raw.strip()
+            if raw_s in seen_raw:
+                return
+            if filter_by_haystack and haystack is not None:
+                if len(raw_s) < 4 or raw_s[:4] not in haystack:
+                    seen_raw.add(raw_s)
+                    return
+            seen_raw.add(raw_s)
+            candidates.append(raw_s)
+            cleaned = _canon.clean_org_name(raw_s)
             if cleaned:
                 candidates.append(cleaned)
                 for alias in _canon.expand_org_aliases(cleaned):
                     candidates.append(alias)
-        safe = _safe_buyer_name(org)
-        if safe:
-            candidates.append(safe)
+        if not cleaned:
+            safe = _safe_buyer_name(org)
+            if safe:
+                candidates.append(safe)
         for cand in candidates:
             s = cand.strip()
             if len(s) >= 4 and s not in seen:
@@ -891,22 +902,26 @@ def _collect_brand_mask_orgs(fact: dict) -> tuple[str, ...]:
     for lot in fact.get("lots") or []:
         if not isinstance(lot, dict):
             continue
-        for br in lot.get("bid_results") or []:
+        br_list = lot.get("bid_results") or []
+        filter_br = haystack is not None and len(br_list) > 30
+        for br in br_list:
             if not isinstance(br, dict):
                 continue
-            _add_org_variants(br.get("bidder"))
+            _add_org_variants(br.get("bidder"), filter_by_haystack=filter_br)
             for cm in br.get("consortium_members") or []:
-                _add_org_variants(cm)
+                _add_org_variants(cm, filter_by_haystack=filter_br)
         for win in lot.get("winners") or []:
             if isinstance(win, dict):
                 _add_org_variants(win.get("bidder"))
                 for cm in win.get("consortium_members") or []:
                     _add_org_variants(cm)
-        for cand_b in lot.get("candidates") or []:
+        cand_list = lot.get("candidates") or []
+        filter_cand = haystack is not None and len(cand_list) > 30
+        for cand_b in cand_list:
             if isinstance(cand_b, dict):
-                _add_org_variants(cand_b.get("bidder"))
+                _add_org_variants(cand_b.get("bidder"), filter_by_haystack=filter_cand)
                 for cm in cand_b.get("consortium_members") or []:
-                    _add_org_variants(cm)
+                    _add_org_variants(cm, filter_by_haystack=filter_cand)
     contract = fact.get("contract")
     if isinstance(contract, dict):
         _add_org_variants(contract.get("supplier"))
@@ -1326,7 +1341,7 @@ def extract_search_metadata_fields(fact: dict, *, source_id: str | None = None) 
         out["extra_identifiers"] = extra_identifiers[:64]
 
     title_str = strip_html_tags(_text_value(fact.get("title")) or "").strip()
-    org_mask_names = _collect_brand_mask_orgs(fact)
+    org_mask_names = _collect_brand_mask_orgs(fact, haystack=f"{title_str} {' '.join(raw_item_names)}")
     masked_cat_title = _mask_org_names(title_str, org_mask_names) if org_mask_names else title_str
     categories = _filter_blocked_categories(categories, title_str)
     if (
