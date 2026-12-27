@@ -2846,26 +2846,44 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
                 and lt.get("status") not in ("failed", "terminated")
                 and (bool(lt.get("winners")) or lt.get("status") in ("awarded", "contracted"))
             )
-            if award_amount is None and not has_content_dup_members and len(merged_lots) >= 2 and len(reduced.award_cover) < non_term_lot_cnt:
-                best_top: dict | None = None
-                best_top_d = led_a or Decimal(0)
-                for m in round_main:
-                    top_aw = m.get("award_amount") if isinstance(m, dict) else None
-                    if not isinstance(top_aw, dict):
-                        continue
-                    top_d = _cny_decimal(top_aw)
-                    if top_d is not None and top_d <= MAX_CNY_AMOUNT and top_d > best_top_d:
-                        best_top = top_aw
-                        best_top_d = top_d
-                if best_top is not None:
-                    award_amount = best_top
-                    cur_a = best_top_d
+            best_top_obj: dict | None = None
+            best_top_d: Decimal | None = None
+            for m in round_main:
+                top_aw = m.get("award_amount") if isinstance(m, dict) else None
+                if not isinstance(top_aw, dict):
+                    continue
+                top_d = _cny_decimal(top_aw)
+                if top_d is not None and top_d <= MAX_CNY_AMOUNT and (best_top_d is None or top_d > best_top_d):
+                    best_top_obj = top_aw
+                    best_top_d = top_d
+            has_unpriced_awarded_lot = any(
+                isinstance(lt, dict)
+                and lt.get("lot_key") != "all"
+                and lt.get("status") not in ("failed", "terminated")
+                and (bool(lt.get("winners")) or lt.get("status") in ("awarded", "contracted"))
+                and _cny_decimal(lt.get("award_amount")) is None
+                for lt in merged_lots
+            )
+            if (
+                award_amount is None
+                and not has_content_dup_members
+                and len(merged_lots) >= 2
+                and len(reduced.award_cover) < non_term_lot_cnt
+                and best_top_obj is not None
+                and best_top_d is not None
+                and best_top_d > (led_a or Decimal(0))
+            ):
+                award_amount = best_top_obj
+                cur_a = best_top_d
             partial_cover_shrink = (
                 not has_content_dup_members
+                and has_unpriced_awarded_lot
                 and len(merged_lots) >= 2
                 and len(reduced.award_cover) < non_term_lot_cnt
                 and cur_a is not None
                 and led_a is not None
+                and best_top_d is not None
+                and abs(cur_a - best_top_d) <= Decimal("1")
                 and cur_a > led_a
             )
             if award_amount is None or cur_a is None or (not partial_cover_shrink and led_a is not None and abs(cur_a - led_a) > aw_tol):
@@ -3062,7 +3080,12 @@ def _reconcile_merged_lots_with_award_cover(
             ow_sum, ow_cnt, _ = _lot_winner_price_stats(lt, cny_dec_fn)
             if ow_cnt > 0 and ow_sum > dv * Decimal("1.01") + Decimal("1.0"):
                 any_lot_over = True
-    if not all_cny or (len(priced_vals) < 2 and len(reduced.award_cover) < 2):
+    single_lot_over = (
+        len(priced_vals) == 1
+        and len(reduced.award_cover) == 1
+        and priced_vals[0] > led_a * Decimal("1.01") + Decimal("1.0")
+    )
+    if not all_cny or (len(priced_vals) < 2 and len(reduced.award_cover) < 2 and not single_lot_over):
         return deduped
     if priced_vals and abs(sum(priced_vals, Decimal(0)) - led_a) <= Decimal("1.0") and not any_lot_over:
         return deduped

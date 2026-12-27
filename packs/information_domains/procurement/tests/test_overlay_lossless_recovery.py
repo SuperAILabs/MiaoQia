@@ -531,3 +531,160 @@ def test_lot_name_matched_awarded_items_rescue_for_same_winner_multilot():
     assert "lots.bid_results.awarded_items.lot_name_rescue" in applied
     assert composed["lots"][0]["bid_results"][0]["awarded_items"][0]["name"]["value"] == "3.0T磁共振成像系统（uMR890）全保服务"
     assert not composed["lots"][1]["bid_results"][0].get("awarded_items")
+
+
+def test_case_a_preserves_same_winner_multiplicity_and_skips_shell_lot():
+    from miaoqia_pack_procurement.extractors.llm_merge_policy import reconcile_overlay_lots
+
+    base_lots = [
+        {
+            "lot_key": "1",
+            "bid_results": [
+                {
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "山东九州通医疗器械有限公司"},
+                    "price": {"value": "547730", "currency": "CNY"},
+                },
+                {
+                    "stage": "award",
+                    "is_winner": True,
+                    "price_kind": "total",
+                    "bidder": {"name_raw": "山东九州通医疗器械有限公司"},
+                    "price": {"value": "1308650", "currency": "CNY"},
+                },
+            ],
+        }
+    ]
+    llm_lots = [
+        {
+            "lot_key": "A",
+            "name": {"value": "大季家医院康复设备"},
+            "bid_results": [
+                {
+                    "stage": "award",
+                    "is_winner": True,
+                    "bidder": {"name_raw": "山东九州通医疗器械有限公司"},
+                    "price": {"value": "547730", "currency": "CNY"},
+                    "awarded_items": [{"name": {"value": "康复设备"}}],
+                },
+                {
+                    "stage": "award",
+                    "is_winner": False,
+                    "bidder": {"name_raw": "北京康和盛达科技有限公司"},
+                },
+            ],
+        },
+        {
+            "lot_key": "B",
+            "name": {"value": "福莱山社区卫生服务中心康复设备"},
+            "bid_results": [
+                {
+                    "stage": "award",
+                    "is_winner": False,
+                    "bidder": {"name_raw": "烟台振赫健康科技有限公司"},
+                }
+            ],
+        },
+    ]
+    expanded, matched_pairs, appended_lots, drops = reconcile_overlay_lots(
+        base_lots, llm_lots, "award", "award"
+    )
+    assert expanded is None
+    assert len(matched_pairs) == 1
+    assert appended_lots == []
+    assert drops.get("unmatched_lot_skipped", 0) >= 1
+    assert len(base_lots[0]["bid_results"]) == 2
+    assert {b["price"]["value"] for b in base_lots[0]["bid_results"]} == {"547730", "1308650"}
+
+
+def test_case_b_merges_awarded_items_from_winner_covered_duplicate_lot():
+    cleaner = ProcurementEnrichmentCleaner()
+    composed = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "广西南宁启锐贸易有限公司"},
+                        "price": {"value": "105800", "currency": "CNY"},
+                    },
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "苏州澳德生物科技有限公司"},
+                        "price": {"value": "446000", "currency": "CNY"},
+                        "awarded_items": [
+                            {
+                                "name": {"value": "血液成分分离机"},
+                                "unit_price": {"value": "446000", "currency": "CNY"},
+                            }
+                        ],
+                    },
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "广东汉朔威仪器设备有限公司"},
+                        "price": {"value": "2326000", "currency": "CNY"},
+                        "awarded_items": [
+                            {
+                                "name": {"value": "全自动血型分析仪"},
+                                "unit_price": {"value": "2326000", "currency": "CNY"},
+                            }
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+    full_fact = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "广西南宁启锐贸易有限公司"},
+                        "price": {"value": "105800", "currency": "CNY"},
+                        "awarded_items": [
+                            {
+                                "name": {"value": "医用低温冰箱"},
+                                "unit_price": {"value": "28600", "currency": "CNY"},
+                            }
+                        ],
+                    }
+                ],
+            },
+            {
+                "lot_key": "2",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "苏州澳德生物科技有限公司"},
+                        "price": {"value": "446000", "currency": "CNY"},
+                        "awarded_items": [
+                            {
+                                "name": {"value": "医用冰箱"},
+                                "unit_price": {"value": "10000", "currency": "CNY"},
+                            }
+                        ],
+                    }
+                ],
+            },
+        ],
+    }
+    cleaner.apply_overlay(composed, {"full_notice_fact": full_fact})
+    assert len(composed["lots"]) == 1
+    by_w = {
+        br["bidder"]["name_raw"]: [ai["name"]["value"] for ai in (br.get("awarded_items") or [])]
+        for br in composed["lots"][0]["bid_results"]
+    }
+    assert by_w["广西南宁启锐贸易有限公司"] == ["医用低温冰箱"]
+    assert set(by_w["苏州澳德生物科技有限公司"]) == {"血液成分分离机", "医用冰箱"}

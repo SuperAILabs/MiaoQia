@@ -1,6 +1,7 @@
 """Protected Rule-First merge policy, model-only overlay sanitization, and rule-vs-LLM audit diff helpers."""
 from __future__ import annotations
 
+from collections import Counter
 import copy
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -363,6 +364,21 @@ def _lot_winner_names(lot: dict) -> set[str]:
     return names
 
 
+def _lot_winner_counts(lot: dict, *, include_shortlist: bool = False) -> Counter[str]:
+    counts: Counter[str] = Counter()
+    for br in lot.get("bid_results") or ():
+        if not isinstance(br, dict):
+            continue
+        if not (br.get("is_winner") is True or (include_shortlist and br.get("result_kind") == "framework_shortlist")):
+            continue
+        bidder = br.get("bidder")
+        if isinstance(bidder, dict):
+            raw = str(bidder.get("name_raw") or "").strip()
+            if raw and not _is_junk_org_placeholder(raw) and not is_junk_org_name(raw) and _canon.is_valid_org(raw, uscc=bidder.get("uscc")):
+                counts[_canon.clean_org_name(raw) or raw] += 1
+    return counts
+
+
 def _is_substantive_overlay_lot(lot: dict, notice_type: object) -> bool:
     if notice_type in ("award", "candidate"):
         return bool(lot.get("bid_results") or lot.get("ending") or (lot.get("name") and (lot.get("budget") or lot.get("max_price"))))
@@ -532,7 +548,18 @@ def reconcile_overlay_lots(
                 llm_all_bidders: set[str] = set()
                 for lt in valid_llm_lots:
                     llm_all_bidders |= _lot_winner_names(lt)
-                can_expand = (not base_valid_bidders) or (base_valid_bidders <= llm_all_bidders)
+                multiplicity_ok = True
+                if notice_type == "award":
+                    base_win_counts = _lot_winner_counts(placeholder, include_shortlist=False)
+                    llm_win_counts: Counter[str] = Counter()
+                    for lt in valid_llm_lots:
+                        llm_win_counts += _lot_winner_counts(lt, include_shortlist=True)
+                    multiplicity_ok = all(
+                        llm_win_counts[w] >= cnt
+                        for w, cnt in base_win_counts.items()
+                        if cnt >= 2
+                    )
+                can_expand = ((not base_valid_bidders) or (base_valid_bidders <= llm_all_bidders)) and multiplicity_ok
             if can_expand:
                 # Preserve deterministic bid_result fields (price, uscc, consortium_members, awarded_items)
                 # and notice-wide placeholder metadata before replacing base_lots.
@@ -691,6 +718,10 @@ def reconcile_overlay_lots(
         if l_idx in used_llm_idxs:
             continue
         if notice_type == "award" and lwins and lwins <= all_base_winners:
+            if isinstance(ll.get("bid_results"), list) and ll["bid_results"]:
+                overlap_hits = [bl for _bi, bl, _bk, _bck, _bbc, _bname, bwins in base_meta if bwins and (lwins & bwins)]
+                if len(overlap_hits) == 1:
+                    matched_pairs.append((overlap_hits[0], {"lot_key": ll.get("lot_key"), "bid_results": ll["bid_results"]}))
             drops["intentional_duplicate_llm_lot_skipped"] = drops.get("intentional_duplicate_llm_lot_skipped", 0) + 1
             continue
         if not same_nt or not _is_substantive_overlay_lot(ll, notice_type):
@@ -709,7 +740,7 @@ def reconcile_overlay_lots(
                 new_lot["bid_results"] = winners_only
             else:
                 new_lot.pop("bid_results", None)
-                if not any(new_lot.get(k) for k in ("ending", "name", "budget", "max_price", "items")):
+                if not _is_substantive_overlay_lot(new_lot, notice_type):
                     drops["unmatched_lot_skipped"] = drops.get("unmatched_lot_skipped", 0) + 1
                     continue
         assigned_key = _next_unique_lot_key(new_lot, used_keys, len(used_keys))

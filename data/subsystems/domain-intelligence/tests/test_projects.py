@@ -4086,6 +4086,97 @@ def test_batch6_same_notice_same_winner_distinct_amounts_and_guards():
     assert pp_flat["award_amount"]["value"] == "663000"
 
 
+def test_b5_same_stage_duplicate_and_single_lot_over_ledger_reconcile():
+    """Duplicate-winner same-price lots and single-lot over-ledger reconcile to ProjectLedgerReducer."""
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+    from miaoqia.kernel import ids
+
+    prov = {"evidence_ref": "ev_" + "B" * 26, "method": "rule", "confidence": 0.95, "extractor": "test@1"}
+    base = {
+        "version": 1,
+        "source_id": "test-src",
+        "buyer": {"name_raw": "某测试采购单位", "prov": prov},
+        "project_code": {"value": "B5-DUP-001", "prov": prov},
+    }
+    # 1) pcl_01MABVYA shape: 3 lots with same winner & same price 907824 -> reconciled to 907824 (NOT 2723472)
+    m_dup = {
+        **base,
+        "id": ids.new("ntc"),
+        "notice_type": "award",
+        "title": {"value": "某航材服务项目中标公告", "prov": prov},
+        "published_at": {"value": "2026-12-10T01:00:00Z", "prov": prov},
+        "observed_at": "2026-12-10T01:00:00Z",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [{
+                    "stage": "award", "is_winner": True, "price_kind": "total",
+                    "bidder": {"name_raw": "北京合力飞安航空技术服务有限公司", "prov": prov},
+                    "price": {"value": "907824", "currency": "CNY", "prov": prov},
+                }],
+            },
+            {
+                "lot_key": "2",
+                "bid_results": [{
+                    "stage": "award", "is_winner": True, "price_kind": "total",
+                    "bidder": {"name_raw": "北京合力飞安航空技术服务有限公司", "prov": prov},
+                    "price": {"value": "907824", "currency": "CNY", "prov": prov},
+                }],
+            },
+            {
+                "lot_key": "3",
+                "bid_results": [{
+                    "stage": "award", "is_winner": True, "price_kind": "total",
+                    "bidder": {"name_raw": "北京合力飞安航空技术服务有限公司", "prov": prov},
+                    "price": {"value": "907824", "currency": "CNY", "prov": prov},
+                }],
+            },
+        ],
+    }
+    pp_dup = _build_project_body([m_dup], "pp_" + "1" * 26)
+    assert pp_dup["award_amount"]["value"] == "907824"
+
+    # 2) pcl_01M9CQWC shape: two contracts same winner (28608 vs 14304), single priced lot inflated above ledger (14304)
+    m_c1 = {
+        **base,
+        "id": ids.new("ntc"),
+        "notice_type": "contract",
+        "project_code": {"value": "B5-SL-001", "prov": prov},
+        "title": {"value": "某智慧服务合同公告一", "prov": prov},
+        "published_at": {"value": "2026-12-01T01:00:00Z", "prov": prov},
+        "observed_at": "2026-12-01T01:00:00Z",
+        "lots": [{"lot_key": "1"}],
+        "contract": {
+            "code": {"value": "C2", "prov": prov},
+            "supplier": {"name_raw": "金华依云智慧科技有限公司", "prov": prov},
+            "amount": {"value": "28608", "currency": "CNY", "prov": prov},
+            "amount_kind": "total",
+            "amount_kind_prov": prov,
+        },
+    }
+    m_c2 = {
+        **base,
+        "id": ids.new("ntc"),
+        "notice_type": "contract",
+        "project_code": {"value": "B5-SL-001", "prov": prov},
+        "title": {"value": "某智慧服务合同公告二", "prov": prov},
+        "published_at": {"value": "2026-12-05T01:00:00Z", "prov": prov},
+        "observed_at": "2026-12-05T01:00:00Z",
+        "lots": [{"lot_key": "1"}, {"lot_key": "2"}],
+        "contract": {
+            "supplier": {"name_raw": "金华依云智慧科技有限公司", "prov": prov},
+            "amount": {"value": "14304", "currency": "CNY", "prov": prov},
+            "amount_kind": "total",
+            "amount_kind_prov": prov,
+        },
+    }
+    pp_sl = _build_project_body([m_c1, m_c2], "pp_" + "2" * 26)
+    assert pp_sl["award_amount"]["value"] == "14304"
+    priced_lots = [l for l in pp_sl["lots"] if isinstance(l.get("award_amount"), dict)]
+    assert len(priced_lots) == 1
+    assert priced_lots[0]["award_amount"]["value"] == "14304"
+
+
 
 
 
