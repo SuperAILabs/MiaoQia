@@ -204,7 +204,7 @@ def recompute_cluster_award_lines(
                 ledger_by_fid[fid_s] = notice_fact_to_ledger_record(
                     fid_s,
                     src_s,
-                    fr["fact_content"],
+                    fc,
                     source_tier=int(fr.get("source_tier") or 3),
                     observed_at=fr.get("observed_at"),
                 )

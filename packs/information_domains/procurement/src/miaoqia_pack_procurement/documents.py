@@ -53,7 +53,7 @@ def render_origin_envelope_table(rows: list[tuple[str, str]]) -> str:
 def extract_json_envelope_rows(payload: dict) -> list[tuple[str, str]]:
     """Extract whitelisted provenance-safe metadata rows from portal JSON envelopes (never platform code or agency author)."""
     rows: list[tuple[str, str]] = []
-    for code_key in ("projectCode", "tenderProjectCode", "bidSectionCode", "proCode", "xmbh"):
+    for code_key in ("projectCode", "tenderProjectCode", "bidSectionCode", "proCode", "xmbh", "tenderCode"):
         raw_code = payload.get(code_key)
         if isinstance(raw_code, str) and len(raw_code.strip()) >= 4 and not _JUNK_ENV_VAL_RE.fullmatch(raw_code.strip()):
             rows.append(("项目编号", raw_code.strip()))
@@ -70,7 +70,10 @@ def extract_json_envelope_rows(payload: dict) -> list[tuple[str, str]]:
             if label := region_display_name(dist_str):
                 rows.append(("信息来源地区", label))
                 break
-    for buyer_key in ("purchaserName", "tendereeName", "buyerName", "purchaserOrgName"):
+    raw_addr = payload.get("address")
+    if isinstance(raw_addr, str) and len(raw_addr.strip()) >= 2 and not _JUNK_ENV_VAL_RE.fullmatch(raw_addr.strip()):
+        rows.append(("项目地点", raw_addr.strip()))
+    for buyer_key in ("purchaserName", "tendereeName", "buyerName", "purchaserOrgName", "tenderCompanyName"):
         raw_buyer = payload.get(buyer_key)
         if isinstance(raw_buyer, str) and len(raw_buyer.strip()) >= 3 and not _JUNK_ENV_VAL_RE.fullmatch(raw_buyer.strip()):
             rows.append(("采购人", raw_buyer.strip()))
@@ -80,11 +83,14 @@ def extract_json_envelope_rows(payload: dict) -> list[tuple[str, str]]:
                     rows.append(("统一社会信用代码", raw_u.strip().upper()))
                     break
             break
-    for pub_key in ("publishTime", "publishDate", "releaseTime", "pubTime", "pubDate"):
+    for pub_key in ("publishTime", "publishDate", "releaseTime", "pubTime", "pubDate", "publishedAt"):
         raw_pub = payload.get(pub_key)
         if isinstance(raw_pub, str) and len(raw_pub.strip()) >= 8 and not _JUNK_ENV_VAL_RE.fullmatch(raw_pub.strip()):
             rows.append(("发布时间", raw_pub.strip()))
             break
+    raw_ddl = payload.get("bidDeadlineTime")
+    if isinstance(raw_ddl, str) and len(raw_ddl.strip()) >= 8 and not _JUNK_ENV_VAL_RE.fullmatch(raw_ddl.strip()):
+        rows.append(("投标截止时间", raw_ddl.strip()))
     return rows
 
 

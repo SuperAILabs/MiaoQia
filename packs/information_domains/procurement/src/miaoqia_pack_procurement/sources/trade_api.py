@@ -13,6 +13,7 @@ from miaoqia.acquisition.api.handlers import (
 )
 
 from ..documents import assemble_notice_html, extract_json_envelope_rows, render_origin_envelope_table
+from ..extractors.notice_title import NOT_TENDER, classify_title_text
 from . import json_body
 from .ccgp_http import checked_html, require_official, response_html, visible_text
 from .ccgp_http import publication_date
@@ -638,14 +639,31 @@ class M2BidList(_JsonNotice):
         return _object(envelope, "data")
 
     def render_document(self, payload: dict) -> str:
-        if _first_text(payload, *self.content_fields):
-            return super().render_document(payload)
         title = _first_text(payload, *self.title_fields)
+        content = _first_text(payload, *self.content_fields)
+        needs_tender_marker = bool(
+            title
+            and classify_title_text(title) is None
+            and not NOT_TENDER.search(title)
+            and not _first_text(payload, "publicityContent")
+            and not re.search(r"<h[1-3][^>]*>\s*(?:公开)?(?:招标|采购|施工招标|招标采购)公告\s*</h[1-3]>", content)
+        )
+        if content:
+            if needs_tender_marker:
+                patched = dict(payload)
+                for cf in self.content_fields:
+                    if isinstance(patched.get(cf), str) and patched[cf].strip():
+                        patched[cf] = f"<h2>招标公告</h2>{patched[cf]}"
+                        break
+                return super().render_document(patched)
+            return super().render_document(payload)
         parts = self._file_parts(payload)
         names = [part.name for part in parts if part.name]
         if not title or not names:
             raise ValueError("announcement title or body missing")
         lines = [f"<h1>{html.escape(title)}</h1>"]
+        if needs_tender_marker:
+            lines.append("<h2>招标公告</h2>")
         for field_name, label in (
             ("tenderCode", "项目编号"),
             ("tenderCompanyName", "招标人"),

@@ -523,11 +523,28 @@ func matchesPositiveSubject(spec compiledSubjectSpec, text string) bool {
 	return false
 }
 
+var (
+	heritageNonMedicalCues     = []string{"博物馆", "博物院", "文物", "考古", "石窟", "遗址", "古籍", "非遗"}
+	explicitMedicalSubjectCues = []string{"医用", "医疗", "临床", "医院", "病床", "诊所", "体检", "卫生院"}
+)
+
+func containsAnySubstr(s string, subs []string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsNonMedicalEquipmentNotice detects titles disqualified from medical_equipment.
 func IsNonMedicalEquipmentNotice(title string) bool {
 	ensureInit()
 	if title == "" {
 		return false
+	}
+	if containsAnySubstr(title, heritageNonMedicalCues) && !containsAnySubstr(title, explicitMedicalSubjectCues) {
+		return true
 	}
 	spec, ok := taxSpecByCode["medical_equipment"]
 	if !ok {

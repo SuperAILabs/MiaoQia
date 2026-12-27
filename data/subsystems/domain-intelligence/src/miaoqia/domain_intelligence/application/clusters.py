@@ -82,6 +82,11 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str, *, emit_stag
         for r in conn.execute(
             text("""
                 SELECT k.*, m.is_content_dup AS member_is_dup, cur.project_stage,
+                       cur.published_at AS cur_published_at,
+                       cur.published_at_source AS cur_published_at_source,
+                       cur.first_observed_at AS cur_first_observed_at,
+                       df.current_version AS fact_version,
+                       dv.content AS fact_content,
                        dv.content->'title'->>'value' AS member_title,
                        cur.bid_submission_at AS bid_deadline_at,
                        CASE WHEN jsonb_typeof(dv.content->'lots') = 'array' THEN jsonb_array_length(dv.content->'lots') ELSE 0 END AS lot_count,
@@ -101,6 +106,11 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str, *, emit_stag
     if not members:
         conn.execute(text("DELETE FROM dom_project_clusters WHERE cluster_id = :cid"), {"cid": cluster_id})
         return None
+    for m in members:
+        cur_pub = m.get("cur_published_at")
+        if isinstance(cur_pub, datetime) and (not m.get("has_valid_pub_at") or m.get("cur_published_at_source") == "portal_list"):
+            m["effective_pub_at"] = cur_pub
+            m["has_valid_pub_at"] = True
     all_sources = frozenset(m["source_id"] for m in members)
     from .source_catalog import load_default_excluded_sources
 
@@ -108,6 +118,35 @@ def _recompute_or_delete_cluster(conn: Connection, cluster_id: str, *, emit_stag
     admitted_sources = frozenset(s for s in all_sources if s not in excluded)
     eff_sources = admitted_sources if admitted_sources else all_sources
     elected = elect_cluster_representatives(members, eff_sources)
+    if elected["cluster_stage"] in ("announced", "amended") and any(
+        m.get("source_id") in eff_sources and m.get("notice_type") in ("award", "contract")
+        for m in members
+    ):
+        from .projects import _build_project_body
+
+        proj_mems: list[dict] = []
+        for m in members:
+            if m.get("source_id") not in eff_sources or not isinstance(m.get("fact_content"), dict):
+                continue
+            fc = dict(m["fact_content"])
+            fc["id"] = str(m["fact_id"])
+            fc["version"] = int(m.get("fact_version") or 1)
+            fc["_source_id"] = str(m.get("source_id") or "")
+            fc["_source_tier"] = int(m.get("source_tier") or 3)
+            fc["_is_content_dup"] = bool(m.get("member_is_dup") or m.get("is_content_dup"))
+            obs_dt = m.get("cur_first_observed_at") or m.get("observed_at")
+            if isinstance(obs_dt, datetime):
+                obs_utc = obs_dt if obs_dt.tzinfo is not None else obs_dt.replace(tzinfo=timezone.utc)
+                fc["_observed_at"] = obs_utc.isoformat()
+            cur_pub = m.get("cur_published_at")
+            if m.get("cur_published_at_source") == "portal_list" and isinstance(cur_pub, datetime):
+                pdt = cur_pub if cur_pub.tzinfo is not None else cur_pub.replace(tzinfo=timezone.utc)
+                fc["_portal_published_at"] = pdt.isoformat()
+            proj_mems.append(fc)
+        if proj_mems:
+            canon_stage = _build_project_body(proj_mems, cluster_id).get("stage")
+            if canon_stage in ("awarded", "contracted"):
+                elected = {**elected, "cluster_stage": canon_stage}
     member_cnt = len(members)
     has_he = any(bool(m["code_high_entropy"]) for m in members)
     scopes = {m["scope"] for m in members if m.get("scope")}

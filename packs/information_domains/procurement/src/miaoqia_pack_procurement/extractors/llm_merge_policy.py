@@ -711,14 +711,14 @@ def reconcile_overlay_lots(
     appended_lots: list[dict] = []
     used_keys = {str(bl.get("lot_key") or "") for bl in base_lots if isinstance(bl, dict)}
     all_base_winners: set[str] = set()
-    if notice_type == "award":
+    if notice_type in ("award", "candidate"):
         for _bi, _bl, _bk, _bck, _bbc, _bname, bwins in base_meta:
             all_base_winners |= bwins
     for l_idx, ll, _lk, _lck, _lbc, _lname, lwins in llm_meta:
         if l_idx in used_llm_idxs:
             continue
-        if notice_type == "award" and lwins and lwins <= all_base_winners:
-            if isinstance(ll.get("bid_results"), list) and ll["bid_results"]:
+        if notice_type in ("award", "candidate") and lwins and lwins <= all_base_winners:
+            if notice_type == "award" and isinstance(ll.get("bid_results"), list) and ll["bid_results"]:
                 overlap_hits = [bl for _bi, bl, _bk, _bck, _bbc, _bname, bwins in base_meta if bwins and (lwins & bwins)]
                 if len(overlap_hits) == 1:
                     matched_pairs.append((overlap_hits[0], {"lot_key": ll.get("lot_key"), "bid_results": ll["bid_results"]}))

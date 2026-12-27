@@ -1134,6 +1134,83 @@ def test_stage_f5_ws2_ws5_lot_scope_algebra_umbrella_candidate_and_9col_ccgp() -
     assert _canon.classify_brand("安科医疗", is_medical=True).canonical == "安科"
     assert "security_weak_current" in _canon.classify_title_subject_categories("某大厦电子与智能化专业承包工程招标公告")
 
+    # 5. Same-bidder multi-lot candidate notice must never collide lot_key_norm or rewrite candidate winner_role
+    cand_ml = _inflate_notice_spec({
+        "id": "ntc_01F5CANDML000000000000001", "source_id": "china-tower-cg", "notice_type": "candidate",
+        "title": "某通信光缆迁改项目中标候选人公示",
+        "published_at": "2026-12-20T02:00:00Z",
+        "lots": [
+            {
+                "lot_key": "2",
+                "bid_results": [
+                    {"stage": "candidate", "rank": 1, "is_winner": False, "bidder": {"name_raw": "南京欣网通信科技股份有限公司"}},
+                    {"stage": "candidate", "rank": 2, "is_winner": False, "bidder": {"name_raw": "浙江岩亨信息技术有限公司"}},
+                ],
+            },
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {"stage": "candidate", "rank": 1, "is_winner": False, "bidder": {"name_raw": "湖南天辰建设有限责任公司"}},
+                    {"stage": "candidate", "rank": 2, "is_winner": False, "bidder": {"name_raw": "南京欣网通信科技股份有限公司"}},
+                ],
+            },
+        ],
+    })
+    tender_l2 = _inflate_notice_spec({
+        "id": "ntc_01F5TENDL2000000000000002", "source_id": "china-tower-cg", "notice_type": "tender",
+        "title": "某通信光缆迁改项目标段2招标公告",
+        "published_at": "2026-12-01T02:00:00Z",
+        "lots": [{"lot_key": "2", "name": "标段2"}],
+    })
+    ml_cl = "pcl_f5_cand_multilot_no_dup"
+    raw_ml = [
+        *extract_award_lines(tender_l2, source_id="china-tower-cg", cluster_id=ml_cl),
+        *extract_award_lines(cand_ml, source_id="china-tower-cg", cluster_id=ml_cl),
+    ]
+    ml_red = ProjectLedgerReducer().reduce(ml_cl, [
+        notice_fact_to_ledger_record("ntc_01F5TENDL2000000000000002", "china-tower-cg", tender_l2, source_tier=2),
+        notice_fact_to_ledger_record("ntc_01F5CANDML000000000000001", "china-tower-cg", cand_ml, source_tier=2),
+    ])
+    res_ml = apply_reduced_project_to_award_lines(ml_red, raw_ml)
+    lead_cand_pairs = [
+        (r["fact_id"], r["lot_key_norm"], r["winner_name"])
+        for r in res_ml
+        if r["stage"] == "candidate" and r["is_lead"] and r["winner_name"]
+    ]
+    assert len(lead_cand_pairs) == len(set(lead_cand_pairs))
+    assert all(r["winner_role"] == "candidate" for r in res_ml if r["stage"] == "candidate" and r["winner_name"])
+
+    # 6. Multi-lot partial award (Lot A awarded, Lot B/C failed & reopened) stays stage='awarded' with has_open_lots=True
+    from miaoqia.domain_intelligence.application.projects import _build_project_body
+
+    part_t1 = _inflate_notice_spec({
+        "id": "ntc_01F5PARTT1000000000000001", "source_id": "yantai-ggzy", "notice_type": "tender",
+        "title": "某血站宣传品采购公开招标公告", "published_at": "2026-11-13T00:00:00Z",
+        "lots": [{"lot_key": "A", "name": "A包"}, {"lot_key": "C", "name": "C包"}],
+    })
+    part_aw = _inflate_notice_spec({
+        "id": "ntc_01F5PARTAW000000000000002", "source_id": "yantai-ggzy", "notice_type": "award",
+        "title": "某血站宣传品采购（A包）中标结果公告", "published_at": "2026-12-04T00:00:00Z",
+        "award_amount": "371000.00",
+        "lots": [{"lot_key": "1", "bid_results": [
+            {"stage": "award", "is_winner": True, "price_kind": "total", "price": "371000.00", "bidder": {"name_raw": "济南特美一刻信息科技有限公司"}},
+        ]}],
+    })
+    part_fl = _inflate_notice_spec({
+        "id": "ntc_01F5PARTFL000000000000003", "source_id": "yantai-ggzy", "notice_type": "failure",
+        "title": "某血站宣传品采购（B、C包）废标公告", "published_at": "2026-12-04T01:00:00Z",
+        "lots": [{"lot_key": "1"}],
+    })
+    part_t2 = _inflate_notice_spec({
+        "id": "ntc_01F5PARTT2000000000000004", "source_id": "yantai-ggzy", "notice_type": "tender",
+        "title": "某血站宣传品采购（B、C包）公开招标公告", "published_at": "2026-12-09T00:00:00Z",
+        "lots": [{"lot_key": "1", "budget": "1453000.00"}],
+    })
+    part_body = _build_project_body([part_t1, part_aw, part_fl, part_t2], "pp_01F5PARTIALOPEN0000000001")
+    assert part_body["stage"] == "awarded"
+    assert part_body.get("has_open_lots") is True
+    assert Decimal(part_body["award_amount"]["value"]) == Decimal("371000.00")
+
 
 
 

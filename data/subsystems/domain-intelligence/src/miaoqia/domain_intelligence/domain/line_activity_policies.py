@@ -57,10 +57,18 @@ class LineActivityContext:
         dt = parse_dt_utc(self.out[idx].get("published_at"))
         return dt.timestamp() if dt is not None else 0.0
 
+    def fact_is_single_unnumbered_lot(self, fid: str) -> bool:
+        idxs = self.by_fid.get(fid, ())
+        return bool(idxs) and all(
+            (lk := str(self.out[j].get("lot_key_norm") or "1").strip()) == "1" or lk.startswith("1::")
+            for j in idxs
+        )
+
     def resolved_row_lot_key(self, idx: int) -> str:
         cur_lk = str(self.out[idx].get("lot_key_norm") or "1").strip()
-        if (cur_lk == "1" or cur_lk.startswith("1::")) and self.reduced.cell_lot_keys:
-            mapped_lk = self.reduced.cell_lot_keys.get(str(self.out[idx]["fact_id"]))
+        fid = str(self.out[idx]["fact_id"])
+        if (cur_lk == "1" or cur_lk.startswith("1::")) and self.reduced.cell_lot_keys and self.fact_is_single_unnumbered_lot(fid):
+            mapped_lk = self.reduced.cell_lot_keys.get(fid)
             if mapped_lk:
                 return self.canonical_db_lot_key(mapped_lk)
         return self.canonical_db_lot_key(cur_lk)
@@ -288,9 +296,9 @@ class AwardedClusterActivityStrategy:
         return [i for i in ctx.by_fid.get(wl_fid, ()) if i not in ctx.activated_idxs and str(ctx.out[i].get("stage") or "") in ("award", "contract")]
 
     def _match_pass1_by_identity(self, ctx: LineActivityContext, cand_idxs: Sequence[int], parsed: tuple) -> int | None:
-        wl, _fid, _stg, _lkr, _lkd, _sc, wl_wk, wl_wn_norm, wl_pr, _fl, _am = parsed
+        wl, _fid, _stg, _lkr, wl_lk_db, _sc, wl_wk, wl_wn_norm, wl_pr, _fl, _am = parsed
         matched_idx: int | None = None
-        best_score = (-1, -1, -1, -1)
+        best_score = (-1, -1, -1, -1, -1, -999999)
         for i in cand_idxs:
             row = ctx.out[i]
             rwk = ctx.row_winner_key_fn(row, ctx.cluster_uscc_map)
@@ -301,10 +309,12 @@ class AwardedClusterActivityStrategy:
             )
             if name_match == 0:
                 continue
+            lot_match = 1 if str(row.get("lot_key_norm") or "1") == wl_lk_db else 0
             amt_match = self._score_amount_parity(ctx, row, wl_pr)
             lead_match = 1 if bool(row.get("is_lead")) == bool(wl.get("lead")) else 0
             csz_match = 1 if int(row.get("consortium_size") or 1) == int(wl.get("csz") or 1) else 0
-            sc = (name_match, lead_match, csz_match, amt_match)
+            rank_pref = -int(row.get("candidate_rank") or 999)
+            sc = (name_match, lot_match, lead_match, csz_match, amt_match, rank_pref)
             if sc > best_score:
                 best_score, matched_idx = sc, i
         return matched_idx
@@ -341,6 +351,17 @@ class AwardedClusterActivityStrategy:
         flk_key = (wl_fid, wl_lk_db, row_wk)
         if flk_key in used_winner_per_flk:
             return False
+        cur_lk = str(r.get("lot_key_norm") or "1")
+        row_stage = str(r.get("stage") or "")
+        if cur_lk != wl_lk_db and any(
+            j != matched_idx
+            and str(ctx.out[j].get("stage") or "") == row_stage
+            and str(ctx.out[j].get("lot_key_norm") or "1") == wl_lk_db
+            and bool(ctx.out[j].get("is_lead")) == bool(r.get("is_lead"))
+            and str(ctx.out[j].get("winner_name") or "") == str(r.get("winner_name") or "")
+            for j in ctx.by_fid.get(wl_fid, ())
+        ):
+            return False
         used_winner_per_flk.add(flk_key)
         ctx.activated_idxs.add(matched_idx)
         r["lot_key_norm"] = wl_lk_db
@@ -357,7 +378,9 @@ class AwardedClusterActivityStrategy:
             if "lead" in wl:
                 is_lead_val = bool(wl["lead"])
                 r["is_lead"] = is_lead_val
-                if csz_val >= 2 or str(r.get("winner_role") or "") not in ("supplier", "winner"):
+                if row_stage in ("award", "contract") and (
+                    csz_val >= 2 or str(r.get("winner_role") or "") not in ("supplier", "winner")
+                ):
                     r["winner_role"] = "winner" if is_lead_val else "consortium_member"
         ctx.active_cov_by_fid[wl_fid].append((frozenset(wl_lk_raw.split("+")), wl_lk_db))
         return True
@@ -834,8 +857,9 @@ class CanonicalLotKeyPropagationPolicy:
             if i in ctx.activated_idxs or ctx.out[i]["is_budget_active"]:
                 continue
             cur_lk = str(ctx.out[i].get("lot_key_norm") or "1").strip()
-            if cur_lk == "1" or cur_lk.startswith("1::"):
-                mapped_lk = ctx.reduced.cell_lot_keys.get(str(ctx.out[i]["fact_id"]))
+            fid = str(ctx.out[i]["fact_id"])
+            if (cur_lk == "1" or cur_lk.startswith("1::")) and ctx.fact_is_single_unnumbered_lot(fid):
+                mapped_lk = ctx.reduced.cell_lot_keys.get(fid)
                 if mapped_lk and mapped_lk != "1":
                     ctx.out[i]["lot_key_norm"] = mapped_lk
 

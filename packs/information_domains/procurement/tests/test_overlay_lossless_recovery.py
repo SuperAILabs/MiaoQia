@@ -688,3 +688,70 @@ def test_case_b_merges_awarded_items_from_winner_covered_duplicate_lot():
     }
     assert by_w["广西南宁启锐贸易有限公司"] == ["医用低温冰箱"]
     assert set(by_w["苏州澳德生物科技有限公司"]) == {"血液成分分离机", "医用冰箱"}
+
+
+def test_candidate_named_multilot_skips_summary_duplicate_overlay_lot():
+    cleaner = ProcurementEnrichmentCleaner()
+    composed = {
+        "notice_type": "candidate",
+        "lots": [
+            {
+                "lot_key": "超级电容",
+                "bid_results": [
+                    {
+                        "id": "bdr_c1",
+                        "rank": 1,
+                        "stage": "candidate",
+                        "bidder": {"name_raw": "南京灿能电力自动化股份有限公司"},
+                        "price": {"value": "765315.1", "currency": "CNY"},
+                    }
+                ],
+            },
+            {
+                "lot_key": "隔离变压器",
+                "bid_results": [
+                    {
+                        "id": "bdr_c2",
+                        "rank": 1,
+                        "stage": "candidate",
+                        "bidder": {"name_raw": "江苏金智科技股份有限公司"},
+                        "price": {"value": "331500", "currency": "CNY"},
+                    }
+                ],
+            },
+            {
+                "lot_key": "低压直流智能配电柜",
+                "bid_results": [
+                    {
+                        "id": "bdr_c3",
+                        "rank": 1,
+                        "stage": "candidate",
+                        "bidder": {"name_raw": "广东阿海珐电气设备制造有限公司"},
+                        "price": {"value": "178293", "currency": "CNY"},
+                    }
+                ],
+            },
+        ],
+    }
+    full_fact = {
+        "notice_type": "candidate",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "rank": 1,
+                        "stage": "candidate",
+                        "is_winner": False,
+                        "bidder": {"name_raw": "南京灿能电力自动化股份有限公司"},
+                        "consortium_members": [
+                            {"name_raw": "江苏金智科技股份有限公司"},
+                            {"name_raw": "广东阿海珐电气设备制造有限公司"},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    cleaner.apply_overlay(composed, {"full_notice_fact": full_fact})
+    assert [lt["lot_key"] for lt in composed["lots"]] == ["超级电容", "隔离变压器", "低压直流智能配电柜"]

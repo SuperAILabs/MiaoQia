@@ -954,4 +954,10 @@ func TestBatchF3AndF6CanonHelpers(t *testing.T) {
 	if got := ClassifyTitleSubjectCategories("某县森林防火视频监控设备采购项目"); slices.Contains(got, "water_conservancy_agriculture") {
 		t.Fatalf("forest fire video monitoring must not classify as water_conservancy_agriculture, got %v", got)
 	}
+	if !IsNonMedicalEquipmentNotice("某市博物馆藏品数字化采集及展陈设备采购项目") {
+		t.Fatalf("expected IsNonMedicalEquipmentNotice true for museum/heritage non-medical title")
+	}
+	if IsNonMedicalEquipmentNotice("某市医院临床医疗博物馆史料数字化与医用病床采购项目") {
+		t.Fatalf("expected IsNonMedicalEquipmentNotice false when explicit medical subject cue is present")
+	}
 }

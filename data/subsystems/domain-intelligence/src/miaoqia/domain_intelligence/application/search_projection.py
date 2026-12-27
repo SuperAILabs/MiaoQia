@@ -1320,6 +1320,8 @@ class Projection:
                                 text("""
                                     SELECT df.id AS fact_id, df.source_id, dv.content,
                                            cur.first_observed_at AS observed_at,
+                                           cur.published_at AS cur_published_at,
+                                           cur.published_at_source,
                                            k.source_tier
                                     FROM dom_facts df
                                     JOIN dom_fact_versions dv ON dv.fact_id = df.id AND dv.version = df.current_version
@@ -1329,18 +1331,25 @@ class Projection:
                                 """),
                                 {"fids": cl_fids},
                             ).mappings().all() if cl_fids else ()
-                            cl_ledger = [
-                                notice_fact_to_ledger_record(
-                                    str(cr["fact_id"]),
-                                    str(cr["source_id"] or ""),
-                                    cr["content"],
-                                    source_tier=int(cr.get("source_tier") or 3),
-                                    observed_at=cr.get("observed_at"),
+                            cl_ledger = []
+                            for cr in cl_content_rows:
+                                if not isinstance(cr.get("content"), dict) or str(cr["source_id"] or "") in unapproved_in_cl:
+                                    continue
+                                cr_fc = cr["content"]
+                                if cr.get("published_at_source") == "portal_list" and isinstance(cr.get("cur_published_at"), datetime):
+                                    cr_pdt = cr["cur_published_at"]
+                                    if cr_pdt.tzinfo is None:
+                                        cr_pdt = cr_pdt.replace(tzinfo=timezone.utc)
+                                    cr_fc = {**cr_fc, "_portal_published_at": cr_pdt.isoformat()}
+                                cl_ledger.append(
+                                    notice_fact_to_ledger_record(
+                                        str(cr["fact_id"]),
+                                        str(cr["source_id"] or ""),
+                                        cr_fc,
+                                        source_tier=int(cr.get("source_tier") or 3),
+                                        observed_at=cr.get("observed_at"),
+                                    )
                                 )
-                                for cr in cl_content_rows
-                                if isinstance(cr.get("content"), dict)
-                                and str(cr["source_id"] or "") not in unapproved_in_cl
-                            ]
                             cl_reduced = ProjectLedgerReducer().reduce(al_cid, cl_ledger)
                             resolved_cl = apply_reduced_project_to_award_lines(
                                 cl_reduced,

@@ -2691,7 +2691,17 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
             and any(lt.get("status") == "open" for lt in real_lots_for_stage)
         )
     )
-    reopened_retender = _active_retender_after_award_stage(ord_main, merged_lots=merged_lots) if has_later_tender else None
+    has_multilot_confirmed_award = (
+        reduced.stage in ("awarded", "contracted")
+        and not preserve_unpriced_partial
+        and len(reduced.atomic_basis) >= 2
+        and bool(reduced.active_winner_lines or reduced.award_cover)
+    )
+    reopened_retender = (
+        None
+        if has_multilot_confirmed_award
+        else (_active_retender_after_award_stage(ord_main, merged_lots=merged_lots) if has_later_tender else None)
+    )
     is_partial_subproject_cand = (
         stage == "candidate_published"
         and has_later_tender
@@ -2709,6 +2719,8 @@ def _build_project_body(members: list[dict], project_id: str, prev: dict | None 
             stage = reduced.stage
     if stage in ("awarded", "contracted") and reopened_retender in ("announced", "amended"):
         stage = reopened_retender
+    if stage in ("awarded", "contracted") and has_multilot_confirmed_award and not merged_lots and len(round_main) < len(ord_main):
+        merged_lots, _, _ = _collect_group_project_lots(ord_main, project_id, 0)
 
     chron = sorted(
         ordered,

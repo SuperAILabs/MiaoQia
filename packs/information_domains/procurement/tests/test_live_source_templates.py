@@ -274,3 +274,29 @@ def test_m2_attachment_only_notice_renders_metadata_and_empty_files_still_reject
     empty_raw = json.dumps({"data": {"noticeName": "无正文无附件公告", "context": "", "files": []}}).encode("utf-8")
     with pytest.raises(ValueError, match="announcement title or body missing"):
         m2.to_html(empty_raw)
+
+
+def test_m2_short_body_notice_preserves_json_envelope_metadata_and_region():
+    adapters = load_documents(PACKS)
+    m2 = adapters["m2-bid-list"]
+    short_body_raw = json.dumps({
+        "code": "200",
+        "msg": "成功",
+        "data": {
+            "tenderInfoId": "26079",
+            "noticeName": "多田套合-劳务分包工程-竞争性谈判",
+            "projectName": "衢江区多田套合农用地布局优化项目",
+            "tenderCode": "ZBRW-2026-000946",
+            "tenderCompanyName": "浙江省铁路建工集团有限公司",
+            "publishedAt": "2026-11-20 17:21:04",
+            "bidDeadlineTime": "2026-11-27 17:20:00",
+            "address": "浙江省衢州市衢江区",
+            "context": "<p>详见招标公告</p>",
+        },
+    }, ensure_ascii=False).encode("utf-8")
+    fact = _extract_single(m2.to_html(short_body_raw), "m2-bid-list")
+    assert fact["notice_type"] == "tender"
+    assert fact["title"]["value"] == "多田套合-劳务分包工程-竞争性谈判"
+    assert fact["project_code"]["value"] == "ZBRW-2026-000946"
+    assert fact["buyer"]["name_raw"] == "浙江省铁路建工集团有限公司"
+    assert fact["location"]["code"] == "330803"
