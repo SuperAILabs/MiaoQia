@@ -480,3 +480,54 @@ def test_consortium_slash_split_matches_lead_awarded_items():
     assert "lots.bid_results.awarded_items" in applied
     ai = composed["lots"][0]["bid_results"][0]["awarded_items"]
     assert ai[0]["name"]["value"] == "企业配套安防监控、水质监测设备"
+
+
+def test_lot_name_matched_awarded_items_rescue_for_same_winner_multilot():
+    cleaner = ProcurementEnrichmentCleaner()
+    composed = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "3.0T磁共振成像系统（uMR890）全保服务",
+                "name": {"value": "3.0T磁共振成像系统（uMR 890）全保服务"},
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "喜事利智融（上海）医疗科技有限公司"},
+                    }
+                ],
+            },
+            {
+                "lot_key": "多模态双导航医用血管造影X射线机（uAngio960）全保服务",
+                "name": {"value": "多模态双导航医用血管造影X射线机（uAngio 960）全保服务"},
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "喜事利智融（上海）医疗科技有限公司"},
+                    }
+                ],
+            },
+        ],
+    }
+    full_fact = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "喜事利智融（上海）医疗科技有限公司"},
+                        "awarded_items": [{"name": {"value": "3.0T磁共振成像系统（uMR890）全保服务"}}],
+                    }
+                ],
+            }
+        ],
+    }
+    applied, _ = cleaner.apply_overlay(composed, {"full_notice_fact": full_fact})
+    assert "lots.bid_results.awarded_items.lot_name_rescue" in applied
+    assert composed["lots"][0]["bid_results"][0]["awarded_items"][0]["name"]["value"] == "3.0T磁共振成像系统（uMR890）全保服务"
+    assert not composed["lots"][1]["bid_results"][0].get("awarded_items")

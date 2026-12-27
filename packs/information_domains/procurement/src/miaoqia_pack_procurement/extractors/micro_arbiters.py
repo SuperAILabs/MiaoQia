@@ -2979,6 +2979,55 @@ class ProcurementEnrichmentCleaner:
                         if cleaned_ai:
                             dbrs[0]["awarded_items"] = _merge_awarded_items_union([], cleaned_ai)
                             applied.append("lots.bid_results.awarded_items.cross_lot_rescue")
+                    # Lot-name-matched awarded_items rescue for multi-lot same-winner notices
+                    for olot in llm_lots:
+                        if not isinstance(olot, Mapping):
+                            continue
+                        for obr in olot.get("bid_results") or ():
+                            if not isinstance(obr, Mapping) or obr.get("is_winner") is not True or not isinstance(obr.get("bidder"), Mapping):
+                                continue
+                            o_ai = obr.get("awarded_items")
+                            if not isinstance(o_ai, list) or not o_ai:
+                                continue
+                            o_bn = clean_org_name(str(obr["bidder"].get("name_raw") or ""))
+                            if not o_bn:
+                                continue
+                            for ai in _clean_awarded_items_brands(o_ai):
+                                if not isinstance(ai, Mapping):
+                                    continue
+                                ai_raw = ai.get("name")
+                                ai_val = str(ai_raw.get("value") or "") if isinstance(ai_raw, Mapping) else str(ai_raw or "")
+                                ai_nk = _norm_sku_match_key(ai_val)
+                                if len(ai_nk) < 6:
+                                    continue
+                                matches: list[dict[str, Any]] = []
+                                for dlot in base_lots:
+                                    if not isinstance(dlot, Mapping):
+                                        continue
+                                    lk_nk = _norm_sku_match_key(str(dlot.get("lot_key") or ""))
+                                    ln_raw = dlot.get("name")
+                                    ln_val = str(ln_raw.get("value") or "") if isinstance(ln_raw, Mapping) else str(ln_raw or "")
+                                    ln_nk = _norm_sku_match_key(ln_val)
+                                    lot_hit = (
+                                        (len(lk_nk) >= 6 and (lk_nk == ai_nk or ai_nk in lk_nk or lk_nk in ai_nk))
+                                        or (len(ln_nk) >= 6 and (ln_nk == ai_nk or ai_nk in ln_nk or ln_nk in ai_nk))
+                                    )
+                                    if not lot_hit:
+                                        continue
+                                    for dbr in dlot.get("bid_results") or ():
+                                        if not isinstance(dbr, dict) or dbr.get("is_winner") is not True or not isinstance(dbr.get("bidder"), Mapping):
+                                            continue
+                                        d_raw = str(dbr["bidder"].get("name_raw") or "")
+                                        d_names = {clean_org_name(d_raw)}
+                                        d_parts = split_consortium_orgs(d_raw)
+                                        if len(d_parts) >= 2:
+                                            d_names.update(clean_org_name(p) for p in d_parts)
+                                        if o_bn in d_names:
+                                            matches.append(dbr)
+                                if len(matches) == 1:
+                                    m_ai = matches[0].setdefault("awarded_items", [])
+                                    if isinstance(m_ai, list) and self._merge_awarded_item_lists(m_ai, [ai]):
+                                        applied.append("lots.bid_results.awarded_items.lot_name_rescue")
         if blocked_tier_a:
             _bump_drop("intentional_tier_a_protected", len(set(blocked_tier_a)))
 

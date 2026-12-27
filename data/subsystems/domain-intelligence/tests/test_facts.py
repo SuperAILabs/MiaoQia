@@ -1392,3 +1392,34 @@ def test_accept_snapshot_allows_active_snapshot_ref_when_progress_ahead(plane):
         assert f1["id"]
 
 
+def test_materialize_allows_historical_revision_only_when_effective_head(plane):
+    """Content-addressed head rollback to an older exr_ must materialize as v3 when is_effective_head=True."""
+    _evd_db, dom_db, _pipeline, materializer, _dsns = plane
+    _deliver(plane, [CORPUS / "official-award-20261014"])
+    v1 = _facts(dom_db)[0]
+    ref_v1 = _events(_evd_db, "evidence.extraction.revised.v1")[0]["data"]["revision_ref"]
+    rev_v1 = materializer.extractions.revision(ref_v1)
+
+    # Write a newer v2 with modified price
+    changed = copy.deepcopy(list(rev_v1.facts))
+    changed[0]["lots"][0]["bid_results"][0]["price"]["value"] = "999999"
+    rev_v2 = dataclasses.replace(rev_v1, id="exr_" + "2" * 26, facts=tuple(changed), is_effective_head=False)
+    with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+        materializer.materialize(conn, rev_v2)
+    assert _facts(dom_db)[0]["version"] == 2
+    assert _facts(dom_db)[0]["lots"][0]["bid_results"][0]["price"]["value"] == "999999"
+
+    # Replaying rev_v1 with is_effective_head=False MUST be skipped (stale replay protection)
+    with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+        materializer.materialize(conn, dataclasses.replace(rev_v1, is_effective_head=False))
+    assert _facts(dom_db)[0]["version"] == 2
+
+    # Replaying rev_v1 with is_effective_head=True MUST materialize v3 restoring original clean price
+    with reqctx.use(reqctx.service("domain-intelligence")), dom_db.tx() as conn:
+        materializer.materialize(conn, dataclasses.replace(rev_v1, is_effective_head=True))
+    v3 = _facts(dom_db)[0]
+    assert v3["id"] == v1["id"]
+    assert v3["version"] == 3
+    assert v3["lots"][0]["bid_results"][0]["price"]["value"] == v1["lots"][0]["bid_results"][0]["price"]["value"]
+
+

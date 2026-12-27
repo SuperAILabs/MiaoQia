@@ -6315,13 +6315,19 @@ def _check_law14_overlay_dom_parity(
                 continue
             ovl_lots = _valid_lot_list(fn.get("lots"), ovl_nt)
             dom_lots = [lt for lt in (dom_content.get("lots") or ()) if isinstance(lt, dict)]
-            if len(ovl_lots) >= 2 and len(dom_lots) < len(ovl_lots):
+            ovl_w = _valid_winners(ovl_lots, include_members=False) if dom_nt == "award" else set()
+            dom_w = _valid_winners(dom_lots, include_members=True) if dom_nt == "award" else set()
+            all_aw_winners_covered = (
+                dom_nt == "award"
+                and bool(ovl_w)
+                and all(_winner_covered(ow, dom_w) for ow in ovl_w)
+                and not any(lt.get("ending") for lt in ovl_lots)
+            )
+            if len(ovl_lots) >= 2 and len(dom_lots) < len(ovl_lots) and not all_aw_winners_covered:
                 multilot_drops += 1
                 if len(samples) < 10:
                     samples.append({"kind": "multilot_drop", "fact_id": fid, "nt": dom_nt, "ovl_lots": len(ovl_lots), "dom_lots": len(dom_lots)})
             if dom_nt == "award":
-                ovl_w = _valid_winners(ovl_lots, include_members=False)
-                dom_w = _valid_winners(dom_lots, include_members=True)
                 ovl_ai_names, ovl_ups = _sku_items(
                     ovl_lots,
                     winners_only=True,

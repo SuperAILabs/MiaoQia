@@ -355,11 +355,16 @@ class Materializer:
             fact_id, version, prev = (row[0], row[1], row[2]) if row else (ids.new(prefix), 0, None)
             if prev is not None and prev["revision_ref"] == revision.id:
                 continue                                   # 同一修订已物化
-            if conn.execute(text("SELECT 1 FROM dom_fact_versions WHERE fact_id = :f AND revision_ref = :r"),
-                            {"f": fact_id, "r": revision.id}).first():
-                continue
-            if object_type == "tendering.notice" and enrichment_revision_applied(conn, fact_id, revision.id):
-                continue
+            derivation_key = "base"
+            if not revision.is_effective_head:
+                if conn.execute(text("SELECT 1 FROM dom_fact_versions WHERE fact_id = :f AND revision_ref = :r"),
+                                {"f": fact_id, "r": revision.id}).first():
+                    continue
+                if object_type == "tendering.notice" and enrichment_revision_applied(conn, fact_id, revision.id):
+                    continue
+            elif conn.execute(text("SELECT 1 FROM dom_fact_versions WHERE fact_id = :f AND revision_ref = :r AND derivation_key = 'base'"),
+                              {"f": fact_id, "r": revision.id}).first():
+                derivation_key = f"base:restore:v{version + 1}"
             fact = stabilize_result_ids(prev, copy.deepcopy(extracted))
             if object_type == "tendering.notice":
                 core_fact, enrichments, e_hash = split_search_enrichments(fact)
@@ -376,7 +381,7 @@ class Materializer:
             full = write_version(conn, revision, core_fact, fact_id=fact_id, version=version, prev=prev_cmp,
                                  object_type=object_type, model=model, schema_version=schema_version,
                                  source_id=revision.source_id, source_key=revision.source_key, ordinal=ordinal,
-                                 force_write=was_retracted)
+                                 derivation_key=derivation_key, force_write=was_retracted)
             if full is not None:
                 conn.execute(text("DELETE FROM dom_fact_retractions WHERE fact_id = :f"), {"f": fact_id})
                 if object_type == "tendering.notice":

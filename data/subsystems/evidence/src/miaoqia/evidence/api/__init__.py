@@ -30,6 +30,7 @@ class Revision:
     facts: tuple[dict, ...]
     snapshot_seq: int = 0
     published_on: date | None = None
+    is_effective_head: bool = False
 
 
 @runtime_checkable
