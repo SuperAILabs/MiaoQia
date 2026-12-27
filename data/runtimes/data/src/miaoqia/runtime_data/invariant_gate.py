@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter
+import dataclasses
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -6047,7 +6048,7 @@ def check_conservation_laws(
     if multi_win_orgs and allowed_srcs_law13:
         from miaoqia.domain_intelligence.application.queries import Queries as _DomQueries
         dom_q = _DomQueries(dom_db)
-        with reqctx.use(reqctx.service("mq-invariant-gate")):
+        with reqctx.use(dataclasses.replace(reqctx.service("mq-invariant-gate"), purpose="quality-gate")):
             for mw_row in multi_win_orgs:
                 oid = str(mw_row["winner_org_id"])
                 exp_solo = float(mw_row["expected_solo_cny"])
@@ -6132,6 +6133,33 @@ def _check_law14_overlay_dom_parity(
             seen_k.add(lk)
             out.append(lt)
         return out
+
+    def _norm_sku_name(ai: Any) -> str:
+        if not isinstance(ai, dict):
+            return ""
+        raw = ai.get("name")
+        val = raw.get("value") if isinstance(raw, dict) else raw
+        if not isinstance(val, str):
+            return ""
+        return "".join(ch.lower() for ch in val if ch.isalnum() or "\u4e00" <= ch <= "\u9fff")
+
+    def _sku_names(lots: list[dict], *, winners_only: bool) -> set[str]:
+        names: set[str] = set()
+        for lt in lots:
+            for br in lt.get("bid_results") or ():
+                if not isinstance(br, dict):
+                    continue
+                if winners_only and (
+                    br.get("is_winner") is not True
+                    or br.get("stage") != "award"
+                    or br.get("result_kind") == "framework_shortlist"
+                ):
+                    continue
+                for ai in br.get("awarded_items") or ():
+                    nm = _norm_sku_name(ai)
+                    if nm:
+                        names.add(nm)
+        return names
 
     def _valid_winners(lots: list[dict], *, include_members: bool) -> set[str]:
         out: set[str] = set()
@@ -6226,22 +6254,18 @@ def _check_law14_overlay_dom_parity(
                 if len(samples) < 10:
                     samples.append({"kind": "multilot_drop", "fact_id": fid, "nt": dom_nt, "ovl_lots": len(ovl_lots), "dom_lots": len(dom_lots)})
             if dom_nt == "award":
-                ovl_ai = sum(
-                    len(br.get("awarded_items") or ())
-                    for lt in ovl_lots
-                    for br in (lt.get("bid_results") or ())
-                    if isinstance(br, dict) and br.get("is_winner") is True and br.get("stage") == "award" and br.get("result_kind") != "framework_shortlist"
+                ovl_ai_names = _sku_names(ovl_lots, winners_only=True)
+                dom_ai_names = _sku_names(dom_lots, winners_only=False)
+                missing_ai = sorted(
+                    on
+                    for on in ovl_ai_names
+                    if on not in dom_ai_names
+                    and not any((len(dn) >= 4 and dn in on) or (len(on) >= 4 and on in dn) for dn in dom_ai_names)
                 )
-                dom_ai = sum(
-                    len(br.get("awarded_items") or ())
-                    for lt in dom_lots
-                    for br in (lt.get("bid_results") or ())
-                    if isinstance(br, dict)
-                )
-                if ovl_ai > dom_ai:
+                if missing_ai:
                     awarded_item_drops += 1
                     if len(samples) < 10:
-                        samples.append({"kind": "awarded_items_drop", "fact_id": fid, "ovl_ai": ovl_ai, "dom_ai": dom_ai})
+                        samples.append({"kind": "awarded_items_drop", "fact_id": fid, "ovl_ai": len(ovl_ai_names), "dom_ai": len(dom_ai_names), "missing": missing_ai[:5]})
                 ovl_w = _valid_winners(ovl_lots, include_members=False)
                 dom_w = _valid_winners(dom_lots, include_members=True)
                 winner_missing = False
@@ -6340,7 +6364,7 @@ def run_invariant_gate(
     gateway_ssl = build_ssl_context(gateway_ca)
 
     try:
-        with reqctx.use(reqctx.service("mq-invariant-gate")):
+        with reqctx.use(dataclasses.replace(reqctx.service("mq-invariant-gate"), purpose="quality-gate")):
             _active, staged_sources = load_source_catalog_sets(packs_dir)
             revoked_sources: set[str] = set()
             if acq_db is not None:
@@ -6601,7 +6625,7 @@ def main(argv: list[str] | None = None) -> int:
         laws_evd_db = open_pg_database(args.evd_dsn) if args.evd_dsn else None
         laws_acq_db = open_pg_database(args.acq_dsn) if args.acq_dsn else None
         try:
-            with reqctx.use(reqctx.service("mq-invariant-gate")):
+            with reqctx.use(dataclasses.replace(reqctx.service("mq-invariant-gate"), purpose="quality-gate")):
                 _active, staged_sources = load_source_catalog_sets(args.packs)
                 revoked_sources: set[str] = set()
                 if laws_acq_db is not None:
