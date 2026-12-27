@@ -553,7 +553,15 @@ def _merge_continuation_raw_candidate(primary_raw: dict[str, Any], chunk_raw: Ma
         return (it.get("name_quote"), it.get("model_required_quote"), it.get("spec_quote"))
 
     def _aw_item_key(it: Mapping[str, Any]) -> tuple[Any, ...]:
-        return (it.get("name_quote"), it.get("brand_quote"), it.get("model_quote"), it.get("total_price_quote"))
+        return (
+            it.get("name_quote"),
+            it.get("brand_quote"),
+            it.get("model_quote"),
+            it.get("spec_quote"),
+            it.get("quantity_quote"),
+            it.get("unit_price_quote"),
+            it.get("total_price_quote"),
+        )
 
     for clot in chunk_raw.get("lots") or ():
         if not isinstance(clot, Mapping):
@@ -604,7 +612,19 @@ def _merge_continuation_raw_candidate(primary_raw: dict[str, Any], chunk_raw: Ma
     merged["lots"] = lots
 
     chunk_citems = chunk_raw.get("contract_items")
-    if isinstance(chunk_citems, list) and chunk_citems and isinstance(merged.get("contract"), dict):
+    if isinstance(chunk_citems, list) and chunk_citems:
+        if not isinstance(merged.get("contract"), dict):
+            merged["contract"] = {
+                "supplier_quote": None,
+                "supplier_uscc_quote": None,
+                "amount_quote": None,
+                "signed_at_quote": None,
+                "term_start_quote": None,
+                "term_end_quote": None,
+                "code_quote": None,
+                "name_quote": None,
+                "items": [],
+            }
         dst_citems = list(merged["contract"].get("items") or [])
         _merge_list_dedup(dst_citems, chunk_citems, _aw_item_key)
         merged["contract"]["items"] = dst_citems
@@ -3783,6 +3803,8 @@ class ProcurementEnrichmentCleaner:
         doc: Document,
         rule_fact: Mapping[str, Any],
         proposer: Any,
+        *,
+        stop_event: Any = None,
     ) -> dict[str, Any]:
         """Run one micro-arbiter strictly outside PG transactions and verify outputs verbatim."""
         cont_digests: list[str] = []
@@ -3866,6 +3888,9 @@ class ProcurementEnrichmentCleaner:
         total_latency_ms = int(latency_ms or 0)
         if cont_digests and raw_candidate.get("is_procurement_notice", True) is not False:
             for c_idx, cdig in enumerate(cont_digests, start=1):
+                if stop_event is not None and stop_event.is_set():
+                    cont_repairs.append(f"continuation_chunk_{c_idx}_cancelled")
+                    break
                 c_wrapped = f"<untrusted_document>\n{cdig}\n</untrusted_document>"
                 c_parsed, c_usage, c_lat, c_err = proposer.stream_structured(
                     instructions=_TABLE_CONTINUATION_INSTRUCTIONS,

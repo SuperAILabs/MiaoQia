@@ -1137,7 +1137,9 @@
           ]
         },
         "context_model_prefixes": {},
-        "exclude_patterns": [],
+        "exclude_patterns": [
+          "新华(?:三|医院|区|路|街|道|镇|乡|县|市|书店|社|网|学院|小学|中学|大学)"
+        ],
         "model_prefixes": [],
         "owner_orgs": [
           "山东新华医疗器械股份有限公司"
@@ -3241,7 +3243,9 @@
           ]
         },
         "context_model_prefixes": {},
-        "exclude_patterns": [],
+        "exclude_patterns": [
+          "翔宇(?:县|市|区|镇|乡|路|街|医院|学校|中学|小学|大厦|广场)"
+        ],
         "model_prefixes": [],
         "owner_orgs": [
           "河南翔宇医疗设备股份有限公司"
@@ -3368,11 +3372,16 @@
       },
       {
         "aliases": [
-          "山外山",
-          "重庆山外山"
+          "山外山血液净化",
+          "重庆山外山血液净化"
         ],
         "canonical": "山外山",
-        "context_aliases": {},
+        "context_aliases": {
+          "medical": [
+            "山外山",
+            "重庆山外山"
+          ]
+        },
         "context_model_prefixes": {},
         "exclude_patterns": [],
         "model_prefixes": [],
@@ -3380,8 +3389,8 @@
           "重庆山外山血液净化技术股份有限公司"
         ],
         "strong_text_aliases": [
-          "山外山",
-          "重庆山外山"
+          "山外山血液净化",
+          "重庆山外山血液净化"
         ]
       },
       {

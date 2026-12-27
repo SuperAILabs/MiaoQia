@@ -241,6 +241,7 @@ tier_a_brands:
     strong_text_aliases: [新华医疗, 山东新华, 山东新华医疗, SHINVA, Shinva]
     context_aliases:
       medical: [新华]
+    exclude_patterns: ["新华(?:三|医院|区|路|街|道|镇|乡|县|市|书店|社|网|学院|小学|中学|大学)"]
     owner_orgs: [山东新华医疗器械股份有限公司]
   - canonical: 美敦力
     aliases: [美敦力, Medtronic]
@@ -648,6 +649,7 @@ tier_a_brands:
     strong_text_aliases: [翔宇医疗]
     context_aliases:
       medical: [翔宇]
+    exclude_patterns: ["翔宇(?:县|市|区|镇|乡|路|街|医院|学校|中学|小学|大厦|广场)"]
     owner_orgs: [河南翔宇医疗设备股份有限公司]
   - canonical: 欧谱曼迪
     aliases: [欧谱曼迪, OptoMedic, OPTOMEDIC]
@@ -676,8 +678,10 @@ tier_a_brands:
     strong_text_aliases: [麦科田, Medcaptain]
     owner_orgs: [深圳麦科田生物医疗技术股份有限公司]
   - canonical: 山外山
-    aliases: [山外山, 重庆山外山]
-    strong_text_aliases: [山外山, 重庆山外山]
+    aliases: [山外山血液净化, 重庆山外山血液净化]
+    strong_text_aliases: [山外山血液净化, 重庆山外山血液净化]
+    context_aliases:
+      medical: [山外山, 重庆山外山]
     owner_orgs: [重庆山外山血液净化技术股份有限公司]
   - canonical: 图湃
     aliases: [图湃, 图湃医疗, TowardPi]

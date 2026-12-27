@@ -823,19 +823,88 @@ def test_phase2_anti_truncation_slices_continuation_merge_and_schema():
             )
 
     cleaner = ProcurementEnrichmentCleaner()
+    from miaoqia.evidence.application.overlay_composer import _GroupMirrorProposer
+
+    # Wrap mock proposer inside the REAL _GroupMirrorProposer to verify P0-1 cache keying + mirror replay
+    group_prop = _GroupMirrorProposer(_MockSliceProposer())
+    group_prop.set_current_kind("full_notice_enrichment")
     res = cleaner.arbitrate_micro(
         "full_notice_enrichment",
         doc_260,
         {"notice_type": "award"},
-        _MockSliceProposer(),
+        group_prop,
     )
     assert res["status"] == "ok"
     assert res["prompt_ver"] == "full-notice@3.1.0"
+    assert group_prop.had_live_call is True
     assert calls == ["ProcurementExtractionCandidate", "TableContinuationCandidate"]
     assert res["usage"] == {"input_tokens": 1400, "output_tokens": 300, "reasoning_tokens": 70}
     assert res["latency_ms"] == 200
     lot_keys = [lt["lot_key"] for lt in res["overlay_facts"]["full_notice_fact"]["lots"]]
     assert "包1" in lot_keys and "包259" in lot_keys
+
+    # Mirror replay hits cache for BOTH primary & continuation slices (0 extra inner calls, had_live_call=False)
+    group_prop.set_current_kind("full_notice_enrichment")
+    res_mirror = cleaner.arbitrate_micro(
+        "full_notice_enrichment",
+        doc_260,
+        {"notice_type": "award"},
+        group_prop,
+    )
+    assert res_mirror["status"] == "ok"
+    assert group_prop.had_live_call is False
+    assert calls == ["ProcurementExtractionCandidate", "TableContinuationCandidate"]
+    assert res_mirror["usage"] == {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0}
+
+    # P1-1: _merge_continuation_raw_candidate keeps unit-price-only distinct items and initializes missing contract
+    from miaoqia_pack_procurement.extractors.micro_arbiters import _merge_continuation_raw_candidate
+
+    merged_c = _merge_continuation_raw_candidate(
+        {"notice_type": "contract", "contract": None, "lots": []},
+        {
+            "lots": [],
+            "contract_items": [
+                {"name_quote": "导管", "brand_quote": "A", "model_quote": "M1", "spec_quote": "S1", "quantity_quote": "10", "unit_price_quote": "100元", "total_price_quote": None},
+                {"name_quote": "导管", "brand_quote": "A", "model_quote": "M1", "spec_quote": "S2", "quantity_quote": "10", "unit_price_quote": "120元", "total_price_quote": None},
+            ],
+        },
+    )
+    assert isinstance(merged_c["contract"], dict)
+    assert len(merged_c["contract"]["items"]) == 2
+
+    # P1-2: stop_event cancels continuation slices cleanly without dropping primary pass
+    import threading
+
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+    cancel_calls: list[str] = []
+
+    class _CancelCheckProposer:
+        model = "gpt-6.1-terra"
+
+        def stream_structured(self, *, instructions, input_text, text_format, reasoning_effort=None):
+            cancel_calls.append(text_format.__name__)
+            return (
+                {
+                    "is_procurement_notice": True,
+                    "notice_type": "award",
+                    "title_quote": "大型集采260包中标结果公告",
+                    "lots": [],
+                },
+                {"input_tokens": 100, "output_tokens": 20, "reasoning_tokens": 5},
+                10,
+                None,
+            )
+
+    res_cancel = cleaner.arbitrate_micro(
+        "full_notice_enrichment",
+        doc_260,
+        {"notice_type": "award"},
+        _CancelCheckProposer(),
+        stop_event=cancel_ev,
+    )
+    assert cancel_calls == ["ProcurementExtractionCandidate"]
+    assert any("cancelled" in r for r in res_cancel["invariant_repairs"])
 
     # 5. Phase 1 carryover: ASCII-comma glued buyer is flagged corrupt
     assert _is_corrupt_rule_org_name("山东金城建设有限公司,中建八局第二建设有限公司,烟台兴路建设工程有限责任公司") is True

@@ -883,6 +883,13 @@ def test_phase2_tier_a_brand_expansion_and_noise_hygiene():
     assert canon.classify_brand("新华", is_medical=True).canonical == "新华医疗"
     assert canon.classify_brand("新华", is_medical=False).tier == "C"
     assert "新华医疗" not in canon.extract_brands_from_text("新华路排水改造工程招标公告", is_medical=False)
+    assert "新华医疗" not in canon.extract_brands_from_text("上海交通大学医学院附属新华医院CT设备采购招标公告", is_medical=True)
+    assert "新华医疗" not in canon.extract_brands_from_text("河北沧州新华区医院采购公告", is_medical=True)
+    assert canon.extract_brands_from_text("某某医院新华三交换机采购", is_medical=True) == ["新华三"]
+    assert "翔宇医疗" not in canon.extract_brands_from_text("翔宇县人民医院医疗设备采购", is_medical=True)
+    assert "山外山" not in canon.extract_brands_from_text("重庆山外山建设工程项目", is_medical=False)
+    assert canon.classify_brand("山外山", is_medical=True).canonical == "山外山"
+    assert canon.classify_brand("山外山", is_medical=False).canonical == "山外山"
     for raw, expected in (
         ("希沃", "希沃"),
         ("seewo", "希沃"),
@@ -894,7 +901,6 @@ def test_phase2_tier_a_brand_expansion_and_noise_hygiene():
         ("爱尔康", "爱尔康"),
         ("Alcon", "爱尔康"),
         ("麦科田", "麦科田"),
-        ("山外山", "山外山"),
         ("图湃", "图湃"),
         ("格之格", "格之格"),
         ("科密", "科密"),

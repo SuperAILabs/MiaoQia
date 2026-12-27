@@ -108,6 +108,8 @@ class PackEnrichmentCleanerPort(Protocol):
         doc: Document,
         rule_fact: Mapping[str, Any],
         proposer: StructuredLLMProposerPort,
+        *,
+        stop_event: Any = None,
     ) -> dict[str, Any]:
         ...
 

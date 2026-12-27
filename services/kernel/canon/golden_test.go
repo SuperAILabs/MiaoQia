@@ -960,4 +960,22 @@ func TestBatchF3AndF6CanonHelpers(t *testing.T) {
 	if IsNonMedicalEquipmentNotice("某市医院临床医疗博物馆史料数字化与医用病床采购项目") {
 		t.Fatalf("expected IsNonMedicalEquipmentNotice false when explicit medical subject cue is present")
 	}
+	// Phase 2 P0-2 brand collision guards
+	for _, neg := range []struct {
+		text    string
+		medical bool
+		blocked string
+	}{
+		{"上海交通大学医学院附属新华医院CT设备采购招标公告", true, "新华医疗"},
+		{"河北沧州新华区医院采购公告", true, "新华医疗"},
+		{"翔宇县人民医院医疗设备采购", true, "翔宇医疗"},
+		{"重庆山外山建设工程项目", false, "山外山"},
+	} {
+		if got := ExtractBrandsFromText(neg.text, false, neg.medical); slices.Contains(got, neg.blocked) {
+			t.Fatalf("ExtractBrandsFromText(%q, medical=%v) = %v, must not contain %q", neg.text, neg.medical, got, neg.blocked)
+		}
+	}
+	if got := ExtractBrandsFromText("某某医院新华三交换机采购", false, true); !slices.Equal(got, []string{"新华三"}) {
+		t.Fatalf("h3c hospital extract = %v, want [新华三]", got)
+	}
 }

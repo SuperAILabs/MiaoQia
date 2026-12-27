@@ -797,15 +797,16 @@ class _GroupMirrorProposer:
     def __init__(self, inner: StructuredLLMProposerPort) -> None:
         self._inner = inner
         self.model = getattr(inner, "model", "unknown")
-        self._cache: dict[tuple[str, str], Any] = {}
+        self._cache: dict[tuple[str, str, str, str], Any] = {}
         self._current_kind: str = ""
-        self.last_hit: bool = False
+        self.had_live_call: bool = False
 
     def set_current_kind(self, kind: str) -> None:
         self._current_kind = kind
+        self.had_live_call = False
 
     def has_cached(self, kind: str) -> bool:
-        return any(k == kind for (k, _) in self._cache)
+        return any(k == kind for (k, _, _, _) in self._cache)
 
     def stream_structured(
         self,
@@ -815,16 +816,17 @@ class _GroupMirrorProposer:
         text_format: type[Any],
         reasoning_effort: str | None = None,
     ) -> tuple[Any | None, dict[str, int], int, str | None]:
-        cache_key = (self._current_kind, str(reasoning_effort or ""))
+        fmt_name = getattr(text_format, "__name__", str(text_format))
+        in_sha = hashlib.sha256((input_text or "").encode("utf-8")).hexdigest()
+        cache_key = (self._current_kind, str(reasoning_effort or ""), fmt_name, in_sha)
         if cache_key in self._cache:
-            self.last_hit = True
             return (
                 self._cache[cache_key],
                 {"input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
                 0,
                 None,
             )
-        self.last_hit = False
+        self.had_live_call = True
         parsed, usage, latency_ms, err = self._inner.stream_structured(
             instructions=instructions,
             input_text=input_text,
@@ -1252,6 +1254,7 @@ def run_micro_arbitration_v3(
                         cached_prop["raw_candidate_json"],
                         model=cached_prop["model"],
                         reasoning_effort=cached_prop["reasoning_effort"],
+                        prompt_ver=pver,
                     )
                     out["proposal_id"] = cached_prop["proposal_id"]
                     out["_overwrite_proposal"] = False
@@ -1262,11 +1265,32 @@ def run_micro_arbitration_v3(
                 skip_budget = is_mirror and group_proposer.has_cached(kind)
                 reservation_id: str | None = None
                 if not dry_run and daily_token_budget is not None and not skip_budget:
-                    est_tokens = (
-                        int(reserve_tokens_per_call)
-                        if reserve_tokens_per_call is not None
-                        else int(cleaner_port.estimated_tokens_for_kind(kind))
-                    )
+                    if reserve_tokens_per_call is not None:
+                        est_tokens = int(reserve_tokens_per_call)
+                    else:
+                        base_est = int(cleaner_port.estimated_tokens_for_kind(kind))
+                        if kind == "full_notice_enrichment":
+                            max_tbl_rows = max(
+                                (len(b.get("rows") or ()) for b in doc.blocks if isinstance(b, Mapping) and b.get("kind") == "table"),
+                                default=0,
+                            )
+                            total_doc_chars = sum(
+                                len(str(b.get("text") or "")) if b.get("kind") != "table" else sum(
+                                    len(str(c.get("text") or "")) for r in (b.get("rows") or ()) if isinstance(r, list) for c in r if isinstance(c, Mapping)
+                                )
+                                for b in doc.blocks
+                                if isinstance(b, Mapping)
+                            )
+                            if max_tbl_rows > 200 or total_doc_chars > 48_000:
+                                extra_chunks = max(
+                                    (max_tbl_rows - 200 + 99) // 100 if max_tbl_rows > 200 else 0,
+                                    (total_doc_chars - 48_000 + 27_999) // 28_000 if total_doc_chars > 48_000 else 0,
+                                )
+                                est_tokens = base_est * min(7, 1 + max(1, extra_chunks))
+                            else:
+                                est_tokens = base_est
+                        else:
+                            est_tokens = base_est
                     with database.tx() as conn:
                         reservation_id, _ = reserve_daily_budget(
                             conn,
@@ -1282,9 +1306,9 @@ def run_micro_arbitration_v3(
                         stop_event.set()
                         break
                 group_proposer.set_current_kind(kind)
-                out = cleaner_port.arbitrate_micro(kind, doc, rule_fact, group_proposer)
+                out = cleaner_port.arbitrate_micro(kind, doc, rule_fact, group_proposer, stop_event=stop_event)
                 out["_overwrite_proposal"] = force_refresh_kind
-                cache_hit = bool(group_proposer.last_hit)
+                cache_hit = not bool(group_proposer.had_live_call)
                 if not cache_hit:
                     all_cache_hits = False
                     if out.get("status") in ("ok", "error"):
