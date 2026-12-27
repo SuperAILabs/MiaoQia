@@ -6083,52 +6083,31 @@ def _check_law14_overlay_dom_parity(
     *,
     excluded_sources: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    """LAW-14: Active full_notice_enrichment overlays materialized losslessly into DOM (zero stale heads/drops)."""
+    """LAW-14: Active full_notice_enrichment overlays materialized losslessly into DOM (zero stale heads/drops).
+
+    Streams in 1,000-snapshot batches so peak RSS stays bounded even on large corpora.
+    """
     from miaoqia.sdk.canon import clean_org_name, is_valid_org
     from miaoqia.sdk.fingerprint import is_footnote_or_junk_lot_key
 
     excl = sorted(str(s) for s in excluded_sources if s)
     with evd_db.tx() as econn:
         econn.execute(text("SET TRANSACTION READ ONLY"))
-        ovl_rows = econn.execute(
-            text("""
-                SELECT o.snapshot_id, o.overlay_facts, h.effective_revision_id, er.extractor
-                FROM public.evd_enrichment_overlays o
-                LEFT JOIN public.evd_snapshot_heads h ON h.snapshot_id = o.snapshot_id
-                LEFT JOIN public.evd_extraction_revisions er ON er.id = h.effective_revision_id
-                WHERE o.micro_schema_kind = 'full_notice_enrichment'
-                  AND o.status = 'active'
-            """)
-        ).all()
+        snap_ids = [
+            str(r[0])
+            for r in econn.execute(
+                text("""
+                    SELECT DISTINCT o.snapshot_id
+                    FROM public.evd_enrichment_overlays o
+                    WHERE o.micro_schema_kind = 'full_notice_enrichment'
+                      AND o.status = 'active'
+                    ORDER BY o.snapshot_id
+                """)
+            ).all()
+        ]
 
-    snap_ids = [str(r[0]) for r in ovl_rows]
-    dom_map: dict[str, tuple[str, str, dict, str]] = {}
-    if snap_ids:
-        with dom_db.tx() as dconn:
-            dconn.execute(text("SET TRANSACTION READ ONLY"))
-            for i in range(0, len(snap_ids), 2000):
-                batch = snap_ids[i : i + 2000]
-                rows = dconn.execute(
-                    text("""
-                        SELECT v.snapshot_ref, df.id, v.revision_ref, COALESCE(e.revision_ref, ''), v.content
-                        FROM dom_fact_versions v
-                        JOIN dom_facts df ON df.id = v.fact_id AND df.current_version = v.version
-                        LEFT JOIN dom_notice_search_enrichments e ON e.fact_id = df.id
-                        WHERE v.snapshot_ref = ANY(:sids)
-                          AND df.info_domain = 'INF-PROC'
-                          AND df.object_type = 'tendering.notice'
-                          AND df.source_key NOT LIKE 'boq:%'
-                          AND NOT (df.source_id = ANY(:excl))
-                          AND NOT EXISTS (
-                              SELECT 1 FROM dom_fact_retractions fr
-                              WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
-                          )
-                    """),
-                    {"sids": batch, "excl": excl},
-                ).all()
-                for sref, fid, drev, erev, content in rows:
-                    dom_map[str(sref)] = (str(fid), str(drev or ""), content if isinstance(content, dict) else {}, str(erev or ""))
-
+    overlays_checked = 0
+    matched_active_dom = 0
     stale_heads = 0
     multilot_drops = 0
     awarded_item_drops = 0
@@ -6177,80 +6156,124 @@ def _check_law14_overlay_dom_parity(
                                 out.add(clean_org_name(mn) or mn)
         return out
 
-    for snap_id, ovl_raw, head_eff_rev, head_ext in ovl_rows:
-        sid = str(snap_id)
-        drow = dom_map.get(sid)
-        if drow is None:
-            continue
-        fid, dom_rev, dom_content, enrich_rev = drow
-        heff = str(head_eff_rev or "")
-        hext = str(head_ext or "")
-        if not heff or not hext.startswith("proc.overlay-v3.") or (heff != dom_rev and heff != enrich_rev):
-            stale_heads += 1
-            if len(samples) < 10:
-                samples.append({"kind": "stale_head", "fact_id": fid, "snapshot_id": sid, "head_ext": hext, "head_rev": heff, "dom_rev": dom_rev})
-        ovl_dict = ovl_raw if isinstance(ovl_raw, dict) else {}
-        fn = ovl_dict.get("full_notice_fact") if isinstance(ovl_dict.get("full_notice_fact"), dict) else ovl_dict
-        if not isinstance(fn, dict):
-            continue
-        ovl_nt = str(fn.get("notice_type") or "")
-        dom_nt = str(dom_content.get("notice_type") or "")
-        if not ovl_nt or ovl_nt != dom_nt:
-            continue
-        ovl_lots = _valid_lot_list(fn.get("lots"), ovl_nt)
-        dom_lots = [lt for lt in (dom_content.get("lots") or ()) if isinstance(lt, dict)]
-        if len(ovl_lots) >= 2 and len(dom_lots) < len(ovl_lots):
-            multilot_drops += 1
-            if len(samples) < 10:
-                samples.append({"kind": "multilot_drop", "fact_id": fid, "nt": dom_nt, "ovl_lots": len(ovl_lots), "dom_lots": len(dom_lots)})
-        if dom_nt == "award":
-            ovl_ai = sum(
-                len(br.get("awarded_items") or ())
-                for lt in ovl_lots
-                for br in (lt.get("bid_results") or ())
-                if isinstance(br, dict) and br.get("is_winner") is True and br.get("stage") == "award" and br.get("result_kind") != "framework_shortlist"
-            )
-            dom_ai = sum(
-                len(br.get("awarded_items") or ())
-                for lt in dom_lots
-                for br in (lt.get("bid_results") or ())
-                if isinstance(br, dict)
-            )
-            if ovl_ai > dom_ai:
-                awarded_item_drops += 1
+    for i in range(0, len(snap_ids), 1000):
+        batch = snap_ids[i : i + 1000]
+        dom_map: dict[str, tuple[str, str, dict, str]] = {}
+        with dom_db.tx() as dconn:
+            dconn.execute(text("SET TRANSACTION READ ONLY"))
+            rows = dconn.execute(
+                text("""
+                    SELECT v.snapshot_ref, df.id, v.revision_ref, COALESCE(e.revision_ref, ''), v.content
+                    FROM dom_fact_versions v
+                    JOIN dom_facts df ON df.id = v.fact_id AND df.current_version = v.version
+                    LEFT JOIN dom_notice_search_enrichments e ON e.fact_id = df.id
+                    WHERE v.snapshot_ref = ANY(:sids)
+                      AND df.info_domain = 'INF-PROC'
+                      AND df.object_type = 'tendering.notice'
+                      AND df.source_key NOT LIKE 'boq:%'
+                      AND NOT (df.source_id = ANY(:excl))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dom_fact_retractions fr
+                          WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                      )
+                """),
+                {"sids": batch, "excl": excl},
+            ).all()
+            for sref, fid, drev, erev, content in rows:
+                dom_map[str(sref)] = (str(fid), str(drev or ""), content if isinstance(content, dict) else {}, str(erev or ""))
+
+        with evd_db.tx() as econn:
+            econn.execute(text("SET TRANSACTION READ ONLY"))
+            ovl_rows = econn.execute(
+                text("""
+                    SELECT o.snapshot_id, o.overlay_facts, h.effective_revision_id, er.extractor
+                    FROM public.evd_enrichment_overlays o
+                    LEFT JOIN public.evd_snapshot_heads h ON h.snapshot_id = o.snapshot_id
+                    LEFT JOIN public.evd_extraction_revisions er ON er.id = h.effective_revision_id
+                    WHERE o.snapshot_id = ANY(:sids)
+                      AND o.micro_schema_kind = 'full_notice_enrichment'
+                      AND o.status = 'active'
+                """),
+                {"sids": batch},
+            ).all()
+
+        overlays_checked += len(ovl_rows)
+        for snap_id, ovl_raw, head_eff_rev, head_ext in ovl_rows:
+            sid = str(snap_id)
+            drow = dom_map.get(sid)
+            if drow is None:
+                continue
+            matched_active_dom += 1
+            fid, dom_rev, dom_content, enrich_rev = drow
+            heff = str(head_eff_rev or "")
+            hext = str(head_ext or "")
+            if not heff or not hext.startswith("proc.overlay-v3.") or (heff != dom_rev and heff != enrich_rev):
+                stale_heads += 1
                 if len(samples) < 10:
-                    samples.append({"kind": "awarded_items_drop", "fact_id": fid, "ovl_ai": ovl_ai, "dom_ai": dom_ai})
-            ovl_w = _valid_winners(ovl_lots, include_members=False)
-            dom_w = _valid_winners(dom_lots, include_members=True)
-            winner_missing = False
-            missing_w: list[str] = []
-            if ovl_w:
-                if not dom_w:
-                    winner_missing = True
-                    missing_w = sorted(ovl_w)[:5]
-                elif len(ovl_lots) > len(dom_lots) and not (ovl_w <= dom_w):
-                    winner_missing = True
-                    missing_w = sorted(ovl_w - dom_w)[:5]
-                else:
-                    # Check matched same-lot_key (or single-lot) where dom lot has 0 valid winners while ovl lot has >= 1
-                    dom_by_key = {str(lt.get("lot_key") or "").strip(): lt for lt in dom_lots}
-                    for olt in ovl_lots:
-                        if olt.get("ending"):
-                            continue
-                        olk = str(olt.get("lot_key") or "").strip()
-                        dlt = dom_by_key.get(olk) or (dom_lots[0] if len(dom_lots) == 1 and len(ovl_lots) == 1 else None)
-                        if dlt is None or dlt.get("ending"):
-                            continue
-                        o_lot_w = _valid_winners([olt], include_members=False)
-                        d_lot_w = _valid_winners([dlt], include_members=True)
-                        if o_lot_w and not d_lot_w:
-                            winner_missing = True
-                            missing_w = sorted(o_lot_w)[:5]
-                            break
-            if winner_missing:
-                winner_drops += 1
+                    samples.append({"kind": "stale_head", "fact_id": fid, "snapshot_id": sid, "head_ext": hext, "head_rev": heff, "dom_rev": dom_rev})
+            ovl_dict = ovl_raw if isinstance(ovl_raw, dict) else {}
+            fn = ovl_dict.get("full_notice_fact") if isinstance(ovl_dict.get("full_notice_fact"), dict) else ovl_dict
+            if not isinstance(fn, dict):
+                continue
+            ovl_nt = str(fn.get("notice_type") or "")
+            dom_nt = str(dom_content.get("notice_type") or "")
+            if not ovl_nt or ovl_nt != dom_nt:
+                continue
+            ovl_lots = _valid_lot_list(fn.get("lots"), ovl_nt)
+            dom_lots = [lt for lt in (dom_content.get("lots") or ()) if isinstance(lt, dict)]
+            if len(ovl_lots) >= 2 and len(dom_lots) < len(ovl_lots):
+                multilot_drops += 1
                 if len(samples) < 10:
-                    samples.append({"kind": "award_winner_drop", "fact_id": fid, "missing": missing_w})
+                    samples.append({"kind": "multilot_drop", "fact_id": fid, "nt": dom_nt, "ovl_lots": len(ovl_lots), "dom_lots": len(dom_lots)})
+            if dom_nt == "award":
+                ovl_ai = sum(
+                    len(br.get("awarded_items") or ())
+                    for lt in ovl_lots
+                    for br in (lt.get("bid_results") or ())
+                    if isinstance(br, dict) and br.get("is_winner") is True and br.get("stage") == "award" and br.get("result_kind") != "framework_shortlist"
+                )
+                dom_ai = sum(
+                    len(br.get("awarded_items") or ())
+                    for lt in dom_lots
+                    for br in (lt.get("bid_results") or ())
+                    if isinstance(br, dict)
+                )
+                if ovl_ai > dom_ai:
+                    awarded_item_drops += 1
+                    if len(samples) < 10:
+                        samples.append({"kind": "awarded_items_drop", "fact_id": fid, "ovl_ai": ovl_ai, "dom_ai": dom_ai})
+                ovl_w = _valid_winners(ovl_lots, include_members=False)
+                dom_w = _valid_winners(dom_lots, include_members=True)
+                winner_missing = False
+                missing_w: list[str] = []
+                if ovl_w:
+                    if not dom_w:
+                        winner_missing = True
+                        missing_w = sorted(ovl_w)[:5]
+                    elif len(ovl_lots) > len(dom_lots) and not (ovl_w <= dom_w):
+                        winner_missing = True
+                        missing_w = sorted(ovl_w - dom_w)[:5]
+                    else:
+                        dom_by_key = {str(lt.get("lot_key") or "").strip(): lt for lt in dom_lots}
+                        for olt in ovl_lots:
+                            if olt.get("ending"):
+                                continue
+                            olk = str(olt.get("lot_key") or "").strip()
+                            dlt = dom_by_key.get(olk) or (dom_lots[0] if len(dom_lots) == 1 and len(ovl_lots) == 1 else None)
+                            if dlt is None or dlt.get("ending"):
+                                continue
+                            o_lot_w = _valid_winners([olt], include_members=False)
+                            d_lot_w = _valid_winners([dlt], include_members=True)
+                            if o_lot_w and not d_lot_w:
+                                winner_missing = True
+                                missing_w = sorted(o_lot_w)[:5]
+                                break
+                if winner_missing:
+                    winner_drops += 1
+                    if len(samples) < 10:
+                        samples.append({"kind": "award_winner_drop", "fact_id": fid, "missing": missing_w})
+        dom_map.clear()
+        del ovl_rows
 
     total = stale_heads + multilot_drops + awarded_item_drops + winner_drops
     return _law_result(
@@ -6258,8 +6281,8 @@ def _check_law14_overlay_dom_parity(
         "Overlay-to-DOM lossless materialization parity",
         total,
         detail={
-            "overlays_checked": len(ovl_rows),
-            "matched_active_dom": len(dom_map),
+            "overlays_checked": overlays_checked,
+            "matched_active_dom": matched_active_dom,
             "stale_overlay_head_count": stale_heads,
             "silent_multilot_drop_count": multilot_drops,
             "silent_awarded_items_drop_count": awarded_item_drops,
