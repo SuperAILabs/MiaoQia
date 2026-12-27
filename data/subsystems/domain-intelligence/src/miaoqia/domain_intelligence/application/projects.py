@@ -631,6 +631,7 @@ def resolve_cluster_post_award_retender_stage(
     cluster_id: str,
     *,
     has_positive_reduced_award: bool = False,
+    is_multilot_confirmed_award: bool = False,
 ) -> str | None:
     """Public application facade evaluating post-award stage overrides in exact parity with `_build_project_body`."""
     if not eligible_facts:
@@ -643,9 +644,10 @@ def resolve_cluster_post_award_retender_stage(
         m for m in r_mems if not _is_pure_ancillary_title(((m.get("title") or {}).get("value") or ""))
     ] or r_mems
     merged_lots_cl, _, _ = _collect_group_project_lots(r_main, cluster_id, r_idx)
-    retender_stage = _active_retender_after_award_stage(ord_main, merged_lots=merged_lots_cl)
-    if retender_stage in ("announced", "amended"):
-        return retender_stage
+    if not is_multilot_confirmed_award:
+        retender_stage = _active_retender_after_award_stage(ord_main, merged_lots=merged_lots_cl)
+        if retender_stage in ("announced", "amended"):
+            return retender_stage
     max_aw_dt = max(
         (
             dt
