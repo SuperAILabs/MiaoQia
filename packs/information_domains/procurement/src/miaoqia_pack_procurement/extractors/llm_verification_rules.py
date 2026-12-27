@@ -488,15 +488,19 @@ def _verify_quote_in_block_row(
                 next_parts.extend(p.split(sep))
             parts = next_parts
         cleaned_parts = [p.strip() for p in parts if p.strip()]
-        long_parts = [p for p in cleaned_parts if len(p) >= 4]
-        cand_parts = sorted(
-            long_parts if long_parts else [p for p in cleaned_parts if len(p) >= 2],
-            key=len,
-            reverse=True,
-        )
-        for seg in cand_parts:
-            if (seg_span := _match_in_units(seg)) is not None:
-                return seg_span
+        if len(cleaned_parts) < 2:
+            return None
+        substantive = [p for p in cleaned_parts if len(p) >= 4]
+        if not substantive:
+            return None
+        matched_by_part: dict[str, Span] = {}
+        for seg in cleaned_parts:
+            seg_span = _match_in_units(seg)
+            if seg_span is None:
+                return None
+            matched_by_part[seg] = seg_span
+        best_seg = max(substantive, key=len)
+        return matched_by_part[best_seg]
     return None
 
 

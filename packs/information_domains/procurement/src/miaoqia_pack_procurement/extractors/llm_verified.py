@@ -677,11 +677,13 @@ def _verify_money(
     if quote is None:
         return None
     span = verify_quote_span_lenient(doc, quote, hint_block=hb, numeric_left_boundary=True)
-    if span is None and (":" in quote or "：" in quote):
+    if span is None and hb is not None and (":" in quote or "：" in quote):
         sep = max(quote.rfind(":"), quote.rfind("："))
         tail = quote[sep + 1 :].strip()
         if tail and any(ch.isdigit() for ch in tail):
-            span = verify_quote_span_lenient(doc, tail, hint_block=hb, numeric_left_boundary=True)
+            cand_span = verify_quote_span_lenient(doc, tail, hint_block=hb, numeric_left_boundary=True)
+            if cand_span is not None and cand_span.block == hb:
+                span = cand_span
     if span is None:
         _warn(warnings, "UNVERIFIED_MODEL_QUOTE", field_path, f"模型候选金额未在原文逐字命中：{quote!r}")
         return None

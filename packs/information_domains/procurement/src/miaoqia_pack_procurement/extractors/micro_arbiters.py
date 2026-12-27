@@ -1048,7 +1048,12 @@ _ROLE_TAG_PAREN_CUES = (
 _INTERMEDIARY_CENTER_SUFFIXES = (
     "公共资源交易中心", "交易中心", "政府采购中心", "建设技术服务中心", "招投标中心", "监管中心",
 )
-_SUB_ADMIN_SUFFIXES = ("村", "居委会", "社区")
+_SUB_ADMIN_SUFFIXES = ("村", "社区")
+_LEGIT_COLLECTIVE_BUYER_CUES = ("村委会", "村民委员会", "居委会", "居民委员会", "合作社")
+_AGENCY_LIKE_ORG_CUES = (
+    "招标代理", "采购代理", "招标有限公司", "咨询有限公司",
+    "项目管理有限公司", "工程咨询", "公共资源交易中心", "政府采购中心",
+)
 _FORMAL_LEGAL_ENTITY_SUFFIXES = (
     "公司", "局", "委", "医院", "大学", "学院", "中心", "政府", "研究院", "事务所",
 )
@@ -1118,8 +1123,8 @@ def _fact_has_valid_award_winner(fact: Mapping[str, Any]) -> bool:
                 isinstance(br, Mapping)
                 and br.get("is_winner") is True
                 and str(br.get("stage") or "award") == "award"
-                and isinstance(br.get("winner"), Mapping)
-                and bool(str(br["winner"].get("name_raw") or "").strip())
+                and isinstance(br.get("bidder"), Mapping)
+                and bool(str(br["bidder"].get("name_raw") or "").strip())
             ):
                 return True
     return False
@@ -2634,7 +2639,10 @@ class ProcurementEnrichmentCleaner:
                     or (llm_nt == "contract" and _fact_has_contract_evidence(full_fact))
                 )
                 if has_target_evidence:
+                    prev_nt = nt
                     composed["notice_type"] = llm_nt
+                    if prev_nt == "amendment":
+                        composed.pop("amendment", None)
                     if llm_nt == "contract" and not composed.get("contract") and isinstance(full_fact.get("contract"), Mapping):
                         composed["contract"] = copy.deepcopy(dict(full_fact["contract"]))
                     nt = llm_nt
@@ -2721,18 +2729,32 @@ class ProcurementEnrichmentCleaner:
                         and is_plausible_uscc(str(l_org.get("uscc")), require_checksum=True)
                         and isinstance(l_org.get("uscc_prov"), Mapping)
                     )
+                    known_agency_cleans = {
+                        clean_org_name(str(ag.get("name_raw") or ""))
+                        for ag in (composed.get("agency"), full_fact.get("agency"))
+                        if isinstance(ag, Mapping) and str(ag.get("name_raw") or "").strip()
+                    }
+                    l_is_agency_like = (
+                        bool(l_clean and l_clean in known_agency_cleans)
+                        or any(tok in l_name for tok in _AGENCY_LIKE_ORG_CUES)
+                    )
                     l_in_title_not_c = (
                         bool(title_text)
                         and len(l_clean) >= 4
                         and l_clean in title_text
                         and (not c_clean or c_clean not in title_text)
+                        and not l_is_agency_like
                     )
                     c_is_intermediary = (
                         c_name.endswith(_INTERMEDIARY_CENTER_SUFFIXES)
                         and not l_name.endswith(_INTERMEDIARY_CENTER_SUFFIXES)
+                        and not l_is_agency_like
                     )
                     c_is_sub_admin = (
                         c_name.endswith(_SUB_ADMIN_SUFFIXES)
+                        and len(c_name) <= 8
+                        and not any(tok in c_name for tok in _LEGIT_COLLECTIVE_BUYER_CUES)
+                        and not l_is_agency_like
                         and l_name.endswith(_FORMAL_LEGAL_ENTITY_SUFFIXES)
                     )
                     if (

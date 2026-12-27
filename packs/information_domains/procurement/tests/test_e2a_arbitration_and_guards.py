@@ -350,10 +350,120 @@ def test_phase1_weak_rule_buyer_override_and_corrupt_org_detection():
         assert comp.composed_fact["buyer"]["name_raw"] == llm_buyer, (title_txt, comp.composed_fact["buyer"])
 
 
-def test_phase1_bidirectional_notice_type_arbitration():
-    """Phase 1: award->candidate (with candidate rankings, no award winner) and tender->contract."""
+def test_phase1_buyer_override_guards_agency_and_legit_village_committee():
+    """P1-2c: never replace buyer with agency (even in title) or override formal 村民委员会; bare 下邵村 still upgrades."""
     cleaner = ProcurementEnrichmentCleaner()
-    # 1. award -> candidate
+    # 1. Agency in title MUST NOT override weak-rule buyer
+    doc_ag = Document({
+        "snapshot_ref": "snp_" + "a" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "华信招标代理有限公司关于某设备采购公告"},
+            {"index": 1, "kind": "paragraph", "text": "采购人：某市中心医院；代理机构：华信招标代理有限公司"},
+        ],
+    })
+    ctx_ag = ExtractionContext(doc_ag, "proc.test@1.0.0")
+    sp_t = NoticeInvariantSpec.verify_quote_span(doc_ag, "华信招标代理有限公司关于某设备采购公告")
+    sp_b = NoticeInvariantSpec.verify_quote_span(doc_ag, "某市中心医院")
+    sp_a = NoticeInvariantSpec.verify_quote_span(doc_ag, "华信招标代理有限公司")
+    assert sp_t and sp_b and sp_a
+    rule_ag = {
+        "notice_type": "tender",
+        "title": ctx_ag.text(sp_t, method="rule"),
+        "buyer": {"name_raw": "某市中心医院", "prov": ctx_ag.prov(sp_b, 1.0, method="rule")},
+        "agency": {"name_raw": "华信招标代理有限公司", "prov": ctx_ag.prov(sp_a, 1.0, method="rule")},
+        "lots": [{"lot_key": "1"}],
+    }
+    ov_ag = ExtractionContext(doc_ag, "proc.overlay-v3.test@3.0.0")
+    comp_ag = overlay_composer.compose(
+        doc_ag,
+        rule_ag,
+        [{"full_notice_fact": {
+            "notice_type": "tender",
+            "buyer": {"name_raw": "华信招标代理有限公司", "prov": ov_ag.prov(sp_a, 0.95, method="model")},
+        }}],
+        cleaner_port=cleaner,
+        rule_evidence=dict(ctx_ag.evidence),
+        overlay_evidence=ov_ag.evidence,
+    )
+    assert comp_ag.composed_fact["buyer"]["name_raw"] == "某市中心医院"
+
+    # 2. Legitimate 村民委员会 MUST NOT be overridden via c_is_sub_admin
+    doc_vc = Document({
+        "snapshot_ref": "snp_" + "v" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "农村饮水安全改造项目招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "招标人：青溪镇青山村民委员会；实施单位：某建设有限公司"},
+        ],
+    })
+    ctx_vc = ExtractionContext(doc_vc, "proc.test@1.0.0")
+    sp_vt = NoticeInvariantSpec.verify_quote_span(doc_vc, "农村饮水安全改造项目招标公告")
+    sp_vb = NoticeInvariantSpec.verify_quote_span(doc_vc, "青溪镇青山村民委员会")
+    sp_vo = NoticeInvariantSpec.verify_quote_span(doc_vc, "某建设有限公司")
+    assert sp_vt and sp_vb and sp_vo
+    rule_vc = {
+        "notice_type": "tender",
+        "title": ctx_vc.text(sp_vt, method="rule"),
+        "buyer": {"name_raw": "青溪镇青山村民委员会", "prov": ctx_vc.prov(sp_vb, 1.0, method="rule")},
+        "lots": [{"lot_key": "1"}],
+    }
+    ov_vc = ExtractionContext(doc_vc, "proc.overlay-v3.test@3.0.0")
+    comp_vc = overlay_composer.compose(
+        doc_vc,
+        rule_vc,
+        [{"full_notice_fact": {
+            "notice_type": "tender",
+            "buyer": {"name_raw": "某建设有限公司", "prov": ov_vc.prov(sp_vo, 0.95, method="model")},
+        }}],
+        cleaner_port=cleaner,
+        rule_evidence=dict(ctx_vc.evidence),
+        overlay_evidence=ov_vc.evidence,
+    )
+    assert comp_vc.composed_fact["buyer"]["name_raw"] == "青溪镇青山村民委员会"
+
+    # 3. Bare village place leak 下邵村 IS still overridden by 武义县白洋投资管理有限公司
+    doc_xs = Document({
+        "snapshot_ref": "snp_" + "w" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "工业园配套道路项目招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "地点：下邵村；招标人：武义县白洋投资管理有限公司"},
+        ],
+    })
+    ctx_xs = ExtractionContext(doc_xs, "proc.test@1.0.0")
+    sp_xt = NoticeInvariantSpec.verify_quote_span(doc_xs, "工业园配套道路项目招标公告")
+    sp_xb = NoticeInvariantSpec.verify_quote_span(doc_xs, "下邵村")
+    sp_xo = NoticeInvariantSpec.verify_quote_span(doc_xs, "武义县白洋投资管理有限公司")
+    assert sp_xt and sp_xb and sp_xo
+    rule_xs = {
+        "notice_type": "tender",
+        "title": ctx_xs.text(sp_xt, method="rule"),
+        "buyer": {"name_raw": "下邵村", "prov": ctx_xs.prov(sp_xb, 1.0, method="rule")},
+        "lots": [{"lot_key": "1"}],
+    }
+    ov_xs = ExtractionContext(doc_xs, "proc.overlay-v3.test@3.0.0")
+    comp_xs = overlay_composer.compose(
+        doc_xs,
+        rule_xs,
+        [{"full_notice_fact": {
+            "notice_type": "tender",
+            "buyer": {"name_raw": "武义县白洋投资管理有限公司", "prov": ov_xs.prov(sp_xo, 0.95, method="model")},
+        }}],
+        cleaner_port=cleaner,
+        rule_evidence=dict(ctx_xs.evidence),
+        overlay_evidence=ov_xs.evidence,
+    )
+    assert comp_xs.composed_fact["buyer"]["name_raw"] == "武义县白洋投资管理有限公司"
+
+
+def test_phase1_bidirectional_notice_type_arbitration():
+    """Phase 1 (with real schema `bidder` key): award<->candidate, award guard, tender/amendment->award/contract."""
+    cleaner = ProcurementEnrichmentCleaner()
+    # 1. award (no valid award bidder) -> candidate
     doc1 = Document({
         "snapshot_ref": "snp_" + "c" * 26,
         "pipeline_version": "test@1.0.0",
@@ -381,10 +491,11 @@ def test_phase1_bidirectional_notice_type_arbitration():
             "lots": [{
                 "lot_key": "1",
                 "bid_results": [{
+                    "id": ov_ctx1.new_id("bdr", "1", "candidate", "甲机电有限公司"),
                     "stage": "candidate",
                     "rank": 1,
                     "is_winner": False,
-                    "winner": {"name_raw": "甲机电有限公司", "prov": ov_ctx1.prov(sp_w1, 0.95, method="model")},
+                    "bidder": {"name_raw": "甲机电有限公司", "prov": ov_ctx1.prov(sp_w1, 0.95, method="model")},
                     "price": {"value": "1200000", "currency": "CNY", "prov": ov_ctx1.prov(sp_p1, 0.95, method="model")},
                 }],
             }],
@@ -402,7 +513,152 @@ def test_phase1_bidirectional_notice_type_arbitration():
     assert comp1.composed_fact["notice_type"] == "candidate"
     assert "award_amount" not in comp1.composed_fact
 
-    # 2. tender -> contract
+    # 1b. P0 negative guard: award ALREADY having valid award `bidder` MUST NOT downgrade to candidate!
+    doc1b = Document({
+        "snapshot_ref": "snp_" + "e" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某医院监护仪项目中标结果公告"},
+            {"index": 1, "kind": "paragraph", "text": "中标供应商：甲医疗有限公司，中标金额：120万元"},
+        ],
+    })
+    ctx1b = ExtractionContext(doc1b, "proc.test@1.0.0")
+    sp_t1b = NoticeInvariantSpec.verify_quote_span(doc1b, "某医院监护仪项目中标结果公告")
+    sp_w1b = NoticeInvariantSpec.verify_quote_span(doc1b, "甲医疗有限公司")
+    sp_p1b = NoticeInvariantSpec.verify_quote_span(doc1b, "120万元")
+    assert sp_t1b and sp_w1b and sp_p1b
+    rule_fact1b = {
+        "notice_type": "award",
+        "title": ctx1b.text(sp_t1b, method="rule"),
+        "award_amount": {"value": "1200000", "currency": "CNY", "prov": ctx1b.prov(sp_p1b, 0.95, method="rule")},
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "id": ctx1b.new_id("bdr", "1", "award", "甲医疗有限公司"),
+                "stage": "award",
+                "is_winner": True,
+                "bidder": {"name_raw": "甲医疗有限公司", "prov": ctx1b.prov(sp_w1b, 0.95, method="rule")},
+                "price": {"value": "1200000", "currency": "CNY", "prov": ctx1b.prov(sp_p1b, 0.95, method="rule")},
+            }],
+        }],
+    }
+    ov_ctx1b = ExtractionContext(doc1b, "proc.overlay-v3.test@3.0.0")
+    comp1b = overlay_composer.compose(
+        doc1b,
+        rule_fact1b,
+        [{"full_notice_fact": {
+            "notice_type": "candidate",
+            "lots": [{
+                "lot_key": "1",
+                "bid_results": [{
+                    "id": ov_ctx1b.new_id("bdr", "1", "candidate", "甲医疗有限公司"),
+                    "stage": "candidate",
+                    "rank": 1,
+                    "is_winner": False,
+                    "bidder": {"name_raw": "甲医疗有限公司", "prov": ov_ctx1b.prov(sp_w1b, 0.9, method="model")},
+                }],
+            }],
+        }}],
+        cleaner_port=cleaner,
+        rule_evidence=dict(ctx1b.evidence),
+        overlay_evidence=ov_ctx1b.evidence,
+    )
+    assert comp1b.fell_back_to_rule is False, comp1b.validation_errors
+    assert comp1b.composed_fact["notice_type"] == "award"
+    assert comp1b.composed_fact["award_amount"]["value"] == "1200000"
+
+    # 1c. candidate -> award (real `bidder` key, no 候选人 in title)
+    ov_ctx1c = ExtractionContext(doc1b, "proc.overlay-v3.test@3.0.0")
+    rule_fact1c = {
+        "notice_type": "candidate",
+        "title": ctx1b.text(sp_t1b, method="rule"),
+        "lots": [{"lot_key": "1"}],
+    }
+    comp1c = overlay_composer.compose(
+        doc1b,
+        rule_fact1c,
+        [{"full_notice_fact": {
+            "notice_type": "award",
+            "lots": [{
+                "lot_key": "1",
+                "bid_results": [{
+                    "id": ov_ctx1c.new_id("bdr", "1", "award", "甲医疗有限公司"),
+                    "stage": "award",
+                    "is_winner": True,
+                    "bidder": {"name_raw": "甲医疗有限公司", "prov": ov_ctx1c.prov(sp_w1b, 0.95, method="model")},
+                    "price": {"value": "1200000", "currency": "CNY", "prov": ov_ctx1c.prov(sp_p1b, 0.95, method="model")},
+                }],
+            }],
+        }}],
+        cleaner_port=cleaner,
+        rule_evidence=dict(ctx1b.evidence),
+        overlay_evidence=ov_ctx1c.evidence,
+    )
+    assert comp1c.fell_back_to_rule is False, comp1c.validation_errors
+    assert comp1c.composed_fact["notice_type"] == "award"
+
+    # 1d. tender -> award (no prior bid_results)
+    rule_fact1d = {
+        "notice_type": "tender",
+        "title": ctx1b.text(sp_t1b, method="rule"),
+        "lots": [{"lot_key": "1"}],
+    }
+    comp1d = overlay_composer.compose(
+        doc1b,
+        rule_fact1d,
+        [{"full_notice_fact": {
+            "notice_type": "award",
+            "lots": [{
+                "lot_key": "1",
+                "bid_results": [{
+                    "id": ov_ctx1c.new_id("bdr", "1", "award", "甲医疗有限公司"),
+                    "stage": "award",
+                    "is_winner": True,
+                    "bidder": {"name_raw": "甲医疗有限公司", "prov": ov_ctx1c.prov(sp_w1b, 0.95, method="model")},
+                    "price": {"value": "1200000", "currency": "CNY", "prov": ov_ctx1c.prov(sp_p1b, 0.95, method="model")},
+                }],
+            }],
+        }}],
+        cleaner_port=cleaner,
+        rule_evidence=dict(ctx1b.evidence),
+        overlay_evidence=ov_ctx1c.evidence,
+    )
+    assert comp1d.fell_back_to_rule is False, comp1d.validation_errors
+    assert comp1d.composed_fact["notice_type"] == "award"
+
+    # 1e. P1-1: amendment -> award MUST clear mutually exclusive `amendment`
+    rule_fact1e = {
+        "notice_type": "amendment",
+        "title": ctx1b.text(sp_t1b, method="rule"),
+        "amendment": {"amends_notice_ids": [], "changes": []},
+        "lots": [{"lot_key": "1"}],
+    }
+    comp1e = overlay_composer.compose(
+        doc1b,
+        rule_fact1e,
+        [{"full_notice_fact": {
+            "notice_type": "award",
+            "lots": [{
+                "lot_key": "1",
+                "bid_results": [{
+                    "id": ov_ctx1c.new_id("bdr", "1", "award", "甲医疗有限公司"),
+                    "stage": "award",
+                    "is_winner": True,
+                    "bidder": {"name_raw": "甲医疗有限公司", "prov": ov_ctx1c.prov(sp_w1b, 0.95, method="model")},
+                    "price": {"value": "1200000", "currency": "CNY", "prov": ov_ctx1c.prov(sp_p1b, 0.95, method="model")},
+                }],
+            }],
+        }}],
+        cleaner_port=cleaner,
+        rule_evidence=dict(ctx1b.evidence),
+        overlay_evidence=ov_ctx1c.evidence,
+    )
+    assert comp1e.fell_back_to_rule is False, comp1e.validation_errors
+    assert comp1e.composed_fact["notice_type"] == "award"
+    assert "amendment" not in comp1e.composed_fact
+
+    # 2. tender -> contract AND amendment -> contract (clearing `amendment`)
     doc2 = Document({
         "snapshot_ref": "snp_" + "d" * 26,
         "pipeline_version": "test@1.0.0",
@@ -443,4 +699,22 @@ def test_phase1_bidirectional_notice_type_arbitration():
     assert comp2.fell_back_to_rule is False, comp2.validation_errors
     assert comp2.composed_fact["notice_type"] == "contract"
     assert comp2.composed_fact["contract"]["amount"]["value"] == "800000"
+
+    rule_fact2_amd = {
+        "notice_type": "amendment",
+        "title": ctx2.text(sp_t2, method="rule"),
+        "amendment": {"amends_notice_ids": [], "changes": []},
+        "lots": [{"lot_key": "1"}],
+    }
+    comp2_amd = overlay_composer.compose(
+        doc2,
+        rule_fact2_amd,
+        [full_ov2],
+        cleaner_port=cleaner,
+        rule_evidence=dict(ctx2.evidence),
+        overlay_evidence=ov_ctx2.evidence,
+    )
+    assert comp2_amd.fell_back_to_rule is False, comp2_amd.validation_errors
+    assert comp2_amd.composed_fact["notice_type"] == "contract"
+    assert "amendment" not in comp2_amd.composed_fact
 

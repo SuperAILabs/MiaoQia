@@ -2869,4 +2869,40 @@ def test_phase1_decision_brief_table_pipe_ellipsis_partial_salvage_and_doc_groun
     }, default_confidence=0.9)
     assert "decision_brief" not in res_row.facts[0]
 
+    # 4. P1-2a negative: hallucinated prefix/suffix paired with real segment via …… or | MUST be rejected!
+    for bad_q in ("编造100万元……工期60天", "编造文本 | 备注", "某市政……备注"):
+        ctx_mix = ExtractionContext(doc, "proc.llm-cleaner@0.8.0")
+        res_mix = verify_model_extraction(doc, ctx_mix, {
+            "notice_type": "tender",
+            "title_quote": "某市政道路提升工程招标公告",
+            "decision_brief": {
+                "summary": "某市政道路提升工程招标第二标段。",
+                "citations": [
+                    {"claim": "第二标段", "block_index": 3, "row_index": 2, "evidence_quote": bad_q},
+                ],
+            },
+        }, default_confidence=0.9)
+        assert "decision_brief" not in res_mix.facts[0], f"Expected reject for {bad_q!r}"
+
+    # 5. P1-2b negative: colon-stripped bare money MUST NOT cross-anchor to another block when hint_block is missing or mismatched!
+    doc_cross = Document({
+        "snapshot_ref": "snp_" + "x" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某设备采购招标公告"},
+            {"index": 1, "kind": "paragraph", "text": "项目分包参考金额：500000元"},
+            {"index": 2, "kind": "paragraph", "text": "投标须知详见附件"},
+        ],
+    })
+    for bad_hb in (None, 2):
+        ctx_cb = ExtractionContext(doc_cross, "proc.llm-cleaner@0.8.0")
+        res_cb = verify_model_extraction(doc_cross, ctx_cb, {
+            "notice_type": "tender",
+            "title_quote": "某设备采购招标公告",
+            "budget_quote": "预算金额：500000",
+            "budget_block_index": bad_hb,
+        }, default_confidence=0.9)
+        assert "budget" not in res_cb.facts[0], f"Expected no cross-block anchor for hb={bad_hb!r}"
+
 
