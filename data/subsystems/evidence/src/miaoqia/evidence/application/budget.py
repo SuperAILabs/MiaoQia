@@ -16,14 +16,14 @@ DEFAULT_LEASE_TTL_SECONDS = 300
 def daily_tokens_used(conn: Connection) -> int:
     val = conn.execute(
         text("""
-            SELECT coalesce(sum(prompt_tokens + completion_tokens), 0)
+            SELECT coalesce(sum(prompt_tokens + GREATEST(completion_tokens, reasoning_tokens)), 0)
             FROM evd_cleaning_runs
             WHERE cleaned_at >= date_trunc('day', now())
         """)
     ).scalar_one()
     ovl_val = conn.execute(
         text("""
-            SELECT coalesce(sum(input_tokens + output_tokens), 0)
+            SELECT coalesce(sum(input_tokens + GREATEST(output_tokens, reasoning_tokens)), 0)
             FROM evd_enrichment_overlays
             WHERE created_at >= date_trunc('day', now())
         """)

@@ -1,0 +1,292 @@
+"""Regression tests for zero-token lossless overlay recovery & anti-drop invariants."""
+from __future__ import annotations
+
+from miaoqia.sdk.canon import is_non_medical_equipment_notice
+from miaoqia_pack_procurement.extractors.llm_verification_rules import _canonicalize_llm_lot_key
+from miaoqia_pack_procurement.extractors.micro_arbiters import ProcurementEnrichmentCleaner
+
+
+def _money(val: str) -> dict:
+    return {"value": val, "currency": "CNY", "raw": f"{val}元"}
+
+
+def test_canonicalize_llm_lot_key_extracts_bracketed_codes():
+    assert _canonicalize_llm_lot_key("【5-1】电力调度数字证书系统（贵阳、六盘水、毕节）", "fallback") == "5-1"
+    assert _canonicalize_llm_lot_key("[A-2] 网络安全设备采购", "fallback") == "A-2"
+    assert _canonicalize_llm_lot_key("（01包）彩色超声诊断仪", "fallback") == "1"
+    assert _canonicalize_llm_lot_key("(3) 服务器集群", "fallback") == "3"
+    assert _canonicalize_llm_lot_key("5-1", "fallback") == "5-1"
+
+
+def test_award_multilot_expansion_preserves_winners_items_and_rule_fields():
+    cleaner = ProcurementEnrichmentCleaner()
+    composed = {
+        "notice_type": "award",
+        "title": {"value": "便携彩超等设备中标结果公告"},
+        "lots": [
+            {
+                "lot_key": "1",
+                "name": {"value": "便携彩超配置1"},
+                "bid_results": [
+                    {
+                        "id": "bdr_rule_1",
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {
+                            "name_raw": "深圳迈瑞生物医疗电子股份有限公司",
+                            "uscc": "914403007084678371",
+                            "uscc_prov": {"method": "rule", "evidence_ref": "ev_r1"},
+                        },
+                        "price": _money("500000"),
+                    }
+                ],
+            }
+        ],
+    }
+    full_fact = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "name": {"value": "便携彩超配置1"},
+                "bid_results": [
+                    {
+                        "id": "bdr_llm_1",
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "深圳迈瑞生物医疗电子股份有限公司"},
+                        "awarded_items": [{"name": {"value": "便携彩超"}}],
+                    }
+                ],
+            },
+            {
+                "lot_key": "2",
+                "name": {"value": "监护仪配置2"},
+                "bid_results": [
+                    {
+                        "id": "bdr_llm_2",
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "北京谊安医疗系统股份有限公司"},
+                        "price": _money("200000"),
+                        "awarded_items": [{"name": {"value": "多参数监护仪"}}],
+                    }
+                ],
+            },
+            {
+                "lot_key": "3",
+                "name": {"value": "呼吸机配置3"},
+                "bid_results": [
+                    {
+                        "id": "bdr_llm_3",
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "通用电气医疗系统贸易发展（上海）有限公司"},
+                        "price": _money("350000"),
+                        "awarded_items": [{"name": {"value": "有创呼吸机"}}],
+                    }
+                ],
+            },
+        ],
+    }
+    applied, _blocked = cleaner.apply_overlay(composed, {"full_notice_fact": full_fact})
+    assert "lots.expanded" in applied
+    assert len(composed["lots"]) == 3
+    # Deterministic rule price & USCC MUST be preserved on lot 1
+    l1_br = composed["lots"][0]["bid_results"][0]
+    assert l1_br["bidder"]["uscc"] == "914403007084678371"
+    assert l1_br["price"]["value"] == "500000"
+    assert l1_br["awarded_items"][0]["name"]["value"] == "便携彩超"
+    assert composed["lots"][2]["bid_results"][0]["awarded_items"][0]["name"]["value"] == "有创呼吸机"
+
+
+def test_candidate_multilot_expansion_keeps_is_winner_false():
+    cleaner = ProcurementEnrichmentCleaner()
+    composed = {
+        "notice_type": "candidate",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {"id": "bdr_c1", "stage": "candidate", "is_winner": False, "rank": 1, "bidder": {"name_raw": "甲科技有限公司"}}
+                ],
+            }
+        ],
+    }
+    full_fact = {
+        "notice_type": "candidate",
+        "lots": [
+            {
+                "lot_key": "001",
+                "bid_results": [
+                    {"id": "bdr_lc1", "stage": "candidate", "is_winner": True, "rank": 1, "bidder": {"name_raw": "甲科技有限公司"}},
+                    {"id": "bdr_lc2", "stage": "candidate", "is_winner": False, "rank": 2, "bidder": {"name_raw": "乙科技有限公司"}},
+                ],
+            },
+            {
+                "lot_key": "002",
+                "bid_results": [
+                    {"id": "bdr_lc3", "stage": "candidate", "is_winner": False, "rank": 1, "bidder": {"name_raw": "丙科技有限公司"}},
+                    {"id": "bdr_lc4", "stage": "candidate", "is_winner": False, "rank": 2, "bidder": {"name_raw": "丁科技有限公司"}},
+                ],
+            },
+        ],
+    }
+    applied, _ = cleaner.apply_overlay(composed, {"full_notice_fact": full_fact})
+    assert "lots.expanded" in applied
+    assert len(composed["lots"]) == 2
+    all_brs = [br for lt in composed["lots"] for br in lt["bid_results"]]
+    assert len(all_brs) == 4
+    assert all(br["stage"] == "candidate" and br["is_winner"] is False for br in all_brs)
+
+
+def test_partial_multilot_renumber_dedup_prevents_duplicating_shifted_lot():
+    cleaner = ProcurementEnrichmentCleaner()
+    composed = {
+        "notice_type": "tender",
+        "lots": [
+            {"lot_key": "1", "name": {"value": "标包1：配电自动化终端改造"}},
+            {"lot_key": "2", "name": {"value": "标包2：智能开关柜检测装置"}},
+            {"lot_key": "3", "name": {"value": "标包1：输电线路防外力破坏监控"}},
+        ],
+    }
+    full_fact = {
+        "notice_type": "tender",
+        "lots": [
+            {"lot_key": "1", "name": {"value": "标包1：配电自动化终端改造"}, "budget": _money("100000")},
+            {"lot_key": "2", "name": {"value": "标包2：智能开关柜检测装置"}, "budget": _money("200000")},
+            {"lot_key": "3", "name": {"value": "标包3：变电站机器人巡检系统"}, "budget": _money("300000")},
+            {"lot_key": "4", "name": {"value": "标包4：电缆沟道气体监测设备"}, "budget": _money("400000")},
+            {"lot_key": "5", "name": {"value": "标包1：输电线路防外力破坏监控"}, "budget": _money("500000")},
+        ],
+    }
+    applied, _ = cleaner.apply_overlay(composed, {"full_notice_fact": full_fact})
+    assert "lots.appended" in applied
+    assert len(composed["lots"]) == 5
+    keys = [lt["lot_key"] for lt in composed["lots"]]
+    assert len(keys) == len(set(keys))
+    # Shifted DOM lot '3' (防外力破坏监控) MUST receive OVL lot '5' budget (500000), NOT OVL lot '3' (300000)!
+    dom_lot3 = next(lt for lt in composed["lots"] if "防外力破坏" in lt["name"]["value"])
+    assert dom_lot3["budget"]["value"] == "500000"
+    assert sum(1 for lt in composed["lots"] if "防外力破坏" in lt["name"]["value"]) == 1
+    assert any("变电站机器人巡检系统" in (lt.get("name") or {}).get("value", "") for lt in composed["lots"])
+
+
+def test_bracket_lot_key_match_preserves_awarded_items():
+    cleaner = ProcurementEnrichmentCleaner()
+    composed = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "【5-1】电力调度数字证书系统（贵阳、六盘水、毕节）",
+                "bid_results": [
+                    {"id": "bdr_g1", "stage": "award", "is_winner": True, "bidder": {"name_raw": "贵州网安科技有限公司"}}
+                ],
+            }
+        ],
+    }
+    full_fact = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "5-1",
+                "name": {"value": "【5-1】电力调度数字证书系统（贵阳、六盘水、毕节）"},
+                "bid_results": [
+                    {
+                        "id": "bdr_lg1",
+                        "stage": "award",
+                        "is_winner": True,
+                        "bidder": {"name_raw": "贵州网安科技有限公司"},
+                        "awarded_items": [
+                            {"name": {"value": "数字证书网关"}},
+                            {"name": {"value": "密码机"}},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    applied, _ = cleaner.apply_overlay(composed, {"full_notice_fact": full_fact})
+    assert "lots.bid_results.awarded_items" in applied
+    items = composed["lots"][0]["bid_results"][0]["awarded_items"]
+    assert [it["name"]["value"] for it in items] == ["数字证书网关", "密码机"]
+
+
+def test_negative_trap_award_non_winners_never_promoted():
+    cleaner = ProcurementEnrichmentCleaner()
+    composed = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {"id": "bdr_w1", "stage": "award", "is_winner": True, "bidder": {"name_raw": "正元智慧集团股份有限公司"}}
+                ],
+            }
+        ],
+    }
+    full_fact = {
+        "notice_type": "award",
+        "lots": [
+            {
+                "lot_key": "1",
+                "bid_results": [
+                    {"id": "bdr_lw1", "stage": "award", "is_winner": True, "bidder": {"name_raw": "正元智慧集团股份有限公司"}},
+                    {"id": "bdr_ln1", "stage": "award", "is_winner": False, "bidder": {"name_raw": "杭州甲电子有限公司"}},
+                    {"id": "bdr_ln2", "stage": "award", "is_winner": False, "bidder": {"name_raw": "上海乙软件有限公司"}},
+                    {"id": "bdr_ln3", "stage": "award", "is_winner": False, "bidder": {"name_raw": "南京丙网络有限公司"}},
+                ],
+            }
+        ],
+    }
+    cleaner.apply_overlay(composed, {"full_notice_fact": full_fact})
+    brs = composed["lots"][0]["bid_results"]
+    assert len(brs) == 1
+    assert brs[0]["bidder"]["name_raw"] == "正元智慧集团股份有限公司"
+    assert cleaner.last_drop_audit["intentional_award_non_winner_skipped"] == 3
+
+
+def test_negative_trap_heritage_museum_blocked_from_medical_equipment():
+    assert is_non_medical_equipment_notice("某省博物馆考古修复显微检测设备采购项目") is True
+    assert is_non_medical_equipment_notice("文物保护遗址扫描仪购置公告") is True
+    assert is_non_medical_equipment_notice("某省博物馆医用急救箱及AED医疗设备采购") is False
+    assert is_non_medical_equipment_notice("某市人民医院核磁共振医疗设备采购") is False
+
+
+def test_estimated_tokens_for_kind_and_contract_enrichment():
+    cleaner = ProcurementEnrichmentCleaner()
+    assert cleaner.estimated_tokens_for_kind("full_notice_enrichment") == 15_000
+    assert cleaner.estimated_tokens_for_kind("taxonomy_and_policy") == 2_000
+
+    composed = {
+        "notice_type": "contract",
+        "contract": {
+            "id": "ctr_1",
+            "supplier": {"name_raw": "甲信息科技有限公司"},
+            "amount": _money("120000"),
+        },
+        "lots": [{"lot_key": "1"}],
+    }
+    full_fact = {
+        "notice_type": "contract",
+        "contract": {
+            "id": "ctr_l1",
+            "supplier": {
+                "name_raw": "甲信息科技有限公司",
+                "uscc": "91330100123456789X",
+                "uscc_prov": {"method": "model", "evidence_ref": "ev_u1"},
+            },
+            "amount": _money("120000"),
+            "amount_kind": "ceiling",
+            "amount_kind_prov": {"method": "model", "evidence_ref": "ev_ak1"},
+            "conditions": {"delivery_period": {"value": "合同签订后30日内"}},
+        },
+        "lots": [{"lot_key": "1"}],
+    }
+    applied, _ = cleaner.apply_overlay(composed, {"full_notice_fact": full_fact})
+    assert "contract.supplier.uscc" in applied
+    assert "contract.amount_kind" in applied
+    assert "contract.conditions" in applied
+    assert composed["contract"]["supplier"]["uscc"] == "91330100123456789X"
+    assert composed["contract"]["amount_kind"] == "ceiling"
+    assert composed["contract"]["conditions"]["delivery_period"]["value"] == "合同签订后30日内"

@@ -3084,3 +3084,150 @@ def test_p1_1_tail_clamping_blocked_for_second_call_and_0_9_claim_guards(cleanin
 
 
 
+
+
+def test_anti_overwrite_budget_greatest_and_noop_kinds_preserve_overlays(cleaning_env):
+    """Real-PG: reextract suppresses intermediate rule event, materialize emits on head restore, budget uses GREATEST."""
+    from miaoqia.evidence.application import budget, overlay_composer
+    from miaoqia.evidence.application.cleaning import reextract_rule_upgrades
+    from miaoqia.evidence.application.pipeline import Artifact, Pipeline
+    from miaoqia.evidence.extensions import packs as ext_packs
+    from miaoqia.sdk import Document, ExtractionContext
+    from miaoqia_pack_procurement.extractors.micro_arbiters import (
+        MicroSubjectCategory,
+        TaxonomyAndPolicyMicroSchema,
+        verify_taxonomy_micro,
+    )
+
+    database, store, _, _dsns = cleaning_env
+    html = (
+        "<html><body>"
+        "<h1>某市中心医院超声诊断仪采购公开招标公告</h1>"
+        "<p>采购人：某市中心医院  项目编号：AH-2026-ANTIDROP</p>"
+        "<p>预算金额：2000000元；专门面向中小企业采购。</p>"
+        "</body></html>"
+    )
+    art = Artifact(
+        source_id="anhui-ggzy-construction",
+        source_key="notice:anti-overwrite",
+        media_type="text/html",
+        raw=html.encode("utf-8"),
+        rights_tags=("public:anhui-ggzy-construction",),
+        observed_at=datetime(2026, 12, 23, tzinfo=timezone.utc),
+    )
+    bare_pipeline = Pipeline(store, [])
+    pipeline = Pipeline(store, ext_packs.load(PACKS))
+    with reqctx.use(reqctx.service("evidence")), database.tx() as conn:
+        sid = bare_pipeline.ingest(conn, art).snapshot_ref
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        doc_ref, pver = conn.execute(
+            text("SELECT document_ref, pipeline_version FROM evd_snapshots WHERE id = :s"), {"s": sid}
+        ).one()
+        doc_dict = json.loads(store.get(doc_ref).decode("utf-8"))
+        doc_dict["snapshot_ref"] = sid
+        doc = Document(doc_dict)
+        rctx = ExtractionContext(doc, "proc.tender-notice@0.2.1")
+        old_rule_fact = {"notice_type": "tender", "title": rctx.text(doc.block_span(0), method="rule"), "lots": [{"lot_key": "1"}]}
+        for ref in rctx.evidence.values():
+            conn.execute(
+                text("INSERT INTO evd_evidence_refs VALUES (:i, :s, :p, CAST(:l AS jsonb), :q) ON CONFLICT (id) DO NOTHING"),
+                {"i": ref["id"], "s": ref["snapshot_ref"], "p": ref["pipeline_version"], "l": json.dumps(ref["locator"]), "q": ref["quote_hash"]},
+            )
+        old_rev_id = "exr_" + "A" * 26
+        conn.execute(
+            text("INSERT INTO evd_extraction_revisions VALUES (:id, :s, 'proc.tender-notice@0.2.1', 'INF-PROC', '1.10.10', CAST(:f AS jsonb), 'ok', '[]'::jsonb, now())"),
+            {"id": old_rev_id, "s": sid, "f": json.dumps([old_rule_fact], ensure_ascii=False)},
+        )
+        mctx = ExtractionContext(doc, "proc.micro-arbiter.taxonomy-and-policy@3.0.0")
+        ov_facts, _, _ = verify_taxonomy_micro(
+            doc,
+            mctx,
+            TaxonomyAndPolicyMicroSchema(
+                is_procurement_notice=True,
+                procurement_category="goods",
+                subject_categories=[MicroSubjectCategory(code="medical_equipment", evidence_quote="超声诊断仪采购")],
+                sme_reserved="exclusive",
+                sme_quote="专门面向中小企业采购",
+                requires_oem_auth="unknown",
+                auth_quote=None,
+            ),
+        )
+        active_oid = overlay_composer.persist_enrichment_overlay(
+            conn,
+            snapshot_id=sid,
+            pipeline_version=str(pver),
+            base_rule_revision_id=old_rev_id,
+            pack_id="INF-PROC",
+            micro_schema_kind="taxonomy_and_policy",
+            prompt_ver="tax-policy@3.0.0",
+            model="gpt-6.1-terra-test",
+            reasoning_effort="low",
+            overlay_facts=ov_facts,
+            evidence_records=dict(mctx.evidence),
+            usage={"input_tokens": 1000, "output_tokens": 300, "reasoning_tokens": 500},
+            status="active",
+        )
+        # Budget counts GREATEST(output_tokens, reasoning_tokens): 1000 + max(300, 500) = 1500 (not 1800, not 1300)
+        assert budget.daily_tokens_used(conn) == 1500
+        before_outbox = int(conn.execute(text("SELECT count(*) FROM kernel_outbox WHERE envelope->>'type' = 'evidence.extraction.revised.v1'")).scalar_one())
+
+    res = reextract_rule_upgrades(database, store, pipeline, packs_dir=PACKS, snapshot_ids=[sid], limit=10)
+    assert res.reextracted == 1 and res.errors == 0
+
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        after_outbox = list(
+            conn.execute(
+                text("""
+                    SELECT r.extractor
+                    FROM kernel_outbox o
+                    JOIN evd_extraction_revisions r ON r.id = o.envelope->>'subject'
+                    WHERE o.envelope->>'type' = 'evidence.extraction.revised.v1'
+                    ORDER BY o.seq ASC
+                """)
+            ).scalars().all()
+        )
+        # Exactly one new event emitted, and it MUST be the recomposed overlay-v3 revision (zero intermediate rule event!)
+        assert len(after_outbox) == before_outbox + 1
+        assert after_outbox[-1].startswith("proc.overlay-v3.")
+        eff_rev = conn.execute(text("SELECT effective_revision_id FROM evd_snapshot_heads WHERE snapshot_id = :s"), {"s": sid}).scalar_one()
+
+        # Simulate stale head rollback to old_rev_id, then re-materialize SAME composed rev -> MUST still emit outbox event!
+        conn.execute(text("UPDATE evd_snapshot_heads SET effective_revision_id = :old WHERE snapshot_id = :s"), {"old": old_rev_id, "s": sid})
+        eff_row = conn.execute(text("SELECT extractor, facts, pack_id, pack_version FROM evd_extraction_revisions WHERE id = :id"), {"id": eff_rev}).one()
+        outbox_before_restore = int(conn.execute(text("SELECT count(*) FROM kernel_outbox WHERE envelope->>'type' = 'evidence.extraction.revised.v1'")).scalar_one())
+        restored = overlay_composer.materialize_composed_head(
+            conn,
+            snapshot_id=sid,
+            pipeline_version=str(pver),
+            rule_revision_id=old_rev_id,
+            composed_fact=eff_row[1][0],
+            evidence_records={},
+            pack_id=str(eff_row[2]),
+            pack_version=str(eff_row[3]),
+            extractor_ref=str(eff_row[0]),
+            source_id="anhui-ggzy-construction",
+            source_key="notice:anti-overwrite",
+            rights_tags=["public:anhui-ggzy-construction"],
+            overlay_id=active_oid,
+            active_overlay_ids=[active_oid],
+        )
+        assert restored == eff_rev
+        outbox_after_restore = int(conn.execute(text("SELECT count(*) FROM kernel_outbox WHERE envelope->>'type' = 'evidence.extraction.revised.v1'")).scalar_one())
+        assert outbox_after_restore == outbox_before_restore + 1
+
+    # run_micro_arbitration_v3 with kinds_override=[] must NOT wipe active_overlay_ids!
+    class _NoopProposer:
+        model = "gpt-6.1-terra-test"
+        def stream_structured(self, **_kw):
+            raise AssertionError("must not call LLM")
+
+    overlay_composer.run_micro_arbitration_v3(
+        database, store, PACKS, _NoopProposer(), snapshot_ids=[sid], kinds_override=[], workers=1,
+    )
+    with reqctx.use(reqctx.service("test")), database.tx() as conn:
+        head_oid, active_oids = conn.execute(
+            text("SELECT overlay_id, active_overlay_ids FROM evd_snapshot_heads WHERE snapshot_id = :s"), {"s": sid}
+        ).one()
+        assert head_oid == active_oid
+        assert active_oids == [active_oid]

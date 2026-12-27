@@ -2,20 +2,24 @@
 set -euo pipefail
 
 KEEP_PAUSED=0
+ENABLE_CLEANER=0
 ARG=""
 for tok in "$@"; do
   case "$tok" in
     --keep-collectors-paused)
       KEEP_PAUSED=1
       ;;
+    --enable-cleaner)
+      ENABLE_CLEANER=1
+      ;;
     --*)
       echo "unknown flag: $tok" >&2
-      echo "usage: $0 [--keep-collectors-paused] <release-sha-or-dir>" >&2
+      echo "usage: $0 [--keep-collectors-paused] [--enable-cleaner] <release-sha-or-dir>" >&2
       exit 2
       ;;
     *)
       if [[ -n "$ARG" ]]; then
-        echo "usage: $0 [--keep-collectors-paused] <release-sha-or-dir>" >&2
+        echo "usage: $0 [--keep-collectors-paused] [--enable-cleaner] <release-sha-or-dir>" >&2
         exit 2
       fi
       ARG="$tok"
@@ -122,7 +126,11 @@ else
     echo "restarting ${unit}..."
     systemctl restart "$unit"
   done
-  systemctl start miaoqia-data-cleaner.timer 2>/dev/null || true
+  if [[ "$ENABLE_CLEANER" -eq 1 ]]; then
+    systemctl start miaoqia-data-cleaner.timer 2>/dev/null || true
+  else
+    systemctl stop miaoqia-data-cleaner.timer 2>/dev/null || true
+  fi
   VERIFY_UNITS=("${CORE_UNITS[@]}" "${COLLECTOR_UNITS[@]}")
 fi
 

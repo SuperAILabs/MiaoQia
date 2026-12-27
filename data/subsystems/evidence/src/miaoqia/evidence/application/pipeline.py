@@ -458,8 +458,33 @@ class Pipeline:
         status = quality_status(errors, result.warnings, result.facts)
         return result, ectx.evidence, errors, status
 
+    @staticmethod
+    def emit_revision_event(
+        conn: Connection,
+        *,
+        snapshot_ref: str,
+        revision_id: str,
+        art: Artifact,
+        pe: PackExtractor,
+        status: str,
+    ) -> None:
+        writer.append(conn, outbox.Event(
+            type=EXTRACTION_REVISED,
+            subject=revision_id,
+            partition_key=f"{art.source_id}|{art.source_key}",
+            data={
+                "snapshot_ref": snapshot_ref,
+                "revision_ref": revision_id,
+                "rights_tags": list(art.rights_tags),
+                "pack_id": pe.pack_id,
+                "pack_version": pe.pack_version,
+                "quality_status": status,
+            },
+        ))
+
     def _extract(self, conn: Connection, doc: Document, art: Artifact, pe: PackExtractor, *,
-                 parse_warnings: list[dict] | tuple[dict, ...] = ()) -> str:
+                 parse_warnings: list[dict] | tuple[dict, ...] = (),
+                 emit_event: bool = True) -> str:
         result, evidence, errors, status = self._evaluate(doc, art, pe, parse_warnings=parse_warnings)
         warnings = list(result.warnings) + [{"code": "VALIDATION_FAILED", "message": e} for e in errors]
         revision = ids.new("exr")
@@ -481,8 +506,13 @@ class Pipeline:
                                      "l": json.dumps(ref["locator"], sort_keys=True), "q": ref["quote_hash"]}).scalar_one()
                 if not same:
                     raise ValueError(f"证据引用冲突：{ref['id']}")
-        writer.append(conn, outbox.Event(type=EXTRACTION_REVISED, subject=revision, partition_key=f"{art.source_id}|{art.source_key}",
-                                         data={"snapshot_ref": doc.snapshot_ref, "revision_ref": revision,
-                                               "rights_tags": list(art.rights_tags), "pack_id": pe.pack_id,
-                                               "pack_version": pe.pack_version, "quality_status": status}))
+        if emit_event:
+            self.emit_revision_event(
+                conn,
+                snapshot_ref=doc.snapshot_ref,
+                revision_id=revision,
+                art=art,
+                pe=pe,
+                status=status,
+            )
         return revision

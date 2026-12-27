@@ -3734,3 +3734,126 @@ def test_e1_pure_sql_conservation_laws_positive_and_negative(gate_dbs, tmp_path)
         dom_db.close()
 
 
+
+
+def test_law14_overlay_dom_parity_pass_and_fail(gate_dbs, tmp_path):
+    dom_db = db.Database(gate_dbs["dom"])
+    evd_db = db.Database(gate_dbs["evd"])
+    try:
+        now = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
+        snp_ok = ids.new("snp")
+        snp_drop = ids.new("snp")
+        rev_ok = ids.new("exr")
+        rev_rule = ids.new("exr")
+        fid_ok = ids.new("ntc")
+        fid_drop = ids.new("ntc")
+
+        with psycopg.connect(gate_dbs["evd"]) as ec:
+            h_ok = "sha256:" + "a" * 64
+            h_dr = "sha256:" + "b" * 64
+            for sid, skey, hv in ((snp_ok, "k_ok", h_ok), (snp_drop, "k_drop", h_dr)):
+                ec.execute(
+                    "INSERT INTO evd_snapshots (id, source_id, source_key, seq, normalized_hash, raw_sha256, artifact_ref, document_ref, media_type, pipeline_version, rights_tags, observed_at) "
+                    "VALUES (%s, 'shenzhen-ggzy', %s, 1, %s, %s, 'a1', 'd1', 'text/html', 'doc.html@1.0.0', '[\"public:shenzhen-ggzy\"]'::jsonb, %s)",
+                    (sid, skey, hv, hv, now),
+                )
+            ec.execute(
+                "INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings) "
+                "VALUES (%s, %s, 'proc.overlay-v3.abc123456789@3.0.0', 'INF-PROC', '1.0.0', '[]'::jsonb, 'ok', '[]'::jsonb)",
+                (rev_ok, snp_ok),
+            )
+            ec.execute(
+                "INSERT INTO evd_extraction_revisions (id, snapshot_id, extractor, pack_id, pack_version, facts, quality_status, warnings) "
+                "VALUES (%s, %s, 'proc.tender-notice@0.5.29', 'INF-PROC', '1.0.0', '[]'::jsonb, 'ok', '[]'::jsonb)",
+                (rev_rule, snp_drop),
+            )
+            ovl_ok = {
+                "full_notice_fact": {
+                    "notice_type": "award",
+                    "lots": [
+                        {"lot_key": "1", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲科技有限公司"}, "awarded_items": [{"name": {"value": "彩超"}}]}]},
+                        {"lot_key": "2", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "乙科技有限公司"}}, {"stage": "award", "is_winner": False, "bidder": {"name_raw": "未中标丙公司"}}]},
+                    ],
+                }
+            }
+            ovl_drop = {
+                "full_notice_fact": {
+                    "notice_type": "award",
+                    "lots": [
+                        {"lot_key": "1", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲科技有限公司"}, "awarded_items": [{"name": {"value": "呼吸机"}}]}]},
+                        {"lot_key": "2", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "丁科技有限公司"}}]},
+                    ],
+                }
+            }
+            ec.execute(
+                "INSERT INTO evd_enrichment_overlays (overlay_id, snapshot_id, base_rule_revision_id, pack_id, micro_schema_kind, prompt_ver, model, reasoning_effort, overlay_facts, evidence_refs, invariant_repairs, ambiguous_flags, input_tokens, output_tokens, reasoning_tokens, latency_ms, status) "
+                "VALUES (%s, %s, %s, 'INF-PROC', 'full_notice_enrichment', 'full@3.0.0', 'gpt-6.1-terra', 'medium', %s::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, 10, 10, 0, 10, 'active')",
+                (ids.new("ovl"), snp_ok, rev_ok, json.dumps(ovl_ok, ensure_ascii=False)),
+            )
+            ec.execute(
+                "INSERT INTO evd_snapshot_heads (snapshot_id, rule_revision_id, effective_revision_id, gap_class, ambiguous_flags) "
+                "VALUES (%s, %s, %s, 'none', '[]'::jsonb)",
+                (snp_ok, rev_ok, rev_ok),
+            )
+            ec.execute(
+                "INSERT INTO evd_enrichment_overlays (overlay_id, snapshot_id, base_rule_revision_id, pack_id, micro_schema_kind, prompt_ver, model, reasoning_effort, overlay_facts, evidence_refs, invariant_repairs, ambiguous_flags, input_tokens, output_tokens, reasoning_tokens, latency_ms, status) "
+                "VALUES (%s, %s, %s, 'INF-PROC', 'full_notice_enrichment', 'full@3.0.0', 'gpt-6.1-terra', 'medium', %s::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, 10, 10, 0, 10, 'active')",
+                (ids.new("ovl"), snp_drop, rev_rule, json.dumps(ovl_drop, ensure_ascii=False)),
+            )
+            ec.execute(
+                "INSERT INTO evd_snapshot_heads (snapshot_id, rule_revision_id, effective_revision_id, gap_class, ambiguous_flags) "
+                "VALUES (%s, %s, %s, 'none', '[]'::jsonb)",
+                (snp_drop, rev_rule, rev_rule),
+            )
+            ec.commit()
+
+        with psycopg.connect(gate_dbs["dom"]) as c:
+            dom_ok = {
+                "notice_type": "award",
+                "lots": [
+                    {"lot_key": "1", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲科技有限公司"}, "awarded_items": [{"name": {"value": "彩超"}}]}]},
+                    {"lot_key": "2", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "乙科技有限公司"}}]},
+                ],
+            }
+            dom_drop = {
+                "notice_type": "award",
+                "lots": [
+                    {"lot_key": "1", "bid_results": [{"stage": "award", "is_winner": True, "bidder": {"name_raw": "甲科技有限公司"}}]},
+                ],
+            }
+            for fid, skey, sid, rev, content in (
+                (fid_ok, "k_ok", snp_ok, rev_ok, dom_ok),
+                (fid_drop, "k_drop", snp_drop, rev_rule, dom_drop),
+            ):
+                c.execute(
+                    "INSERT INTO dom_facts(id, info_domain, object_type, source_id, source_key, ordinal, current_version) "
+                    "VALUES (%s, 'INF-PROC', 'tendering.notice', 'shenzhen-ggzy', %s, 0, 1)",
+                    (fid, skey),
+                )
+                c.execute(
+                    "INSERT INTO dom_fact_versions(fact_id, version, content, value_hash, schema_version, snapshot_ref, revision_ref, changed_fields, rights_tags, observed_at, recorded_at) "
+                    "VALUES (%s, 1, %s::jsonb, %s, '1.3.0', %s, %s, '[\"/lots\"]'::jsonb, '[\"public:shenzhen-ggzy\"]'::jsonb, %s, %s)",
+                    (fid, json.dumps(content, ensure_ascii=False), "sha256:" + "c" * 64, sid, rev, now, now),
+                )
+            c.commit()
+
+        json_out = tmp_path / "law14_fail.json"
+        rc = cli_main([
+            "--dom-dsn", gate_dbs["dom"],
+            "--evd-dsn", gate_dbs["evd"],
+            "--packs", str(PACKS_DIR),
+            "--laws-only",
+            "--json-out", str(json_out),
+        ])
+        assert rc == 1
+        rep = json.loads(json_out.read_text(encoding="utf-8"))
+        law14 = next(lw for lw in rep["conservation_laws"] if lw["id"] == "LAW-14")
+        assert law14["status"] == "FAIL"
+        assert law14["metrics"]["violations"] == 4
+        assert law14["metrics"]["stale_overlay_head_count"] == 1
+        assert law14["metrics"]["silent_multilot_drop_count"] == 1
+        assert law14["metrics"]["silent_awarded_items_drop_count"] == 1
+        assert law14["metrics"]["silent_award_winner_drop_count"] == 1
+    finally:
+        dom_db.close()
+        evd_db.close()

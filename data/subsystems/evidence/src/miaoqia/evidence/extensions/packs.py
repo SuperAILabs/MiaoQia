@@ -59,6 +59,9 @@ class PackEnrichmentCleanerPort(Protocol):
     def prompt_version_for_kind(self, kind: str) -> str:
         ...
 
+    def estimated_tokens_for_kind(self, kind: str) -> int:
+        ...
+
     def field_tier(
         self,
         field_name: str,

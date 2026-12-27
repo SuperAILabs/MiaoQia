@@ -438,10 +438,16 @@ def _matches_positive(spec: _CompiledSubjectSpec, text: str) -> bool:
     return False
 
 
+_HERITAGE_NON_MEDICAL_CUES = ("博物馆", "博物院", "文物", "考古", "石窟", "遗址", "古籍", "非遗")
+_EXPLICIT_MEDICAL_SUBJECT_CUES = ("医用", "医疗", "临床", "医院", "病床", "诊所", "体检", "卫生院")
+
+
 def is_non_medical_equipment_notice(title: str | None) -> bool:
     t = title or ""
     if not t:
         return False
+    if any(c in t for c in _HERITAGE_NON_MEDICAL_CUES) and not any(m in t for m in _EXPLICIT_MEDICAL_SUBJECT_CUES):
+        return True
     spec = _compiled().spec_by_code.get("medical_equipment")
     if spec is None:
         return False

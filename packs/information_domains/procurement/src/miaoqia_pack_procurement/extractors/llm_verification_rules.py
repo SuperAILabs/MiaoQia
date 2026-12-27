@@ -358,6 +358,37 @@ def _canonicalize_llm_lot_key(raw: object, default: str) -> str:
     s = re.sub(r"\s+", "", str(raw)).rstrip("：:")
     if not s:
         return default
+    for open_c, close_c in (("【", "】"), ("[", "]"), ("（", "）"), ("(", ")")):
+        if s.startswith(open_c):
+            close_idx = s.find(close_c)
+            if 1 <= close_idx <= 17:
+                inner = s[1:close_idx].strip()
+                inner_stripped = inner
+                while True:
+                    changed = False
+                    for unit_suf in ("采购包", "标段", "标包", "分包", "包件", "标项", "包", "标"):
+                        if inner_stripped.endswith(unit_suf) and len(inner_stripped) > len(unit_suf):
+                            inner_stripped = inner_stripped[: -len(unit_suf)]
+                            changed = True
+                    if not changed:
+                        break
+                if inner_stripped and (
+                    am := ALPHANUM_LOT_CODE_RE.fullmatch(
+                        inner_stripped.upper() if inner_stripped.isascii() else inner_stripped
+                    )
+                ):
+                    return am.group(1)
+                norm_inner = normalize_lot_key(inner)
+                if (
+                    norm_inner
+                    and len(norm_inner) <= 16
+                    and norm_inner != s
+                    and (
+                        any(ch.isascii() and ch.isalnum() for ch in norm_inner)
+                        or norm_inner in _LLM_LOT_CN_NUM
+                    )
+                ):
+                    return norm_inner
     stripped_unit = re.sub(r"(?:采购包|标段|标包|分包|包件|标项|包|标)+$", "", s)
     if stripped_unit and (am := ALPHANUM_LOT_CODE_RE.fullmatch(stripped_unit.upper() if stripped_unit.isascii() else stripped_unit)):
         return am.group(1)

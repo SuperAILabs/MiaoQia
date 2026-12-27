@@ -676,6 +676,10 @@ def materialize_composed_head(
         )
     else:
         rev_id = str(inserted)
+    prev_eff_rev = conn.execute(
+        text("SELECT effective_revision_id FROM public.evd_snapshot_heads WHERE snapshot_id = :sid"),
+        {"sid": snapshot_id},
+    ).scalar_one_or_none()
     active_json = json.dumps(list(active_overlay_ids), ensure_ascii=False) if active_overlay_ids is not None else None
     conn.execute(
         text("""
@@ -706,7 +710,7 @@ def materialize_composed_head(
             "flags": json.dumps(list(ambiguous_flags), ensure_ascii=False),
         },
     )
-    if inserted is not None:
+    if inserted is not None or str(prev_eff_rev or "") != rev_id:
         event_data = {
             "snapshot_ref": snapshot_id,
             "revision_ref": rev_id,
@@ -843,7 +847,7 @@ def run_micro_arbitration_v3(
     dry_run: bool = False,
     kinds_override: Sequence[str] | None = None,
     daily_token_budget: int | None = None,
-    reserve_tokens_per_call: int = 2000,
+    reserve_tokens_per_call: int | None = None,
     workers: int = 1,
     source_id: str | None = None,
     dedup_body_sha256: bool = True,
@@ -1175,6 +1179,24 @@ def run_micro_arbitration_v3(
                                 """),
                                 {"b": snap_body_sha, "sid": sid},
                             )
+                        if has_active_overlays:
+                            recomp_rev = recompose_snapshot_with_active_overlays(
+                                conn,
+                                snapshot_id=sid,
+                                pipeline_version=str(snap["pipeline_version"]),
+                                rule_revision_id=str(rule_rev["id"]),
+                                rule_fact=rule_fact,
+                                doc=doc,
+                                cleaner_port=cleaner_port,
+                                pack_id=str(rule_rev["pack_id"]),
+                                pack_version=str(rule_rev["pack_version"]),
+                                source_id=str(snap["source_id"]),
+                                source_key=str(snap["source_key"]),
+                                rights_tags=list(snap["rights_tags"] or ()),
+                            )
+                            if recomp_rev is not None:
+                                _bump(recomposed_snapshots=1, heads_updated=1)
+                                return
                         conn.execute(
                             text("""
                                 INSERT INTO public.evd_snapshot_heads (
@@ -1240,6 +1262,11 @@ def run_micro_arbitration_v3(
                 skip_budget = is_mirror and group_proposer.has_cached(kind)
                 reservation_id: str | None = None
                 if not dry_run and daily_token_budget is not None and not skip_budget:
+                    est_tokens = (
+                        int(reserve_tokens_per_call)
+                        if reserve_tokens_per_call is not None
+                        else int(cleaner_port.estimated_tokens_for_kind(kind))
+                    )
                     with database.tx() as conn:
                         reservation_id, _ = reserve_daily_budget(
                             conn,
@@ -1247,7 +1274,7 @@ def run_micro_arbitration_v3(
                             snapshot_id=sid,
                             cleaner_version=f"proc.overlay-v3.{kind.replace('_', '-')}@3.0.0",
                             owner_id="overlay-v3",
-                            estimated_tokens=reserve_tokens_per_call,
+                            estimated_tokens=est_tokens,
                         )
                     if reservation_id is None:
                         with lock:
@@ -1270,7 +1297,7 @@ def run_micro_arbitration_v3(
                 if reservation_id is not None:
                     with database.tx() as conn:
                         if out.get("status") == "ok":
-                            settle_daily_budget(conn, reservation_id, actual_tokens=max(0, in_tok + out_tok))
+                            settle_daily_budget(conn, reservation_id, actual_tokens=max(0, in_tok + max(out_tok, reas_tok)))
                         else:
                             release_daily_budget(conn, reservation_id)
                 if out.get("status") == "ok":

@@ -219,6 +219,464 @@ def _merge_expanded_tender_lots(
     return valid_lots
 
 
+_GENERIC_SINGLE_LOT_KEYS = frozenset({"1", "01", "默认", "第一包", "包1", "标段1"})
+_LOT_UNIT_SUFFIXES = ("采购包", "标段", "标包", "分包", "包件", "标项", "包", "标")
+_LOT_PREFIX_WORDS = ("标包", "采购包", "标段", "分包", "包件", "标项", "包", "标", "第")
+
+
+def _extract_leading_bracket_code(raw: str) -> str:
+    """Pure-Python extractor for a leading bracketed lot code like '【5-1】...' -> '5-1'."""
+    s = (raw or "").strip()
+    for open_c, close_c in (("【", "】"), ("[", "]"), ("（", "）"), ("(", ")")):
+        if s.startswith(open_c):
+            close_idx = s.find(close_c)
+            if 1 <= close_idx <= 17:
+                inner = s[1:close_idx].strip()
+                while True:
+                    changed = False
+                    for suf in _LOT_UNIT_SUFFIXES:
+                        if inner.endswith(suf) and len(inner) > len(suf):
+                            inner = inner[: -len(suf)].strip()
+                            changed = True
+                    if not changed:
+                        break
+                if inner and any(ch.isascii() and ch.isalnum() for ch in inner):
+                    return _canonicalize_llm_lot_key(inner, inner.upper() if inner.isascii() else inner)
+    return ""
+
+
+def _lot_bracket_code(lot: dict) -> str:
+    lk = str(lot.get("lot_key") or "").strip()
+    bc = _extract_leading_bracket_code(lk)
+    if bc:
+        return bc
+    nm_obj = lot.get("name")
+    nm = str(nm_obj.get("value") if isinstance(nm_obj, dict) else (nm_obj or "")).strip()
+    if nm:
+        return _extract_leading_bracket_code(nm)
+    return ""
+
+
+def _norm_lot_name(lot: dict) -> str:
+    """Normalize lot display name (or descriptive lot_key) for renumber-safe lot identity matching."""
+    nm_obj = lot.get("name")
+    raw = str(nm_obj.get("value") if isinstance(nm_obj, dict) else (nm_obj or "")).strip()
+    if not raw:
+        lk = str(lot.get("lot_key") or "").strip()
+        stripped_lk = lk
+        for open_c, close_c in (("【", "】"), ("[", "]"), ("（", "）"), ("(", ")")):
+            if stripped_lk.startswith(open_c):
+                ci = stripped_lk.find(close_c)
+                if 1 <= ci <= 17:
+                    stripped_lk = stripped_lk[ci + 1 :].strip()
+                    break
+        if len(stripped_lk) > 12:
+            raw = stripped_lk
+    if not raw:
+        return ""
+    s = raw
+    # Strip leading bracketed code prefix e.g. 【5-1】
+    for open_c, close_c in (("【", "】"), ("[", "]"), ("（", "）"), ("(", ")")):
+        if s.startswith(open_c):
+            ci = s.find(close_c)
+            if 1 <= ci <= 17:
+                s = s[ci + 1 :].strip()
+                break
+    # Strip leading '标包1：' / '第1包:' / '包件二、' prefix (pure Python)
+    for sep in ("：", ":", "、"):
+        pos = s.find(sep)
+        if 1 <= pos <= 12:
+            head = s[:pos].strip()
+            if any(head.startswith(p) for p in _LOT_PREFIX_WORDS) and (
+                any(ch.isdigit() or ("A" <= ch.upper() <= "Z") for ch in head)
+                or any(ch in "一二三四五六七八九十" for ch in head)
+            ):
+                s = s[pos + 1 :].strip()
+                break
+    cleaned = "".join(ch.lower() for ch in s if ch.isalnum() or "\u4e00" <= ch <= "\u9fff")
+    return cleaned
+
+
+def _lot_names_conflict(name_a: str, name_b: str) -> bool:
+    """Return True when two substantial normalized lot names are clearly disjoint."""
+    if len(name_a) < 4 or len(name_b) < 4:
+        return False
+    if name_a == name_b or name_a in name_b or name_b in name_a:
+        return False
+    grams_a = {name_a[i : i + 2] for i in range(len(name_a) - 1)}
+    grams_b = {name_b[i : i + 2] for i in range(len(name_b) - 1)}
+    if not grams_a or not grams_b:
+        return False
+    jaccard = len(grams_a & grams_b) / len(grams_a | grams_b)
+    return jaccard < 0.25
+
+
+def _lot_winner_names(lot: dict) -> set[str]:
+    names: set[str] = set()
+    for br in lot.get("bid_results") or ():
+        if not isinstance(br, dict):
+            continue
+        bidder = br.get("bidder")
+        if isinstance(bidder, dict):
+            raw = str(bidder.get("name_raw") or "").strip()
+            if raw and not _is_junk_org_placeholder(raw):
+                names.add(_canon.clean_org_name(raw) or raw)
+        for mem in br.get("consortium_members") or ():
+            if isinstance(mem, dict):
+                mraw = str(mem.get("name_raw") or "").strip()
+                if mraw and not _is_junk_org_placeholder(mraw):
+                    names.add(_canon.clean_org_name(mraw) or mraw)
+    return names
+
+
+def _is_substantive_overlay_lot(lot: dict, notice_type: object) -> bool:
+    if notice_type in ("award", "candidate"):
+        return bool(lot.get("bid_results") or lot.get("ending") or (lot.get("name") and (lot.get("budget") or lot.get("max_price"))))
+    return any(
+        lot.get(k)
+        for k in (
+            "name",
+            "budget",
+            "max_price",
+            "items",
+            "bid_bond",
+            "document_fee",
+            "estimated_contract_amount",
+            "deadlines",
+            "requirements",
+            "conditions",
+            "bid_results",
+            "ending",
+        )
+    )
+
+
+def _clean_llm_lot_for_reconcile(raw_lot: dict, notice_type: object) -> dict | None:
+    raw_key = raw_lot.get("lot_key")
+    if not isinstance(raw_key, str) or not raw_key.strip():
+        return None
+    lkey = raw_key.strip()
+    if is_footnote_or_junk_lot_key(lkey):
+        return None
+    lot_copy = copy.deepcopy(dict(raw_lot))
+    lot_copy["lot_key"] = lkey
+    if notice_type in ("tender", "prequalification"):
+        lot_copy.pop("bid_results", None)
+        lot_copy.pop("ending", None)
+    for mf in ("budget", "max_price", "bid_bond", "document_fee", "estimated_contract_amount"):
+        if _is_implausible_cny_money(lot_copy.get(mf)):
+            lot_copy.pop(mf, None)
+    if "name" in lot_copy:
+        nm_val = lot_copy["name"].get("value") if isinstance(lot_copy["name"], dict) else lot_copy["name"]
+        if _canon.is_junk_lot_name(nm_val):
+            lot_copy.pop("name", None)
+    if isinstance(lot_copy.get("bid_results"), list):
+        kept_brs: list[dict] = []
+        for br in lot_copy["bid_results"]:
+            if not isinstance(br, dict):
+                continue
+            brc = copy.deepcopy(br)
+            if _is_implausible_cny_money(brc.get("price")):
+                brc.pop("price", None)
+                brc.pop("price_kind", None)
+                brc.pop("price_kind_prov", None)
+            if notice_type == "candidate" or brc.get("stage") == "candidate":
+                brc["stage"] = "candidate"
+                brc["is_winner"] = False
+            elif brc.get("result_kind") == "framework_shortlist":
+                brc["is_winner"] = False
+            kept_brs.append(brc)
+        if kept_brs:
+            lot_copy["bid_results"] = kept_brs
+        else:
+            lot_copy.pop("bid_results", None)
+    if lot_copy.get("ending") and any(
+        isinstance(br, dict) and br.get("is_winner") for br in (lot_copy.get("bid_results") or ())
+    ):
+        lot_copy.pop("ending", None)
+    return lot_copy
+
+
+def _next_unique_lot_key(candidate_lot: dict, used_keys: set[str], idx: int) -> str:
+    raw_key = str(candidate_lot.get("lot_key") or "").strip() or str(idx + 1)
+    if raw_key not in used_keys:
+        return raw_key
+    bc = _lot_bracket_code(candidate_lot)
+    if bc and bc not in used_keys:
+        return bc
+    if all(k.isascii() and k.isdigit() for k in used_keys):
+        nxt = max((int(k) for k in used_keys), default=0) + 1
+        while str(nxt) in used_keys:
+            nxt += 1
+        return str(nxt)
+    suf = 1
+    while f"{raw_key}_ext{suf}" in used_keys:
+        suf += 1
+    return f"{raw_key}_ext{suf}"
+
+
+def _inherit_placeholder_meta_into_lot(lot: dict, placeholder: dict) -> None:
+    ph_ddls = placeholder.get("deadlines")
+    if isinstance(ph_ddls, list) and ph_ddls:
+        if not lot.get("deadlines"):
+            lot["deadlines"] = copy.deepcopy(ph_ddls)
+        elif isinstance(lot["deadlines"], list):
+            existing_types = {d.get("type") for d in lot["deadlines"] if isinstance(d, dict) and d.get("type")}
+            for d in ph_ddls:
+                if isinstance(d, dict) and d.get("type") and d["type"] not in existing_types:
+                    lot["deadlines"].append(copy.deepcopy(d))
+                    existing_types.add(d["type"])
+    ph_cond = placeholder.get("conditions")
+    if isinstance(ph_cond, dict) and ph_cond:
+        if not isinstance(lot.get("conditions"), dict):
+            lot["conditions"] = copy.deepcopy(ph_cond)
+        else:
+            for ck, cv in ph_cond.items():
+                if ck not in lot["conditions"]:
+                    lot["conditions"][ck] = copy.deepcopy(cv)
+    for inherit_field in _PLACEHOLDER_INHERIT_FIELDS:
+        if inherit_field == "deadlines":
+            continue
+        if inherit_field in placeholder and (
+            inherit_field not in lot
+            or (isinstance(lot.get(inherit_field), list) and not lot[inherit_field])
+        ):
+            lot[inherit_field] = copy.deepcopy(placeholder[inherit_field])
+
+
+def reconcile_overlay_lots(
+    base_lots: list[dict],
+    llm_lots: list[dict],
+    notice_type: object,
+    llm_notice_type: object,
+) -> tuple[list[dict] | None, list[tuple[dict, dict]], list[dict], dict[str, int]]:
+    """Unified lossless lot reconciliation for full-notice overlays across all notice types.
+
+    Returns ``(expanded_lots, matched_pairs, appended_lots, drop_counts)``:
+      - If ``expanded_lots`` is not None, caller replaces ``composed["lots"]`` with it
+        (single generic rule lot collapsed multiple verified LLM lots, preserving all deterministic bidders/attrs).
+      - Otherwise caller merges each ``(base_lot, llm_lot)`` in ``matched_pairs`` and appends ``appended_lots``
+        with collision-free ``lot_key`` values (renumber-safe 2-pass matching).
+    """
+    drops: dict[str, int] = {}
+    same_nt = llm_notice_type is None or llm_notice_type == notice_type
+
+    valid_llm_lots: list[dict] = []
+    seen_exact: set[str] = set()
+    seen_key_name: set[tuple[str, str]] = set()
+    for raw_lot in llm_lots:
+        if not isinstance(raw_lot, dict):
+            continue
+        cleaned = _clean_llm_lot_for_reconcile(raw_lot, notice_type)
+        if cleaned is None:
+            drops["intentional_junk_or_implausible_money"] = drops.get("intentional_junk_or_implausible_money", 0) + 1
+            continue
+        lkey = cleaned["lot_key"]
+        lname = _norm_lot_name(cleaned)
+        dedup_pair = (_canonicalize_llm_lot_key(lkey, lkey), lname)
+        if lkey in seen_exact or (lname and dedup_pair in seen_key_name):
+            drops["intentional_duplicate_llm_lot_skipped"] = drops.get("intentional_duplicate_llm_lot_skipped", 0) + 1
+            continue
+        seen_exact.add(lkey)
+        seen_key_name.add(dedup_pair)
+        valid_llm_lots.append(cleaned)
+
+    if not valid_llm_lots:
+        return None, [], [], drops
+
+    # Case A: Single generic rule lot collapsed >= 2 verified substantive LLM lots
+    if len(base_lots) == 1 and isinstance(base_lots[0], dict) and len(valid_llm_lots) >= 2 and same_nt:
+        placeholder = base_lots[0]
+        ph_key = str(placeholder.get("lot_key") or "").strip()
+        if ph_key in _GENERIC_SINGLE_LOT_KEYS:
+            substantive = sum(1 for lt in valid_llm_lots if _is_substantive_overlay_lot(lt, notice_type))
+            can_expand = False
+            if notice_type in ("tender", "prequalification"):
+                can_expand = _is_unconfirmed_placeholder_lot(placeholder) or substantive >= 2
+            elif notice_type in ("award", "candidate", "contract", "amendment") and substantive >= 2:
+                base_valid_bidders = _lot_winner_names(placeholder)
+                llm_all_bidders: set[str] = set()
+                for lt in valid_llm_lots:
+                    llm_all_bidders |= _lot_winner_names(lt)
+                can_expand = (not base_valid_bidders) or (base_valid_bidders <= llm_all_bidders)
+            if can_expand:
+                # Preserve deterministic bid_result fields (price, uscc, consortium_members, awarded_items)
+                # and notice-wide placeholder metadata before replacing base_lots.
+                base_brs = [br for br in (placeholder.get("bid_results") or ()) if isinstance(br, dict)]
+                for lot in valid_llm_lots:
+                    if notice_type in ("award", "candidate"):
+                        if isinstance(lot.get("bid_results"), list) and notice_type == "award":
+                            # Never promote non-winners from an award LLM lot during expansion
+                            winners_only = [
+                                br for br in lot["bid_results"]
+                                if isinstance(br, dict) and br.get("is_winner") is True and br.get("stage") == "award"
+                            ]
+                            skipped_nw = len(lot["bid_results"]) - len(winners_only)
+                            if skipped_nw > 0:
+                                # Keep non-winners only if base_brs explicitly carried them; otherwise skip
+                                base_bnames = _lot_winner_names(placeholder)
+                                kept = []
+                                for br in lot["bid_results"]:
+                                    if not isinstance(br, dict):
+                                        continue
+                                    bn = _canon.clean_org_name(str((br.get("bidder") or {}).get("name_raw") or "")) if isinstance(br.get("bidder"), dict) else ""
+                                    if br.get("is_winner") is True or (bn and bn in base_bnames):
+                                        kept.append(br)
+                                    else:
+                                        drops["intentional_award_non_winner_skipped"] = drops.get("intentional_award_non_winner_skipped", 0) + 1
+                                if kept:
+                                    lot["bid_results"] = kept
+                                else:
+                                    lot.pop("bid_results", None)
+                    _inherit_placeholder_meta_into_lot(lot, placeholder)
+                    if base_brs and isinstance(lot.get("bid_results"), list):
+                        for lbr in lot["bid_results"]:
+                            if not isinstance(lbr, dict) or not isinstance(lbr.get("bidder"), dict):
+                                continue
+                            lbn = _canon.clean_org_name(str(lbr["bidder"].get("name_raw") or ""))
+                            if not lbn:
+                                continue
+                            for tbr in base_brs:
+                                t_bidder = tbr.get("bidder")
+                                if not isinstance(t_bidder, dict):
+                                    continue
+                                tbn = _canon.clean_org_name(str(t_bidder.get("name_raw") or ""))
+                                if tbn != lbn:
+                                    continue
+                                if "price" in tbr and "price" not in lbr:
+                                    lbr["price"] = copy.deepcopy(tbr["price"])
+                                    for pk in ("price_kind", "price_kind_prov"):
+                                        if pk in tbr and pk not in lbr:
+                                            lbr[pk] = copy.deepcopy(tbr[pk])
+                                if "uscc" in t_bidder and "uscc_prov" in t_bidder and "uscc" not in lbr["bidder"]:
+                                    lbr["bidder"]["uscc"] = t_bidder["uscc"]
+                                    lbr["bidder"]["uscc_prov"] = copy.deepcopy(t_bidder["uscc_prov"])
+                                if tbr.get("consortium_members") and not lbr.get("consortium_members"):
+                                    lbr["consortium_members"] = copy.deepcopy(tbr["consortium_members"])
+                                if tbr.get("awarded_items") and not lbr.get("awarded_items"):
+                                    lbr["awarded_items"] = copy.deepcopy(tbr["awarded_items"])
+                                break
+                return valid_llm_lots, [], [], drops
+
+    # Case B: Renumber-safe 2-pass matching + disjoint missing lot append
+    base_meta = [
+        (
+            idx,
+            bl,
+            str(bl.get("lot_key") or ""),
+            _canonicalize_llm_lot_key(bl.get("lot_key"), ""),
+            _lot_bracket_code(bl),
+            _norm_lot_name(bl),
+            _lot_winner_names(bl),
+        )
+        for idx, bl in enumerate(base_lots)
+        if isinstance(bl, dict)
+    ]
+    used_base_idxs: set[int] = set()
+    used_llm_idxs: set[int] = set()
+    matched_pairs: list[tuple[dict, dict]] = []
+
+    llm_meta = [
+        (
+            idx,
+            ll,
+            str(ll.get("lot_key") or ""),
+            _canonicalize_llm_lot_key(ll.get("lot_key"), ""),
+            _lot_bracket_code(ll),
+            _norm_lot_name(ll),
+            _lot_winner_names(ll),
+        )
+        for idx, ll in enumerate(valid_llm_lots)
+    ]
+
+    # Pass 1: Content Identity Match (exact normalized name >= 4, OR identical bracket code, OR unique winner overlap)
+    for l_idx, ll, _lk, _lck, lbc, lname, lwins in llm_meta:
+        target_pair: tuple[int, dict] | None = None
+        if len(lname) >= 4:
+            name_hits = [(bi, bl) for bi, bl, _bk, _bck, _bbc, bname, _bwins in base_meta if bi not in used_base_idxs and bname == lname]
+            if len(name_hits) == 1:
+                target_pair = name_hits[0]
+        if target_pair is None and lbc:
+            bc_hits = [
+                (bi, bl) for bi, bl, _bk, _bck, bbc, bname, _bwins in base_meta
+                if bi not in used_base_idxs and bbc == lbc and not _lot_names_conflict(bname, lname)
+            ]
+            if len(bc_hits) == 1:
+                target_pair = bc_hits[0]
+        if target_pair is None and notice_type in ("award", "candidate") and lwins:
+            win_hits = [
+                (bi, bl) for bi, bl, _bk, _bck, _bbc, bname, bwins in base_meta
+                if bi not in used_base_idxs and bwins and (bwins <= lwins or lwins <= bwins) and not _lot_names_conflict(bname, lname)
+            ]
+            if len(win_hits) == 1:
+                target_pair = win_hits[0]
+        if target_pair is not None:
+            used_base_idxs.add(target_pair[0])
+            used_llm_idxs.add(l_idx)
+            matched_pairs.append((target_pair[1], ll))
+
+    # Pass 2: Key Match with Anti-Conflict Guard (prevents renumber merge like DOM lot '3' != OVL lot '3')
+    for l_idx, ll, lk, lck, _lbc, lname, _lwins in llm_meta:
+        if l_idx in used_llm_idxs:
+            continue
+        target_pair = None
+        exact_hits = [
+            (bi, bl) for bi, bl, bk, _bck, _bbc, bname, _bwins in base_meta
+            if bi not in used_base_idxs and bk == lk and not _lot_names_conflict(bname, lname)
+        ]
+        if len(exact_hits) == 1:
+            target_pair = exact_hits[0]
+        elif lck:
+            canon_hits = [
+                (bi, bl) for bi, bl, _bk, bck, _bbc, bname, _bwins in base_meta
+                if bi not in used_base_idxs and bck == lck and not _lot_names_conflict(bname, lname)
+            ]
+            if len(canon_hits) == 1:
+                target_pair = canon_hits[0]
+        if target_pair is not None:
+            used_base_idxs.add(target_pair[0])
+            used_llm_idxs.add(l_idx)
+            matched_pairs.append((target_pair[1], ll))
+
+    # Fallback: single base lot & single LLM lot
+    if len(base_meta) == 1 and len(llm_meta) == 1 and not matched_pairs:
+        used_base_idxs.add(base_meta[0][0])
+        used_llm_idxs.add(llm_meta[0][0])
+        matched_pairs.append((base_meta[0][1], llm_meta[0][1]))
+
+    # Remaining unmatched LLM lots: append genuinely disjoint substantive lots with unique keys
+    appended_lots: list[dict] = []
+    used_keys = {str(bl.get("lot_key") or "") for bl in base_lots if isinstance(bl, dict)}
+    for l_idx, ll, _lk, _lck, _lbc, _lname, _lwins in llm_meta:
+        if l_idx in used_llm_idxs:
+            continue
+        if not same_nt or not _is_substantive_overlay_lot(ll, notice_type):
+            drops["unmatched_lot_skipped"] = drops.get("unmatched_lot_skipped", 0) + 1
+            continue
+        new_lot = copy.deepcopy(ll)
+        if notice_type == "award" and isinstance(new_lot.get("bid_results"), list):
+            winners_only = [
+                br for br in new_lot["bid_results"]
+                if isinstance(br, dict) and br.get("is_winner") is True and br.get("stage") == "award"
+            ]
+            skipped_nw = len(new_lot["bid_results"]) - len(winners_only)
+            if skipped_nw > 0:
+                drops["intentional_award_non_winner_skipped"] = drops.get("intentional_award_non_winner_skipped", 0) + skipped_nw
+            if winners_only:
+                new_lot["bid_results"] = winners_only
+            else:
+                new_lot.pop("bid_results", None)
+                if not any(new_lot.get(k) for k in ("ending", "name", "budget", "max_price", "items")):
+                    drops["unmatched_lot_skipped"] = drops.get("unmatched_lot_skipped", 0) + 1
+                    continue
+        assigned_key = _next_unique_lot_key(new_lot, used_keys, len(used_keys))
+        new_lot["lot_key"] = assigned_key
+        used_keys.add(assigned_key)
+        appended_lots.append(new_lot)
+
+    return None, matched_pairs, appended_lots, drops
+
+
 def merge_verified_fact(
     base_fact: dict,
     base_evidence: dict[str, dict],

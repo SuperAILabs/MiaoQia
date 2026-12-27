@@ -5140,8 +5140,9 @@ def check_conservation_laws(
     dom_db: db.Database,
     *,
     excluded_sources: set[str] | frozenset[str] = frozenset(),
+    evd_db: db.Database | None = None,
 ) -> list[dict[str, Any]]:
-    """Run pure-SQL declarative Universal Conservation Laws (LAW-01..10) inside SET TRANSACTION READ ONLY.
+    """Run pure-SQL declarative Universal Conservation Laws (LAW-01..14) inside SET TRANSACTION READ ONLY.
 
     Zero calls to ProjectLedgerReducer or any write-side projection functions.
     """
@@ -6056,7 +6057,7 @@ def check_conservation_laws(
                     law13_dossier_drift += 1
     law13_cnt = law13_missing_pr + law13_dossier_drift
 
-    return [
+    laws_out = [
         _law_result("LAW-01", "Cross-lot winner award+contract mutual exclusion", law01_cnt, samples=[dict(r) for r in law01_rows]),
         _law_result("LAW-02", "Cross-lot award same-amount 2x zero overlap", law02_cnt),
         _law_result("LAW-03", "Zero synthetic ::w: lot_key_norm on active lines", law03_cnt),
@@ -6071,6 +6072,201 @@ def check_conservation_laws(
         _law_result("LAW-12", "3-Band umbrella award vs sub-contract conservation", law12_cnt, detail=dict(law12_row)),
         _law_result("LAW-13", "Organization solo+consortium award sum conservation", law13_cnt),
     ]
+    if evd_db is not None:
+        laws_out.append(_check_law14_overlay_dom_parity(dom_db, evd_db, excluded_sources=excluded_sources))
+    return laws_out
+
+
+def _check_law14_overlay_dom_parity(
+    dom_db: db.Database,
+    evd_db: db.Database,
+    *,
+    excluded_sources: set[str] | frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """LAW-14: Active full_notice_enrichment overlays materialized losslessly into DOM (zero stale heads/drops)."""
+    from miaoqia.sdk.canon import clean_org_name, is_valid_org
+    from miaoqia.sdk.fingerprint import is_footnote_or_junk_lot_key
+
+    excl = sorted(str(s) for s in excluded_sources if s)
+    with evd_db.tx() as econn:
+        econn.execute(text("SET TRANSACTION READ ONLY"))
+        ovl_rows = econn.execute(
+            text("""
+                SELECT o.snapshot_id, o.overlay_facts, h.effective_revision_id, er.extractor
+                FROM public.evd_enrichment_overlays o
+                LEFT JOIN public.evd_snapshot_heads h ON h.snapshot_id = o.snapshot_id
+                LEFT JOIN public.evd_extraction_revisions er ON er.id = h.effective_revision_id
+                WHERE o.micro_schema_kind = 'full_notice_enrichment'
+                  AND o.status = 'active'
+            """)
+        ).all()
+
+    snap_ids = [str(r[0]) for r in ovl_rows]
+    dom_map: dict[str, tuple[str, str, dict, str]] = {}
+    if snap_ids:
+        with dom_db.tx() as dconn:
+            dconn.execute(text("SET TRANSACTION READ ONLY"))
+            for i in range(0, len(snap_ids), 2000):
+                batch = snap_ids[i : i + 2000]
+                rows = dconn.execute(
+                    text("""
+                        SELECT v.snapshot_ref, df.id, v.revision_ref, COALESCE(e.revision_ref, ''), v.content
+                        FROM dom_fact_versions v
+                        JOIN dom_facts df ON df.id = v.fact_id AND df.current_version = v.version
+                        LEFT JOIN dom_notice_search_enrichments e ON e.fact_id = df.id
+                        WHERE v.snapshot_ref = ANY(:sids)
+                          AND df.info_domain = 'INF-PROC'
+                          AND df.object_type = 'tendering.notice'
+                          AND df.source_key NOT LIKE 'boq:%'
+                          AND NOT (df.source_id = ANY(:excl))
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dom_fact_retractions fr
+                              WHERE fr.fact_id = df.id AND fr.fact_version >= df.current_version
+                          )
+                    """),
+                    {"sids": batch, "excl": excl},
+                ).all()
+                for sref, fid, drev, erev, content in rows:
+                    dom_map[str(sref)] = (str(fid), str(drev or ""), content if isinstance(content, dict) else {}, str(erev or ""))
+
+    stale_heads = 0
+    multilot_drops = 0
+    awarded_item_drops = 0
+    winner_drops = 0
+    samples: list[dict[str, Any]] = []
+
+    def _valid_lot_list(lots: Any, nt: str) -> list[dict]:
+        out: list[dict] = []
+        seen_k: set[str] = set()
+        for lt in lots or ():
+            if not isinstance(lt, dict):
+                continue
+            lk = str(lt.get("lot_key") or "").strip()
+            if not lk or is_footnote_or_junk_lot_key(lk) or lk in seen_k:
+                continue
+            if nt in ("award", "candidate"):
+                is_sub = bool(lt.get("bid_results") or lt.get("ending") or (lt.get("name") and (lt.get("budget") or lt.get("max_price"))))
+            else:
+                is_sub = any(lt.get(k) for k in ("name", "budget", "max_price", "items", "bid_bond", "document_fee", "estimated_contract_amount", "deadlines", "requirements", "conditions", "bid_results", "ending"))
+            if not is_sub:
+                continue
+            seen_k.add(lk)
+            out.append(lt)
+        return out
+
+    def _valid_winners(lots: list[dict], *, include_members: bool) -> set[str]:
+        out: set[str] = set()
+        for lt in lots:
+            if lt.get("ending"):
+                continue
+            for br in lt.get("bid_results") or ():
+                if not isinstance(br, dict):
+                    continue
+                if br.get("is_winner") is not True or br.get("stage") != "award" or br.get("result_kind") == "framework_shortlist":
+                    continue
+                bidder = br.get("bidder")
+                if isinstance(bidder, dict):
+                    nm = str(bidder.get("name_raw") or "").strip()
+                    if nm and is_valid_org(nm, uscc=bidder.get("uscc")):
+                        out.add(clean_org_name(nm) or nm)
+                if include_members:
+                    for mem in br.get("consortium_members") or ():
+                        if isinstance(mem, dict):
+                            mn = str(mem.get("name_raw") or "").strip()
+                            if mn:
+                                out.add(clean_org_name(mn) or mn)
+        return out
+
+    for snap_id, ovl_raw, head_eff_rev, head_ext in ovl_rows:
+        sid = str(snap_id)
+        drow = dom_map.get(sid)
+        if drow is None:
+            continue
+        fid, dom_rev, dom_content, enrich_rev = drow
+        heff = str(head_eff_rev or "")
+        hext = str(head_ext or "")
+        if not heff or not hext.startswith("proc.overlay-v3.") or (heff != dom_rev and heff != enrich_rev):
+            stale_heads += 1
+            if len(samples) < 10:
+                samples.append({"kind": "stale_head", "fact_id": fid, "snapshot_id": sid, "head_ext": hext, "head_rev": heff, "dom_rev": dom_rev})
+        ovl_dict = ovl_raw if isinstance(ovl_raw, dict) else {}
+        fn = ovl_dict.get("full_notice_fact") if isinstance(ovl_dict.get("full_notice_fact"), dict) else ovl_dict
+        if not isinstance(fn, dict):
+            continue
+        ovl_nt = str(fn.get("notice_type") or "")
+        dom_nt = str(dom_content.get("notice_type") or "")
+        if not ovl_nt or ovl_nt != dom_nt:
+            continue
+        ovl_lots = _valid_lot_list(fn.get("lots"), ovl_nt)
+        dom_lots = [lt for lt in (dom_content.get("lots") or ()) if isinstance(lt, dict)]
+        if len(ovl_lots) >= 2 and len(dom_lots) < len(ovl_lots):
+            multilot_drops += 1
+            if len(samples) < 10:
+                samples.append({"kind": "multilot_drop", "fact_id": fid, "nt": dom_nt, "ovl_lots": len(ovl_lots), "dom_lots": len(dom_lots)})
+        if dom_nt == "award":
+            ovl_ai = sum(
+                len(br.get("awarded_items") or ())
+                for lt in ovl_lots
+                for br in (lt.get("bid_results") or ())
+                if isinstance(br, dict) and br.get("is_winner") is True and br.get("stage") == "award" and br.get("result_kind") != "framework_shortlist"
+            )
+            dom_ai = sum(
+                len(br.get("awarded_items") or ())
+                for lt in dom_lots
+                for br in (lt.get("bid_results") or ())
+                if isinstance(br, dict)
+            )
+            if ovl_ai > dom_ai:
+                awarded_item_drops += 1
+                if len(samples) < 10:
+                    samples.append({"kind": "awarded_items_drop", "fact_id": fid, "ovl_ai": ovl_ai, "dom_ai": dom_ai})
+            ovl_w = _valid_winners(ovl_lots, include_members=False)
+            dom_w = _valid_winners(dom_lots, include_members=True)
+            winner_missing = False
+            missing_w: list[str] = []
+            if ovl_w:
+                if not dom_w:
+                    winner_missing = True
+                    missing_w = sorted(ovl_w)[:5]
+                elif len(ovl_lots) > len(dom_lots) and not (ovl_w <= dom_w):
+                    winner_missing = True
+                    missing_w = sorted(ovl_w - dom_w)[:5]
+                else:
+                    # Check matched same-lot_key (or single-lot) where dom lot has 0 valid winners while ovl lot has >= 1
+                    dom_by_key = {str(lt.get("lot_key") or "").strip(): lt for lt in dom_lots}
+                    for olt in ovl_lots:
+                        if olt.get("ending"):
+                            continue
+                        olk = str(olt.get("lot_key") or "").strip()
+                        dlt = dom_by_key.get(olk) or (dom_lots[0] if len(dom_lots) == 1 and len(ovl_lots) == 1 else None)
+                        if dlt is None or dlt.get("ending"):
+                            continue
+                        o_lot_w = _valid_winners([olt], include_members=False)
+                        d_lot_w = _valid_winners([dlt], include_members=True)
+                        if o_lot_w and not d_lot_w:
+                            winner_missing = True
+                            missing_w = sorted(o_lot_w)[:5]
+                            break
+            if winner_missing:
+                winner_drops += 1
+                if len(samples) < 10:
+                    samples.append({"kind": "award_winner_drop", "fact_id": fid, "missing": missing_w})
+
+    total = stale_heads + multilot_drops + awarded_item_drops + winner_drops
+    return _law_result(
+        "LAW-14",
+        "Overlay-to-DOM lossless materialization parity",
+        total,
+        detail={
+            "overlays_checked": len(ovl_rows),
+            "matched_active_dom": len(dom_map),
+            "stale_overlay_head_count": stale_heads,
+            "silent_multilot_drop_count": multilot_drops,
+            "silent_awarded_items_drop_count": awarded_item_drops,
+            "silent_award_winner_drop_count": winner_drops,
+        },
+        samples=samples,
+    )
 
 
 def run_invariant_gate(
@@ -6222,7 +6418,7 @@ def run_invariant_gate(
                 )
             law_results: list[dict[str, Any]] | None = None
             if include_laws if include_laws is not None else strict_all:
-                law_results = check_conservation_laws(dom_db, excluded_sources=excluded)
+                law_results = check_conservation_laws(dom_db, excluded_sources=excluded, evd_db=evd_db)
             stress_report: dict[str, Any] | None = None
             should_run_stress = include_stress if include_stress is not None else strict_all
             stress_bearer = _fresh_bearer()
@@ -6379,6 +6575,7 @@ def main(argv: list[str] | None = None) -> int:
             print("--dom-dsn (or MIAOQIA_DOMAIN_INTELLIGENCE_DB_DSN) is required for --laws-only", file=sys.stderr)
             return 2
         laws_dom_db = open_pg_database(args.dom_dsn)
+        laws_evd_db = open_pg_database(args.evd_dsn) if args.evd_dsn else None
         laws_acq_db = open_pg_database(args.acq_dsn) if args.acq_dsn else None
         try:
             with reqctx.use(reqctx.service("mq-invariant-gate")):
@@ -6393,9 +6590,15 @@ def main(argv: list[str] | None = None) -> int:
                                 text("SELECT source_id FROM acq_rights.public_source_state WHERE revoked = true")
                             ).all()
                         }
-                laws = check_conservation_laws(laws_dom_db, excluded_sources=staged_sources | revoked_sources)
+                laws = check_conservation_laws(
+                    laws_dom_db,
+                    excluded_sources=staged_sources | revoked_sources,
+                    evd_db=laws_evd_db,
+                )
         finally:
             laws_dom_db.close()
+            if laws_evd_db is not None:
+                laws_evd_db.close()
             if laws_acq_db is not None:
                 laws_acq_db.close()
         failed_laws = [r["id"] for r in laws if r["status"] == "FAIL"]

@@ -545,8 +545,20 @@ def reextract_rule_upgrades(
                             source_url=doc_dict.get("source_url"),
                             attachments=attachments,
                         )
+                        has_active_overlays = bool(
+                            conn.execute(
+                                text("""
+                                    SELECT 1 FROM public.evd_enrichment_overlays
+                                    WHERE snapshot_id = :sid AND status = 'active'
+                                    LIMIT 1
+                                """),
+                                {"sid": snap_id},
+                            ).first()
+                        )
+                        suppress_rule_event = has_active_overlays and enrichment_cleaner is not None
                         last_rule_rev_id: str | None = None
                         last_rule_pe = None
+                        suppressed_rule_revs: list[tuple[str, Any, str]] = []
                         for pe in applicable:
                             exists_row = conn.execute(
                                 text("""
@@ -596,11 +608,17 @@ def reextract_rule_upgrades(
                                     )
                                     unchanged_local += 1
                                     continue
-                            rev_id = pipeline._extract(conn, doc, art, pe)
+                            rev_id = pipeline._extract(conn, doc, art, pe, emit_event=not suppress_rule_event)
                             if rev_id is not None:
                                 created_local += 1
                                 last_rule_rev_id = rev_id
                                 last_rule_pe = pe
+                                if suppress_rule_event:
+                                    qst = conn.execute(
+                                        text("SELECT quality_status FROM evd_extraction_revisions WHERE id = :id"),
+                                        {"id": rev_id},
+                                    ).scalar_one()
+                                    suppressed_rule_revs.append((rev_id, pe, str(qst)))
 
                         if last_rule_rev_id is not None and last_rule_pe is not None:
                             rule_row = conn.execute(
@@ -632,6 +650,15 @@ def reextract_rule_upgrades(
                             if recomposed_rev is not None:
                                 created_local += 1
                             else:
+                                for s_rev_id, s_pe, s_qst in suppressed_rule_revs:
+                                    pipeline.emit_revision_event(
+                                        conn,
+                                        snapshot_ref=snap_id,
+                                        revision_id=s_rev_id,
+                                        art=art,
+                                        pe=s_pe,
+                                        status=s_qst,
+                                    )
                                 conn.execute(
                                     text("""
                                         UPDATE public.evd_snapshot_heads
@@ -2548,6 +2575,18 @@ def replay_snapshot(
                             source_url=doc_dict.get("source_url"),
                             attachments=_load_attachments(conn, snapshot_id),
                         )
+                        has_active_ovl_rp = bool(
+                            conn.execute(
+                                text("""
+                                    SELECT 1 FROM public.evd_enrichment_overlays
+                                    WHERE snapshot_id = :sid AND status = 'active'
+                                    LIMIT 1
+                                """),
+                                {"sid": snapshot_id},
+                            ).first()
+                        )
+                        enrichment_cleaner_rp = packs.load_enrichment_cleaner(packs_dir) if has_active_ovl_rp else None
+                        suppress_rp = has_active_ovl_rp and enrichment_cleaner_rp is not None
                         for pe in applicable:
                             name_part, sep, ver_part = pe.ref.partition("@")
                             replay_ref = (
@@ -2563,7 +2602,42 @@ def replay_snapshot(
                                 pack_version=pe.pack_version,
                                 semantic_validator=pe.semantic_validator,
                             )
-                            forced_rule_rev_id = pipeline._extract(conn, doc, art, replay_pe)
+                            forced_rule_rev_id = pipeline._extract(conn, doc, art, replay_pe, emit_event=not suppress_rp)
+                            if forced_rule_rev_id is not None and suppress_rp and enrichment_cleaner_rp is not None:
+                                rule_row_rp = conn.execute(
+                                    text("SELECT facts, quality_status FROM evd_extraction_revisions WHERE id = :id"),
+                                    {"id": forced_rule_rev_id},
+                                ).first()
+                                recomp_rp: str | None = None
+                                if (
+                                    rule_row_rp is not None
+                                    and rule_row_rp[1] != "suspect"
+                                    and isinstance(rule_row_rp[0], list)
+                                    and len(rule_row_rp[0]) == 1
+                                ):
+                                    recomp_rp = recompose_snapshot_with_active_overlays(
+                                        conn,
+                                        snapshot_id=snapshot_id,
+                                        pipeline_version=str(snap["pipeline_version"]),
+                                        rule_revision_id=forced_rule_rev_id,
+                                        rule_fact=rule_row_rp[0][0],
+                                        doc=doc,
+                                        cleaner_port=enrichment_cleaner_rp,
+                                        pack_id=replay_pe.pack_id,
+                                        pack_version=replay_pe.pack_version,
+                                        source_id=snap["source_id"],
+                                        source_key=snap["source_key"],
+                                        rights_tags=list(snap["rights_tags"]),
+                                    )
+                                if recomp_rp is None and rule_row_rp is not None:
+                                    pipeline.emit_revision_event(
+                                        conn,
+                                        snapshot_ref=snapshot_id,
+                                        revision_id=forced_rule_rev_id,
+                                        art=art,
+                                        pe=replay_pe,
+                                        status=str(rule_row_rp[1]),
+                                    )
             finally:
                 otel_context.detach(token)
 

@@ -18,7 +18,7 @@ import typing
 from typing import Any, Literal
 
 from miaoqia.sdk import Document, ExtractionContext
-from miaoqia.sdk.canon import clean_org_name, is_junk_org, is_plausible_uscc, is_valid_org
+from miaoqia.sdk.canon import clean_org_name, is_junk_lot_name, is_junk_org, is_plausible_uscc, is_valid_org
 from miaoqia.sdk.canon.brands import is_junk_brand as _canon_is_junk_brand
 from miaoqia.sdk.canon.amount_policy import is_macro_total_investment_context
 from miaoqia.sdk.extraction import _ulid_like
@@ -31,9 +31,11 @@ from miaoqia.sdk.zh import parse_money, parse_strict_grouped_decimal
 from ..invariants import NoticeInvariantSpec
 from ..validation import validate as procurement_validate
 from .llm_merge_policy import (
+    _is_implausible_cny_money,
     _is_unconfirmed_placeholder_lot,
     _merge_expanded_tender_lots,
     extract_model_only_overlay,
+    reconcile_overlay_lots,
 )
 from .llm_schemas import ProcurementExtractionCandidate, _SYSTEM_INSTRUCTIONS
 from .llm_verification_rules import _canonicalize_llm_lot_key
@@ -2007,6 +2009,11 @@ class ProcurementEnrichmentCleaner:
             raise ValueError(f"unsupported micro_schema_kind: {kind}")
         return pver
 
+    def estimated_tokens_for_kind(self, kind: str) -> int:
+        if kind == "full_notice_enrichment":
+            return 15_000
+        return 2_000
+
     def select_micro_arbiters(
         self,
         ambiguities: Sequence[str],
@@ -2449,6 +2456,12 @@ class ProcurementEnrichmentCleaner:
         """Apply verified full ProcurementExtractionCandidate using strict Tier-A > Tier-B > Tier-C precedence."""
         applied: list[str] = []
         blocked_tier_a: list[str] = []
+        drop_audit: dict[str, int] = {}
+        self.last_drop_audit = drop_audit
+
+        def _bump_drop(key: str, n: int = 1) -> None:
+            drop_audit[key] = drop_audit.get(key, 0) + n
+
         amb = set(ambiguities)
         nt = str(composed.get("notice_type") or "").strip()
         llm_nt = str(full_fact.get("notice_type") or "").strip()
@@ -2596,14 +2609,48 @@ class ProcurementEnrichmentCleaner:
             l_ctr = full_fact["contract"]
             c_ctr = composed.get("contract")
             if not isinstance(c_ctr, dict):
-                if l_ctr.get("supplier") and l_ctr.get("amount"):
-                    composed["contract"] = copy.deepcopy(dict(l_ctr))
-                    applied.append("contract")
+                if l_ctr.get("id") and l_ctr.get("supplier") and l_ctr.get("amount"):
+                    ctr_copy = copy.deepcopy(dict(l_ctr))
+                    if _is_implausible_cny_money(ctr_copy.get("amount")):
+                        _bump_drop("intentional_junk_or_implausible_money")
+                    else:
+                        composed["contract"] = ctr_copy
+                        applied.append("contract")
             else:
                 for cf in ("supplier", "amount", "signed_at", "code", "name"):
                     if cf not in c_ctr and cf in l_ctr:
+                        if cf == "amount" and _is_implausible_cny_money(l_ctr.get(cf)):
+                            _bump_drop("intentional_junk_or_implausible_money")
+                            continue
                         c_ctr[cf] = copy.deepcopy(l_ctr[cf])
                         applied.append(f"contract.{cf}")
+                if (
+                    isinstance(c_ctr.get("supplier"), dict)
+                    and isinstance(l_ctr.get("supplier"), Mapping)
+                    and "uscc" not in c_ctr["supplier"]
+                    and "uscc" in l_ctr["supplier"]
+                    and "uscc_prov" in l_ctr["supplier"]
+                    and clean_org_name(str(c_ctr["supplier"].get("name_raw") or ""))
+                    == clean_org_name(str(l_ctr["supplier"].get("name_raw") or ""))
+                ):
+                    c_ctr["supplier"]["uscc"] = l_ctr["supplier"]["uscc"]
+                    c_ctr["supplier"]["uscc_prov"] = copy.deepcopy(l_ctr["supplier"]["uscc_prov"])
+                    applied.append("contract.supplier.uscc")
+                if (
+                    "amount_kind" not in c_ctr
+                    and "amount_kind" in l_ctr
+                    and "amount_kind_prov" in l_ctr
+                ):
+                    c_ctr["amount_kind"] = l_ctr["amount_kind"]
+                    c_ctr["amount_kind_prov"] = copy.deepcopy(l_ctr["amount_kind_prov"])
+                    applied.append("contract.amount_kind")
+                if isinstance(l_ctr.get("conditions"), Mapping) and l_ctr["conditions"]:
+                    c_cond = c_ctr.setdefault("conditions", {})
+                    if isinstance(c_cond, dict):
+                        for ck, cv in l_ctr["conditions"].items():
+                            if ck not in c_cond and cv is not None:
+                                c_cond[ck] = copy.deepcopy(cv)
+                                applied.append("contract.conditions")
                 for tf in ("term_start", "term_end"):
                     if tf not in c_ctr and tf in l_ctr:
                         c_ctr[tf] = copy.deepcopy(l_ctr[tf])
@@ -2613,36 +2660,64 @@ class ProcurementEnrichmentCleaner:
                     if isinstance(c_items, list) and self._merge_awarded_item_lists(c_items, l_ctr["items"]):
                         applied.append("contract.items")
 
-        # 7. Lots expansion or per-lot deep merge (deadlines, conditions, requirements, items, bid_results, awarded_items)
+        # 7. Lots expansion or renumber-safe deep merge (deadlines, conditions, requirements, items, bid_results, awarded_items)
         base_lots = composed.get("lots")
         if not isinstance(base_lots, list) or not base_lots:
             base_lots = [{"lot_key": "1"}]
             composed["lots"] = base_lots
         llm_lots = [lt for lt in (full_fact.get("lots") or ()) if isinstance(lt, Mapping)]
         if llm_lots:
-            expanded = _merge_expanded_tender_lots(base_lots, [dict(x) for x in llm_lots], nt, full_fact.get("notice_type"))
+            expanded, matched_pairs, appended_lots, rec_drops = reconcile_overlay_lots(
+                base_lots, [dict(x) for x in llm_lots], nt, full_fact.get("notice_type")
+            )
+            for dk, dv in rec_drops.items():
+                _bump_drop(dk, dv)
             if expanded is not None:
                 composed["lots"] = expanded
                 applied.append("lots.expanded")
             else:
-                by_key = {str(lt.get("lot_key") or ""): lt for lt in base_lots if isinstance(lt, dict)}
-                by_canon: dict[str, dict[str, Any]] = {}
-                for lt in base_lots:
-                    if isinstance(lt, dict) and lt.get("lot_key"):
-                        ck = _canonicalize_llm_lot_key(lt["lot_key"], "")
-                        if ck and ck not in by_canon:
-                            by_canon[ck] = lt
-                for l_lot in llm_lots:
-                    lk = str(l_lot.get("lot_key") or "")
-                    target = by_key.get(lk) or by_canon.get(_canonicalize_llm_lot_key(lk, ""))
-                    if target is None and len(base_lots) == 1 and len(llm_lots) == 1 and isinstance(base_lots[0], dict):
-                        target = base_lots[0]
-                    if target is None:
-                        continue
-                    for lf in ("name", "procurement_category", "budget", "max_price", "bid_bond", "document_fee", "evaluation_method", "consortium_allowed", "authorization_required"):
-                        if lf in l_lot and l_lot[lf] is not None and lf not in target:
-                            target[lf] = copy.deepcopy(l_lot[lf])
-                            applied.append(f"lots.{lf}")
+                _LOT_MONEY_KEYS = ("budget", "max_price", "bid_bond", "document_fee", "estimated_contract_amount")
+                _LOT_MERGE_FIELDS = (
+                    "name",
+                    "procurement_category",
+                    "budget",
+                    "max_price",
+                    "bid_bond",
+                    "document_fee",
+                    "estimated_contract_amount",
+                    "max_price_rate",
+                    "bond_guarantee_accepted",
+                    "evaluation_method",
+                    "consortium_allowed",
+                    "authorization_required",
+                    "project_name",
+                    "project_code",
+                    "project_owner",
+                )
+                for target, l_lot in matched_pairs:
+                    for lf in _LOT_MERGE_FIELDS:
+                        if lf not in l_lot or l_lot[lf] is None or lf in target:
+                            continue
+                        if lf in _LOT_MONEY_KEYS and _is_implausible_cny_money(l_lot[lf]):
+                            _bump_drop("intentional_junk_or_implausible_money")
+                            continue
+                        if lf == "name":
+                            nm_val = l_lot["name"].get("value") if isinstance(l_lot["name"], Mapping) else l_lot["name"]
+                            if is_junk_lot_name(nm_val):
+                                _bump_drop("intentional_junk_or_implausible_money")
+                                continue
+                        target[lf] = copy.deepcopy(l_lot[lf])
+                        applied.append(f"lots.{lf}")
+                    if (
+                        isinstance(l_lot.get("ending"), Mapping)
+                        and "ending" not in target
+                        and not any(
+                            isinstance(br, Mapping) and br.get("is_winner")
+                            for br in (target.get("bid_results") or ())
+                        )
+                    ):
+                        target["ending"] = copy.deepcopy(dict(l_lot["ending"]))
+                        applied.append("lots.ending")
                     if isinstance(l_lot.get("deadlines"), list) and l_lot["deadlines"]:
                         t_ddls = target.setdefault("deadlines", [])
                         if isinstance(t_ddls, list):
@@ -2674,7 +2749,14 @@ class ProcurementEnrichmentCleaner:
                             for br in l_lot["bid_results"]:
                                 if not isinstance(br, Mapping):
                                     continue
+                                if nt == "award" and br.get("is_winner") is not True:
+                                    _bump_drop("intentional_award_non_winner_skipped")
+                                    continue
                                 brc = copy.deepcopy(dict(br))
+                                if _is_implausible_cny_money(brc.get("price")):
+                                    brc.pop("price", None)
+                                    brc.pop("price_kind", None)
+                                    brc.pop("price_kind_prov", None)
                                 if nt == "candidate" or brc.get("stage") == "candidate" or brc.get("result_kind") == "framework_shortlist":
                                     brc["is_winner"] = False
                                 new_brs.append(brc)
@@ -2683,16 +2765,26 @@ class ProcurementEnrichmentCleaner:
                                 applied.append("lots.bid_results")
                         else:
                             by_bname: dict[str, dict[str, Any]] = {}
+                            member_to_tb: dict[str, dict[str, Any]] = {}
                             for tb in t_brs:
-                                if isinstance(tb, dict) and isinstance(tb.get("bidder"), Mapping):
+                                if not isinstance(tb, dict):
+                                    continue
+                                if isinstance(tb.get("bidder"), Mapping):
                                     bn = clean_org_name(str(tb["bidder"].get("name_raw") or ""))
                                     if bn:
                                         by_bname.setdefault(bn, tb)
+                                for cm in tb.get("consortium_members") or ():
+                                    if isinstance(cm, Mapping):
+                                        mn = clean_org_name(str(cm.get("name_raw") or ""))
+                                        if mn:
+                                            member_to_tb.setdefault(mn, tb)
                             for lbr in l_lot["bid_results"]:
                                 if not isinstance(lbr, Mapping):
                                     continue
-                                lb_name = clean_org_name(str((lbr.get("bidder") or {}).get("name_raw") or "")) if isinstance(lbr.get("bidder"), Mapping) else ""
-                                match_tb = by_bname.get(lb_name) if lb_name else None
+                                l_bidder = lbr.get("bidder") if isinstance(lbr.get("bidder"), Mapping) else {}
+                                lb_raw = str(l_bidder.get("name_raw") or "")
+                                lb_name = clean_org_name(lb_raw)
+                                match_tb = (by_bname.get(lb_name) or member_to_tb.get(lb_name)) if lb_name else None
                                 if match_tb is None and len(t_brs) == 1 and len(l_lot["bid_results"]) == 1 and isinstance(t_brs[0], dict):
                                     match_tb = t_brs[0]
                                 if match_tb is None:
@@ -2703,15 +2795,38 @@ class ProcurementEnrichmentCleaner:
                                         t_brs.append(cand_br)
                                         by_bname[lb_name] = cand_br
                                         applied.append("lots.bid_results.candidate_ranks")
+                                    elif nt == "award" and lbr.get("is_winner") is True:
+                                        _bump_drop("intentional_same_lot_extra_award_winner_blocked")
+                                    elif nt == "award" and lbr.get("is_winner") is not True:
+                                        _bump_drop("intentional_award_non_winner_skipped")
+                                    else:
+                                        _bump_drop("unmatched_bidder_skipped")
                                     continue
-                                if "price" not in match_tb and isinstance(lbr.get("price"), Mapping):
+                                if "price" not in match_tb and isinstance(lbr.get("price"), Mapping) and not _is_implausible_cny_money(lbr.get("price")):
                                     match_tb["price"] = copy.deepcopy(dict(lbr["price"]))
                                     applied.append("lots.bid_results.price")
+                                if (
+                                    "price" in match_tb
+                                    and "price_kind" not in match_tb
+                                    and "price_kind" in lbr
+                                    and "price_kind_prov" in lbr
+                                ):
+                                    match_tb["price_kind"] = lbr["price_kind"]
+                                    match_tb["price_kind_prov"] = copy.deepcopy(lbr["price_kind_prov"])
+                                    applied.append("lots.bid_results.price_kind")
+                                for br_opt in ("consortium_lead", "result_kind", "rank", "score", "price_rate"):
+                                    if br_opt not in match_tb and lbr.get(br_opt) is not None:
+                                        match_tb[br_opt] = copy.deepcopy(lbr[br_opt])
+                                        applied.append(f"lots.bid_results.{br_opt}")
                                 if "consortium_members" not in match_tb and isinstance(lbr.get("consortium_members"), list) and lbr["consortium_members"]:
                                     match_tb["consortium_members"] = copy.deepcopy(lbr["consortium_members"])
+                                    for cm in lbr["consortium_members"]:
+                                        if isinstance(cm, Mapping):
+                                            cmn = clean_org_name(str(cm.get("name_raw") or ""))
+                                            if cmn:
+                                                member_to_tb.setdefault(cmn, match_tb)
                                     applied.append("lots.bid_results.consortium_members")
                                     tb_raw = str((match_tb.get("bidder") or {}).get("name_raw") or "") if isinstance(match_tb.get("bidder"), Mapping) else ""
-                                    lb_raw = str((lbr.get("bidder") or {}).get("name_raw") or "") if isinstance(lbr.get("bidder"), Mapping) else ""
                                     mem_names = [str(m.get("name_raw") or "") for m in lbr["consortium_members"] if isinstance(m, Mapping)]
                                     if lb_raw and lb_raw in tb_raw and any(mn and mn in tb_raw for mn in mem_names) and len(tb_raw) > len(lb_raw):
                                         match_tb["bidder"] = copy.deepcopy(dict(lbr["bidder"]))
@@ -2763,6 +2878,11 @@ class ProcurementEnrichmentCleaner:
                         t_items = target.setdefault("items", [])
                         if isinstance(t_items, list) and self._merge_sol_item_lists(t_items, l_lot["items"]):
                             applied.append("lots.items")
+                if appended_lots:
+                    base_lots.extend(appended_lots)
+                    applied.append("lots.appended")
+        if blocked_tier_a:
+            _bump_drop("intentional_tier_a_protected", len(set(blocked_tier_a)))
 
         return list(dict.fromkeys(applied)), list(dict.fromkeys(blocked_tier_a))
 
