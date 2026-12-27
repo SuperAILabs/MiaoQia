@@ -567,8 +567,13 @@ def _merge_continuation_raw_candidate(primary_raw: dict[str, Any], chunk_raw: Ma
         if not isinstance(clot, Mapping):
             continue
         lk = str(clot.get("lot_key") or "").strip().lower()
+        target_lot: dict[str, Any] | None = None
         if lk and lk in lot_by_key:
-            dst = lot_by_key[lk]
+            target_lot = lot_by_key[lk]
+        elif not lk and len(lots) == 1 and isinstance(lots[0], dict):
+            target_lot = lots[0]
+        if target_lot is not None:
+            dst = target_lot
             for sk in ("name_quote", "budget_quote", "max_price_quote", "bid_bond_quote", "document_fee_quote"):
                 if not dst.get(sk) and clot.get(sk):
                     dst[sk] = copy.deepcopy(clot[sk])
@@ -593,6 +598,11 @@ def _merge_continuation_raw_candidate(primary_raw: dict[str, Any], chunk_raw: Ma
                 for cb in clot["bid_results"]:
                     if not isinstance(cb, Mapping):
                         continue
+                    if not cb.get("bidder_quote") and cb.get("awarded_items") and len(dst_brs) == 1 and isinstance(dst_brs[0], dict):
+                        aw_list = list(dst_brs[0].get("awarded_items") or [])
+                        _merge_list_dedup(aw_list, cb["awarded_items"], _aw_item_key)
+                        dst_brs[0]["awarded_items"] = aw_list
+                        continue
                     bk = (cb.get("stage"), cb.get("bidder_quote"), cb.get("price_quote"))
                     if bk in br_idx:
                         if cb.get("awarded_items"):
@@ -613,21 +623,36 @@ def _merge_continuation_raw_candidate(primary_raw: dict[str, Any], chunk_raw: Ma
 
     chunk_citems = chunk_raw.get("contract_items")
     if isinstance(chunk_citems, list) and chunk_citems:
-        if not isinstance(merged.get("contract"), dict):
-            merged["contract"] = {
-                "supplier_quote": None,
-                "supplier_uscc_quote": None,
-                "amount_quote": None,
-                "signed_at_quote": None,
-                "term_start_quote": None,
-                "term_end_quote": None,
-                "code_quote": None,
-                "name_quote": None,
-                "items": [],
-            }
-        dst_citems = list(merged["contract"].get("items") or [])
-        _merge_list_dedup(dst_citems, chunk_citems, _aw_item_key)
-        merged["contract"]["items"] = dst_citems
+        award_brs = [
+            b
+            for lt in lots
+            if isinstance(lt, dict)
+            for b in (lt.get("bid_results") or ())
+            if isinstance(b, dict)
+            and b.get("stage") != "candidate"
+            and b.get("is_winner") is not False
+            and b.get("bidder_quote")
+        ]
+        if merged.get("notice_type") == "award" and len(award_brs) == 1:
+            dst_aw = list(award_brs[0].get("awarded_items") or [])
+            _merge_list_dedup(dst_aw, chunk_citems, _aw_item_key)
+            award_brs[0]["awarded_items"] = dst_aw
+        else:
+            if not isinstance(merged.get("contract"), dict):
+                merged["contract"] = {
+                    "supplier_quote": None,
+                    "supplier_uscc_quote": None,
+                    "amount_quote": None,
+                    "signed_at_quote": None,
+                    "term_start_quote": None,
+                    "term_end_quote": None,
+                    "code_quote": None,
+                    "name_quote": None,
+                    "items": [],
+                }
+            dst_citems = list(merged["contract"].get("items") or [])
+            _merge_list_dedup(dst_citems, chunk_citems, _aw_item_key)
+            merged["contract"]["items"] = dst_citems
     return merged
 
 

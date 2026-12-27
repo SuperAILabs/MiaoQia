@@ -2906,3 +2906,186 @@ def test_phase1_decision_brief_table_pipe_ellipsis_partial_salvage_and_doc_groun
         assert "budget" not in res_cb.facts[0], f"Expected no cross-block anchor for hb={bad_hb!r}"
 
 
+def test_smoke5_long_table_header_unit_and_bidirectional_notice_type_and_award_items_recovery():
+    # 1. Long table (>= 12 rows) with 单价(元) at row[0] resolves bare numeric unit prices at row[10] and row[11]
+    rows = [
+        [{"text": "序号"}, {"text": "标的名称"}, {"text": "数量"}, {"text": "单价(元)"}],
+    ]
+    for i in range(1, 13):
+        rows.append([{"text": str(i)}, {"text": f"耗材{i}"}, {"text": "1"}, {"text": f"{30 + i}.5"}])
+    long_doc = Document({
+        "snapshot_ref": "snp_" + "a" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某医院维修配件采购项目中标结果公告"},
+            {"index": 1, "kind": "paragraph", "text": "中标供应商：新疆星科盈风科技有限公司"},
+            {"index": 2, "kind": "table", "rows": rows},
+        ],
+    })
+    ctx_long = ExtractionContext(long_doc, "proc.llm-cleaner@0.8.0")
+    res_long = verify_model_extraction(long_doc, ctx_long, {
+        "is_procurement_notice": True,
+        "notice_type": "award",
+        "title_quote": "某医院维修配件采购项目中标结果公告",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{
+                "stage": "award",
+                "is_winner": True,
+                "bidder_quote": "新疆星科盈风科技有限公司",
+                "awarded_items": [
+                    {"name_quote": "耗材10", "quantity_quote": "1", "unit_price_quote": "40.5", "unit_price_unit_quote": "元"},
+                    {"name_quote": "耗材11", "quantity_quote": "1", "unit_price_quote": "41.5", "unit_price_unit_quote": "元"},
+                ],
+            }],
+        }],
+        # Continuation overflow items stranded in contract.items on an award notice (no supplier/amount)
+        "contract": {
+            "supplier_quote": None,
+            "amount_quote": None,
+            "items": [
+                {"name_quote": "耗材12", "quantity_quote": "1", "unit_price_quote": "42.5", "unit_price_unit_quote": "元"},
+                {"name_quote": "耗材10", "quantity_quote": "1", "unit_price_quote": "40.5", "unit_price_unit_quote": "元"},
+            ],
+        },
+    }, default_confidence=0.9)
+    ai = res_long.facts[0]["lots"][0]["bid_results"][0]["awarded_items"]
+    by_name = {it["name"]["value"]: it for it in ai}
+    assert set(by_name) == {"耗材10", "耗材11", "耗材12"}
+    assert by_name["耗材10"]["unit_price"]["currency"] == "CNY"
+    assert by_name["耗材10"]["unit_price"]["value"] == "40.5"
+    assert by_name["耗材11"]["unit_price"]["value"] == "41.5"
+    assert by_name["耗材12"]["unit_price"]["value"] == "42.5"
+    assert "contract" not in res_long.facts[0]
+
+    # 2. Key-value 10-row table must NOT inherit 万元 header into a 数量 row
+    kv_rows = [
+        [{"text": "项目预算"}, {"text": "500（万元）"}],
+        [{"text": "字段2"}, {"text": "值2"}],
+        [{"text": "字段3"}, {"text": "值3"}],
+        [{"text": "字段4"}, {"text": "值4"}],
+        [{"text": "字段5"}, {"text": "值5"}],
+        [{"text": "字段6"}, {"text": "值6"}],
+        [{"text": "字段7"}, {"text": "值7"}],
+        [{"text": "字段8"}, {"text": "值8"}],
+        [{"text": "字段9"}, {"text": "值9"}],
+        [{"text": "数量"}, {"text": "10"}],
+    ]
+    kv_doc = Document({
+        "snapshot_ref": "snp_" + "b" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "键值表隔离测试公告"},
+            {"index": 1, "kind": "table", "rows": kv_rows},
+        ],
+    })
+    ctx_kv = ExtractionContext(kv_doc, "proc.llm-cleaner@0.8.0")
+    res_kv = verify_model_extraction(kv_doc, ctx_kv, {
+        "is_procurement_notice": True,
+        "notice_type": "tender",
+        "title_quote": "键值表隔离测试公告",
+        "budget_quote": "10",
+    }, default_confidence=0.9)
+    assert "budget" not in res_kv.facts[0]
+
+    # 3. 10-row table with 下浮率 header at row[0] rejects bare number at row[9]
+    rate_rows = [[{"text": "投标人"}, {"text": "下浮率"}]]
+    for i in range(1, 10):
+        rate_rows.append([{"text": f"单位{i}"}, {"text": f"{i + 1}.5"}])
+    rate_doc = Document({
+        "snapshot_ref": "snp_" + "c" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "费率表头回溯测试公告"},
+            {"index": 1, "kind": "paragraph", "text": "中标单位：甲建筑工程有限公司"},
+            {"index": 2, "kind": "table", "rows": rate_rows},
+        ],
+    })
+    ctx_rate = ExtractionContext(rate_doc, "proc.llm-cleaner@0.8.0")
+    res_rate = verify_model_extraction(rate_doc, ctx_rate, {
+        "is_procurement_notice": True,
+        "notice_type": "award",
+        "title_quote": "费率表头回溯测试公告",
+        "award_amount_quote": "10.5",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [{"stage": "award", "is_winner": True, "bidder_quote": "甲建筑工程有限公司"}],
+        }],
+    }, default_confidence=0.9)
+    assert "award_amount" not in res_rate.facts[0]
+    assert any("百分比或费率" in (w.get("message") or "") for w in res_rate.warnings)
+
+    # 4. enrichment_mode bidirectional notice_type: award(empty) -> candidate(3 ranked)
+    cand_doc = Document({
+        "snapshot_ref": "snp_" + "d" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某工程1标段评标结果公示"},
+            {"index": 1, "kind": "paragraph", "text": "第一名：甲勘测设计院有限公司，报价1147000元"},
+            {"index": 2, "kind": "paragraph", "text": "第二名：乙工程设计研究总院有限公司，报价1200000元"},
+            {"index": 3, "kind": "paragraph", "text": "第三名：丙规划设计有限公司，报价1220000元"},
+        ],
+    })
+    ctx_cand = ExtractionContext(cand_doc, "proc.llm-cleaner@0.8.0")
+    res_cand = verify_model_extraction(cand_doc, ctx_cand, {
+        "is_procurement_notice": True,
+        "notice_type": "candidate",
+        "title_quote": "某工程1标段评标结果公示",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {"rank": 1, "stage": "candidate", "is_winner": False, "bidder_quote": "甲勘测设计院有限公司", "price_quote": "1147000元"},
+                {"rank": 2, "stage": "candidate", "is_winner": False, "bidder_quote": "乙工程设计研究总院有限公司", "price_quote": "1200000元"},
+                {"rank": 3, "stage": "candidate", "is_winner": False, "bidder_quote": "丙规划设计有限公司", "price_quote": "1220000元"},
+            ],
+        }],
+    }, base_fact={"notice_type": "award", "title": {"value": "某工程1标段评标结果公示"}, "lots": [{"lot_key": "1"}]})
+    f_cand = res_cand.facts[0]
+    assert f_cand["notice_type"] == "candidate"
+    assert len(f_cand["lots"][0]["bid_results"]) == 3
+    assert all(br["stage"] == "candidate" and "is_winner" not in br for br in f_cand["lots"][0]["bid_results"])
+
+    # 5. enrichment_mode: tender(empty) -> contract(supplier + amount)
+    ctr_doc = Document({
+        "snapshot_ref": "snp_" + "e" * 26,
+        "pipeline_version": "test@1.0.0",
+        "media_type": "text/html",
+        "blocks": [
+            {"index": 0, "kind": "heading", "text": "某空调采购合同公告"},
+            {"index": 1, "kind": "paragraph", "text": "供应商：浙江某科技有限公司，合同金额：88000元"},
+        ],
+    })
+    ctx_ctr = ExtractionContext(ctr_doc, "proc.llm-cleaner@0.8.0")
+    res_ctr = verify_model_extraction(ctr_doc, ctx_ctr, {
+        "is_procurement_notice": True,
+        "notice_type": "contract",
+        "title_quote": "某空调采购合同公告",
+        "contract": {"supplier_quote": "浙江某科技有限公司", "amount_quote": "88000元"},
+        "lots": [],
+    }, base_fact={"notice_type": "tender", "title": {"value": "某空调采购合同公告"}, "lots": [{"lot_key": "1"}]})
+    f_ctr = res_ctr.facts[0]
+    assert f_ctr["notice_type"] == "contract"
+    assert f_ctr["contract"]["supplier"]["name_raw"] == "浙江某科技有限公司"
+    assert f_ctr["contract"]["amount"]["value"] == "88000"
+
+    # 6. Post-verification guard reverts promoted_nt back to base_nt when candidate bidders are hallucinated
+    ctx_hal = ExtractionContext(cand_doc, "proc.llm-cleaner@0.8.0")
+    res_hal = verify_model_extraction(cand_doc, ctx_hal, {
+        "is_procurement_notice": True,
+        "notice_type": "candidate",
+        "title_quote": "某工程1标段评标结果公示",
+        "lots": [{
+            "lot_key": "1",
+            "bid_results": [
+                {"rank": 1, "stage": "candidate", "is_winner": False, "bidder_quote": "不存在的幻觉公司"},
+            ],
+        }],
+    }, base_fact={"notice_type": "award", "title": {"value": "某工程1标段评标结果公示"}, "lots": [{"lot_key": "1"}]})
+    assert res_hal.facts[0]["notice_type"] == "award"
+
+
+

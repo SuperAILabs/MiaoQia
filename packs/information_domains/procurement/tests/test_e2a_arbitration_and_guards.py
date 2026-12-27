@@ -872,6 +872,34 @@ def test_phase2_anti_truncation_slices_continuation_merge_and_schema():
     assert isinstance(merged_c["contract"], dict)
     assert len(merged_c["contract"]["items"]) == 2
 
+    # Award notice with single winner routes continuation contract_items into awarded_items (no fake contract)
+    merged_aw = _merge_continuation_raw_candidate(
+        {
+            "notice_type": "award",
+            "contract": None,
+            "lots": [{
+                "lot_key": "1",
+                "bid_results": [{
+                    "stage": "award",
+                    "is_winner": True,
+                    "bidder_quote": "新疆星科盈风科技有限公司",
+                    "price_quote": "547672.89元",
+                    "awarded_items": [
+                        {"name_quote": "双刹轮子", "brand_quote": "安特莱", "model_quote": None, "spec_quote": "静音", "quantity_quote": "1", "unit_price_quote": "39.6", "total_price_quote": None},
+                    ],
+                }],
+            }],
+        },
+        {
+            "lots": [],
+            "contract_items": [
+                {"name_quote": "气调压阀", "brand_quote": "啄木鸟", "model_quote": "通用", "spec_quote": None, "quantity_quote": "1", "unit_price_quote": "478.5", "total_price_quote": None},
+            ],
+        },
+    )
+    assert merged_aw.get("contract") is None
+    assert len(merged_aw["lots"][0]["bid_results"][0]["awarded_items"]) == 2
+
     # P1-2: stop_event cancels continuation slices cleanly without dropping primary pass
     import threading
 

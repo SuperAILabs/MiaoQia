@@ -355,6 +355,41 @@ def _infer_table_money_unit(doc: Document, span) -> str | None:
                         has_non_money_col_header = True
         if has_non_money_col_header:
             return None
+        if r_i >= 5:
+            for r in range(r_i - 5, -1, -1):
+                row_cells = rows[r]
+                if not (0 <= c_i < len(row_cells)):
+                    continue
+                t = row_cells[c_i].get("text")
+                if not isinstance(t, str) or not t.strip():
+                    continue
+                clean_h = t.strip()
+                if (
+                    _is_bare_number_str(clean_h)
+                    or len(clean_h) > 40
+                    or clean_h[0].isdigit()
+                    or clean_h[0] in ("￥", "¥")
+                    or (r >= 2 and any(ch.isdigit() for ch in clean_h))
+                ):
+                    continue
+                if _has_foreign_currency(clean_h):
+                    return None
+                if (u := _extract_header_money_unit(clean_h)) is not None:
+                    if c_i > 0 and c_i - 1 < len(rows[r_i]):
+                        left_t = rows[r_i][c_i - 1].get("text")
+                        if isinstance(left_t, str):
+                            clean_left = left_t.strip()
+                            if clean_left and (
+                                re.sub(r"\s+", "", clean_left) in _NON_MONEY_COL_HEADERS
+                                or _has_foreign_currency(clean_left)
+                            ):
+                                return None
+                    return u
+                if re.sub(r"\s+", "", clean_h) in _NON_MONEY_COL_HEADERS:
+                    has_non_money_col_header = True
+                    break
+        if has_non_money_col_header:
+            return None
         for c in range(c_i - 1, max(-1, c_i - 3), -1):
             if 0 <= c < len(rows[r_i]):
                 t = rows[r_i][c].get("text")
@@ -554,10 +589,15 @@ def _span_followed_by_rate_marker(doc: Document, span) -> bool:
             row, col = getattr(span, "row", None), getattr(span, "col", None)
             rows = block.get("rows") or []
             if row is not None and col is not None and 0 <= row < len(rows):
-                for r in range(row - 1, max(-1, row - 4), -1):
+                hdr_rows = list(range(row - 1, max(-1, row - 4), -1))
+                if row >= 4:
+                    hdr_rows.extend(r for r in (1, 0) if 0 <= r < row - 3)
+                for r in hdr_rows:
                     if 0 <= col < len(rows[r]):
                         ht = (rows[r][col].get("text") or "").strip()
-                        if ht and any(cue in ht for cue in _RATE_SCORE_CONTEXT_CUES) and not any(u in ht for u in ("元", "万元", "亿元")):
+                        if not ht or ht[0].isdigit():
+                            continue
+                        if any(cue in ht for cue in _RATE_SCORE_CONTEXT_CUES) and not any(u in ht for u in ("元", "万元", "亿元")):
                             return True
     return False
 
@@ -1433,6 +1473,8 @@ def _verify_awarded_items(
             entry["brand"]["value"] if "brand" in entry else None,
             entry["model"]["value"] if "model" in entry else None,
             entry["spec"]["value"] if "spec" in entry else None,
+            _unwrap_quote(item.get("unit_price_quote"))[0],
+            _unwrap_quote(item.get("total_price_quote"))[0],
         )
         if dedup_key in seen:
             continue
@@ -1785,6 +1827,67 @@ def _synthesize_llm_amendment_changes(fact: dict, ctx: ExtractionContext) -> lis
     return changes
 
 
+def _base_has_valid_award_winner(base_fact: dict) -> bool:
+    for lt in base_fact.get("lots") or ():
+        if not isinstance(lt, dict):
+            continue
+        for br in lt.get("bid_results") or ():
+            if not isinstance(br, dict):
+                continue
+            if br.get("stage") == "candidate" or br.get("is_winner") is False:
+                continue
+            bidder = br.get("bidder")
+            if isinstance(bidder, dict) and str(bidder.get("name_raw") or "").strip():
+                return True
+    return False
+
+
+def _cand_has_candidate_results(candidate: dict) -> bool:
+    for lt in candidate.get("lots") or ():
+        if not isinstance(lt, dict):
+            continue
+        for br in lt.get("bid_results") or ():
+            if not isinstance(br, dict):
+                continue
+            b_q = _unwrap_quote(br.get("bidder_quote"))[0]
+            if not (isinstance(b_q, str) and b_q.strip()):
+                continue
+            if br.get("stage") == "candidate" or (
+                br.get("is_winner") is False
+                and isinstance(br.get("rank"), int)
+                and not isinstance(br.get("rank"), bool)
+            ):
+                return True
+    return False
+
+
+def _cand_has_award_winner(candidate: dict) -> bool:
+    for lt in candidate.get("lots") or ():
+        if not isinstance(lt, dict):
+            continue
+        for br in lt.get("bid_results") or ():
+            if not isinstance(br, dict):
+                continue
+            b_q = _unwrap_quote(br.get("bidder_quote"))[0]
+            if not (isinstance(b_q, str) and b_q.strip()):
+                continue
+            if br.get("stage") != "candidate" and br.get("is_winner") is not False:
+                return True
+    return False
+
+
+def _cand_has_contract_evidence(candidate: dict) -> bool:
+    ctr = candidate.get("contract")
+    if not isinstance(ctr, dict):
+        return False
+    sup_q = _unwrap_quote(ctr.get("supplier_quote"))[0]
+    amt_q = _unwrap_quote(ctr.get("amount_quote"))[0]
+    return bool(
+        (isinstance(sup_q, str) and sup_q.strip())
+        or (isinstance(amt_q, str) and amt_q.strip())
+    )
+
+
 def verify_model_extraction(
     doc: Document,
     ctx: ExtractionContext,
@@ -1814,8 +1917,11 @@ def verify_model_extraction(
 
     enrichment_mode = isinstance(base_fact, dict) and isinstance(base_fact.get("notice_type"), str)
     body_term = has_strong_body_termination(doc)
+    base_nt: str | None = None
+    promoted_nt = False
     if enrichment_mode:
-        notice_type = base_fact["notice_type"]
+        base_nt = base_fact["notice_type"]
+        notice_type = base_nt
         cand_nt = candidate.get("notice_type")
         base_title_txt = (
             (base_fact.get("title") or {}).get("value", "")
@@ -1840,6 +1946,48 @@ def verify_model_extraction(
                 notice_type = "clarification"
             elif any(c in base_title_txt for c in _AMENDMENT_TITLE_CUES):
                 notice_type = "amendment"
+            elif (
+                cand_nt in ("award", "candidate", "contract")
+                and not base_has_bid_results
+                and not isinstance(base_fact.get("contract"), dict)
+                and (
+                    (cand_nt == "award" and _cand_has_award_winner(candidate))
+                    or (cand_nt == "candidate" and _cand_has_candidate_results(candidate))
+                    or (cand_nt == "contract" and _cand_has_contract_evidence(candidate))
+                )
+            ):
+                notice_type = cand_nt
+                promoted_nt = True
+        elif (
+            notice_type == "award"
+            and cand_nt == "candidate"
+            and not _base_has_valid_award_winner(base_fact)
+            and _cand_has_candidate_results(candidate)
+        ):
+            notice_type = "candidate"
+            promoted_nt = True
+        elif (
+            notice_type == "candidate"
+            and cand_nt == "award"
+            and "候选人" not in base_title_txt
+            and "评标结果公示" not in base_title_txt
+            and _cand_has_award_winner(candidate)
+        ):
+            notice_type = "award"
+            promoted_nt = True
+        elif (
+            notice_type in ("other", "inquiry", "consultation", "amendment")
+            and cand_nt in ("award", "candidate", "contract")
+            and not base_has_bid_results
+            and not isinstance(base_fact.get("contract"), dict)
+            and (
+                (cand_nt == "award" and _cand_has_award_winner(candidate))
+                or (cand_nt == "candidate" and _cand_has_candidate_results(candidate))
+                or (cand_nt == "contract" and _cand_has_contract_evidence(candidate))
+            )
+        ):
+            notice_type = cand_nt
+            promoted_nt = True
     else:
         notice_type = candidate.get("notice_type")
         if notice_type not in SUPPORTED_NOTICE_TYPES:
@@ -2555,6 +2703,78 @@ def verify_model_extraction(
             lots.append(lot_obj)
 
     fact["lots"] = lots or [{"lot_key": "1"}]
+    if promoted_nt and base_nt is not None:
+        cur_nt = fact.get("notice_type")
+        if cur_nt == "candidate" and not any(
+            isinstance(br, dict) and br.get("stage") == "candidate"
+            for lt in fact["lots"]
+            if isinstance(lt, dict)
+            for br in (lt.get("bid_results") or ())
+        ):
+            fact["notice_type"] = base_nt
+            notice_type = base_nt
+        elif cur_nt == "award" and not any(
+            isinstance(br, dict) and br.get("stage") == "award" and br.get("is_winner") is True
+            for lt in fact["lots"]
+            if isinstance(lt, dict)
+            for br in (lt.get("bid_results") or ())
+        ):
+            fact["notice_type"] = base_nt
+            notice_type = base_nt
+        elif cur_nt == "contract" and not (
+            isinstance(fact.get("contract"), dict)
+            and (fact["contract"].get("supplier") or fact["contract"].get("amount"))
+        ):
+            fact["notice_type"] = base_nt
+            notice_type = base_nt
+    if (
+        notice_type == "award"
+        and isinstance(candidate.get("contract"), dict)
+        and isinstance(candidate["contract"].get("items"), list)
+        and candidate["contract"]["items"]
+        and not (
+            candidate["contract"].get("supplier_quote")
+            or candidate["contract"].get("amount_quote")
+        )
+    ):
+        award_winners = [
+            br
+            for lt in fact["lots"]
+            if isinstance(lt, dict)
+            for br in (lt.get("bid_results") or ())
+            if isinstance(br, dict) and br.get("stage") == "award" and br.get("is_winner") is True
+        ]
+        if len(award_winners) == 1:
+            recovered_items = _verify_awarded_items(
+                doc, staged, candidate["contract"]["items"], "/lots/0/bid_results/0",
+                confidence, warnings, pure_invariant_mode=pure_invariant_mode,
+            )
+            if recovered_items:
+                dst_items = award_winners[0].setdefault("awarded_items", [])
+                seen_rec = {
+                    (
+                        (it.get("name") or {}).get("value") if isinstance(it.get("name"), dict) else None,
+                        (it.get("brand") or {}).get("value") if isinstance(it.get("brand"), dict) else None,
+                        (it.get("model") or {}).get("value") if isinstance(it.get("model"), dict) else None,
+                        (it.get("spec") or {}).get("value") if isinstance(it.get("spec"), dict) else None,
+                        (it.get("unit_price") or {}).get("value") if isinstance(it.get("unit_price"), dict) else None,
+                        (it.get("total_price") or {}).get("value") if isinstance(it.get("total_price"), dict) else None,
+                    )
+                    for it in dst_items
+                    if isinstance(it, dict)
+                }
+                for it in recovered_items:
+                    rk = (
+                        (it.get("name") or {}).get("value") if isinstance(it.get("name"), dict) else None,
+                        (it.get("brand") or {}).get("value") if isinstance(it.get("brand"), dict) else None,
+                        (it.get("model") or {}).get("value") if isinstance(it.get("model"), dict) else None,
+                        (it.get("spec") or {}).get("value") if isinstance(it.get("spec"), dict) else None,
+                        (it.get("unit_price") or {}).get("value") if isinstance(it.get("unit_price"), dict) else None,
+                        (it.get("total_price") or {}).get("value") if isinstance(it.get("total_price"), dict) else None,
+                    )
+                    if rk not in seen_rec:
+                        dst_items.append(it)
+                        seen_rec.add(rk)
     if notice_type in ("award", "contract") and isinstance(fact.get("budget"), dict):
         b_loc = _evidence_span_locator(staged.evidence, fact["budget"])
         if b_loc is not None:
